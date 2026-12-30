@@ -20,8 +20,8 @@ use mojito_ast::lang_items::LangItem;
 use super::param::boolean::read_binder;
 use super::param::domain::{is_function, value_type};
 use super::param::list::{known_types, type_list};
-use super::param::value::{PayloadValue, constant, elaborated_constant, is_symbolic, unsolved};
-use super::param::{ParamKey, ParamPayload, PayloadBinder, PayloadNode};
+use super::param::value::{PayloadValue, constant, elaborated_constant, is_symbolic};
+use super::param::{ParamKey, PayloadBinder};
 use super::parameter_evaluator::{
     ParameterEvaluator, parameter_references, spread_list, type_pack_type,
 };
@@ -31,6 +31,7 @@ use super::pog::{
     OptionalType, PassingKind, PogDefault, PogMetadata, VariadicKind,
 };
 use super::types::{GeneratorType, ParamListType, ParamType, ParamTypeBody, TypeType};
+use crate::kgen::param::attrs::{ParamDeclRefAttr, UnknownAttr};
 use crate::kgen::param::binder::{ParamId, ParamRef};
 use crate::kgen::param::boolean::bool_constant;
 use crate::kgen::param::domain::BoolDomain;
@@ -912,13 +913,12 @@ impl DeclaredParam<'_> {
     /// its pack's name.
     pub fn read(&self, ctx: &Context) -> ParamKey {
         let (owner, slot) = self.id();
-        let node = PayloadNode::DeclRef(PayloadBinder {
+        let binder = PayloadBinder {
             owner: owner.to_string(),
             slot,
             name: self.read_name().to_string(),
-        });
-        let ty = self.value_type(ctx);
-        Uniqued::new(ctx, ParamPayload { ty, node })
+        };
+        ParamDeclRefAttr::get(ctx, binder, self.value_type(ctx))
     }
 
     /// How mutable the origin parameter's type says it is: `m` of `o:
@@ -949,9 +949,7 @@ impl DeclaredParam<'_> {
             slot,
             name: self.pog.name.trim_start_matches('*').to_string(),
         };
-        let node = PayloadNode::DeclRef(binder);
-        let ty = self.input;
-        Uniqued::new(ctx, ParamPayload { ty, node })
+        ParamDeclRefAttr::get(ctx, binder, self.input)
     }
 
     /// The argument that leaves the parameter for a later phase to bind: its own
@@ -966,7 +964,7 @@ impl DeclaredParam<'_> {
     /// The argument that leaves the parameter for a later argument to decide
     /// ([`is_open`]).
     pub fn unsolved(&self, ctx: &Context) -> PayloadTyArg {
-        PayloadTyArg::Val(unsolved(ctx, self.input))
+        PayloadTyArg::Val(UnknownAttr::get(ctx, self.input))
     }
 
     /// Whether the parameter is a value one, an origin's `mut=` included.
@@ -1101,7 +1099,7 @@ pub fn reads(ctx: &Context, argument: &PayloadTyArg, (owner, slot): (&str, u64))
 /// Whether the argument `key` is a placeholder's constant or a removed
 /// argument's, neither of which is a value.
 pub fn holds_place(ctx: &Context, key: ParamKey) -> bool {
-    match key.get(ctx).node.as_constant() {
+    match key.value(ctx) {
         None | Some(PayloadValue::Type(_)) => false,
         Some(PayloadValue::RemovedArg) => true,
         Some(value) => is_symbolic(ctx, value, false),
@@ -1167,19 +1165,19 @@ pub fn bind_own_read(
 /// `_REMOVED_ARG`).
 pub fn is_removed(ctx: &Context, argument: &PayloadTyArg) -> bool {
     matches!(argument, PayloadTyArg::Val(key)
-        if matches!(key.get(ctx).node.as_constant(), Some(PayloadValue::RemovedArg)))
+        if matches!(key.value(ctx), Some(PayloadValue::RemovedArg)))
 }
 
 /// Whether `argument` is one the application leaves unsolved.
 pub fn is_open(ctx: &Context, argument: &PayloadTyArg) -> bool {
-    matches!(argument, PayloadTyArg::Val(key) if matches!(key.get(ctx).node, PayloadNode::Unsolved))
+    matches!(argument, PayloadTyArg::Val(key) if key.isa::<UnknownAttr>(ctx))
 }
 
 /// The list `ty` spreads, when it is one computed from packs still open
 /// (`*Ts.reverse()`); a pack itself is [`spread_list`]'s.
 pub fn computed_spread(ctx: &Context, ty: TypeHandle) -> Option<ParamKey> {
     match &dyn_cast::<ParamType>(ctx, ty)?.0 {
-        ParamTypeBody::Expr(key) if isa::<ParamListType>(ctx, key.get(ctx).ty) => Some(*key),
+        ParamTypeBody::Expr(key) if isa::<ParamListType>(ctx, key.ty(ctx)) => Some(*key),
         _ => None,
     }
 }

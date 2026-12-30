@@ -589,7 +589,7 @@ impl Site<'_, '_> {
         let Some(mask) = mask else {
             return Err(self.refuse(ctx, "which carries no `mask`"));
         };
-        let Some(mask) = known_lanes(ctx, &mask) else {
+        let Some(mask) = known_lanes(ctx, mask) else {
             return Err(self.refuse(ctx, "whose mask is a template's"));
         };
         let (dtype, width) = self.vector_shape(ctx, lhs.get_type(ctx))?;

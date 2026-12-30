@@ -463,7 +463,7 @@ impl<'a> Specializer<'a> {
                     PayloadTyArg::Ty(ty) => PayloadTyArg::Ty(type_facts::erase_origins(ctx, ty)),
                     PayloadTyArg::Val(value) => {
                         let value = type_facts::erase_param_origins(ctx, value);
-                        let constant = value.get(ctx).node.as_constant();
+                        let constant = value.value(ctx);
                         let constant =
                             constant.and_then(|held| elaborated_constant(ctx, held.clone()));
                         PayloadTyArg::Val(constant.unwrap_or(value))
@@ -1177,7 +1177,7 @@ impl<'a> Specializer<'a> {
             let run = called.len() - runtime;
             let collected = called
                 .drain(start..start + run)
-                .filter_map(|value| value.get(ctx).node.as_constant().cloned())
+                .filter_map(|value| value.value(ctx).cloned())
                 .collect();
             let collected = constant_of(ctx, PayloadValue::Tuple(collected))
                 .map_err(|error| self.error(Some(template), error.to_string()))?;
@@ -1188,8 +1188,7 @@ impl<'a> Specializer<'a> {
         // interpreter reaches `@inc` through the argument's symbol.
         let mut function_values = Vec::new();
         for value in &mut called {
-            let held = value.get(ctx);
-            if let Some(PayloadValue::FuncSymbol { symbol, arguments }) = held.node.as_constant()
+            if let Some(PayloadValue::FuncSymbol { symbol, arguments }) = value.value(ctx)
                 && arguments.is_empty()
                 && let Some(instance) = self.enqueue_function_value(ctx, symbol)?
             {
@@ -1198,7 +1197,7 @@ impl<'a> Specializer<'a> {
                     symbol: instance,
                     arguments: Vec::new(),
                 };
-                *value = ParamAttr::constant(ctx, held.ty, named).0;
+                *value = ParamKey::constant(ctx, value.ty(ctx), named);
             }
         }
         let removed = self.removed_params(function, false);
@@ -1303,7 +1302,7 @@ impl<'a> Specializer<'a> {
                 recorded
                     || called
                         .iter()
-                        .filter_map(|value| value.get(ctx).node.as_constant())
+                        .filter_map(|value| value.value(ctx))
                         .all(|value| value.all_structs(&|name| fragment.declares_struct(name)))
             }) {
             Rc::clone(fragment)
@@ -1335,7 +1334,7 @@ impl<'a> Specializer<'a> {
         })?;
         let values: Vec<PayloadValue> = called
             .iter()
-            .filter_map(|value| value.get(ctx).node.as_constant().cloned())
+            .filter_map(|value| value.value(ctx).cloned())
             .collect();
         let (value, remaining) = self
             .vm
@@ -1364,7 +1363,7 @@ impl<'a> Specializer<'a> {
             .map(|result| result.ty)
             .or_else(returned)
             .and_then(|ty| constant_as(ctx, &value, ty).ok())
-            .and_then(|value| value.get(ctx).node.as_constant().cloned())
+            .and_then(|value| value.value(ctx).cloned())
             .unwrap_or(value);
         self.evaluations
             .entry(name)
@@ -1653,17 +1652,17 @@ impl<'a> Specializer<'a> {
         &mut self,
         ctx: &Context,
         template: &str,
-        cond: &ParamAttr,
+        cond: ParamKey,
         bindings: &Bindings,
     ) -> Result<bool, MonoError> {
-        self.evaluated(ctx, template, cond.0, bindings)?
+        self.evaluated(ctx, template, cond, bindings)?
             .and_then(|value| value.as_bool())
             .ok_or_else(|| {
                 self.error(
                     Some(template),
                     format!(
                         "comptime if condition `{}` the instance does not decide",
-                        source(ctx, cond.0)
+                        source(ctx, cond)
                     ),
                 )
             })

@@ -4,12 +4,13 @@
 use super::decl::FunctionForm;
 use super::func::{FnEffects, FnMetadata, PayloadConvention};
 use super::ops::Signature;
+use super::param::attrs::{ParamDeclRefAttr, ParamIndexRefAttr, UnknownAttr};
 use super::param::value::{
     PayloadCell, PayloadLane, PayloadMemory, PayloadTarget, PayloadValue, PayloadValueField, Wide,
 };
 use super::param::{
-    ParamPayload, PayloadBinder, PayloadField, PayloadHole, PayloadNode, PayloadOp,
-    PayloadPackPredicate, PayloadPackQuery, PayloadReflect, PayloadSlot, PayloadTypeName,
+    PayloadBinder, PayloadField, PayloadNode, PayloadOp, PayloadPackPredicate, PayloadPackQuery,
+    PayloadReflect, PayloadSlot, PayloadTypeName,
 };
 use super::pog::{
     ArgDefaultPayload, BodyConstraint, CallableDefaultPayload, ConstraintOwner, ConstraintPayload,
@@ -21,7 +22,7 @@ use super::types::{
     ParamType, ParamTypeBody, PointerType, SimdDtypeSlot, SimdType, SimdWidthSlot, StringType,
     StructType, TargetType, TypeType, VariantType,
 };
-use crate::bytecode::{Bytecode, Reader, Writer, attributes, bytecode, types};
+use crate::bytecode::{Bytecode, Reader, Writer, attributes, bytecode, expressions, types};
 use crate::conformance::TrivialLifecycle;
 use crate::declaration::InlineLevel;
 
@@ -45,10 +46,15 @@ types! {
 
 attributes! {
     crate::KGEN;
-    0x80 ParamPayload,
     0x81 ConstraintPayload,
     0x82 CallableDefaultPayload,
     0x83 ArgDefaultPayload,
+}
+
+expressions! {
+    0x80 ParamDeclRefAttr { binder, ty },
+    0x84 ParamIndexRefAttr { depth, index, ty },
+    0x85 UnknownAttr { ty },
 }
 
 bytecode! {
@@ -122,28 +128,24 @@ bytecode! {
     enum OptionalNumber { 0 Absent, 1 Some(number) }
     enum PayloadNode {
         0 Constant(value),
-        1 DeclRef(binder),
-        2 IndexRef { depth, index },
-        3 Op { op, operands },
-        4 Identical(left, right),
-        5 Conforms { subject, trait_name },
-        6 Trivial { lifecycle, subject },
-        7 TypeShape(ty),
-        8 Origin(origin),
-        9 Select { elements, index },
-        10 ListGet { list, index },
-        11 Field { base, name },
-        12 Reflect { subject, query },
-        13 TypeMember { subject, name, args },
-        14 PackQuery { pack, query },
-        15 Apply { function, args },
-        16 ListTabulate { count, element },
-        17 ListConcat { lists },
-        18 ListLiteral { elements },
-        19 BindParams { generator, args },
-        20 StructValue { fields, spelling },
-        21 Unsolved,
-        22 Hole { kind, token },
+        1 Op { op, operands },
+        2 Identical(left, right),
+        3 Conforms { subject, trait_name },
+        4 Trivial { lifecycle, subject },
+        5 TypeShape(ty),
+        6 Origin(origin),
+        7 Select { elements, index },
+        8 ListGet { list, index },
+        9 Field { base, name },
+        10 Reflect { subject, query },
+        11 TypeMember { subject, name, args },
+        12 PackQuery { pack, query },
+        13 Apply { function, args },
+        14 ListTabulate { count, element },
+        15 ListConcat { lists },
+        16 ListLiteral { elements },
+        17 BindParams { generator, args },
+        18 StructValue { fields, spelling },
     }
     enum TrivialLifecycle { 0 Movable, 1 Copyable, 2 Deinitable }
     enum PayloadReflect {
@@ -164,7 +166,6 @@ bytecode! {
         4 IndexOf(element),
     }
     enum PayloadPackPredicate { 0 Trivial(lifecycle), 1 Alias(name) }
-    enum PayloadHole { 0 Unknown, 1 Unbound }
     enum PayloadSlot { 0 Bound(value), 1 Unbound }
     enum PayloadValue {
         0 Int(value),
@@ -216,7 +217,6 @@ bytecode! {
     struct PogList { pogs, body_constraints }
     struct PogMetadata { name, passing, variadic, default }
     struct BodyConstraint { decl, constraint }
-    struct ParamPayload { ty, node }
     struct PayloadBinder { owner, slot, name }
     struct PayloadField { name, value }
     struct PayloadValueField { name, value }

@@ -111,7 +111,7 @@ comptime N = 3
 
 # A `comptime if` is one op, its `elif` a condition of it.
 # CHECK-LABEL: kgen.generator {{.*}}mojito_symbol: builtin.string "comptime_if"
-# CHECK: hlcf.comptime_if () [] [conds: builtin.vec [kgen.param_expr <kgen.simd <Known(1), Known(bool)> | Constant(Bool(true))>, kgen.param_expr <kgen.simd <Known(1), Known(bool)> | Constant(Bool(true))>]]: <() -> ()>
+# CHECK: hlcf.comptime_if () [] [conds: builtin.vec [mojito.param <kgen.simd <Known(1), Known(bool)> | Constant(Bool(true))>, mojito.param <kgen.simd <Known(1), Known(bool)> | Constant(Bool(true))>]]: <() -> ()>
 # CHECK: "big"
 # CHECK-NOT: hlcf.{{comptime_if|if}} (
 def comptime_if():
@@ -135,9 +135,9 @@ def is_zero(n: Int) -> Bool:
 # CHECK: [[B:[a-z0-9_]+]] = lit.var_decl () [] [mojito_var: mojito.var <"b"
 # CHECK: [[C:[a-z0-9_]+]] = lit.var_decl () [] [mojito_var: mojito.var <"c"
 # CHECK: [[RESULT:[a-z0-9_]+]] = lit.var_decl () [] [mojito_var: mojito.var <"$sc
-# CHECK: [[VALUE:[a-z0-9_]+]] = hlcf.comptime_if () [] [conds: builtin.vec [kgen.param_expr <{{.*}}DeclRef(<"conditionals", 0, "flag">)>]]: <() -> (lit.struct <"SIMD" {{.*}})>
+# CHECK: [[VALUE:[a-z0-9_]+]] = hlcf.comptime_if () [] [conds: builtin.vec [kgen.param_decl_ref <"conditionals", 0, "flag"> : {{.*}}]]: <() -> (lit.struct <"SIMD" {{.*}})>
 # CHECK: lit.ref_store ([[VALUE]], [[A]])
-# CHECK-NEXT: {{^ *}}hlcf.comptime_if () [] [conds: builtin.vec [kgen.param_expr <{{.*}}DeclRef(<"conditionals", 1, "n">)>]>>]]: <() -> ()>
+# CHECK-NEXT: {{^ *}}hlcf.comptime_if () [] [conds: builtin.vec [mojito.param <{{.*}}kgen.param_decl_ref <"conditionals", 1, "n"> : {{.*}}]>>]]: <() -> ()>
 # CHECK: lit.ref_store ({{.*}}, [[RESULT]])
 # CHECK: lit.ref_store ({{.*}}, [[RESULT]])
 # CHECK: [[ZERO:[a-z0-9_]+]] = kgen.call ({{.*}}) [] [callee: kgen.func_symbol <"is_zero"

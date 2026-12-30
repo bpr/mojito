@@ -19,7 +19,7 @@
 //!   when the struct has the obligation.
 //! - The body: a `lit.struct_field` per field, in order; a
 //!   `lit.alias_decl` per associated type (its value a type) and then per
-//!   associated value (its value a `kgen.param_expr`), each sorted by
+//!   associated value (its value a parameter expression), each sorted by
 //!   member; and a `kgen.conformance` per synthesized answer, in its
 //!   order, holding its trait's witness table, then one per remaining
 //!   witness table ([`crate::kgen::conformance`]).
@@ -65,7 +65,7 @@ use crate::hlcf::ops::ATTR_KEY_PARAM_DECL;
 use crate::kgen::conformance::{ATTR_KEY_VALUE, ConformanceOp, WitnessOp, parent_is, string};
 use crate::kgen::declared_params::{DeclaredParams, holds_place, reads};
 use crate::kgen::declared_signature::verify_declared_parameters;
-use crate::kgen::param::{ParamAttr, ParamDeclAttr, ParamKey, PayloadBinder, PayloadField};
+use crate::kgen::param::{ParamDeclAttr, ParamKey, PayloadBinder, PayloadField};
 use crate::kgen::param_list::ParamList;
 use crate::kgen::parameter_evaluation_context::Evaluation;
 use crate::kgen::parameter_evaluator::ParameterEvaluator;
@@ -265,13 +265,10 @@ impl StructDeclOp {
     /// The value of the compile-time member `name`, one taking no arguments,
     /// as the struct declares it over its own parameters.
     pub fn associated_value(&self, ctx: &Context, name: &str) -> Option<ParamKey> {
-        self.aliases(ctx)
-            .into_iter()
-            .find_map(|alias| {
-                let named = alias.param_decl(ctx)?.binder.name == name;
-                named.then(|| alias.param_value(ctx)).flatten()
-            })
-            .map(|value| value.0)
+        self.aliases(ctx).into_iter().find_map(|alias| {
+            let named = alias.param_decl(ctx)?.binder.name == name;
+            named.then(|| alias.param_value(ctx)).flatten()
+        })
     }
 
     /// The compile-time value member `name` with parameters of its own.
@@ -678,7 +675,7 @@ impl Verify for StructFieldOp {
 
 /// `lit.alias_decl`: an associated member, its `paramDecl` its name and
 /// meta-type, its `value` a type (an associated type) or a
-/// `kgen.param_expr` (an associated value).
+/// parameter expression (an associated value).
 #[pliron_op(
     name = "lit.alias_decl",
     format,
@@ -702,12 +699,12 @@ impl AliasDeclOp {
     }
 
     /// The value, when it is a parameter expression.
-    pub fn param_value(&self, ctx: &Context) -> Option<ParamAttr> {
-        self.get_operation()
-            .deref(ctx)
-            .attributes
-            .get::<ParamAttr>(&ATTR_KEY_VALUE)
-            .cloned()
+    pub fn param_value(&self, ctx: &Context) -> Option<ParamKey> {
+        ParamKey::held(
+            ctx,
+            &self.get_operation().deref(ctx).attributes,
+            &ATTR_KEY_VALUE,
+        )
     }
 
     fn new(ctx: &mut Context, decl: ParamDeclAttr, value: AliasValue) -> Self {
@@ -716,7 +713,7 @@ impl AliasDeclOp {
         attributes.set(ATTR_KEY_PARAM_DECL.clone(), decl);
         match value {
             AliasValue::Type(ty) => attributes.set(ATTR_KEY_VALUE.clone(), TypeAttr::new(ty)),
-            AliasValue::Param(param) => attributes.set(ATTR_KEY_VALUE.clone(), param),
+            AliasValue::Param(param) => param.hold(ctx, attributes, &ATTR_KEY_VALUE),
         }
         op
     }
@@ -732,7 +729,7 @@ impl Verify for AliasDeclOp {
         };
         let typed = match (self.type_value(ctx), self.param_value(ctx)) {
             (Some(_), None) => isa::<TypeType>(ctx, decl.ty),
-            (None, Some(param)) => param.payload(ctx).ty == decl.ty,
+            (None, Some(param)) => param.ty(ctx) == decl.ty,
             _ => false,
         };
         if !typed {
@@ -921,10 +918,10 @@ impl StructForm {
         }
         let types = self.associated_types.len();
         for (index, member) in self.associated_values.iter().enumerate() {
-            let value = ParamAttr(member.value);
+            let value = member.value;
             let decl = ParamDeclAttr {
                 binder: member_binder(name, types + index, &member.name),
-                ty: value.payload(ctx).ty,
+                ty: value.ty(ctx),
             };
             ops.push(AliasDeclOp::new(ctx, decl, AliasValue::Param(value)).get_operation());
         }
@@ -978,9 +975,10 @@ pub fn import_struct(
 }
 
 /// A `lit.alias_decl`'s value.
+#[derive(Clone, Copy)]
 enum AliasValue {
     Type(TypeHandle),
-    Param(ParamAttr),
+    Param(ParamKey),
 }
 
 /// The `mojito.struct_decl` the `lit.struct_decl` `op` of the struct `name`

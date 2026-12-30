@@ -26,7 +26,7 @@ MutCast<Field<Local(1), "a"> : lit.origin <Known(false)>>
 MutCast<Field<StaticRoot, "__constants__"> : lit.origin <Known(true)>>
 MutCast<Binder(0) : lit.origin <Known(true)>>
 MutCast<OriginOf(0) : lit.origin <Known(true)>>
-MutCast<Binder(0) : lit.origin <Expr(<lit.struct <"Bool" []> | DeclRef(<"f", 5, "m">)>)>>
+MutCast<Binder(0) : lit.origin <Expr(kgen.param_decl_ref <"f", 5, "m"> : lit.struct <"Bool" []>)>>
 Union[Local(1), Local(2)]
 Union[Local(1), Local(2), Local(3)]
 Union[Local(1), Field<StaticRoot, "__constants__">]

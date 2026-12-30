@@ -1706,7 +1706,7 @@ impl Checker<'_> {
         };
         // A raw parameter list (`vs.values`) is typed where a compile-time
         // position reads it, and has no runtime form.
-        let ty = value.get(self.ctx).ty;
+        let ty = value.ty(self.ctx);
         if isa::<ParamListType>(self.ctx, ty) && self.crosses_to_runtime() {
             return Some(Err(super::comptime_validation::raw_list_runtime_read(
                 self.ctx, ty,
@@ -1775,7 +1775,7 @@ impl Checker<'_> {
         let ty = if operands.is_empty() {
             super::comptime_validation::mlir_attribute_expr(self.ctx, &text)?.1
         } else {
-            spellable_type(self.ctx, value.get(self.ctx).ty)
+            spellable_type(self.ctx, value.ty(self.ctx))
                 .map(AstType)
                 .ok_or_else(|| TypeError::TypeMismatch {
                     expected: "a value".to_string(),

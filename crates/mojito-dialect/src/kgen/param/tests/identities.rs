@@ -142,7 +142,7 @@ fn a_canceled_partial_term_is_kept() {
     let shifted = operator::rebuild(ctx, ParamOp::Add, &[canceled, n]).expect("rebuilds");
     assert_ne!(shifted, n);
     for kept in [canceled, shifted, product, infix(ctx, InfixOp::Mul, n, m)] {
-        let PayloadNode::Op { op, operands } = &kept.get(ctx).node else {
+        let Some(PayloadNode::Op { op, operands }) = kept.node(ctx) else {
             panic!("an operator is kept");
         };
         assert_eq!(operator::rebuild(ctx, op.0, operands), Ok(kept));
@@ -186,7 +186,7 @@ fn an_ints_storage_is_inverse_to_its_creation() {
     let created = |storage| struct_value::scalar_from_storage(ctx, storage).expect("an Int");
     let sum = infix(ctx, InfixOp::Add, n, m);
     let stored = infix(ctx, InfixOp::Add, read(n), read(m));
-    assert_eq!(stored.get(ctx).ty, ty);
+    assert_eq!(stored.ty(ctx), ty);
     assert_eq!(read(sum), stored);
     for value in [n, sum, int(ctx, 3)] {
         assert_eq!(created(read(value)), value);
@@ -230,7 +230,7 @@ fn a_bool_operator_has_one_form_in_both_domains() {
         assert_eq!(and(and(b, c), not(b)), truth(false));
         assert_ne!(or(b, not(b)), truth(true));
         assert_ne!(xor(b, b), truth(false));
-        assert_eq!(and(b, c).get(ctx).ty, boolean::domain_type(ctx, domain));
+        assert_eq!(and(b, c).ty(ctx), boolean::domain_type(ctx, domain));
     }
     let [b, c, d] = bools;
     let both = get(ctx, ParamOp::BitAnd, &[b, c]);
@@ -241,7 +241,7 @@ fn a_bool_operator_has_one_form_in_both_domains() {
     let known = held(ctx, PayloadValue::Bool(true));
     for value in [b, both, inverted, selected, chained, known] {
         let stored = extract(ctx, value, ty);
-        assert_eq!(stored.get(ctx).ty, ty);
+        assert_eq!(stored.ty(ctx), ty);
         assert_eq!(create(ctx, stored, named_types::bool(ctx)), value);
     }
 }
@@ -342,7 +342,7 @@ fn a_replaced_atom_folds_when_it_is_evaluated() {
     let halved = infix(ctx, InfixOp::FloorDiv, n, int(ctx, 2));
     let shifted = infix(ctx, InfixOp::Add, halved, int(ctx, 1));
     let replaced = bound.rebound_param(ctx, shifted).expect("replaces");
-    assert!(replaced.get(ctx).node.as_constant().is_none());
+    assert!(replaced.value(ctx).is_none());
     assert_eq!(bound.evaluated_param(ctx, shifted), Ok(int(ctx, 5)));
     for (expr, value) in [
         (infix(ctx, InfixOp::Add, n, int(ctx, 1)), 9),
@@ -396,8 +396,8 @@ fn a_list_operation_is_undone() {
     let i = int_param(ctx, 1, "i");
     let element = list::list_get(ctx, rebound, i, None, None).expect("an element");
     assert!(!matches!(
-        element.get(ctx).node,
-        PayloadNode::ListGet { .. }
+        element.node(ctx),
+        Some(PayloadNode::ListGet { .. })
     ));
     assert_eq!(
         list::list_get(ctx, pointers, i, Some(any), None),
@@ -431,8 +431,8 @@ fn a_construction_of_a_values_own_fields_is_the_value() {
         built(length, &misnamed),
     ] {
         assert!(matches!(
-            kept.get(ctx).node,
-            PayloadNode::StructValue { .. }
+            kept.node(ctx),
+            Some(PayloadNode::StructValue { .. })
         ));
     }
 }
@@ -478,6 +478,6 @@ fn a_loaded_store_is_the_stored_value() {
     );
     let application = struct_value::apply(ctx, "get", vec![n], ty);
     let read = memory::load_from_mem(ctx, application).expect("a read builds");
-    assert_eq!(read.get(ctx).ty, named_types::int(ctx));
+    assert_eq!(read.ty(ctx), named_types::int(ctx));
     assert!(memory::load_from_mem(ctx, int(ctx, 2)).is_err());
 }

@@ -12,7 +12,7 @@ builtin.module @main
         pop.store (r7_v1, r8_v3) [] []: <(kgen.simd <Known(1), Known(int32)>, kgen.pointer <kgen.simd <Known(1), Known(int32)>, Known(0)>) -> ()>;
         r0_v4 = pop.load (r6_v2) [] []: <(kgen.pointer <kgen.simd <Known(4), Known(int32)>, Known(0)>) -> (kgen.simd <Known(4), Known(int32)>)> !3;
         r1_v5 = pop.load (r8_v3) [] []: <(kgen.pointer <kgen.simd <Known(1), Known(int32)>, Known(0)>) -> (kgen.simd <Known(1), Known(int32)>)> !4;
-        r2_v6 = kgen.param_constant () [] [value: kgen.param_expr <kgen.simd <Known(1), Known(int)> | Constant(Int(2))>]: <() -> (kgen.simd <Known(1), Known(int)>)> !5;
+        r2_v6 = kgen.param_constant () [] [value: mojito.param <kgen.simd <Known(1), Known(int)> | Constant(Int(2))>]: <() -> (kgen.simd <Known(1), Known(int)>)> !5;
         r3_v7 = pop.simd_insertelement (r0_v4, r1_v5, r2_v6) [] []: <(kgen.simd <Known(4), Known(int32)>, kgen.simd <Known(1), Known(int32)>, kgen.simd <Known(1), Known(int)>) -> (kgen.simd <Known(4), Known(int32)>)> !6;
         r4_v8 = pop.simd_extractelement (r3_v7, r2_v6) [] []: <(kgen.simd <Known(4), Known(int32)>, kgen.simd <Known(1), Known(int)>) -> (kgen.simd <Known(1), Known(int32)>)> !7;
         hlcf.return r0_v4

@@ -97,15 +97,15 @@ impl Specializer<'_> {
         sequence: &ComptimeForSequence,
         bindings: &Bindings,
     ) -> Result<Vec<ParamKey>, MonoError> {
-        let mut iterator = self.header_value(ctx, template, &sequence.initial, bindings)?;
+        let mut iterator = self.header_value(ctx, template, sequence.initial, bindings)?;
         let mut iterators = Vec::new();
         // One set of bindings serves every step, its binder rebound to the
         // step's iterator.
         let mut stepping = bindings.clone();
         loop {
             stepping.values.insert(binder.clone(), iterator);
-            let has_next = self.header_value(ctx, template, &sequence.has_next, &stepping)?;
-            match has_next.get(ctx).node.as_constant() {
+            let has_next = self.header_value(ctx, template, sequence.has_next, &stepping)?;
+            match has_next.value(ctx) {
                 Some(PayloadValue::Bool(false)) => {
                     iterators.push(iterator);
                     return Ok(iterators);
@@ -120,7 +120,7 @@ impl Specializer<'_> {
                 }
             }
             self.spend_unroll_fuel(template)?;
-            let next = self.header_value(ctx, template, &sequence.get_next_iter, &stepping)?;
+            let next = self.header_value(ctx, template, sequence.get_next_iter, &stepping)?;
             iterators.push(std::mem::replace(&mut iterator, next));
         }
     }
@@ -147,17 +147,17 @@ impl Specializer<'_> {
         &mut self,
         ctx: &Context,
         template: &str,
-        expression: &ParamAttr,
+        expression: ParamKey,
         bindings: &Bindings,
     ) -> Result<ParamKey, MonoError> {
-        self.evaluated(ctx, template, expression.0, bindings)?
+        self.evaluated(ctx, template, expression, bindings)?
             .and_then(|value| elaborated_constant(ctx, value))
             .ok_or_else(|| {
                 self.error(
                     Some(template),
                     format!(
                         "comptime for header `{}` is not decided by the instance",
-                        source(ctx, expression.0)
+                        source(ctx, expression)
                     ),
                 )
             })

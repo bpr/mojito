@@ -3786,7 +3786,7 @@ fn converted_compile_time_places(
                 .and_then(|index| bound.arguments.get(index))
                 .filter(|argument| !argument.is_metatype_valued(ctx))
                 .and_then(|argument| argument.as_residual(ctx))
-                .map(|value| AstType(value.get(ctx).ty))
+                .map(|value| AstType(value.ty(ctx)))
                 .filter(|value| {
                     template(*actual) != template(*declared)
                         && template(*value) == template(*declared)

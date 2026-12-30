@@ -1183,7 +1183,7 @@ impl VariantOp {
                 GepIndex::Known(_) => {
                     types.extend(index.known().and_then(|at| alternatives.get(at)));
                 }
-                GepIndex::Expr(expr) => exprs.push(expr.0),
+                GepIndex::Expr(expr) => exprs.push(*expr),
             }
         }
         (types, exprs)

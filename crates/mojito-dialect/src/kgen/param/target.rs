@@ -115,8 +115,8 @@ pub fn target_read(
     target: ParamKey,
     name: ParamKey,
 ) -> Result<ParamKey, ParamError> {
-    let field = name.get(ctx).node.as_constant();
-    if let (Some(target), Some(name)) = (target.get(ctx).node.as_constant(), field) {
+    let field = name.value(ctx);
+    if let (Some(target), Some(name)) = (target.value(ctx), field) {
         return constant_of(ctx, fold_target_read(op, target, name)?);
     }
     let ty: TypeHandle = match (op, field) {
@@ -129,7 +129,7 @@ pub fn target_read(
             return Err(ParamError::TypeMismatch {
                 operation: op.name().to_string(),
                 expected: "a constant '!kgen.string' field name".to_string(),
-                found: spelled(ctx, name.get(ctx).ty),
+                found: spelled(ctx, name.ty(ctx)),
             });
         }
     };
@@ -141,17 +141,16 @@ pub fn target_read(
 /// node, of that type.
 pub fn get_env(ctx: &Context, result: ParamKey, name: ParamKey) -> Result<ParamKey, ParamError> {
     let op = ParamOp::GetEnv;
-    let payload = name.get(ctx);
-    if !isa::<StringType>(ctx, payload.ty) {
+    if !isa::<StringType>(ctx, name.ty(ctx)) {
         return Err(ParamError::TypeMismatch {
             operation: op.name().to_string(),
             expected: "a '!kgen.string' define name".to_string(),
-            found: spelled(ctx, payload.ty),
+            found: spelled(ctx, name.ty(ctx)),
         });
     }
     let ty = lane_type(ctx, op, result)?;
-    let closed = result.get(ctx).node.as_constant().is_some();
-    match payload.node.as_constant() {
+    let closed = result.value(ctx).is_some();
+    match name.value(ctx) {
         Some(PayloadValue::KgenString(name)) if closed => {
             typed_constant(ctx, fold_get_env(ctx, ty, name)?, ty)
         }

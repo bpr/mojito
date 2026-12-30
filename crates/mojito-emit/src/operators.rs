@@ -1693,7 +1693,7 @@ struct ChainRole<'e> {
 /// by a parameter value the elaborator decides.
 enum ArmTest {
     Run(Value),
-    Comptime(mojito_dialect::kgen::param::ParamAttr),
+    Comptime(mojito_dialect::kgen::param::ParamKey),
 }
 
 impl ArmTest {
@@ -1702,9 +1702,7 @@ impl ArmTest {
     fn op(&self, ctx: &mut Context, results: Vec<pliron::r#type::TypeHandle>) -> Ptr<Operation> {
         match self {
             Self::Run(cond) => IfOp::new(ctx, *cond, results, 0).get_operation(),
-            Self::Comptime(value) => {
-                ComptimeIfOp::new(ctx, results, vec![value.clone()]).get_operation()
-            }
+            Self::Comptime(value) => ComptimeIfOp::new(ctx, results, &[*value]).get_operation(),
         }
     }
 

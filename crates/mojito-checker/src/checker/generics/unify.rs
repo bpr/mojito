@@ -458,7 +458,7 @@ impl ValueSolver<'_, '_> {
     /// Solve the arguments of one function's application from another's
     /// ([`solve_applied_args`]), when neither is a constant.
     fn applied(&mut self, pattern: ParamKey, actual: ParamKey) {
-        let constant = |key: ParamKey| key.get(self.ctx).node.as_constant().is_some();
+        let constant = |key: ParamKey| key.value(self.ctx).is_some();
         if !constant(pattern) && !constant(actual) {
             solve_applied_args(self.ctx, pattern, actual, self.out);
         }

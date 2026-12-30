@@ -13,11 +13,12 @@ use pliron::r#type::TypeHandle;
 
 use super::super::value::{PayloadCell, PayloadLane, PayloadMemory, PayloadValueField, Wide};
 use super::super::{
-    ParamKey, ParamPayload, PayloadField, PayloadNode, PayloadPackPredicate, PayloadPackQuery,
-    PayloadReflect, PayloadTypeName, TrivialLifecycle, boolean, comparison, domain, generator,
-    list, memory, operator, proposition, scalar, struct_value, target, type_value, value,
+    ParamKey, PayloadField, PayloadPackPredicate, PayloadPackQuery, PayloadReflect,
+    PayloadTypeName, TrivialLifecycle, boolean, comparison, domain, generator, list, memory,
+    operator, proposition, scalar, struct_value, target, type_value, value,
 };
 use crate::display::source;
+use crate::kgen::param::attrs::ParamIndexRefAttr;
 use crate::kgen::param::error::ParamError;
 use crate::kgen::param::param_op::ParamOp;
 use crate::kgen::param::target::{CompileTimeDefines, LayoutQuery, with_compile_time_defines};
@@ -116,9 +117,7 @@ fn stored(ctx: &Context, ty: TypeHandle) -> TypeHandle {
 
 /// The index a tabulation's element reads.
 fn tabulate_index(ctx: &Context) -> ParamKey {
-    let ty = named_types::int(ctx);
-    let node = PayloadNode::IndexRef { depth: 0, index: 0 };
-    ParamKey::new(ctx, ParamPayload { ty, node })
+    ParamIndexRefAttr::get(ctx, 0, 0, named_types::int(ctx))
 }
 
 fn op(ctx: &Context, op: ParamOp, operands: &[ParamKey]) -> ParamKey {
@@ -696,7 +695,7 @@ fn strings_dtypes_targets_and_memory() {
     table.section("memory");
     let n = param(ctx, 4, "n", named_types::int(ctx));
     let stored = op(ctx, ParamOp::StoreToMem, &[n]);
-    let reference = param(ctx, 5, "r", stored.get(ctx).ty);
+    let reference = param(ctx, 5, "r", stored.ty(ctx));
     for operand in [n, int(ctx, 5), dtype] {
         table.operator(ParamOp::StoreToMem, &[operand]);
     }
@@ -1121,7 +1120,7 @@ fn struct_values_and_generators() {
 fn domains() {
     let ctx = &registered_context();
     let mut text = String::new();
-    let mut types: Vec<_> = values(ctx).iter().map(|value| value.get(ctx).ty).collect();
+    let mut types: Vec<_> = values(ctx).iter().map(|value| value.ty(ctx)).collect();
     types.extend(vectors(ctx));
     types.extend([
         storage(ctx, Dtype::Bool, 1),

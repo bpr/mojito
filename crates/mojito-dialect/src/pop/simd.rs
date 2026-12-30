@@ -38,7 +38,7 @@ use crate::effects::{Effects, MemoryEffectsInterface, side_effects};
 use crate::fold::{FoldAdaptor, FoldInterface, FoldResult, rules};
 use crate::hlcf::interfaces::op_name;
 use crate::hlcf::ops::new_op;
-use crate::kgen::param::ParamAttr;
+use crate::kgen::param::ParamKey;
 use crate::kgen::param::domain::{known, storage};
 use crate::kgen::param::order::same_type;
 use crate::kgen::param::value::PayloadValue;
@@ -48,7 +48,7 @@ use crate::mojito::IndexType;
 use crate::types::{PayloadDtype, dyn_cast, isa};
 
 pliron::dict_key!(
-    /// The key of a `pop.simd_shuffle`'s lane mask, a `kgen.param_expr`
+    /// The key of a `pop.simd_shuffle`'s lane mask, a parameter expression
     /// typed `!pop.array`.
     ATTR_KEY_MASK,
     "mask"
@@ -246,24 +246,26 @@ impl ShuffleOp {
         ctx: &mut Context,
         lhs: Value,
         rhs: Value,
-        mask: ParamAttr,
+        mask: ParamKey,
         result: TypeHandle,
     ) -> Self {
         let op: Self = new_op(ctx, vec![result], vec![lhs, rhs], 0);
-        op.get_operation()
-            .deref_mut(ctx)
-            .attributes
-            .set(ATTR_KEY_MASK.clone(), mask);
+        let operation = op.get_operation();
+        mask.hold(
+            ctx,
+            &mut operation.deref_mut(ctx).attributes,
+            &ATTR_KEY_MASK,
+        );
         op
     }
 
     /// The lane mask.
-    pub fn mask(&self, ctx: &Context) -> Option<ParamAttr> {
-        self.get_operation()
-            .deref(ctx)
-            .attributes
-            .get::<ParamAttr>(&ATTR_KEY_MASK)
-            .cloned()
+    pub fn mask(&self, ctx: &Context) -> Option<ParamKey> {
+        ParamKey::held(
+            ctx,
+            &self.get_operation().deref(ctx).attributes,
+            &ATTR_KEY_MASK,
+        )
     }
 }
 
@@ -292,7 +294,7 @@ impl Verify for ShuffleOp {
         let Some(mask) = self.mask(ctx) else {
             return verify_err!(self.loc(ctx), "`pop.simd_shuffle` carries its `mask`");
         };
-        let mask_ty = mask.payload(ctx).ty;
+        let mask_ty = mask.ty(ctx);
         if !isa::<ArrayType>(ctx, mask_ty) {
             return verify_err!(
                 self.loc(ctx),
@@ -306,7 +308,7 @@ impl Verify for ShuffleOp {
                 "`pop.simd_shuffle` expected result dtype to match operand dtypes"
             );
         }
-        let Some(lanes) = known_lanes(ctx, &mask) else {
+        let Some(lanes) = known_lanes(ctx, mask) else {
             return Ok(());
         };
         if let SimdWidthSlot::Known(width) = result.width
@@ -510,17 +512,17 @@ impl Verify for InsertElementOp {
 /// The mask of the known lanes `lanes`: upstream's constant `!pop.array<n,
 /// index>` of them. A template's mask is its own expression, which each
 /// instance closes to one.
-pub fn known_mask(ctx: &Context, lanes: &[usize]) -> ParamAttr {
+pub fn known_mask(ctx: &Context, lanes: &[usize]) -> ParamKey {
     let element: TypeHandle = IndexType::get(ctx).into();
     let ty = ArrayType::get(ctx, ArraySizeSlot::Known(lanes.len() as u64), element);
     let elements = (lanes.iter())
         .map(|lane| PayloadValue::Index(i64::try_from(*lane).unwrap_or(i64::MAX)))
         .collect();
-    ParamAttr::constant(ctx, ty.into(), PayloadValue::PopArray { element, elements })
+    ParamKey::constant(ctx, ty.into(), PayloadValue::PopArray { element, elements })
 }
 
 /// The lanes of a known mask: a constant `!pop.array` of `index` lanes.
-pub fn known_lanes(ctx: &Context, attr: &ParamAttr) -> Option<Vec<usize>> {
+pub fn known_lanes(ctx: &Context, attr: ParamKey) -> Option<Vec<usize>> {
     match attr.value(ctx)? {
         PayloadValue::PopArray { elements, .. } => elements
             .iter()

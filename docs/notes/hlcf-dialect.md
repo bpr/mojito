@@ -966,16 +966,24 @@ by reference (§Module and functions).
 
 ## Parameter attribute
 
-R3046 landed `kgen.param_expr` (`crates/mojito-dialect/src/kgen/param.rs`):
+R3046 landed the attribute as one class, `kgen.param_expr`. R3587 (W7.22) made
+it an interface over a class per kind
+(`crates/mojito-dialect/src/kgen/attr_interfaces.rs`):
 
-1. **One uniqued attribute over one payload.** `ParamAttr` holds a
-   `ParamKey`, Pliron 0.20.0's `Uniqued<ParamPayload>`, since Pliron
-   attributes are boxed values, not uniqued as MLIR's are. Children are
-   keys, so equal subexpressions share one payload; constant values are
-   inline `PayloadValue` trees inside a uniqued constant node.
-   - Upstream has one `KGEN_ExprAttr` class per node kind. Each
-     `PayloadNode` variant documents the class it stands for. The classes
-     arrive as their own attributes in R3587 (W7.22).
+1. **A class per kind behind one interface.** A parameter expression is a
+   Pliron attribute that implements `ParameterAttr`, upstream's interface of
+   the same name. `ParamKey`, Pliron 0.20.0's `Uniqued<AttrObj>`, is the handle
+   of any of them, since Pliron attributes are boxed values, not uniqued as
+   MLIR's are. Children are keys, so equal subexpressions share one attribute.
+   - An op's dictionary holds the class's attribute, and `ParamKey::held` reads
+     it as a handle.
+   - The leaves have their classes: `kgen.param_decl_ref`
+     (`#kgen.param.decl.ref`), `kgen.param_index_ref`
+     (`#kgen.param.index.ref`), `kgen.unknown`, and the gap `mojito.hole`
+     (R3796), an unknown with a token that keeps it equal to no other.
+   - Every other kind is a `PayloadNode` variant in one class,
+     `mojito.param`, whose documentation names the class it stands for. R3786
+     to R3795 give each its own.
    - `CloneIntoContext`, `StableHash`, `Printable`, and `Parsable` are
      Pliron derives; nothing is hand-cloned as A1's `clone_param` was.
 2. **Identity is finer than `ParamExpr` equality.** A struct value's
@@ -1061,7 +1069,7 @@ Notes:
   bounds, which Mojito's decl-ref meta-type (`MetaTy::Type`) does not
   carry as upstream's `!lit.trait<…>` does.
 - **Identity is exact.** Each type holds every field its kind holds, and
-  its slots are `kgen.param_expr` keys, so a binder's and a construction's
+  its slots are expression keys, so a binder's and a construction's
   spellings are kept: two binders equal by `ParamRef` but spelled apart are
   two types.
 
@@ -1104,7 +1112,7 @@ Each `ParamDecl` gives:
 
 - an input type: a value binder's declared type, a type binder's
   `!lit.trait<bounds>`, and an origin binder's `!lit.origin<m>` (a `Bool`
-  binder's `mut` as the `kgen.param_expr` key of its read) or
+  binder's `mut` as the key of its read) or
   `!lit.origin.set`;
 - a pog: its name; passing kind `inferred` for an infer-only binder, `kw`
   for a keyword-only one, `pos_or_kw` otherwise; `pack_vararg` for a type
@@ -1169,7 +1177,7 @@ Notes:
 - **A reference's mutability is its origin's type.** `lit.ref` and
   `lit.ref_pack` hold a `TypedOrigin`, the origin key with its
   `!lit.origin<m>`: `Immutable` and `Mutable` are `Known`, and a `Bool`
-  binder's `mut` is the `kgen.param_expr` key of its read
+  binder's `mut` is the key of its read
   (`Mutability::mut_argument`). Export refuses a symbolic type reading no
   binder.
 - **Only some nodes are typed.** Upstream types every origin attribute;
@@ -1321,7 +1329,7 @@ generators.
 |---|---|---|
 | `lit.struct_decl` | `LIT_StructDeclOp` | `sym_name` (legalized) and `mojito_symbol`; `params`, the parameter declarations as a `!kgen.generator` over `kgen.none`; `canonicalTrait`, the `!lit.trait` of the declared conformances in order; `convention` (`lit.type_convention<RegisterPassable>` or `<MemoryOnly>`); `transparentWrapper`; `linearTypeErrorMsg`, the explicit-destroy message; `mojito_struct_decl` |
 | `lit.struct_field` | `LIT_StructFieldOp` | `name`, `type` |
-| `lit.alias_decl` | `LIT_AliasDeclOp` | `paramDecl` (`#kgen.param_decl`, the member's spelling and meta-type) and `value`: a type for an associated type, a `kgen.param_expr` for an associated value |
+| `lit.alias_decl` | `LIT_AliasDeclOp` | `paramDecl` (`#kgen.param_decl`, the member's spelling and meta-type) and `value`: a type for an associated type, a parameter expression for an associated value |
 | `kgen.conformance` | `KGEN_ConformanceOp` | `traitSymbol`, and `constraint` when MIR synthesized an answer for the trait; its body the witnesses |
 | `kgen.witness` | `KGEN_WitnessOp` | `mojito_symbol`, the requirement's dispatch symbol, and `value`, the member's symbol |
 
@@ -1393,7 +1401,7 @@ tree analysis (`hlcf::control_flow_tree`).
 | `hlcf.if` | `HLCF_IfOp` | `if` | 0 `then`, 1 `else`, then per elif its condition and its `then` | — |
 | `hlcf.loop` | `HLCF_LoopOp` | `loop` | 0 `body` | `label` |
 | `hlcf.match` | `HLCF_MatchOp` | `match` | 0 `else`, then each case | — |
-| `hlcf.comptime_if` | `HLCF_ComptimeIfOp` | `comptime.if` | each arm, then `else` | `conds` (`kgen.param_expr`s) |
+| `hlcf.comptime_if` | `HLCF_ComptimeIfOp` | `comptime.if` | each arm, then `else` | `conds` (parameter expressions) |
 | `hlcf.comptime_for` | `HLCF_ComptimeForOp` | `comptime.for` | 0 `body`, 1 `else` | `initial`, `hasNext`, `getNextIter`, `paramDecl` (`kgen.param_decl`), `mojito_next_value` |
 | `lit.try` | `LIT_TryOp` | `try` | 0 `try`, 1 `else`, 2 `finally`, then each `except` | `label` (`try<N>`), `mojito_try_error_slots` |
 | `hlcf.yield`, `hlcf.if_elifcond_yield`, `hlcf.break`, `hlcf.continue`, `hlcf.match_next`, `hlcf.match_complete`, `hlcf.comptime_yield`, `hlcf.comptime_for_break`, `hlcf.comptime_for_continue`, `hlcf.unreachable` | the `HLCF_` terminators | the terminators of the same names | — | `label` on `break` and `continue` |
@@ -1504,7 +1512,7 @@ R3052 landed MIR's calls (`crates/mojito-dialect`: `kgen::call`,
   It runs for each of the three ops.
 - **`mojito.call`** holds the receiver type, the spread position, and
   the parameter arguments (name, whether a register holds the value, and
-  the `kgen.param_expr`). `mojito.call_indirect` holds the resolved
+  the parameter expression). `mojito.call_indirect` holds the resolved
   symbol, the parameter declarations as a `!kgen.generator`, the
   instantiated arguments and `!kgen.func`, the spread, and the parameter
   arguments. `mojito.method_call` holds the method, the resolved symbol,
@@ -1622,7 +1630,7 @@ R3053 landed MIR's constant family (`crates/mojito-dialect`:
 
 | Op | Upstream | MIR | Attributes |
 |---|---|---|---|
-| `kgen.param_constant` | `KGEN_ParamConstantOp` | `const` | `value`, a `kgen.param_expr` or `interp.uninitmem` typed as the result; `mojito_const_form` where needed |
+| `kgen.param_constant` | `KGEN_ParamConstantOp` | `const` | `value`, a parameter expression or `interp.uninitmem` typed as the result; `mojito_const_form` where needed |
 | `kgen.is_run_in_comptime_interpreter` | `KGEN_IsRunInComptimeInterpreterOp` | `is_run_in_comptime_interpreter` | — |
 | `kgen.source_loc` | `KGEN_SourceLocOp` | `kgen.source_loc` | `inlineCount`, a constant as `value` is (closed ones typed `index`); `mojito_source_sites`; `mojito_inlined_frames`; `mojito_inline_count_form` where needed |
 | `mojito.store_to_mem` | none: `#interp.store_to_mem` is an attribute | `store_to_mem` | — |
@@ -1665,12 +1673,12 @@ and `tests/dialect_verifier/mojito/{store_to_mem,literal_materialize}_*`:
 
 | Rule | Op | Check |
 |---|---|---|
-| P1 | `kgen.param_constant` | the value is a `kgen.param_expr` or an `interp.uninitmem` |
+| P1 | `kgen.param_constant` | the value is a parameter expression or an `interp.uninitmem` |
 | P2 | `kgen.param_constant` | the value's type is the result's (`verifyParamValueOp`) |
 | P3 | `kgen.param_constant` | a `!kgen.string` value is read at `!kgen.string`, an `index` at `index`, a generator at a `!kgen.generator` |
 | P4 | `kgen.param_constant` | a `NameList` form's meta-type is a compile-time string list (a `!kgen.param_list<!kgen.string>`, or a `mojito.meta_tuple` of `StringLiteral`s or `!kgen.string`s), read at an `Array[T, n]` |
 | C1 | `kgen.is_run_in_comptime_interpreter` | the result is a condition: `!kgen.scalar<bool>`, or `Bool` (R3079) |
-| L1 | `kgen.source_loc` | the `inlineCount` is a `kgen.param_expr` |
+| L1 | `kgen.source_loc` | the `inlineCount` is a parameter expression |
 | L2 | `kgen.source_loc` | the `inlineCount` is an `index`, or an `Int` expression |
 | L3 | `kgen.source_loc` | the op carries its call sites |
 | L4 | `kgen.source_loc` | the result is `Tuple[index, index, !kgen.string]`, by its template's name or a concrete instance's |
@@ -1735,11 +1743,11 @@ identifier, so an upstream mnemonic's inner `.` is `_`.
 | `pop.stack_alloc_lifetime_end` | `POP_StackAllocLifetimeEndOp` | `pop.stack_alloc.lifetime.end` | — |
 | `pop.load` | `POP_LoadOp` | `pop.load` | — |
 | `pop.store` | `POP_StoreOp` | `pop.store` | — |
-| `kgen.struct_gep` | `KGEN_StructGEPOp` | `kgen.struct.gep` | `index`: an integer, or a `kgen.param_expr` a template's instance closes |
+| `kgen.struct_gep` | `KGEN_StructGEPOp` | `kgen.struct.gep` | `index`: an integer, or a parameter expression a template's instance closes |
 | `pop.array_gep` | `POP_ArrayGEPOp` | `array.gep` | — |
 | `pop.pointer_bitcast` | `POP_PointerBitcastOp` | `pointer.bitcast` | — |
 | `pop.global_constant` | `POP_GlobalConstantOp` | `pop.global_constant` | `value`: a constant op's typed attribute at the result's element, its `Const` form in the `mojito.const_form` gap; no `alignment`, which MIR never sets (R3200) |
-| `pop.variant_bitcast` | `POP_VariantBitcastOp` | `pop.variant.bitcast` | `index`: an integer, or a `kgen.param_expr` a template's instance closes, as `kgen.struct_gep`'s (R3201) |
+| `pop.variant_bitcast` | `POP_VariantBitcastOp` | `pop.variant.bitcast` | `index`: an integer, or a parameter expression a template's instance closes, as `kgen.struct_gep`'s (R3201) |
 | `pop.variant_discr_gep` | `POP_VariantDiscrGEPOp` | `pop.variant.discr_gep` | — (R3201) |
 | `lit.ref_to_pointer` | `LIT_RefToPointerOp` | `pointer.convert` from a `!lit.ref` to the `!kgen.pointer` it is | — |
 | `mojito.pointer_convert` | none: upstream's `Pointer` is a one-field struct, and `LowerLIT` makes a reference its pointer | every other `pointer.convert` | — |
@@ -1899,7 +1907,7 @@ R3055 landed MIR's aggregate family (`crates/mojito-dialect`:
 | Op | Upstream | MIR | Attributes |
 |---|---|---|---|
 | `kgen.struct_create` | `KGEN_StructCreateOp` | `struct.create` | — |
-| `kgen.struct_extract` | `KGEN_StructExtractOp` | `struct.extract` | `index`: a constant typed `index`, or a `kgen.param_expr`; `mojito_index_form` |
+| `kgen.struct_extract` | `KGEN_StructExtractOp` | `struct.extract` | `index`: a constant typed `index`, or a parameter expression; `mojito_index_form` |
 | `kgen.struct_concat` | `KGEN_StructConcatOp` | `kgen.struct.concat` | — |
 | `kgen.struct_load_indirect` | `KGEN_StructLoadIndirectOp` | `kgen.struct.load_indirect` | — |
 | `mojito.field_get` | none: upstream extracts the lowered struct's field by index, or loads it through a `kgen.struct.gep` | `field.get` | `field`, the field's name |
@@ -1941,7 +1949,7 @@ refused case, `tests/dialect_verifier/kgen/struct_*` and
 | SC6 | `kgen.struct_create` | an application's operands are counted alone, as MIR's are |
 | SC7 | `kgen.struct_create` | the struct is one the module declares or else one its linked package declares, judged by SC4 and SC5 against that declaration |
 | SE1 | `kgen.struct_extract` | the operand is a `!kgen.struct` or a `!lit.ref_pack` |
-| SE2 | `kgen.struct_extract` | the op carries a `kgen.param_expr` `index` |
+| SE2 | `kgen.struct_extract` | the op carries a parameter expression `index` |
 | SE3 | `kgen.struct_extract` | the index is an `index` (or MIR's `Int`) (`AttrOfType<Index>`) |
 | SE4 | `kgen.struct_extract` | a known index into a closed struct is in bounds |
 | SE5 | `kgen.struct_extract` | and yields that element |
@@ -1998,7 +2006,7 @@ are identifiers.
 
 | Op | Upstream | MIR | Attributes |
 |---|---|---|---|
-| `pop.add`, `pop.sub`, `pop.mul` | `POP_AddOp`, … | `binary + - *` | `fastmathFlags`, a `kgen.param_expr`; `mojito_fastmath_form` |
+| `pop.add`, `pop.sub`, `pop.mul` | `POP_AddOp`, … | `binary + - *` | `fastmathFlags`, a parameter expression; `mojito_fastmath_form` |
 | `pop.div`, `pop.floordiv`, `pop.shl`, `pop.shr`, `pop.simd_and`, `pop.simd_or`, `pop.simd_xor` | `POP_DivOp`, … | `binary / // << >> & \| ^` | — |
 | `pop.cmp` | `POP_CmpOp` | `binary == != < <= > >=` | `pred`, a `#kgen.cmp_pred` |
 | `pop.neg` | `POP_NegOp` | `unary -` | — |
@@ -2214,7 +2222,7 @@ upstream op of its name, so the family has no gap op.
 |---|---|---|---|
 | `pop.array_create` | `POP_ArrayCreateOp` | `array.create` | — |
 | `pop.array_repeat` | `POP_ArrayRepeatOp` | `array.repeat` | — |
-| `pop.array_get` | `POP_ArrayGetOp` | `array.get` | `index`: a constant typed `index`, or a `kgen.param_expr`; `mojito_index_form` |
+| `pop.array_get` | `POP_ArrayGetOp` | `array.get` | `index`: a constant typed `index`, or a parameter expression; `mojito_index_form` |
 | `pop.array_replace` | `POP_ArrayReplaceOp` | `array.replace` | `index`, as `pop.array_get`'s; `mojito_index_form` |
 
 - **Operands.** A replace's are upstream's order, the value then the
@@ -2244,13 +2252,13 @@ it, as MIR's `verify_array_op` judges one. Each rule has a refused case,
 | AR2 | `pop.array_repeat` | it has an operand unless the array has no element |
 | AR3 | `pop.array_repeat` | each operand is the element (`ArrayElementType`) |
 | AG1 | `pop.array_get` | the operand is a `!pop.array` |
-| AG2 | `pop.array_get` | the op carries a `kgen.param_expr` `index` |
+| AG2 | `pop.array_get` | the op carries a parameter expression `index` |
 | AG3 | `pop.array_get` | the index is an `index` (or MIR's `Int`) (`AttrOfType<Index>`) |
 | AG4 | `pop.array_get` | a known index into a known size is in bounds, not below zero |
 | AG5 | `pop.array_get` | the result is the element (`ArrayElementType`) |
 | AP1 | `pop.array_replace` | operand 1 is a `!pop.array` |
 | AP2 | `pop.array_replace` | the result is its array's type (`AllTypesMatch`) |
-| AP3 | `pop.array_replace` | the op carries a `kgen.param_expr` `index` |
+| AP3 | `pop.array_replace` | the op carries a parameter expression `index` |
 | AP4 | `pop.array_replace` | a known index into a known size is in bounds |
 | AP5 | `pop.array_replace` | the value is the element (`ArrayElementType`) |
 
@@ -2310,9 +2318,9 @@ Each rule has a refused case, `tests/dialect_verifier/kgen/{rebind,param_assert}
 | Rule | Op | Check |
 |---|---|---|
 | — | `kgen.rebind` | one operand and one result |
-| PA1 | `kgen.param_assert` | it carries a `kgen.param_expr` `cond` |
+| PA1 | `kgen.param_assert` | it carries a parameter expression `cond` |
 | PA2 | `kgen.param_assert` | the `cond` is a `!kgen.scalar<bool>` (or MIR's `Bool`) (`AttrOfType<BoolScalar>`) |
-| PA3 | `kgen.param_assert` | a `message` is a `kgen.param_expr` typed `!kgen.string`, or a `StaticString` or `String` gap (`AttrOfType<KGEN_StringType>`) |
+| PA3 | `kgen.param_assert` | a `message` is a parameter expression typed `!kgen.string`, or a `StaticString` or `String` gap (`AttrOfType<KGEN_StringType>`) |
 
 `dialect_census --calls`, its registered parts now holding the
 compile-time ops, round-tripped every compile-time op of the corpus but
@@ -2352,7 +2360,7 @@ the family has no gap op.
 | `pop.simd_splat` | `POP_SIMDSplatOp` | `simd.make` of one element | — |
 | `pop.cast` | `POP_CastOp` | `simd.cast` | `fastmathFlags`, as a lane op's; `mojito_fastmath_form` |
 | `pop.bitcast` | `POP_BitcastOp` | `simd.bitcast` | — |
-| `pop.simd_shuffle` | `POP_SIMDShuffleOp` | `simd.shuffle` of two operands | `mask`: a constant `!pop.array<n, index>` of its lanes, or a template's `kgen.param_expr` |
+| `pop.simd_shuffle` | `POP_SIMDShuffleOp` | `simd.shuffle` of two operands | `mask`: a constant `!pop.array<n, index>` of its lanes, or a template's parameter expression |
 | `pop.simd_select` | `POP_SIMDSelectOp` | `simd.select` | — |
 | `pop.simd_extractelement` | `POP_SIMDExtractElementOp` | `simd.extract` | — |
 | `pop.simd_insertelement` | `POP_SIMDInsertElementOp` | `simd.insert` | — |
@@ -2457,7 +2465,7 @@ the registry refuses only the forms it never holds.
 | `pop.call_llvm_intrinsic` | `POP_CallLLVMIntrinsicOp` | `llvm.intrinsic` | `intrin`; `hasSideEffects`; `expandPackOperandIdx`, MIR's `spread` |
 
 - **Orderings.** A closed ordering is upstream's
-  `#pop.atomic_ordering<…>`, and a template's is its `kgen.param_expr`
+  `#pop.atomic_ordering<…>`, and a template's is its parameter expression
   over `Ordering.__mlir_attr()`, typed `!kgen.deferred`, which the
   elaborator closes per instance. Every corpus atomic in
   `elaborated_mir` spells its ordering and scope as an expression.

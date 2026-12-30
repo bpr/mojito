@@ -5,7 +5,6 @@
 
 use pliron::context::Context;
 use pliron::r#type::TypeHandle;
-use pliron::uniqued_any::Uniqued;
 
 use super::binder::CONTRACT_BINDER_OWNER;
 use super::domain::{is_type, spellable_type, spelled, value_type};
@@ -14,7 +13,7 @@ use super::order::same_type;
 use super::renaming::{Renamed, Renaming, positional_name};
 use super::type_value::{resolve, type_member};
 use super::value::{PayloadValue, constant, constant_of, is_symbolic, spelled_value};
-use super::{ParamKey, ParamPayload, PayloadNode, PayloadSlot};
+use super::{ParamKey, PayloadNode, PayloadSlot};
 use crate::kgen::constraint::condition_and_message;
 use crate::kgen::parameter_evaluation_context::Evaluation;
 use crate::kgen::parameter_evaluator::{
@@ -25,6 +24,7 @@ use crate::kgen::pog::{ConstraintOwner, DeclExtra, PassingKind, PogDefault, PogL
 use crate::kgen::types::{FuncType, GeneratorType};
 use crate::kgen::utils::is_elaborated_parametric;
 use crate::lit::types::TraitType;
+use crate::mojito::param::ParamNodeAttr;
 use crate::type_facts::{erase_origins, literal_materializes_to};
 use crate::types::{PayloadOriginKind, PayloadTyArg, dyn_cast, isa};
 
@@ -46,14 +46,13 @@ pub fn bind_params(
     args: &[PayloadSlot],
     context: Evaluation<'_>,
 ) -> Result<ParamKey, ParamError> {
-    let payload = generator.get(ctx);
     let mismatch = |expected: String, found: String| ParamError::TypeMismatch {
         operation: "parameter binding".to_string(),
         expected,
         found,
     };
-    let Some(ty) = signature_of(ctx, payload.ty) else {
-        let found = spelled(ctx, payload.ty);
+    let Some(ty) = signature_of(ctx, generator.ty(ctx)) else {
+        let found = spelled(ctx, generator.ty(ctx));
         return Err(mismatch("a generator".to_string(), found));
     };
     let arity = || format!("{} argument(s)", ty.decls.len());
@@ -87,10 +86,11 @@ pub fn bind_params(
         let bound = bindings.rebound_type(ctx, yielded(ctx, ty.body)?)?;
         outside_one_signature(ctx, bound)
     };
-    match (&payload.node, &complete) {
-        (PayloadNode::Constant(PayloadValue::FuncSymbol { symbol, arguments }), Some(complete))
-            if function && arguments.is_empty() && closed =>
-        {
+    match (generator.node(ctx), &complete) {
+        (
+            Some(PayloadNode::Constant(PayloadValue::FuncSymbol { symbol, arguments })),
+            Some(complete),
+        ) if function && arguments.is_empty() && closed => {
             let specialized = PayloadValue::FuncSymbol {
                 symbol: symbol.clone(),
                 arguments: complete.iter().map(|arg| argument(ctx, *arg)).collect(),
@@ -102,7 +102,7 @@ pub fn bind_params(
                 Ok(constant(ctx, instance, specialized))
             };
         }
-        (PayloadNode::Constant(PayloadValue::Generator { ty: own, body }), _) => {
+        (Some(PayloadNode::Constant(PayloadValue::Generator { ty: own, body })), _) => {
             // The body names the value's own binders, where the type of the
             // value declares the positional ones.
             let Some(own) = signature_of(ctx, *own) else {
@@ -123,21 +123,21 @@ pub fn bind_params(
             }
         }
         (
-            PayloadNode::TypeMember {
+            Some(PayloadNode::TypeMember {
                 subject,
                 name,
                 args: applied,
-            },
+            }),
             Some(complete),
         ) if applied.is_empty() => {
             let result = value_type(ctx, applied_type()?);
             return Ok(type_member(ctx, *subject, name, complete.clone(), result));
         }
         (
-            PayloadNode::BindParams {
+            Some(PayloadNode::BindParams {
                 generator: inner,
                 args: bound,
-            },
+            }),
             _,
         ) => {
             // A bound slot may read an open one (`D[_]` over `D[a: Int, b:
@@ -151,7 +151,7 @@ pub fn bind_params(
                     PayloadSlot::Bound(_) => PayloadSlot::Unbound,
                 })
                 .collect();
-            let fresh = signature_of(ctx, inner.get(ctx).ty)
+            let fresh = signature_of(ctx, inner.ty(ctx))
                 .map_or_default(|inner| self::bindings(ctx, &inner.decls, &filled, context));
             let merged = bound
                 .iter()
@@ -176,7 +176,7 @@ pub fn bind_params(
         generator,
         args: args.to_vec(),
     };
-    Ok(Uniqued::new(ctx, ParamPayload { ty, node }))
+    Ok(ParamNodeAttr::get(ctx, ty, node))
 }
 
 /// The constant generator over the parameters `list` declares whose body is
@@ -187,7 +187,7 @@ pub fn generator_constant(
     list: &GeneratorType,
     body: ParamKey,
 ) -> Result<ParamKey, ParamError> {
-    let yielded = spellable_type(ctx, body.get(ctx).ty)
+    let yielded = spellable_type(ctx, body.ty(ctx))
         .unwrap_or_else(|| TraitType::get(ctx, vec!["AnyType".to_string()]).into());
     let ty = GeneratorType {
         body: body_of(ctx, yielded)?,
@@ -380,38 +380,22 @@ pub fn is_closed_application(ctx: &Context, key: ParamKey) -> bool {
 /// Whether `key` resolves nothing more at an instance: no parameter, index,
 /// or hole occurs in it, nor in a type it holds.
 pub fn names_no_parameter(ctx: &Context, key: ParamKey) -> bool {
-    match &key.get(ctx).node {
-        PayloadNode::DeclRef(_)
-        | PayloadNode::IndexRef { .. }
-        | PayloadNode::Hole { .. }
-        | PayloadNode::Unsolved => false,
-        PayloadNode::TypeShape(ty) => !is_elaborated_parametric(ctx, *ty),
-        node => node
-            .operands()
-            .iter()
-            .all(|part| names_no_parameter(ctx, *part)),
+    match key.node(ctx) {
+        Some(PayloadNode::TypeShape(ty)) => !is_elaborated_parametric(ctx, *ty),
+        Some(node) => (node.operands().iter()).all(|part| names_no_parameter(ctx, *part)),
+        None => is_closed(ctx, key),
     }
 }
 
 /// Whether no parameter, index, or hole occurs in `key`.
 pub fn is_closed(ctx: &Context, key: ParamKey) -> bool {
-    let node = &key.get(ctx).node;
-    !matches!(
-        node,
-        PayloadNode::DeclRef(_)
-            | PayloadNode::IndexRef { .. }
-            | PayloadNode::Hole { .. }
-            | PayloadNode::Unsolved
-            | PayloadNode::TypeShape(_)
-            | PayloadNode::PackQuery { .. }
-    ) && node.operands().iter().all(|part| is_closed(ctx, *part))
+    key.expression(ctx).is_closed(ctx)
 }
 
 /// Whether `key`, or an operand below it, applies a function.
 pub fn applies(ctx: &Context, key: ParamKey) -> bool {
-    let node = &key.get(ctx).node;
-    matches!(node, PayloadNode::Apply { .. })
-        || node.operands().iter().any(|part| applies(ctx, *part))
+    matches!(key.node(ctx), Some(PayloadNode::Apply { .. }))
+        || (key.operands(ctx).iter()).any(|part| applies(ctx, *part))
 }
 
 /// The declarations of `decls` bound to `args`, an unbound one left open.
@@ -430,9 +414,9 @@ fn bindings<'c>(
         let (owner, slot) = decl.id();
         bindings.set_decl_binding(owner, slot, value);
         if let DeclExtra::Origin { origin, .. } = decl
-            && let PayloadNode::Origin(value) = value.get(ctx).node
+            && let Some(PayloadNode::Origin(value)) = value.node(ctx)
         {
-            bindings.set_origin_binding(*origin, value);
+            bindings.set_origin_binding(*origin, *value);
         }
     }
     bindings
@@ -470,13 +454,12 @@ fn unbound(signature: &GeneratorType, args: &[PayloadSlot]) -> GeneratorType {
 
 /// The parameter argument `value` is in a function symbol's bracket.
 fn argument(ctx: &Context, value: ParamKey) -> PayloadTyArg {
-    let payload = value.get(ctx);
-    match &payload.node {
-        PayloadNode::Origin(origin) => PayloadTyArg::Origin {
+    match value.node(ctx) {
+        Some(PayloadNode::Origin(origin)) => PayloadTyArg::Origin {
             origin: *origin,
             kind: PayloadOriginKind::Origin,
         },
-        _ if is_type(ctx, payload.ty) => PayloadTyArg::Ty(resolve(ctx, value)),
+        _ if is_type(ctx, value.ty(ctx)) => PayloadTyArg::Ty(resolve(ctx, value)),
         _ => PayloadTyArg::Val(value),
     }
 }

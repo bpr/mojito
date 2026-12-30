@@ -104,7 +104,7 @@ fn compiler_driver_runs_the_authoritative_pipeline() {
         .expect("the program's module");
     assert!(program.checked().expressions().iter().any(|expression| {
         matches!(&expression.op, CheckedOp::ParamConstant { value, .. }
-            if matches!(value.key().get(&ctx).node.as_constant(),
+            if matches!(value.key().value(&ctx),
                 Some(PayloadValue::IntLiteral(digits)) if digits == "5"))
     }));
 }

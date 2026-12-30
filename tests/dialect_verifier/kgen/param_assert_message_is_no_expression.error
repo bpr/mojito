@@ -1,2 +1,2 @@
 Compilation error: verification failed.
-`kgen.param_assert`'s `message` is a `kgen.param_expr`
+`kgen.param_assert`'s `message` is a parameter expression

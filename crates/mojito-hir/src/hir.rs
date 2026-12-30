@@ -688,7 +688,7 @@ impl Lower<'_> {
                 let ty = node.place_ty?;
                 let base_ty = place.ty;
                 place.projections.push(HirPlaceProjection {
-                    kind: HirPlaceProjectionKind::Variant(index.clone()),
+                    kind: HirPlaceProjectionKind::Variant(*index),
                     base_ty,
                     ty,
                 });

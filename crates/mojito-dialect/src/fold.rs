@@ -26,7 +26,7 @@ use crate::fold::rules::Operand;
 use crate::kgen::aggregate::StructCreateOp;
 use crate::kgen::constant::{Constant, ParamConstantOp};
 use crate::kgen::module::Callee;
-use crate::kgen::param::ParamAttr;
+use crate::kgen::param::ParamKey;
 use crate::kgen::param::value::PayloadValue;
 use crate::kgen::types::StructType as LiteralStructType;
 use crate::lit::type_decl_info::TypeDeclInfo;
@@ -40,7 +40,7 @@ use crate::types::{PayloadTyArg, dyn_cast};
 #[derive(Debug, Clone)]
 pub enum FoldResult {
     /// A constant attribute of the result's type.
-    Constant(ParamAttr),
+    Constant(ParamKey),
     /// A value the op reads, or one it is computed from.
     Operand(Value),
     /// A value that takes the result's type: a host scalar's comparison,
@@ -51,7 +51,7 @@ pub enum FoldResult {
 impl FoldResult {
     /// The constant `value`, of the type of `result`.
     pub fn constant(ctx: &Context, value: PayloadValue, result: Value) -> Self {
-        Self::Constant(ParamAttr::constant(ctx, result.get_type(ctx), value))
+        Self::Constant(ParamKey::constant(ctx, result.get_type(ctx), value))
     }
 }
 
@@ -81,7 +81,7 @@ pub trait Canonicalize: Op {
 pub struct FoldAdaptor<'a> {
     types: &'a TrivialTypes,
     callees: &'a Callees,
-    constants: &'a dyn Fn(&Context, Value) -> Option<ParamAttr>,
+    constants: &'a dyn Fn(&Context, Value) -> Option<ParamKey>,
     declared: bool,
 }
 
@@ -91,7 +91,7 @@ impl<'a> FoldAdaptor<'a> {
     pub fn new(
         types: &'a TrivialTypes,
         callees: &'a Callees,
-        constants: &'a dyn Fn(&Context, Value) -> Option<ParamAttr>,
+        constants: &'a dyn Fn(&Context, Value) -> Option<ParamKey>,
     ) -> Self {
         Self {
             types,
@@ -186,10 +186,10 @@ pub fn fold(ctx: &Context, op: Ptr<Operation>, adaptor: &FoldAdaptor<'_>) -> Opt
 
 /// The constant a `kgen.param_constant` defining `value` is, when it is one
 /// a fold reads ([`PayloadValue::is_folded`]).
-pub fn defining_constant(ctx: &Context, value: Value) -> Option<ParamAttr> {
+pub fn defining_constant(ctx: &Context, value: Value) -> Option<ParamKey> {
     let constant = defined_by::<ParamConstantOp>(ctx, value)?.constant(ctx)?;
     let attr = constant.folded(ctx)?;
-    attr.value(ctx)?.is_folded().then(|| attr.clone())
+    attr.value(ctx)?.is_folded().then_some(attr)
 }
 
 /// The `T` defining `value`, if one does.
@@ -216,7 +216,7 @@ pub fn materialize_constant(
             elements
                 .iter()
                 .zip(values)
-                .map(|(element, value)| ParamAttr::constant(ctx, *element, value.clone()))
+                .map(|(element, value)| ParamKey::constant(ctx, *element, value.clone()))
                 .collect::<Vec<_>>(),
         ),
         _ => None,

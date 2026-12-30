@@ -276,7 +276,7 @@ fn lower_region_op(
         // Every arm is entered up to the first whose condition is a constant
         // `True`, but those of a constant `False`.
         let conds = if_op.conds(ctx).unwrap_or_default();
-        let conds = conds.iter().map(|cond| constant_bool(ctx, cond));
+        let conds = conds.iter().map(|cond| constant_bool(ctx, *cond));
         let mut next_live = true;
         let live: Vec<bool> = conds
             .chain([None])

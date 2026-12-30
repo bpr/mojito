@@ -56,6 +56,7 @@ use crate::kgen::utils::space_expr;
 use crate::lit::application::application;
 use crate::lit::types::{RefPackType, RefType, StructType};
 use crate::mojito::call::{OptionalParam, PayloadParamArg};
+use crate::mojito::param::HoleAttr;
 use crate::mojito::slot::referent;
 use crate::mojito::{InferType, VariadicPackType};
 use crate::parameter_rules::{
@@ -1034,26 +1035,25 @@ impl ParameterReplacer for Reader<'_, '_, '_> {
         if !first {
             return Ok(Some(key));
         }
-        let payload = key.get(ctx);
-        walk.ty(payload.ty)?;
-        match &payload.node {
-            PayloadNode::DeclRef(binder) => self.note(&binder.owner, binder.slot),
-            PayloadNode::Hole { .. } => self.census.found.borrow_mut().reads_all = true,
-            PayloadNode::Origin(origin) => {
+        walk.ty(key.ty(ctx))?;
+        match key.node(ctx) {
+            None if let Some(binder) = key.decl_ref(ctx) => self.note(&binder.owner, binder.slot),
+            None if key.isa::<HoleAttr>(ctx) => self.census.found.borrow_mut().reads_all = true,
+            Some(PayloadNode::Origin(origin)) => {
                 walk.origin(*origin)?;
             }
-            PayloadNode::Constant(value) => {
+            Some(PayloadNode::Constant(value)) => {
                 walk.value(value)?;
             }
-            PayloadNode::TypeShape(shape) => {
+            Some(PayloadNode::TypeShape(shape)) => {
                 walk.ty(*shape)?;
             }
-            PayloadNode::Select { elements, .. } => {
+            Some(PayloadNode::Select { elements, .. }) => {
                 for element in elements {
                     walk.ty(*element)?;
                 }
             }
-            PayloadNode::Apply { function, args } => {
+            Some(PayloadNode::Apply { function, args }) => {
                 self.census.refer(function)?;
                 let kept = self.census.lifted_kept_positions(function)?;
                 for (position, arg) in args.iter().enumerate() {
@@ -1070,7 +1070,7 @@ impl ParameterReplacer for Reader<'_, '_, '_> {
             }
             _ => {}
         }
-        for operand in payload.node.operands() {
+        for operand in key.operands(ctx) {
             walk.param(operand)?;
         }
         Ok(Some(key))

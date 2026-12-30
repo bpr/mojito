@@ -37,7 +37,7 @@ def pick[N: Int](x: Int = N) -> Int:
 # The type of a function read as a value says whose default its argument takes,
 # and what that function is applied to.
 # CHECK-LABEL: kgen.generator {{.*}}mojito_symbol: builtin.string "held_default"
-# CHECK: lit.var_decl () [] [mojito_var: mojito.var <"function"{{.*}}<"x", PosOrKw, NotVararg, Declared<"pick" [Val(<{{.*}}DeclRef(<"held_default", 0, "M">)
+# CHECK: lit.var_decl () [] [mojito_var: mojito.var <"function"{{.*}}<"x", PosOrKw, NotVararg, Declared<"pick" [Val(kgen.param_decl_ref <"held_default", 0, "M">
 def held_default[M: Int]() -> Int:
     var function = pick[M]
     return function()
@@ -123,7 +123,7 @@ trait Pick:
 # CHECK-LABEL: kgen.generator {{.*}}mojito_symbol: builtin.string "bracket_through_a_bound"
 # CHECK: ^{{.*}}([[T:[a-z0-9_]+]]: lit.ref <
 # CHECK-NEXT: [[SELF:[a-z0-9_]+]] = mojito.ref_make ([[T]])
-# CHECK-NEXT: {{.*}} = kgen.call_param ([[SELF]]) [] [callee: kgen.get_witness <{{.*}}, "Pick", "__trait_dispatch.pick$ov$$ct$k"{{.*}}[Val(<{{.*}}Constant(Int(2))>)]
+# CHECK-NEXT: {{.*}} = kgen.call_param ([[SELF]]) [] [callee: kgen.get_witness <{{.*}}, "Pick", "__trait_dispatch.pick$ov$$ct$k"{{.*}}[Val(mojito.param <{{.*}}Constant(Int(2))>)]
 def bracket_through_a_bound[T: Pick](t: T) -> Int:
     return t.pick[2]()
 
@@ -179,14 +179,14 @@ def runs[f: def() thin -> Int]() -> Int:
 # A function parameter passed on in a bracket is an argument of the callee,
 # whether that is a function or a function parameter too.
 # CHECK-LABEL: kgen.generator {{.*}}mojito_symbol: builtin.string "forwarded_parameter"
-# CHECK: kgen.call () [] [callee: kgen.func_symbol <"runs", [Val(<{{.*}}DeclRef(<"forwarded_parameter", 0, "f">)>)]
+# CHECK: kgen.call () [] [callee: kgen.func_symbol <"runs", [Val(kgen.param_decl_ref <"forwarded_parameter", 0, "f"> : {{.*}})]
 def forwarded_parameter[f: def() thin -> Int]() -> Int:
     return runs[f]()
 
 
 # CHECK-LABEL: kgen.generator {{.*}}mojito_symbol: builtin.string "forwarded_through_a_parameter"
-# CHECK: [[CALLEE:[a-z0-9_]+]] = kgen.param_constant {{.*}}DeclRef(<"forwarded_through_a_parameter", 0, "F">)
-# CHECK: kgen.call_indirect ([[CALLEE]]) {{.*}}[Val(<{{.*}}DeclRef(<"forwarded_through_a_parameter", 1, "f">)>)]
+# CHECK: [[CALLEE:[a-z0-9_]+]] = kgen.param_constant {{.*}}kgen.param_decl_ref <"forwarded_through_a_parameter", 0, "F">
+# CHECK: kgen.call_indirect ([[CALLEE]]) {{.*}}[Val(kgen.param_decl_ref <"forwarded_through_a_parameter", 1, "f"> : {{.*}})]
 def forwarded_through_a_parameter[
     F: def[f: def() thin -> Int]() thin -> Int, f: def() thin -> Int
 ]() -> Int:
@@ -198,7 +198,7 @@ def forwarded_through_a_parameter[
 # CHECK-LABEL: kgen.generator {{.*}}mojito_symbol: builtin.string "called_parameter"
 # CHECK: ^{{[a-z0-9]+}}([[VALUE:[a-z0-9_]+]]: lit.ref <{{.*}}, Untracked(lit.origin <Known(true)>) : lit.origin <Known(true)>, Known(0)>)
 # CHECK-NOT: lit.var_decl
-# CHECK: [[CALLEE:[a-z0-9_]+]] = kgen.param_constant {{.*}}DeclRef(<"called_parameter", 0, "callback">)
+# CHECK: [[CALLEE:[a-z0-9_]+]] = kgen.param_constant {{.*}}kgen.param_decl_ref <"called_parameter", 0, "callback">
 # CHECK-NEXT: [[ARGUMENT:[a-z0-9_]+]] = lit.ref_load ([[VALUE]])
 # CHECK-NEXT: kgen.call_indirect ([[CALLEE]], [[ARGUMENT]])
 def called_parameter[callback: def(Int) thin -> Int](value: Int) -> Int:
@@ -208,7 +208,7 @@ def called_parameter[callback: def(Int) thin -> Int](value: Int) -> Int:
 # A call through a `def(...)` bound takes the default the bound declares for
 # its parameter, not one an implementation declares.
 # CHECK-LABEL: kgen.generator {{.*}}mojito_symbol: builtin.string "contract_default"
-# CHECK: mojito.call_method ({{.*}}) [] [mojito_method_call: mojito.method_call <"__call__"{{.*}}<[<"n", PosOrKw, NotVararg, Value({{.*}}IntLiteral("2"){{.*}}[Val(<lit.struct <"SIMD" [{{[^|]*}}|{{[^|]*}}|{{[^|]*}}| Constant(Int(2))>)]
+# CHECK: mojito.call_method ({{.*}}) [] [mojito_method_call: mojito.method_call <"__call__"{{.*}}<[<"n", PosOrKw, NotVararg, Value({{.*}}IntLiteral("2"){{.*}}[Val(mojito.param <lit.struct <"SIMD" [{{[^|]*}}|{{[^|]*}}|{{[^|]*}}| Constant(Int(2))>)]
 def contract_default[F: def[n: Int = 2](Int) -> Int](f: F) -> Int:
     return f(40)
 

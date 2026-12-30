@@ -34,6 +34,7 @@
 //! The pass changes nothing. Upstream's `simplifyParameters`, which
 //! propagates each trivial parameter it verified, is not ported.
 
+use pliron::attribute::verify_attr;
 use std::collections::{HashMap, HashSet};
 
 use pliron::builtin::op_interfaces::SingleBlockRegionInterface;
@@ -60,6 +61,7 @@ use crate::kgen::declared_params::{DeclaredParam, DeclaredParams, computed_sprea
 use crate::kgen::module::Callee;
 use crate::kgen::module::{struct_decls, trait_decls};
 use crate::kgen::ops::{GeneratorOp, Signature};
+use crate::kgen::param::attrs::{ParamIndexRefAttr, UnknownAttr};
 use crate::kgen::param::binder::{COMPTIME_FOR_OWNER, ParamId};
 use crate::kgen::param::domain::{
     holds_value, is_list_of, is_trait_metatype, is_type, is_type_list, is_unresolved_struct,
@@ -67,9 +69,7 @@ use crate::kgen::param::domain::{
 };
 use crate::kgen::param::order::same_type;
 use crate::kgen::param::value::PayloadValue;
-use crate::kgen::param::{
-    ParamKey, ParamPayload, PayloadBinder, PayloadNode, canonical_operator, spelled_param,
-};
+use crate::kgen::param::{ParamKey, PayloadBinder, PayloadNode, canonical_operator, spelled_param};
 use crate::kgen::parameter_evaluator::ParameterEvaluator;
 use crate::kgen::pog::{
     ConstraintKey, ConstraintOwner, ConstraintPayload, DeclExtra, OptionalNumber, OptionalType,
@@ -87,6 +87,7 @@ use crate::lit::types::{MetaType, OriginMutSlot, OriginType, RefPackType, RefTyp
 use crate::lit::var::VarDeclOp;
 use crate::mojito::call::OptionalParam;
 use crate::mojito::constant::PayloadConstForm;
+use crate::mojito::param::HoleAttr;
 use crate::mojito::{
     ATTR_KEY_MOJITO_BODY, ATTR_KEY_MOJITO_FN_DECL, BodyAttr, ConditionsAttr, FnDeclAttr, IndexType,
     PayloadAssociatedParameter,
@@ -245,7 +246,7 @@ fn verify_struct(ctx: &Context, structure: StructDeclOp, types: &TrivialTypes) -
     for alias in structure.aliases(ctx) {
         let held = match (alias.type_value(ctx), alias.param_value(ctx)) {
             (Some(ty), _) => uses.ty(ty),
-            (None, Some(value)) => uses.expression(value.0),
+            (None, Some(value)) => uses.expression(value),
             (None, None) => Ok(()),
         };
         let name = alias.param_decl(ctx).map(|decl| decl.binder.name);
@@ -458,7 +459,7 @@ impl GeneratorVerifier<'_> {
             return self.regions(op, scope, seen);
         };
         let start = looped.sequence(ctx)?.initial;
-        self.held(op, self.uses(scope).expression(start.0))?;
+        self.held(op, self.uses(scope).expression(start))?;
         let mut inner = scope.clone();
         inner.extend([loop_binder(ctx, looped)?]);
         for part in held_parts(ctx, op)? {
@@ -505,7 +506,7 @@ impl GeneratorVerifier<'_> {
             HeldPart::Symbol(_) => Ok(()),
             HeldPart::Constant(constant) => uses.constant(constant),
             HeldPart::Condition(value) | HeldPart::Index(value) | HeldPart::Expression(value) => {
-                uses.expression(value.0)
+                uses.expression(*value)
             }
             HeldPart::Binder(binder) => uses.reference(binder, None),
             HeldPart::Type(ty) => uses.ty(*ty),
@@ -777,8 +778,8 @@ impl<'a> ParameterCollector<'a> {
             }
             (Some(value), _) => self.value(value),
             (None, ConstantAttr::Param(value)) => match form {
-                Some(PayloadConstForm::NameList(ty)) => self.expression(value.retyped(ctx, *ty).0),
-                _ => self.expression(value.0),
+                Some(PayloadConstForm::NameList(ty)) => self.expression(value.retyped(ctx, *ty)),
+                _ => self.expression(*value),
             },
             (None, ConstantAttr::UninitMem(_)) => Ok(()),
         }
@@ -930,7 +931,7 @@ impl<'a> ParameterCollector<'a> {
             PayloadTyArg::Ty(ty) => computed_spread(ctx, *ty),
             _ => None,
         };
-        let open = |argument: &PayloadTyArg| matches!(argument, PayloadTyArg::Val(value) if value.get(ctx).node.as_constant().is_none());
+        let open = |argument: &PayloadTyArg| matches!(argument, PayloadTyArg::Val(value) if value.value(ctx).is_none());
         let types = declared
             .filter(|_| !args.iter().any(|argument| spread(argument).is_some()))
             .filter(|_| args.iter().any(open))
@@ -955,9 +956,9 @@ impl<'a> ParameterCollector<'a> {
     /// The value argument `value`, of the type `expected` when its
     /// parameter's declaration gives one.
     fn value_argument(&mut self, value: ParamKey, expected: Option<TypeHandle>) -> Held {
-        match (&value.get(self.ctx).node, expected) {
-            (PayloadNode::TypeShape(ty), _) => self.ty(*ty),
-            (PayloadNode::Constant(value), _) => self.value(value),
+        match (value.node(self.ctx), expected) {
+            (Some(PayloadNode::TypeShape(ty)), _) => self.ty(*ty),
+            (Some(PayloadNode::Constant(value)), _) => self.value(value),
             (_, Some(expected)) => self.slot("value argument", value, &[expected]),
             (_, None) => self.expression(value),
         }
@@ -978,7 +979,7 @@ impl<'a> ParameterCollector<'a> {
     /// is its metatype: `Trait` of `TypeList[Trait: type_of(AnyType), …]`.
     fn type_expression(&mut self, value: ParamKey) -> Held {
         let ctx = self.ctx;
-        if is_trait_metatype(ctx, value.get(ctx).ty) {
+        if is_trait_metatype(ctx, value.ty(ctx)) {
             self.expression(value)
         } else {
             self.slot("dependent type", value, &[TypeType::get(ctx).into()])
@@ -992,7 +993,7 @@ impl<'a> ParameterCollector<'a> {
     /// (`g[Tr=Tr2]` over `Tr2: type_of(Copyable)`), which the checker proved.
     fn slot(&mut self, slot: &str, value: ParamKey, accepted: &[TypeHandle]) -> Held {
         let ctx = self.ctx;
-        let ty = value.get(ctx).ty;
+        let ty = value.ty(ctx);
         let fits = |expected: &TypeHandle| {
             same_kind(ctx, ty, *expected)
                 || (is_trait_metatype(ctx, ty) && is_trait_metatype(ctx, *expected))
@@ -1012,9 +1013,11 @@ impl<'a> ParameterCollector<'a> {
     /// The uses in `value` and in the expressions and types it holds.
     fn expression(&mut self, value: ParamKey) -> Held {
         let ctx = self.ctx;
-        let ParamPayload { ty, node } = value.get(ctx);
-        match node {
-            PayloadNode::ListTabulate { count, element } => {
+        verify_attr(&*value.attribute(ctx), ctx)
+            .map_err(|error| format!("`{}`: {error}", spelled_param(ctx, value)))?;
+        let ty = value.ty(ctx);
+        match value.node(ctx) {
+            Some(PayloadNode::ListTabulate { count, element }) => {
                 self.expression(*count)?;
                 let index = Slot {
                     id: None,
@@ -1022,17 +1025,17 @@ impl<'a> ParameterCollector<'a> {
                 };
                 return self.signature(vec![index], |uses| uses.expression(*element));
             }
-            PayloadNode::DeclRef(binder) => self.reference(binder, Some(*ty))?,
-            PayloadNode::IndexRef { depth, index } => {
-                self.index_reference((*depth, *index), *ty)?;
+            None if let Some(binder) = value.decl_ref(ctx) => self.reference(binder, Some(ty))?,
+            None if let Some(read) = value.dyn_cast::<ParamIndexRefAttr>(ctx) => {
+                self.index_reference((read.depth, read.index), ty)?;
             }
-            PayloadNode::Hole { .. } => {
+            None if value.isa::<HoleAttr>(ctx) => {
                 return Err(format!(
                     "`{}` holds an unbound hole",
                     spelled_param(ctx, value)
                 ));
             }
-            PayloadNode::Unsolved => {
+            None if value.isa::<UnknownAttr>(ctx) => {
                 return Err(format!(
                     "`{}` holds an unsolved parameter",
                     spelled_param(ctx, value)
@@ -1040,25 +1043,23 @@ impl<'a> ParameterCollector<'a> {
             }
             // A list of values is the sequence of a local display binding,
             // which an element or a length query reads.
-            PayloadNode::Apply { .. } if !is_value_or_values(ctx, *ty) => {
+            Some(PayloadNode::Apply { .. }) if !is_value_or_values(ctx, ty) => {
                 return Err(format!(
                     "`{}` applies to a `{}` result, not a value",
                     spelled_param(ctx, value),
-                    spelled(ctx, *ty)
+                    spelled(ctx, ty)
                 ));
             }
-            PayloadNode::Op { .. } => canonical_operator(ctx, value)?,
-            PayloadNode::TypeShape(ty) | PayloadNode::Constant(PayloadValue::Type(ty)) => {
+            Some(PayloadNode::Op { .. }) => canonical_operator(ctx, value)?,
+            Some(PayloadNode::TypeShape(ty) | PayloadNode::Constant(PayloadValue::Type(ty))) => {
                 self.ty(*ty)?;
             }
-            PayloadNode::Select { elements, .. } => {
+            Some(PayloadNode::Select { elements, .. }) => {
                 elements.iter().try_for_each(|ty| self.ty(*ty))?;
             }
             _ => {}
         }
-        node.operands()
-            .into_iter()
-            .try_for_each(|operand| self.expression(operand))
+        (value.operands(ctx).into_iter()).try_for_each(|operand| self.expression(operand))
     }
 
     /// The use of `binder`, at the type `used` when the use spells one.

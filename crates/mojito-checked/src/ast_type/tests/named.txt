@@ -1,5 +1,5 @@
-Int: lit.struct <"SIMD" [Val(<lit.struct <"DType" []> | Constant(Struct<"DType" ["_mlir_value": Dtype(int)]>)>), Val(<lit.struct <"SIMDLength" []> | Constant(Struct<"SIMDLength" ["_mlir_value": Index(1)]>)>)]>
-Float64: lit.struct <"SIMD" [Val(<lit.struct <"DType" []> | Constant(Struct<"DType" ["_mlir_value": Dtype(float64)]>)>), Val(<lit.struct <"SIMDLength" []> | Constant(Struct<"SIMDLength" ["_mlir_value": Index(1)]>)>)]>
+Int: lit.struct <"SIMD" [Val(mojito.param <lit.struct <"DType" []> | Constant(Struct<"DType" ["_mlir_value": Dtype(int)]>)>), Val(mojito.param <lit.struct <"SIMDLength" []> | Constant(Struct<"SIMDLength" ["_mlir_value": Index(1)]>)>)]>
+Float64: lit.struct <"SIMD" [Val(mojito.param <lit.struct <"DType" []> | Constant(Struct<"DType" ["_mlir_value": Dtype(float64)]>)>), Val(mojito.param <lit.struct <"SIMDLength" []> | Constant(Struct<"SIMDLength" ["_mlir_value": Index(1)]>)>)]>
 Bool: lit.struct <"Bool" []>
 None: kgen.none
 Error: lit.struct <"Error" []>
@@ -11,22 +11,22 @@ __mlir_type.ui8: builtin.integer ui8
 __mlir_type.`!kgen.dtype`: kgen.dtype
 __mlir_type.`!kgen.scalar<bool>`: kgen.simd <Known(1), Known(bool)>
 __mlir_type.`!kgen.simd<4, f32>`: kgen.simd <Known(4), Known(float32)>
-Tuple[Int, Bool]: kgen.struct <(lit.struct <"SIMD" [Val(<lit.struct <"DType" []> | Constant(Struct<"DType" ["_mlir_value": Dtype(int)]>)>), Val(<lit.struct <"SIMDLength" []> | Constant(Struct<"SIMDLength" ["_mlir_value": Index(1)]>)>)]>, lit.struct <"Bool" []>)>
-StringLiteral["text"]: lit.struct <"StringLiteral" [Val(<kgen.string  | Constant(KgenString("text"))>)]>
+Tuple[Int, Bool]: kgen.struct <(lit.struct <"SIMD" [Val(mojito.param <lit.struct <"DType" []> | Constant(Struct<"DType" ["_mlir_value": Dtype(int)]>)>), Val(mojito.param <lit.struct <"SIMDLength" []> | Constant(Struct<"SIMDLength" ["_mlir_value": Index(1)]>)>)]>, lit.struct <"Bool" []>)>
+StringLiteral["text"]: lit.struct <"StringLiteral" [Val(mojito.param <kgen.string  | Constant(KgenString("text"))>)]>
 __mlir_type.`!kgen.scalar<ui8>`: kgen.simd <Known(1), Known(uint8)>
 Bool: lit.struct <"Bool" []>
-List[Int]: lit.struct <"List" [Ty(lit.struct <"SIMD" [Val(<lit.struct <"DType" []> | Constant(Struct<"DType" ["_mlir_value": Dtype(int)]>)>), Val(<lit.struct <"SIMDLength" []> | Constant(Struct<"SIMDLength" ["_mlir_value": Index(1)]>)>)]>)]>
+List[Int]: lit.struct <"List" [Ty(lit.struct <"SIMD" [Val(mojito.param <lit.struct <"DType" []> | Constant(Struct<"DType" ["_mlir_value": Dtype(int)]>)>), Val(mojito.param <lit.struct <"SIMDLength" []> | Constant(Struct<"SIMDLength" ["_mlir_value": Index(1)]>)>)]>)]>
 SIMDLength: lit.struct <"SIMDLength" []>
-Set[Int]: lit.struct <"Set" [Ty(lit.struct <"SIMD" [Val(<lit.struct <"DType" []> | Constant(Struct<"DType" ["_mlir_value": Dtype(int)]>)>), Val(<lit.struct <"SIMDLength" []> | Constant(Struct<"SIMDLength" ["_mlir_value": Index(1)]>)>)]>)]>
-Set[Int, Bool]: lit.struct <"Set" [Ty(lit.struct <"SIMD" [Val(<lit.struct <"DType" []> | Constant(Struct<"DType" ["_mlir_value": Dtype(int)]>)>), Val(<lit.struct <"SIMDLength" []> | Constant(Struct<"SIMDLength" ["_mlir_value": Index(1)]>)>)]>), Ty(lit.struct <"Bool" []>)]>
-Dict[Int, Bool]: lit.struct <"Dict" [Ty(lit.struct <"SIMD" [Val(<lit.struct <"DType" []> | Constant(Struct<"DType" ["_mlir_value": Dtype(int)]>)>), Val(<lit.struct <"SIMDLength" []> | Constant(Struct<"SIMDLength" ["_mlir_value": Index(1)]>)>)]>), Ty(lit.struct <"Bool" []>)]>
-Dict[Int, Bool, Error]: lit.struct <"Dict" [Ty(lit.struct <"SIMD" [Val(<lit.struct <"DType" []> | Constant(Struct<"DType" ["_mlir_value": Dtype(int)]>)>), Val(<lit.struct <"SIMDLength" []> | Constant(Struct<"SIMDLength" ["_mlir_value": Index(1)]>)>)]>), Ty(lit.struct <"Bool" []>), Ty(lit.struct <"Error" []>)]>
-Tuple[Int, Bool]: lit.struct <"Tuple" [Ty(lit.struct <"SIMD" [Val(<lit.struct <"DType" []> | Constant(Struct<"DType" ["_mlir_value": Dtype(int)]>)>), Val(<lit.struct <"SIMDLength" []> | Constant(Struct<"SIMDLength" ["_mlir_value": Index(1)]>)>)]>), Ty(lit.struct <"Bool" []>)]>
+Set[Int]: lit.struct <"Set" [Ty(lit.struct <"SIMD" [Val(mojito.param <lit.struct <"DType" []> | Constant(Struct<"DType" ["_mlir_value": Dtype(int)]>)>), Val(mojito.param <lit.struct <"SIMDLength" []> | Constant(Struct<"SIMDLength" ["_mlir_value": Index(1)]>)>)]>)]>
+Set[Int, Bool]: lit.struct <"Set" [Ty(lit.struct <"SIMD" [Val(mojito.param <lit.struct <"DType" []> | Constant(Struct<"DType" ["_mlir_value": Dtype(int)]>)>), Val(mojito.param <lit.struct <"SIMDLength" []> | Constant(Struct<"SIMDLength" ["_mlir_value": Index(1)]>)>)]>), Ty(lit.struct <"Bool" []>)]>
+Dict[Int, Bool]: lit.struct <"Dict" [Ty(lit.struct <"SIMD" [Val(mojito.param <lit.struct <"DType" []> | Constant(Struct<"DType" ["_mlir_value": Dtype(int)]>)>), Val(mojito.param <lit.struct <"SIMDLength" []> | Constant(Struct<"SIMDLength" ["_mlir_value": Index(1)]>)>)]>), Ty(lit.struct <"Bool" []>)]>
+Dict[Int, Bool, Error]: lit.struct <"Dict" [Ty(lit.struct <"SIMD" [Val(mojito.param <lit.struct <"DType" []> | Constant(Struct<"DType" ["_mlir_value": Dtype(int)]>)>), Val(mojito.param <lit.struct <"SIMDLength" []> | Constant(Struct<"SIMDLength" ["_mlir_value": Index(1)]>)>)]>), Ty(lit.struct <"Bool" []>), Ty(lit.struct <"Error" []>)]>
+Tuple[Int, Bool]: lit.struct <"Tuple" [Ty(lit.struct <"SIMD" [Val(mojito.param <lit.struct <"DType" []> | Constant(Struct<"DType" ["_mlir_value": Dtype(int)]>)>), Val(mojito.param <lit.struct <"SIMDLength" []> | Constant(Struct<"SIMDLength" ["_mlir_value": Index(1)]>)>)]>), Ty(lit.struct <"Bool" []>)]>
 _: mojito.infer
-Variant[Int, Bool]: kgen.variant <lit.struct <"SIMD" [Val(<lit.struct <"DType" []> | Constant(Struct<"DType" ["_mlir_value": Dtype(int)]>)>), Val(<lit.struct <"SIMDLength" []> | Constant(Struct<"SIMDLength" ["_mlir_value": Index(1)]>)>)]>, lit.struct <"Bool" []>>
-$pack[Int]: mojito.runtime_pack <(lit.struct <"SIMD" [Val(<lit.struct <"DType" []> | Constant(Struct<"DType" ["_mlir_value": Dtype(int)]>)>), Val(<lit.struct <"SIMDLength" []> | Constant(Struct<"SIMDLength" ["_mlir_value": Index(1)]>)>)]>)>
+Variant[Int, Bool]: kgen.variant <lit.struct <"SIMD" [Val(mojito.param <lit.struct <"DType" []> | Constant(Struct<"DType" ["_mlir_value": Dtype(int)]>)>), Val(mojito.param <lit.struct <"SIMDLength" []> | Constant(Struct<"SIMDLength" ["_mlir_value": Index(1)]>)>)]>, lit.struct <"Bool" []>>
+$pack[Int]: mojito.runtime_pack <(lit.struct <"SIMD" [Val(mojito.param <lit.struct <"DType" []> | Constant(Struct<"DType" ["_mlir_value": Dtype(int)]>)>), Val(mojito.param <lit.struct <"SIMDLength" []> | Constant(Struct<"SIMDLength" ["_mlir_value": Index(1)]>)>)]>)>
 Self: kgen.param <SelfType>
 Self.Element: kgen.param <Assoc<kgen.param <SelfType>, "Element" []>>
 Copyable: lit.trait <"Copyable">
-IntLiteral[7]: lit.struct <"IntLiteral" [Val(<pop.int_literal  | Constant(PopIntLiteral("7"))>)]>
-FloatLiteral[1.5]: lit.struct <"FloatLiteral" [Val(<pop.float_literal  | Constant(PopFloatLiteral("1.5"))>)]>
+IntLiteral[7]: lit.struct <"IntLiteral" [Val(mojito.param <pop.int_literal  | Constant(PopIntLiteral("7"))>)]>
+FloatLiteral[1.5]: lit.struct <"FloatLiteral" [Val(mojito.param <pop.float_literal  | Constant(PopFloatLiteral("1.5"))>)]>

@@ -1,5 +1,5 @@
 //! Constants as upstream KGEN's constant ops (`KGENOps.td`), and a
-//! compile-time test's constant as a typed `kgen.param_expr`.
+//! compile-time test's constant as a typed parameter expression.
 //!
 //! - `kgen.param_constant` ([`ParamConstantOp`]) is upstream's
 //!   `kgen.param.constant`. Its `value` is a typed attribute whose type is
@@ -50,7 +50,7 @@ use super::conformance::ATTR_KEY_VALUE;
 use super::param::boolean::truth;
 use super::param::domain::{LiteralKind, is_function, is_string, literal_slot};
 use super::param::value::PayloadValue;
-use super::param::{ParamAttr, ParamKey, PayloadNode};
+use super::param::{ParamKey, PayloadNode};
 use super::pog::OptionalType;
 use super::types::{GeneratorType, ParamListType, SimdType, StringType};
 use crate::attr_type_replacer::Replacement;
@@ -102,7 +102,7 @@ impl Constant {
     /// type in the gap ([`PayloadConstForm::NameList`]).
     pub fn of(ctx: &Context, k: &Const, ty: TypeHandle) -> Self {
         let form = match k {
-            Const::Param(expr) => return Self::expression(ctx, ParamAttr(*expr), ty),
+            Const::Param(expr) => return Self::expression(ctx, *expr, ty),
             Const::Value(value) => return Self::of_value(ctx, ty, value.clone()),
             Const::FunctionInstance {
                 arguments,
@@ -117,7 +117,7 @@ impl Constant {
         };
         let value = k.closed().unwrap_or(PayloadValue::None);
         Self {
-            value: ConstantAttr::Param(ParamAttr::constant(ctx, ty, value)),
+            value: ConstantAttr::Param(ParamKey::constant(ctx, ty, value)),
             form: form.map(ConstFormAttr),
         }
     }
@@ -125,9 +125,9 @@ impl Constant {
     /// An op's attribute `value` at the type `ty`: a closed one's value, or the
     /// expression the elaborator closes.
     pub fn of_param(ctx: &Context, value: ParamKey, ty: TypeHandle) -> Self {
-        match value.get(ctx).node.as_constant() {
+        match value.value(ctx) {
             Some(closed) => Self::of_value(ctx, ty, closed.clone()),
-            None => Self::expression(ctx, ParamAttr(value), ty),
+            None => Self::expression(ctx, value, ty),
         }
     }
 
@@ -143,7 +143,7 @@ impl Constant {
     pub fn of_value(ctx: &Context, ty: TypeHandle, value: PayloadValue) -> Self {
         let form = closed_form(&value).then_some(ConstFormAttr(PayloadConstForm::Value));
         Self {
-            value: ConstantAttr::Param(ParamAttr::constant(ctx, ty, value)),
+            value: ConstantAttr::Param(ParamKey::constant(ctx, ty, value)),
             form,
         }
     }
@@ -159,8 +159,8 @@ impl Constant {
 
     /// The attribute, when a fold may read its value: a constant node, but
     /// for a scalar whose form gap says it is not read as that scalar.
-    pub fn folded(&self, ctx: &Context) -> Option<&ParamAttr> {
-        let ConstantAttr::Param(attr) = &self.value else {
+    pub fn folded(&self, ctx: &Context) -> Option<ParamKey> {
+        let ConstantAttr::Param(attr) = self.value else {
             return None;
         };
         let value = attr.value(ctx)?;
@@ -205,7 +205,7 @@ impl Constant {
 
     /// The expression the constant reads as, a closed one included, at the
     /// type it has as one; `None` for a value and for `#interp.uninitmem`.
-    pub fn as_expression(&self, ctx: &Context) -> Option<ParamAttr> {
+    pub fn as_expression(&self, ctx: &Context) -> Option<ParamKey> {
         let ConstantAttr::Param(attr) = &self.value else {
             return None;
         };
@@ -214,7 +214,7 @@ impl Constant {
         }
         Some(match &self.form {
             Some(ConstFormAttr(PayloadConstForm::NameList(meta))) => attr.retyped(ctx, *meta),
-            _ => attr.clone(),
+            _ => *attr,
         })
     }
 
@@ -267,7 +267,7 @@ impl Constant {
         };
         let nominal = matches!(value, PayloadValue::Str(_)) && is_string(ctx, ty);
         reads.then(|| Self {
-            value: ConstantAttr::Param(ParamAttr::constant(ctx, ty, value.clone())),
+            value: ConstantAttr::Param(ParamKey::constant(ctx, ty, value.clone())),
             form: nominal.then_some(ConstFormAttr(PayloadConstForm::Value)),
         })
     }
@@ -290,7 +290,7 @@ impl Constant {
             Some(ConstFormAttr(PayloadConstForm::NameList(meta))) => {
                 Self::expression(ctx, attr.retyped(ctx, *meta), ty)
             }
-            _ => Self::expression(ctx, attr.clone(), ty),
+            _ => Self::expression(ctx, *attr, ty),
         }
     }
 
@@ -316,18 +316,18 @@ impl Constant {
             };
             return Ok(Self {
                 value: ConstantAttr::Param(if replaced == *value {
-                    attr.clone()
+                    *attr
                 } else {
-                    ParamAttr::constant(ctx, attr.get_type(ctx), replaced)
+                    ParamKey::constant(ctx, attr.ty(ctx), replaced)
                 }),
                 form,
             });
         }
         Ok(if let Some(PayloadConstForm::NameList(meta)) = form {
-            let names = replacement.param(ctx, attr.retyped(ctx, *meta).0)?;
-            Self::expression(ctx, ParamAttr(names), attr.get_type(ctx))
+            let names = replacement.param(ctx, attr.retyped(ctx, *meta))?;
+            Self::expression(ctx, names, attr.ty(ctx))
         } else {
-            let replaced = ParamAttr(replacement.param(ctx, attr.0)?);
+            let replaced = replacement.param(ctx, *attr)?;
             let closed = replaced.value(ctx).is_some();
             Self {
                 value: ConstantAttr::Param(replaced),
@@ -337,8 +337,8 @@ impl Constant {
     }
 
     /// The expression `attr`, of its own type, read at the type `ty`.
-    pub fn expression(ctx: &Context, attr: ParamAttr, ty: TypeHandle) -> Self {
-        let meta = attr.get_type(ctx);
+    pub fn expression(ctx: &Context, attr: ParamKey, ty: TypeHandle) -> Self {
+        let meta = attr.ty(ctx);
         if meta != ty && is_string_list(ctx, meta) && is_array(ctx, ty) {
             return Self {
                 value: ConstantAttr::Param(attr.retyped(ctx, ty)),
@@ -371,8 +371,8 @@ impl Constant {
 }
 
 /// A constant that reads as its attribute says.
-impl From<ParamAttr> for Constant {
-    fn from(value: ParamAttr) -> Self {
+impl From<ParamKey> for Constant {
+    fn from(value: ParamKey) -> Self {
         Self {
             value: ConstantAttr::Param(value),
             form: None,
@@ -385,7 +385,7 @@ impl From<ParamAttr> for Constant {
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
 pub enum ConstantAttr {
     /// A constant node or a parameter expression.
-    Param(ParamAttr),
+    Param(ParamKey),
     /// `#interp.uninitmem`.
     UninitMem(UninitMemAttr),
 }
@@ -394,7 +394,7 @@ impl ConstantAttr {
     /// The attribute's type.
     pub fn ty(&self, ctx: &Context) -> TypeHandle {
         match self {
-            Self::Param(attr) => attr.get_type(ctx),
+            Self::Param(attr) => attr.ty(ctx),
             Self::UninitMem(attr) => attr.get_type(ctx),
         }
     }
@@ -479,7 +479,7 @@ impl Verify for ParamConstantOp {
         let Some(constant) = self.constant(ctx) else {
             return verify_err!(
                 self.loc(ctx),
-                "`kgen.param_constant` requires a `kgen.param_expr` or `interp.uninitmem` value"
+                "`kgen.param_constant` requires a parameter expression or `interp.uninitmem` value"
             );
         };
         let value = constant.value.ty(ctx);
@@ -505,7 +505,7 @@ impl Verify for ParamConstantOp {
                 result.disp(ctx)
             );
         }
-        let PayloadNode::Constant(value) = &attr.payload(ctx).node else {
+        let Some(PayloadNode::Constant(value)) = attr.node(ctx) else {
             return Ok(());
         };
         let expected = match value {
@@ -738,10 +738,10 @@ impl Verify for SourceLocOp {
         else {
             return verify_err!(
                 self.loc(ctx),
-                "`kgen.source_loc` requires a `kgen.param_expr` `inlineCount`"
+                "`kgen.source_loc` requires a parameter expression `inlineCount`"
             );
         };
-        let count = count.get_type(ctx);
+        let count = count.ty(ctx);
         if !isa::<IndexType>(ctx, count) && count != named_types::int(ctx) {
             return verify_err!(
                 self.loc(ctx),
@@ -782,36 +782,33 @@ pub fn resolve_source_loc(
     place: &mut dyn FnMut(&Context, Ptr<Operation>),
 ) -> Result<Value> {
     let (point, ty) = (op.reported(ctx), op.result_type(ctx));
-    let point = ParamAttr::constant(ctx, ty, point.payload());
+    let point = ParamKey::constant(ctx, ty, point.payload());
     materialize_constant(ctx, point.into(), place)
 }
 
 /// The attribute of the compile-time condition `value`: a closed one a
 /// `!kgen.scalar<bool>` constant, any other its expression.
-pub fn condition(ctx: &Context, value: ParamKey) -> ParamAttr {
-    truth(ctx, value).map_or(ParamAttr(value), |closed| bool_condition(ctx, closed))
+pub fn condition(ctx: &Context, value: ParamKey) -> ParamKey {
+    truth(ctx, value).map_or(value, |closed| bool_condition(ctx, closed))
 }
 
 /// The value of `attr` when it is a `!kgen.scalar<bool>` constant, as
 /// upstream's `SIMDAttr::getAsBool` reads one.
-pub fn constant_bool(ctx: &Context, attr: &ParamAttr) -> Option<bool> {
-    let payload = attr.payload(ctx);
-    match payload.node {
-        PayloadNode::Constant(PayloadValue::Bool(value)) if is_bool_scalar(ctx, payload.ty) => {
-            Some(value)
-        }
+pub fn constant_bool(ctx: &Context, attr: ParamKey) -> Option<bool> {
+    match attr.value(ctx)? {
+        PayloadValue::Bool(value) if is_bool_scalar(ctx, attr.ty(ctx)) => Some(*value),
         _ => None,
     }
 }
 
 /// The compile-time condition `value`, a `!kgen.scalar<bool>` constant.
-pub fn bool_condition(ctx: &Context, value: bool) -> ParamAttr {
-    ParamAttr::constant(ctx, bool_scalar(ctx), PayloadValue::Bool(value))
+pub fn bool_condition(ctx: &Context, value: bool) -> ParamKey {
+    ParamKey::constant(ctx, bool_scalar(ctx), PayloadValue::Bool(value))
 }
 
 /// What the compile-time condition `cond` is decided to be; `None` for one
 /// that still names a parameter.
-pub fn decided_condition(ctx: &Context, cond: &ParamAttr) -> Option<bool> {
+pub fn decided_condition(ctx: &Context, cond: ParamKey) -> Option<bool> {
     match cond.value(ctx)? {
         PayloadValue::Bool(value) => Some(*value),
         _ => None,
@@ -834,7 +831,7 @@ pub(crate) fn set_constant(
 ) {
     let attributes = &mut op.deref_mut(ctx).attributes;
     match constant.value {
-        ConstantAttr::Param(attr) => attributes.set(value_key.clone(), attr),
+        ConstantAttr::Param(attr) => attr.hold(ctx, attributes, value_key),
         ConstantAttr::UninitMem(attr) => attributes.set(value_key.clone(), attr),
     }
     if let Some(form) = constant.form {
@@ -864,8 +861,8 @@ pub(crate) fn constant_of(
     form_key: &Identifier,
 ) -> Option<Constant> {
     let op = op.deref(ctx);
-    let value = match op.attributes.get::<ParamAttr>(value_key) {
-        Some(attr) => ConstantAttr::Param(attr.clone()),
+    let value = match ParamKey::held(ctx, &op.attributes, value_key) {
+        Some(attr) => ConstantAttr::Param(attr),
         None => ConstantAttr::UninitMem(op.attributes.get::<UninitMemAttr>(value_key)?.clone()),
     };
     Some(Constant {

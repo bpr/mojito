@@ -30,7 +30,7 @@ landing, filing, or moving an entry edits that entry alone. The **Model:**
 bullet is an estimate, not a sort key. An entry marked *(standing)* is
 guidance kept in view, never scheduled.
 
-Next free ID: **R3786**.
+Next free ID: **R3797**.
 
 ## Ordered Work
 
@@ -1189,7 +1189,7 @@ entry names its slice there.
   `waist-w4c`, `waist-w4c-tests`, and `waist-w4d` tracks,
   and W5 the `waist-w5` track, so each loop run lands in a day.
 - W6 to W10 replace the checked program and its types with the dialects'
-  own, in 13 tracks, `waist-w6a` to `waist-w10b`. The owner approved their
+  own, in 14 tracks, `waist-w6a` to `waist-w10b`. The owner approved their
   crate edges on 2026-12-25 (decision 10 of the plan). From W9.18 on they need
   packages that hold ops (R3290).
 - A slice ports one pass or construct and moves the import above it, so the
@@ -1443,17 +1443,153 @@ node of a Rust type, parameter, value, or origin, or the reverse (R3784,
 2026-12-29), and those Rust types are deleted (R3586, 2026-12-29). The
 `waist-w7a` track's intro holds the stage's rules.
 
-- [ ] **R3587 Every parameter expression is one attribute class, where
-  upstream has a class for each kind**
+- A parameter expression is an attribute class behind the interface
+  `ParameterAttr`, as upstream's are, since R3587 (2026-12-29). A reference to a
+  parameter and an unknown value have their classes. Every other kind is still a
+  variant of `PayloadNode` in one class, `ParamNodeAttr`.
+- An entry that adds or removes a class raises the artifact's and the package's
+  version, since both spell each class by its name.
 
-  Slice W7.22 of `docs/pliron-backend-pivot-plan.md`.
-  - `PayloadNode` has a variant per kind. Upstream derives one attribute per
-    kind from `KGEN_ExprAttr` (`KGENAttrs.td`).
-  - Split it under upstream's names, each class with its own verifier and
-    fold.
-  - Done when `ParamAttr` is an interface over the classes, as upstream's
-    `ParamExprAttr` constraint is.
-  - Depends on R3586 (W7.21).
+- [ ] **R3786 A list or pack expression is one variant of `PayloadNode`**
+
+  Slice W7.22b of `docs/pliron-backend-pivot-plan.md`. Upstream has a class for
+  each (`KGENAttrs.td`).
+  - `Select` and `ListGet` are `ParamListGetAttr`, `ListTabulate`
+    `ParamListTabulateAttr`, `ListConcat` `ParamListConcatAttr`, and
+    `ListLiteral` `ParamListAttr`.
+  - `PackQuery` for a length is `ParamListSizeAttr`. The other four queries have
+    no class upstream. Make each a `mojito` class and file it as a divergence.
+  - Done when the variants are gone, each class has a verifier with refused
+    cases, and no program's output changes.
+  - Depends on R3587 (W7.22).
+  - Model: Opus, Planned.
+
+- [ ] **R3787 An operator is a variant of `PayloadNode`, where upstream has
+  `ParamOperatorAttr`**
+
+  Slice W7.22c of `docs/pliron-backend-pivot-plan.md`.
+  - The class is `#kgen.param.expr` over the opcodes of upstream's `POC` enum.
+    It takes the name `kgen.param_expr`, which nothing holds now.
+  - `Apply` is its opcode `apply`, and `Identical` is `ParamIdenticalAttr`.
+  - Done when the variants are gone, each class has a verifier with refused
+    cases, and no program's output changes.
+  - Depends on R3786 (W7.22b).
+  - Model: Opus, Planned.
+
+- [ ] **R3788 An operator upstream gives a class of its own is an opcode**
+
+  Slice W7.22d of `docs/pliron-backend-pivot-plan.md`. `ParamOp` holds them
+  beside the opcodes upstream's `POC` enum has.
+  - Probe: the `pop` ones are the string size and concatenation, the casts, a
+    dtype to and from `ui8`, the literal conversions, the operators and
+    comparisons of both literal kinds, the float-literal tests, the SIMD
+    reductions, and `variadic_to_array`.
+  - Probe: the `kgen` ones are `CastToBuiltinAttr`, `CastFromBuiltinAttr`, and
+    `SIMDSplatAttr`.
+  - Done when `ParamOp` holds only `POC`'s opcodes, each class has a verifier
+    with refused cases, and no program's output changes.
+  - Depends on R3787 (W7.22c).
+  - Model: Opus, Planned.
+
+- [ ] **R3789 A type, struct, or reflection expression is one variant of
+  `PayloadNode`**
+
+  Slice W7.22e of `docs/pliron-backend-pivot-plan.md`.
+  - `TypeShape` is `TypeParamAttr`, `StructValue` `#lit.struct`, `Field`
+    `#lit.struct.extract`, `TypeMember` `GetWitnessAttr`, `BindParams`
+    `BindParamsAttr`, and `Conforms` `TypeConformsToTraitAttr`.
+  - `Reflect` is a class per query, such as `StructFieldNamesAttr`.
+  - `kgen.get_witness` already names an op's attribute. Merge the two, as
+    upstream has one.
+  - `Trivial`, a `StructValue`'s spelling, and the reflection queries for a
+    field count and an unqualified name have no class upstream. File each as a
+    divergence. Try `ParamListSizeAttr` over `StructFieldTypesAttr` for the
+    count first.
+  - Done when the variants are gone, each class has a verifier with refused
+    cases, and no program's output changes.
+  - Depends on R3788 (W7.22d).
+  - Model: Opus, Planned.
+
+- [ ] **R3790 An origin is one payload, where upstream has a `lit` class for
+  each kind**
+
+  Slice W7.22f of `docs/pliron-backend-pivot-plan.md`.
+  - `OriginPayload` has 16 kinds, and `OriginKey` is a handle beside `ParamKey`.
+  - An origin parameter is `ParamDeclRefAttr` typed `!lit.origin<m>`, as any
+    other parameter is.
+  - Done when `PayloadNode::Origin`, `OriginKey`, and `OriginPayload` are gone,
+    each class has a verifier with refused cases, and no program's output
+    changes.
+  - Depends on R3789 (W7.22e), R3068 (every origin is typed first).
+  - Model: Opus, Planned.
+
+### Every Compile-Time Value Is An Attribute Class
+
+Track: `waist-w7d`.
+
+Stage W7 of `docs/pliron-backend-pivot-plan.md`, after its last part. A closed
+value is one `PayloadValue` of 28 kinds inside a constant node, where upstream
+has an attribute class for each. The track takes the kinds a family at a time.
+
+- A class is as R3587 (2026-12-29) made the leaves: a struct that is a
+  `ParameterAttr` (`crates/mojito-dialect/src/kgen/attr_interfaces.rs`), behind
+  the handle `ParamKey`.
+- An entry that adds or removes a class raises the artifact's and the package's
+  version, since both spell each class by its name.
+
+- [ ] **R3791 A constant's children are nested values, not parameter
+  expressions**
+
+  Slice W7.22g of `docs/pliron-backend-pivot-plan.md`.
+  - A `PayloadValue::Struct`, `Tuple`, `List`, `PopArray`, or `Variant` holds
+    `PayloadValue`s, where upstream's aggregates hold typed attributes.
+  - Hold `ParamKey`s. No class changes.
+  - Done when no `PayloadValue` holds another and no program's output changes.
+  - Depends on R3790 (W7.22f).
+  - Model: Opus, Planned.
+
+- [ ] **R3792 A scalar constant is one variant of `PayloadValue`**
+
+  Slice W7.22h of `docs/pliron-backend-pivot-plan.md`.
+  - `Int`, `UInt`, `Index`, `Bool`, `Float`, and `Simd` are upstream's
+    `#kgen.simd` and the builtin attributes.
+  - A builtin attribute takes the interface, as upstream's
+    `injectAttrInterfaces` gives it.
+  - Done when the variants are gone and no program's output changes.
+  - Depends on R3791 (W7.22g).
+  - Model: Opus, Planned.
+
+- [ ] **R3793 A literal, string, or target constant is one variant of
+  `PayloadValue`**
+
+  Slice W7.22i of `docs/pliron-backend-pivot-plan.md`.
+  - Probe: `IntLiteral`, `FloatLiteral`, `PopIntLiteral`, `PopFloatLiteral`,
+    `Str`, `KgenString`, `Dtype`, `None`, `KgenTarget`, and `MlirAttr`.
+  - Done when the variants are gone and no program's output changes.
+  - Depends on R3792 (W7.22h).
+  - Model: Opus, Planned.
+
+- [ ] **R3794 An aggregate constant is one variant of `PayloadValue`**
+
+  Slice W7.22j of `docs/pliron-backend-pivot-plan.md`.
+  - Probe: `Struct`, `Tuple`, `List`, `PopArray`, and `Variant`.
+  - Done when the variants are gone and no program's output changes.
+  - Depends on R3793 (W7.22i), R3074 (an aggregate is typed as its struct).
+  - Model: Opus, Planned.
+
+- [ ] **R3795 A type, function, or memory constant is one variant of
+  `PayloadValue`**
+
+  Slice W7.22k of `docs/pliron-backend-pivot-plan.md`, the last.
+  - Probe: `Type`, `Trait`, `Generator`, `FuncSymbol`, `Pointer`, `StoreToMem`,
+    and `RemovedArg`. `kgen.func_symbol` already names an op's attribute. Merge
+    the two.
+  - The order of a commutative operator's operands is Mojito's own numbering of
+    the classes (`ParameterAttr::rank`). Adopt upstream's
+    `ParameterAttr::compare` (`KGENAttrInterfaces.cpp`).
+  - Done when `PayloadValue`, `PayloadNode`, `ParamPayload`, and `ParamNodeAttr`
+    are gone and no program's output changes.
+  - Depends on R3794 (W7.22j), R3073 (each such constant carries its type).
   - Model: Opus, Planned.
 
 ### A Body Is Final When Its Check Ends
@@ -1590,7 +1726,7 @@ hands over tables, builds a region tree, and emits from that.
   - `closure_analysis` reads one body at a time.
   - Correct the entries of `waist-w9a`, `waist-w9b`, and `waist-w9c`.
   - Done when `emit_program` takes no whole `CheckedProgram`.
-  - Depends on R3587 (W7.22), R3595 (W8.8), R626 and R627 (a losing overload
+  - Depends on R3795 (W7.22k), R3595 (W8.8), R626 and R627 (a losing overload
     candidate leaves nothing behind).
   - Model: Opus, Planned.
 
@@ -9619,6 +9755,20 @@ Track: `divergences`.
   upstream regression is a probe
   (`var_case_rvalue_tuple_literal_sibling.mojo`), not an entry here.
 
+- [ ] **R3796 An unknown compile-time value carries a token, where upstream's
+  `#kgen.unknown` carries none**
+
+  `HoleAttr` (`crates/mojito-dialect/src/mojito/param.rs`, `mojito.hole`) is a
+  value nothing is known of, such as an unbound width, with a number that keeps
+  it equal to no other. Upstream has one `UnknownAttr` per type.
+  - Name a value the check solves later by a declared parameter, as upstream's
+    inference does, and any other unknown by `UnknownAttr`.
+  - `order::same` must then answer that an unknown is not the same as itself
+    where a caller asks whether two values agree.
+  - Done when `HoleAttr` is gone.
+  - Depends on nothing.
+  - Model: Opus, Planned.
+
 - [ ] **R3741 Two spellings of a function type that declares a parameter pack
   are one type, where the pin may tell them apart**
 
@@ -12742,7 +12892,7 @@ deliberately not on this list; they are in [`docs/non-goals.md`](non-goals.md).
   - Mojito's `lower-semantic-cf` (`transforms/lower_semantic_cf.rs`,
     `paste_finally`) renames a copy's values and error slots alone; a
     copied `comptime for`'s binder keeps its name, its references sitting
-    in `kgen.param_expr` attributes no pass rewrites.
+    in parameter expressions no pass rewrites.
   - Fix: collect the binders the `finally` declares outside a nested
     declaration scope, and rename them and their references in every copy
     but the first, as `mangle` does.
@@ -15977,7 +16127,7 @@ follow-ups the landed producer stages filed come last.
 
   Upstream types each of these constants, but `PayloadValue::Pointer`,
   `StoreToMem`, `FuncSymbol`, and `RemovedArg` hold no type, so
-  `value::type_of` types their `kgen.param_expr` attribute by the gap type
+  `value::type_of` types their constant attribute by the gap type
   `mojito.infer` (`crates/mojito-dialect/src/mojito.rs`).
   - Probe: a frozen pointer is upstream's `!kgen.pointer<T>`, but the
     pointer keeps its memory and offset, not its element type.
@@ -16001,7 +16151,7 @@ follow-ups the landed producer stages filed come last.
 
   Upstream types a compile-time aggregate as its struct (`Tuple[*Ts]`,
   `List[T]`), but `MetaTupleType` and the list's type keep one meta-type per
-  element, so their `kgen.param_expr` attributes are typed by the gap types
+  element, so their constant attributes are typed by the gap types
   `mojito.meta_tuple` and `mojito.meta_list`
   (`crates/mojito-dialect/src/mojito.rs`).
   - Probe: `comptime xs = [1, 2]` is a list of two distinct

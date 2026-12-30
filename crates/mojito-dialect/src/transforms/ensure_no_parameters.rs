@@ -232,12 +232,12 @@ fn attribute_part(ctx: &Context, part: &HeldPart) -> Held {
     match part {
         HeldPart::Symbol(_) => Ok(()),
         HeldPart::Constant(constant) => closed_constant(ctx, constant),
-        HeldPart::Condition(value) if constant_bool(ctx, value).is_some() => Ok(()),
+        HeldPart::Condition(value) if constant_bool(ctx, *value).is_some() => Ok(()),
         HeldPart::Index(value) | HeldPart::Expression(value) if value.value(ctx).is_some() => {
             Ok(())
         }
         HeldPart::Condition(value) | HeldPart::Index(value) | HeldPart::Expression(value) => {
-            Err(dangling(spelled_param(ctx, value.0)))
+            Err(dangling(spelled_param(ctx, *value)))
         }
         HeldPart::Binder(binder) => Err(dangling(&binder.name)),
         HeldPart::Type(ty) => closed_type(ctx, *ty),
@@ -278,7 +278,7 @@ fn closed_constant(ctx: &Context, constant: &Constant) -> Held {
         (Some(value), _) if is_symbolic(ctx, value, true) => {
             Err(dangling(spelled_value(ctx, value)))
         }
-        (None, ConstantAttr::Param(value)) => Err(dangling(spelled_param(ctx, value.0))),
+        (None, ConstantAttr::Param(value)) => Err(dangling(spelled_param(ctx, *value))),
         _ => Ok(()),
     }
 }

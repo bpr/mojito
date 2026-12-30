@@ -1,9 +1,9 @@
 # Function types that differ in one part each.
 
-!Int = lit.struct <"SIMD" [Val(<lit.struct <"DType" []> | Constant(Struct<"DType" ["_mlir_value": Dtype(int)]>)>), Val(<lit.struct <"SIMDLength" []> | Constant(Struct<"SIMDLength" ["_mlir_value": Index(1)]>)>)]>
+!Int = lit.struct <"SIMD" [Val(mojito.param <lit.struct <"DType" []> | Constant(Struct<"DType" ["_mlir_value": Dtype(int)]>)>), Val(mojito.param <lit.struct <"SIMDLength" []> | Constant(Struct<"SIMDLength" ["_mlir_value": Index(1)]>)>)]>
 !Bool = lit.struct <"Bool" []>
 !Error = lit.struct <"Error" []>
-!Literal = lit.struct <"IntLiteral" [Val(<pop.int_literal  | Constant(PopIntLiteral("7"))>)]>
+!Literal = lit.struct <"IntLiteral" [Val(mojito.param <pop.int_literal  | Constant(PopIntLiteral("7"))>)]>
 !T = kgen.param <Binder<<"f", 0, "T"> ["Copyable"]; ; >>
 
 kgen.func <builtin.function <(!Int) -> (kgen.none )>, <[Unspelled], <false, false>, <0, Default>>, <[<"x0", PosOrKw, NotVararg, Absent>] {}>> // def(Int) -> None

@@ -25,6 +25,7 @@ pub use mojito_common::owner::OwnerId;
 
 use super::types::{OriginMutSlot, OriginType};
 use crate::display::source;
+use crate::kgen::param::attrs::UnknownAttr;
 use crate::kgen::param::boolean::{
     as_bool, bool_constant, connective, domain_type, mutability_read, nested, read_binder, truth,
 };
@@ -32,7 +33,7 @@ use crate::kgen::param::domain::{BoolDomain, bool_domain};
 use crate::kgen::param::error::ParamError;
 use crate::kgen::param::param_op::ParamOp;
 use crate::kgen::param::value::{PayloadValue, int_literal, spelled_value};
-use crate::kgen::param::{ParamKey, ParamPayload, PayloadBinder, PayloadNode, order};
+use crate::kgen::param::{ParamKey, PayloadBinder, PayloadNode, order};
 use crate::kgen::parameter_replacer::{ParameterReplacer, Replaced, Replacing};
 use crate::kgen::types::{FuncType, GeneratorType};
 use crate::types::{dyn_cast, isa};
@@ -153,7 +154,7 @@ impl PayloadIndex {
     ///
     /// A constant that is no `Int`.
     pub fn of(ctx: &Context, index: ParamKey) -> std::result::Result<Self, ParamError> {
-        let Some(value) = index.get(ctx).node.as_constant() else {
+        let Some(value) = index.value(ctx) else {
             return Ok(Self::Expr(index));
         };
         element_index(value)
@@ -169,7 +170,7 @@ impl PayloadTag {
     ///
     /// A constant that is no string.
     pub fn of(ctx: &Context, tag: ParamKey) -> std::result::Result<Self, ParamError> {
-        match tag.get(ctx).node.as_constant() {
+        match tag.value(ctx) {
             None => Ok(Self::Expr(tag)),
             Some(PayloadValue::Str(tag)) => Ok(Self::Known(tag.clone())),
             Some(value) => Err(operand_mismatch(
@@ -247,18 +248,12 @@ impl OriginMutSlot {
 
     /// The mutability a call's argument decides, `!lit.origin<?>`.
     pub fn unsolved(ctx: &Context) -> Self {
-        Self::Expr(Uniqued::new(
-            ctx,
-            ParamPayload {
-                ty: domain_type(ctx, BoolDomain::Bool),
-                node: PayloadNode::Unsolved,
-            },
-        ))
+        Self::Expr(UnknownAttr::get(ctx, domain_type(ctx, BoolDomain::Bool)))
     }
 
     /// Whether a call's argument decides it ([`Self::unsolved`]).
     pub fn is_unsolved(&self, ctx: &Context) -> bool {
-        matches!(self, Self::Expr(read) if matches!(read.get(ctx).node, PayloadNode::Unsolved))
+        matches!(self, Self::Expr(read) if read.isa::<UnknownAttr>(ctx))
     }
 
     /// The mutability the `mut=` parameter `binder` decides.
@@ -293,8 +288,8 @@ impl OriginMutSlot {
     pub fn of_argument(ctx: &Context, argument: ParamKey) -> Option<Self> {
         reference_mutability(ctx, argument).or_else(|| {
             let read = as_bool(ctx, argument);
-            let open = !matches!(read.get(ctx).node, PayloadNode::Constant(_));
-            (open && bool_domain(ctx, read.get(ctx).ty) == Some(BoolDomain::Bool))
+            let open = !matches!(read.node(ctx), Some(PayloadNode::Constant(_)));
+            (open && bool_domain(ctx, read.ty(ctx)) == Some(BoolDomain::Bool))
                 .then_some(Self::Expr(read))
         })
     }

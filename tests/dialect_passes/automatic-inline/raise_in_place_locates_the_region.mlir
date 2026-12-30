@@ -84,7 +84,7 @@ builtin.module @main
     kgen.func () [] [builtin_sym_name: builtin.identifier source, mojito_symbol: builtin.string "source", funcTypeGenerator: builtin.type kgen.generator <[], kgen.func <builtin.function <() -> (kgen.simd <Known(1), Known(int)>)>, <[], <false, false>, <0, Default>>, <[] {}>>, <[] {}>, []>, inlineLevel: builtin.integer <4: i32>, mojito_declaration: builtin.type kgen.generator <[], kgen.func <builtin.function <() -> (kgen.simd <Known(1), Known(int)>)>, <[], <false, false>, <0, Default>>, <[] {}>>, <[] {}>, []>, mojito_body: mojito.body <Absent, [], [], [], []>, mojito_fn_decl: mojito.fn_decl <false, false, Absent, kgen.generator <[], kgen.none , <[] {}>, []>>]: <() -> ()>
     {
       ^block18v1():
-        r0_v0 = kgen.param_constant () [] [value: kgen.param_expr <kgen.simd <Known(1), Known(int)> | Constant(Int(7))>]: <() -> (kgen.simd <Known(1), Known(int)>)> !0;
+        r0_v0 = kgen.param_constant () [] [value: mojito.param <kgen.simd <Known(1), Known(int)> | Constant(Int(7))>]: <() -> (kgen.simd <Known(1), Known(int)>)> !0;
         hlcf.return r0_v0
     };
     kgen.func () [] [builtin_sym_name: builtin.identifier note, mojito_symbol: builtin.string "note", funcTypeGenerator: builtin.type kgen.generator <[], kgen.func <builtin.function <() -> (kgen.none )>, <[], <false, false>, <0, Default>>, <[] {}>>, <[] {}>, []>, inlineLevel: builtin.integer <4: i32>, mojito_declaration: builtin.type kgen.generator <[], kgen.func <builtin.function <() -> (kgen.none )>, <[], <false, false>, <0, Default>>, <[] {}>>, <[] {}>, []>, mojito_body: mojito.body <Absent, [], [], [], []>, mojito_fn_decl: mojito.fn_decl <false, false, Absent, kgen.generator <[], kgen.none , <[] {}>, []>>]: <() -> ()>
@@ -99,14 +99,14 @@ builtin.module @main
         pop.stack_alloc_lifetime_start (r13_v2) [] []: <(kgen.pointer <kgen.simd <Known(1), Known(int)>, Known(0)>) -> ()>;
         pop.store (r12_v1, r13_v2) [] []: <(kgen.simd <Known(1), Known(int)>, kgen.pointer <kgen.simd <Known(1), Known(int)>, Known(0)>) -> ()>;
         r14_v3 = pop.stack_allocation () [] [count: builtin.integer <1: i64>, markedLifetimes: builtin.unit ]: <() -> (kgen.pointer <lit.struct <"Fail" []>, Known(0)>)> !3;
-        r1_v4 = kgen.param_constant () [] [value: kgen.param_expr <kgen.simd <Known(1), Known(int)> | Constant(Int(0))>]: <() -> (kgen.simd <Known(1), Known(int)>)> !4;
+        r1_v4 = kgen.param_constant () [] [value: mojito.param <kgen.simd <Known(1), Known(int)> | Constant(Int(0))>]: <() -> (kgen.simd <Known(1), Known(int)>)> !4;
         r0_v5 = pop.load (r13_v2) [] []: <(kgen.pointer <kgen.simd <Known(1), Known(int)>, Known(0)>) -> (kgen.simd <Known(1), Known(int)>)> !5;
         r2_v6 = pop.cmp (r0_v5, r1_v4) [] [pred: kgen.cmp_pred <Lt>]: <(kgen.simd <Known(1), Known(int)>, kgen.simd <Known(1), Known(int)>) -> (kgen.simd <Known(1), Known(bool)>)> !6;
         r3_v7 = kgen.struct_create (r2_v6) [] []: <(kgen.simd <Known(1), Known(bool)>) -> (lit.struct <"Bool" []>)> !7;
         hlcf.if (r3_v7) [] []: <(lit.struct <"Bool" []>) -> ()>
         {
           ^block21v1():
-            r4_v12 = kgen.param_constant () [] [value: kgen.param_expr <kgen.simd <Known(1), Known(int)> | Constant(Int(1))>]: <() -> (kgen.simd <Known(1), Known(int)>)> !8;
+            r4_v12 = kgen.param_constant () [] [value: mojito.param <kgen.simd <Known(1), Known(int)> | Constant(Int(1))>]: <() -> (kgen.simd <Known(1), Known(int)>)> !8;
             r5_v13 = kgen.struct_create (r4_v12) [] []: <(kgen.simd <Known(1), Known(int)>) -> (lit.struct <"Fail" []>)> !9;
             pop.store (r5_v13, r14_v3) [] []: <(lit.struct <"Fail" []>, kgen.pointer <lit.struct <"Fail" []>, Known(0)>) -> ()> !10;
             lit.error_return () [] []: <() -> ()>
@@ -116,13 +116,13 @@ builtin.module @main
           ^block22v1():
             hlcf.yield () [] []: <() -> ()>
         } !11;
-        r7_v8 = kgen.param_constant () [] [value: kgen.param_expr <kgen.simd <Known(1), Known(int)> | Constant(Int(9))>]: <() -> (kgen.simd <Known(1), Known(int)>)> !12;
+        r7_v8 = kgen.param_constant () [] [value: mojito.param <kgen.simd <Known(1), Known(int)> | Constant(Int(9))>]: <() -> (kgen.simd <Known(1), Known(int)>)> !12;
         r8_v9 = pop.cmp (r0_v5, r7_v8) [] [pred: kgen.cmp_pred <Gt>]: <(kgen.simd <Known(1), Known(int)>, kgen.simd <Known(1), Known(int)>) -> (kgen.simd <Known(1), Known(bool)>)> !13;
         r9_v10 = kgen.struct_create (r8_v9) [] []: <(kgen.simd <Known(1), Known(bool)>) -> (lit.struct <"Bool" []>)> !14;
         hlcf.if (r9_v10) [] []: <(lit.struct <"Bool" []>) -> ()>
         {
           ^block23v1():
-            r10_v14 = kgen.param_constant () [] [value: kgen.param_expr <kgen.simd <Known(1), Known(int)> | Constant(Int(2))>]: <() -> (kgen.simd <Known(1), Known(int)>)> !15;
+            r10_v14 = kgen.param_constant () [] [value: mojito.param <kgen.simd <Known(1), Known(int)> | Constant(Int(2))>]: <() -> (kgen.simd <Known(1), Known(int)>)> !15;
             r11_v15 = kgen.struct_create (r10_v14) [] []: <(kgen.simd <Known(1), Known(int)>) -> (lit.struct <"Fail" []>)> !16;
             pop.store (r11_v15, r14_v3) [] []: <(lit.struct <"Fail" []>, kgen.pointer <lit.struct <"Fail" []>, Known(0)>) -> ()> !17;
             lit.error_return () [] []: <() -> ()>

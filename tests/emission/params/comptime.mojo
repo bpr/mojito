@@ -38,8 +38,8 @@ def flag[b: Bool]():
 # alone, with no operand.
 # CHECK-NOT: "$comptime$shared_expression$
 # CHECK-LABEL: kgen.generator {{.*}}mojito_symbol: builtin.string "shared_expression"
-# CHECK: hlcf.comptime_if () [] [conds: builtin.vec [kgen.param_expr <[[CONDITION:.*__module\$std\$math\$math\$abs.*]]>]]: <() -> ()>
-# CHECK: kgen.call () [] [callee: kgen.func_symbol <"flag", [Val(<[[CONDITION]]>)] :
+# CHECK: hlcf.comptime_if () [] [conds: builtin.vec [mojito.param <[[CONDITION:.*__module\$std\$math\$math\$abs.*]]>]]: <() -> ()>
+# CHECK: kgen.call () [] [callee: kgen.func_symbol <"flag", [Val(mojito.param <[[CONDITION]]>)] :
 def shared_expression[n: Int]():
     comptime if abs(n) > 2:
         print("big")
@@ -57,8 +57,8 @@ def skip[T: Intable, //, h: Int](x: T):
 # Each compile-time argument is named by the declaration it binds, whether
 # written positionally or by keyword, in declaration order.
 # CHECK-LABEL: kgen.generator {{.*}}mojito_symbol: builtin.string "argument_names"
-# CHECK: kgen.call () [] [callee: kgen.func_symbol <"pair", [Val(<{{.*}}Int(1))>), Val(<{{.*}}Int(2))>)] {{.*}}[<Some("a"), false, Absent>, <Some("b"), false, Absent>]>]: <
-# CHECK: kgen.call () [] [callee: kgen.func_symbol <"pair", [Val(<{{.*}}Int(3))>), Val(<{{.*}}Int(4))>)] {{.*}}[<Some("a"), false, Absent>, <Some("b"), false, Absent>]>]: <
+# CHECK: kgen.call () [] [callee: kgen.func_symbol <"pair", [Val(mojito.param <{{.*}}Int(1))>), Val(mojito.param <{{.*}}Int(2))>)] {{.*}}[<Some("a"), false, Absent>, <Some("b"), false, Absent>]>]: <
+# CHECK: kgen.call () [] [callee: kgen.func_symbol <"pair", [Val(mojito.param <{{.*}}Int(3))>), Val(mojito.param <{{.*}}Int(4))>)] {{.*}}[<Some("a"), false, Absent>, <Some("b"), false, Absent>]>]: <
 # CHECK: kgen.call ({{.*}}) [] [callee: kgen.func_symbol <"skip", {{.*}}, [<Some("h"), false, Absent>]>]: <
 def argument_names():
     pair[1, 2]()
@@ -69,8 +69,8 @@ def argument_names():
 # Three conditions over binders lift no function.
 # CHECK-NOT: "$comptime$binder_conditions$
 # CHECK-LABEL: kgen.generator {{.*}}mojito_symbol: builtin.string "binder_conditions"
-# CHECK: hlcf.comptime_if () [] [conds: builtin.vec [kgen.param_expr <lit.struct <"Bool" []> | DeclRef(<"binder_conditions", 0, "b">)>]]
-# CHECK-COUNT-2: hlcf.comptime_if () [] [conds: builtin.vec [kgen.param_expr <{{.*}}DeclRef(<"binder_conditions", 1, "n">)
+# CHECK: hlcf.comptime_if () [] [conds: builtin.vec [kgen.param_decl_ref <"binder_conditions", 0, "b"> : lit.struct <"Bool" []>]]
+# CHECK-COUNT-2: hlcf.comptime_if () [] [conds: builtin.vec [mojito.param <{{.*}}kgen.param_decl_ref <"binder_conditions", 1, "n">
 # CHECK-NOT: hlcf.comptime_if
 def binder_conditions[b: Bool, n: Int]():
     comptime if b:
@@ -88,8 +88,8 @@ def binder_conditions[b: Bool, n: Int]():
 # CHECK-LABEL: kgen.generator {{.*}}mojito_symbol: builtin.string "$comptime$initials$c1"
 # CHECK-NOT: "$comptime$initials$
 # CHECK-LABEL: kgen.generator {{.*}}mojito_symbol: builtin.string "initials"
-# CHECK: hlcf.comptime_for () [] [initial: kgen.param_expr <{{.*}} | Apply<"$comptime$initials$c0" []>>, hasNext:
-# CHECK: hlcf.comptime_for () [] [initial: kgen.param_expr <{{.*}} | Apply<"$comptime$initials$c1" [<{{.*}} | DeclRef(<"initials", 0, "n">)>]>>, hasNext:
+# CHECK: hlcf.comptime_for () [] [initial: mojito.param <{{.*}} | Apply<"$comptime$initials$c0" []>>, hasNext:
+# CHECK: hlcf.comptime_for () [] [initial: mojito.param <{{.*}} | Apply<"$comptime$initials$c1" [kgen.param_decl_ref <"initials", 0, "n"> : {{.*}}]>>, hasNext:
 def initials[n: Int]():
     comptime for i in range(3):
         print(i)
@@ -101,7 +101,7 @@ def initials[n: Int]():
 # It has no slot.
 # CHECK-LABEL: kgen.generator {{.*}}mojito_symbol: builtin.string "name_operand"
 # CHECK-NOT: lit.var_decl
-# CHECK: [[N:[a-z0-9_]+]] = kgen.param_constant {{.*}}DeclRef(<"name_operand", 0, "w">)
+# CHECK: [[N:[a-z0-9_]+]] = kgen.param_constant {{.*}}kgen.param_decl_ref <"name_operand", 0, "w">
 # CHECK-NOT: lit.var_decl
 # CHECK: kgen.call ([[N]], {{[a-z0-9_]+}}) [] [callee: kgen.func_symbol <"SIMD.__sub__"
 # CHECK-NOT: lit.var_decl

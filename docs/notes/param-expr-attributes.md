@@ -1,9 +1,10 @@
 # Parameter expressions as typed canonical attributes
 
 A value argument such as the `n + 1` of `Buf[n + 1]` is a **parameter
-expression**. Every phase holds one as a typed, immutable, canonical node, the
-`kgen.param_expr` attribute (`mojito_dialect::kgen::param::ParamAttr` over a
-`ParamKey`), so two expressions it can prove equal are the same node, and
+expression**. Every phase holds one as a typed, immutable, canonical node, an
+attribute class of the interface `ParameterAttr`
+(`mojito_dialect::kgen::attr_interfaces`) behind the handle
+`kgen::param::ParamKey`, so two expressions it can prove equal are the same node, and
 `Buf[n + 1]` is the type `Buf[1 + n]` before any value is supplied. This note
 records the representation, the pin evidence behind each rule, and how the
 payload re-homed into the dialects.
@@ -14,7 +15,8 @@ keep them. The sections spell the types as they were when each was written:
 
 | In this note | Now, in `mojito-dialect` |
 |---|---|
-| `ParamExpr`, `ParamKind` | `kgen::param::{ParamKey, PayloadNode}` |
+| `ParamExpr` | `kgen::param::ParamKey` |
+| `ParamKind` | The classes of `kgen::param::attrs` and `mojito::param`, with a `PayloadNode` for each kind with no class yet (R3587) |
 | `ParamContext`'s constructors | The module of `kgen::param` for each kind: `operator`, `boolean`, `comparison`, `list`, `generator`, `struct_value`, `proposition`, `target`, `type_value`, `memory`, `value` |
 | `param_expr::fold` | `kgen::param::scalar`, over the arithmetic of `kgen::param::arithmetic` |
 | `ParamBindings`, `ParamContext::{replace, evaluate}` | `kgen::parameter_evaluator::ParameterEvaluator` |
@@ -400,13 +402,13 @@ nothing that chooses. 1.0 forms in a 1.1 artifact are errors.
 ## Re-homing into a parametric dialect
 
 Payloads and canonicalization are independent of storage, so the move is a
-re-homing, not a redesign. R3046 landed its attribute half,
-`kgen.param_expr` in `crates/mojito-dialect` (`docs/notes/hlcf-dialect.md`
+re-homing, not a redesign. R3046 landed its attribute half in
+`crates/mojito-dialect` (`docs/notes/hlcf-dialect.md`
 §Parameter attribute):
 
 | Here | Parametric dialect |
 |---|---|
-| `ParamKind` payloads | `kgen::param::ParamAttr`, a `#[pliron_attr]` over a `Uniqued<ParamPayload>` (Pliron 0.20.0's key plus `save`/`get`), one `PayloadNode` variant per kind, children keys. Identity is finer than `ParamExpr` equality: spellings and binder names are kept. |
+| `ParamKind` payloads | A `#[pliron_attr]` class that implements `ParameterAttr`, held by a `ParamKey` (Pliron 0.20.0's `Uniqued<AttrObj>`), children keys. A kind with no class yet is a `PayloadNode` variant (R3587). Identity is finer than `ParamExpr` equality: spellings and binder names are kept. |
 | `uniquer::Unique::new` | `Uniqued::new(ctx, payload)` on import, which saves the node as it is. |
 | raw construction | `ParamContext::decode`, the exporter's raw builder, as upstream's generated parser has one beside the canonicalizing builder; an exported operator must be a fixed point of `kgen::param::operator::rebuild`. |
 | `Ty` inside a payload | A `TypeHandle`: the type's upstream-named Pliron type (`crates/mojito-dialect/src/types.rs`), a callable's `kgen.func` or `kgen.generator` among them. |

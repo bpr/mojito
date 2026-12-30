@@ -33,16 +33,13 @@ pub fn comparison(
     left: ParamKey,
     right: ParamKey,
 ) -> Result<ParamKey, ParamError> {
-    let types = [left, right].map(|operand| operand.get(ctx).ty);
+    let types = [left, right].map(|operand| operand.ty(ctx));
     if op != ParamOp::Eq && types.iter().any(|ty| is_type(ctx, *ty)) {
         return Err(ParamError::Unsupported(
             "only == and != are defined for compile-time types".to_string(),
         ));
     }
-    if let (Some(a), Some(b)) = (
-        left.get(ctx).node.as_constant(),
-        right.get(ctx).node.as_constant(),
-    ) {
+    if let (Some(a), Some(b)) = (left.value(ctx), right.value(ctx)) {
         return scalar::fold_comparison(ctx, op, a, b).and_then(|value| constant_of(ctx, value));
     }
     // `x < 10` over a non-`Int` scalar is `SIMD.__lt__(self, rhs: Self)`,
@@ -53,7 +50,7 @@ pub fn comparison(
     ];
     let domain = arithmetic_domain(ctx, op, &operands)?;
     let [left, right] = operands;
-    let types = operands.map(|operand| operand.get(ctx).ty);
+    let types = operands.map(|operand| operand.ty(ctx));
     if domain.is_none() && !same_kind(ctx, types[0], types[1]) {
         return Err(ParamError::TypeMismatch {
             operation: op.name().to_string(),
@@ -142,10 +139,8 @@ pub fn lane_compare(
     right: ParamKey,
 ) -> Result<ParamKey, ParamError> {
     let mask = mask_type(ctx, op, [left, right])?;
-    if let (Some(a), Some(b)) = (
-        left.get(ctx).node.as_constant(),
-        right.get(ctx).node.as_constant(),
-    ) && let Ok(value) = scalar::fold_lane_compare(ctx, op, a, b)
+    if let (Some(a), Some(b)) = (left.value(ctx), right.value(ctx))
+        && let Ok(value) = scalar::fold_lane_compare(ctx, op, a, b)
     {
         return typed_constant(ctx, value, mask);
     }
@@ -167,17 +162,16 @@ pub fn lane_compare(
 /// `not x == y`, and any other is `reduce_and`. A vector's other reductions
 /// stay nodes.
 pub fn reduction(ctx: &Context, op: ParamOp, mask: ParamKey) -> Result<ParamKey, ParamError> {
-    let payload = mask.get(ctx);
-    let Some(held) = storage(ctx, payload.ty)
+    let Some(held) = storage(ctx, mask.ty(ctx))
         .filter(|held| known_dtype(ctx, held).is_none_or(|dtype| dtype == Dtype::Bool))
     else {
         return Err(ParamError::TypeMismatch {
             operation: op.name().to_string(),
             expected: "a 'bool' '!kgen.simd' mask".to_string(),
-            found: spelled(ctx, payload.ty),
+            found: spelled(ctx, mask.ty(ctx)),
         });
     };
-    if let Some(value) = payload.node.as_constant()
+    if let Some(value) = mask.value(ctx)
         && let Ok(value) = scalar::fold_mask_reduction(op, value)
     {
         return Ok(bool_constant(ctx, BoolDomain::Storage, value));
@@ -199,10 +193,10 @@ fn reduced_comparison(
     mask: ParamKey,
     one_lane: bool,
 ) -> Result<Option<ParamKey>, ParamError> {
-    let PayloadNode::Op {
+    let Some(PayloadNode::Op {
         op: compare,
         operands,
-    } = &mask.get(ctx).node
+    }) = mask.node(ctx)
     else {
         return Ok(None);
     };
@@ -240,7 +234,7 @@ fn mask_type(
 ) -> Result<TypeHandle, ParamError> {
     let mut widths = Vec::with_capacity(operands.len());
     for operand in operands {
-        let ty = operand.get(ctx).ty;
+        let ty = operand.ty(ctx);
         let held = storage(ctx, ty).ok_or_else(|| ParamError::TypeMismatch {
             operation: op.name().to_string(),
             expected: "a '!kgen.simd' storage".to_string(),
@@ -271,7 +265,7 @@ fn truth_tested_order(
     } else {
         return None;
     };
-    let PayloadNode::Op { op, operands } = &tested.get(ctx).node else {
+    let Some(PayloadNode::Op { op, operands }) = tested.node(ctx) else {
         return None;
     };
     let ordering = match op.0 {
@@ -289,16 +283,18 @@ fn truth_tested_order(
 /// set, or the conversion of the literal `0` into one whose lane count is
 /// still open (`Self(0)._mlir_value` in a `bool` `SIMD`'s body).
 fn is_false_mask(ctx: &Context, key: ParamKey) -> bool {
-    match &key.get(ctx).node {
-        PayloadNode::Constant(PayloadValue::Bool(value)) => !value,
-        PayloadNode::Constant(PayloadValue::Simd { dtype, lanes }) if dtype.0 == Dtype::Bool => {
+    match key.node(ctx) {
+        Some(PayloadNode::Constant(PayloadValue::Bool(value))) => !value,
+        Some(PayloadNode::Constant(PayloadValue::Simd { dtype, lanes }))
+            if dtype.0 == Dtype::Bool =>
+        {
             lanes
                 .iter()
                 .all(|lane| matches!(lane, PayloadLane::Bool(false)))
         }
-        PayloadNode::Op { op, operands } if op.0 == ParamOp::IntLiteralConvert => operands
+        Some(PayloadNode::Op { op, operands }) if op.0 == ParamOp::IntLiteralConvert => operands
             .get(1)
-            .and_then(|literal| literal.get(ctx).node.as_constant())
+            .and_then(|literal| literal.value(ctx))
             .is_some_and(
                 |literal| matches!(literal, PayloadValue::PopIntLiteral(digits) if digits == "0"),
             ),

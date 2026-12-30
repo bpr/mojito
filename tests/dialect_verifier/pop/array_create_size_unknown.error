@@ -1,2 +1,2 @@
 Compilation error: verification failed.
-`pop.array_create` yields an array with known size, not pop.array <Expr(<mojito.index  | DeclRef(<"f", 0, "n">)>), lit.struct <"SIMD" [Val(<lit.struct <"DType" []> | Constant(Struct<"DType" ["_mlir_value": Dtype(int)]>)>), Val(<lit.struct <"SIMDLength" []> | Constant(Struct<"SIMDLength" ["_mlir_value": Index(1)]>)>)]>>
+`pop.array_create` yields an array with known size, not pop.array <Expr(kgen.param_decl_ref <"f", 0, "n"> : mojito.index ), lit.struct <"SIMD" [Val(mojito.param <lit.struct <"DType" []> | Constant(Struct<"DType" ["_mlir_value": Dtype(int)]>)>), Val(mojito.param <lit.struct <"SIMDLength" []> | Constant(Struct<"SIMDLength" ["_mlir_value": Index(1)]>)>)]>>

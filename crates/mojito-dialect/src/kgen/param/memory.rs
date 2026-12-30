@@ -19,18 +19,17 @@ use crate::types::{PayloadAddressSpace, dyn_cast};
 /// compile-time memory, whose origin is the static one.
 pub fn store_to_mem(ctx: &Context, operand: ParamKey) -> Result<ParamKey, ParamError> {
     let op = ParamOp::StoreToMem;
-    let payload = operand.get(ctx);
-    if let Some(referent) = payload.node.as_constant() {
+    if let Some(referent) = operand.value(ctx) {
         return constant_of(ctx, PayloadValue::StoreToMem(vec![referent.clone()]));
     }
-    if !holds_value(ctx, payload.ty) {
+    if !holds_value(ctx, operand.ty(ctx)) {
         return Err(ParamError::TypeMismatch {
             operation: op.name().to_string(),
             expected: "a compile-time value".to_string(),
-            found: spelled(ctx, payload.ty),
+            found: spelled(ctx, operand.ty(ctx)),
         });
     }
-    let ty = static_reference(ctx, payload.ty);
+    let ty = static_reference(ctx, operand.ty(ctx));
     Ok(node(ctx, ty, op, vec![operand]))
 }
 
@@ -39,8 +38,7 @@ pub fn store_to_mem(ctx: &Context, operand: ParamKey) -> Result<ParamKey, ParamE
 /// by the reference's referent.
 pub fn load_from_mem(ctx: &Context, operand: ParamKey) -> Result<ParamKey, ParamError> {
     let op = ParamOp::LoadFromMem;
-    let payload = operand.get(ctx);
-    if let Some(PayloadValue::StoreToMem(referent)) = payload.node.as_constant()
+    if let Some(PayloadValue::StoreToMem(referent)) = operand.value(ctx)
         && let [referent] = referent.as_slice()
     {
         return constant_of(ctx, referent.clone());
@@ -48,11 +46,11 @@ pub fn load_from_mem(ctx: &Context, operand: ParamKey) -> Result<ParamKey, Param
     if let Some(stored) = cast_operand(ctx, ParamOp::StoreToMem, operand) {
         return Ok(stored);
     }
-    let Some(reference) = dyn_cast::<RefType>(ctx, payload.ty) else {
+    let Some(reference) = dyn_cast::<RefType>(ctx, operand.ty(ctx)) else {
         return Err(ParamError::TypeMismatch {
             operation: op.name().to_string(),
             expected: "a compile-time reference".to_string(),
-            found: spelled(ctx, payload.ty),
+            found: spelled(ctx, operand.ty(ctx)),
         });
     };
     let ty = value_type(ctx, reference.referent);
@@ -63,7 +61,7 @@ pub fn load_from_mem(ctx: &Context, operand: ParamKey) -> Result<ParamKey, Param
 /// `store_to_mem`, the constant a frozen reference stores, and any other
 /// parameter itself.
 pub fn referent(ctx: &Context, key: ParamKey) -> Result<ParamKey, ParamError> {
-    if let Some(PayloadValue::StoreToMem(stored)) = key.get(ctx).node.as_constant()
+    if let Some(PayloadValue::StoreToMem(stored)) = key.value(ctx)
         && let [stored] = stored.as_slice()
     {
         return constant_of(ctx, stored.clone());

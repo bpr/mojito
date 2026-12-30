@@ -92,9 +92,7 @@ impl PayloadTyArg {
                 Self::Origin { .. } => None,
             })
             .collect::<Option<Vec<_>>>()?;
-        let closed = keys
-            .iter()
-            .all(|key| key.get(ctx).node.as_constant().is_some());
+        let closed = keys.iter().all(|key| key.value(ctx).is_some());
         if !closed && keys.iter().any(|key| holds_place(ctx, *key)) {
             return None;
         }
@@ -149,13 +147,12 @@ impl PayloadTyArg {
 
     /// The constant a value argument is, a placeholder's included.
     pub fn as_constant<'c>(&self, ctx: &'c Context) -> Option<&'c PayloadValue> {
-        self.as_key()?.get(ctx).node.as_constant()
+        self.as_key()?.value(ctx)
     }
 
     /// The expression a value argument is, when it is no constant.
     pub fn as_residual(&self, ctx: &Context) -> Option<ParamKey> {
-        self.as_key()
-            .filter(|key| key.get(ctx).node.as_constant().is_none())
+        self.as_key().filter(|key| key.value(ctx).is_none())
     }
 
     /// The type a value argument holds, closed or not.
@@ -198,7 +195,7 @@ impl PayloadTyArg {
         }
         let elements = list::elements(ctx, list, None).ok().flatten()?;
         let argument = |element: ParamKey| {
-            if is_type(ctx, element.get(ctx).ty) {
+            if is_type(ctx, element.ty(ctx)) {
                 Self::type_value(ctx, type_value::resolve(ctx, element))
             } else {
                 Self::value(ctx, element)
@@ -226,8 +223,8 @@ impl PayloadTyArg {
             ctx,
             |value| matches!(value, PayloadValue::Tuple(_)),
             |key| {
-                isa::<ParamListType>(ctx, key.get(ctx).ty)
-                    || matches!(key.get(ctx).node, PayloadNode::ListLiteral { .. })
+                isa::<ParamListType>(ctx, key.ty(ctx))
+                    || matches!(key.node(ctx), Some(PayloadNode::ListLiteral { .. }))
             },
         )
     }
@@ -238,7 +235,7 @@ impl PayloadTyArg {
         self.query(
             ctx,
             |value| matches!(value, PayloadValue::Trait(_)),
-            |key| is_trait_metatype(ctx, key.get(ctx).ty),
+            |key| is_trait_metatype(ctx, key.ty(ctx)),
         )
     }
 
@@ -266,7 +263,7 @@ impl PayloadTyArg {
     /// [compile-time only](Self::is_compile_time_only).
     pub fn is_parameter_attribute(&self, ctx: &Context) -> bool {
         self.query(ctx, PayloadValue::is_parameter_attribute, |key| {
-            isa::<FuncType>(ctx, key.get(ctx).ty) || is_compile_time_only(ctx, key)
+            isa::<FuncType>(ctx, key.ty(ctx)) || is_compile_time_only(ctx, key)
         })
     }
 
@@ -284,11 +281,10 @@ impl PayloadTyArg {
         closed: impl FnOnce(&PayloadValue) -> bool,
         open: impl FnOnce(ParamKey) -> bool,
     ) -> bool {
-        self.as_key()
-            .is_some_and(|key| match key.get(ctx).node.as_constant() {
-                Some(value) => closed(value),
-                None => open(key),
-            })
+        self.as_key().is_some_and(|key| match key.value(ctx) {
+            Some(value) => closed(value),
+            None => open(key),
+        })
     }
 }
 
@@ -378,13 +374,13 @@ impl PayloadValue {
 }
 
 fn is_metatype_valued(ctx: &Context, key: ParamKey) -> bool {
-    let ty = key.get(ctx).ty;
+    let ty = key.ty(ctx);
     is_trait_metatype(ctx, ty) || is_type_list(ctx, ty)
 }
 
 /// [`PayloadTyArg::is_compile_time_only`] of an expression.
 fn is_compile_time_only(ctx: &Context, key: ParamKey) -> bool {
-    let ty = key.get(ctx).ty;
+    let ty = key.ty(ctx);
     let only = |ty| {
         isa::<StringType>(ctx, ty)
             || isa::<IntLiteralType>(ctx, ty)

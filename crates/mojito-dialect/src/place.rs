@@ -12,7 +12,7 @@ use pliron::context::Context;
 use pliron::r#type::TypeHandle;
 
 use crate::kgen::memory::GepIndex;
-use crate::kgen::param::ParamAttr;
+use crate::kgen::param::ParamKey;
 use crate::lit::origin::PayloadSeg;
 use crate::lit::types::{OriginMutSlot, RefType};
 use crate::pop::memory::pointer_struct;
@@ -74,7 +74,7 @@ pub enum Proj {
     /// the step's `projection_tys` entry, dependent on the index; the
     /// elaborator closes it to [`Proj::Field`] per instance, so concrete ops
     /// never hold one.
-    FieldAt(ParamAttr),
+    FieldAt(ParamKey),
 }
 
 /// A writable location: a root variable plus a chain of projections

@@ -11,7 +11,6 @@
 //! `hlcf.switch`, and `hlcf.comptime.for.goto.else` have no op here.
 
 use pliron::attribute::AttrObj;
-use pliron::builtin::attr_interfaces::TypedAttrInterface;
 use pliron::builtin::attributes::{StringAttr, VecAttr};
 use pliron::builtin::op_interfaces::{
     IsTerminatorInterface, NResultsInterface, SingleBlockRegionInterface,
@@ -40,7 +39,7 @@ use crate::kgen::ops::{
     FuncOp, FunctionLikeInterface, GeneratorOp, body_function_type, returns_reference,
 };
 use crate::kgen::param::domain::{is_bool_or_i1, spelled_type};
-use crate::kgen::param::{ParamAttr, ParamDeclAttr};
+use crate::kgen::param::{ParamDeclAttr, ParamKey};
 use crate::kgen::types::{NoneType, SimdDtypeSlot, SimdType, SimdWidthSlot};
 use crate::mojito::slot::referent;
 use crate::place::LoopLabel;
@@ -55,7 +54,7 @@ pliron::dict_key!(
 );
 pliron::dict_key!(
     /// The key of an `hlcf.comptime_if`'s conditions, a [`VecAttr`] of
-    /// [`ParamAttr`]s.
+    /// [`ParamKey`]s.
     ATTR_KEY_CONDS,
     "conds"
 );
@@ -195,7 +194,7 @@ impl ControlFlowNode for IfOp {
     fn entry_targets(
         &self,
         ctx: &Context,
-        operands: &[Option<ParamAttr>],
+        operands: &[Option<ParamKey>],
     ) -> Vec<ControlFlowTarget> {
         let next_on_false = if self.elifs(ctx) == 0 { 1 } else { 2 };
         selected_targets(
@@ -259,7 +258,7 @@ impl ControlFlowNode for LoopOp {
     fn entry_targets(
         &self,
         ctx: &Context,
-        _operands: &[Option<ParamAttr>],
+        _operands: &[Option<ParamKey>],
     ) -> Vec<ControlFlowTarget> {
         let operands = self.get_operation().deref(ctx).operands().collect();
         vec![ControlFlowTarget::region(0, operands)]
@@ -293,7 +292,7 @@ impl ControlFlowNode for MatchOp {
     fn entry_targets(
         &self,
         _ctx: &Context,
-        _operands: &[Option<ParamAttr>],
+        _operands: &[Option<ParamKey>],
     ) -> Vec<ControlFlowTarget> {
         vec![ControlFlowTarget::region(1, Vec::new())]
     }
@@ -320,10 +319,10 @@ pub struct ComptimeIfOp;
 impl ComptimeIfOp {
     /// A compile-time `if` on `conds` with `results`, one empty arm per
     /// condition and an empty else.
-    pub fn new(ctx: &mut Context, results: Vec<TypeHandle>, conds: Vec<ParamAttr>) -> Self {
+    pub fn new(ctx: &mut Context, results: Vec<TypeHandle>, conds: &[ParamKey]) -> Self {
         let count = conds.len();
         let op: Self = new_op(ctx, results, Vec::new(), count + 1);
-        let conds: Vec<AttrObj> = conds.into_iter().map(Into::into).collect();
+        let conds: Vec<AttrObj> = conds.iter().map(|cond| cond.attribute(ctx)).collect();
         op.get_operation()
             .deref_mut(ctx)
             .attributes
@@ -331,14 +330,14 @@ impl ComptimeIfOp {
         op
     }
 
-    /// The conditions, `None` when one is not a `kgen.param_expr`.
-    pub fn conds(&self, ctx: &Context) -> Option<Vec<ParamAttr>> {
+    /// The conditions, `None` when one is no parameter expression.
+    pub fn conds(&self, ctx: &Context) -> Option<Vec<ParamKey>> {
         let op = self.get_operation().deref(ctx);
         let conds = op.attributes.get::<VecAttr>(&ATTR_KEY_CONDS)?;
         conds
             .0
             .iter()
-            .map(|cond| cond.downcast_ref::<ParamAttr>().cloned())
+            .map(|cond| ParamKey::of(ctx, &**cond))
             .collect()
     }
 }
@@ -351,10 +350,10 @@ impl ControlFlowNode for ComptimeIfOp {
     fn entry_targets(
         &self,
         ctx: &Context,
-        _operands: &[Option<ParamAttr>],
+        _operands: &[Option<ParamKey>],
     ) -> Vec<ControlFlowTarget> {
         let regions = self.get_operation().deref(ctx).num_regions();
-        for (index, cond) in self.conds(ctx).unwrap_or_default().iter().enumerate() {
+        for (index, cond) in self.conds(ctx).unwrap_or_default().into_iter().enumerate() {
             match constant_bool(ctx, cond) {
                 Some(true) => return vec![ControlFlowTarget::region(index, Vec::new())],
                 Some(false) => {}
@@ -377,7 +376,7 @@ impl Verify for ComptimeIfOp {
         let Some(conds) = self.conds(ctx) else {
             return verify_err!(
                 self.loc(ctx),
-                "`hlcf.comptime_if`'s conditions are `kgen.param_expr` attributes"
+                "`hlcf.comptime_if`'s conditions are parameter expressions"
             );
         };
         if conds.is_empty() {
@@ -394,14 +393,11 @@ impl Verify for ComptimeIfOp {
                 conds.len() + 1
             );
         }
-        if let Some(cond) = conds
-            .iter()
-            .find(|cond| !is_condition(ctx, cond.get_type(ctx)))
-        {
+        if let Some(cond) = conds.iter().find(|cond| !is_condition(ctx, cond.ty(ctx))) {
             return verify_err!(
                 self.loc(ctx),
                 "`hlcf.comptime_if` conditions must be !kgen.scalar<bool> typed attributes, not {}",
-                cond.get_type(ctx).disp(ctx)
+                cond.ty(ctx).disp(ctx)
             );
         }
         Ok(())
@@ -415,7 +411,7 @@ impl Verify for ComptimeIfOp {
 /// after upstream's `LowerSemanticCF`. The loop-carried operands enter the
 /// body's arguments; `hlcf.comptime_for_break` defines the results.
 ///
-/// `initial`, `hasNext`, and `getNextIter` are `kgen.param_expr`
+/// `initial`, `hasNext`, and `getNextIter` are parameter expression
 /// attributes, where upstream's two functions are `!kgen.generator`
 /// symbols; the loop variable's value over the binder is the
 /// `mojito_next_value` gap ([`crate::mojito::ATTR_KEY_MOJITO_NEXT_VALUE`]).
@@ -426,11 +422,11 @@ pub struct ComptimeForOp;
 /// and step, the binder, and the loop variable's value.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ComptimeForSequence {
-    pub initial: ParamAttr,
-    pub has_next: ParamAttr,
-    pub get_next_iter: ParamAttr,
+    pub initial: ParamKey,
+    pub has_next: ParamKey,
+    pub get_next_iter: ParamKey,
     pub param_decl: ParamDeclAttr,
-    pub next_value: ParamAttr,
+    pub next_value: ParamKey,
 }
 
 impl ComptimeForOp {
@@ -444,14 +440,14 @@ impl ComptimeForOp {
     ) -> Self {
         let op: Self = new_op(ctx, results, operands, 2);
         let attributes = &mut op.get_operation().deref_mut(ctx).attributes;
-        attributes.set(ATTR_KEY_INITIAL.clone(), sequence.initial);
-        attributes.set(ATTR_KEY_HAS_NEXT.clone(), sequence.has_next);
-        attributes.set(ATTR_KEY_GET_NEXT_ITER.clone(), sequence.get_next_iter);
+        sequence.initial.hold(ctx, attributes, &ATTR_KEY_INITIAL);
+        sequence.has_next.hold(ctx, attributes, &ATTR_KEY_HAS_NEXT);
+        sequence
+            .get_next_iter
+            .hold(ctx, attributes, &ATTR_KEY_GET_NEXT_ITER);
         attributes.set(ATTR_KEY_PARAM_DECL.clone(), sequence.param_decl);
-        attributes.set(
-            crate::mojito::ATTR_KEY_MOJITO_NEXT_VALUE.clone(),
-            sequence.next_value,
-        );
+        let next_value = &crate::mojito::ATTR_KEY_MOJITO_NEXT_VALUE;
+        sequence.next_value.hold(ctx, attributes, next_value);
         op
     }
 
@@ -460,7 +456,7 @@ impl ComptimeForOp {
     pub fn sequence(&self, ctx: &Context) -> Result<ComptimeForSequence> {
         let op = self.get_operation().deref(ctx);
         let param = |key: &pliron::identifier::Identifier| {
-            op.attributes.get::<ParamAttr>(key).cloned().map_or_else(
+            ParamKey::held(ctx, &op.attributes, key).map_or_else(
                 || verify_err!(op.loc(), "`hlcf.comptime_for` carries its `{}`", key),
                 Ok,
             )
@@ -489,7 +485,7 @@ impl ComptimeForOp {
             param_decl,
             ..
         } = self.sequence(ctx)?;
-        let ty = initial.get_type(ctx);
+        let ty = initial.ty(ctx);
         if param_decl.ty != ty {
             self.get_operation().deref_mut(ctx).attributes.set(
                 ATTR_KEY_PARAM_DECL.clone(),
@@ -505,7 +501,7 @@ impl ControlFlowNode for ComptimeForOp {
     fn entry_targets(
         &self,
         ctx: &Context,
-        _operands: &[Option<ParamAttr>],
+        _operands: &[Option<ParamKey>],
     ) -> Vec<ControlFlowTarget> {
         let operands = self.get_operation().deref(ctx).operands().collect();
         vec![ControlFlowTarget::region(0, operands)]
@@ -542,7 +538,7 @@ impl Verify for ComptimeForOp {
             }
         }
         let sequence = self.sequence(ctx)?;
-        if sequence.param_decl.ty != sequence.initial.get_type(ctx) {
+        if sequence.param_decl.ty != sequence.initial.ty(ctx) {
             return verify_err!(
                 self.loc(ctx),
                 "`hlcf.comptime_for`'s `paramDecl` is typed as its `initial`"
@@ -552,7 +548,7 @@ impl Verify for ComptimeForOp {
         let opens_with_test = body.deref(ctx).get_head().is_some_and(|first| {
             Operation::get_op::<ComptimeIfOp>(first, ctx)
                 .and_then(|test| test.conds(ctx))
-                .is_some_and(|conds| conds == [sequence.has_next.clone()])
+                .is_some_and(|conds| conds == [sequence.has_next])
         });
         let ends_unreachable = body
             .deref(ctx)
@@ -597,7 +593,7 @@ impl ControlFlowTerminator for YieldOp {
     fn branch_targets(
         &self,
         ctx: &Context,
-        _operands: &[Option<ParamAttr>],
+        _operands: &[Option<ParamKey>],
     ) -> Vec<ControlFlowTarget> {
         vec![ControlFlowTarget::after(operands(
             ctx,
@@ -639,7 +635,7 @@ impl ControlFlowTerminator for IfElifCondYieldOp {
     fn branch_targets(
         &self,
         ctx: &Context,
-        constants: &[Option<ParamAttr>],
+        constants: &[Option<ParamKey>],
     ) -> Vec<ControlFlowTarget> {
         let Some((parent, index)) = self.condition_region(ctx) else {
             return Vec::new();
@@ -699,7 +695,7 @@ impl ControlFlowTerminator for BreakOp {
     fn branch_targets(
         &self,
         ctx: &Context,
-        _operands: &[Option<ParamAttr>],
+        _operands: &[Option<ParamKey>],
     ) -> Vec<ControlFlowTarget> {
         vec![ControlFlowTarget::after(operands(
             ctx,
@@ -727,7 +723,7 @@ impl ControlFlowTerminator for ContinueOp {
     fn branch_targets(
         &self,
         ctx: &Context,
-        _operands: &[Option<ParamAttr>],
+        _operands: &[Option<ParamKey>],
     ) -> Vec<ControlFlowTarget> {
         vec![ControlFlowTarget::region(
             0,
@@ -755,7 +751,7 @@ impl ControlFlowTerminator for MatchNextOp {
     fn branch_targets(
         &self,
         ctx: &Context,
-        _operands: &[Option<ParamAttr>],
+        _operands: &[Option<ParamKey>],
     ) -> Vec<ControlFlowTarget> {
         let operation = self.get_operation();
         let Some(node) = parent_node(ctx, operation) else {
@@ -789,7 +785,7 @@ impl ControlFlowTerminator for MatchCompleteOp {
     fn branch_targets(
         &self,
         ctx: &Context,
-        _operands: &[Option<ParamAttr>],
+        _operands: &[Option<ParamKey>],
     ) -> Vec<ControlFlowTarget> {
         vec![ControlFlowTarget::after(operands(
             ctx,
@@ -817,7 +813,7 @@ impl ControlFlowTerminator for ComptimeYieldOp {
     fn branch_targets(
         &self,
         ctx: &Context,
-        _operands: &[Option<ParamAttr>],
+        _operands: &[Option<ParamKey>],
     ) -> Vec<ControlFlowTarget> {
         vec![ControlFlowTarget::after(operands(
             ctx,
@@ -845,7 +841,7 @@ impl ControlFlowTerminator for ComptimeForBreakOp {
     fn branch_targets(
         &self,
         ctx: &Context,
-        _operands: &[Option<ParamAttr>],
+        _operands: &[Option<ParamKey>],
     ) -> Vec<ControlFlowTarget> {
         vec![ControlFlowTarget::after(operands(
             ctx,
@@ -874,7 +870,7 @@ impl ControlFlowTerminator for ComptimeForContinueOp {
     fn branch_targets(
         &self,
         ctx: &Context,
-        _operands: &[Option<ParamAttr>],
+        _operands: &[Option<ParamKey>],
     ) -> Vec<ControlFlowTarget> {
         vec![ControlFlowTarget::region(
             0,
@@ -919,7 +915,7 @@ impl ControlFlowTerminator for ReturnOp {
     fn branch_targets(
         &self,
         ctx: &Context,
-        _operands: &[Option<ParamAttr>],
+        _operands: &[Option<ParamKey>],
     ) -> Vec<ControlFlowTarget> {
         vec![ControlFlowTarget::after(operands(
             ctx,
@@ -1011,7 +1007,7 @@ impl ControlFlowTerminator for UnreachableOp {
     fn branch_targets(
         &self,
         _ctx: &Context,
-        _operands: &[Option<ParamAttr>],
+        _operands: &[Option<ParamKey>],
     ) -> Vec<ControlFlowTarget> {
         Vec::new()
     }
@@ -1055,7 +1051,7 @@ fn operands(ctx: &Context, op: Ptr<Operation>) -> Vec<Value> {
 /// and when it does not: one of them where `constants` holds its constant.
 fn selected_targets(
     ctx: &Context,
-    constants: &[Option<ParamAttr>],
+    constants: &[Option<ParamKey>],
     [holds, fails]: [ControlFlowTarget; 2],
 ) -> Vec<ControlFlowTarget> {
     let condition = constants.first().and_then(Option::as_ref);

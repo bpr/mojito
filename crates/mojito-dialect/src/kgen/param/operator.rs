@@ -12,7 +12,6 @@
 
 use pliron::context::Context;
 use pliron::r#type::TypeHandle;
-use pliron::uniqued_any::Uniqued;
 
 use mojito_ast::ast::{Dtype, InfixOp};
 use mojito_ast::lang_items::LangItem;
@@ -29,12 +28,13 @@ use super::polynomial::{Polynomial, ZeroTerms};
 use super::struct_value::extract;
 use super::value::{PayloadValue, constant, constant_of, int_literal, type_of, typed_constant};
 use super::{
-    ParamKey, ParamPayload, PayloadNode, PayloadOp, boolean, comparison, dtype, list, literal,
-    memory, order, scalar, string, target,
+    ParamKey, PayloadNode, PayloadOp, boolean, comparison, dtype, list, literal, memory, order,
+    scalar, string, target,
 };
 use crate::kgen::types::SimdType;
 use crate::lit::types::StructType;
 use crate::mojito::IndexType;
+use crate::mojito::param::ParamNodeAttr;
 use crate::named_types;
 use crate::pop::types::{FloatLiteralType, IntLiteralType};
 use crate::types::{PayloadTyArg, isa};
@@ -180,16 +180,16 @@ pub fn rebuild(ctx: &Context, op: ParamOp, operands: &[ParamKey]) -> Result<Para
 /// unfolded among them. `None` for any other
 /// parameter, and for an operator with no value (a division by zero).
 pub fn closed_value(ctx: &Context, key: ParamKey) -> Option<ParamKey> {
-    match &key.get(ctx).node {
-        PayloadNode::Constant(_) => Some(key),
-        PayloadNode::Op { op, operands } => {
+    match key.node(ctx) {
+        Some(PayloadNode::Constant(_)) => Some(key),
+        Some(PayloadNode::Op { op, operands }) => {
             let operands = operands
                 .iter()
                 .map(|operand| closed_value(ctx, *operand))
                 .collect::<Option<Vec<_>>>()?;
             get(ctx, op.0, &operands)
                 .ok()
-                .filter(|folded| folded.get(ctx).node.as_constant().is_some())
+                .filter(|folded| folded.value(ctx).is_some())
         }
         _ => None,
     }
@@ -229,7 +229,7 @@ pub(super) fn node(
         op: PayloadOp(op),
         operands,
     };
-    Uniqued::new(ctx, ParamPayload { ty, node })
+    ParamNodeAttr::get(ctx, ty, node)
 }
 
 /// The type of a value of `domain`. The literal domain has no one type, each
@@ -280,8 +280,7 @@ pub(super) fn arithmetic_domain(
         return Ok(Some(IntDomain::Literal));
     };
     for (operand, domain) in operands.iter().zip(domains) {
-        let converts =
-            domain == IntDomain::Literal && operand.get(ctx).node.as_constant().is_some();
+        let converts = domain == IntDomain::Literal && operand.value(ctx).is_some();
         if domain != machine && !converts {
             return Err(ParamError::TypeMismatch {
                 operation: op.name().to_string(),
@@ -341,8 +340,8 @@ pub(super) fn polynomial_node(ctx: &Context, polynomial: &Polynomial) -> ParamKe
 
 /// The first operand of `key`, when it is the operator `op`.
 pub(super) fn cast_operand(ctx: &Context, op: ParamOp, key: ParamKey) -> Option<ParamKey> {
-    match &key.get(ctx).node {
-        PayloadNode::Op { op: held, operands } if held.0 == op => operands.first().copied(),
+    match key.node(ctx) {
+        Some(PayloadNode::Op { op: held, operands }) if held.0 == op => operands.first().copied(),
         _ => None,
     }
 }
@@ -364,7 +363,7 @@ fn check_arity(op: ParamOp, operands: &[ParamKey]) -> Result<(), ParamError> {
 
 /// The domain of `key`'s type.
 fn domain_of(ctx: &Context, key: ParamKey) -> Option<IntDomain> {
-    int_domain(ctx, key.get(ctx).ty)
+    int_domain(ctx, key.ty(ctx))
 }
 
 /// The constant of the domain `domain` that `value` reduces to.
@@ -405,14 +404,12 @@ fn ring(
 /// `a * 2**k`.
 fn shift(ctx: &Context, base: ParamKey, amount: ParamKey) -> Result<ParamKey, ParamError> {
     let bits = amount
-        .get(ctx)
-        .node
-        .as_constant()
+        .value(ctx)
         .and_then(scalar::integer_value)
         .and_then(|bits| bits.to_i64())
         .filter(|bits| (0..63).contains(bits));
     match (domain_of(ctx, base), bits) {
-        (Some(domain), Some(bits)) if base.get(ctx).node.as_constant().is_none() => {
+        (Some(domain), Some(bits)) if base.value(ctx).is_none() => {
             let factor = integer(ctx, domain, &IntLiteral::from(1_i64 << bits));
             ring(ctx, ParamOp::Mul, &[base, factor], ZeroTerms::Drop)
         }
@@ -445,7 +442,7 @@ fn cast(ctx: &Context, op: ParamOp, operand: ParamKey) -> Result<ParamKey, Param
         return Ok(cast);
     }
     let held = domain_of(ctx, operand);
-    let closed = operand.get(ctx).node.as_constant();
+    let closed = operand.value(ctx);
     let (from, to, inverse) = if op == ParamOp::CastToBuiltin {
         let from = if held == Some(IntDomain::Literal) && closed.is_none() {
             IntDomain::Literal
@@ -475,7 +472,7 @@ fn cast(ctx: &Context, op: ParamOp, operand: ParamKey) -> Result<ParamKey, Param
         return Err(ParamError::TypeMismatch {
             operation: op.name().to_string(),
             expected: domain_name(ctx, from),
-            found: spelled(ctx, operand.get(ctx).ty),
+            found: spelled(ctx, operand.ty(ctx)),
         });
     }
     let ty = machine_type(ctx, to);
@@ -492,18 +489,17 @@ fn cast(ctx: &Context, op: ParamOp, operand: ParamKey) -> Result<ParamKey, Param
 fn ui8_cast(ctx: &Context, op: ParamOp, operand: ParamKey) -> Result<Option<ParamKey>, ParamError> {
     let ui8 = named_types::ui8(ctx);
     let storage = SimdType::scalar(ctx, Dtype::UInt8);
-    let payload = operand.get(ctx);
     let (to, inverse) = match op {
-        ParamOp::CastToBuiltin if payload.ty == storage => (ui8, ParamOp::CastFromBuiltin),
-        ParamOp::CastFromBuiltin if payload.ty == ui8 => (storage, ParamOp::CastToBuiltin),
+        ParamOp::CastToBuiltin if operand.ty(ctx) == storage => (ui8, ParamOp::CastFromBuiltin),
+        ParamOp::CastFromBuiltin if operand.ty(ctx) == ui8 => (storage, ParamOp::CastToBuiltin),
         _ => return Ok(None),
     };
-    if let Some(value) = payload.node.as_constant() {
+    if let Some(value) = operand.value(ctx) {
         return typed_constant(ctx, value.clone(), to).map(Some);
     }
     Ok(Some(
         cast_operand(ctx, inverse, operand)
-            .filter(|cast| cast.get(ctx).ty == to)
+            .filter(|cast| cast.ty(ctx) == to)
             .unwrap_or_else(|| node(ctx, to, op, vec![operand])),
     ))
 }
@@ -514,14 +510,13 @@ fn ui8_cast(ctx: &Context, op: ParamOp, operand: ParamKey) -> Result<Option<Para
 /// the instance closing it to judge.
 fn rebind(ctx: &Context, result: ParamKey, operand: ParamKey) -> Result<ParamKey, ParamError> {
     let ty = value_type(ctx, named_type(ctx, ParamOp::Rebind, result)?);
-    let payload = operand.get(ctx);
     // A closed list of types is a list of any trait's types.
     let retyped_list = || {
-        payload.node.as_constant().is_some()
+        operand.value(ctx).is_some()
             && is_type_list(ctx, ty)
-            && is_list_of(ctx, payload.ty, ty)
+            && is_list_of(ctx, operand.ty(ctx), ty)
     };
-    if order::same_type(ctx, payload.ty, ty) || retyped_list() {
+    if order::same_type(ctx, operand.ty(ctx), ty) || retyped_list() {
         return Ok(operand);
     }
     Ok(node(ctx, ty, ParamOp::Rebind, vec![result, operand]))
@@ -542,16 +537,13 @@ fn joined(ctx: &Context, domain: IntDomain, op: ParamOp, operands: Vec<ParamKey>
 /// `IntLiteral` whose slot is the node's `!pop.int_literal` image, the
 /// operands' slots joined left to right by `#pop<int_literal_bin<…>>`.
 fn literal_type(ctx: &Context, op: ParamOp, operands: &[ParamKey]) -> TypeHandle {
-    let slot = |operand: &ParamKey| {
-        let payload = operand.get(ctx);
-        match payload.node.as_constant() {
-            Some(PayloadValue::IntLiteral(digits)) => Some(constant(
-                ctx,
-                IntLiteralType::get(ctx).into(),
-                PayloadValue::PopIntLiteral(digits.clone()),
-            )),
-            _ => int_literal_slot(ctx, payload.ty),
-        }
+    let slot = |operand: &ParamKey| match operand.value(ctx) {
+        Some(PayloadValue::IntLiteral(digits)) => Some(constant(
+            ctx,
+            IntLiteralType::get(ctx).into(),
+            PayloadValue::PopIntLiteral(digits.clone()),
+        )),
+        _ => int_literal_slot(ctx, operand.ty(ctx)),
     };
     operands
         .iter()
@@ -578,7 +570,7 @@ fn literal_type(ctx: &Context, op: ParamOp, operands: &[ParamKey]) -> TypeHandle
 fn is_pop_literal_operation(ctx: &Context, op: ParamOp, operands: &[ParamKey]) -> bool {
     op.infix().is_some()
         && operands.first().is_some_and(|operand| {
-            let ty = operand.get(ctx).ty;
+            let ty = operand.ty(ctx);
             isa::<IntLiteralType>(ctx, ty) || isa::<FloatLiteralType>(ctx, ty)
         })
 }
@@ -590,15 +582,12 @@ fn is_pop_literal_operation(ctx: &Context, op: ParamOp, operands: &[ParamKey]) -
 /// whose fold leaves the operands' kind (an integer power with a negative
 /// exponent).
 fn pop_literal(ctx: &Context, op: ParamOp, operands: &[ParamKey]) -> Result<ParamKey, ParamError> {
-    let literal = operands[0].get(ctx).ty;
-    if let Some(other) = operands
-        .iter()
-        .find(|operand| operand.get(ctx).ty != literal)
-    {
+    let literal = operands[0].ty(ctx);
+    if let Some(other) = operands.iter().find(|operand| operand.ty(ctx) != literal) {
         return Err(ParamError::TypeMismatch {
             operation: op.name().to_string(),
             expected: spelled(ctx, literal),
-            found: spelled(ctx, other.get(ctx).ty),
+            found: spelled(ctx, other.ty(ctx)),
         });
     }
     let float = isa::<FloatLiteralType>(ctx, literal);
@@ -627,10 +616,8 @@ fn pop_literal(ctx: &Context, op: ParamOp, operands: &[ParamKey]) -> Result<Para
     } else {
         literal
     };
-    if let (Some(left), Some(right)) = (
-        left.get(ctx).node.as_constant(),
-        right.get(ctx).node.as_constant(),
-    ) && let Ok(value) = scalar::fold_infix(ctx, infix, left, right)
+    if let (Some(left), Some(right)) = (left.value(ctx), right.value(ctx))
+        && let Ok(value) = scalar::fold_infix(ctx, infix, left, right)
         && type_of(ctx, &value).is_ok_and(|held| held == ty)
     {
         return Ok(constant(ctx, ty, value));
@@ -652,7 +639,7 @@ fn opaque(ctx: &Context, op: ParamOp, operands: &[ParamKey]) -> Result<ParamKey,
         .collect::<Vec<_>>();
     if let Some(constants) = operands
         .iter()
-        .map(|operand| operand.get(ctx).node.as_constant())
+        .map(|operand| operand.value(ctx))
         .collect::<Option<Vec<_>>>()
         && let Ok(value) = fold(ctx, op, &constants)
     {
@@ -674,7 +661,7 @@ fn result_type(
     op: ParamOp,
     operands: &[ParamKey],
 ) -> Result<TypeHandle, ParamError> {
-    let Some(first) = operands.first().map(|operand| operand.get(ctx).ty) else {
+    let Some(first) = operands.first().map(|operand| operand.ty(ctx)) else {
         return Err(arity(op, operands));
     };
     let mismatch = |expected: String, found: TypeHandle| ParamError::TypeMismatch {
@@ -689,14 +676,13 @@ fn result_type(
     let literal = |ty: TypeHandle| is_numeric_literal(ctx, ty);
     let machine = operands
         .iter()
-        .map(|operand| operand.get(ctx).ty)
+        .map(|operand| operand.ty(ctx))
         .find(|ty| !literal(*ty))
         .unwrap_or(first);
     for operand in operands {
-        let payload = operand.get(ctx);
-        let converts = payload.node.as_constant().is_some() && literal(payload.ty);
-        if !converts && !order::same_type(ctx, payload.ty, machine) {
-            return Err(mismatch(spelled(ctx, first), payload.ty));
+        let converts = operand.value(ctx).is_some() && literal(operand.ty(ctx));
+        if !converts && !order::same_type(ctx, operand.ty(ctx), machine) {
+            return Err(mismatch(spelled(ctx, first), operand.ty(ctx)));
         }
     }
     Ok(machine)

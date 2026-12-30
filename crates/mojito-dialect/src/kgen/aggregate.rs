@@ -540,9 +540,12 @@ pub(crate) fn index_value(
 ) -> Result<Option<i64>> {
     let name = op_name(ctx, op.get_operation());
     let Some(ConstantAttr::Param(attr)) = index.as_ref().map(|index| &index.value) else {
-        return verify_err!(op.loc(ctx), "`{name}` carries a `kgen.param_expr` `index`");
+        return verify_err!(
+            op.loc(ctx),
+            "`{name}` carries a parameter expression `index`"
+        );
     };
-    let ty = pliron::builtin::attr_interfaces::TypedAttrInterface::get_type(attr, ctx);
+    let ty = attr.ty(ctx);
     if !is_index(ctx, ty) {
         return verify_err!(
             op.loc(ctx),

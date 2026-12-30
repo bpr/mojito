@@ -1,2 +1,2 @@
 Compilation error: verification failed.
-`hlcf.comptime_if`'s conditions are `kgen.param_expr` attributes
+`hlcf.comptime_if`'s conditions are parameter expressions

@@ -1,7 +1,7 @@
 # Generators of a value: of a type, of a literal, and of a function.
 
-!Int = lit.struct <"SIMD" [Val(<lit.struct <"DType" []> | Constant(Struct<"DType" ["_mlir_value": Dtype(int)]>)>), Val(<lit.struct <"SIMDLength" []> | Constant(Struct<"SIMDLength" ["_mlir_value": Index(1)]>)>)]>
-!Literal = lit.struct <"IntLiteral" [Val(<pop.int_literal  | Constant(PopIntLiteral("7"))>)]>
+!Int = lit.struct <"SIMD" [Val(mojito.param <lit.struct <"DType" []> | Constant(Struct<"DType" ["_mlir_value": Dtype(int)]>)>), Val(mojito.param <lit.struct <"SIMDLength" []> | Constant(Struct<"SIMDLength" ["_mlir_value": Index(1)]>)>)]>
+!Literal = lit.struct <"IntLiteral" [Val(mojito.param <pop.int_literal  | Constant(PopIntLiteral("7"))>)]>
 
 kgen.generator <[], !Int, <[] {}>, []> // __generator_type Int
 kgen.generator <[lit.trait <"Copyable">], lit.struct <"List" [Ty(kgen.param <Binder<<"$contract", 0, "T"> ["Copyable"]; ; >>)]>, <[<"T", PosOrKw, NotVararg, Absent>] {}>, [Type<"$contract", 0, Absent, Absent>]> // __generator_type[T: Copyable] List[T]

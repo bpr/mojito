@@ -2,7 +2,7 @@
 //!
 //! The types are in their dialects' modules (`kgen::types`, `lit::types`,
 //! `pop::types`, and [`crate::mojito`] for those upstream does not have). A
-//! type's parameter slots are `kgen.param_expr` keys ([`ParamKey`]), whose
+//! type's parameter slots are expression keys ([`ParamKey`]), whose
 //! identity keeps spellings, so Pliron's uniquing is exact identity.
 //!
 //! A reader asks a handle what it is with [`dyn_cast`] and [`isa`], as upstream

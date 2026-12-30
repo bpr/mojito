@@ -16,12 +16,13 @@ use pliron::r#type::TypeHandle;
 use crate::declaration::{DeclaredStruct, StructDeclaration, StructTypes};
 use crate::display::{ParameterType, source};
 use crate::kgen::func::{FnEffects, FuncSignature, PayloadConvention, RegularArgument};
+use crate::kgen::param::attrs::ParamDeclRefAttr;
 use crate::kgen::param::binder::{ParamId, ParamRef};
 use crate::kgen::param::error::ParamError;
 use crate::kgen::param::param_op::ParamOp;
 use crate::kgen::param::value::{self, PayloadValue};
 use crate::kgen::param::{
-    ParamKey, ParamPayload, PayloadBinder, PayloadField, PayloadNode, operator, struct_value,
+    ParamKey, PayloadBinder, PayloadField, PayloadNode, operator, struct_value,
 };
 use crate::kgen::param_list::{ParamList, Parameter};
 use crate::kgen::pog::{DeclExtra, PogDefault, VariadicKind};
@@ -33,6 +34,7 @@ use crate::library_names::MLIR_VALUE_FIELD;
 use crate::lit::origin::{OriginKey, TypedOrigin, binder_origin};
 use crate::lit::signature::{FnOriginMetadata, PayloadEnvironment};
 use crate::lit::types::{OriginMutSlot, OriginType, RefType, StructType, TraitType};
+use crate::mojito::param::ParamNodeAttr;
 use crate::named_types;
 use crate::types::{PayloadAddressSpace, PayloadDtype, PayloadOriginKind, PayloadTyArg};
 
@@ -90,7 +92,7 @@ pub fn binder(owner: &str, slot: usize, name: &str) -> ParamRef {
 
 /// A read of the parameter `binder` of the type `ty`.
 pub fn read(ctx: &Context, binder: &ParamRef, ty: TypeHandle) -> ParamKey {
-    value::decl_ref(ctx, PayloadBinder::from_ref(binder), ty)
+    ParamDeclRefAttr::get(ctx, PayloadBinder::from_ref(binder), ty)
 }
 
 /// The type the type parameter `binder` of the traits `bounds` is.
@@ -301,7 +303,7 @@ pub fn reference(
 
 /// The parameter `node` of the type `ty` as it is stored, folded or not.
 pub fn stored(ctx: &Context, ty: TypeHandle, node: PayloadNode) -> ParamKey {
-    ParamKey::new(ctx, ParamPayload { ty, node })
+    ParamNodeAttr::get(ctx, ty, node)
 }
 
 /// The `SIMDLength` the `Int` `count` converts to, the call of its
@@ -323,7 +325,7 @@ pub fn length_of(ctx: &Context, count: ParamKey) -> ParamKey {
 pub fn shown(ctx: &Context, result: &Result<ParamKey, ParamError>) -> String {
     match result {
         Ok(key) => {
-            let ty = source(ctx, ParameterType(key.get(ctx).ty));
+            let ty = source(ctx, ParameterType(key.ty(ctx)));
             format!("{} : {ty}", source(ctx, *key))
         }
         Err(error) => format!("error: {error}"),

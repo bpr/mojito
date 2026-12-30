@@ -235,11 +235,11 @@ fn purge_closed_arm(ctx: &mut Context, comptime_if: ComptimeIfOp) {
     let [cond] = conds.as_slice() else {
         return;
     };
-    let Some(closed) = decided_condition(ctx, cond) else {
+    let Some(closed) = decided_condition(ctx, *cond) else {
         return;
     };
     let op = comptime_if.get_operation();
-    let conds = vec![bool_condition(ctx, closed).into()];
+    let conds = vec![bool_condition(ctx, closed).attribute(ctx)];
     op.deref_mut(ctx)
         .attributes
         .set(ATTR_KEY_CONDS.clone(), VecAttr::new(conds));

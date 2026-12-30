@@ -445,8 +445,7 @@ impl<'d> Instantiation<'d> {
                 // parameter value. The function is typed at the binder's type
                 // under the binders bound before it (`def(var Int) -> Int` for
                 // `def(var T.Element) -> R`).
-                let payload = key.get(ctx);
-                let symbol = payload.node.as_constant().filter(|value| {
+                let symbol = key.value(ctx).filter(|value| {
                     !param.is_variadic() && matches!(value, PayloadValue::FuncSymbol { .. })
                 })?;
                 let ty = self.ty(ctx, param.input).ok()?;
@@ -581,8 +580,8 @@ impl Replacement for Instantiation<'_> {
     /// elaborator's pack logic, so one left open keeps the call.
     fn variant_index(&self, ctx: &Context, index: ParamKey) -> Result<ParamKey, ParamError> {
         let index = self.param(ctx, index)?;
-        match &index.get(ctx).node {
-            PayloadNode::PackQuery { pack, .. }
+        match index.node(ctx) {
+            Some(PayloadNode::PackQuery { pack, .. })
                 if read_binder(ctx, *pack).is_none_or(|pack| self.binds_type(pack)) =>
             {
                 Err(ParamError::Unsupported(format!(
@@ -702,7 +701,7 @@ impl DeferredMutabilities<'_> {
         let PayloadTyArg::Val(key) = argument else {
             return Ok(false);
         };
-        Ok(key.get(ctx).node.as_constant().is_none()
+        Ok(key.value(ctx).is_none()
             && parameter_references(ctx, argument)?.iter().any(|named| {
                 self.0
                     .open_mutabilities
@@ -762,11 +761,13 @@ impl ParameterReplacer for DeferredMutabilities<'_> {
 /// are read as a type argument's are.
 fn holds_types(ctx: &Context, key: ParamKey) -> bool {
     matches!(
-        key.get(ctx).node,
-        PayloadNode::Constant(_)
-            | PayloadNode::TypeShape(_)
-            | PayloadNode::ListTabulate { .. }
-            | PayloadNode::Select { .. }
+        key.node(ctx),
+        Some(
+            PayloadNode::Constant(_)
+                | PayloadNode::TypeShape(_)
+                | PayloadNode::ListTabulate { .. }
+                | PayloadNode::Select { .. }
+        )
     )
 }
 
@@ -834,7 +835,7 @@ fn owner_arguments(
     for (param, argument) in params.iter().zip(&mut declared) {
         if param.is_visible_type_pack(ctx)
             && let PayloadTyArg::Val(key) = argument
-            && let Some(value) = key.get(ctx).node.as_constant()
+            && let Some(value) = key.value(ctx)
         {
             *key = constant_of(ctx, value.clone()).ok()?;
         }

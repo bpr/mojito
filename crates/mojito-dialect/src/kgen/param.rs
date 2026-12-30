@@ -1,12 +1,11 @@
-//! The parameter-expression attribute, `kgen.param_expr`: a payload uniqued in
-//! a Pliron context.
+//! Parameter expressions, each an attribute uniqued in a Pliron context.
 //!
-//! Pliron attributes are boxed values, not uniqued as MLIR's are, so the
-//! uniquing lives in the payload: [`ParamAttr`] holds a [`ParamKey`], and
-//! every child expression is a key too, so equal subexpressions share one
-//! payload. Upstream has one attribute class per node kind; here each
-//! [`PayloadNode`] variant names the class it stands for (step 5 of
-//! `docs/pliron-future.md`).
+//! A [`ParamKey`] is the handle of any expression, and every child expression
+//! is a key too, so equal subexpressions are one attribute. Upstream has one
+//! attribute class per kind of expression, over one interface
+//! ([`ParameterAttr`]). The kinds here that are such a class are in [`attrs`],
+//! and the others are the variants of [`PayloadNode`], each naming the class it
+//! stands for, in one class of its own ([`ParamNodeAttr`]).
 //!
 //! Identity is finer than the equality of parameters ([`order::same`]): a
 //! struct value's spelling and a binder's name are kept, so a node is spelled
@@ -27,25 +26,31 @@
 
 use std::fmt;
 
-use pliron::builtin::attr_interfaces::TypedAttrInterface;
+use pliron::attribute::{AttrObj, Attribute, AttributeDict, attr_cast};
 use pliron::context::Context;
 use pliron::derive::{
-    CloneAttributeIntoContext, CloneIntoContext, StableHash, attr_interface_impl, format,
-    pliron_attr,
+    CloneAttributeIntoContext, CloneIntoContext, StableHash, format, pliron_attr,
 };
-use pliron::input_err_noloc;
+use pliron::identifier::Identifier;
+use pliron::parsable::{IntoParseResult, Parsable, ParseResult, StateStream, StreamLocation};
+use pliron::printable::{self, Printable};
 use pliron::result::Result;
 use pliron::r#type::TypeHandle;
 use pliron::uniqued_any::Uniqued;
+use pliron::{input_err, input_err_noloc};
 
 use crate::conformance::TrivialLifecycle;
 use crate::display::source;
+use crate::kgen::attr_interfaces::ParameterAttr;
+use crate::kgen::param::attrs::ParamDeclRefAttr;
 use crate::kgen::param::binder::{ParamId, ParamRef, UNBOUND_BINDER_PREFIX};
 use crate::kgen::param::param_op::ParamOp;
 use crate::lit::origin::OriginKey;
+use crate::mojito::param::ParamNodeAttr;
 use crate::spelled::spelled_leaf;
 
 pub mod arithmetic;
+pub mod attrs;
 pub mod binder;
 pub mod boolean;
 pub mod comparison;
@@ -73,47 +78,129 @@ pub mod value;
 
 use value::PayloadValue;
 
-/// One parameter expression's node in a Pliron context. Equal keys of one
-/// context are one payload; keys of two contexts never compare, and a
-/// clone into another context re-interns.
-pub type ParamKey = Uniqued<ParamPayload>;
+/// A parameter expression in a Pliron context: the attribute that is it, which
+/// the context holds once.
+///
+/// Upstream's slot for any expression is a `TypedAttr`, a pointer to an
+/// attribute its context uniques. Pliron's attributes are boxed values, so the
+/// handle is the uniqued box. Equal keys of one context are one attribute; keys
+/// of two contexts never compare, and a clone into another context re-interns.
+/// Every key's attribute is a [`ParameterAttr`].
+#[derive(Hash, PartialEq, Eq, Debug, Clone, Copy, CloneIntoContext, StableHash)]
+pub struct ParamKey(Uniqued<AttrObj>);
 
-/// A parameter expression carried on an operation or a type.
-#[pliron_attr(name = "kgen.param_expr", format = "$0", verifier = "succ")]
-#[derive(
-    Hash, PartialEq, Eq, Debug, Clone, CloneIntoContext, CloneAttributeIntoContext, StableHash,
-)]
-pub struct ParamAttr(pub ParamKey);
+impl ParamKey {
+    /// The handle of `attribute` in `ctx`.
+    pub fn new(ctx: &Context, attribute: impl ParameterAttr) -> Self {
+        Self(Uniqued::new(ctx, Box::new(attribute)))
+    }
 
-impl ParamAttr {
-    /// The payload this attribute names in `ctx`.
-    pub fn payload<'c>(&self, ctx: &'c Context) -> &'c ParamPayload {
-        self.0.get(ctx)
+    /// The handle of `attribute`, when it is a parameter expression.
+    pub fn of(ctx: &Context, attribute: &dyn Attribute) -> Option<Self> {
+        attr_cast::<dyn ParameterAttr>(attribute).map(|attribute| attribute.key(ctx))
+    }
+
+    /// The expression an op holds under `key`, when it holds one.
+    pub fn held(ctx: &Context, attributes: &AttributeDict, key: &Identifier) -> Option<Self> {
+        Self::of(ctx, &**attributes.0.get(key)?)
+    }
+
+    /// Have an op hold the expression under `key`.
+    pub fn hold(self, ctx: &Context, attributes: &mut AttributeDict, key: &Identifier) {
+        attributes.0.insert(key.clone(), self.attribute(ctx));
     }
 
     /// The constant `value` of the type `ty`.
     pub fn constant(ctx: &Context, ty: TypeHandle, value: PayloadValue) -> Self {
-        Self(value::constant(ctx, ty, value))
+        value::constant(ctx, ty, value)
     }
 
-    /// The value this attribute is; `None` for an expression.
-    pub fn value<'c>(&self, ctx: &'c Context) -> Option<&'c PayloadValue> {
-        self.payload(ctx).node.as_constant()
+    /// The attribute itself, as an op holds it.
+    pub fn attribute(self, ctx: &Context) -> AttrObj {
+        self.0.get(ctx).clone()
     }
 
-    /// The same node typed `ty`.
+    /// The attribute, when it is of the class `A`.
+    pub fn dyn_cast<A: Attribute>(self, ctx: &Context) -> Option<&A> {
+        self.0.get(ctx).downcast_ref()
+    }
+
+    /// Whether the attribute is of the class `A`.
+    pub fn isa<A: Attribute>(self, ctx: &Context) -> bool {
+        self.dyn_cast::<A>(ctx).is_some()
+    }
+
+    /// The expression's kind and its parts, when the kind has no class of its
+    /// own.
+    pub fn node(self, ctx: &Context) -> Option<&PayloadNode> {
+        self.dyn_cast::<ParamNodeAttr>(ctx)
+            .map(|attribute| attribute.node(ctx))
+    }
+
+    /// The parameter a reference to a declared one names.
+    pub fn decl_ref(self, ctx: &Context) -> Option<&PayloadBinder> {
+        self.dyn_cast::<ParamDeclRefAttr>(ctx)
+            .map(|reference| &reference.binder)
+    }
+
+    /// The value a constant is; `None` for an expression.
+    pub fn value(self, ctx: &Context) -> Option<&PayloadValue> {
+        self.node(ctx)?.as_constant()
+    }
+
+    /// The type of the expression's value.
+    pub fn ty(self, ctx: &Context) -> TypeHandle {
+        self.expression(ctx).get_type(ctx)
+    }
+
+    /// The parameters directly below the expression, in order.
+    pub fn operands(self, ctx: &Context) -> Vec<Self> {
+        self.expression(ctx).operands(ctx)
+    }
+
+    /// The same expression typed `ty`.
     #[must_use]
-    pub fn retyped(&self, ctx: &Context, ty: TypeHandle) -> Self {
-        let node = self.payload(ctx).node.clone();
-        Self(Uniqued::new(ctx, ParamPayload { ty, node }))
+    pub fn retyped(self, ctx: &Context, ty: TypeHandle) -> Self {
+        self.expression(ctx).retyped(ctx, ty)
+    }
+
+    /// The attribute as the interface every expression has.
+    ///
+    /// # Panics
+    ///
+    /// Never: no constructor takes another attribute.
+    pub fn expression(self, ctx: &Context) -> &dyn ParameterAttr {
+        attr_cast(&**self.0.get(ctx)).expect("a key's attribute is a parameter expression")
     }
 }
 
-/// Upstream's expression attributes are typed, each by its node's type.
-#[attr_interface_impl]
-impl TypedAttrInterface for ParamAttr {
-    fn get_type(&self, ctx: &Context) -> TypeHandle {
-        self.payload(ctx).ty
+impl Printable for ParamKey {
+    fn fmt(
+        &self,
+        ctx: &Context,
+        state: &printable::State,
+        f: &mut fmt::Formatter<'_>,
+    ) -> fmt::Result {
+        Printable::fmt(&self.0, ctx, state, f)
+    }
+}
+
+impl Parsable for ParamKey {
+    type Arg = ();
+    type Parsed = Self;
+
+    fn parse<'a>(state_stream: &mut StateStream<'a>, (): ()) -> ParseResult<'a, Self> {
+        let loc = state_stream.loc();
+        let (attribute, _) = AttrObj::parse(state_stream, ())?;
+        match Self::of(state_stream.state.ctx, &*attribute) {
+            Some(key) => Ok(key).into_parse_result(),
+            None => input_err!(
+                loc,
+                "`{}` is no parameter expression",
+                attribute.get_attr_id()
+            )
+            .into_parse_result(),
+        }
     }
 }
 
@@ -202,17 +289,13 @@ impl PayloadBinder {
     }
 }
 
-/// The node kinds, each documented with the upstream attribute it stands for.
+/// The kinds of expression with no class of their own, each documented with the
+/// upstream attribute it stands for.
 #[format]
 #[derive(Hash, PartialEq, Eq, Debug, Clone, CloneIntoContext, StableHash)]
 pub enum PayloadNode {
     /// The value's own attribute ([`PayloadValue`]).
     Constant(PayloadValue),
-    /// `#kgen.param.decl.ref`.
-    DeclRef(PayloadBinder),
-    /// `#kgen.param.index.ref`.
-    #[format("`<` $depth `, ` $index `>`")]
-    IndexRef { depth: u32, index: u32 },
     /// `#kgen.param.expr<opcode, …>`; the string and cast operators are
     /// `pop` and `kgen` attributes of their own upstream
     /// (`#pop.string_concat`, `#pop.cast`, `#kgen.simd_splat`).
@@ -304,12 +387,6 @@ pub enum PayloadNode {
         fields: Vec<PayloadField>,
         spelling: ParamKey,
     },
-    /// `#kgen.unknown`: a slot inference has not solved.
-    Unsolved,
-    /// `#kgen.unknown`: a reserved typed hole, with its process-local
-    /// token.
-    #[format("`<` $kind `, ` $token `>`")]
-    Hole { kind: PayloadHole, token: u64 },
 }
 
 impl PayloadNode {
@@ -356,13 +433,7 @@ impl PayloadNode {
                 .map(|field| field.value)
                 .chain(std::iter::once(*spelling))
                 .collect(),
-            Self::Constant(_)
-            | Self::DeclRef(_)
-            | Self::IndexRef { .. }
-            | Self::TypeShape(_)
-            | Self::Origin(_)
-            | Self::Unsolved
-            | Self::Hole { .. } => Vec::new(),
+            Self::Constant(_) | Self::TypeShape(_) | Self::Origin(_) => Vec::new(),
         }
     }
 }
@@ -456,14 +527,6 @@ pub enum PayloadPackPredicate {
     Alias(String),
 }
 
-/// Which slot a hole stands for.
-#[format]
-#[derive(Hash, PartialEq, Eq, Debug, Clone, Copy, CloneIntoContext, StableHash)]
-pub enum PayloadHole {
-    Unknown,
-    Unbound,
-}
-
 /// One slot of a [`PayloadNode::BindParams`]: bound, or upstream's `?`.
 #[format]
 #[derive(Hash, PartialEq, Eq, Debug, Clone, CloneIntoContext, StableHash)]
@@ -480,13 +543,13 @@ pub struct PayloadField {
     pub value: ParamKey,
 }
 
-/// Visit `key` and every parameter below it ([`PayloadNode::operands`]), each
+/// Visit `key` and every parameter below it ([`ParameterAttr::operands`]), each
 /// before its own. The parameters within its types are not visited
 /// ([`parameter_references`](super::parameter_evaluator::parameter_references)
 /// reads those).
 pub fn visit(ctx: &Context, key: ParamKey, visitor: &mut dyn FnMut(ParamKey)) {
     visitor(key);
-    for operand in key.get(ctx).node.operands() {
+    for operand in key.operands(ctx) {
         visit(ctx, operand, visitor);
     }
 }
@@ -500,7 +563,7 @@ pub(crate) fn spelled_param(ctx: &Context, key: ParamKey) -> String {
 /// constructor builds: the finding that it is not, in words. Any other node
 /// is.
 pub(crate) fn canonical_operator(ctx: &Context, key: ParamKey) -> std::result::Result<(), String> {
-    let PayloadNode::Op { op, operands } = &key.get(ctx).node else {
+    let Some(PayloadNode::Op { op, operands }) = key.node(ctx) else {
         return Ok(());
     };
     let stored = || spelled_param(ctx, key);

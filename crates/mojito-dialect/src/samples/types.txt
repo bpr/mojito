@@ -1,6 +1,6 @@
 # Types of every kind, each slot both known and symbolic where it has both.
 
-!Int = lit.struct <"SIMD" [Val(<lit.struct <"DType" []> | Constant(Struct<"DType" ["_mlir_value": Dtype(int)]>)>), Val(<lit.struct <"SIMDLength" []> | Constant(Struct<"SIMDLength" ["_mlir_value": Index(1)]>)>)]>
+!Int = lit.struct <"SIMD" [Val(mojito.param <lit.struct <"DType" []> | Constant(Struct<"DType" ["_mlir_value": Dtype(int)]>)>), Val(mojito.param <lit.struct <"SIMDLength" []> | Constant(Struct<"SIMDLength" ["_mlir_value": Index(1)]>)>)]>
 !Bool = lit.struct <"Bool" []>
 !T = kgen.param <Binder<<"g", 0, "T"> ["Copyable", "Movable"]; ; >>
 
@@ -12,11 +12,11 @@ kgen.generator <[], kgen.func <builtin.function <(!Int) -> (!Int)>, <[Unspelled]
 !T // T
 kgen.param <Binder<<"g", 1, "F"> ["Copyable", "Movable"]; kgen.func <builtin.function <(!Int) -> (!Int)>, <[Unspelled], <false, false>, <0, Default>>, <[<"x", PosOrKw, NotVararg, Absent>] {}>>; <"g", 2, "Tr">>> // F
 kgen.param <Assoc<!T, "Element" []>> // T.Element
-kgen.param <Assoc<!T, "IteratorType" [Val(<!Bool | DeclRef(<"f", 3, "mut">)>), Origin<SelfRef, Origin>]>> // T.IteratorType[mut, origin_of(self)]
-kgen.param <Expr(<kgen.type  | Select<[!Int, !Bool], <!Int | DeclRef(<"f", 0, "n">)>>>)> // type_sequence[Int, Bool][n]
+kgen.param <Assoc<!T, "IteratorType" [Val(kgen.param_decl_ref <"f", 3, "mut"> : !Bool), Origin<SelfRef, Origin>]>> // T.IteratorType[mut, origin_of(self)]
+kgen.param <Expr(mojito.param <kgen.type  | Select<[!Int, !Bool], kgen.param_decl_ref <"f", 0, "n"> : !Int>>)> // type_sequence[Int, Bool][n]
 kgen.param <SelfType> // Self
 !Int // Int
-lit.struct <"P" [Ty(!T), Val(<!Int | DeclRef(<"f", 0, "n">)>), Origin<Field<StaticRoot, "__constants__">, Origin>, Origin<Field<StaticRoot, "__constants__">, Set>]> // P[T, n]
+lit.struct <"P" [Ty(!T), Val(kgen.param_decl_ref <"f", 0, "n"> : !Int), Origin<Field<StaticRoot, "__constants__">, Origin>, Origin<Field<StaticRoot, "__constants__">, Set>]> // P[T, n]
 mojito.comptime_list <!Int> // <comptime-list[Int]>
 kgen.param_list <!T> // KGENParamList[T]
 lit.meta <lit.trait <"Copyable", "Movable">> // AnyTrait[Copyable & Movable]
@@ -33,18 +33,18 @@ builtin.integer i1 // __mlir_type.i1
 builtin.integer ui8 // __mlir_type.ui8
 kgen.dtype // __mlir_type.`!kgen.dtype`
 kgen.simd <Known(4), Known(int32)> // __mlir_type.`!kgen.simd<4, si32>`
-kgen.simd <Expr(<lit.struct <"SIMDLength" []> | Hole<Unbound, 1>>), Expr(<kgen.dtype  | DeclRef(<"f", 1, "dt">)>)> // __mlir_type.`!kgen.simd<?unbound1, dt>`
+kgen.simd <Expr(mojito.hole <Unbound, 1> : lit.struct <"SIMDLength" []>), Expr(kgen.param_decl_ref <"f", 1, "dt"> : kgen.dtype )> // __mlir_type.`!kgen.simd<?unbound1, dt>`
 kgen.simd <Known(4), Address> // __mlir_type.`!kgen.simd<4, address>`
 kgen.generator <[], !Int, <[] {}>, []> // __generator_type Int
 kgen.struct <(!Int, !Bool)> // Tuple[Int, Bool]
 pop.array <Known(3), !Int> // !pop.array<3, Int>
-pop.array <Expr(<mojito.index  | DeclRef(<"f", 2, "size">)>), !T> // !pop.array<size, T>
+pop.array <Expr(kgen.param_decl_ref <"f", 2, "size"> : mojito.index ), !T> // !pop.array<size, T>
 lit.origin <Known(true)> // LITMutOrigin
-lit.origin <Expr(<!Bool | DeclRef(<"f", 3, "mut">)>)> // LITOrigin[mut]
+lit.origin <Expr(kgen.param_decl_ref <"f", 3, "mut"> : !Bool)> // LITOrigin[mut]
 lit.origin_set // LITOriginSet
 mojito.runtime_pack <(!Int, !Bool)> // $pack[Int, Bool]
 mojito.variadic_pack <!Int> // $variadic[Int]
 kgen.variant <!Int, !Bool> // Variant[Int, Bool]
 kgen.pointer <!Int, Known(0)> // __mlir_type.`!kgen.pointer<Int>`
-lit.ref <!T, Field<StaticRoot, "__constants__"> : lit.origin <Expr(<!Bool | DeclRef(<"g", 3, "m">)>)>, Expr(<lit.struct <"AddressSpace" []> | Hole<Unbound, 2>>)> // ref[ImmStaticOrigin, ?unbound2] T
+lit.ref <!T, Field<StaticRoot, "__constants__"> : lit.origin <Expr(kgen.param_decl_ref <"g", 3, "m"> : !Bool)>, Expr(mojito.hole <Unbound, 2> : lit.struct <"AddressSpace" []>)> // ref[ImmStaticOrigin, ?unbound2] T
 lit.ref_pack <[!Int, !T], Field<StaticRoot, "__constants__"> : lit.origin <Known(true)>> // __mlir_type.`!lit.ref.pack<[Int, T], ImmStaticOrigin>`

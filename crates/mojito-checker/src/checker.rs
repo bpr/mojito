@@ -1173,7 +1173,7 @@ impl<'c> Checker<'c> {
     /// The constant the compile-time value `value` is. `None` for an
     /// expression.
     fn constant(&self, value: ParamKey) -> Option<&'c PayloadValue> {
-        value.get(self.ctx).node.as_constant()
+        value.value(self.ctx)
     }
 
     /// The integer the closed compile-time value `value` is.
@@ -1245,13 +1245,13 @@ impl<'c> Checker<'c> {
     /// The type of the compile-time value `value`. `None` for a type, a list,
     /// or a tuple, whose type is no value's.
     fn value_type(&self, value: ParamKey) -> Option<AstType> {
-        let ty = value.get(self.ctx).ty;
+        let ty = value.ty(self.ctx);
         holds_value(self.ctx, ty).then_some(AstType(ty))
     }
 
     /// Whether `value` is a raw parameter list.
     fn is_raw_list(&self, value: ParamKey) -> bool {
-        isa::<ParamListType>(self.ctx, value.get(self.ctx).ty)
+        isa::<ParamListType>(self.ctx, value.ty(self.ctx))
     }
 
     /// Whether `value` is an integer: an `Int`, a `UInt`, or an integer
@@ -1990,7 +1990,7 @@ impl<'c> Checker<'c> {
                         && !is_open(ctx, a)
                         && !is_open(ctx, b) =>
                 {
-                    let known = |key: &ParamKey| match key.get(ctx).node.as_constant() {
+                    let known = |key: &ParamKey| match key.value(ctx) {
                         Some(PayloadValue::Bool(value)) => Some(*value),
                         _ => None,
                     };
@@ -1998,7 +1998,7 @@ impl<'c> Checker<'c> {
                         (Some(value), Some(expected)) if value != expected);
                     let narrows = converts_to_immutable
                         && known(expected) == Some(false)
-                        && value.get(ctx).node.as_constant().is_none();
+                        && value.value(ctx).is_none();
                     if differ || narrows {
                         (a.clone(), b.clone())
                     } else {
@@ -2281,7 +2281,7 @@ impl<'c> Checker<'c> {
             };
             let traits = match (bound.as_constant(self.ctx), bound.as_residual(self.ctx)) {
                 (Some(PayloadValue::Trait(traits)), _) => traits.clone(),
-                (_, Some(key)) => match AstType(key.get(self.ctx).ty).metatype_traits(self.ctx) {
+                (_, Some(key)) => match AstType(key.ty(self.ctx)).metatype_traits(self.ctx) {
                     Some(traits) => traits,
                     None => continue,
                 },

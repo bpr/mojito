@@ -16,12 +16,14 @@ use mojito_ast::lang_items::LangItem;
 
 use super::error::ParamError;
 use super::*;
+use crate::kgen::param::attrs::{ParamIndexRefAttr, UnknownAttr};
 use crate::kgen::param_list::Parameter;
 use crate::kgen::pog::{ConstraintKey, ConstraintPayload, PayloadOperand, PogDefault};
 use crate::kgen::types::{ParamType, ParamTypeBody, SimdDtypeSlot, SimdWidthSlot, TypeType};
 use crate::kgen::utils;
 use crate::lit::origin::OriginPayload;
 use crate::lit::types::OriginType;
+use crate::mojito::param::{HoleAttr, PayloadHole};
 use crate::named_types;
 use crate::registered_context;
 use crate::samples::{
@@ -29,13 +31,20 @@ use crate::samples::{
 };
 use crate::types::PayloadTyArg;
 
-/// Every [`PayloadNode`]'s name; a new node fails to compile here until a
-/// sample covers it.
-const fn node_name(node: &PayloadNode) -> &'static str {
+/// Every kind of expression's name; a new [`PayloadNode`] fails to compile
+/// here until a sample covers it.
+fn node_name(ctx: &Context, key: ParamKey) -> &'static str {
+    let Some(node) = key.node(ctx) else {
+        return match () {
+            () if key.isa::<ParamDeclRefAttr>(ctx) => "DeclRef",
+            () if key.isa::<ParamIndexRefAttr>(ctx) => "IndexRef",
+            () if key.isa::<UnknownAttr>(ctx) => "Unsolved",
+            () if key.isa::<HoleAttr>(ctx) => "Hole",
+            () => panic!("no sample names the class of {key:?}"),
+        };
+    };
     match node {
         PayloadNode::Constant(_) => "Constant",
-        PayloadNode::DeclRef(_) => "DeclRef",
-        PayloadNode::IndexRef { .. } => "IndexRef",
         PayloadNode::Op { .. } => "Op",
         PayloadNode::Identical(..) => "Identical",
         PayloadNode::Conforms { .. } => "Conforms",
@@ -54,8 +63,6 @@ const fn node_name(node: &PayloadNode) -> &'static str {
         PayloadNode::ListLiteral { .. } => "ListLiteral",
         PayloadNode::BindParams { .. } => "BindParams",
         PayloadNode::StructValue { .. } => "StructValue",
-        PayloadNode::Unsolved => "Unsolved",
-        PayloadNode::Hole { .. } => "Hole",
     }
 }
 
@@ -108,11 +115,11 @@ fn samples_cover_every_node_and_form() {
     let mut ctx = registered_context();
     let samples = samples::params(&mut ctx);
     let nodes: BTreeSet<_> = (samples.iter())
-        .map(|sample| node_name(&sample.node.get(&ctx).node))
+        .map(|sample| node_name(&ctx, sample.node))
         .collect();
     assert_eq!(nodes.len(), NODES, "{nodes:?}");
     let forms: BTreeSet<_> = (samples.iter())
-        .filter_map(|sample| sample.node.get(&ctx).node.as_constant().map(form_name))
+        .filter_map(|sample| sample.node.value(&ctx).map(form_name))
         .collect();
     assert_eq!(forms.len(), FORMS, "{forms:?}");
 }
@@ -151,7 +158,7 @@ fn cross_context_clone_reinterns() {
     let mut target = registered_context();
     held(&target, PayloadValue::Str("pad".to_string()));
     for sample in samples::params(&mut source) {
-        let attr: AttrObj = Box::new(ParamAttr(sample.node));
+        let attr = sample.node.attribute(&source);
         let cloned = attr
             .clone_into_context(&source, &mut target)
             .expect("clones");
@@ -159,8 +166,8 @@ fn cross_context_clone_reinterns() {
             attr.disp(&source).to_string(),
             cloned.disp(&target).to_string()
         );
-        let copy = cloned.downcast_ref::<ParamAttr>().expect("a parameter").0;
-        assert_ne!(sample.node.key(), copy.key(), "`{}`", sample.spelling);
+        let copy = ParamKey::of(&target, &*cloned).expect("a parameter");
+        assert_ne!(sample.node, copy, "`{}`", sample.spelling);
         assert_eq!(stable_hash(&source, &attr), stable_hash(&target, &cloned));
         assert_eq!(spelled_param(&target, copy), sample.spelling);
     }
@@ -173,13 +180,13 @@ fn print_and_parse_agree() {
     let mut target = registered_context();
     let kept = samples::params(&mut target);
     for (sample, kept) in samples.iter().zip(&kept) {
-        let attr: AttrObj = Box::new(ParamAttr(sample.node));
+        let attr = sample.node.attribute(&source);
         let text = attr.disp(&source).to_string();
         let parsed = parse_from_str(AttrObj::parser(()), &mut target, &text)
             .unwrap_or_else(|error| panic!("`{text}` does not parse: {error}"));
         assert_eq!(parsed.disp(&target).to_string(), text);
-        let parsed = parsed.downcast_ref::<ParamAttr>().expect("a parameter");
-        assert_eq!(parsed.0, kept.node, "`{}`", sample.spelling);
+        let parsed = ParamKey::of(&target, &*parsed).expect("a parameter");
+        assert_eq!(parsed, kept.node, "`{}`", sample.spelling);
     }
 }
 
@@ -193,7 +200,7 @@ fn a_non_canonical_operator_is_found() {
         operands: vec![int(ctx, 1), int(ctx, 2)],
     };
     let ty = named_types::int(ctx);
-    let stored = ParamKey::new(ctx, ParamPayload { ty, node });
+    let stored = ParamNodeAttr::get(ctx, ty, node);
     assert_eq!(
         canonical_operator(ctx, stored),
         Err(
@@ -221,7 +228,7 @@ fn parameters_have_one_order() {
     let ty = named_types::int(ctx);
     keys.extend((origins.iter()).map(|sample| {
         let node = PayloadNode::Origin(sample.node);
-        ParamKey::new(ctx, ParamPayload { ty, node })
+        ParamNodeAttr::get(ctx, ty, node)
     }));
     for left in &keys {
         for right in &keys {
@@ -233,7 +240,7 @@ fn parameters_have_one_order() {
     keys.sort_by(|left, right| order::compare(ctx, *left, *right));
     let sorted: Vec<_> = (keys.iter())
         .map(|key| {
-            let node = node_name(&key.get(ctx).node);
+            let node = node_name(ctx, *key);
             let line = format!("{node}: {}", spelled_param(ctx, *key));
             format!("{}\n", line.trim_end())
         })
@@ -252,7 +259,7 @@ fn a_lists_reference_has_no_star() {
     assert_eq!(spelled("n", int), "n");
     assert_eq!(spelled("*Ts", list), "Ts");
     assert_eq!(spelled("*n", int), "*n");
-    let hole = || value::hole(ctx, PayloadHole::Unknown, int);
+    let hole = || HoleAttr::get(ctx, PayloadHole::Unknown, int);
     assert!(!order::same(ctx, hole(), hole()));
 }
 
@@ -295,9 +302,7 @@ fn a_generic_function_type_binds_what_it_declares() {
         ParamType::get(ctx, body).into()
     };
     let indexed = |depth| {
-        let node = PayloadNode::IndexRef { depth, index: 0 };
-        let ty = int_type;
-        let index = ParamKey::new(ctx, ParamPayload { ty, node });
+        let index = ParamIndexRefAttr::get(ctx, depth, 0, int_type);
         applied(ctx, "S", vec![PayloadTyArg::Val(index)])
     };
     let cases = [
@@ -340,7 +345,7 @@ fn integer_operators_are_canonical() {
     let storage = get(ParamOp::CastFromBuiltin, &[index]);
     assert_eq!(get(ParamOp::CastToBuiltin, &[storage]), index);
     let zero = int(ctx, 0);
-    let PayloadNode::Op { op, operands } = &get(ParamOp::Div, &[n, zero]).get(ctx).node else {
+    let Some(PayloadNode::Op { op, operands }) = get(ParamOp::Div, &[n, zero]).node(ctx) else {
         panic!("a division by zero stays a node");
     };
     assert_eq!((op.0, operands.as_slice()), (ParamOp::Div, &[n, zero][..]));

@@ -3,15 +3,15 @@
 
 use pliron::context::Context;
 use pliron::r#type::TypeHandle;
-use pliron::uniqued_any::Uniqued;
 
 use super::domain::spelled_type;
 use super::error::ReflectError;
 use super::value::{PayloadValue, constant};
-use super::{ParamKey, ParamPayload, PayloadNode, PayloadReflect, PayloadTypeName};
+use super::{ParamKey, PayloadNode, PayloadReflect, PayloadTypeName};
 use crate::kgen::types::{ParamListType, ParamType, ParamTypeBody, StringType, TypeType};
 use crate::kgen::utils::is_parametric;
 use crate::lit::types::{StructType, TraitType};
+use crate::mojito::param::ParamNodeAttr;
 use crate::named_types;
 use crate::types::dyn_cast;
 
@@ -21,7 +21,7 @@ use crate::types::dyn_cast;
 pub fn type_shape(ctx: &Context, ty: TypeHandle, kind: TypeHandle) -> ParamKey {
     if is_parametric(ctx, ty) {
         let node = PayloadNode::TypeShape(ty);
-        Uniqued::new(ctx, ParamPayload { ty: kind, node })
+        ParamNodeAttr::get(ctx, kind, node)
     } else {
         constant(ctx, kind, PayloadValue::Type(ty))
     }
@@ -30,9 +30,9 @@ pub fn type_shape(ctx: &Context, ty: TypeHandle, kind: TypeHandle) -> ParamKey {
 /// The type the parameter `key` denotes: the one a constant or a shape
 /// holds, a trait constant's trait, and otherwise the `!kgen.param` of `key`.
 pub fn resolve(ctx: &Context, key: ParamKey) -> TypeHandle {
-    match &key.get(ctx).node {
-        PayloadNode::TypeShape(ty) | PayloadNode::Constant(PayloadValue::Type(ty)) => *ty,
-        PayloadNode::Constant(PayloadValue::Trait(traits)) => {
+    match key.node(ctx) {
+        Some(PayloadNode::TypeShape(ty) | PayloadNode::Constant(PayloadValue::Type(ty))) => *ty,
+        Some(PayloadNode::Constant(PayloadValue::Trait(traits))) => {
             TraitType::get(ctx, traits.clone()).into()
         }
         _ => ParamType::get(ctx, ParamTypeBody::Expr(key)).into(),
@@ -42,8 +42,10 @@ pub fn resolve(ctx: &Context, key: ParamKey) -> TypeHandle {
 /// The type the parameter `key` holds, closed or not: a type constant's or a
 /// shape's. `None` for a value, and for an expression that computes a type.
 pub fn as_type(ctx: &Context, key: ParamKey) -> Option<TypeHandle> {
-    match key.get(ctx).node {
-        PayloadNode::TypeShape(ty) | PayloadNode::Constant(PayloadValue::Type(ty)) => Some(ty),
+    match key.node(ctx) {
+        Some(PayloadNode::TypeShape(ty) | PayloadNode::Constant(PayloadValue::Type(ty))) => {
+            Some(*ty)
+        }
         _ => None,
     }
 }
@@ -69,7 +71,7 @@ pub fn reflect(ctx: &Context, subject: ParamKey, query: PayloadReflect) -> Param
         PayloadReflect::TypeName(_) => StringType::get(ctx).into(),
     };
     let node = PayloadNode::Reflect { subject, query };
-    Uniqued::new(ctx, ParamPayload { ty, node })
+    ParamNodeAttr::get(ctx, ty, node)
 }
 
 /// The answer to the reflection `query` of the closed type `subject`.
@@ -141,5 +143,5 @@ pub fn type_member(
         name: name.to_string(),
         args,
     };
-    Uniqued::new(ctx, ParamPayload { ty, node })
+    ParamNodeAttr::get(ctx, ty, node)
 }

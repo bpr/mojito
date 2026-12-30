@@ -754,7 +754,7 @@ fn index_parameter(
         .and_then(|own| instantiated.get(own + position))
         .and_then(PayloadTyArg::as_key);
     match argument {
-        Some(key) => match key.get(ctx).node.as_constant() {
+        Some(key) => match key.value(ctx) {
             None => IndexParameter::Solved(Some(key)),
             Some(value) if value.is_parameter_attribute() && !literal_index => {
                 IndexParameter::Solved((!is_symbolic(ctx, value, false)).then_some(key))
@@ -769,8 +769,9 @@ fn index_parameter(
 mod tests {
     use super::*;
     use mojito_dialect::kgen::param::PayloadBinder;
+    use mojito_dialect::kgen::param::attrs::ParamDeclRefAttr;
     use mojito_dialect::kgen::param::binder::{ParamId, ParamRef};
-    use mojito_dialect::kgen::param::value::{PayloadValue, decl_ref};
+    use mojito_dialect::kgen::param::value::PayloadValue;
 
     /// A read of the `Int` parameter `i` of the function `f`.
     fn residual(ctx: &Context) -> ParamKey {
@@ -778,7 +779,7 @@ mod tests {
             id: ParamId::new("f", 0),
             name: "i".into(),
         };
-        decl_ref(ctx, PayloadBinder::from_ref(&binder), AstType::int(ctx).0)
+        ParamDeclRefAttr::get(ctx, PayloadBinder::from_ref(&binder), AstType::int(ctx).0)
     }
 
     /// The closed string argument `"a"`.

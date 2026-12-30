@@ -20,7 +20,7 @@ impl Specializer<'_> {
     ) -> Result<String, MonoError> {
         let value = match message.as_expression(ctx) {
             Some(expression) => self.attempted(ctx, template, bindings, |this| {
-                this.reached_value(ctx, expression.0, bindings)
+                this.reached_value(ctx, expression, bindings)
             })??,
             None => match message.closed(ctx) {
                 Some(value) => value.clone(),

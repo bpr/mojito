@@ -36,7 +36,7 @@ use crate::kgen::ops::{ATTR_KEY_FUNCTION_TYPE, FunctionLikeInterface, GeneratorO
 use crate::kgen::param::error::ParamError;
 use crate::kgen::param::generator::declared_type;
 use crate::kgen::param::value::PayloadValue;
-use crate::kgen::param::{ParamAttr, ParamDeclAttr, ParamKey, PayloadBinder};
+use crate::kgen::param::{ParamDeclAttr, ParamKey, PayloadBinder};
 use crate::kgen::pog::OptionalType;
 use crate::kgen::types::GeneratorType;
 use crate::lit::application::known_count;
@@ -326,9 +326,9 @@ impl<'r, R: Replacement> Replacer<'r, R> {
         let mut changed = false;
         let mut replaced = Vec::new();
         for cond in &conds.0 {
-            let Some(cond) = cond.downcast_ref::<ParamAttr>() else {
+            let Some(cond) = ParamKey::of(ctx, &**cond) else {
                 return input_err_noloc!(
-                    "an `hlcf.comptime_if`'s condition is a `kgen.param_expr`"
+                    "an `hlcf.comptime_if`'s condition is a parameter expression"
                 );
             };
             let visited = constant_bool(ctx, cond)
@@ -336,7 +336,7 @@ impl<'r, R: Replacement> Replacer<'r, R> {
                 .then(|| self.expression(ctx, cond))
                 .flatten();
             changed |= visited.is_some();
-            replaced.push(visited.unwrap_or_else(|| cond.clone()).into());
+            replaced.push(visited.unwrap_or(cond).attribute(ctx));
         }
         Ok(changed.then(|| Box::new(VecAttr::new(replaced)) as pliron::attribute::AttrObj))
     }
@@ -347,17 +347,17 @@ impl<'r, R: Replacement> Replacer<'r, R> {
         ctx: &Context,
         attribute: &dyn pliron::attribute::Attribute,
     ) -> Result<Option<pliron::attribute::AttrObj>> {
-        let Some(index) = attribute.downcast_ref::<ParamAttr>() else {
+        let Some(index) = ParamKey::of(ctx, attribute) else {
             return Ok(None);
         };
-        let replaced = self.replacement.variant_index(ctx, index.0);
-        let Some(replaced) = self.kept(replaced).filter(|replaced| *replaced != index.0) else {
+        let replaced = self.replacement.variant_index(ctx, index);
+        let Some(replaced) = self.kept(replaced).filter(|replaced| *replaced != index) else {
             return Ok(None);
         };
         if known_index(ctx, replaced).is_some() {
             return input_err_noloc!("a variant index replaces to an expression");
         }
-        Ok(Some(Box::new(ParamAttr(replaced))))
+        Ok(Some(replaced.attribute(ctx)))
     }
 
     /// A `kgen.struct_gep`'s index: known once the replaced expression is an
@@ -367,12 +367,12 @@ impl<'r, R: Replacement> Replacer<'r, R> {
         ctx: &Context,
         attribute: &dyn pliron::attribute::Attribute,
     ) -> Option<pliron::attribute::AttrObj> {
-        let index = attribute.downcast_ref::<ParamAttr>()?;
-        let replaced = self.replacement.param(ctx, index.0);
+        let index = ParamKey::of(ctx, attribute)?;
+        let replaced = self.replacement.param(ctx, index);
         let replaced = self.kept(replaced)?;
         match known_index(ctx, replaced) {
             Some(known) => Some(Box::new(index_attr(ctx, known))),
-            None => (replaced != index.0).then(|| Box::new(ParamAttr(replaced)) as _),
+            None => (replaced != index).then(|| replaced.attribute(ctx)),
         }
     }
 
@@ -385,10 +385,10 @@ impl<'r, R: Replacement> Replacer<'r, R> {
         key: &Identifier,
         attribute: &dyn pliron::attribute::Attribute,
     ) -> Result<Option<pliron::attribute::AttrObj>> {
-        if let Some(param) = attribute.downcast_ref::<ParamAttr>() {
+        if let Some(param) = ParamKey::of(ctx, attribute) {
             return Ok(self
                 .expression(ctx, param)
-                .map(|param| Box::new(param) as _));
+                .map(|param| param.attribute(ctx)));
         }
         if let Some(ty) = attribute.downcast_ref::<TypeAttr>() {
             let handle = TypedAttrInterface::get_type(ty, ctx);
@@ -515,11 +515,9 @@ impl<'r, R: Replacement> Replacer<'r, R> {
 
     /// The parameter expression `param` replaced; `None` for one the policy
     /// leaves or cannot close.
-    fn expression(&mut self, ctx: &Context, param: &ParamAttr) -> Option<ParamAttr> {
-        let replaced = self.replacement.param(ctx, param.0);
-        self.kept(replaced)
-            .filter(|replaced| *replaced != param.0)
-            .map(ParamAttr)
+    fn expression(&mut self, ctx: &Context, param: ParamKey) -> Option<ParamKey> {
+        let replaced = self.replacement.param(ctx, param);
+        self.kept(replaced).filter(|replaced| *replaced != param)
     }
 
     fn optional_ty(&mut self, ctx: &Context, ty: &OptionalType) -> OptionalType {
@@ -559,10 +557,10 @@ impl<'r, R: Replacement> Replacer<'r, R> {
                 let OptionalParam::Some(key) = argument.expr else {
                     return argument.clone();
                 };
-                self.expression(ctx, &ParamAttr(key)).map_or_else(
+                self.expression(ctx, key).map_or_else(
                     || argument.clone(),
                     |replaced| PayloadParamArg {
-                        expr: OptionalParam::Some(replaced.0),
+                        expr: OptionalParam::Some(replaced),
                         ..argument.clone()
                     },
                 )

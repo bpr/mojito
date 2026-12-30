@@ -38,6 +38,7 @@ pub mod foreign;
 pub mod lifecycle;
 pub mod loan;
 pub mod memory;
+pub mod param;
 pub mod scalar;
 pub mod slot;
 pub mod trap;
@@ -85,7 +86,7 @@ pliron::dict_key!(
 
 pliron::dict_key!(
     /// The key of an `hlcf.comptime_for`'s loop-variable value over its
-    /// binder (a [`crate::kgen::param::ParamAttr`]), which no upstream slot
+    /// binder (a [`crate::kgen::param::ParamKey`]), which no upstream slot
     /// holds.
     ATTR_KEY_MOJITO_NEXT_VALUE,
     "mojito_next_value"

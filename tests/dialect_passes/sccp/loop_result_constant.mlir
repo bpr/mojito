@@ -11,7 +11,7 @@ builtin.module @main
             hlcf.if (r0_v3) [] []: <(lit.struct <"Bool" []>) -> ()>
             {
               ^block4v1():
-                r1_v5 = kgen.param_constant () [] [value: kgen.param_expr <kgen.simd <Known(1), Known(int)> | Constant(Int(1))>]: <() -> (kgen.simd <Known(1), Known(int)>)> !2;
+                r1_v5 = kgen.param_constant () [] [value: mojito.param <kgen.simd <Known(1), Known(int)> | Constant(Int(1))>]: <() -> (kgen.simd <Known(1), Known(int)>)> !2;
                 hlcf.break (r1_v5) [] []: <(kgen.simd <Known(1), Known(int)>) -> ()>
             }
             
@@ -19,7 +19,7 @@ builtin.module @main
               ^block5v1():
                 hlcf.yield () [] []: <() -> ()>
             };
-            r2_v4 = kgen.param_constant () [] [value: kgen.param_expr <kgen.simd <Known(1), Known(int)> | Constant(Int(1))>]: <() -> (kgen.simd <Known(1), Known(int)>)> !3;
+            r2_v4 = kgen.param_constant () [] [value: mojito.param <kgen.simd <Known(1), Known(int)> | Constant(Int(1))>]: <() -> (kgen.simd <Known(1), Known(int)>)> !3;
             hlcf.break (r2_v4) [] []: <(kgen.simd <Known(1), Known(int)>) -> ()>
         } !4;
         r4_v2 = pop.add (r3_v1, r3_v1) [] []: <(kgen.simd <Known(1), Known(int)>, kgen.simd <Known(1), Known(int)>) -> (kgen.simd <Known(1), Known(int)>)> !5;

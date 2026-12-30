@@ -8,7 +8,6 @@ use super::*;
 use mojito_ast::ast::KwArg;
 use mojito_ast::call::CompileTimeParam;
 use mojito_ast::lang_items::LangItem;
-use mojito_dialect::kgen::param::PayloadNode;
 use mojito_dialect::kgen::param::order::same;
 use mojito_dialect::kgen::param::type_value::as_type;
 use mojito_dialect::kgen::pog::DeclExtra;
@@ -252,7 +251,7 @@ impl Checker<'_> {
                 kwargs,
             },
             _ if let Some((list, index)) = expected.pack_element(self.ctx)
-                && let PayloadNode::DeclRef(reference) = &list.get(self.ctx).node =>
+                && let Some(reference) = list.decl_ref(self.ctx) =>
             {
                 let pack = reference.name.trim_start_matches('*').to_string();
                 let index = self
@@ -1422,13 +1421,10 @@ impl Checker<'_> {
         index: ParamKey,
         span: mojito_common::token::Span,
     ) -> Option<Expr> {
-        match &index.get(self.ctx).node {
-            PayloadNode::DeclRef(binder) => {
-                Some(Expr::new(ExprKind::Identifier(binder.name.clone()), span))
-            }
-            node => integer_value(node.as_constant()?)
-                .map(|index| Expr::new(ExprKind::Int(index), span)),
+        if let Some(binder) = index.decl_ref(self.ctx) {
+            return Some(Expr::new(ExprKind::Identifier(binder.name.clone()), span));
         }
+        integer_value(index.value(self.ctx)?).map(|index| Expr::new(ExprKind::Int(index), span))
     }
 
     /// The name of the innermost local `comptime` binding that denotes

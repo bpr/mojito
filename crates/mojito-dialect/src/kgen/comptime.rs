@@ -33,7 +33,7 @@ use pliron::verify_err;
 use mojito_symbol::symbol::is_stdlib_string_span_struct;
 
 use super::constant::{Constant, ConstantAttr, constant_of, decided_condition, set_constant};
-use super::param::ParamAttr;
+use super::param::ParamKey;
 use super::param::domain::is_string;
 use super::types::StringType;
 use crate::fold::{Canonicalize, FoldAdaptor};
@@ -42,7 +42,7 @@ use crate::lit::types::StructType;
 use crate::types::{dyn_cast, isa};
 
 pliron::dict_key!(
-    /// The key of a `kgen.param_assert`'s condition ([`ParamAttr`]).
+    /// The key of a `kgen.param_assert`'s condition ([`ParamKey`]).
     ATTR_KEY_COND,
     "cond"
 );
@@ -108,7 +108,7 @@ impl ParamAssertOp {
     /// call graph pass spliced it in with its callee's body.
     pub fn new(
         ctx: &mut Context,
-        cond: ParamAttr,
+        cond: ParamKey,
         message: Option<Constant>,
         spliced: bool,
     ) -> Self {
@@ -124,20 +124,20 @@ impl ParamAssertOp {
             );
         }
         let attributes = &mut operation.deref_mut(ctx).attributes;
-        attributes.set(ATTR_KEY_COND.clone(), cond);
+        cond.hold(ctx, attributes, &ATTR_KEY_COND);
         if spliced {
             attributes.set(ATTR_KEY_MOJITO_SPLICED.clone(), UnitAttr::new());
         }
         op
     }
 
-    /// The condition; `None` when it is no `kgen.param_expr`.
-    pub fn cond(&self, ctx: &Context) -> Option<ParamAttr> {
-        self.get_operation()
-            .deref(ctx)
-            .attributes
-            .get::<ParamAttr>(&ATTR_KEY_COND)
-            .cloned()
+    /// The condition; `None` when it is no parameter expression.
+    pub fn cond(&self, ctx: &Context) -> Option<ParamKey> {
+        ParamKey::held(
+            ctx,
+            &self.get_operation().deref(ctx).attributes,
+            &ATTR_KEY_COND,
+        )
     }
 
     /// The message and its form gap; `None` when the source spells none.
@@ -176,7 +176,7 @@ impl Canonicalize for ParamAssertOp {
         let Some(cond) = self.cond(ctx) else {
             return Ok(false);
         };
-        let holds = decided_condition(ctx, &cond) == Some(true);
+        let holds = decided_condition(ctx, cond) == Some(true);
         if holds {
             Operation::erase(self.get_operation(), ctx);
         }
@@ -192,10 +192,10 @@ impl Verify for ParamAssertOp {
         let Some(cond) = self.cond(ctx) else {
             return verify_err!(
                 self.loc(ctx),
-                "`kgen.param_assert` carries a `kgen.param_expr` `cond`"
+                "`kgen.param_assert` carries a parameter expression `cond`"
             );
         };
-        let ty = pliron::builtin::attr_interfaces::TypedAttrInterface::get_type(&cond, ctx);
+        let ty = cond.ty(ctx);
         if !is_condition(ctx, ty) {
             return verify_err!(
                 self.loc(ctx),
@@ -218,10 +218,10 @@ impl Verify for ParamAssertOp {
         let Some(message) = message else {
             return verify_err!(
                 self.loc(ctx),
-                "`kgen.param_assert`'s `message` is a `kgen.param_expr`"
+                "`kgen.param_assert`'s `message` is a parameter expression"
             );
         };
-        let ty = pliron::builtin::attr_interfaces::TypedAttrInterface::get_type(&message, ctx);
+        let ty = message.ty(ctx);
         if !is_message(ctx, ty) {
             return verify_err!(
                 self.loc(ctx),

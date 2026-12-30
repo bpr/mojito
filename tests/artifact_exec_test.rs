@@ -161,7 +161,7 @@ fn vm_runs_memory_ops() {
     const MEMORY_OPS: &[u8] = include_bytes!("snapshots/artifacts/vm_memory_ops.mlir");
     let text = String::from_utf8_lossy(MEMORY_OPS);
     let eight = "r13_v28 = kgen.param_constant () [] [value: \
-                 kgen.param_expr <kgen.simd <Known(1), Known(int)> | Constant(Int(8))>]";
+                 mojito.param <kgen.simd <Known(1), Known(int)> | Constant(Int(8))>]";
     assert!(text.contains(eight));
     let off_by_one = text.replace(eight, &eight.replace("Int(8)", "Int(9)"));
     let mut lines: Vec<&str> = text.lines().collect();
@@ -233,8 +233,8 @@ fn vm_runs_aggregate_ops() {
     };
     let off_by_one = mutated("Constant(Int(310))", "Constant(Int(311))");
     let unset = mutated(
-        "pop.array_get (r13_v36) [] [index: kgen.param_expr <mojito.index  | Constant(Int(2))",
-        "pop.array_get (r13_v36) [] [index: kgen.param_expr <mojito.index  | Constant(Int(0))",
+        "pop.array_get (r13_v36) [] [index: mojito.param <mojito.index  | Constant(Int(2))",
+        "pop.array_get (r13_v36) [] [index: mojito.param <mojito.index  | Constant(Int(0))",
     );
     let mismatch = mutated(
         "r31_v54 = kgen.variant_get (r29_v52)",
@@ -274,7 +274,7 @@ fn vm_runs_simd_ops() {
     };
     let off_by_one = mutated("Constant(Int(237))", "Constant(Int(238))");
     let lane = "r3_v3 = kgen.param_constant () [] [value: \
-                kgen.param_expr <kgen.simd <Known(1), Known(int)> | Constant(Int(1))>]";
+                mojito.param <kgen.simd <Known(1), Known(int)> | Constant(Int(1))>]";
     let past = mutated(lane, &lane.replace("Int(1)", "Int(9)"));
     assert_eq!(
         trap(&text, "vm_simd_ops.mlir"),

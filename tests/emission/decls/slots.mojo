@@ -40,7 +40,7 @@ def union_reference():
 # A value binder has no slot: each read of it is its constant.
 # CHECK-LABEL: kgen.generator {{.*}}mojito_symbol: builtin.string "value_binder"
 # CHECK: ^{{.*}}():
-# CHECK-NEXT: [[N:[a-z0-9_]+]] = kgen.param_constant {{.*}}DeclRef(<"value_binder", 0, "n">)
+# CHECK-NEXT: [[N:[a-z0-9_]+]] = kgen.param_constant {{.*}}kgen.param_decl_ref <"value_binder", 0, "n">
 # CHECK-NEXT: hlcf.return [[N]]
 def value_binder[n: Int]() -> Int:
     return n
@@ -48,7 +48,7 @@ def value_binder[n: Int]() -> Int:
 
 # CHECK-LABEL: kgen.generator {{.*}}mojito_symbol: builtin.string "generic_value_binder"
 # CHECK: ^{{.*}}():
-# CHECK-NEXT: [[V:[a-z0-9_]+]] = kgen.param_constant {{.*}}DeclRef(<"generic_value_binder", 1, "v">)
+# CHECK-NEXT: [[V:[a-z0-9_]+]] = kgen.param_constant {{.*}}kgen.param_decl_ref <"generic_value_binder", 1, "v">
 # CHECK-NEXT: hlcf.return [[V]]
 def generic_value_binder[T: Copyable & ImplicitlyCopyable, v: T]() -> T:
     return v
@@ -105,9 +105,9 @@ def transfers():
 # `out self: W[2]` types the body's receiver `W[2]`, as upstream's argument
 # is; an unrefined `out self` keeps the generic `W[n]`.
 # CHECK-LABEL: kgen.generator {{.*}}mojito_symbol: builtin.string "W.__init__$ov$Int"
-# CHECK: ^{{.*}}lit.ref <lit.struct <"W" [Val(<{{.*}} | DeclRef(<"W", 0, "n">)>)]>
+# CHECK: ^{{.*}}lit.ref <lit.struct <"W" [Val(kgen.param_decl_ref <"W", 0, "n"> : {{.*}})]>
 # CHECK-LABEL: kgen.generator {{.*}}mojito_symbol: builtin.string "W.__init__$ov$Int$kw$whole"
-# CHECK: ^{{.*}}lit.ref <lit.struct <"W" [Val(<{{.*}} | Constant(Int(2))>)]>
+# CHECK: ^{{.*}}lit.ref <lit.struct <"W" [Val(mojito.param <{{.*}} | Constant(Int(2))>)]>
 struct W[n: Int](Movable):
     var v: Int
 

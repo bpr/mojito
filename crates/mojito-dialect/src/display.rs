@@ -33,7 +33,7 @@ use crate::kgen::param::polynomial::{Polynomial, ZeroTerms};
 use crate::kgen::param::struct_value::{SCALAR_FROM_STORAGE_FUNCTION, int_of_index, one_field};
 use crate::kgen::param::value::{PayloadCell, PayloadMemory, PayloadValue, float_literal};
 use crate::kgen::param::{
-    ParamKey, PayloadHole, PayloadNode, PayloadPackPredicate, PayloadPackQuery, PayloadSlot, order,
+    ParamKey, PayloadNode, PayloadPackPredicate, PayloadPackQuery, PayloadSlot, order,
 };
 use crate::kgen::parameter_replacer::is_pack_value;
 use crate::kgen::pog::{
@@ -116,6 +116,111 @@ pub fn is_operand_verification_message(message: &str) -> bool {
 /// `part`, of `ctx`, as source spells it.
 pub const fn source<T>(ctx: &Context, part: T) -> Source<'_, T> {
     PrinterContext::new(ctx).source(part)
+}
+
+/// The expression `key`, which is `node`, where an operator of precedence
+/// `parent` holds it.
+pub(crate) fn print_node(
+    f: &mut Formatter<'_>,
+    printer: PrinterContext<'_>,
+    (key, node): (ParamKey, &PayloadNode),
+    parent: u8,
+) -> fmt::Result {
+    let ctx = printer.ctx;
+    let show = |key: &ParamKey| printer.source(*key);
+    match node {
+        PayloadNode::Constant(PayloadValue::Bool(value)) => f.write_str(truth_spelling(*value)),
+        PayloadNode::Constant(PayloadValue::StoreToMem(referent)) => {
+            write_list(f, referent.iter().map(|value| printer.source(value)))
+        }
+        PayloadNode::Constant(value) => write!(f, "{}", printer.source(value)),
+        // A `SIMDLength`'s lane count shows as the length, as the pin spells a
+        // width (`SIMD[DType.int32, w]`).
+        _ if let Some(length) = counted_length(ctx, key) => {
+            write_parameter(f, printer, length, parent)
+        }
+        PayloadNode::Op { op, operands } => {
+            write_operator(f, printer, key, (op.0, operands), parent)
+        }
+        PayloadNode::Identical(left, right) => write!(f, "{} == {}", show(left), show(right)),
+        PayloadNode::Conforms {
+            subject,
+            trait_name,
+        } => write!(f, "conforms_to({}, {trait_name})", show(subject)),
+        PayloadNode::Trivial { lifecycle, subject } => {
+            let predicate = trivial_predicate_spelling(*lifecycle);
+            write!(f, "{predicate}[{}]", show(subject))
+        }
+        PayloadNode::TypeShape(ty) => write!(f, "{}", printer.source(*ty)),
+        PayloadNode::Origin(origin) => write!(f, "{}", printer.source(*origin)),
+        PayloadNode::Select { elements, index } => {
+            write_applied(f, printer, "type_sequence", elements)?;
+            write!(f, "[{}]", show(index))
+        }
+        PayloadNode::ListGet { list, index } => write!(f, "{}[{}]", show(list), show(index)),
+        PayloadNode::Field { base, name } => write!(f, "{}.{name}", show(base)),
+        PayloadNode::Reflect { subject, query } => {
+            write!(f, "reflect[{}].{}", show(subject), query)
+        }
+        PayloadNode::TypeMember {
+            subject,
+            name,
+            args,
+        } => {
+            write!(f, "{}.{name}", show(subject))?;
+            write_brackets(f, args.iter().map(show))
+        }
+        PayloadNode::PackQuery { pack, query } => write_pack_query(f, printer, *pack, query),
+        PayloadNode::Apply { function, args } => write_application(f, printer, function, args),
+        // A scalar created from a storage atom shows as the `__init__` that
+        // creates it, `Int(mlir_value=i)` over the `index` its storage casts.
+        PayloadNode::StructValue { fields, spelling } => {
+            let created = matches!(spelling.node(ctx), Some(PayloadNode::Apply { function, .. }) if function == SCALAR_FROM_STORAGE_FUNCTION);
+            let scalar = matches!(
+                int_domain(ctx, key.ty(ctx)),
+                Some(IntDomain::Int | IntDomain::UInt)
+            ) || bool_domain(ctx, key.ty(ctx)) == Some(BoolDomain::Bool);
+            let Some(storage) = one_field(fields).filter(|_| created && scalar) else {
+                return write!(f, "{}", show(spelling));
+            };
+            let read = match storage.node(ctx) {
+                Some(PayloadNode::Op { op, operands }) if op.0 == ParamOp::CastFromBuiltin => {
+                    operands.first().copied().unwrap_or(storage)
+                }
+                _ => storage,
+            };
+            let ty = printer.source(ParameterType(key.ty(ctx)));
+            write!(f, "{ty}(mlir_value={})", show(&read))
+        }
+        PayloadNode::ListTabulate { count, element } => {
+            let (count, element) = (show(count), show(element));
+            write!(f, "param_list.tabulate({count}, [idx] {element})")
+        }
+        PayloadNode::ListConcat { lists } => {
+            f.write_str("param_list.concat(")?;
+            write_parameters(f, printer, lists)?;
+            f.write_str(")")
+        }
+        // A list shows as the tuple of its elements, as a constant one does.
+        PayloadNode::ListLiteral { elements } => {
+            f.write_str("(")?;
+            write_parameters(f, printer, elements)?;
+            f.write_str(")")
+        }
+        PayloadNode::BindParams { generator, args } => {
+            write!(f, "{}[", show(generator))?;
+            for (position, slot) in args.iter().enumerate() {
+                if position > 0 {
+                    f.write_str(", ")?;
+                }
+                match slot {
+                    PayloadSlot::Bound(arg) => write!(f, "{}", show(arg))?,
+                    PayloadSlot::Unbound => f.write_str("_")?,
+                }
+            }
+            f.write_str("]")
+        }
+    }
 }
 
 /// What a printer reads beside the part it prints, upstream's
@@ -345,16 +450,13 @@ pub fn known_space(ctx: &Context, space: &PayloadAddressSpace) -> Option<u32> {
 /// binds one: the types of a pack still open among them.
 pub(crate) fn is_list_argument(ctx: &Context, argument: &PayloadTyArg) -> bool {
     match argument {
-        PayloadTyArg::Val(key) => {
-            let payload = key.get(ctx);
-            match payload.node.as_constant() {
-                Some(value) => matches!(value, PayloadValue::Tuple(_)),
-                None => {
-                    isa::<kgen::ParamListType>(ctx, payload.ty)
-                        || matches!(payload.node, PayloadNode::ListLiteral { .. })
-                }
+        PayloadTyArg::Val(key) => match key.value(ctx) {
+            Some(value) => matches!(value, PayloadValue::Tuple(_)),
+            None => {
+                isa::<kgen::ParamListType>(ctx, key.ty(ctx))
+                    || matches!(key.node(ctx), Some(PayloadNode::ListLiteral { .. }))
             }
-        }
+        },
         PayloadTyArg::Ty(ty) => is_spread(ctx, *ty) || isa::<mojito::RuntimePackType>(ctx, *ty),
         PayloadTyArg::Origin { .. } => false,
     }
@@ -531,7 +633,7 @@ impl Display for Source<'_, &PayloadTyArg> {
         let ctx = printer.ctx;
         match self.part {
             PayloadTyArg::Ty(ty) => write!(f, "{}", printer.source(*ty)),
-            PayloadTyArg::Val(key) => match key.get(ctx).node.as_constant() {
+            PayloadTyArg::Val(key) => match key.value(ctx) {
                 Some(value) => write!(f, "{}", printer.source(value)),
                 None => match known_types(ctx, *key, None) {
                     Some(types) => {
@@ -884,9 +986,9 @@ struct PackList<'c>(PrinterContext<'c>, ParamKey);
 
 impl Display for PackList<'_> {
     fn fmt(&self, f: &mut Formatter<'_>) -> fmt::Result {
-        match &self.1.get(self.0.ctx).node {
-            PayloadNode::DeclRef(binder) => write!(f, "{}.values", binder.name),
-            _ => write_pack_elements(f, self.0, self.1),
+        match self.1.decl_ref(self.0.ctx) {
+            Some(binder) => write!(f, "{}.values", binder.name),
+            None => write_pack_elements(f, self.0, self.1),
         }
     }
 }
@@ -1022,7 +1124,7 @@ fn write_struct(
         return write!(f, "{}", printer.source(&vector));
     }
     if let Some((LiteralKind::Float, slot)) = literal_slot(ctx, ty)
-        && let Some(PayloadValue::PopFloatLiteral(text)) = slot.get(ctx).node.as_constant()
+        && let Some(PayloadValue::PopFloatLiteral(text)) = slot.value(ctx)
         && let Ok(value) = float_literal(text)
     {
         let name = LangItem::FloatLiteral.name();
@@ -1369,132 +1471,29 @@ fn write_parameter(
     key: ParamKey,
     parent: u8,
 ) -> fmt::Result {
-    let ctx = printer.ctx;
-    let payload = key.get(ctx);
-    let show = |key: &ParamKey| printer.source(*key);
-    match &payload.node {
-        PayloadNode::Constant(PayloadValue::Bool(value)) => f.write_str(truth_spelling(*value)),
-        PayloadNode::Constant(PayloadValue::StoreToMem(referent)) => {
-            write_list(f, referent.iter().map(|value| printer.source(value)))
-        }
-        PayloadNode::Constant(value) => write!(f, "{}", printer.source(value)),
-        PayloadNode::DeclRef(binder) => f.write_str(&binder.name),
-        PayloadNode::IndexRef { depth, index } => write!(f, "${depth}.{index}"),
-        // A `SIMDLength`'s lane count shows as the length, as the pin spells a
-        // width (`SIMD[DType.int32, w]`).
-        _ if let Some(length) = counted_length(ctx, key) => {
-            write_parameter(f, printer, length, parent)
-        }
-        PayloadNode::Op { op, operands } => {
-            write_operator(f, printer, key, (op.0, operands), parent)
-        }
-        PayloadNode::Identical(left, right) => write!(f, "{} == {}", show(left), show(right)),
-        PayloadNode::Conforms {
-            subject,
-            trait_name,
-        } => write!(f, "conforms_to({}, {trait_name})", show(subject)),
-        PayloadNode::Trivial { lifecycle, subject } => {
-            let predicate = trivial_predicate_spelling(*lifecycle);
-            write!(f, "{predicate}[{}]", show(subject))
-        }
-        PayloadNode::TypeShape(ty) => write!(f, "{}", printer.source(*ty)),
-        PayloadNode::Origin(origin) => write!(f, "{}", printer.source(*origin)),
-        PayloadNode::Select { elements, index } => {
-            write_applied(f, printer, "type_sequence", elements)?;
-            write!(f, "[{}]", show(index))
-        }
-        PayloadNode::ListGet { list, index } => write!(f, "{}[{}]", show(list), show(index)),
-        PayloadNode::Field { base, name } => write!(f, "{}.{name}", show(base)),
-        PayloadNode::Reflect { subject, query } => {
-            write!(f, "reflect[{}].{}", show(subject), query)
-        }
-        PayloadNode::TypeMember {
-            subject,
-            name,
-            args,
-        } => {
-            write!(f, "{}.{name}", show(subject))?;
-            write_brackets(f, args.iter().map(show))
-        }
-        PayloadNode::PackQuery { pack, query } => write_pack_query(f, printer, *pack, query),
-        PayloadNode::Apply { function, args } => write_application(f, printer, function, args),
-        // A scalar created from a storage atom shows as the `__init__` that
-        // creates it, `Int(mlir_value=i)` over the `index` its storage casts.
-        PayloadNode::StructValue { fields, spelling } => {
-            let created = matches!(&spelling.get(ctx).node, PayloadNode::Apply { function, .. }
-                if function == SCALAR_FROM_STORAGE_FUNCTION);
-            let scalar = matches!(
-                int_domain(ctx, payload.ty),
-                Some(IntDomain::Int | IntDomain::UInt)
-            ) || bool_domain(ctx, payload.ty) == Some(BoolDomain::Bool);
-            let Some(storage) = one_field(fields).filter(|_| created && scalar) else {
-                return write!(f, "{}", show(spelling));
-            };
-            let read = match &storage.get(ctx).node {
-                PayloadNode::Op { op, operands } if op.0 == ParamOp::CastFromBuiltin => {
-                    operands.first().copied().unwrap_or(storage)
-                }
-                _ => storage,
-            };
-            let ty = printer.source(ParameterType(payload.ty));
-            write!(f, "{ty}(mlir_value={})", show(&read))
-        }
-        PayloadNode::Unsolved => f.write_str("?"),
-        PayloadNode::Hole { kind, token } => match kind {
-            PayloadHole::Unknown => write!(f, "?unknown{token}"),
-            PayloadHole::Unbound => write!(f, "?unbound{token}"),
-        },
-        PayloadNode::ListTabulate { count, element } => {
-            let (count, element) = (show(count), show(element));
-            write!(f, "param_list.tabulate({count}, [idx] {element})")
-        }
-        PayloadNode::ListConcat { lists } => {
-            f.write_str("param_list.concat(")?;
-            write_parameters(f, printer, lists)?;
-            f.write_str(")")
-        }
-        // A list shows as the tuple of its elements, as a constant one does.
-        PayloadNode::ListLiteral { elements } => {
-            f.write_str("(")?;
-            write_parameters(f, printer, elements)?;
-            f.write_str(")")
-        }
-        PayloadNode::BindParams { generator, args } => {
-            write!(f, "{}[", show(generator))?;
-            for (position, slot) in args.iter().enumerate() {
-                if position > 0 {
-                    f.write_str(", ")?;
-                }
-                match slot {
-                    PayloadSlot::Bound(arg) => write!(f, "{}", show(arg))?,
-                    PayloadSlot::Unbound => f.write_str("_")?,
-                }
-            }
-            f.write_str("]")
-        }
-    }
+    let expression = key.expression(printer.ctx);
+    expression.print_display_value(f, printer, key, parent)
 }
 
 /// The `SIMDLength` whose lane count the parameter `key` is: the `Int` created
 /// from the storage cast from its field ([`lane_count`]).
 fn counted_length(ctx: &Context, key: ParamKey) -> Option<ParamKey> {
-    let payload = key.get(ctx);
-    let PayloadNode::StructValue { fields, .. } = &payload.node else {
+    let Some(PayloadNode::StructValue { fields, .. }) = key.node(ctx) else {
         return None;
     };
-    let PayloadNode::Op { op, operands } = &one_field(fields)?.get(ctx).node else {
+    let Some(PayloadNode::Op { op, operands }) = one_field(fields)?.node(ctx) else {
         return None;
     };
-    if op.0 != ParamOp::CastFromBuiltin || int_domain(ctx, payload.ty) != Some(IntDomain::Int) {
+    if op.0 != ParamOp::CastFromBuiltin || int_domain(ctx, key.ty(ctx)) != Some(IntDomain::Int) {
         return None;
     }
-    stored(ctx, *operands.first()?).filter(|base| is_simd_length(ctx, base.get(ctx).ty))
+    stored(ctx, *operands.first()?).filter(|base| is_simd_length(ctx, base.ty(ctx)))
 }
 
 /// The value whose `_mlir_value` the parameter `key` reads.
 fn stored(ctx: &Context, key: ParamKey) -> Option<ParamKey> {
-    match &key.get(ctx).node {
-        PayloadNode::Field { base, name } if name == MLIR_VALUE_FIELD => Some(*base),
+    match key.node(ctx) {
+        Some(PayloadNode::Field { base, name }) if name == MLIR_VALUE_FIELD => Some(*base),
         _ => None,
     }
 }
@@ -1551,7 +1550,7 @@ fn write_operands(
 ) -> fmt::Result {
     let ctx = printer.ctx;
     let show = |key: ParamKey| printer.source(key);
-    let ty = |key: ParamKey| key.get(ctx).ty;
+    let ty = |key: ParamKey| key.ty(ctx);
     let owner = |key: ParamKey| stored(ctx, key).unwrap_or(key);
     match (op, operands) {
         (ParamOp::Neg, [operand]) => {
@@ -1623,10 +1622,7 @@ fn write_operands(
         }
         // `x ^ True` is the canonical negation.
         (ParamOp::BoolXor, [operand, constant])
-            if matches!(
-                constant.get(ctx).node.as_constant(),
-                Some(PayloadValue::Bool(true))
-            ) =>
+            if matches!(constant.value(ctx), Some(PayloadValue::Bool(true))) =>
         {
             f.write_str("not ")?;
             write_parameter(f, printer, *operand, level + 1)
@@ -1676,16 +1672,14 @@ fn is_byte(ctx: &Context, ty: TypeHandle) -> bool {
 /// The `Int` an `index` sum or product is the cast of, when every atom it
 /// holds is a cast.
 fn pulled_cast(ctx: &Context, key: ParamKey) -> Option<ParamKey> {
-    if int_domain(ctx, key.get(ctx).ty) != Some(IntDomain::Index) {
+    if int_domain(ctx, key.ty(ctx)) != Some(IntDomain::Index) {
         return None;
     }
     let polynomial = Polynomial::of(ctx, IntDomain::Index, key, ZeroTerms::Drop).ok()?;
-    let is_cast = |atom: &ParamKey| match &atom.get(ctx).node {
-        PayloadNode::Op { op, operands } if op.0 == ParamOp::CastToBuiltin => {
-            operands.first().is_some_and(|operand| {
-                int_domain(ctx, operand.get(ctx).ty) == Some(IntDomain::IntStorage)
-            })
-        }
+    let is_cast = |atom: &ParamKey| match atom.node(ctx) {
+        Some(PayloadNode::Op { op, operands }) if op.0 == ParamOp::CastToBuiltin => operands
+            .first()
+            .is_some_and(|operand| int_domain(ctx, operand.ty(ctx)) == Some(IntDomain::IntStorage)),
         _ => false,
     };
     polynomial
@@ -1722,9 +1716,9 @@ fn write_pack_query(
         }
         PayloadPackQuery::IndexOf(element) => {
             write!(f, "_get_type_index[{}, ", printer.source(*element))?;
-            match &pack.get(ctx).node {
-                PayloadNode::DeclRef(binder) => write!(f, "*{}", binder.name)?,
-                _ => write_pack_elements(f, printer, pack)?,
+            match pack.decl_ref(ctx) {
+                Some(binder) => write!(f, "*{}", binder.name)?,
+                None => write_pack_elements(f, printer, pack)?,
             }
             f.write_str("]()")
         }
@@ -1739,12 +1733,7 @@ fn write_pack_elements(
     pack: ParamKey,
 ) -> fmt::Result {
     let ctx = printer.ctx;
-    match pack
-        .get(ctx)
-        .node
-        .as_constant()
-        .and_then(PayloadValue::iteration_elements)
-    {
+    match pack.value(ctx).and_then(PayloadValue::iteration_elements) {
         Some(elements) => write_list(f, elements.into_iter().map(|value| printer.source(value))),
         None => write!(f, "{}", printer.source(pack)),
     }
@@ -1768,7 +1757,7 @@ fn write_application(
     let (types, values): (Vec<ParamKey>, Vec<ParamKey>) = args
         .iter()
         .filter(|arg| !is_pack_value(ctx, &PayloadTyArg::Val(**arg)))
-        .partition(|arg| is_type(ctx, arg.get(ctx).ty));
+        .partition(|arg| is_type(ctx, arg.ty(ctx)));
     if write_operator_application(f, printer, function, &values)? {
         return Ok(());
     }
@@ -1864,11 +1853,11 @@ fn write_operator_application(
 /// Whether `key` is an argument the pin's subscript spelling leaves out: a
 /// `ref self` accessor's implicit mutability, or its implicit address space.
 fn is_implicit_argument(ctx: &Context, key: ParamKey) -> bool {
-    match &key.get(ctx).node {
-        PayloadNode::DeclRef(binder) => ref_binder_display(&binder.name).is_some(),
-        PayloadNode::Constant(value) => value.as_bool().is_some() || is_address_space_value(value),
-        _ => false,
+    if let Some(binder) = key.decl_ref(ctx) {
+        return ref_binder_display(&binder.name).is_some();
     }
+    key.value(ctx)
+        .is_some_and(|value| value.as_bool().is_some() || is_address_space_value(value))
 }
 
 /// Whether `value` is a known `AddressSpace`.

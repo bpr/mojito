@@ -146,16 +146,16 @@ impl Specializer<'_> {
             PayloadTyArg::Ty(ty) => Some(ty),
             _ => None,
         };
-        match &key.get(ctx).node {
-            PayloadNode::Conforms {
+        match key.node(ctx) {
+            Some(PayloadNode::Conforms {
                 subject: ty,
                 trait_name,
-            } => self.type_conforms(ctx, subject(*ty)?, trait_name, visiting),
-            PayloadNode::Trivial {
+            }) => self.type_conforms(ctx, subject(*ty)?, trait_name, visiting),
+            Some(PayloadNode::Trivial {
                 lifecycle,
                 subject: ty,
-            } => self.trivially(ctx, *lifecycle, subject(*ty)?, visiting),
-            PayloadNode::PackQuery { pack, query } => {
+            }) => self.trivially(ctx, *lifecycle, subject(*ty)?, visiting),
+            Some(PayloadNode::PackQuery { pack, query }) => {
                 let types = || {
                     let list = self.closed(ctx, *pack, bindings, visiting)?;
                     listed_types(ctx, &list)
@@ -451,8 +451,8 @@ impl Specializer<'_> {
         bindings: &Bindings,
         visiting: &Visiting,
     ) -> Option<PayloadTyArg> {
-        if let PayloadNode::TypeShape(ty) | PayloadNode::Constant(PayloadValue::Type(ty)) =
-            &key.get(ctx).node
+        if let Some(PayloadNode::TypeShape(ty) | PayloadNode::Constant(PayloadValue::Type(ty))) =
+            key.node(ctx)
         {
             return closed_type(ctx, *ty, bindings).map(PayloadTyArg::Ty);
         }
@@ -531,12 +531,10 @@ fn equal(ctx: &Context, left: &PayloadTyArg, right: &PayloadTyArg) -> bool {
         // A value the folder does not compare (a tuple, a frozen struct)
         // compares structurally.
         (PayloadTyArg::Val(l), PayloadTyArg::Val(r)) => compared(ctx, InfixOp::Eq, left, right)
-            .unwrap_or_else(
-                || match (ParamAttr(*l).value(ctx), ParamAttr(*r).value(ctx)) {
-                    (Some(left), Some(right)) => same_value(ctx, left, right),
-                    _ => same(ctx, *l, *r),
-                },
-            ),
+            .unwrap_or_else(|| match (l.value(ctx), r.value(ctx)) {
+                (Some(left), Some(right)) => same_value(ctx, left, right),
+                _ => same(ctx, *l, *r),
+            }),
         _ => false,
     }
 }
@@ -547,6 +545,6 @@ fn compared(ctx: &Context, op: InfixOp, left: &PayloadTyArg, right: &PayloadTyAr
     let (PayloadTyArg::Val(left), PayloadTyArg::Val(right)) = (left, right) else {
         return Some(false);
     };
-    let (left, right) = (ParamAttr(*left), ParamAttr(*right));
+    let (left, right) = (*left, *right);
     scalar::compare(op, left.value(ctx)?, right.value(ctx)?).ok()
 }

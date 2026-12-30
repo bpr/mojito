@@ -14,6 +14,7 @@
 //! (`crate::kgen::param::binder::ParamId::signature_slot`), and its other
 //! declarations hide the bindings of the binders they redeclare.
 
+use crate::kgen::attr_interfaces::SubElementReplacer;
 use pliron::builtin::type_interfaces::FunctionTypeInterface;
 use pliron::builtin::types::{FunctionType, IntegerType};
 use pliron::context::Context;
@@ -29,14 +30,9 @@ use super::func::FnMetadata;
 use super::param::boolean::{bool_constant, truth};
 use super::param::domain::{is_trait, value_type};
 use super::param::list::{self, array_size};
-use super::param::type_value::{self, resolve, type_shape};
-use super::param::value::{
-    PayloadCell, PayloadMemory, PayloadValue, PayloadValueField, constant, type_of,
-};
-use super::param::{
-    ParamAttr, ParamKey, ParamPayload, PayloadBinder, PayloadField, PayloadNode, PayloadPackQuery,
-    PayloadSlot, generator, operator, order, proposition, struct_value,
-};
+use super::param::type_value::resolve;
+use super::param::value::{PayloadCell, PayloadMemory, PayloadValue, PayloadValueField};
+use super::param::{ParamKey, PayloadBinder, PayloadNode, generator};
 use super::parameter_evaluation_context::Evaluation;
 use super::pog::{
     CallableDefaultKey, CallableDefaultPayload, ConstraintKey, DeclExtra, OptionalBinder,
@@ -46,6 +42,7 @@ use super::types::{
     self as kgen, FuncType, GeneratorType, ParamListType, ParamType, ParamTypeBody, SimdDtypeSlot,
     SimdWidthSlot, TypeType,
 };
+use crate::kgen::param::attrs::ParamDeclRefAttr;
 use crate::kgen::param::binder::{signature_depth, signature_owner};
 use crate::kgen::param::domain::BoolDomain;
 use crate::kgen::param::error::ParamError;
@@ -377,13 +374,11 @@ impl<'a, R: ParameterReplacer + ?Sized> Replacing<'a, R> {
             PayloadTyArg::Val(key) => {
                 let replaced = self.param(*key)?;
                 let names_type = matches!(
-                    replaced.get(self.ctx).node,
-                    PayloadNode::TypeShape(_) | PayloadNode::Constant(PayloadValue::Type(_))
+                    replaced.node(self.ctx),
+                    Some(PayloadNode::TypeShape(_) | PayloadNode::Constant(PayloadValue::Type(_)))
                 );
                 PayloadTyArg::Val(if replaced != *key && names_type {
-                    ParamAttr(replaced)
-                        .retyped(self.ctx, TypeType::get(self.ctx).into())
-                        .0
+                    replaced.retyped(self.ctx, TypeType::get(self.ctx).into())
                 } else {
                     replaced
                 })
@@ -433,14 +428,6 @@ impl<'a, R: ParameterReplacer + ?Sized> Replacing<'a, R> {
             true => TypeType::get(ctx).into(),
             false => value_type(ctx, replaced),
         })
-    }
-
-    /// `key`, a constant or a reference the replacer leaves in place, with its
-    /// type replaced: one typed by the binders it was declared under is typed
-    /// at their values.
-    pub fn retyped(&mut self, key: ParamKey) -> Result<ParamKey, ParamError> {
-        let ty = self.declared(key.get(self.ctx).ty)?;
-        Ok(ParamAttr(key).retyped(self.ctx, ty).0)
     }
 
     /// The declarations and the body of `generator` with their parts replaced,
@@ -583,9 +570,7 @@ impl<'a, R: ParameterReplacer + ?Sized> Replacing<'a, R> {
             return Ok(dyn_cast::<RuntimePackType>(ctx, replaced).map(|pack| pack.0.clone()));
         }
         let list = match dyn_cast::<ParamType>(ctx, ty).as_deref() {
-            Some(ParamType(ParamTypeBody::Expr(key)))
-                if isa::<ParamListType>(ctx, key.get(ctx).ty) =>
-            {
+            Some(ParamType(ParamTypeBody::Expr(key))) if isa::<ParamListType>(ctx, key.ty(ctx)) => {
                 *key
             }
             _ => return Ok(None),
@@ -608,208 +593,7 @@ impl<'a, R: ParameterReplacer + ?Sized> Replacing<'a, R> {
     /// parts.
     pub(super) fn param_parts(&mut self, key: ParamKey) -> Result<ParamKey, ParamError> {
         let ctx = self.ctx;
-        let payload = key.get(ctx);
-        Ok(match &payload.node {
-            PayloadNode::Constant(value) => self.constant(key, value)?,
-            PayloadNode::DeclRef(_)
-            | PayloadNode::IndexRef { .. }
-            | PayloadNode::Unsolved
-            | PayloadNode::Hole { .. } => self.retyped(key)?,
-            PayloadNode::Origin(origin) => {
-                let node = PayloadNode::Origin(self.origin(*origin)?);
-                let ty = self.declared(payload.ty)?;
-                Uniqued::new(ctx, ParamPayload { ty, node })
-            }
-            PayloadNode::Op { op, operands } => {
-                let replaced = self.each(operands, Self::param)?;
-                if replaced == *operands {
-                    key
-                } else if op.0.is_atom() {
-                    operator::rebuild(ctx, op.0, &replaced)?
-                } else {
-                    operator::get(ctx, op.0, &replaced)?
-                }
-            }
-            PayloadNode::Identical(left, right) => {
-                let replaced = (self.param(*left)?, self.param(*right)?);
-                if replaced == (*left, *right) {
-                    key
-                } else {
-                    proposition::identical(ctx, replaced.0, replaced.1)
-                }
-            }
-            PayloadNode::Conforms {
-                subject,
-                trait_name,
-            } => proposition::conforms(ctx, self.param(*subject)?, trait_name)?,
-            PayloadNode::Trivial { lifecycle, subject } => {
-                proposition::trivial(ctx, *lifecycle, self.param(*subject)?)?
-            }
-            PayloadNode::TypeShape(shape) => {
-                let (replaced, kind) = (self.ty(*shape)?, self.declared(payload.ty)?);
-                if (replaced, kind) == (*shape, payload.ty) {
-                    key
-                } else {
-                    type_shape(ctx, replaced, kind)
-                }
-            }
-            PayloadNode::Select { elements, index } => {
-                let replaced = self.each(elements, Self::ty)?;
-                let (at, kind) = (self.param(*index)?, self.declared(payload.ty)?);
-                if replaced == *elements && (at, kind) == (*index, payload.ty) {
-                    key
-                } else {
-                    list::select(ctx, &replaced, at, kind)?
-                }
-            }
-            PayloadNode::ListGet { list, index } => {
-                let replaced = (self.param(*list)?, self.param(*index)?);
-                let ty = self.declared(payload.ty)?;
-                if replaced == (*list, *index) && ty == payload.ty {
-                    key
-                } else {
-                    list::list_get(
-                        ctx,
-                        replaced.0,
-                        replaced.1,
-                        Some(ty),
-                        self.replacer.evaluation_context(),
-                    )?
-                }
-            }
-            PayloadNode::Field { base, name } => {
-                let (replaced, ty) = (self.param(*base)?, self.declared(payload.ty)?);
-                if (replaced, ty) == (*base, payload.ty) {
-                    key
-                } else {
-                    struct_value::field(ctx, replaced, name, ty)?
-                }
-            }
-            PayloadNode::Reflect { subject, query } => {
-                type_value::reflect(ctx, self.param(*subject)?, query.clone())
-            }
-            PayloadNode::TypeMember {
-                subject,
-                name,
-                args,
-            } => {
-                let args = self.each(args, Self::param)?;
-                let (subject, ty) = (self.param(*subject)?, self.declared(payload.ty)?);
-                type_value::type_member(ctx, subject, name, args, ty)
-            }
-            PayloadNode::PackQuery { pack, query } => {
-                let replaced = self.param(*pack)?;
-                let asked = match query {
-                    PayloadPackQuery::Contains(element) => {
-                        PayloadPackQuery::Contains(self.param(*element)?)
-                    }
-                    PayloadPackQuery::IndexOf(element) => {
-                        PayloadPackQuery::IndexOf(self.param(*element)?)
-                    }
-                    PayloadPackQuery::Length
-                    | PayloadPackQuery::Conforms(_)
-                    | PayloadPackQuery::Predicate { .. } => query.clone(),
-                };
-                if replaced == *pack && asked == *query {
-                    key
-                } else if asked == PayloadPackQuery::Length {
-                    list::length(ctx, replaced)?
-                } else {
-                    list::pack_query(ctx, replaced, asked, self.replacer.evaluation_context())
-                }
-            }
-            PayloadNode::Apply { function, args } => {
-                let args = self.each(args, Self::param)?;
-                let ty = self.declared(payload.ty)?;
-                struct_value::apply(ctx, function, args, ty)
-            }
-            PayloadNode::ListTabulate { count, element } => {
-                let replaced = (
-                    self.param(*count)?,
-                    self.deeper(|walk| walk.param(*element))?,
-                );
-                if replaced == (*count, *element) {
-                    key
-                } else {
-                    list::tabulate(
-                        ctx,
-                        replaced.0,
-                        replaced.1,
-                        self.replacer.evaluation_context(),
-                    )?
-                }
-            }
-            PayloadNode::ListConcat { lists } => {
-                let replaced = self.each(lists, Self::param)?;
-                if replaced == *lists {
-                    key
-                } else {
-                    list::concat(ctx, &replaced)?
-                }
-            }
-            PayloadNode::ListLiteral { elements } => {
-                let replaced = self.each(elements, Self::param)?;
-                if replaced == *elements {
-                    key
-                } else {
-                    list::value_list(ctx, replaced)?
-                }
-            }
-            PayloadNode::BindParams { generator, args } => {
-                let replaced = self.param(*generator)?;
-                let bound = self.each_of(args, |walk, slot| {
-                    Ok(match slot {
-                        PayloadSlot::Bound(arg) => PayloadSlot::Bound(walk.param(*arg)?),
-                        PayloadSlot::Unbound => PayloadSlot::Unbound,
-                    })
-                })?;
-                if replaced == *generator && bound == *args {
-                    key
-                } else {
-                    generator::bind_params(
-                        ctx,
-                        replaced,
-                        &bound,
-                        self.replacer.evaluation_context(),
-                    )?
-                }
-            }
-            PayloadNode::StructValue { fields, spelling } => {
-                let replaced = self.each_of(fields, |walk, field| {
-                    Ok(PayloadField {
-                        name: field.name.clone(),
-                        value: walk.param(field.value)?,
-                    })
-                })?;
-                let spelled = self.param(*spelling)?;
-                if replaced == *fields && spelled == *spelling {
-                    key
-                } else {
-                    struct_value::struct_value(ctx, &replaced, spelled)
-                }
-            }
-        })
-    }
-
-    /// The constant `key`, holding `value`, with the value and its type
-    /// replaced. One typed by its value alone stays so.
-    fn constant(&mut self, key: ParamKey, value: &PayloadValue) -> Result<ParamKey, ParamError> {
-        let ctx = self.ctx;
-        let replaced = self.value(value)?;
-        if replaced == *value {
-            return self.retyped(key);
-        }
-        let ty = key.get(ctx).ty;
-        if let PayloadValue::Type(held) = replaced {
-            return Ok(type_shape(ctx, held, self.declared(ty)?));
-        }
-        let own = type_of(ctx, value).is_ok_and(|own| order::same_type(ctx, own, ty));
-        let ty = if own {
-            type_of(ctx, &replaced).map_err(|error| unsupported(&error))?
-        } else {
-            self.declared(ty)?
-        };
-        Ok(constant(ctx, ty, replaced))
+        key.expression(ctx).replace_sub_elements(ctx, key, self)
     }
 
     /// The struct type `ty`, `held`, over its replaced arguments. The argument
@@ -950,13 +734,15 @@ impl<'a, R: ParameterReplacer + ?Sized> Replacing<'a, R> {
         };
         let ctx = self.ctx;
         let ty = MetaType::get(ctx, TraitType::get(ctx, bounds.to_vec()).into()).into();
-        let node = PayloadNode::DeclRef(binder.clone());
-        let replaced = self.param(Uniqued::new(ctx, ParamPayload { ty, node }));
-        match replaced.as_ref().map(|key| &key.get(ctx).node) {
-            Ok(PayloadNode::Constant(PayloadValue::Trait(traits))) => (traits.clone(), None),
-            Ok(PayloadNode::DeclRef(forwarded)) => (bounds.to_vec(), Some(forwarded.clone())),
-            _ => (bounds.to_vec(), Some(binder.clone())),
+        let replaced = self.param(ParamDeclRefAttr::get(ctx, binder.clone(), ty));
+        let Ok(replaced) = replaced else {
+            return (bounds.to_vec(), Some(binder.clone()));
+        };
+        if let Some(PayloadValue::Trait(traits)) = replaced.value(ctx) {
+            return (traits.clone(), None);
         }
+        let forwarded = replaced.decl_ref(ctx).unwrap_or(binder);
+        (bounds.to_vec(), Some(forwarded.clone()))
     }
 
     fn func_type(&mut self, func: &FuncType) -> Result<TypeHandle, ParamError> {
@@ -1074,11 +860,11 @@ impl<'a, R: ParameterReplacer + ?Sized> Replacing<'a, R> {
                 let Some(bound) = replacer.try_replace_binder(self, binder)? else {
                     return Ok(default);
                 };
-                match &bound.get(ctx).node {
-                    PayloadNode::DeclRef(binder) => {
+                match bound.node(ctx) {
+                    None if let Some(binder) = bound.decl_ref(ctx) => {
                         CallableDefaultPayload::Parameter(binder.clone())
                     }
-                    PayloadNode::Constant(PayloadValue::FuncSymbol { symbol, arguments }) => {
+                    Some(PayloadNode::Constant(PayloadValue::FuncSymbol { symbol, arguments })) => {
                         CallableDefaultPayload::Symbol {
                             symbol: symbol.clone(),
                             arguments: arguments.clone(),
@@ -1129,8 +915,8 @@ impl<'a, R: ParameterReplacer + ?Sized> Replacing<'a, R> {
     /// The operand the parameter `key` is: a type, a value, a binder's name,
     /// or an expression.
     fn operand_of(&self, key: ParamKey) -> PayloadOperand {
-        match &key.get(self.ctx).node {
-            PayloadNode::TypeShape(ty) | PayloadNode::Constant(PayloadValue::Type(ty)) => {
+        match key.node(self.ctx) {
+            Some(PayloadNode::TypeShape(ty) | PayloadNode::Constant(PayloadValue::Type(ty))) => {
                 match dyn_cast::<ParamType>(self.ctx, *ty).as_deref() {
                     Some(ParamType(ParamTypeBody::Binder { binder, .. })) => {
                         PayloadOperand::Param(binder.clone())
@@ -1138,8 +924,10 @@ impl<'a, R: ParameterReplacer + ?Sized> Replacing<'a, R> {
                     _ => PayloadOperand::Type(*ty),
                 }
             }
-            PayloadNode::Constant(value) => PayloadOperand::Value(value.clone()),
-            PayloadNode::DeclRef(binder) => PayloadOperand::Param(binder.clone()),
+            Some(PayloadNode::Constant(value)) => PayloadOperand::Value(value.clone()),
+            None if let Some(binder) = key.decl_ref(self.ctx) => {
+                PayloadOperand::Param(binder.clone())
+            }
             _ => PayloadOperand::Expr(key),
         }
     }
@@ -1310,6 +1098,36 @@ pub fn spreads_pack(ctx: &Context, ty: TypeHandle) -> bool {
     )
 }
 
+impl<R: ParameterReplacer + ?Sized> SubElementReplacer for Replacing<'_, R> {
+    fn param(&mut self, key: ParamKey) -> Result<ParamKey, ParamError> {
+        self.param(key)
+    }
+
+    fn scoped_param(&mut self, key: ParamKey) -> Result<ParamKey, ParamError> {
+        self.deeper(|walk| walk.param(key))
+    }
+
+    fn ty(&mut self, ty: TypeHandle) -> Result<TypeHandle, ParamError> {
+        self.ty(ty)
+    }
+
+    fn declared(&mut self, ty: TypeHandle) -> Result<TypeHandle, ParamError> {
+        self.declared(ty)
+    }
+
+    fn origin(&mut self, origin: OriginKey) -> Result<OriginKey, ParamError> {
+        self.origin(origin)
+    }
+
+    fn value(&mut self, value: &PayloadValue) -> Result<PayloadValue, ParamError> {
+        self.value(value)
+    }
+
+    fn evaluation_context(&self) -> Evaluation<'_> {
+        self.replacer.evaluation_context()
+    }
+}
+
 /// What a walk replaced, by handle, depth, and the signatures around it.
 #[derive(Default)]
 struct Memo {
@@ -1340,11 +1158,7 @@ pub fn is_pack_value(ctx: &Context, argument: &PayloadTyArg) -> bool {
     let PayloadTyArg::Val(key) = argument else {
         return false;
     };
-    matches!(ParamAttr(*key).value(ctx), Some(PayloadValue::Struct { name, fields })
+    matches!(key.value(ctx), Some(PayloadValue::Struct { name, fields })
         if fields.is_empty()
             && (name == LangItem::ParameterList.linked() || name == LangItem::TypeList.linked()))
-}
-
-fn unsupported(error: &pliron::result::Error) -> ParamError {
-    ParamError::Unsupported(error.to_string())
 }

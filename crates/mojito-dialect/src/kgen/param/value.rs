@@ -7,7 +7,6 @@
 //! one value or none spells it as a `Vec` of that length.
 
 use core::fmt;
-use std::sync::atomic::{AtomicU64, Ordering};
 
 use pliron::builtin::types::IntegerType;
 use pliron::context::Context;
@@ -16,7 +15,6 @@ use pliron::input_err_noloc;
 use pliron::printable::Printable;
 use pliron::result::Result;
 use pliron::r#type::TypeHandle;
-use pliron::uniqued_any::Uniqued;
 
 use mojito_ast::ast::Dtype;
 use mojito_ast::lang_items::LangItem;
@@ -26,15 +24,16 @@ use mojito_symbol::symbol::is_nominal_instance;
 
 use super::error::ParamError;
 use super::lane::CtLane;
-use super::{ParamKey, ParamPayload, PayloadBinder, PayloadHole, PayloadNode, domain, generator};
+use super::{ParamKey, PayloadNode, domain, generator};
 use crate::display::source;
 use crate::kgen::types::{
-    DTypeType, DeferredType, NoneType, ParamListType, StringType, TargetType, TypeType, VariantType,
+    DTypeType, DeferredType, NoneType, StringType, TargetType, TypeType, VariantType,
 };
 use crate::kgen::utils::{is_parametric, is_parametric_argument, parametric_in};
 use crate::lit::application::simd;
 use crate::lit::origin::OriginKey;
 use crate::lit::types::{MetaType, StructType, TraitType};
+use crate::mojito::param::ParamNodeAttr;
 use crate::mojito::{IndexType, InferType, MetaListType, MetaTupleType};
 use crate::named_types;
 use crate::pop::types::{ArraySizeSlot, ArrayType, FloatLiteralType, IntLiteralType};
@@ -603,11 +602,10 @@ pub fn elaborated_constant(ctx: &Context, value: PayloadValue) -> Option<ParamKe
 /// type_of(AnyType)`). Any other constant is typed by its value alone.
 /// `None` for a constant that still names a parameter.
 pub fn elaborated_argument(ctx: &Context, key: ParamKey) -> Option<ParamKey> {
-    let payload = key.get(ctx);
-    let Some(value) = payload.node.as_constant() else {
+    let Some(value) = key.value(ctx) else {
         return Some(key);
     };
-    if matches!(value, PayloadValue::Type(_)) || types_parametric(ctx, payload.ty) {
+    if matches!(value, PayloadValue::Type(_)) || types_parametric(ctx, key.ty(ctx)) {
         return elaborated_constant(ctx, value.clone());
     }
     (!is_symbolic(ctx, value, true)).then_some(key)
@@ -668,40 +666,14 @@ pub fn spelled_value(ctx: &Context, value: &PayloadValue) -> String {
 /// The constant `value` of the type `ty`.
 pub fn constant(ctx: &Context, ty: TypeHandle, value: PayloadValue) -> ParamKey {
     let node = PayloadNode::Constant(value);
-    Uniqued::new(ctx, ParamPayload { ty, node })
-}
-
-/// The slot of the type `ty` a later argument decides, upstream's `?`.
-pub fn unsolved(ctx: &Context, ty: TypeHandle) -> ParamKey {
-    let node = PayloadNode::Unsolved;
-    Uniqued::new(ctx, ParamPayload { ty, node })
-}
-
-/// A reference to the parameter `binder` of the type `ty`. One to a pack's
-/// list is spelled without the variadic star, so every reference to one binder
-/// prints alike whichever spelling built it.
-pub fn decl_ref(ctx: &Context, mut binder: PayloadBinder, ty: TypeHandle) -> ParamKey {
-    if isa::<ParamListType>(ctx, ty)
-        && let Some(name) = binder.name.strip_prefix('*')
-    {
-        binder.name = name.to_string();
-    }
-    let node = PayloadNode::DeclRef(binder);
-    Uniqued::new(ctx, ParamPayload { ty, node })
+    ParamNodeAttr::get(ctx, ty, node)
 }
 
 /// The origin attribute `origin` as a value of its parameter's `Origin` type
 /// `ty`.
 pub fn origin_value(ctx: &Context, origin: OriginKey, ty: TypeHandle) -> ParamKey {
     let (ty, node) = (domain::value_type(ctx, ty), PayloadNode::Origin(origin));
-    Uniqued::new(ctx, ParamPayload { ty, node })
-}
-
-/// A new value of the type `ty` that nothing is known of, equal to no other.
-pub fn hole(ctx: &Context, kind: PayloadHole, ty: TypeHandle) -> ParamKey {
-    let token = NEXT_HOLE.fetch_add(1, Ordering::Relaxed);
-    let node = PayloadNode::Hole { kind, token };
-    Uniqued::new(ctx, ParamPayload { ty, node })
+    ParamNodeAttr::get(ctx, ty, node)
 }
 
 /// The constant `value` at the type `ty`. A `!kgen.simd` storage holds its
@@ -719,9 +691,6 @@ pub fn typed_constant(
     }
     constant_of(ctx, value)
 }
-
-/// The token of the next [`hole`].
-static NEXT_HOLE: AtomicU64 = AtomicU64::new(0);
 
 /// Whether the type `ty` of a parameter is parametric, a type a compile-time
 /// aggregate's holds among them.

@@ -14,6 +14,7 @@ use mojito_ast::lang_items::LangItem;
 use mojito_dialect::conformance::Conformance;
 use mojito_dialect::kgen::constraint::{condition_and_message, conforms, map_operands};
 use mojito_dialect::kgen::declared_params::lone_pack_arguments;
+use mojito_dialect::kgen::param::attrs::{ParamDeclRefAttr, UnknownAttr};
 use mojito_dialect::kgen::param::boolean::{self, bool_constant, connective, domain_type, truth};
 use mojito_dialect::kgen::param::comparison::{simd_cmp, simd_reduce};
 use mojito_dialect::kgen::param::conversion::{constant_as, materialized};
@@ -31,12 +32,11 @@ use mojito_dialect::kgen::param::type_value::{
     as_type, resolve, type_expr, type_member, type_shape,
 };
 use mojito_dialect::kgen::param::value::{
-    PayloadValueField, constant, constant_of, decl_ref, float_literal, hole, int_literal,
-    is_symbolic, origin_value,
+    PayloadValueField, constant, constant_of, float_literal, int_literal, is_symbolic, origin_value,
 };
 use mojito_dialect::kgen::param::{
-    PayloadBinder, PayloadHole, PayloadNode, PayloadOp, PayloadPackPredicate, PayloadPackQuery,
-    PayloadReflect, PayloadSlot, operator, proposition, scalar,
+    PayloadBinder, PayloadNode, PayloadOp, PayloadPackPredicate, PayloadPackQuery, PayloadReflect,
+    PayloadSlot, operator, proposition, scalar,
 };
 use mojito_dialect::kgen::parameter_evaluation_context::{
     ParameterEvaluationContext, QueryEvaluationContext,
@@ -48,6 +48,7 @@ use mojito_dialect::kgen::types::{
     StructType as LiteralStructType, TargetType, TypeType, VariantType,
 };
 use mojito_dialect::lit::types::{OriginType, StructType, TraitType};
+use mojito_dialect::mojito::param::{HoleAttr, PayloadHole};
 use mojito_dialect::mojito::{IndexType, InferType};
 use mojito_dialect::pop::types::{FloatLiteralType, IntLiteralType};
 use mojito_dialect::types::{PayloadAddressSpace, PayloadTyArg, dyn_cast, isa};
@@ -493,7 +494,7 @@ impl Checker<'_> {
                         _ => self
                             .member_value_type(&member.value)
                             .or_else(|| {
-                                (isa::<ParamListType>(self.ctx, value.get(self.ctx).ty))
+                                (isa::<ParamListType>(self.ctx, value.ty(self.ctx)))
                                     .then(|| self.call_result_type(&member.value))
                                     .flatten()
                             })
@@ -1296,7 +1297,7 @@ impl Checker<'_> {
 
     /// The type of the compile-time value `value` as a diagnostic shows it.
     pub(super) fn spelled_kind(&self, value: ParamKey) -> String {
-        spelled(self.ctx, value.get(self.ctx).ty)
+        spelled(self.ctx, value.ty(self.ctx))
     }
 
     /// The constant generator over the parameters the generator type `list`
@@ -1396,7 +1397,7 @@ impl Checker<'_> {
         expr: &Expr,
     ) -> Result<Option<AstType>, TypeError> {
         let built = self.evaluating(|| self.build_ct(expr, Recording::Silent))?;
-        if !is_type(self.ctx, built.get(self.ctx).ty) {
+        if !is_type(self.ctx, built.ty(self.ctx)) {
             return Ok(None);
         }
         self.build_ct(expr, Recording::Record)
@@ -1470,7 +1471,7 @@ impl Checker<'_> {
         self.may_denote_type(expr)
             && self.evaluating(|| {
                 self.build_ct(expr, Recording::Silent)
-                    .is_ok_and(|built| is_type(self.ctx, built.get(self.ctx).ty))
+                    .is_ok_and(|built| is_type(self.ctx, built.ty(self.ctx)))
             })
     }
 
@@ -1507,7 +1508,7 @@ impl Checker<'_> {
             && !self.binds(name)
             && let Some(ty) = self
                 .value_parameter_in_scope(name)
-                .and_then(|value| spellable_type(self.ctx, value.get(self.ctx).ty).map(AstType))
+                .and_then(|value| spellable_type(self.ctx, value.ty(self.ctx)).map(AstType))
         {
             return Ok(ty);
         }
@@ -1673,7 +1674,7 @@ impl Checker<'_> {
         }
         let called = || self.called_application(expr);
         match self.constant(operand) {
-            None => same_type(self.ctx, operand.get(self.ctx).ty, target.0)
+            None => same_type(self.ctx, operand.ty(self.ctx), target.0)
                 .then_some(operand)
                 .or_else(called)
                 .ok_or_else(|| {
@@ -2063,7 +2064,7 @@ impl Checker<'_> {
             })
             .unwrap_or_else(|| {
                 let ty = type_pack_type(self.ctx, bounds, trait_param);
-                decl_ref(self.ctx, binder.clone(), ty)
+                ParamDeclRefAttr::get(self.ctx, binder.clone(), ty)
             })
     }
 
@@ -2385,7 +2386,7 @@ impl Checker<'_> {
             // `param_list.get` over the list's expression.
             ExprKind::Index { object, index }
                 if let Ok(list) = build(object)
-                    && isa::<ParamListType>(ctx, list.get(ctx).ty) =>
+                    && isa::<ParamListType>(ctx, list.ty(ctx)) =>
             {
                 list_get(ctx, list, build(index)?, None, None).map_err(param_error)
             }
@@ -2532,7 +2533,7 @@ impl Checker<'_> {
                     _ => None,
                 };
                 let arm = |value: ParamKey| match (self.constant(value), common) {
-                    (Some(constant), Some(ty)) if !same_type(ctx, value.get(ctx).ty, ty.0) => {
+                    (Some(constant), Some(ty)) if !same_type(ctx, value.ty(ctx), ty.0) => {
                         materialized(ctx, constant, ty.0)
                             .map_or(Ok(value), |converted| self.ct_param(converted))
                     }
@@ -2782,7 +2783,7 @@ impl Checker<'_> {
             _ => None,
         };
         let convert = |value: ParamKey, ty: AstType| -> Result<ParamKey, TypeError> {
-            if same_type(self.ctx, value.get(self.ctx).ty, ty.0) {
+            if same_type(self.ctx, value.ty(self.ctx), ty.0) {
                 return Ok(value);
             }
             let shown = ty.display(self.printer());
@@ -3721,13 +3722,13 @@ impl Checker<'_> {
         let built = self
             .evaluating(|| self.build_ct(expr, Recording::Silent))
             .map_err(|error| self.missing_type_member(expr).unwrap_or(error))?;
-        let kind = built.get(ctx).ty;
+        let kind = built.ty(ctx);
         if is_type(ctx, kind) {
             let ty = self.denoted_by(built);
             // A shape over a residual selection (a local alias of one) is
             // typed as the selection is.
             let kind = (ty.expression(ctx))
-                .map(|selection| selection.get(ctx).ty)
+                .map(|selection| selection.ty(ctx))
                 .filter(|kind| is_type(ctx, *kind))
                 .unwrap_or(kind);
             return Ok(Some((ty, kind)));
@@ -4129,7 +4130,7 @@ impl Checker<'_> {
             // (`ParameterList.get_span`'s constant).
             ("#pop.variadic_to_array<:{}{}>", [list_type, list]) => {
                 let list = self.bracket_raw_list(list_type, list, recording)?;
-                let element = dyn_cast::<ParamListType>(ctx, list.get(ctx).ty)
+                let element = dyn_cast::<ParamListType>(ctx, list.ty(ctx))
                     .map(|list| list.0)
                     .filter(|element| holds_value(ctx, *element))
                     .ok_or_else(|| TypeError::TypeMismatch {
@@ -4158,7 +4159,7 @@ impl Checker<'_> {
                 let selected = isa::<TraitType>(ctx, element).then_some(element);
                 let element = value_type(ctx, element);
                 let elements = ParamListType::get(ctx, element).into();
-                if !same_kind(ctx, list.get(ctx).ty, elements) {
+                if !same_kind(ctx, list.ty(ctx), elements) {
                     return Err(TypeError::TypeMismatch {
                         expected: format!("an element of {}", self.spelled_kind(list)),
                         found: spelled(ctx, element),
@@ -4176,7 +4177,7 @@ impl Checker<'_> {
                         mojito_symbol::symbol::is_stdlib_string_span_struct(&view.symbol)
                     })
                 };
-                if !is_view(string.get(ctx).ty) {
+                if !is_view(string.ty(ctx)) {
                     return Err(TypeError::TypeMismatch {
                         expected: "a 'StringSpan' value".to_string(),
                         found: self.spelled_kind(string),
@@ -4185,8 +4186,7 @@ impl Checker<'_> {
                     });
                 }
                 let rest = self.bracket_operand(rest, recording)?;
-                if !dyn_cast::<ParamListType>(ctx, rest.get(ctx).ty)
-                    .is_some_and(|list| is_view(list.0))
+                if !dyn_cast::<ParamListType>(ctx, rest.ty(ctx)).is_some_and(|list| is_view(list.0))
                 {
                     return Err(TypeError::TypeMismatch {
                         expected: "a parameter list of 'StringSpan' values".to_string(),
@@ -4284,7 +4284,7 @@ impl Checker<'_> {
             ("#kgen.param.identical<{},{}>:!kgen.scalar<bool>", [left, right]) => {
                 let left = self.bracket_operand(left, recording)?;
                 let right = self.bracket_operand(right, recording)?;
-                if !same_kind(ctx, left.get(ctx).ty, right.get(ctx).ty) {
+                if !same_kind(ctx, left.ty(ctx), right.ty(ctx)) {
                     return Err(TypeError::TypeMismatch {
                         expected: self.spelled_kind(left),
                         found: self.spelled_kind(right),
@@ -4490,7 +4490,7 @@ impl Checker<'_> {
         recording: Recording,
     ) -> Result<ParamKey, TypeError> {
         let ty = self.bracket_operand(ty, recording)?;
-        if !is_type(self.ctx, ty.get(self.ctx).ty) {
+        if !is_type(self.ctx, ty.ty(self.ctx)) {
             return Err(TypeError::TypeMismatch {
                 expected: "a type".to_string(),
                 found: self.spelled_kind(ty),
@@ -4510,7 +4510,7 @@ impl Checker<'_> {
         recording: Recording,
     ) -> Result<ParamKey, TypeError> {
         let list = self.bracket_operand(list, recording)?;
-        if !is_type_list(self.ctx, list.get(self.ctx).ty) {
+        if !is_type_list(self.ctx, list.ty(self.ctx)) {
             return Err(TypeError::TypeMismatch {
                 expected: "a parameter list of types".to_string(),
                 found: self.spelled_kind(list),
@@ -4556,7 +4556,7 @@ impl Checker<'_> {
         recording: Recording,
     ) -> Result<ParamKey, TypeError> {
         let list = self.bracket_operand(list, recording)?;
-        let held = list.get(self.ctx).ty;
+        let held = list.ty(self.ctx);
         if !isa::<ParamListType>(self.ctx, held) {
             return Err(TypeError::TypeMismatch {
                 expected: "a parameter list".to_string(),
@@ -4634,7 +4634,7 @@ impl Checker<'_> {
         field: &str,
     ) -> Option<Result<ParamKey, TypeError>> {
         let ctx = self.ctx;
-        if let PayloadNode::StructValue { fields, .. } = &base.get(ctx).node {
+        if let Some(PayloadNode::StructValue { fields, .. }) = base.node(ctx) {
             // A name no stored field holds is a struct parameter, read off
             // the value's type ([`Self::value_type_argument`]): `self.value`
             // of a field-less `IntLiteral[value]`.
@@ -4643,7 +4643,7 @@ impl Checker<'_> {
             {
                 return None;
             }
-            return Some(self::field(ctx, base, field, base.get(ctx).ty).map_err(param_error));
+            return Some(self::field(ctx, base, field, base.ty(ctx)).map_err(param_error));
         }
         let (owner, arguments) = self.struct_application(self.value_type(base)?)?;
         // The value's type arguments bind the field's declared type
@@ -4777,7 +4777,7 @@ impl Checker<'_> {
         Some(value.and_then(|value| {
             // A parameter the application leaves unbound (`Q[_].mut`)
             // has no value to read, as the pin reports.
-            if matches!(value.get(self.ctx).node, PayloadNode::Unsolved) {
+            if value.isa::<UnknownAttr>(self.ctx) {
                 return Err(TypeError::UnboundParameterRead {
                     member: field.to_string(),
                     subject: self.type_with_origins(subject),
@@ -4803,8 +4803,7 @@ impl Checker<'_> {
     pub(super) fn substitute_self_members(&self, ty: AstType, subject: AstType) -> AstType {
         let substituted = self.substitute_self(ty, subject);
         self.answer_member_reads(substituted, |shape| {
-            matches!(shape.get(self.ctx).node, PayloadNode::TypeShape(shape)
-                if AstType(shape).is_self_type(self.ctx))
+            matches!(shape.node(self.ctx), Some(PayloadNode::TypeShape(shape)) if AstType(*shape).is_self_type(self.ctx))
             .then_some(subject)
         })
     }
@@ -4895,7 +4894,7 @@ impl Checker<'_> {
         field: &str,
     ) -> Option<Result<ParamKey, TypeError>> {
         let info = self.structs.get(LangItem::ParameterList.linked())?;
-        let element = dyn_cast::<ParamListType>(self.ctx, pack.get(self.ctx).ty)?.0;
+        let element = dyn_cast::<ParamListType>(self.ctx, pack.ty(self.ctx))?.0;
         if !holds_value(self.ctx, element) {
             return None;
         }
@@ -4947,7 +4946,7 @@ impl Checker<'_> {
                     if self.generator_is_closed(generator) {
                         generator
                     } else {
-                        let ty = AstType(generator.get(self.ctx).ty);
+                        let ty = AstType(generator.ty(self.ctx));
                         self.open_member_read(subject, field, ty)
                     }
                 }),
@@ -6104,9 +6103,9 @@ impl Checker<'_> {
             ExprKind::Identifier(name)
                 if let Some(expression) = self.value_parameter_in_scope(name) =>
             {
-                match &expression.get(self.ctx).node {
-                    PayloadNode::DeclRef(binder) => PayloadOperand::Param(binder.clone()),
-                    _ => PayloadOperand::Expr(expression),
+                match expression.decl_ref(self.ctx) {
+                    Some(binder) => PayloadOperand::Param(binder.clone()),
+                    None => PayloadOperand::Expr(expression),
                 }
             }
             // Any other name is what the builder reads it as: a module
@@ -6669,7 +6668,7 @@ impl Checker<'_> {
 
     /// A proposition of which nothing is known, one with no other.
     fn unknown_proposition(&self) -> ParamKey {
-        hole(
+        HoleAttr::get(
             self.ctx,
             PayloadHole::Unknown,
             domain_type(self.ctx, BoolDomain::Bool),
@@ -6797,7 +6796,7 @@ impl Checker<'_> {
                 // A builtin call the clause recorded before its callee's
                 // body folded folds now, as upstream folds it where built;
                 // an operator atom inside any other operand stays unfolded.
-                if let PayloadNode::Apply { function, args } = &replaced.get(ctx).node
+                if let Some(PayloadNode::Apply { function, args }) = replaced.node(ctx)
                     && let Some(answer) = self.builtin_application_value(function, args)
                 {
                     return self.constant_argument(answer).ok();
@@ -7191,18 +7190,18 @@ impl Checker<'_> {
                 .map(AstType)
                 .filter(|ty| is_closed(*ty))
         };
-        match &key.get(ctx).node {
-            PayloadNode::Trivial { lifecycle, subject } => {
+        match key.node(ctx) {
+            Some(PayloadNode::Trivial { lifecycle, subject }) => {
                 closed(*subject).map(|ty| self.is_trivially(*lifecycle, ty))
             }
-            PayloadNode::Conforms {
+            Some(PayloadNode::Conforms {
                 subject,
                 trait_name,
-            } => match self.conformance(closed(*subject)?, trait_name) {
+            }) => match self.conformance(closed(*subject)?, trait_name) {
                 Conformance::Unknown => None,
                 answer => Some(answer.is_proven()),
             },
-            PayloadNode::PackQuery { pack, query } => {
+            Some(PayloadNode::PackQuery { pack, query }) => {
                 let types = list::known_types(ctx, *pack, None)
                     .filter(|types| types.iter().all(|ty| is_closed(AstType(*ty))))?;
                 match query {
@@ -7388,7 +7387,7 @@ impl Checker<'_> {
         };
         let builds_value = |operand: &Expr| {
             self.build_ct(operand, Recording::Silent)
-                .is_ok_and(|built| !is_type(self.ctx, built.get(self.ctx).ty))
+                .is_ok_and(|built| !is_type(self.ctx, built.ty(self.ctx)))
         };
         let left_value = builds_value(left);
         let (left, right) = (
@@ -7479,7 +7478,7 @@ impl Checker<'_> {
     /// comparison is its operator method's.
     fn struct_valued_operand(&self, operand: &PayloadOperand) -> bool {
         matches!(operand, PayloadOperand::Expr(value)
-            if self.compares_by_method(AstType(value.get(self.ctx).ty)))
+            if self.compares_by_method(AstType(value.ty(self.ctx))))
     }
 
     /// Whether `value` constructs a numeric literal (`type_of(exp)()` over
@@ -7538,17 +7537,14 @@ impl Checker<'_> {
             held => held.is_some(),
         };
         let closed = |ty: &TypeHandle| !AstType(*ty).mentions(ctx, &opens);
-        !reads(ctx, *body, &|node| match node {
-            PayloadNode::DeclRef(binder) => !owned(binder),
-            PayloadNode::IndexRef { .. }
-            | PayloadNode::Hole { .. }
-            | PayloadNode::Unsolved
-            | PayloadNode::PackQuery { .. } => true,
-            PayloadNode::TypeShape(ty) | PayloadNode::Constant(PayloadValue::Type(ty)) => {
+        !reads(ctx, *body, &|part| match part.node(ctx) {
+            None => part.decl_ref(ctx).is_none_or(|binder| !owned(binder)),
+            Some(PayloadNode::PackQuery { .. }) => true,
+            Some(PayloadNode::TypeShape(ty) | PayloadNode::Constant(PayloadValue::Type(ty))) => {
                 !closed(ty)
             }
-            PayloadNode::Select { elements, .. } => !elements.iter().all(closed),
-            _ => false,
+            Some(PayloadNode::Select { elements, .. }) => !elements.iter().all(closed),
+            Some(_) => false,
         })
     }
 
@@ -7756,15 +7752,15 @@ pub(super) fn type_key(ctx: &Context, ty: TypeHandle) -> ParamKey {
 /// The operand the expression `key` is: a value when it is a constant, and a
 /// parameter when it reads one alone.
 pub(super) fn read_operand(ctx: &Context, key: ParamKey) -> PayloadOperand {
-    match &key.get(ctx).node {
-        PayloadNode::DeclRef(binder) => PayloadOperand::Param(binder.clone()),
-        _ => constant_operand(ctx, key),
+    match key.decl_ref(ctx) {
+        Some(binder) => PayloadOperand::Param(binder.clone()),
+        None => constant_operand(ctx, key),
     }
 }
 
 /// The operand the expression `key` is: a value when it is a constant.
 fn constant_operand(ctx: &Context, key: ParamKey) -> PayloadOperand {
-    match key.get(ctx).node.as_constant() {
+    match key.value(ctx) {
         Some(value) => PayloadOperand::Value(value.clone()),
         None => PayloadOperand::Expr(key),
     }
@@ -7984,9 +7980,9 @@ pub(super) fn assoc_param_kind(param: &mojito_ast::ast::TypeParam) -> AssocParam
 /// The receiver a parameter list is: its closed elements, the pack it
 /// names, or the computed list itself.
 fn type_list_receiver(ctx: &Context, list: ParamKey) -> TypeListReceiver {
-    match &list.get(ctx).node {
-        PayloadNode::DeclRef(pack) => TypeListReceiver::Pack(pack.clone()),
-        PayloadNode::Constant(_) if let Some(types) = list::known_types(ctx, list, None) => {
+    match list.node(ctx) {
+        None if let Some(pack) = list.decl_ref(ctx) => TypeListReceiver::Pack(pack.clone()),
+        Some(PayloadNode::Constant(_)) if let Some(types) = list::known_types(ctx, list, None) => {
             TypeListReceiver::Concrete(types)
         }
         _ => TypeListReceiver::Derived(list),
@@ -8349,13 +8345,15 @@ fn target_field_read(shape: &str) -> Option<&str> {
 /// (`H(mk(3)).c.n`), or the `kgen.rebind` a builtin body folds to that its
 /// instance judges (`rebind[Int](v)` over `v: T`).
 fn applies_through_fields(ctx: &Context, expression: ParamKey) -> bool {
-    match &expression.get(ctx).node {
-        PayloadNode::Apply { .. }
-        | PayloadNode::Op {
-            op: PayloadOp(ParamOp::Rebind),
-            ..
-        } => true,
-        PayloadNode::Field { base, .. } => applies_through_fields(ctx, *base),
+    match expression.node(ctx) {
+        Some(
+            PayloadNode::Apply { .. }
+            | PayloadNode::Op {
+                op: PayloadOp(ParamOp::Rebind),
+                ..
+            },
+        ) => true,
+        Some(PayloadNode::Field { base, .. }) => applies_through_fields(ctx, *base),
         _ => false,
     }
 }
@@ -8363,22 +8361,22 @@ fn applies_through_fields(ctx: &Context, expression: ParamKey) -> bool {
 /// Whether `expression` is an application or the struct value one folded to.
 fn is_construction(ctx: &Context, expression: ParamKey) -> bool {
     matches!(
-        expression.get(ctx).node,
-        PayloadNode::Apply { .. } | PayloadNode::StructValue { .. }
+        expression.node(ctx),
+        Some(PayloadNode::Apply { .. } | PayloadNode::StructValue { .. })
     )
 }
 
 /// Whether `expression`, or a parameter below it, is one `holds` answers
 /// for. A type within it is not read into.
-fn reads(ctx: &Context, expression: ParamKey, holds: &dyn Fn(&PayloadNode) -> bool) -> bool {
-    let node = &expression.get(ctx).node;
-    holds(node) || (node.operands().into_iter()).any(|operand| reads(ctx, operand, holds))
+fn reads(ctx: &Context, expression: ParamKey, holds: &dyn Fn(ParamKey) -> bool) -> bool {
+    holds(expression)
+        || (expression.operands(ctx).into_iter()).any(|operand| reads(ctx, operand, holds))
 }
 
 /// Whether `expression` reads a value nothing is known of.
 fn reads_unknown(ctx: &Context, expression: ParamKey) -> bool {
-    reads(ctx, expression, &|node| {
-        matches!(node, PayloadNode::Hole { .. } | PayloadNode::Unsolved)
+    reads(ctx, expression, &|part| {
+        part.isa::<HoleAttr>(ctx) || part.isa::<UnknownAttr>(ctx)
     })
 }
 

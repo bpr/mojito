@@ -30,10 +30,7 @@ pub fn joined_text(
     left: ParamKey,
     right: ParamKey,
 ) -> Result<ParamKey, ParamError> {
-    let constants = (
-        left.get(ctx).node.as_constant(),
-        right.get(ctx).node.as_constant(),
-    );
+    let constants = (left.value(ctx), right.value(ctx));
     if let (Some(first), Some(second)) = constants {
         let text = if op == ParamOp::DataToStr {
             fold_data_to_str(ctx, first, second)
@@ -56,7 +53,7 @@ pub fn string_read(ctx: &Context, op: ParamOp, string: ParamKey) -> Result<Param
     } else {
         static_pointer(ctx, scalar(ctx, Dtype::UInt8))
     };
-    let Some(value) = string.get(ctx).node.as_constant() else {
+    let Some(value) = string.value(ctx) else {
         return Ok(node(ctx, ty, op, vec![string]));
     };
     let PayloadValue::KgenString(text) = value else {

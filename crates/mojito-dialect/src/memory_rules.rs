@@ -108,7 +108,7 @@ pub fn index_constant(ctx: &Context, constant: &Constant) -> Option<GepIndex> {
     match constant.closed(ctx) {
         Some(PayloadValue::Int(value)) => u64::try_from(*value).ok().map(GepIndex::Known),
         Some(_) => None,
-        None => Some(GepIndex::of(ctx, attr)),
+        None => Some(GepIndex::of(ctx, *attr)),
     }
 }
 
@@ -121,7 +121,7 @@ pub fn projections_agree(ctx: &Context, recorded: &Proj, used: &Proj) -> bool {
         (Proj::Index(_), Proj::Index(_)) => true,
         (Proj::ConstIndex(a), Proj::ConstIndex(b)) => a == b,
         (Proj::Variant(a), Proj::Variant(b)) => a.may_equal(b),
-        (Proj::FieldAt(a), Proj::FieldAt(b)) => same(ctx, a.0, b.0),
+        (Proj::FieldAt(a), Proj::FieldAt(b)) => same(ctx, *a, *b),
         (Proj::Rebind, Proj::Rebind) => true,
         _ => false,
     }

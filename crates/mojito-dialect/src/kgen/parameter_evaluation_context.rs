@@ -15,6 +15,8 @@
 //!   the program's declarations can. The elaborator answers from the
 //!   ops, and the checker from its declaration tables.
 
+use crate::kgen::attr_interfaces::ContextuallyEvaluatedAttrInterface;
+use pliron::attribute::attr_cast;
 use pliron::context::Context;
 use pliron::r#type::TypeHandle;
 
@@ -27,9 +29,7 @@ use super::param::conversion::constant_as;
 use super::param::struct_value::struct_value;
 use super::param::type_value::type_shape;
 use super::param::value::{PayloadValue, constant_of, is_symbolic};
-use super::param::{
-    ParamAttr, ParamKey, PayloadNode, PayloadPackQuery, PayloadReflect, list, operator,
-};
+use super::param::{ParamKey, PayloadNode, PayloadPackQuery, PayloadReflect, list, operator};
 use super::parameter_replacer::Replaced;
 use super::types::{ParamType, ParamTypeBody};
 use crate::kgen::param::domain::BoolDomain;
@@ -78,7 +78,11 @@ impl dyn ParameterEvaluationContext + '_ {
     pub fn evaluate_expression(&self, ctx: &Context, key: ParamKey) -> Replaced<ParamKey> {
         match self.evaluate_context_specific(ctx, key)? {
             Some(answer) => Ok(Some(answer)),
-            None => self.operator(ctx, key),
+            None => match attr_cast::<dyn ContextuallyEvaluatedAttrInterface>(&*key.attribute(ctx))
+            {
+                Some(expression) => expression.evaluate_with_context(ctx, self),
+                None => Ok(None),
+            },
         }
     }
 
@@ -99,28 +103,6 @@ impl dyn ParameterEvaluationContext + '_ {
         self.resolve_struct(struct_template(&base.symbol))?
             .associated_type(ctx, &base.args, name, args, Some(self))
     }
-
-    /// An operator over the answers to its operands. A fold that splits a
-    /// query (a pack's `conforms_to`, into one test per type) builds the parts
-    /// with no context, so they are asked here.
-    fn operator(&self, ctx: &Context, key: ParamKey) -> Replaced<ParamKey> {
-        let PayloadNode::Op { op, operands } = &key.get(ctx).node else {
-            return Ok(None);
-        };
-        let answered = operands
-            .iter()
-            .map(|operand| match operand.get(ctx).node {
-                PayloadNode::Conforms { .. } => self
-                    .evaluate_expression(ctx, *operand)
-                    .map(|answer| answer.unwrap_or(*operand)),
-                _ => Ok(*operand),
-            })
-            .collect::<Result<Vec<_>, _>>()?;
-        if answered == *operands {
-            return Ok(None);
-        }
-        operator::rebuild(ctx, op.0, &answered).map(Some)
-    }
 }
 
 /// The symbol table's context.
@@ -136,10 +118,10 @@ pub struct CallEvaluation;
 
 impl ParameterEvaluationContext for CallEvaluation {
     fn evaluate_context_specific(&self, ctx: &Context, key: ParamKey) -> Replaced<ParamKey> {
-        match &key.get(ctx).node {
-            PayloadNode::Apply { function, args } if function == LIST_LENGTH_FUNCTION => {
+        match key.node(ctx) {
+            Some(PayloadNode::Apply { function, args }) if function == LIST_LENGTH_FUNCTION => {
                 let known = |list: &ParamKey| {
-                    let value = list.get(ctx).node.as_constant();
+                    let value = list.value(ctx);
                     value.is_some_and(|value| value.iteration_elements().is_some())
                 };
                 match args.as_slice() {
@@ -185,35 +167,36 @@ pub struct QueryEvaluationContext<'q> {
 
 impl ParameterEvaluationContext for QueryEvaluationContext<'_> {
     fn evaluate_context_specific(&self, ctx: &Context, key: ParamKey) -> Replaced<ParamKey> {
-        let payload = key.get(ctx);
         let constant =
             |value: Option<PayloadValue>| value.map(|value| constant_of(ctx, value)).transpose();
         // The constant `value` where the node is read, of the node's type.
-        let typed = |value: &PayloadValue| constant_as(ctx, value, payload.ty);
-        match &payload.node {
-            PayloadNode::Reflect { subject, query } => {
+        let typed = |value: &PayloadValue| constant_as(ctx, value, key.ty(ctx));
+        match key.node(ctx) {
+            Some(PayloadNode::Reflect { subject, query }) => {
                 let Some(answer) = self.reflection else {
                     return Ok(None);
                 };
-                Ok(answer(*subject, query)?.map(|value| reflected(ctx, payload.ty, value)))
+                Ok(answer(*subject, query)?.map(|value| reflected(ctx, key.ty(ctx), value)))
             }
-            PayloadNode::Conforms { .. }
-            | PayloadNode::Trivial { .. }
-            | PayloadNode::PackQuery {
-                query:
-                    PayloadPackQuery::Conforms(_)
-                    | PayloadPackQuery::Predicate { .. }
-                    | PayloadPackQuery::Contains(_),
-                ..
-            } => Ok(self
+            Some(
+                PayloadNode::Conforms { .. }
+                | PayloadNode::Trivial { .. }
+                | PayloadNode::PackQuery {
+                    query:
+                        PayloadPackQuery::Conforms(_)
+                        | PayloadPackQuery::Predicate { .. }
+                        | PayloadPackQuery::Contains(_),
+                    ..
+                },
+            ) => Ok(self
                 .proposition
                 .and_then(|answer| answer(key))
                 .map(|holds| bool_constant(ctx, BoolDomain::Bool, holds))),
-            PayloadNode::TypeMember {
+            Some(PayloadNode::TypeMember {
                 subject,
                 name,
                 args,
-            } => {
+            }) => {
                 if let Some(answer) = self.type_member_body {
                     return answer(*subject, name, args);
                 }
@@ -221,13 +204,13 @@ impl ParameterEvaluationContext for QueryEvaluationContext<'_> {
                     return Ok(None);
                 };
                 answer(*subject, name, args)?
-                    .map(|answer| match answer.get(ctx).node.as_constant() {
+                    .map(|answer| match answer.value(ctx) {
                         Some(value) => typed(value).or_else(|_| constant_of(ctx, value.clone())),
                         None => Ok(answer),
                     })
                     .transpose()
             }
-            PayloadNode::Apply { function, args } => self
+            Some(PayloadNode::Apply { function, args }) => self
                 .application
                 .map_or(Ok(None), |answer| constant(answer(function, args)?)),
             _ => refolded(ctx, key),
@@ -258,7 +241,7 @@ fn reflected(ctx: &Context, ty: TypeHandle, value: PayloadValue) -> ParamKey {
             _ => {}
         }
     }
-    constant_as(ctx, &value, ty).unwrap_or_else(|_| ParamAttr::constant(ctx, ty, value).0)
+    constant_as(ctx, &value, ty).unwrap_or_else(|_| ParamKey::constant(ctx, ty, value))
 }
 
 /// `key` through its folding constructor: the value of an operator a
@@ -266,14 +249,12 @@ fn reflected(ctx: &Context, ty: TypeHandle, value: PayloadValue) -> ParamKey {
 /// constant a construction's spelling is answered by. An operator with no value
 /// (a division by zero) stays.
 pub(super) fn refolded(ctx: &Context, key: ParamKey) -> Replaced<ParamKey> {
-    let folded = match &key.get(ctx).node {
-        PayloadNode::Op { op, operands } => operator::get(ctx, op.0, operands)?,
-        PayloadNode::StructValue { spelling, .. }
-            if spelling.get(ctx).node.as_constant().is_some() =>
-        {
+    let folded = match key.node(ctx) {
+        Some(PayloadNode::Op { op, operands }) => operator::get(ctx, op.0, operands)?,
+        Some(PayloadNode::StructValue { spelling, .. }) if spelling.value(ctx).is_some() => {
             *spelling
         }
-        PayloadNode::StructValue { fields, spelling } => struct_value(ctx, fields, *spelling),
+        Some(PayloadNode::StructValue { fields, spelling }) => struct_value(ctx, fields, *spelling),
         _ => return Ok(None),
     };
     Ok(Some(folded).filter(|folded| *folded != key))

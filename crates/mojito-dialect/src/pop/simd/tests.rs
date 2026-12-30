@@ -31,6 +31,6 @@ fn a_known_mask_is_its_lanes() {
         elements: vec![PayloadValue::Index(3), PayloadValue::Index(1)],
     };
     let known = known_mask(ctx, &[3, 1]);
-    assert_eq!(known.0, held(ctx, lanes));
-    assert_eq!(known_lanes(ctx, &known), Some(vec![3, 1]));
+    assert_eq!(known, held(ctx, lanes));
+    assert_eq!(known_lanes(ctx, known), Some(vec![3, 1]));
 }

@@ -671,9 +671,8 @@ impl Loader<'_> {
                 let mask = shuffle
                     .mask(ctx)
                     .ok_or_else(|| " carrying no mask".to_string())?;
-                let mask = known_lanes(ctx, &mask).ok_or_else(|| {
-                    format!(" of the symbolic lane mask `{}`", source(ctx, mask.0))
-                })?;
+                let mask = known_lanes(ctx, mask)
+                    .ok_or_else(|| format!(" of the symbolic lane mask `{}`", source(ctx, mask)))?;
                 self.decode_shuffle(site.dest()?, operands, mask, loaded)?
             }
             [mask, on_true, on_false] if site.is::<SimdSelectOp>() => {
@@ -922,7 +921,7 @@ impl<'a> Site<'a> {
         index.known().ok_or_else(|| match &index {
             GepIndex::Known(index) => format!(" of the index {index}, past the address space"),
             GepIndex::Expr(attr) => {
-                format!(" of the symbolic index `{}`", source(self.ctx, attr.0))
+                format!(" of the symbolic index `{}`", source(self.ctx, *attr))
             }
         })
     }

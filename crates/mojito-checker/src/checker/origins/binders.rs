@@ -3,7 +3,6 @@
 
 #[allow(clippy::wildcard_imports, reason = "page of one split module")]
 use super::*;
-use mojito_dialect::kgen::param::PayloadNode;
 use mojito_dialect::kgen::param::boolean::read_binder;
 use mojito_dialect::lit::origin::{
     OriginKey, OriginParamId, OriginPayload, PayloadIndex, PayloadSeg, PayloadTag, attribute,
@@ -306,7 +305,7 @@ impl Checker<'_> {
         if !matches!(root.get(self.ctx), OriginPayload::Binder(id) if *id == own.0) {
             return None;
         }
-        let reads = |read: ParamKey, binder: &str| matches!(&read.get(self.ctx).node, PayloadNode::DeclRef(read) if read.name == binder);
+        let reads = |read: ParamKey, binder: &str| matches!(read.decl_ref(self.ctx), Some(read) if read.name == binder);
         let kind = match (path.as_slice(), operand, binders.as_slice()) {
             ([PayloadSeg::Subtree], None, []) => ProjectionKind::Subtree,
             ([PayloadSeg::Interior(PayloadTag::Expr(read))], Some(tag), [binder])

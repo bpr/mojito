@@ -183,13 +183,13 @@ pub(super) fn bind_struct_origins(
 /// solves nothing. First solution wins; any other pair of expressions
 /// contributes nothing.
 fn solve_applied_args(ctx: &Context, pattern: ParamKey, actual: ParamKey, out: &mut SolvedValues) {
-    let construction = |key: ParamKey| match &key.get(ctx).node {
-        PayloadNode::StructValue { spelling, .. } => *spelling,
+    let construction = |key: ParamKey| match key.node(ctx) {
+        Some(PayloadNode::StructValue { spelling, .. }) => *spelling,
         _ => key,
     };
     let (pattern, actual) = (construction(pattern), construction(actual));
-    match (&pattern.get(ctx).node, &actual.get(ctx).node) {
-        (PayloadNode::Op { .. }, PayloadNode::Op { .. }) => {
+    match (pattern.node(ctx), actual.node(ctx)) {
+        (Some(PayloadNode::Op { .. }), Some(PayloadNode::Op { .. })) => {
             let mut solved = Vec::new();
             if unify_operator_pattern(ctx, pattern, actual, &mut solved) {
                 for (id, value) in solved {
@@ -198,21 +198,23 @@ fn solve_applied_args(ctx: &Context, pattern: ParamKey, actual: ParamKey, out: &
             }
         }
         (
-            PayloadNode::Apply { function, args },
-            PayloadNode::Apply {
+            Some(PayloadNode::Apply { function, args }),
+            Some(PayloadNode::Apply {
                 function: applied,
                 args: actuals,
-            },
+            }),
         ) if function == applied && args.len() == actuals.len() => {
             for (arg, actual) in args.iter().zip(actuals) {
-                match (&arg.get(ctx).node, &actual.get(ctx).node) {
-                    (PayloadNode::DeclRef(binder), _) => {
+                match (arg.node(ctx), actual.node(ctx)) {
+                    _ if let Some(binder) = arg.decl_ref(ctx) => {
                         out.bind_open(binder.param_id(), argument_key(ctx, *actual));
                     }
                     (
-                        PayloadNode::TypeShape(pattern),
-                        PayloadNode::TypeShape(actual)
-                        | PayloadNode::Constant(PayloadValue::Type(actual)),
+                        Some(PayloadNode::TypeShape(pattern)),
+                        Some(
+                            PayloadNode::TypeShape(actual)
+                            | PayloadNode::Constant(PayloadValue::Type(actual)),
+                        ),
                     ) => ValueSolver { ctx, out }.solve(AstType(*pattern), AstType(*actual)),
                     _ => solve_applied_args(ctx, *arg, *actual, out),
                 }
@@ -281,13 +283,13 @@ fn unify_operator_pattern(
         solved.push((id, actual));
         return true;
     }
-    match (&pattern.get(ctx).node, &actual.get(ctx).node) {
+    match (pattern.node(ctx), actual.node(ctx)) {
         (
-            PayloadNode::Op { op, operands },
-            PayloadNode::Op {
+            Some(PayloadNode::Op { op, operands }),
+            Some(PayloadNode::Op {
                 op: actual_op,
                 operands: actuals,
-            },
+            }),
         ) => {
             op == actual_op
                 && operands.len() == actuals.len()
@@ -2245,8 +2247,8 @@ impl Checker<'_> {
         check_origin_mutability_argument(self.ctx, name, params, binder, argument, origins)?;
         let value = self.origin_mutability_argument_value(argument);
         if let Some(read) = value
-            && read.get(self.ctx).node.as_constant().is_none()
-            && let found = read.get(self.ctx).ty
+            && read.value(self.ctx).is_none()
+            && let found = read.ty(self.ctx)
             && holds_value(self.ctx, found)
             && bool_domain(self.ctx, found) != Some(BoolDomain::Bool)
         {

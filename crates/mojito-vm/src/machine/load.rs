@@ -1874,7 +1874,7 @@ impl Loader<'_> {
             .filter(|index| *index < count)
             .ok_or_else(|| match &index.value {
                 ConstantAttr::Param(attr) => {
-                    format!(" of the element `{}`", source(self.ctx, attr.0))
+                    format!(" of the element `{}`", source(self.ctx, *attr))
                 }
                 ConstantAttr::UninitMem(_) => " of an uninitialized element".to_string(),
             })

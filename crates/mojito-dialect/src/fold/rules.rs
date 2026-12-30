@@ -334,7 +334,7 @@ pub fn struct_create(
 ) -> Option<PayloadValue> {
     if fields.is_empty() {
         let (_, value) = literal_slot(ctx, dest)?;
-        let value = match value.get(ctx).node.as_constant()? {
+        let value = match value.value(ctx)? {
             PayloadValue::PopIntLiteral(digits) => PayloadValue::IntLiteral(digits.clone()),
             PayloadValue::PopFloatLiteral(text) => PayloadValue::FloatLiteral(text.clone()),
             _ => return None,

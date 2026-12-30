@@ -29,7 +29,6 @@ use crate::call_contract::{CalleeSignature, value_types};
 use crate::kgen::declared_params::{DeclaredParam, DeclaredParams};
 use crate::kgen::func::PayloadConvention;
 use crate::kgen::module::{Callee, KgenModule};
-use crate::kgen::param::PayloadNode;
 use crate::kgen::param::domain::declared_struct;
 use crate::kgen::param::order::same_lowered;
 use crate::kgen::parameter_replacer::is_pack_value;
@@ -139,8 +138,7 @@ impl<'i> RecursiveCall<'i> {
             .into_iter()
             .filter(|(param, argument)| {
                 matches!(&self.arguments[*argument].expr, OptionalParam::Some(expr)
-                    if matches!(&expr.get(ctx).node, PayloadNode::DeclRef(binder)
-                        if params[*param].is(binder)))
+                    if matches!(expr.decl_ref(ctx), Some(binder) if params[*param].is(binder)))
             })
             .map(|(param, _)| params[param].param_id())
             .collect();

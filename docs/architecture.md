@@ -2358,17 +2358,17 @@ attribute: an integer, a `Bool`, a string, a tuple, a list, a type, or a thin
 function's symbol (`PayloadValue::FuncSymbol`, upstream's `#kgen.func.symbol`,
 part of the identity of a type that holds it), among others.
 
-A binder's own declaration reference (`PayloadNode::DeclRef`,
+A binder's own declaration reference (`ParamDeclRefAttr`,
 `DeclaredParam::deferred`) is its read inside its declaration, the node the
 declaration's own `Self` holds at the slot, or a callee binder an application
 leaves open, as upstream binds it to its `#kgen.param.decl.ref`;
 `DeclaredParam::leaves_open` asks whether an argument is its slot's own
 reference. A struct type's slot that inference has not solved yet (an
 annotation's unbound `mut=`, a callee's `mut=` binder before its call decides
-it) is a different node, `PayloadNode::Unsolved` (`DeclaredParam::unsolved`,
-`value::unsolved`), upstream's `?`: it names no binder, so it is never a
+it) is a different node, `UnknownAttr` (`DeclaredParam::unsolved`),
+upstream's `?`: it names no binder, so it is never a
 declaration's own read, and two of one meta-type are one node, as two unbound
-origins are. Every reader asks `PayloadNode::Unsolved` for it; no
+origins are. Every reader asks `ParamKey::isa::<UnknownAttr>` for it; no
 emitted type holds one, and the ops' verifiers' scope rule and call check
 reject one as they reject a hole.
 
@@ -2412,8 +2412,14 @@ expression, a compile-time value, and an origin, so no phase converts one:
 ### Parameter Expressions
 
 A value argument such as the `n + 1` of `Buf[n + 1]` is a typed, immutable,
-canonical node: a `mojito_dialect::kgen::param::ParamAttr`, or its uniqued key
-`ParamKey`, built only by the canonicalizing constructors of `kgen::param`. Two
+canonical node: an attribute class that is a
+`mojito_dialect::kgen::attr_interfaces::ParameterAttr`, as upstream's are, held
+by its uniqued handle `ParamKey` and built only by the canonicalizing
+constructors of `kgen::param`. A reference to a parameter (`ParamDeclRefAttr`,
+`ParamIndexRefAttr`) and an unknown value (`UnknownAttr`, `HoleAttr`) have
+classes of their own, and every other kind is a `PayloadNode` in
+`mojito::param::ParamNodeAttr` (R3587). A class answers for its operands, its
+replacement, its place in the order, and its display. Two
 expressions the front end can prove equal are the same node, so type equality
 over value arguments is decided before any value is supplied. A value
 parameter's default, a conditional callable default's condition, and a
@@ -2935,7 +2941,7 @@ names no binder of the caller's, so `verify-parameters`
 does a struct's or associated member's own `mut=` binder anywhere outside its
 declaration: every type the check emits decides each of its parameters, as
 upstream's does, so inside the declaration that reference is the binder's own
-read (`Self.mut`). An unsolved slot (`PayloadNode::Unsolved`) is reported
+read (`Self.mut`). An unsolved slot (`UnknownAttr`) is reported
 anywhere, as a hole is. An argument whose view conversion the solve's type
 binders decide (`List[Int]` at `elems: Span[T, _]`) and a compile-time argument
 a conversion builds (a list display at `Span[Scalar[dtype], _]`, over

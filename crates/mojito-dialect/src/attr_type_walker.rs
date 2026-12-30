@@ -31,7 +31,7 @@ use crate::kgen::conformance::ATTR_KEY_VALUE;
 use crate::kgen::constant::{ATTR_KEY_INLINE_COUNT, Constant, ConstantAttr, constant_of};
 use crate::kgen::memory::{ATTR_KEY_INDEX, StructGepOp};
 use crate::kgen::param::error::ParamError;
-use crate::kgen::param::{ParamAttr, ParamDeclAttr, PayloadBinder};
+use crate::kgen::param::{ParamDeclAttr, ParamKey, PayloadBinder};
 use crate::kgen::parameter_replacer::{ParameterReplacer, Replacing};
 use crate::kgen::pog::OptionalType;
 use crate::lit::structs::TypeConventionAttr;
@@ -71,11 +71,11 @@ pub enum HeldPart {
     /// A constant with its form gap.
     Constant(Constant),
     /// A compile-time condition.
-    Condition(ParamAttr),
+    Condition(ParamKey),
     /// A variant's or a struct field's index.
-    Index(ParamAttr),
+    Index(ParamKey),
     /// Any other parameter expression.
-    Expression(ParamAttr),
+    Expression(ParamKey),
     /// The binder a `comptime for` declares.
     Binder(PayloadBinder),
     Type(TypeHandle),
@@ -104,7 +104,7 @@ impl HeldPart {
             Self::Symbol(_) | Self::Binder(_) => {}
             Self::Constant(constant) => walk_constant(constant, walk)?,
             Self::Condition(value) | Self::Index(value) | Self::Expression(value) => {
-                walk.param(value.0)?;
+                walk.param(*value)?;
             }
             Self::Type(ty) | Self::ParamDecls(ty) => {
                 walk.ty(*ty)?;
@@ -170,13 +170,13 @@ pub fn held_parts(ctx: &Context, op: Ptr<Operation>) -> Result<Vec<HeldPart>> {
         if constants.contains(&key) {
             continue;
         }
-        if let Some(value) = attribute.downcast_ref::<ParamAttr>() {
+        if let Some(value) = ParamKey::of(ctx, &**attribute) {
             parts.push(if *key == ATTR_KEY_COND {
-                HeldPart::Condition(value.clone())
+                HeldPart::Condition(value)
             } else if indexed && *key == ATTR_KEY_INDEX {
-                HeldPart::Index(value.clone())
+                HeldPart::Index(value)
             } else {
-                HeldPart::Expression(value.clone())
+                HeldPart::Expression(value)
             });
             continue;
         }
@@ -186,8 +186,8 @@ pub fn held_parts(ctx: &Context, op: Ptr<Operation>) -> Result<Vec<HeldPart>> {
             let conds = conds.0.iter();
             parts.extend(
                 conds
-                    .filter_map(|cond| cond.downcast_ref::<ParamAttr>())
-                    .map(|cond| HeldPart::Condition(cond.clone())),
+                    .filter_map(|cond| ParamKey::of(ctx, &**cond))
+                    .map(HeldPart::Condition),
             );
             continue;
         }
@@ -273,9 +273,9 @@ fn walk_constant<R: ParameterReplacer + ?Sized>(
             walk.ty(*receiver)?;
         }
     } else if let Some(PayloadConstForm::NameList(meta)) = form {
-        walk.param(attr.retyped(ctx, *meta).0)?;
+        walk.param(attr.retyped(ctx, *meta))?;
     } else {
-        walk.param(attr.0)?;
+        walk.param(*attr)?;
     }
     Ok(())
 }

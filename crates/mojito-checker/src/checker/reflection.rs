@@ -823,7 +823,7 @@ impl Checker<'_> {
     /// The element count of a reflected list value: a list's length when
     /// it is known, a symbolic one's field count query.
     fn reflection_list_count(&self, list: ParamKey) -> Option<ParamKey> {
-        if let PayloadNode::Reflect { subject, .. } = &list.get(self.ctx).node {
+        if let Some(PayloadNode::Reflect { subject, .. }) = list.node(self.ctx) {
             return Some(reflect(self.ctx, *subject, PayloadReflect::FieldCount));
         }
         let elements = self.value_argument(list).value_list_elements(self.ctx)?;

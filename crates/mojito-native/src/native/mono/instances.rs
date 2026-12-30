@@ -49,7 +49,7 @@ impl Specializer<'_> {
         let Some((_, PayloadTyArg::Val(argument))) = argument.filter(|_| !is_field) else {
             return false;
         };
-        match argument.get(ctx).node.as_constant() {
+        match argument.value(ctx) {
             Some(
                 PayloadValue::Int(_)
                 | PayloadValue::UInt(_)

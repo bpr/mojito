@@ -17,7 +17,6 @@ use std::cell::RefCell;
 
 use pliron::context::Context;
 use pliron::r#type::TypeHandle;
-use pliron::uniqued_any::Uniqued;
 use pliron::utils::table::HMap;
 
 use super::param::boolean::{cond, truth};
@@ -31,13 +30,12 @@ use super::param::list::{elements, list_at};
 use super::param::struct_value::{frozen, struct_value};
 use super::param::type_value::{resolve, type_shape};
 use super::param::value::{PayloadValue, constant_of};
-use super::param::{
-    ParamKey, ParamPayload, PayloadBinder, PayloadField, PayloadNode, order, spelled_param,
-};
+use super::param::{ParamKey, PayloadBinder, PayloadField, PayloadNode, order, spelled_param};
 use super::parameter_evaluation_context::{CallEvaluation, Evaluation, refolded};
 use super::parameter_replacer::{ParameterReplacer, Replaced, Replacing, ScopedBinder};
 use super::types::{GeneratorType, ParamListType, ParamType, ParamTypeBody, TypeType};
 use crate::conformance::trait_set;
+use crate::kgen::param::attrs::{ParamDeclRefAttr, ParamIndexRefAttr};
 use crate::kgen::param::binder::{signature_depth, signature_owner};
 use crate::kgen::param::error::ParamError;
 use crate::kgen::param::param_op::ParamOp;
@@ -162,12 +160,13 @@ impl<'c> ParameterEvaluator<'c> {
     /// The parameter bound to the reference `key`, and the taken arm of a
     /// conditional; `None` for any other parameter.
     fn bound_param(&self, walk: &mut Replacing<'_, Self>, key: ParamKey) -> Replaced<ParamKey> {
-        let value = match &key.get(walk.context()).node {
-            PayloadNode::DeclRef(binder) => self.declared(walk, binder),
-            PayloadNode::IndexRef { depth, index } => depth
-                .checked_sub(walk.depth())
-                .and_then(|outer| self.indexed(outer, *index)),
-            _ => return narrowed_cond(walk, key),
+        let ctx = walk.context();
+        let value = if let Some(binder) = key.decl_ref(ctx) {
+            self.declared(walk, binder)
+        } else if let Some(read) = key.dyn_cast::<ParamIndexRefAttr>(ctx) {
+            (read.depth.checked_sub(walk.depth())).and_then(|outer| self.indexed(outer, read.index))
+        } else {
+            return narrowed_cond(walk, key);
         };
         value.map(|value| bound(walk, key, value)).transpose()
     }
@@ -185,7 +184,7 @@ impl<'c> ParameterEvaluator<'c> {
             return Ok(None);
         };
         let value = raised_into(walk, value)?;
-        let held = value.get(ctx).ty;
+        let held = value.ty(ctx);
         if holds_value(ctx, held) || is_type(ctx, held) {
             return Ok(Some(resolve(ctx, value)));
         }
@@ -352,8 +351,7 @@ pub fn spread_list(ctx: &Context, pack: TypeHandle) -> Option<ParamKey> {
         ..binder.clone()
     };
     let ty = type_pack_type(ctx, bounds, trait_param.as_ref());
-    let node = PayloadNode::DeclRef(list);
-    Some(Uniqued::new(ctx, ParamPayload { ty, node }))
+    Some(ParamDeclRefAttr::get(ctx, list, ty))
 }
 
 /// The type of the list a type pack binds: a list of the types that meet `bounds`, or the trait `trait_param`
@@ -371,8 +369,7 @@ pub fn type_pack_type(
     let element = TraitType::get(ctx, traits).into();
     let element = trait_param.map_or(element, |bound| {
         let ty = MetaType::get(ctx, element).into();
-        let node = PayloadNode::DeclRef(bound.clone());
-        let bound = Uniqued::new(ctx, ParamPayload { ty, node });
+        let bound = ParamDeclRefAttr::get(ctx, bound.clone(), ty);
         ParamType::get(ctx, ParamTypeBody::Expr(bound)).into()
     });
     ParamListType::get(ctx, element).into()
@@ -397,7 +394,7 @@ impl ParameterReplacer for References {
         walk: &mut Replacing<'_, Self>,
         key: ParamKey,
     ) -> Replaced<ParamKey> {
-        if let PayloadNode::DeclRef(binder) = &key.get(walk.context()).node {
+        if let Some(binder) = key.decl_ref(walk.context()) {
             self.note(walk, binder);
         }
         Ok(None)
@@ -469,21 +466,22 @@ impl ParameterReplacer for IndexDepthAdjuster {
         key: ParamKey,
     ) -> Replaced<ParamKey> {
         let ctx = walk.context();
-        let payload = key.get(ctx);
-        let node = match &payload.node {
-            PayloadNode::IndexRef { depth, .. } if *depth < walk.depth() => return Ok(Some(key)),
-            PayloadNode::IndexRef { depth, index } => PayloadNode::IndexRef {
-                depth: depth.saturating_add_signed(self.by),
-                index: *index,
-            },
-            PayloadNode::DeclRef(binder) => match self.slot(walk, binder) {
-                Some(slot) => PayloadNode::DeclRef(slot),
-                None => return Ok(None),
-            },
-            _ => return Ok(None),
+        if let Some(binder) = key.decl_ref(ctx) {
+            let Some(slot) = self.slot(walk, binder) else {
+                return Ok(None);
+            };
+            let ty = walk.declared(key.ty(ctx))?;
+            return Ok(Some(ParamDeclRefAttr::get(ctx, slot, ty)));
+        }
+        let Some(read) = key.dyn_cast::<ParamIndexRefAttr>(ctx) else {
+            return Ok(None);
         };
-        let ty = walk.declared(payload.ty)?;
-        Ok(Some(Uniqued::new(ctx, ParamPayload { ty, node })))
+        if read.depth < walk.depth() {
+            return Ok(Some(key));
+        }
+        let ty = walk.declared(read.ty)?;
+        let depth = read.depth.saturating_add_signed(self.by);
+        Ok(Some(ParamIndexRefAttr::get(ctx, depth, read.index, ty)))
     }
 
     fn try_replace_type(
@@ -522,8 +520,7 @@ impl ParameterReplacer for IndexDepthAdjuster {
         Ok(self.slot(walk, binder).map(|slot| {
             // The constraint reads the binder alone, whatever types it.
             let ty = TypeType::get(ctx).into();
-            let node = PayloadNode::DeclRef(slot);
-            Uniqued::new(ctx, ParamPayload { ty, node })
+            ParamDeclRefAttr::get(ctx, slot, ty)
         }))
     }
 }
@@ -563,7 +560,7 @@ fn narrowed_cond<R: ParameterReplacer>(
     key: ParamKey,
 ) -> Replaced<ParamKey> {
     let ctx = walk.context();
-    let PayloadNode::Op { op, operands } = &key.get(ctx).node else {
+    let Some(PayloadNode::Op { op, operands }) = key.node(ctx) else {
         return Ok(None);
     };
     let (ParamOp::Cond, [condition, then_value, else_value]) = (op.0, operands.as_slice()) else {
@@ -590,7 +587,7 @@ fn constructed<R: ParameterReplacer>(
     key: ParamKey,
 ) -> Replaced<ParamKey> {
     let ctx = walk.context();
-    let PayloadNode::StructValue { fields, spelling } = &key.get(ctx).node else {
+    let Some(PayloadNode::StructValue { fields, spelling }) = key.node(ctx) else {
         return Ok(None);
     };
     let fields = fields
@@ -603,7 +600,7 @@ fn constructed<R: ParameterReplacer>(
         })
         .collect::<Result<Vec<_>, ParamError>>()?;
     let built = struct_value(ctx, &fields, *spelling);
-    if built.get(ctx).node.as_constant().is_some() {
+    if built.value(ctx).is_some() {
         return Ok(Some(built));
     }
     frozen(ctx, built)
@@ -642,19 +639,13 @@ fn raised_into<R: ParameterReplacer + ?Sized>(
 /// The spread of the pack whose list `list` names, which a forwarded pack
 /// (`f[*Us]()`) binds: the inverse of [`spread_list`].
 fn spread(ctx: &Context, list: ParamKey) -> Option<ParamTypeBody> {
-    let payload = list.get(ctx);
-    let PayloadNode::DeclRef(pack) = &payload.node else {
-        return None;
-    };
-    let element = dyn_cast::<ParamListType>(ctx, payload.ty)?.0;
+    let pack = list.decl_ref(ctx)?;
+    let element = dyn_cast::<ParamListType>(ctx, list.ty(ctx))?.0;
     let traits = |ty| dyn_cast::<TraitType>(ctx, ty).map(|traits| traits.0.clone());
     let (bounds, trait_param) = match dyn_cast::<ParamType>(ctx, element).as_deref() {
         Some(ParamType(ParamTypeBody::Expr(bound))) => {
-            let bound = bound.get(ctx);
-            let PayloadNode::DeclRef(binder) = &bound.node else {
-                return None;
-            };
-            let declared = dyn_cast::<MetaType>(ctx, bound.ty)?.0;
+            let binder = bound.decl_ref(ctx)?;
+            let declared = dyn_cast::<MetaType>(ctx, bound.ty(ctx))?.0;
             (traits(declared)?, Some(binder.clone()))
         }
         _ => (traits(element)?, None),
@@ -682,7 +673,7 @@ fn bound(
     value: ParamKey,
 ) -> Result<ParamKey, ParamError> {
     let ctx = walk.context();
-    let declared = walk.declared(key.get(ctx).ty)?;
+    let declared = walk.declared(key.ty(ctx))?;
     let value = if typed_by_binder(ctx, declared) {
         value
     } else {
@@ -699,15 +690,14 @@ fn typed(
     declared: TypeHandle,
 ) -> Result<ParamKey, ParamError> {
     let value = bool_at(ctx, value, declared)?;
-    let payload = value.get(ctx);
     let literal = |ty| literal_slot(ctx, ty).map(|(kind, _)| kind);
-    let value = match &payload.node {
+    let value = match value.node(ctx) {
         // A literal bound at a literal's type is that literal, whose own type
         // carries the value the binding of the type's slot keys.
-        PayloadNode::Constant(held)
+        Some(PayloadNode::Constant(held))
             if literal(declared).is_some_and(|kind| match held {
                 PayloadValue::Str(_) => {
-                    kind == LiteralKind::String && literal(payload.ty) == Some(kind)
+                    kind == LiteralKind::String && literal(value.ty(ctx)) == Some(kind)
                 }
                 PayloadValue::IntLiteral(_) => kind == LiteralKind::Int,
                 PayloadValue::FloatLiteral(_) => kind == LiteralKind::Float,
@@ -716,12 +706,12 @@ fn typed(
         {
             return Ok(value);
         }
-        PayloadNode::Constant(held) => {
+        Some(PayloadNode::Constant(held)) => {
             let function_list = matches!(held, PayloadValue::Tuple(_))
                 && dyn_cast::<ParamListType>(ctx, declared)
                     .is_some_and(|list| is_function(ctx, list.0));
             if (holds_value(ctx, declared) || function_list)
-                && !order::same_type(ctx, payload.ty, declared)
+                && !order::same_type(ctx, value.ty(ctx), declared)
             {
                 constant_as(ctx, held, declared)?
             } else {
@@ -730,7 +720,7 @@ fn typed(
         }
         _ => list_at(ctx, value, declared),
     };
-    let found = value.get(ctx).ty;
+    let found = value.ty(ctx);
     if converts(ctx, found, declared) {
         return Ok(value);
     }

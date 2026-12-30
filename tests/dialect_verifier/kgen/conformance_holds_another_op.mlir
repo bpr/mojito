@@ -7,7 +7,7 @@ builtin.module @main
         kgen.conformance () [] [traitSymbol: builtin.string "Copyable"]: <() -> ()>
         {
           ^block4v1():
-            v9 = kgen.param_constant () [] [value: kgen.param_expr <mojito.index  | Constant(Index(0))>]: <() -> (mojito.index )>
+            v9 = kgen.param_constant () [] [value: mojito.param <mojito.index  | Constant(Index(0))>]: <() -> (mojito.index )>
         }
     }
 }

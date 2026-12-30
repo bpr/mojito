@@ -1,4 +1,3 @@
-#[allow(clippy::wildcard_imports, reason = "page of one split module")]
 use super::*;
 use mojito::CompiledProgram;
 use mojito_dialect::conformance::TrivialLifecycle;
@@ -11,10 +10,12 @@ use mojito_dialect::kgen::decl::undeclared_signature;
 use mojito_dialect::kgen::declared_params::DeclaredParams;
 use mojito_dialect::kgen::module::{Callee, KgenModule, struct_decls};
 use mojito_dialect::kgen::ops::{ExternGeneratorOp, FuncOp, Signature};
+#[allow(clippy::wildcard_imports, reason = "page of one split module")]
+use mojito_dialect::kgen::param::attrs::ParamDeclRefAttr;
 use mojito_dialect::kgen::param::boolean::cond;
 use mojito_dialect::kgen::param::domain::spelled_type;
 use mojito_dialect::kgen::param::struct_value::apply;
-use mojito_dialect::kgen::param::value::{PayloadValue, constant_of, decl_ref};
+use mojito_dialect::kgen::param::value::{PayloadValue, constant_of};
 use mojito_dialect::kgen::param::{PayloadBinder, PayloadPackPredicate};
 use mojito_dialect::kgen::parameter_evaluator::parameter_references;
 use mojito_dialect::kgen::pog::{
@@ -415,7 +416,11 @@ fn constant(ctx: &Context, value: PayloadValue) -> PayloadTyArg {
 
 /// The argument that reads the `Int` parameter `binder`.
 fn int_read(ctx: &Context, binder: &ParamRef) -> PayloadTyArg {
-    PayloadTyArg::Val(decl_ref(ctx, PayloadBinder::from_ref(binder), int(ctx)))
+    PayloadTyArg::Val(ParamDeclRefAttr::get(
+        ctx,
+        PayloadBinder::from_ref(binder),
+        int(ctx),
+    ))
 }
 
 /// The `!lit.ref` to `referent` over `origin`, mutable or not.
@@ -1159,7 +1164,7 @@ fn an_application_that_waits_hides_the_one_its_value_decides_against() {
     }
     let bool_ty = bool(&ctx);
     let applied = |function: &str| apply(&ctx, function, Vec::new(), bool_ty);
-    let holds = ParamAttr::constant(&ctx, bool_ty, PayloadValue::Bool(true)).0;
+    let holds = ParamKey::constant(&ctx, bool_ty, PayloadValue::Bool(true));
     let either = cond(&ctx, [applied("f"), holds, applied("g")]).expect("both arms are `Bool`");
     let applications = Rc::new(Applications {
         module: Rc::new(symbols),
@@ -1198,7 +1203,7 @@ fn a_constant_declared_at_two_types_demands_one_instance() {
         let bound = TraitType::get(&program.ctx, vec![bound.into()]).into();
         let ty = MetaType::get(&program.ctx, bound).into();
         let value = PayloadValue::Type(int(&program.ctx));
-        let argument = ParamAttr::constant(&program.ctx, ty, value).0;
+        let argument = ParamKey::constant(&program.ctx, ty, value);
         specializer
             .enqueue(
                 &program.ctx,

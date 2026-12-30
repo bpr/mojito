@@ -18,7 +18,7 @@ use mojito_dialect::kgen::param::error::ParamError;
 use mojito_dialect::kgen::param::generator::{declared_type, retaining, signature_of};
 use mojito_dialect::kgen::param::type_value::type_shape;
 use mojito_dialect::kgen::param::value::PayloadValue;
-use mojito_dialect::kgen::param::{ParamKey, PayloadBinder, PayloadNode};
+use mojito_dialect::kgen::param::{ParamKey, PayloadBinder};
 use mojito_dialect::kgen::param_list::ParamList;
 use mojito_dialect::kgen::parameter_replacer::{
     ParameterReplacer, Replaced, Replacing, ScopedBinder,
@@ -109,15 +109,14 @@ impl ParameterReplacer for StorageReplacement {
         key: ParamKey,
     ) -> Replaced<ParamKey> {
         let ctx = walk.context();
-        let payload = key.get(ctx);
-        let PayloadNode::DeclRef(binder) = &payload.node else {
+        let Some(binder) = key.decl_ref(ctx) else {
             return Ok(None);
         };
         if let Some(value) = Self::bound(walk, binder, &self.values) {
             return Ok(Some(*value));
         }
         Self::bound(walk, binder, &self.types)
-            .map(|ty| Ok(type_shape(ctx, *ty, walk.declared(payload.ty)?)))
+            .map(|ty| Ok(type_shape(ctx, *ty, walk.declared(key.ty(ctx))?)))
             .transpose()
     }
 

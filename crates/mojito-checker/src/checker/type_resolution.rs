@@ -22,8 +22,7 @@ use mojito_dialect::kgen::param::generator::{
 };
 use mojito_dialect::kgen::param::struct_value::{apply, scalar_from_storage};
 use mojito_dialect::kgen::param::type_value::as_type;
-use mojito_dialect::kgen::param::value::hole;
-use mojito_dialect::kgen::param::{ParamKey, PayloadBinder, PayloadHole, PayloadNode, list, order};
+use mojito_dialect::kgen::param::{ParamKey, PayloadBinder, PayloadNode, list, order};
 use mojito_dialect::kgen::parameter_evaluator::{folded, parameter_references};
 use mojito_dialect::kgen::parameter_replacer::{ParameterReplacer, Replaced, Replacing};
 use mojito_dialect::kgen::pog::{DeclExtra, OptionalNumber, PassingKind};
@@ -40,6 +39,7 @@ use mojito_dialect::lit::origin::{
 use mojito_dialect::lit::signature::{FnOriginMetadata, PayloadEnvironment};
 use mojito_dialect::lit::types::{OriginType, RefType, StructType, TraitType};
 use mojito_dialect::mojito::InferType;
+use mojito_dialect::mojito::param::{HoleAttr, PayloadHole};
 use mojito_dialect::pop::types::ArraySizeSlot;
 use mojito_dialect::types::{PayloadAddressSpace, isa};
 
@@ -692,7 +692,7 @@ impl Checker<'_> {
         // a signature as in a body, where no run-time binding names it.
         if let Ok(binder) = self.fold_ct_expr(expr)
             && (reads_binder(self.ctx, binder)
-                || matches!(binder.get(self.ctx).node, PayloadNode::BindParams { .. }))
+                || matches!(binder.node(self.ctx), Some(PayloadNode::BindParams { .. })))
             && let Some(actual) = self.value_type(binder)
         {
             if !self.value_coerces(actual, ty) {
@@ -795,7 +795,7 @@ impl Checker<'_> {
             ParamArg::Value(expr) => expr.clone(),
         };
         let generator = self.compile_dependent_ct_expr(&expr)?;
-        let found = generator.get(self.ctx).ty;
+        let found = generator.ty(self.ctx);
         if !generator_converts(self.ctx, found, expected.0) {
             return Err(TypeError::ParamValueType {
                 callee: super::generics::binder_callee(&param.param_id()),
@@ -823,7 +823,7 @@ impl Checker<'_> {
         };
         let expected = expected.body;
         let Some(constant) =
-            (self.constant(*body)).filter(|_| !order::same_type(ctx, body.get(ctx).ty, expected))
+            (self.constant(*body)).filter(|_| !order::same_type(ctx, body.ty(ctx), expected))
         else {
             return Ok(generator);
         };
@@ -1865,7 +1865,7 @@ impl Checker<'_> {
             return Err(unsupported_mlir_type());
         };
         let list = self.compile_dependent_ct_expr(expr)?;
-        if !isa::<ParamListType>(self.ctx, list.get(self.ctx).ty) {
+        if !isa::<ParamListType>(self.ctx, list.ty(self.ctx)) {
             return Err(TypeError::TypeMismatch {
                 expected: "a parameter list of types".to_string(),
                 found: self.spelled_kind(list),
@@ -2650,7 +2650,7 @@ impl Checker<'_> {
                 let params = info.params.generator(self.ctx);
                 let params = DeclaredParams::new(self.ctx, &params);
                 let list = params.type_pack_list(self.ctx, name)?;
-                AstType(self.param_read(list).get(self.ctx).ty)
+                AstType(self.param_read(list).ty(self.ctx))
                     .param_list_element(self.ctx)
                     .filter(|element| element.isa::<TraitType>(self.ctx))
             })
@@ -4344,7 +4344,7 @@ impl Checker<'_> {
         application: ParamKey,
         ty: AstType,
     ) -> Option<ParamKey> {
-        let PayloadNode::Apply { function, args } = &application.get(self.ctx).node else {
+        let Some(PayloadNode::Apply { function, args }) = application.node(self.ctx) else {
             return None;
         };
         let computes_string = self.value_type(application).is_some_and(|computed| {
@@ -4803,7 +4803,7 @@ impl Checker<'_> {
             mojito_ast::ast::ParamArg::Value(Expr { kind: ExprKind::Identifier(name), .. }) if name == "_"
         ) {
             let length = value_type(self.ctx, AstType::simd_length(self.ctx).0);
-            let inferred = hole(self.ctx, PayloadHole::Unbound, length);
+            let inferred = HoleAttr::get(self.ctx, PayloadHole::Unbound, length);
             (SimdWidthSlot::Expr(inferred), None)
         } else {
             self.simd_width(&args[1])?
@@ -4981,7 +4981,7 @@ impl Checker<'_> {
         if let Some(ty) = self
             .compile_dependent_ct_expr(expr)
             .ok()
-            .and_then(|built| spellable_type(self.ctx, built.get(self.ctx).ty))
+            .and_then(|built| spellable_type(self.ctx, built.ty(self.ctx)))
         {
             return Some(AstType(ty));
         }
@@ -5066,8 +5066,8 @@ const POINTER_PARAMS: &[BuiltinParam] = &[
 /// ([`Checker::string_parameter_application`]).
 fn computed_string_literal(ctx: &Context, value: &PayloadTyArg) -> bool {
     value.as_key().is_some_and(|key| {
-        let read = key.get(ctx);
-        matches!(read.node, PayloadNode::Apply { .. }) && AstType(read.ty).is_string_literal(ctx)
+        matches!(key.node(ctx), Some(PayloadNode::Apply { .. }))
+            && AstType(key.ty(ctx)).is_string_literal(ctx)
     })
 }
 
@@ -5079,7 +5079,7 @@ fn is_symbolic_type(ctx: &Context, ty: AstType) -> bool {
 
 /// Whether `key` is the hole an annotation leaves for its value to infer.
 fn is_hole(ctx: &Context, key: ParamKey) -> bool {
-    matches!(key.get(ctx).node, PayloadNode::Hole { .. })
+    key.isa::<HoleAttr>(ctx)
 }
 
 /// Whether two arguments of one struct are the same.

@@ -30,7 +30,6 @@ use mojito_checked::checked::{
 };
 use mojito_common::owner::OwnerId;
 use mojito_common::slot::VarId;
-use mojito_dialect::kgen::param::ParamAttr;
 use mojito_dialect::kgen::pog::OptionalType;
 use mojito_dialect::lit::origin::{OriginKey, place_owner, places};
 use mojito_dialect::lit::types::RefType;
@@ -152,7 +151,7 @@ impl<'a> Emitter<'a> {
         };
         let step = match step {
             ReflectedFieldStep::Named(name) => Proj::Field(name.clone()),
-            ReflectedFieldStep::At(index) => Proj::FieldAt(ParamAttr(index.key())),
+            ReflectedFieldStep::At(index) => Proj::FieldAt(index.key()),
         };
         let Some(ty) = node.ty.map(TypeHandle::from) else {
             return self.refuse("expr.untyped");

@@ -8,10 +8,10 @@ use super::traits::RegisterPassability;
 #[allow(clippy::wildcard_imports, reason = "page of one split module")]
 use super::*;
 use mojito_checked::checked::GepIndex;
+use mojito_dialect::kgen::param::PayloadPackQuery;
 use mojito_dialect::kgen::param::domain::spellable_type;
 use mojito_dialect::kgen::param::list;
 use mojito_dialect::kgen::param::type_value::resolve;
-use mojito_dialect::kgen::param::{ParamAttr, PayloadPackQuery};
 use mojito_dialect::kgen::types::{DeferredType, FuncType};
 use mojito_dialect::lit::origin::{TypedOrigin, place_owner};
 use mojito_dialect::lit::signature::PayloadEnvironment;
@@ -1052,13 +1052,11 @@ impl Checker<'_> {
                             // list as the value it is; it has no runtime form.
                             Some(raw) if !self.crosses_to_runtime() => self
                                 .local_comptime_list_type(name)
-                                .or_else(|| {
-                                    spellable_type(self.ctx, raw.get(self.ctx).ty).map(AstType)
-                                })
+                                .or_else(|| spellable_type(self.ctx, raw.ty(self.ctx)).map(AstType))
                                 .ok_or_else(|| TypeError::UndefinedVariable(name.clone())),
                             Some(raw) => Err(super::comptime_validation::raw_list_runtime_read(
                                 self.ctx,
-                                raw.get(self.ctx).ty,
+                                raw.ty(self.ctx),
                             )),
                             None => self
                                 .infer_type_list_binding_read(expr, name)
@@ -1630,7 +1628,7 @@ impl Checker<'_> {
             Some(pack) => {
                 let query = PayloadPackQuery::IndexOf(self.shape(selected));
                 let index = list::pack_query(self.ctx, pack, query, None);
-                Some(GepIndex::Expr(ParamAttr(index)))
+                Some(GepIndex::Expr(index))
             }
             None => alternatives
                 .iter()
@@ -2288,10 +2286,7 @@ impl Checker<'_> {
             let types: Vec<TypeHandle> = alternatives.iter().map(|ty| ty.0).collect();
             let bound = self.binder_trait_type(&[]).0;
             let selected = list::select(self.ctx, &types, case, bound).map_err(param_error)?;
-            (
-                GepIndex::Expr(ParamAttr(case)),
-                AstType(resolve(self.ctx, selected)),
-            )
+            (GepIndex::Expr(case), AstType(resolve(self.ctx, selected)))
         };
         self.record_variant_op(
             expr.source_span(),
@@ -2601,7 +2596,7 @@ impl Checker<'_> {
             return None;
         }
         let value = self.value_parameter_in_scope(name)?;
-        let ty = AstType(spellable_type(self.ctx, value.get(self.ctx).ty)?);
+        let ty = AstType(spellable_type(self.ctx, value.ty(self.ctx))?);
         self.record_param_read(expr.source_span(), value, None);
         Some(ty)
     }

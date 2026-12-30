@@ -1,2 +1,2 @@
 Compilation error: verification failed.
-`pop.array_replace` carries a `kgen.param_expr` `index`
+`pop.array_replace` carries a parameter expression `index`

@@ -7,6 +7,7 @@ use pliron::builtin::types::FP64Type;
 
 use super::super::value::PayloadLane;
 use super::*;
+use crate::kgen::param::attrs::{ParamIndexRefAttr, UnknownAttr};
 use crate::kgen::param::binder::{CONTRACT_BINDER_OWNER, ParamId, signature_owner};
 use crate::kgen::parameter_evaluator::{ParameterEvaluator, parameter_references};
 use crate::kgen::parameter_replacer::{ParameterReplacer, Replacing};
@@ -41,8 +42,7 @@ fn shape(ctx: &Context, ty: TypeHandle) -> ParamKey {
 }
 
 fn index_ref(ctx: &Context, depth: u32, index: u32) -> ParamKey {
-    let node = PayloadNode::IndexRef { depth, index };
-    samples::stored(ctx, named_types::int(ctx), node)
+    ParamIndexRefAttr::get(ctx, depth, index, named_types::int(ctx))
 }
 
 fn param(ctx: &Context, owner: &str, slot: usize, name: &str, ty: TypeHandle) -> ParamKey {
@@ -289,8 +289,8 @@ fn generators(ctx: &Context) -> Vec<ParamKey> {
         add,
         view,
         symbol,
-        member(add.get(ctx).ty),
-        param(ctx, "G", 0, "G", add.get(ctx).ty),
+        member(add.ty(ctx)),
+        param(ctx, "G", 0, "G", add.ty(ctx)),
         param(ctx, "G", 9, "f", generic),
     ]
 }
@@ -401,7 +401,7 @@ fn an_outer_signatures_slot_is_kept_through_a_binding() {
         ] {
             let args = [PayloadSlot::Bound(outer), last];
             let built = generator::bind_params(ctx, generator, &args, None).expect("binds");
-            let ty = built.get(ctx).ty;
+            let ty = built.ty(ctx);
             assert_eq!(
                 source(ctx, ty).to_string(),
                 source(ctx, expected).to_string()
@@ -489,7 +489,7 @@ fn bound_origins_are_replaced() {
             shape(ctx, ty),
             origin,
             struct_value::struct_value(ctx, &fields, spelling),
-            value::unsolved(ctx, ty),
+            UnknownAttr::get(ctx, ty),
         ]
     };
     for value in [

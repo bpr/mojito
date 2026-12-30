@@ -20,7 +20,6 @@ use pliron::op::Op;
 use pliron::operation::Operation;
 use pliron::result::Result;
 use pliron::r#type::{TypeHandle, Typed};
-use pliron::uniqued_any::Uniqued;
 use pliron::utils::table::HSet;
 use pliron::{input_err, input_error_noloc};
 
@@ -30,8 +29,8 @@ use crate::kgen::conformance::ATTR_KEY_VALUE;
 use crate::kgen::constant::{Constant, ConstantAttr, ParamConstantOp};
 use crate::kgen::module::Callee;
 use crate::kgen::ops::{FuncOp, Signature};
+use crate::kgen::param::ParamKey;
 use crate::kgen::param::value::PayloadValue;
-use crate::kgen::param::{ParamAttr, ParamKey, ParamPayload, PayloadNode};
 use crate::kgen::pog::OptionalType;
 use crate::kgen::variant::VariantCreateOp;
 use crate::lit::structs::StructDeclOp;
@@ -445,24 +444,19 @@ fn replace_constant(
     ) {
         return false;
     }
-    let payload = attr.payload(ctx).clone();
-    let PayloadNode::Constant(PayloadValue::FuncSymbol { symbol, arguments }) = payload.node else {
+    let Some(PayloadValue::FuncSymbol { symbol, arguments }) = attr.value(ctx) else {
         return false;
     };
-    let Some(symbol) = replace(&symbol) else {
+    let Some(symbol) = replace(symbol) else {
         return false;
     };
-    let node = PayloadNode::Constant(PayloadValue::FuncSymbol { symbol, arguments });
-    let value = ParamAttr(Uniqued::new(
-        ctx,
-        ParamPayload {
-            ty: payload.ty,
-            node,
-        },
-    ));
+    let arguments = arguments.clone();
+    let named = PayloadValue::FuncSymbol { symbol, arguments };
+    let value = ParamKey::constant(ctx, attr.ty(ctx), named).attribute(ctx);
     let op = constant.get_operation();
     op.deref_mut(ctx)
         .attributes
-        .set(ATTR_KEY_VALUE.clone(), value);
+        .0
+        .insert(ATTR_KEY_VALUE.clone(), value);
     true
 }

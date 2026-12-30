@@ -14,7 +14,7 @@ use mojito_dialect::kgen::param::boolean::read_binder;
 use mojito_dialect::kgen::param::domain::holds_value;
 use mojito_dialect::kgen::param::operator::{self, infix};
 use mojito_dialect::kgen::param::value::{PayloadValue, constant_of};
-use mojito_dialect::kgen::param::{ParamAttr, ParamKey, PayloadNode, list};
+use mojito_dialect::kgen::param::{ParamKey, PayloadNode, list};
 use mojito_dialect::kgen::param_list::ParamList;
 use mojito_dialect::kgen::pog::DeclExtra;
 use mojito_dialect::kgen::types::SimdWidthSlot;
@@ -424,17 +424,17 @@ impl ComptimeThunks {
         (value, ty): (CheckedNodeId, AstType),
         (sequence, binders): (ParamKey, &EnclosingBinders),
     ) -> Result<ThunkRequest, String> {
-        let PayloadNode::Apply { function, args, .. } = &sequence.get(ctx).node else {
+        let Some(PayloadNode::Apply { function, args, .. }) = sequence.node(ctx) else {
             return Err(format!(
                 "comptime display `{name}` denotes `{}`, not an application",
-                ParamAttr(sequence).disp(ctx)
+                sequence.disp(ctx)
             ));
         };
         let declarations =
             arguments_declared(ctx, args, &[&binders.declarations]).map_err(|argument| {
                 format!(
                     "comptime display `{name}` is applied to `{}`, which is no binder in scope",
-                    ParamAttr(argument).disp(ctx)
+                    argument.disp(ctx)
                 )
             })?;
         Ok(self.request(function, value, ty, (declarations, binders)))
@@ -499,8 +499,7 @@ impl ComptimeThunks {
             let Some(node) = tables.expression(node) else {
                 continue;
             };
-            let application = application.get(ctx);
-            let PayloadNode::Apply { function, args, .. } = &application.node else {
+            let Some(PayloadNode::Apply { function, args, .. }) = application.node(ctx) else {
                 continue;
             };
             // A call the check applied by the callee's own name lifts
@@ -517,7 +516,8 @@ impl ComptimeThunks {
             }
             // A display constant's function returns the display at its own
             // type, whatever list the application denotes.
-            let applied = holds_value(ctx, application.ty).then_some(AstType(application.ty));
+            let applied =
+                holds_value(ctx, application.ty(ctx)).then_some(AstType(application.ty(ctx)));
             let Some(ty) = applied.or(node.ty) else {
                 continue;
             };
@@ -541,8 +541,8 @@ impl ComptimeThunks {
 
     /// `application`, unless it applies the function the body is of.
     fn applied(&self, ctx: &Context, application: ParamKey) -> Option<ParamKey> {
-        let own = matches!(&application.get(ctx).node,
-            PayloadNode::Apply { function, .. } if *function == self.owner);
+        let own = matches!(application.node(ctx),
+            Some(PayloadNode::Apply { function, .. }) if *function == self.owner);
         (!own).then_some(application)
     }
 

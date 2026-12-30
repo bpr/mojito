@@ -21,10 +21,11 @@ use mojito_checked::closure_uses::{LoopIndex, value_names};
 use mojito_common::owner::OwnerId;
 use mojito_dialect::kgen::constant::condition;
 use mojito_dialect::kgen::declared_params::DeclaredParam;
+use mojito_dialect::kgen::param::attrs::ParamDeclRefAttr;
 use mojito_dialect::kgen::param::binder::ParamRef;
 use mojito_dialect::kgen::param::boolean::read_binder;
-use mojito_dialect::kgen::param::value::{PayloadValue, decl_ref};
-use mojito_dialect::kgen::param::{ParamAttr, ParamKey, PayloadBinder, PayloadNode, visit};
+use mojito_dialect::kgen::param::value::PayloadValue;
+use mojito_dialect::kgen::param::{ParamKey, PayloadBinder, PayloadNode, visit};
 use mojito_dialect::kgen::param_list::ParamList;
 use mojito_dialect::kgen::parameter_evaluator::ParameterEvaluator;
 use mojito_dialect::kgen::pog::DeclExtra;
@@ -104,7 +105,7 @@ impl EnclosingBinders {
     /// The `Bool` parameter value `value` of a compile-time test as its
     /// `i1` attribute, a binder no enclosing declaration declares respelled
     /// as the enclosing declaration's of that spelling.
-    pub fn comptime_test_value(&self, ctx: &Context, value: ParamKey) -> Option<ParamAttr> {
+    pub fn comptime_test_value(&self, ctx: &Context, value: ParamKey) -> Option<ParamKey> {
         let declared = self.declarations.params(ctx);
         let mut bindings = ParameterEvaluator::new();
         visit(ctx, value, &mut |key| {
@@ -118,7 +119,7 @@ impl EnclosingBinders {
                 (declared.params().iter().rev()).find(|param| param.pog.name == read.name);
             if let Some(param) = respelled {
                 let binder = PayloadBinder::from_ref(&param.reference());
-                let respelled = decl_ref(ctx, binder, key.get(ctx).ty);
+                let respelled = ParamDeclRefAttr::get(ctx, binder, key.ty(ctx));
                 bindings.set_decl_binding(&read.owner, read.slot, respelled);
             }
         });
@@ -329,8 +330,10 @@ impl NodeNames {
                 value: Some(value), ..
             } => match value {
                 PayloadTyArg::Ty(ty) => self.types.push(AstType(*ty)),
-                PayloadTyArg::Val(key) => match &key.get(ctx).node {
-                    PayloadNode::TypeShape(ty) | PayloadNode::Constant(PayloadValue::Type(ty)) => {
+                PayloadTyArg::Val(key) => match key.node(ctx) {
+                    Some(
+                        PayloadNode::TypeShape(ty) | PayloadNode::Constant(PayloadValue::Type(ty)),
+                    ) => {
                         self.types.push(AstType(*ty));
                     }
                     _ => self.expression(ctx, *key),
@@ -352,11 +355,11 @@ impl NodeNames {
     /// [`Self::expression`], with the types its nodes hold.
     fn expression_and_types(&mut self, ctx: &Context, key: ParamKey) {
         self.expression(ctx, key);
-        visit(ctx, key, &mut |key| match &key.get(ctx).node {
-            PayloadNode::TypeShape(ty) | PayloadNode::Constant(PayloadValue::Type(ty)) => {
+        visit(ctx, key, &mut |key| match key.node(ctx) {
+            Some(PayloadNode::TypeShape(ty) | PayloadNode::Constant(PayloadValue::Type(ty))) => {
                 self.types.push(AstType(*ty));
             }
-            PayloadNode::Select { elements, .. } => {
+            Some(PayloadNode::Select { elements, .. }) => {
                 self.types.extend(elements.iter().copied().map(AstType));
             }
             _ => {}

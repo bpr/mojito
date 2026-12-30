@@ -34,7 +34,7 @@ use pliron::value::Value;
 use pliron::verify_err;
 
 use crate::kgen::ops::FunctionLikeInterface;
-use crate::kgen::param::ParamAttr;
+use crate::kgen::param::ParamKey;
 use crate::kgen::param::order::same_type;
 use crate::type_facts::erase_origins;
 
@@ -71,11 +71,8 @@ pub trait ControlFlowNode {
     /// The regions control enters when it reaches the op, with the values
     /// it enters each with, when its operands hold the constants `operands`
     /// gives (`getEntryTargets`).
-    fn entry_targets(
-        &self,
-        ctx: &Context,
-        operands: &[Option<ParamAttr>],
-    ) -> Vec<ControlFlowTarget>;
+    fn entry_targets(&self, ctx: &Context, operands: &[Option<ParamKey>])
+    -> Vec<ControlFlowTarget>;
 
     /// The values an edge to `target` defines: the op's results for
     /// `None`, else the region's arguments (`getEntryArguments`).
@@ -146,7 +143,7 @@ pub trait ControlFlowTerminator {
     fn branch_targets(
         &self,
         ctx: &Context,
-        operands: &[Option<ParamAttr>],
+        operands: &[Option<ParamKey>],
     ) -> Vec<ControlFlowTarget>;
 
     /// Append `values` to the values the terminator's edges carry

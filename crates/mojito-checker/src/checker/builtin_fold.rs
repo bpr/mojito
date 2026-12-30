@@ -237,7 +237,7 @@ impl Checker<'_> {
                     .then(|| self.called_application(expr))
                     .flatten()
                     .filter(|value| {
-                        !matches!(value.get(self.ctx).node, PayloadNode::Apply { .. })
+                        !matches!(value.node(self.ctx), Some(PayloadNode::Apply { .. }))
                             && !(self.value_type(*value))
                                 .is_some_and(|ty| ty.is_numeric_literal(self.ctx))
                     })
@@ -1463,7 +1463,7 @@ impl Checker<'_> {
                     .ok()
                     .flatten()
                     .filter(|converted| {
-                        !matches!(converted.get(ctx).node, PayloadNode::Apply { .. })
+                        !matches!(converted.node(ctx), Some(PayloadNode::Apply { .. }))
                     })?
             }
             None => value,
@@ -1473,7 +1473,7 @@ impl Checker<'_> {
 
     /// Whether `value` is a compile-time value of the type `ty`.
     fn is_folded_value_of(&self, value: ParamKey, ty: AstType) -> bool {
-        same_type(self.ctx, value.get(self.ctx).ty, self.folded_kind(ty))
+        same_type(self.ctx, value.ty(self.ctx), self.folded_kind(ty))
     }
 
     /// The parameter expression of a builtin body's operand, built as a
@@ -1878,9 +1878,11 @@ fn returns(body: &[Stmt]) -> bool {
 /// Whether `body` applies any callable of `symbols`.
 fn applies_any(ctx: &Context, body: &FoldedBody, symbols: &HashSet<String>) -> bool {
     fn applies(ctx: &Context, value: ParamKey, symbols: &HashSet<String>) -> bool {
-        let node = &value.get(ctx).node;
-        matches!(node, PayloadNode::Apply { function, .. } if symbols.contains(function))
-            || (node.operands().into_iter()).any(|operand| applies(ctx, operand, symbols))
+        matches!(value.node(ctx), Some(PayloadNode::Apply { function, .. }) if symbols.contains(function))
+            || value
+                .operands(ctx)
+                .into_iter()
+                .any(|operand| applies(ctx, operand, symbols))
     }
     match body {
         FoldedBody::Value(value) => applies(ctx, value.key(), symbols),

@@ -882,7 +882,7 @@ pub fn is_parametric_function(ctx: &Context, ty: TypeHandle) -> bool {
 pub(crate) fn instance_symbol(ctx: &Context, ty: TypeHandle) -> Option<String> {
     let closed = vector(ctx, ty).is_some_and(|vector| known(ctx, &vector).is_some())
         || matches!(literal_slot(ctx, ty), Some((LiteralKind::String, text))
-            if text.get(ctx).node.as_constant().is_some());
+            if text.value(ctx).is_some());
     closed.then(|| member_table_name(ctx, ty)).flatten()
 }
 
@@ -965,10 +965,7 @@ impl<'a> Judge<'a> {
                 match (param.decl, arguments.get(position)) {
                     (DeclExtra::Type { .. }, Some(PayloadTyArg::Ty(ty))) => Some(Bound::Type(*ty)),
                     (DeclExtra::Value { .. }, Some(PayloadTyArg::Val(key)))
-                        if !matches!(
-                            key.get(ctx).node.as_constant(),
-                            Some(PayloadValue::RemovedArg)
-                        ) =>
+                        if !matches!(key.value(ctx), Some(PayloadValue::RemovedArg)) =>
                     {
                         Some(Bound::Value(*key))
                     }
@@ -1080,7 +1077,7 @@ impl<'a> Judge<'a> {
             }
         };
         let key = folded(ctx, self.evaluator.rebound_param(ctx, key).ok()?).ok()?;
-        key.get(ctx).node.as_constant().cloned()
+        key.value(ctx).cloned()
     }
 
     /// The type `operand` names: a parameter's is the one it is bound to, and

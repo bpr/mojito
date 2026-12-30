@@ -73,7 +73,7 @@ impl LoopIndex {
     pub fn of(ctx: &Context, iteration: &ComptimeIteration, binding: Option<OwnerId>) -> Self {
         Self {
             binder: iteration.binder.clone(),
-            ty: AstType(iteration.initial.key().get(ctx).ty),
+            ty: AstType(iteration.initial.key().ty(ctx)),
             binding,
         }
     }
@@ -157,11 +157,8 @@ impl CheckedTables {
         ctx: &'c Context,
         expression: CheckedNodeId,
     ) -> Option<&'c str> {
-        match &lifted_application(self.expression(expression)?)?
-            .get(ctx)
-            .node
-        {
-            PayloadNode::Apply { function, .. } => Some(function.as_str()),
+        match lifted_application(self.expression(expression)?)?.node(ctx) {
+            Some(PayloadNode::Apply { function, .. }) => Some(function.as_str()),
             _ => None,
         }
         .filter(|function| {
@@ -752,8 +749,8 @@ impl Collector<'_> {
             .tables
             .expression(node)
             .and_then(lifted_application)
-            .and_then(|application| match &application.get(ctx).node {
-                PayloadNode::Apply { args, .. } => Some(args),
+            .and_then(|application| match application.node(ctx) {
+                Some(PayloadNode::Apply { args, .. }) => Some(args),
                 _ => None,
             })
             .into_iter()
@@ -1054,12 +1051,14 @@ fn binder_uses(
                 for argument in param_args.into_iter().filter_map(attribute) {
                     match argument {
                         PayloadTyArg::Ty(ty) => types.push(AstType(*ty)),
-                        PayloadTyArg::Val(key) => match &key.get(ctx).node {
-                            PayloadNode::TypeShape(ty)
-                            | PayloadNode::Constant(PayloadValue::Type(ty)) => {
+                        PayloadTyArg::Val(key) => match key.node(ctx) {
+                            Some(
+                                PayloadNode::TypeShape(ty)
+                                | PayloadNode::Constant(PayloadValue::Type(ty)),
+                            ) => {
                                 types.push(AstType(*ty));
                             }
-                            PayloadNode::Constant(_) => {}
+                            Some(PayloadNode::Constant(_)) => {}
                             _ => exprs.push(*key),
                         },
                         PayloadTyArg::Origin { .. } => {}
@@ -1107,7 +1106,7 @@ fn binder_uses(
     }
     for expr in exprs {
         param::visit(ctx, expr, &mut |key| {
-            if let PayloadNode::DeclRef(binder) = &key.get(ctx).node {
+            if let Some(binder) = key.decl_ref(ctx) {
                 names.insert(binder.name.clone());
                 ids.extend(binder.reference().ok().map(|reference| reference.id));
             }
@@ -1179,8 +1178,7 @@ impl ParameterReplacer for ValueNames {
         walk: &mut Replacing<'_, Self>,
         key: ParamKey,
     ) -> Replaced<ParamKey> {
-        let payload = key.get(walk.context());
-        let PayloadNode::DeclRef(binder) = &payload.node else {
+        let Some(binder) = key.decl_ref(walk.context()) else {
             return Ok(None);
         };
         let named = walk.outside(binder).map(|binder| binder.name);

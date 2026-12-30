@@ -10,10 +10,10 @@
 #[allow(clippy::wildcard_imports, reason = "page of one split module")]
 use super::*;
 use mojito_ast::lang_items::LangItem;
+use mojito_dialect::kgen::param::attrs::UnknownAttr;
 use mojito_dialect::kgen::param::boolean::{as_bool, bool_constant, read_binder, truth};
 use mojito_dialect::kgen::param::conversion::bool_at;
 use mojito_dialect::kgen::param::domain::BoolDomain;
-use mojito_dialect::kgen::param::value::unsolved;
 use mojito_dialect::kgen::param::{PayloadBinder, PayloadNode, order};
 use mojito_dialect::kgen::parameter_evaluator::parameter_references;
 use mojito_dialect::lit::origin::{
@@ -580,7 +580,7 @@ impl Checker<'_> {
     ) -> ParamKey {
         self.slot_mutability(origin, bound)
             .and_then(|slot| bool_at(self.ctx, slot, ty).ok())
-            .unwrap_or_else(|| unsolved(self.ctx, ty))
+            .unwrap_or_else(|| UnknownAttr::get(self.ctx, ty))
     }
 
     /// [`Self::origin_mutability_slot`]'s value where the origin, `bound`,
@@ -1459,7 +1459,7 @@ impl Checker<'_> {
         (self.slot_mutability(origin, bound))
             .or_else(|| self.decided_binder_read(origin, bound))
             .map_or_else(
-                || unsolved(self.ctx, ty),
+                || UnknownAttr::get(self.ctx, ty),
                 |value| bool_at(self.ctx, value, ty).unwrap_or(value),
             )
     }
@@ -1951,7 +1951,7 @@ fn reads_one_of(ctx: &Context, argument: &PayloadTyArg, open: &[ParamId]) -> boo
     let PayloadTyArg::Val(value) = argument else {
         return false;
     };
-    !matches!(value.get(ctx).node, PayloadNode::Constant(_))
+    !matches!(value.node(ctx), Some(PayloadNode::Constant(_)))
         && parameter_references(ctx, argument).is_ok_and(|read| {
             read.iter().any(|binder| {
                 (open.iter()).any(|id| *id.owner == *binder.owner && id.slot as u64 == binder.slot)

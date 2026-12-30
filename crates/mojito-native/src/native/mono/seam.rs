@@ -623,7 +623,7 @@ impl Specializer<'_> {
             let Some(mut value) = k.closed(ctx).cloned() else {
                 return Ok(this.named_value(k.clone(), Vec::new(), None));
             };
-            let typed = |value| ParamAttr::constant(ctx, k.value.ty(ctx), value);
+            let typed = |value| ParamKey::constant(ctx, k.value.ty(ctx), value);
             if let (Some((_, instance)), PayloadValue::FuncSymbol { symbol, arguments }) =
                 (k.function(ctx), &value)
             {
@@ -970,7 +970,7 @@ impl Specializer<'_> {
         }
         let display = initializer
             .filter(|_| {
-                matches!(ParamAttr(length).value(ctx), Some(PayloadValue::Int(length))
+                matches!(length.value(ctx), Some(PayloadValue::Int(length))
                     if usize::try_from(*length).ok() == Some(names.len()))
             })
             .and_then(|(initializer, convention)| {
@@ -1098,7 +1098,7 @@ impl Specializer<'_> {
         &mut self,
         ctx: &Context,
         template: &str,
-        cond: &ParamAttr,
+        cond: ParamKey,
         message: Option<&Constant>,
         bindings: &Bindings,
     ) -> Result<Closed<()>, MonoError> {
@@ -1136,13 +1136,13 @@ impl Specializer<'_> {
         &mut self,
         ctx: &Context,
         template: &str,
-        conds: &[ParamAttr],
+        conds: &[ParamKey],
         bindings: &Bindings,
     ) -> Result<Closed<Option<usize>>, MonoError> {
         let bindings = self.instance_bindings(bindings);
         self.closing(|this| {
             for (arm, cond) in conds.iter().enumerate() {
-                if this.decide_comptime_test(ctx, template, cond, &bindings)? {
+                if this.decide_comptime_test(ctx, template, *cond, &bindings)? {
                     return Ok(Some(arm));
                 }
             }
@@ -1476,27 +1476,27 @@ fn variant_position(
     index: ParamKey,
     bindings: &Bindings,
 ) -> Result<Option<usize>, MonoError> {
-    let PayloadNode::PackQuery {
+    let Some(PayloadNode::PackQuery {
         pack,
         query: PayloadPackQuery::IndexOf(element),
-    } = &index.get(ctx).node
+    }) = index.node(ctx)
     else {
         return Ok(evaluator::position(ctx, index, bindings));
     };
     // The pack is its binder, bound to the instance's runtime pack, or the
     // list of types a substitution above bound it to.
-    let alternatives = match &pack.get(ctx).node {
-        PayloadNode::DeclRef(binder) => binder
+    let alternatives = match pack.node(ctx) {
+        None if let Some(binder) = pack.decl_ref(ctx) => binder
             .reference()
             .ok()
             .and_then(|binder| pack_elements(ctx, *bindings.types.get(&binder)?)),
-        PayloadNode::Constant(_) => known_types(ctx, *pack, None),
+        Some(PayloadNode::Constant(_)) => known_types(ctx, *pack, None),
         _ => None,
     };
     let (
         Some(alternatives),
-        PayloadNode::TypeShape(ty) | PayloadNode::Constant(PayloadValue::Type(ty)),
-    ) = (alternatives, &element.get(ctx).node)
+        Some(PayloadNode::TypeShape(ty) | PayloadNode::Constant(PayloadValue::Type(ty))),
+    ) = (alternatives, element.node(ctx))
     else {
         return Ok(None);
     };
@@ -1534,11 +1534,9 @@ fn bound_function<'c>(
     value: ParamKey,
     bindings: &Bindings,
 ) -> Option<&'c PayloadValue> {
-    let PayloadNode::DeclRef(binder) = &value.get(ctx).node else {
-        return None;
-    };
+    let binder = value.decl_ref(ctx)?;
     let bound = bindings.values.get(&binder.reference().ok()?)?;
-    let bound = bound.get(ctx).node.as_constant()?;
+    let bound = bound.value(ctx)?;
     matches!(bound, PayloadValue::FuncSymbol { .. }).then_some(bound)
 }
 
@@ -1563,7 +1561,7 @@ fn array_instance_parts(ctx: &Context, ty: TypeHandle) -> Option<(TypeHandle, Pa
     }
     match applied.args.as_slice() {
         [PayloadTyArg::Ty(element), PayloadTyArg::Val(length)]
-            if matches!(ParamAttr(*length).value(ctx), Some(PayloadValue::Int(_))) =>
+            if matches!(length.value(ctx), Some(PayloadValue::Int(_))) =>
         {
             Some((*element, *length))
         }

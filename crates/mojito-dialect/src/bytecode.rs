@@ -29,6 +29,7 @@ use std::hash::Hash;
 use std::ops::Range;
 use std::sync::Arc;
 
+use pliron::attribute::Attribute;
 use pliron::builtin::type_interfaces::FunctionTypeInterface;
 use pliron::builtin::types::{FunctionType, IntegerType, Signedness};
 use pliron::context::Context;
@@ -37,7 +38,7 @@ use pliron::uniqued_any::Uniqued;
 use serde::de::DeserializeOwned;
 use serde::{Deserialize, Serialize};
 
-use crate::kgen::param::ParamAttr;
+use crate::kgen::param::ParamKey;
 use crate::package_declarations::LibraryRoot;
 use crate::types::{PayloadAddressSpace, PayloadDtype, PayloadOriginKind, PayloadTyArg};
 use entry_table::EntryTable;
@@ -82,7 +83,9 @@ pub struct SectionWriter {
     entries: Vec<Vec<u8>>,
     /// The index of each type written so far.
     types: HashMap<TypeHandle, u32>,
-    /// The index of each attribute written so far: for each class `T`, a
+    /// The index of each parameter expression written so far.
+    expressions: HashMap<ParamKey, u32>,
+    /// The index of each other attribute written so far: for each class `T`, a
     /// `HashMap<Uniqued<T>, u32>`.
     attributes: HashMap<TypeId, Box<dyn Any>>,
 }
@@ -119,6 +122,18 @@ impl SectionWriter {
         let entry = self.bytes(ctx, |writer| write_type(ty, writer))?;
         let index = self.push(entry);
         self.types.insert(ty, index);
+        Ok(index)
+    }
+
+    /// The index of the entry the expression `key` is, written first when it
+    /// is new.
+    fn expression_index(&mut self, ctx: &Context, key: ParamKey) -> Result<u32, String> {
+        if let Some(index) = self.expressions.get(&key) {
+            return Ok(*index);
+        }
+        let entry = self.bytes(ctx, |writer| write_expression(key, writer))?;
+        let index = self.push(entry);
+        self.expressions.insert(key, index);
         Ok(index)
     }
 
@@ -187,7 +202,12 @@ pub struct Writer<'w> {
     bytes: Vec<u8>,
 }
 
-impl Writer<'_> {
+impl<'w> Writer<'w> {
+    /// The context the values are of.
+    pub const fn context(&self) -> &'w Context {
+        self.ctx
+    }
+
     /// Write a class's or a case's code.
     pub fn code(&mut self, code: u8) {
         self.bytes.push(code);
@@ -619,8 +639,46 @@ macro_rules! types {
 }
 pub(crate) use types;
 
-/// The attributes of the dialect `$dialect` a section holds once, under their
-/// codes.
+/// A dialect's parameter expressions under their codes, with their fields, as
+/// the module's `write_expression` and `read_expression`.
+macro_rules! expressions {
+    ($($code:literal $name:ident { $($field:tt),* }),* $(,)?) => {
+        /// Write `attribute`'s code and fields; `false` when it is no
+        /// expression listed here.
+        pub fn write_expression(
+            attribute: &dyn pliron::attribute::Attribute,
+            writer: &mut $crate::bytecode::Writer<'_>,
+        ) -> Result<bool, String> {
+            $(if let Some(attribute) = attribute.downcast_ref::<$name>() {
+                writer.code($code);
+                $($crate::bytecode::Bytecode::write(&attribute.$field, writer)?;)*
+                return Ok(true);
+            })*
+            Ok(false)
+        }
+
+        /// Read the fields of the expression of `code`; `None` when no
+        /// expression listed here has it.
+        pub fn read_expression(
+            code: u8,
+            reader: &mut $crate::bytecode::Reader<'_>,
+        ) -> Result<Option<$crate::kgen::param::ParamKey>, String> {
+            Ok(Some(match code {
+                $($code => {
+                    let attribute = $name {
+                        $($field: $crate::bytecode::Bytecode::read(reader)?),*
+                    };
+                    $crate::kgen::param::ParamKey::new(reader.context(), attribute)
+                })*
+                _ => return Ok(None),
+            }))
+        }
+    };
+}
+pub(crate) use expressions;
+
+/// The other attributes of the dialect `$dialect` a section holds once, under
+/// their codes.
 macro_rules! attributes {
     ($dialect:expr; $($code:literal $name:ident),* $(,)?) => { $(
         impl $crate::bytecode::AttributeEntry for $name {
@@ -672,13 +730,17 @@ impl<T: AttributeEntry> Bytecode for Uniqued<T> {
     }
 }
 
-impl Bytecode for ParamAttr {
+impl Bytecode for ParamKey {
     fn write(&self, writer: &mut Writer<'_>) -> Result<(), String> {
-        self.0.write(writer)
+        writer
+            .section
+            .expression_index(writer.ctx, *self)?
+            .write(writer)
     }
 
     fn read(reader: &mut Reader<'_>) -> Result<Self, String> {
-        Bytecode::read(reader).map(Self)
+        let child = reader.child()?;
+        reader.table.expression_at(reader.ctx, child)
     }
 }
 
@@ -834,7 +896,18 @@ impl Table {
     fn type_at(&self, ctx: &Context, index: u32) -> Result<TypeHandle, String> {
         match self.node(ctx, index, |reader| read_type(reader).map(Node::Type))? {
             Node::Type(ty) => Ok(*ty),
-            Node::Attribute(_) => Err(format!("entry {index} is no type")),
+            Node::Expression(_) | Node::Attribute(_) => Err(format!("entry {index} is no type")),
+        }
+    }
+
+    fn expression_at(&self, ctx: &Context, index: u32) -> Result<ParamKey, String> {
+        match self.node(ctx, index, |reader| {
+            read_expression(reader).map(Node::Expression)
+        })? {
+            Node::Expression(key) => Ok(*key),
+            Node::Type(_) | Node::Attribute(_) => {
+                Err(format!("entry {index} is no parameter expression"))
+            }
         }
     }
 
@@ -853,7 +926,7 @@ impl Table {
         })?;
         match node {
             Node::Attribute(key) => key.downcast_ref().copied(),
-            Node::Type(_) => None,
+            Node::Type(_) | Node::Expression(_) => None,
         }
         .ok_or_else(|| format!("entry {index}: {}", another()))
     }
@@ -883,16 +956,19 @@ impl Table {
 /// An entry as a context holds it.
 enum Node {
     Type(TypeHandle),
+    Expression(ParamKey),
     /// The `Uniqued` key of its class.
     Attribute(Box<dyn Any + Send>),
 }
 
-/// How one dialect writes and reads its types, after MLIR's
+/// How one dialect writes and reads its types and expressions, after MLIR's
 /// `BytecodeDialectInterface`.
 struct DialectInterface {
     name: &'static str,
     write_type: fn(&dyn Type, &mut Writer<'_>) -> Result<bool, String>,
     read_type: fn(u8, &mut Reader<'_>) -> Result<Option<TypeHandle>, String>,
+    write_expression: fn(&dyn Attribute, &mut Writer<'_>) -> Result<bool, String>,
+    read_expression: fn(u8, &mut Reader<'_>) -> Result<Option<ParamKey>, String>,
 }
 
 /// Each dialect's interface, an entry naming its dialect by position.
@@ -901,26 +977,36 @@ const INTERFACES: [DialectInterface; 5] = [
         name: "builtin",
         write_type: write_builtin_type,
         read_type: read_builtin_type,
+        write_expression: |_, _| Ok(false),
+        read_expression: |_, _| Ok(None),
     },
     DialectInterface {
         name: crate::KGEN,
         write_type: crate::kgen::bytecode::write_type,
         read_type: crate::kgen::bytecode::read_type,
+        write_expression: crate::kgen::bytecode::write_expression,
+        read_expression: crate::kgen::bytecode::read_expression,
     },
     DialectInterface {
         name: crate::LIT,
         write_type: crate::lit::bytecode::write_type,
         read_type: crate::lit::bytecode::read_type,
+        write_expression: |_, _| Ok(false),
+        read_expression: |_, _| Ok(None),
     },
     DialectInterface {
         name: crate::POP,
         write_type: crate::pop::bytecode::write_type,
         read_type: crate::pop::bytecode::read_type,
+        write_expression: |_, _| Ok(false),
+        read_expression: |_, _| Ok(None),
     },
     DialectInterface {
         name: crate::MOJITO,
         write_type: crate::mojito::bytecode::write_type,
         read_type: crate::mojito::bytecode::read_type,
+        write_expression: crate::mojito::bytecode::write_expression,
+        read_expression: crate::mojito::bytecode::read_expression,
     },
 ];
 
@@ -944,6 +1030,30 @@ fn write_type(ty: TypeHandle, writer: &mut Writer<'_>) -> Result<(), String> {
     } else {
         Err(format!("the type `{id}` has no bytecode"))
     }
+}
+
+/// Write the entry of the expression `key`.
+fn write_expression(key: ParamKey, writer: &mut Writer<'_>) -> Result<(), String> {
+    let attribute = key.attribute(writer.ctx);
+    let id = attribute.get_attr_id();
+    let position = dialect_position(id.dialect.as_ref())?;
+    writer.code(position);
+    if (INTERFACES[usize::from(position)].write_expression)(&*attribute, writer)? {
+        Ok(())
+    } else {
+        Err(format!("the attribute `{id}` has no bytecode"))
+    }
+}
+
+/// Read the entry of an expression, which is built as it was written, folded
+/// or not.
+fn read_expression(reader: &mut Reader<'_>) -> Result<ParamKey, String> {
+    let (position, code) = (reader.code()?, reader.code()?);
+    let interface = INTERFACES
+        .get(usize::from(position))
+        .ok_or_else(|| format!("no dialect has the position {position}"))?;
+    (interface.read_expression)(code, reader)?
+        .ok_or_else(|| format!("the dialect `{}` has no expression {code}", interface.name))
 }
 
 /// Read the entry of a type.

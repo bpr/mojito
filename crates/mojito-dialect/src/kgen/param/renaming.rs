@@ -8,12 +8,12 @@
 
 use pliron::context::Context;
 use pliron::r#type::TypeHandle;
-use pliron::uniqued_any::Uniqued;
 use pliron::utils::table::HMap;
 
 use super::binder::signature_owner;
 use super::error::ParamError;
-use super::{ParamKey, ParamPayload, PayloadBinder, PayloadNode};
+use super::{ParamKey, PayloadBinder};
+use crate::kgen::param::attrs::ParamDeclRefAttr;
 use crate::kgen::parameter_replacer::{ParameterReplacer, Replaced, Replacing, ScopedBinder};
 use crate::kgen::pog::{CallableDefaultKey, ConstraintKey};
 use crate::kgen::types::{GeneratorType, ParamType, ParamTypeBody, TypeType};
@@ -120,15 +120,13 @@ impl ParameterReplacer for Renaming {
         key: ParamKey,
     ) -> Replaced<ParamKey> {
         let ctx = walk.context();
-        let payload = key.get(ctx);
-        let PayloadNode::DeclRef(binder) = &payload.node else {
+        let Some(binder) = key.decl_ref(ctx) else {
             return Ok(None);
         };
         self.binder(walk, binder)
             .map(|binder| {
-                let ty = walk.declared(payload.ty)?;
-                let node = PayloadNode::DeclRef(binder);
-                Ok(Uniqued::new(ctx, ParamPayload { ty, node }))
+                let ty = walk.declared(key.ty(ctx))?;
+                Ok(ParamDeclRefAttr::get(ctx, binder, ty))
             })
             .transpose()
     }
@@ -169,8 +167,7 @@ impl ParameterReplacer for Renaming {
         Ok(self.binder(walk, binder).map(|binder| {
             // The constraint reads the binder alone, whatever types it.
             let ty = TypeType::get(ctx).into();
-            let node = PayloadNode::DeclRef(binder);
-            Uniqued::new(ctx, ParamPayload { ty, node })
+            ParamDeclRefAttr::get(ctx, binder, ty)
         }))
     }
 

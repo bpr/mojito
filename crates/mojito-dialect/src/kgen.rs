@@ -26,6 +26,7 @@
 
 pub mod aggregate;
 pub mod argument;
+pub mod attr_interfaces;
 pub(crate) mod bytecode;
 pub mod call;
 pub mod comptime;

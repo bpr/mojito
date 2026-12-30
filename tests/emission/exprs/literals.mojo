@@ -75,9 +75,9 @@ def constructions():
 # a `String`: the `Int` stays an `Int`, and nothing is concatenated.
 # CHECK-LABEL: kgen.generator {{.*}}mojito_symbol: builtin.string "template_string"
 # CHECK-NOT: [] [callee: kgen.func_symbol <"__module$std$string$String.
-# CHECK: kgen.call ({{.*}}) [] [callee: kgen.func_symbol <"__module$std$string$String.__init__$ov$StringLiteral$V$value$data", [Val(<{{.*}}KgenString("answer="))>)]
+# CHECK: kgen.call ({{.*}}) [] [callee: kgen.func_symbol <"__module$std$string$String.__init__$ov$StringLiteral$V$value$data", [Val(mojito.param <{{.*}}KgenString("answer="))>)]
 # CHECK-NOT: [] [callee: kgen.func_symbol <"__module$std$string$String.
-# CHECK: kgen.call ({{.*}}) [] [callee: kgen.func_symbol <"__module$std$format$tstring$__make_tstring", [Val(<{{.*}} | Constant(Tuple[Type(lit.struct <"__module$std$string$String" []>), Type(lit.struct <"SIMD" [{{.*}}Dtype(int)
+# CHECK: kgen.call ({{.*}}) [] [callee: kgen.func_symbol <"__module$std$format$tstring$__make_tstring", [Val(mojito.param <{{.*}} | Constant(Tuple[Type(lit.struct <"__module$std$string$String" []>), Type(lit.struct <"SIMD" [{{.*}}Dtype(int)
 # CHECK-NOT: [] [callee: kgen.func_symbol <"__module$std$string$String.
 def template_string():
     var value: Int = 42

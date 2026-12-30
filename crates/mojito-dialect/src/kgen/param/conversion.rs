@@ -84,7 +84,7 @@ pub fn constant_as(
 /// itself.
 pub fn bool_at(ctx: &Context, value: ParamKey, to: TypeHandle) -> Result<ParamKey, ParamError> {
     match (
-        bool_domain(ctx, value.get(ctx).ty),
+        bool_domain(ctx, value.ty(ctx)),
         bool_domain(ctx, to),
         truth(ctx, value),
     ) {

@@ -50,7 +50,7 @@ use crate::hlcf::interfaces::{
 };
 use crate::hlcf::ops::{IfElifCondYieldOp, IfOp, LoopOp, MatchOp};
 use crate::kgen::constant::ParamConstantOp;
-use crate::kgen::param::ParamAttr;
+use crate::kgen::param::ParamKey;
 use crate::rewriter::{
     PatternRewriter, arguments, nested_ops, operands, region_block, region_blocks, results,
 };
@@ -123,7 +123,7 @@ fn propagate(
 /// without an element has.
 #[derive(Clone)]
 enum Element {
-    Constant(ParamAttr),
+    Constant(ParamKey),
     Overdefined,
 }
 
@@ -257,7 +257,7 @@ impl Solver<'_> {
     }
 
     /// The constant of each operand of `op`, where its element is one.
-    fn constants(&self, ctx: &Context, op: Ptr<Operation>) -> Vec<Option<ParamAttr>> {
+    fn constants(&self, ctx: &Context, op: Ptr<Operation>) -> Vec<Option<ParamKey>> {
         operands(ctx, op)
             .into_iter()
             .map(|operand| self.constant(operand))
@@ -265,9 +265,9 @@ impl Solver<'_> {
     }
 
     /// The constant the element of `value` is.
-    fn constant(&self, value: Value) -> Option<ParamAttr> {
+    fn constant(&self, value: Value) -> Option<ParamKey> {
         match self.lattice.get(&value)? {
-            Element::Constant(k) => Some(k.clone()),
+            Element::Constant(k) => Some(*k),
             Element::Overdefined => None,
         }
     }

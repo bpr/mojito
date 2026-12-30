@@ -220,7 +220,7 @@ use mojito_dialect::kgen::module::{links_package, loaded_package};
 use mojito_dialect::kgen::ops::{
     ExternGeneratorOp, FuncOp, GeneratorOp, Signature, concrete_signature, function_type,
 };
-use mojito_dialect::kgen::param::ParamAttr;
+use mojito_dialect::kgen::param::ParamKey;
 use mojito_dialect::kgen::param::domain::{laneless_dtype, spelled_type};
 use mojito_dialect::kgen::param::generator::{applies, is_closed};
 use mojito_dialect::kgen::param::value::{PayloadValue, spelled_value};
@@ -1464,7 +1464,7 @@ impl<'a> Instantiation<'_, 'a, '_, '_> {
         for op in ordered_ops(ctx, instance) {
             let operation = op.deref(ctx);
             if let Some(shuffle) = Operation::get_op::<ShuffleOp>(op, ctx) {
-                let Some(lanes) = shuffle.mask(ctx).and_then(|mask| known_lanes(ctx, &mask)) else {
+                let Some(lanes) = shuffle.mask(ctx).and_then(|mask| known_lanes(ctx, mask)) else {
                     continue;
                 };
                 let dest = operation.get_result(0).get_type(ctx);
@@ -1764,7 +1764,7 @@ impl<'a> Instantiation<'_, 'a, '_, '_> {
         };
         let template = self.template.clone();
         let answer = self.answered(|ctx, specializer| {
-            specializer.close_constant(ctx, &template, (value.0, result_type), bindings)
+            specializer.close_constant(ctx, &template, (value, result_type), bindings)
         })?;
         let refusal = match answer {
             Ok(Some(k)) if names_function(self.ctx, &k) => {
@@ -1784,7 +1784,7 @@ impl<'a> Instantiation<'_, 'a, '_, '_> {
             Err((construct, detail)) => (construct, detail),
         };
         let (construct, detail) = refusal;
-        let value = source(self.ctx, value.0).to_string();
+        let value = source(self.ctx, value).to_string();
         self.refuse(
             construct,
             format!("`kgen.param_constant` of `{value}`: {detail}"),
@@ -1852,16 +1852,16 @@ impl<'a> Instantiation<'_, 'a, '_, '_> {
             );
             return Ok(false);
         };
-        if known_lanes(ctx, &mask).is_some() {
+        if known_lanes(ctx, mask).is_some() {
             return Ok(true);
         }
         let template = self.template.clone();
         let lanes = match self
-            .answered(|ctx, specializer| specializer.close_mask(ctx, &template, mask.0, bindings))?
+            .answered(|ctx, specializer| specializer.close_mask(ctx, &template, mask, bindings))?
         {
             Ok(Some(lanes)) => lanes,
             Ok(None) => {
-                let held = source(self.ctx, mask.0).to_string();
+                let held = source(self.ctx, mask).to_string();
                 self.refuse(
                     Construct::ParameterAttribute,
                     format!("`pop.simd_shuffle`'s `mask` holds `{held}`"),
@@ -1874,11 +1874,12 @@ impl<'a> Instantiation<'_, 'a, '_, '_> {
             }
         };
         let mask = known_mask(self.ctx, &lanes);
-        shuffle
-            .get_operation()
-            .deref_mut(self.ctx)
-            .attributes
-            .set(ATTR_KEY_MASK.clone(), mask);
+        let operation = shuffle.get_operation();
+        mask.hold(
+            self.ctx,
+            &mut operation.deref_mut(self.ctx).attributes,
+            &ATTR_KEY_MASK,
+        );
         Ok(true)
     }
 
@@ -1900,7 +1901,7 @@ impl<'a> Instantiation<'_, 'a, '_, '_> {
         };
         let template = self.template.clone();
         match self.answered(|ctx, specializer| {
-            specializer.decide_assertion(ctx, &template, &cond, message.as_ref(), bindings)
+            specializer.decide_assertion(ctx, &template, cond, message.as_ref(), bindings)
         })? {
             Ok(()) => Operation::erase(assert.get_operation(), self.ctx),
             Err((construct, detail)) => {
@@ -2182,7 +2183,7 @@ impl<'a> Instantiation<'_, 'a, '_, '_> {
     /// Close each attribute of `op` that still holds a parameter or a
     /// compile-time application once its processor has run, as upstream's
     /// `processGenericOp` concretizes every attribute an op holds
-    /// (`Elaborator.cpp:327`): a `kgen.param_expr` that is not closed or
+    /// (`Elaborator.cpp:327`): a parameter expression that is not closed or
     /// applies a function is closed by the shared code
     /// ([`Specializer::close_attribute`]) and set back by the op's own
     /// rule, each compile-time application it applies run. One whose
@@ -2197,9 +2198,9 @@ impl<'a> Instantiation<'_, 'a, '_, '_> {
         let mut open = Vec::new();
         let mut types = Vec::new();
         for (key, attribute) in &op.deref(self.ctx).attributes.0 {
-            if let Some(attribute) = attribute.downcast_ref::<ParamAttr>() {
-                if !is_closed(self.ctx, attribute.0) || applies(self.ctx, attribute.0) {
-                    open.push((key.clone(), attribute.0));
+            if let Some(parameter) = ParamKey::of(self.ctx, &**attribute) {
+                if !is_closed(self.ctx, parameter) || applies(self.ctx, parameter) {
+                    open.push((key.clone(), parameter));
                 }
             } else if let Some(attribute) = attribute.downcast_ref::<TypeAttr>() {
                 types.push((key.clone(), attribute.get_type(self.ctx)));
@@ -2252,7 +2253,7 @@ impl<'a> Instantiation<'_, 'a, '_, '_> {
                 )),
                 Ok(Some(value)) => {
                     let spelled = spelled_value(self.ctx, &value);
-                    let k = Constant::of_value(self.ctx, parameter.get(self.ctx).ty, value);
+                    let k = Constant::of_value(self.ctx, parameter.ty(self.ctx), value);
                     let k = if names_function(self.ctx, &k) {
                         self.name_global_value(&k, bindings)?
                     } else {
@@ -2351,7 +2352,7 @@ impl<'a> Instantiation<'_, 'a, '_, '_> {
         let name = Operation::get_opid(op, ctx).to_string();
         let template = self.template.clone();
         let closed = self.answered(|ctx, specializer| {
-            specializer.close_attribute(ctx, &template, expression.0, bindings)
+            specializer.close_attribute(ctx, &template, expression, bindings)
         })?;
         let (construct, detail) = match closed {
             Ok(Some(value)) => {
@@ -2369,7 +2370,7 @@ impl<'a> Instantiation<'_, 'a, '_, '_> {
                 return Ok(Some(key));
             }
             Ok(None) => {
-                let held = source(self.ctx, expression.0);
+                let held = source(self.ctx, expression);
                 (
                     Construct::ParameterAttribute,
                     format!("`{name}`'s `{key}` holds `{held}`"),

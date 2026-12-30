@@ -36,8 +36,7 @@ pub fn dtype_conversion(
     } else {
         (code, MLIR_UI8_TYPE_SPELLING, dtype, ParamOp::DtypeToUi8)
     };
-    let payload = operand.get(ctx);
-    if let Some(value) = payload.node.as_constant() {
+    if let Some(value) = operand.value(ctx) {
         let folded = if op == ParamOp::DtypeToUi8 {
             code_of(value)
         } else {
@@ -45,11 +44,11 @@ pub fn dtype_conversion(
         };
         return typed_constant(ctx, folded?, to);
     }
-    if payload.ty != from {
+    if operand.ty(ctx) != from {
         return Err(ParamError::TypeMismatch {
             operation: op.name().to_string(),
             expected: spelling.to_string(),
-            found: spelled(ctx, payload.ty),
+            found: spelled(ctx, operand.ty(ctx)),
         });
     }
     Ok(cast_operand(ctx, inverse, operand).unwrap_or_else(|| node(ctx, to, op, vec![operand])))

@@ -8,7 +8,7 @@
 //!
 //! An ordering is upstream's `#pop.atomic_ordering<…>`
 //! ([`AtomicOrderingAttr`]) when it is closed, and a template's
-//! `kgen.param_expr` over the attribute its `Ordering.__mlir_attr()`
+//! parameter expression over the attribute its `Ordering.__mlir_attr()`
 //! denotes, which the elaborator closes per instance, with its constant
 //! form gap ([`Ordering`]). A `syncscope` is a constant typed
 //! `!kgen.string`, as upstream's `AttrOfType<KGEN_StringType>`. Each op

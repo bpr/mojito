@@ -778,7 +778,7 @@ pub fn inflated_callee(ctx: &Context, ty: TypeHandle) -> Option<(String, Vec<Pay
     let Some(PayloadTyArg::Val(callee)) = applied.args.first() else {
         return None;
     };
-    match callee.get(ctx).node.as_constant()? {
+    match callee.value(ctx)? {
         PayloadValue::FuncSymbol { symbol, arguments } => Some((symbol.clone(), arguments.clone())),
         _ => None,
     }

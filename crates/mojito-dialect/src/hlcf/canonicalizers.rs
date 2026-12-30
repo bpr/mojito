@@ -406,7 +406,7 @@ fn canonicalize_comptime_if(
     }
     let conds = Operation::get_op::<ComptimeIfOp>(op, ctx).and_then(|op| op.conds(ctx));
     let Some(cond) = conds.as_deref().and_then(|conds| match conds {
-        [cond] => constant_bool(ctx, cond),
+        [cond] => constant_bool(ctx, *cond),
         _ => None,
     }) else {
         return false;

@@ -15,7 +15,7 @@ use crate::effects::{Effects, MemoryEffectsInterface, op_effects, would_be_trivi
 use crate::ffi::CType;
 use crate::kgen::call::tests::first;
 use crate::kgen::constant::Constant;
-use crate::kgen::param::ParamAttr;
+use crate::kgen::param::ParamKey;
 use crate::kgen::param::value::PayloadValue;
 use crate::kgen::types::StringType;
 use crate::lit::application::{application, scalar, static_pointer};
@@ -78,7 +78,7 @@ fn an_intrinsic_call_under_a_closed_false_expression_is_dead() {
     let call = intrinsic_calls(&ctx, module).remove(2);
     assert!(!would_be_trivially_dead(&ctx, call.get_operation()));
     let i1 = IntegerType::get(&ctx, 1, Signedness::Signless).into();
-    let flag = ParamAttr::constant(&ctx, i1, PayloadValue::Bool(false));
+    let flag = ParamKey::constant(&ctx, i1, PayloadValue::Bool(false));
     call.set_side_effect(&ctx, &flag.into());
     assert_eq!(call.known_side_effect(&ctx), Some(false));
     assert!(would_be_trivially_dead(&ctx, call.get_operation()));

@@ -80,8 +80,8 @@ use crate::kgen::comptime::ParamAssertOp;
 use crate::kgen::constant::{Constant, ConstantAttr, ParamConstantOp, SourceLocOp};
 use crate::kgen::memory::StructGepOp;
 use crate::kgen::ops::{FuncOp, GeneratorOp, Signature};
+use crate::kgen::param::ParamKey;
 use crate::kgen::param::domain::is_struct;
-use crate::kgen::param::{ParamKey, PayloadNode};
 use crate::kgen::parameter_evaluator::parameter_references;
 use crate::kgen::pog::OptionalType;
 use crate::kgen::utils::is_parametric;
@@ -442,7 +442,7 @@ impl<'a> Pricing<'a> {
                 ..
             }) = part
             {
-                declared_reads(self.ctx, value.0, binders);
+                declared_reads(self.ctx, value, binders);
             }
         }
         Ok(())
@@ -637,7 +637,7 @@ impl<'a> Pricing<'a> {
             return input_err_noloc!("a `kgen.param_assert` carries its condition");
         };
         Ok(
-            (fresh && closed_condition(ctx, &cond) || open_condition(ctx, &cond))
+            (fresh && closed_condition(ctx, cond) || open_condition(ctx, cond))
                 && !verifier_assert(ctx, assert.message(ctx).as_ref()),
         )
     }
@@ -1037,11 +1037,10 @@ impl ContinueWalk<'_> {
 /// Add to `binders` each parameter `key` names in itself or an operand
 /// below it. One only a type within it names is none.
 fn declared_reads(ctx: &Context, key: ParamKey, binders: &mut BTreeSet<(String, u64)>) {
-    let node = &key.get(ctx).node;
-    if let PayloadNode::DeclRef(binder) = node {
+    if let Some(binder) = key.decl_ref(ctx) {
         binders.insert((binder.owner.clone(), binder.slot));
     }
-    for operand in node.operands() {
+    for operand in key.operands(ctx) {
         declared_reads(ctx, operand, binders);
     }
 }

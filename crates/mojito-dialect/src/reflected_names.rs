@@ -391,9 +391,9 @@ impl UnqualifiedSpeller<'_> {
 /// The value a name spells the argument `key` by: the constant it is, or the
 /// type of a type node.
 fn spelled_value(ctx: &Context, key: ParamKey) -> Option<PayloadValue> {
-    match &key.get(ctx).node {
-        PayloadNode::Constant(value) => Some(value.clone()),
-        PayloadNode::TypeShape(ty) => Some(PayloadValue::Type(*ty)),
+    match key.node(ctx) {
+        Some(PayloadNode::Constant(value)) => Some(value.clone()),
+        Some(PayloadNode::TypeShape(ty)) => Some(PayloadValue::Type(*ty)),
         _ => None,
     }
 }

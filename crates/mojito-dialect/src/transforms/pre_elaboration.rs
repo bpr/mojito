@@ -557,7 +557,7 @@ fn awaits_assertion(ctx: &Context, function: Ptr<Operation>) -> bool {
     nested_ops(ctx, function).into_iter().any(|op| {
         Operation::get_op::<ParamAssertOp>(op, ctx)
             .and_then(|assert| assert.cond(ctx))
-            .is_some_and(|cond| decided_condition(ctx, &cond) != Some(true))
+            .is_some_and(|cond| decided_condition(ctx, cond) != Some(true))
     })
 }
 

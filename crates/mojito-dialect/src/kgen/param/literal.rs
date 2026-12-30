@@ -7,7 +7,6 @@
 
 use pliron::context::Context;
 use pliron::r#type::TypeHandle;
-use pliron::uniqued_any::Uniqued;
 
 use mojito_ast::lang_items::LangMethod;
 use mojito_common::literal::FloatLiteral;
@@ -23,10 +22,11 @@ use super::struct_value::{apply, struct_value};
 use super::value::{
     PayloadValue, constant, constant_of, float_literal, int_literal, spelled_value, typed_constant,
 };
-use super::{ParamKey, ParamPayload, PayloadField, PayloadNode};
+use super::{ParamKey, PayloadField, PayloadNode};
 use crate::kgen::types::{SimdType, TypeType};
 use crate::kgen::utils::is_parametric;
 use crate::library_names::MLIR_VALUE_FIELD;
+use crate::mojito::param::ParamNodeAttr;
 use crate::named_types;
 use crate::pop::types::{FloatLiteralType, IntLiteralType};
 
@@ -59,8 +59,8 @@ pub fn lane_op(
     value: ParamKey,
 ) -> Result<ParamKey, ParamError> {
     let ty = lane_type(ctx, op, result)?;
-    let closed = result.get(ctx).node.as_constant().is_some();
-    let Some(constant) = value.get(ctx).node.as_constant().filter(|_| closed) else {
+    let closed = result.value(ctx).is_some();
+    let Some(constant) = value.value(ctx).filter(|_| closed) else {
         return Ok(node(ctx, value_type(ctx, ty), op, vec![result, value]));
     };
     let vector = storage(ctx, ty)
@@ -97,7 +97,7 @@ pub fn literal_attribute(
         _ => (float, named_types::bool(ctx)),
     };
     require_type(ctx, op, literal, operand)?;
-    let folded = match literal.get(ctx).node.as_constant() {
+    let folded = match literal.value(ctx) {
         Some(PayloadValue::PopIntLiteral(digits)) => int_literal(digits).map(|value| {
             let value = FloatLiteral::from_int(&value);
             PayloadValue::PopFloatLiteral(value.to_string())
@@ -128,7 +128,7 @@ pub fn literal_attribute(
 /// to the vector once the type closes.
 pub fn literal_at(ctx: &Context, operand: ParamKey, other: TypeHandle) -> ParamKey {
     let (Some(value), Some(vector), None) = (
-        operand.get(ctx).node.as_constant(),
+        operand.value(ctx),
         vector(ctx, other),
         int_domain(ctx, other),
     ) else {
@@ -173,7 +173,7 @@ fn require_type(
     operand: ParamKey,
     expected: TypeHandle,
 ) -> Result<(), ParamError> {
-    let found = operand.get(ctx).ty;
+    let found = operand.ty(ctx);
     if found == expected {
         return Ok(());
     }
@@ -193,5 +193,5 @@ fn type_shape(ctx: &Context, ty: TypeHandle) -> ParamKey {
         PayloadNode::Constant(PayloadValue::Type(ty))
     };
     let ty = TypeType::get(ctx).into();
-    Uniqued::new(ctx, ParamPayload { ty, node })
+    ParamNodeAttr::get(ctx, ty, node)
 }

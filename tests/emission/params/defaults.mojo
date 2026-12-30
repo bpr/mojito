@@ -23,17 +23,17 @@ struct Box[n: Int]:
 # static method's.
 # CHECK-LABEL: kgen.generator {{.*}}mojito_symbol: builtin.string "members"
 # CHECK-NOT: Apply<"$default$Box.
-# CHECK: [[SCALE:[a-z0-9_]+]] = kgen.param_constant {{.*}}Apply<"$default$Box.__init__$scale" [<{{[^<]*<"SIMD" .*}}Constant(Int(2))>]>
+# CHECK: [[SCALE:[a-z0-9_]+]] = kgen.param_constant {{.*}}Apply<"$default$Box.__init__$scale" [mojito.param <{{[^<]*<"SIMD" .*}}Constant(Int(2))>]>
 # CHECK-NOT: Apply<"$default$Box.
 # CHECK: kgen.call ({{[a-z0-9_]+}}, [[SCALE]]) [] [callee: kgen.func_symbol <"Box.__init__"
 # CHECK-NOT: Apply<"$default$Box.
-# CHECK: [[X:[a-z0-9_]+]] = kgen.param_constant {{.*}}Apply<"$default$Box.get$x" [<{{.*}}Constant(Int(2))>, <{{.*}}Constant(Int(5))>]>
+# CHECK: [[X:[a-z0-9_]+]] = kgen.param_constant {{.*}}Apply<"$default$Box.get$x" [mojito.param <{{.*}}Constant(Int(2))>, mojito.param <{{.*}}Constant(Int(5))>]>
 # CHECK-NOT: Apply<"$default$Box.
 # CHECK: kgen.call ({{[a-z0-9_]+}}, [[X]]) [] [callee: kgen.func_symbol <"Box.get"
 # CHECK-NOT: Apply<"$default$Box.
 # CHECK: kgen.call ({{[a-z0-9_]+}}, {{[a-z0-9_]+}}) [] [callee: kgen.func_symbol <"Box.get"
 # CHECK-NOT: Apply<"$default$Box.
-# CHECK: [[K:[a-z0-9_]+]] = kgen.param_constant {{.*}}Apply<"$default$Box.make$k" [<{{.*}}Constant(Int(4))>]>
+# CHECK: [[K:[a-z0-9_]+]] = kgen.param_constant {{.*}}Apply<"$default$Box.make$k" [mojito.param <{{.*}}Constant(Int(4))>]>
 # CHECK-NOT: Apply<"$default$Box.
 # CHECK: kgen.call ([[K]]) [] [callee: kgen.func_symbol <"Box.make"
 # CHECK-NOT: Apply<"$default$Box.
@@ -49,7 +49,7 @@ def members():
 # spelled.
 # CHECK-LABEL: kgen.generator {{.*}}mojito_symbol: builtin.string "nested"
 # CHECK-NOT: Apply<"$default$nested$
-# CHECK: [[Y:[a-z0-9_]+]] = kgen.param_constant {{.*}}Apply<"$default$nested$inner$__storage.inner$y" [<{{.*}}DeclRef(<"nested", 0, "n">)>]>
+# CHECK: [[Y:[a-z0-9_]+]] = kgen.param_constant {{.*}}Apply<"$default$nested$inner$__storage.inner$y" [kgen.param_decl_ref <"nested", 0, "n"> : {{.*}}]>
 # CHECK-NOT: Apply<"$default$nested$
 # CHECK: kgen.call ({{[a-z0-9_]+}}, {{[a-z0-9_]+}}, [[Y]], {{[a-z0-9_]+}}) [] [callee: kgen.func_symbol <"nested$inner$__storage.inner"
 # CHECK-NOT: Apply<"$default$nested$

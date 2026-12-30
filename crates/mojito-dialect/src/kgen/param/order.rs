@@ -44,12 +44,12 @@ pub fn compare(ctx: &Context, left: ParamKey, right: ParamKey) -> Ordering {
     if left == right {
         return Ordering::Equal;
     }
-    let (a, b) = (&left.get(ctx).node, &right.get(ctx).node);
-    let quick = rank(a).cmp(&rank(b)).then_with(|| match (a, b) {
-        (PayloadNode::DeclRef(a), PayloadNode::DeclRef(b)) => {
-            (&a.owner, a.slot).cmp(&(&b.owner, b.slot))
+    let rank = |key: ParamKey| key.expression(ctx).rank(ctx);
+    let quick = rank(left).cmp(&rank(right)).then_with(|| {
+        match (left.decl_ref(ctx), right.decl_ref(ctx)) {
+            (Some(a), Some(b)) => (&a.owner, a.slot).cmp(&(&b.owner, b.slot)),
+            _ => Ordering::Equal,
         }
-        _ => Ordering::Equal,
     });
     quick.then_with(|| compare_nodes(&KeyOrder::new(ctx), &Node::Param(left), &Node::Param(right)))
 }
@@ -148,6 +148,92 @@ pub fn ordered(ctx: &Context, left: ParamKey, right: ParamKey) -> (ParamKey, Par
     }
 }
 
+/// The place of `node`'s kind in the canonical order.
+pub const fn node_rank(node: &PayloadNode) -> u8 {
+    match node {
+        PayloadNode::Constant(_) => 0,
+        PayloadNode::Op { .. } => 3,
+        PayloadNode::Identical(..) => 4,
+        PayloadNode::Conforms { .. } => 5,
+        PayloadNode::Trivial { .. } => 6,
+        PayloadNode::TypeShape(_) => 7,
+        PayloadNode::Select { .. } => 8,
+        PayloadNode::ListGet { .. } => 9,
+        PayloadNode::Reflect { .. } => 10,
+        PayloadNode::PackQuery { .. } => 11,
+        PayloadNode::Apply { .. } => 12,
+        PayloadNode::Field { .. } => 14,
+        PayloadNode::ListTabulate { .. } => 15,
+        PayloadNode::ListConcat { .. } => 16,
+        PayloadNode::TypeMember { .. } => 17,
+        PayloadNode::BindParams { .. } => 18,
+        PayloadNode::StructValue { .. } => 19,
+        PayloadNode::Origin(_) => 20,
+        PayloadNode::ListLiteral { .. } => 21,
+    }
+}
+
+/// What tells `node` from another of its kind.
+pub fn node_terms(ctx: &Context, node: &PayloadNode) -> Vec<Term> {
+    match node {
+        PayloadNode::Constant(value) => vec![value_term(ctx, value)],
+        PayloadNode::Op { op, operands } => vec![
+            number(op.0 as u8),
+            Term::Parts(operands.iter().map(|key| param(*key)).collect()),
+        ],
+        PayloadNode::Identical(left, right) => vec![param(*left), param(*right)],
+        PayloadNode::Conforms {
+            subject,
+            trait_name,
+        } => vec![param(*subject), text(trait_name)],
+        PayloadNode::Trivial { lifecycle, subject } => {
+            vec![number(*lifecycle as u8), param(*subject)]
+        }
+        PayloadNode::TypeShape(shape) => vec![ty(*shape)],
+        PayloadNode::Origin(origin) => vec![origin_term(ctx, *origin)],
+        PayloadNode::Select { elements, index } => {
+            vec![types(elements), param(*index)]
+        }
+        PayloadNode::ListGet { list, index } => vec![param(*list), param(*index)],
+        PayloadNode::Field { base, name } => vec![text(name), param(*base)],
+        PayloadNode::Reflect { subject, query } => {
+            vec![param(*subject), reflect_term(query)]
+        }
+        PayloadNode::TypeMember {
+            subject,
+            name,
+            args,
+        } => vec![param(*subject), text(name), keys(args)],
+        PayloadNode::PackQuery { pack, query } => {
+            vec![param(*pack), pack_term(query)]
+        }
+        PayloadNode::Apply { function, args } => vec![
+            text(function),
+            Term::Parts(args.iter().map(|key| param(*key)).collect()),
+        ],
+        PayloadNode::ListTabulate { count, element } => {
+            vec![param(*count), param(*element)]
+        }
+        PayloadNode::ListConcat { lists } => vec![keys(lists)],
+        PayloadNode::ListLiteral { elements } => vec![keys(elements)],
+        PayloadNode::BindParams { generator, args } => vec![
+            param(*generator),
+            list(args, |slot| {
+                optional(match slot {
+                    PayloadSlot::Bound(arg) => Some(param(*arg)),
+                    PayloadSlot::Unbound => None,
+                })
+            }),
+        ],
+        PayloadNode::StructValue { fields, .. } => vec![Term::Parts(
+            fields
+                .iter()
+                .map(|field| parts([text(&field.name), param(field.value)]))
+                .collect(),
+        )],
+    }
+}
+
 /// The order over the keys and the type handles of one context.
 struct KeyOrder<'c> {
     ctx: &'c Context,
@@ -175,14 +261,14 @@ impl<'c> KeyOrder<'c> {
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
-enum Node {
+pub enum Node {
     Param(ParamKey),
     Type(TypeHandle),
 }
 
-/// What one part of a node holds, as the order reads it.
+/// What one part of an expression holds, as the order reads it.
 #[derive(Clone)]
-enum Term {
+pub enum Term {
     /// A number, a flag, or the number of a form among its alternatives.
     Number(i128),
     Int(IntLiteral),
@@ -254,7 +340,7 @@ fn compare_terms(order: &KeyOrder<'_>, left: &Term, right: &Term) -> Ordering {
 }
 
 /// `value` as the order reads a form's number, flag, or tag.
-fn number(value: impl Into<i128>) -> Term {
+pub fn number(value: impl Into<i128>) -> Term {
     Term::Number(value.into())
 }
 
@@ -321,100 +407,16 @@ fn names(names: &[String]) -> Term {
     list(names, |name| text(name))
 }
 
-fn binder(binder: &PayloadBinder) -> Term {
+pub fn binder(binder: &PayloadBinder) -> Term {
     parts([text(&binder.owner), number(binder.slot)])
 }
 
-const fn rank(node: &PayloadNode) -> u8 {
-    match node {
-        PayloadNode::Constant(_) => 0,
-        PayloadNode::DeclRef(_) => 1,
-        PayloadNode::IndexRef { .. } => 2,
-        PayloadNode::Op { .. } => 3,
-        PayloadNode::Identical(..) => 4,
-        PayloadNode::Conforms { .. } => 5,
-        PayloadNode::Trivial { .. } => 6,
-        PayloadNode::TypeShape(_) => 7,
-        PayloadNode::Select { .. } => 8,
-        PayloadNode::ListGet { .. } => 9,
-        PayloadNode::Reflect { .. } => 10,
-        PayloadNode::PackQuery { .. } => 11,
-        PayloadNode::Apply { .. } => 12,
-        PayloadNode::Hole { .. } => 13,
-        PayloadNode::Field { .. } => 14,
-        PayloadNode::ListTabulate { .. } => 15,
-        PayloadNode::ListConcat { .. } => 16,
-        PayloadNode::TypeMember { .. } => 17,
-        PayloadNode::BindParams { .. } => 18,
-        PayloadNode::StructValue { .. } => 19,
-        PayloadNode::Origin(_) => 20,
-        PayloadNode::ListLiteral { .. } => 21,
-        PayloadNode::Unsolved => 22,
-    }
-}
-
-/// A node by its kind, its payload, and its type.
+/// An expression by its class, what its class compares, and its type.
 fn key_term(ctx: &Context, key: ParamKey) -> Term {
-    let payload = key.get(ctx);
-    let mut held = vec![number(rank(&payload.node))];
-    match &payload.node {
-        PayloadNode::Constant(value) => held.push(value_term(ctx, value)),
-        PayloadNode::DeclRef(reference) => held.push(binder(reference)),
-        PayloadNode::IndexRef { depth, index } => held.extend([number(*depth), number(*index)]),
-        PayloadNode::Op { op, operands } => held.extend([
-            number(op.0 as u8),
-            Term::Parts(operands.iter().map(|key| param(*key)).collect()),
-        ]),
-        PayloadNode::Identical(left, right) => held.extend([param(*left), param(*right)]),
-        PayloadNode::Conforms {
-            subject,
-            trait_name,
-        } => held.extend([param(*subject), text(trait_name)]),
-        PayloadNode::Trivial { lifecycle, subject } => {
-            held.extend([number(*lifecycle as u8), param(*subject)]);
-        }
-        PayloadNode::TypeShape(shape) => held.push(ty(*shape)),
-        PayloadNode::Origin(origin) => held.push(origin_term(ctx, *origin)),
-        PayloadNode::Select { elements, index } => held.extend([types(elements), param(*index)]),
-        PayloadNode::ListGet { list, index } => held.extend([param(*list), param(*index)]),
-        PayloadNode::Field { base, name } => held.extend([text(name), param(*base)]),
-        PayloadNode::Reflect { subject, query } => {
-            held.extend([param(*subject), reflect_term(query)]);
-        }
-        PayloadNode::TypeMember {
-            subject,
-            name,
-            args,
-        } => held.extend([param(*subject), text(name), keys(args)]),
-        PayloadNode::PackQuery { pack, query } => held.extend([param(*pack), pack_term(query)]),
-        PayloadNode::Apply { function, args } => held.extend([
-            text(function),
-            Term::Parts(args.iter().map(|key| param(*key)).collect()),
-        ]),
-        PayloadNode::ListTabulate { count, element } => {
-            held.extend([param(*count), param(*element)]);
-        }
-        PayloadNode::ListConcat { lists } => held.push(keys(lists)),
-        PayloadNode::ListLiteral { elements } => held.push(keys(elements)),
-        PayloadNode::BindParams { generator, args } => held.extend([
-            param(*generator),
-            list(args, |slot| {
-                optional(match slot {
-                    PayloadSlot::Bound(arg) => Some(param(*arg)),
-                    PayloadSlot::Unbound => None,
-                })
-            }),
-        ]),
-        PayloadNode::StructValue { fields, .. } => held.push(Term::Parts(
-            fields
-                .iter()
-                .map(|field| parts([text(&field.name), param(field.value)]))
-                .collect(),
-        )),
-        PayloadNode::Unsolved => {}
-        PayloadNode::Hole { kind, token } => held.extend([number(*kind as u8), number(*token)]),
-    }
-    held.push(ty(payload.ty));
+    let expression = key.expression(ctx);
+    let mut held = vec![number(expression.rank(ctx))];
+    held.extend(expression.terms(ctx));
+    held.push(ty(expression.get_type(ctx)));
     Term::Parts(held)
 }
 

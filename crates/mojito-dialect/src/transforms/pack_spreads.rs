@@ -29,7 +29,7 @@ use crate::kgen::aggregate::{
     StructConcatOp, StructCreateOp, StructExtractOp, StructLoadIndirectOp,
 };
 use crate::kgen::call::{CallIndirectOp, CallOp, CallParamOp};
-use crate::kgen::param::ParamAttr;
+use crate::kgen::param::ParamKey;
 use crate::kgen::param::value::PayloadValue;
 use crate::kgen::pog::OptionalNumber;
 use crate::kgen::types::{PointerType, StructType};
@@ -99,7 +99,7 @@ fn extract_before(
         Unexpanded::Refused(format!("a pack's element {index} does not fit an `index`"))
     })?;
     let index = PayloadValue::Int(position);
-    let index = ParamAttr::constant(ctx, IndexType::get(ctx).into(), index).into();
+    let index = ParamKey::constant(ctx, IndexType::get(ctx).into(), index).into();
     let made = StructExtractOp::new(ctx, container, index, element).get_operation();
     let value = rewriter.define_like(ctx, site, made, like);
     made.insert_before(ctx, site);

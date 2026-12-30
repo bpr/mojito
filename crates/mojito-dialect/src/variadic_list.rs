@@ -212,7 +212,7 @@ pub fn pack_owned(ctx: &Context, ty: TypeHandle) -> Option<bool> {
             .iter()
             .rev()
             .find_map(|argument| match argument {
-                PayloadTyArg::Val(key) => match key.get(ctx).node.as_constant() {
+                PayloadTyArg::Val(key) => match key.value(ctx) {
                     Some(PayloadValue::Bool(owned)) => Some(*owned),
                     _ => None,
                 },

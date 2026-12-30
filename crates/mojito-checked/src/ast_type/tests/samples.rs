@@ -7,8 +7,9 @@
 
 use mojito_ast::ast::ArgConvention;
 use mojito_dialect::kgen::func::{FnEffects, FuncSignature, PayloadConvention, RegularArgument};
+use mojito_dialect::kgen::param::attrs::ParamDeclRefAttr;
 use mojito_dialect::kgen::param::binder::{ParamId, ParamRef};
-use mojito_dialect::kgen::param::value::{PayloadValue, constant_of, decl_ref};
+use mojito_dialect::kgen::param::value::{PayloadValue, constant_of};
 use mojito_dialect::kgen::param::{ParamKey, PayloadBinder};
 use mojito_dialect::kgen::pog::PogDefault;
 use mojito_dialect::kgen::types::{FuncType, NoneType, ParamType, ParamTypeBody};
@@ -95,7 +96,7 @@ pub fn type_parameter(
 
 /// A read of the parameter `parameter` of the type `ty`.
 pub fn read(ctx: &Context, parameter: &ParamRef, ty: AstType) -> ParamKey {
-    decl_ref(ctx, PayloadBinder::from_ref(parameter), ty.0)
+    ParamDeclRefAttr::get(ctx, PayloadBinder::from_ref(parameter), ty.0)
 }
 
 /// The constant `value`, typed by itself.

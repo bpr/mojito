@@ -69,9 +69,7 @@ pub fn type_expr(ctx: &Context, ty: TypeHandle, span: Span) -> Option<Expr> {
                 .iter()
                 .map(|argument| match argument {
                     PayloadTyArg::Ty(ty) => type_operand(ctx, *ty, span),
-                    PayloadTyArg::Val(key) => {
-                        value_expr(ctx, key.get(ctx).node.as_constant()?, span)
-                    }
+                    PayloadTyArg::Val(key) => value_expr(ctx, key.value(ctx)?, span),
                     PayloadTyArg::Origin { .. } => Some(named("_", span)),
                 })
                 .collect::<Option<Vec<_>>>()?,

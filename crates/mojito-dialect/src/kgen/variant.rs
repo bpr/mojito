@@ -5,7 +5,7 @@
 //! `kgen.variant_get`, as Pliron's op names are identifiers.
 //!
 //! Each reads or builds a `!kgen.variant` register value, selecting an
-//! alternative by its `index`: an integer, or a `kgen.param_expr` a template's
+//! alternative by its `index`: an integer, or a parameter expression a template's
 //! instantiation closes, as a `pop.variant.bitcast`'s is
 //! ([`crate::kgen::memory::set_gep_index`]).
 //!

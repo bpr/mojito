@@ -627,7 +627,7 @@ impl Emitter<'_> {
                 let Some(ty) = node.place_ty.or(node.ty) else {
                     return self.refuse("place.untyped");
                 };
-                place.project(Proj::Variant(index.clone()), ty.0);
+                place.project(Proj::Variant(*index), ty.0);
                 Ok(place)
             }
             CheckedOp::Index { .. } if node.op.selected_call().is_none() => {

@@ -2,7 +2,6 @@ mod module_ops;
 
 use mojito::dialect::export::ordered_ops;
 use mojito::dialect::kgen::call::{CallOp, CallOpInterface};
-use mojito::dialect::kgen::param::PayloadNode;
 use mojito::dialect::kgen::param::value::PayloadValue;
 use mojito::dialect::pliron::builtin::ops::ModuleOp;
 use mojito::dialect::pliron::context::Context;
@@ -64,12 +63,11 @@ fn nested_bodies_named(ctx: &Context, module: ModuleOp) -> usize {
             let PayloadTyArg::Val(value) = argument else {
                 return false;
             };
-            let node = &value.get(ctx).node;
             assert!(
-                !matches!(node, PayloadNode::DeclRef(_)),
+                value.decl_ref(ctx).is_none(),
                 "a nested body at `{callee}` stays undecided"
             );
-            let PayloadNode::Constant(PayloadValue::FuncSymbol { symbol, .. }) = node else {
+            let Some(PayloadValue::FuncSymbol { symbol, .. }) = value.value(ctx) else {
                 return false;
             };
             assert!(

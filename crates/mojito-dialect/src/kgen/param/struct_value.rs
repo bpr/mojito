@@ -4,7 +4,6 @@
 
 use pliron::context::Context;
 use pliron::r#type::TypeHandle;
-use pliron::uniqued_any::Uniqued;
 
 use super::boolean::{domain_type, image};
 use super::domain::{
@@ -15,9 +14,10 @@ use super::operator::{arithmetic, closed_value, domain_name, get, machine_type, 
 use super::param_op::ParamOp;
 use super::polynomial::{Polynomial, ZeroTerms};
 use super::value::{PayloadValue, PayloadValueField, constant_of, spelled_value, typed_constant};
-use super::{ParamKey, ParamPayload, PayloadField, PayloadNode, order, spelled_param};
+use super::{ParamKey, PayloadField, PayloadNode, order, spelled_param};
 use crate::library_names::{LITERAL_VALUE_MEMBER, MLIR_VALUE_FIELD};
 use crate::lit::types::StructType;
+use crate::mojito::param::ParamNodeAttr;
 use crate::types::dyn_cast;
 
 /// The callable symbol spelling a scalar created from a storage atom.
@@ -39,14 +39,13 @@ pub fn field(
     name: &str,
     ty: TypeHandle,
 ) -> Result<ParamKey, ParamError> {
-    let payload = base.get(ctx);
     let storage = name == MLIR_VALUE_FIELD;
     if name == LITERAL_VALUE_MEMBER
-        && let Some((_, slot)) = literal_slot(ctx, payload.ty)
+        && let Some((_, slot)) = literal_slot(ctx, base.ty(ctx))
     {
         return Ok(slot);
     }
-    if storage && bool_domain(ctx, payload.ty) == Some(BoolDomain::Bool) {
+    if storage && bool_domain(ctx, base.ty(ctx)) == Some(BoolDomain::Bool) {
         return image(ctx, BoolDomain::Bool, base, None);
     }
     let missing = |owner: String| ParamError::TypeMismatch {
@@ -54,7 +53,7 @@ pub fn field(
         expected: format!("a field of `{owner}`"),
         found: name.to_string(),
     };
-    match payload.node.as_constant() {
+    match base.value(ctx) {
         // A constant `SIMD`'s storage is that constant at the storage type,
         // an `Int`'s, a `UInt`'s, and a `Float64`'s among them.
         Some(
@@ -83,11 +82,11 @@ pub fn field(
         None => {}
     }
     if storage
-        && let Some(scalar @ (IntDomain::Int | IntDomain::UInt)) = int_domain(ctx, payload.ty)
+        && let Some(scalar @ (IntDomain::Int | IntDomain::UInt)) = int_domain(ctx, base.ty(ctx))
     {
         return extract(ctx, scalar, base);
     }
-    if let PayloadNode::StructValue { fields, spelling } = &payload.node {
+    if let Some(PayloadNode::StructValue { fields, spelling }) = base.node(ctx) {
         return fields
             .iter()
             .find(|field| field.name == name)
@@ -107,23 +106,21 @@ pub fn field(
 /// one created from a lane-wise operator over storages is the operator over
 /// the vectors owning them. Any other construction is kept.
 pub fn struct_value(ctx: &Context, fields: &[PayloadField], spelling: ParamKey) -> ParamKey {
-    let ty = spelling.get(ctx).ty;
+    let ty = spelling.ty(ctx);
     one_field(fields)
         .and_then(|storage| created(ctx, storage, spelling))
         .or_else(|| {
-            own_fields_base(ctx, fields).filter(|base| order::same_type(ctx, base.get(ctx).ty, ty))
+            own_fields_base(ctx, fields).filter(|base| order::same_type(ctx, base.ty(ctx), ty))
         })
         .or_else(|| match literal_slot(ctx, ty) {
             // A field-less value of a string literal of known text is that
             // text: its type carries everything its value holds.
-            Some((LiteralKind::String, slot)) if fields.is_empty() => {
-                match slot.get(ctx).node.as_constant() {
-                    Some(PayloadValue::KgenString(text)) => {
-                        constant_of(ctx, PayloadValue::Str(text.clone())).ok()
-                    }
-                    _ => None,
+            Some((LiteralKind::String, slot)) if fields.is_empty() => match slot.value(ctx) {
+                Some(PayloadValue::KgenString(text)) => {
+                    constant_of(ctx, PayloadValue::Str(text.clone())).ok()
                 }
-            }
+                _ => None,
+            },
             _ => None,
         })
         .unwrap_or_else(|| construction(ctx, fields.to_vec(), spelling))
@@ -133,9 +130,9 @@ pub fn struct_value(ctx: &Context, fields: &[PayloadField], spelling: ParamKey) 
 /// over a value's own fields: a builtin body's struct-typed slot, whose field
 /// reads resolve before its struct's field types do.
 pub fn construction(ctx: &Context, fields: Vec<PayloadField>, spelling: ParamKey) -> ParamKey {
-    let ty = spelling.get(ctx).ty;
+    let ty = spelling.ty(ctx);
     let node = PayloadNode::StructValue { fields, spelling };
-    Uniqued::new(ctx, ParamPayload { ty, node })
+    ParamNodeAttr::get(ctx, ty, node)
 }
 
 /// The `Int` or `UInt` of the domain `scalar` created from `storage` over
@@ -162,19 +159,16 @@ pub fn create(
             .and_then(|polynomial| polynomial.as_atom())
             .is_some_and(|atom| order::same(ctx, atom, storage))
     });
-    map_polynomial(ctx, domain, scalar, storage, |atom| {
-        match &atom.get(ctx).node {
-            PayloadNode::Field { base, name }
-                if name == MLIR_VALUE_FIELD
-                    && int_domain(ctx, base.get(ctx).ty) == Some(scalar) =>
-            {
-                *base
-            }
-            _ => {
-                let spelling = spelling
-                    .unwrap_or_else(|| apply(ctx, SCALAR_FROM_STORAGE_FUNCTION, vec![atom], ty));
-                creation(ctx, ty, atom, spelling)
-            }
+    map_polynomial(ctx, domain, scalar, storage, |atom| match atom.node(ctx) {
+        Some(PayloadNode::Field { base, name })
+            if name == MLIR_VALUE_FIELD && int_domain(ctx, base.ty(ctx)) == Some(scalar) =>
+        {
+            *base
+        }
+        _ => {
+            let spelling = spelling
+                .unwrap_or_else(|| apply(ctx, SCALAR_FROM_STORAGE_FUNCTION, vec![atom], ty));
+            creation(ctx, ty, atom, spelling)
         }
     })
 }
@@ -186,15 +180,15 @@ pub fn extract(ctx: &Context, scalar: IntDomain, base: ParamKey) -> Result<Param
     let storage = scalar.storage().ok_or_else(|| ParamError::TypeMismatch {
         operation: format!("field `{MLIR_VALUE_FIELD}`"),
         expected: "an `Int` or a `UInt`".to_string(),
-        found: spelled(ctx, base.get(ctx).ty),
+        found: spelled(ctx, base.ty(ctx)),
     })?;
     let ty = machine_type(ctx, storage);
     map_polynomial(ctx, scalar, storage, base, |atom| {
-        match &atom.get(ctx).node {
-            PayloadNode::StructValue { fields, .. } => one_field(fields),
+        match atom.node(ctx) {
+            Some(PayloadNode::StructValue { fields, .. }) => one_field(fields),
             _ => None,
         }
-        .filter(|field| int_domain(ctx, field.get(ctx).ty) == Some(storage))
+        .filter(|field| int_domain(ctx, field.ty(ctx)) == Some(storage))
         .unwrap_or_else(|| read(ctx, ty, atom, MLIR_VALUE_FIELD))
     })
 }
@@ -203,11 +197,10 @@ pub fn extract(ctx: &Context, scalar: IntDomain, base: ParamKey) -> Result<Param
 /// value a closed storage holds, or the `Int` or `UInt` created from an
 /// integer storage. `None` for any other storage.
 pub fn storage_owner(ctx: &Context, storage: ParamKey) -> Option<ParamKey> {
-    let payload = storage.get(ctx);
-    match &payload.node {
-        PayloadNode::Field { base, name } if name == MLIR_VALUE_FIELD => Some(*base),
-        PayloadNode::Constant(value) => constant_of(ctx, value.clone()).ok(),
-        _ => match int_domain(ctx, payload.ty)? {
+    match storage.node(ctx) {
+        Some(PayloadNode::Field { base, name }) if name == MLIR_VALUE_FIELD => Some(*base),
+        Some(PayloadNode::Constant(value)) => constant_of(ctx, value.clone()).ok(),
+        _ => match int_domain(ctx, storage.ty(ctx))? {
             IntDomain::IntStorage => create(ctx, IntDomain::Int, storage, None).ok(),
             IntDomain::UIntStorage => create(ctx, IntDomain::UInt, storage, None).ok(),
             _ => None,
@@ -221,16 +214,15 @@ pub fn storage_owner(ctx: &Context, storage: ParamKey) -> Option<ParamKey> {
 /// A field may be such a construction too (`AddressSpace(SIMDLength(3))`).
 /// `None` for any other parameter.
 pub fn frozen(ctx: &Context, key: ParamKey) -> Option<PayloadValue> {
-    let payload = key.get(ctx);
-    let PayloadNode::StructValue { fields, .. } = &payload.node else {
+    let Some(PayloadNode::StructValue { fields, .. }) = key.node(ctx) else {
         return None;
     };
-    let held = dyn_cast::<StructType>(ctx, payload.ty).filter(|held| held.args.is_empty())?;
+    let held = dyn_cast::<StructType>(ctx, key.ty(ctx)).filter(|held| held.args.is_empty())?;
     let fields = fields
         .iter()
         .map(|field| {
             let value = closed_value(ctx, field.value)
-                .and_then(|closed| closed.get(ctx).node.as_constant().cloned())
+                .and_then(|closed| closed.value(ctx).cloned())
                 .or_else(|| frozen(ctx, field.value))?;
             Some(PayloadValueField {
                 name: field.name.clone(),
@@ -258,7 +250,7 @@ pub fn read(ctx: &Context, ty: TypeHandle, base: ParamKey, name: &str) -> ParamK
         base,
         name: name.to_string(),
     };
-    Uniqued::new(ctx, ParamPayload { ty, node })
+    ParamNodeAttr::get(ctx, ty, node)
 }
 
 /// The unfolded value of the type `ty` whose `_mlir_value` is `storage`.
@@ -271,7 +263,7 @@ pub fn creation(ctx: &Context, ty: TypeHandle, storage: ParamKey, spelling: Para
         fields: vec![field],
         spelling,
     };
-    Uniqued::new(ctx, ParamPayload { ty, node })
+    ParamNodeAttr::get(ctx, ty, node)
 }
 
 /// The `Int` whose `_mlir_value` is the storage cast from the `index` `operand`.
@@ -296,7 +288,7 @@ pub fn i1_of_bool(ctx: &Context, operand: ParamKey) -> Result<ParamKey, ParamErr
 /// `!kgen.scalar` storage: a scalar's own `_mlir_value` is that scalar, and a
 /// sum of storages the sum of the scalars created from them.
 pub fn scalar_from_storage(ctx: &Context, storage: ParamKey) -> Result<ParamKey, ParamError> {
-    let ty = storage.get(ctx).ty;
+    let ty = storage.ty(ctx);
     if bool_domain(ctx, ty) == Some(BoolDomain::Storage) {
         return image(ctx, BoolDomain::Storage, storage, None);
     }
@@ -321,30 +313,29 @@ pub fn apply(ctx: &Context, function: &str, args: Vec<ParamKey>, ty: TypeHandle)
         function: function.to_string(),
         args,
     };
-    Uniqued::new(ctx, ParamPayload { ty, node })
+    ParamNodeAttr::get(ctx, ty, node)
 }
 
 /// What a `Bool` or a `SIMD` created from its storage folds to, `None` for
 /// any other construction and for one that stays a struct value.
 fn created(ctx: &Context, storage: ParamKey, spelling: ParamKey) -> Option<ParamKey> {
-    let ty = spelling.get(ctx).ty;
-    let payload = storage.get(ctx);
+    let ty = spelling.ty(ctx);
     if bool_domain(ctx, ty) == Some(BoolDomain::Bool)
-        && bool_domain(ctx, payload.ty) == Some(BoolDomain::Storage)
+        && bool_domain(ctx, storage.ty(ctx)) == Some(BoolDomain::Storage)
     {
         return image(ctx, BoolDomain::Storage, storage, Some(spelling)).ok();
     }
     if let Some(scalar @ (IntDomain::Int | IntDomain::UInt)) = int_domain(ctx, ty)
-        && int_domain(ctx, payload.ty) == scalar.storage()
+        && int_domain(ctx, storage.ty(ctx)) == scalar.storage()
         && let Ok(created) = create(ctx, scalar, storage, Some(spelling))
     {
         return Some(created);
     }
     vector(ctx, ty)?;
-    match &payload.node {
-        PayloadNode::Op { op, operands } => lane_operator(ctx, op.0, operands)
-            .filter(|vector| order::same_type(ctx, vector.get(ctx).ty, ty)),
-        PayloadNode::Constant(value) => constant_of(ctx, value.clone()).ok(),
+    match storage.node(ctx) {
+        Some(PayloadNode::Op { op, operands }) => lane_operator(ctx, op.0, operands)
+            .filter(|vector| order::same_type(ctx, vector.ty(ctx), ty)),
+        Some(PayloadNode::Constant(value)) => constant_of(ctx, value.clone()).ok(),
         _ => None,
     }
 }
@@ -365,8 +356,8 @@ fn lane_operator(ctx: &Context, op: ParamOp, operands: &[ParamKey]) -> Option<Pa
 /// The one value every field of a construction reads its own field of, in
 /// order: the construction is that value.
 fn own_fields_base(ctx: &Context, fields: &[PayloadField]) -> Option<ParamKey> {
-    let mut bases = fields.iter().map(|field| match &field.value.get(ctx).node {
-        PayloadNode::Field { base, name } if *name == field.name => Some(*base),
+    let mut bases = fields.iter().map(|field| match field.value.node(ctx) {
+        Some(PayloadNode::Field { base, name }) if *name == field.name => Some(*base),
         _ => None,
     });
     let first = bases.next()??;

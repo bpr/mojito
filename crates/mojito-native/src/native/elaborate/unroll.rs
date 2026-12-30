@@ -91,7 +91,7 @@ impl Instantiation<'_, '_, '_, '_> {
                 operation,
                 (outer_block, &result_types),
                 &operands,
-                (sequence.next_value.0, &iteration),
+                (sequence.next_value, &iteration),
             )?
             else {
                 return Ok(Flow::Ends);

@@ -104,7 +104,7 @@ pub(super) fn closed_argument_answering(
     propositions: Option<&PropositionAnswer<'_>>,
 ) -> Result<ParamKey, MonoError> {
     if let Some(applications) = &bindings.applications
-        && key.get(ctx).node.as_constant().is_none()
+        && key.value(ctx).is_none()
         && let Ok(folded) = folded(ctx, key, bindings, Reach::Keyed, propositions)
         && settled(ctx, folded).is_none()
         && is_closed_application(ctx, folded)
@@ -117,10 +117,10 @@ pub(super) fn closed_argument_answering(
     // `#kgen.param.decl.ref` with the bound attribute.
     let closed = folded(ctx, key, bindings, Reach::Substituted, propositions)?;
     let value = constant(ctx, closed, bindings)?;
-    if let PayloadNode::DeclRef(binder) = &key.get(ctx).node
+    if let Some(binder) = key.decl_ref(ctx)
         && let Ok(binder) = binder.reference()
         && let Some(binding) = bindings.values.get(&binder)
-        && binding.get(ctx).node.as_constant() == Some(&value)
+        && binding.value(ctx) == Some(&value)
     {
         return Ok(*binding);
     }
@@ -137,7 +137,7 @@ pub(super) fn folded(
     reach: Reach,
     propositions: Option<&PropositionAnswer<'_>>,
 ) -> Result<ParamKey, MonoError> {
-    if key.get(ctx).node.as_constant().is_some() {
+    if key.value(ctx).is_some() {
         return Ok(key);
     }
     let evaluated = |key, asked| {
@@ -179,7 +179,7 @@ pub(super) enum Reach {
 /// The struct constant or the constant the folded parameter `key` is, `None`
 /// for one still open or applying a function.
 pub(super) fn settled(ctx: &Context, key: ParamKey) -> Option<PayloadValue> {
-    frozen(ctx, key).or_else(|| closed_value(ctx, key)?.get(ctx).node.as_constant().cloned())
+    frozen(ctx, key).or_else(|| closed_value(ctx, key)?.value(ctx).cloned())
 }
 
 /// The failure of a substitution the parameters error `error` stops.
@@ -420,18 +420,19 @@ pub(super) fn member_body(
 
 /// The type the parameter `key` names, closed or not; `None` for a value.
 pub(super) fn named_type(ctx: &Context, key: ParamKey) -> Option<TypeHandle> {
-    match &key.get(ctx).node {
-        PayloadNode::TypeShape(ty) | PayloadNode::Constant(PayloadValue::Type(ty)) => Some(*ty),
+    match key.node(ctx) {
+        Some(PayloadNode::TypeShape(ty) | PayloadNode::Constant(PayloadValue::Type(ty))) => {
+            Some(*ty)
+        }
         _ => None,
     }
 }
 
 /// Whether `key` applies a function `applications` lowers.
 fn applies_lowered(ctx: &Context, key: ParamKey, applications: &Applications) -> bool {
-    let node = &key.get(ctx).node;
-    matches!(node, PayloadNode::Apply { function, .. } if applications.lowers(function))
-        || node
-            .operands()
+    matches!(key.node(ctx), Some(PayloadNode::Apply { function, .. }) if applications.lowers(function))
+        || key
+            .operands(ctx)
             .iter()
             .any(|part| applies_lowered(ctx, *part, applications))
 }
@@ -456,7 +457,7 @@ impl InstanceContext<'_> {
         let Bindings { types, values, .. } = self.bindings;
         let mut evaluator = ParameterEvaluator::new();
         for (binder, value) in values {
-            let open = value.get(ctx).node.as_constant();
+            let open = value.value(ctx);
             if !open.is_some_and(|value| value_is_symbolic(ctx, value, false)) {
                 evaluator.set_decl_binding(&binder.id.owner, binder.id.slot as u64, *value);
             }
@@ -546,12 +547,12 @@ impl InstanceContext<'_> {
             let [list] = args else {
                 return Ok(None);
             };
-            let value = list.get(ctx).node.as_constant();
+            let value = list.value(ctx);
             if value.is_none_or(|value| value.iteration_elements().is_none()) {
                 return Ok(None);
             }
             let length = length(ctx, *list)?;
-            return Ok(length.get(ctx).node.as_constant().cloned());
+            return Ok(length.value(ctx).cloned());
         }
         let layout = self.bindings.layout.as_deref();
         if function == CURRENT_TARGET_FUNCTION {
@@ -579,8 +580,8 @@ impl InstanceContext<'_> {
         // which may be keyed by an application (`G[_current_target()]`).
         let args = args
             .iter()
-            .map(|arg| match arg.get(ctx).node {
-                PayloadNode::TypeShape(_) => closed_subject(ctx, *arg, self.bindings)
+            .map(|arg| match arg.node(ctx) {
+                Some(PayloadNode::TypeShape(_)) => closed_subject(ctx, *arg, self.bindings)
                     .and_then(|ty| elaborated_constant(ctx, PayloadValue::Type(ty))),
                 _ => frozen(ctx, *arg)
                     .and_then(|value| constant_of(ctx, value).ok())
@@ -603,7 +604,7 @@ impl InstanceContext<'_> {
         let [subject, target] = args else {
             return Ok(None);
         };
-        let Some(PayloadValue::KgenTarget(target)) = target.get(ctx).node.as_constant() else {
+        let Some(PayloadValue::KgenTarget(target)) = target.value(ctx) else {
             return Ok(None);
         };
         let Some(ty) = named_type(ctx, *subject) else {
@@ -622,18 +623,17 @@ impl InstanceContext<'_> {
     /// `#kgen.param.expr<rebind, x>` does. One whose types agree is its operand
     /// already.
     fn judge_rebind(&self, ctx: &Context, key: ParamKey) -> Result<(), ParamError> {
-        let payload = key.get(ctx);
-        let PayloadNode::Op {
+        let Some(PayloadNode::Op {
             op: PayloadOp(ParamOp::Rebind),
             operands,
-        } = &payload.node
+        }) = key.node(ctx)
         else {
             return Ok(());
         };
         let [_, operand] = operands.as_slice() else {
             return Ok(());
         };
-        let (input, result) = (operand.get(ctx).ty, payload.ty);
+        let (input, result) = (operand.ty(ctx), key.ty(ctx));
         let open = |ty| is_type(ctx, ty) || is_elaborated_parametric(ctx, ty);
         if open(input)
             || open(result)
@@ -709,9 +709,9 @@ impl ParameterEvaluationContext for InstanceContext<'_> {
 /// The closed type the parameter `subject` names at the instance; `None` for
 /// a value, and while the bindings leave the type symbolic.
 fn closed_subject(ctx: &Context, subject: ParamKey, bindings: &Bindings) -> Option<TypeHandle> {
-    let ty = match &subject.get(ctx).node {
-        PayloadNode::TypeShape(ty) => close_type(ctx, *ty, bindings).ok()?,
-        PayloadNode::Constant(PayloadValue::Type(ty)) => *ty,
+    let ty = match subject.node(ctx) {
+        Some(PayloadNode::TypeShape(ty)) => close_type(ctx, *ty, bindings).ok()?,
+        Some(PayloadNode::Constant(PayloadValue::Type(ty))) => *ty,
         _ => return None,
     };
     (!is_elaborated_parametric(ctx, ty)).then_some(ty)
@@ -726,7 +726,7 @@ fn member_argument(ctx: &Context, arg: ParamKey, bindings: &Bindings) -> Replace
         return Ok((!is_elaborated_parametric(ctx, ty)).then_some(PayloadTyArg::Ty(ty)));
     }
     // An origin binder's attribute erases from the instance.
-    if let PayloadNode::Origin(origin) = &arg.get(ctx).node {
+    if let Some(PayloadNode::Origin(origin)) = arg.node(ctx) {
         return Ok(Some(PayloadTyArg::Origin {
             origin: *origin,
             kind: mojito_dialect::types::PayloadOriginKind::Origin,
@@ -770,7 +770,7 @@ fn constant(ctx: &Context, key: ParamKey, bindings: &Bindings) -> Result<Payload
 /// or the operator that has no value over its operands.
 fn not_constant(ctx: &Context, key: ParamKey) -> ParamError {
     let named = || ParamError::NotConstant(source(ctx, key).to_string());
-    let PayloadNode::Op { op, operands } = &key.get(ctx).node else {
+    let Some(PayloadNode::Op { op, operands }) = key.node(ctx) else {
         return named();
     };
     let mut closed = Vec::with_capacity(operands.len());

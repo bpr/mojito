@@ -1,18 +1,18 @@
 builtin.module @main 
-  [mojito_artifact_version: mojito.artifact_version <7, 0>]
+  [mojito_artifact_version: mojito.artifact_version <8, 0>]
 {
   ^block1v1():
     lit.struct_decl () [] [builtin_sym_name: builtin.identifier Bool, mojito_symbol: builtin.string "Bool", params: builtin.type kgen.generator <[], kgen.none , <[] {}>, []>, canonicalTrait: builtin.type lit.trait <"Boolable", "Comparable", "Defaultable", "__module$std$builtin$enum$like$EnumLike", "Floatable", "Hashable", "ImplicitlyCopyable", "Intable", "TrivialRegisterPassable", "Writable">, convention: lit.type_convention <RegisterPassable>, mojito_struct_decl: mojito.struct_decl <"std.builtin.bool", [[Bool(true)], [Bool(true)], [Bool(true)], [Bool(true)], [Bool(true)], [Bool(true)], [Bool(true)], [Bool(true)], [Bool(true)], [Bool(true)]], [], [], false, [], [<"__ne__", 1>, <"__gt__", 1>, <"__le__", 1>, <"__ge__", 1>, <"write_to", 1>, <"write_repr_to", 1>], [], []>]: <() -> ()>
     {
       ^block2v1():
         lit.struct_field () [] [name: builtin.string "_mlir_value", type: builtin.type kgen.simd <Known(1), Known(bool)>]: <() -> ()>;
-        lit.alias_decl () [] [paramDecl: kgen.param_decl <<"Bool", 0, "MAX"> : lit.struct <"Bool" []>>, value: kgen.param_expr <lit.struct <"Bool" []> | Constant(Bool(true))>]: <() -> ()>;
-        lit.alias_decl () [] [paramDecl: kgen.param_decl <<"Bool", 1, "MIN"> : lit.struct <"Bool" []>>, value: kgen.param_expr <lit.struct <"Bool" []> | Constant(Bool(false))>]: <() -> ()>;
-        lit.alias_decl () [] [paramDecl: kgen.param_decl <<"Bool", 2, "__unsafe_is_trivially_copyable"> : lit.struct <"Bool" []>>, value: kgen.param_expr <lit.struct <"Bool" []> | Constant(Bool(true))>]: <() -> ()>;
-        lit.alias_decl () [] [paramDecl: kgen.param_decl <<"Bool", 3, "__unsafe_is_trivially_deinitable"> : lit.struct <"Bool" []>>, value: kgen.param_expr <lit.struct <"Bool" []> | Constant(Bool(true))>]: <() -> ()>;
-        lit.alias_decl () [] [paramDecl: kgen.param_decl <<"Bool", 4, "__unsafe_is_trivially_movable"> : lit.struct <"Bool" []>>, value: kgen.param_expr <lit.struct <"Bool" []> | Constant(Bool(true))>]: <() -> ()>;
-        lit.alias_decl () [] [paramDecl: kgen.param_decl <<"Bool", 5, "_enum_is_exhaustive"> : lit.struct <"Bool" []>>, value: kgen.param_expr <lit.struct <"Bool" []> | Constant(Bool(true))>]: <() -> ()>;
-        lit.alias_decl () [] [paramDecl: kgen.param_decl <<"Bool", 6, "_sum_case_names"> : mojito.meta_tuple <(kgen.string , kgen.string )>>, value: kgen.param_expr <mojito.meta_tuple <(kgen.string , kgen.string )> | Constant(Tuple[KgenString("False"), KgenString("True")])>]: <() -> ()>;
+        lit.alias_decl () [] [paramDecl: kgen.param_decl <<"Bool", 0, "MAX"> : lit.struct <"Bool" []>>, value: mojito.param <lit.struct <"Bool" []> | Constant(Bool(true))>]: <() -> ()>;
+        lit.alias_decl () [] [paramDecl: kgen.param_decl <<"Bool", 1, "MIN"> : lit.struct <"Bool" []>>, value: mojito.param <lit.struct <"Bool" []> | Constant(Bool(false))>]: <() -> ()>;
+        lit.alias_decl () [] [paramDecl: kgen.param_decl <<"Bool", 2, "__unsafe_is_trivially_copyable"> : lit.struct <"Bool" []>>, value: mojito.param <lit.struct <"Bool" []> | Constant(Bool(true))>]: <() -> ()>;
+        lit.alias_decl () [] [paramDecl: kgen.param_decl <<"Bool", 3, "__unsafe_is_trivially_deinitable"> : lit.struct <"Bool" []>>, value: mojito.param <lit.struct <"Bool" []> | Constant(Bool(true))>]: <() -> ()>;
+        lit.alias_decl () [] [paramDecl: kgen.param_decl <<"Bool", 4, "__unsafe_is_trivially_movable"> : lit.struct <"Bool" []>>, value: mojito.param <lit.struct <"Bool" []> | Constant(Bool(true))>]: <() -> ()>;
+        lit.alias_decl () [] [paramDecl: kgen.param_decl <<"Bool", 5, "_enum_is_exhaustive"> : lit.struct <"Bool" []>>, value: mojito.param <lit.struct <"Bool" []> | Constant(Bool(true))>]: <() -> ()>;
+        lit.alias_decl () [] [paramDecl: kgen.param_decl <<"Bool", 6, "_sum_case_names"> : mojito.meta_tuple <(kgen.string , kgen.string )>>, value: mojito.param <mojito.meta_tuple <(kgen.string , kgen.string )> | Constant(Tuple[KgenString("False"), KgenString("True")])>]: <() -> ()>;
         kgen.conformance () [] [traitSymbol: builtin.string "Copyable", constraint: mojito.conditions <[Bool(true)]>]: <() -> ()>
         {
           ^block3v1():
@@ -137,7 +137,7 @@ builtin.module @main
         s1_v1 = lit.var_decl () [] [mojito_var: mojito.var <"self", false>]: <() -> (lit.ref <lit.struct <"Pair" []>, Untracked(lit.origin <Known(true)>) : lit.origin <Known(true)>, Known(0)>)> !1;
         v2 = lit.ref_struct_ger (s0_v0) [] [field: builtin.string "a"]: <(lit.ref <lit.struct <"Pair" []>, Untracked(lit.origin <Known(true)>) : lit.origin <Known(true)>, Known(0)>) -> (lit.ref <kgen.simd <Known(1), Known(int)>, Untracked(lit.origin <Known(true)>) : lit.origin <Known(true)>, Known(0)>)>;
         r0_v3 = lit.ref_load (v2) [] [mojito_place: mojito.place <Some(lit.struct <"Pair" []>), Some(kgen.simd <Known(1), Known(int)>), Absent>]: <(lit.ref <kgen.simd <Known(1), Known(int)>, Untracked(lit.origin <Known(true)>) : lit.origin <Known(true)>, Known(0)>) -> (kgen.simd <Known(1), Known(int)>)> !2;
-        r1_v4 = kgen.param_constant () [] [value: kgen.param_expr <kgen.simd <Known(1), Known(int)> | Constant(Int(1))>]: <() -> (kgen.simd <Known(1), Known(int)>)> !3;
+        r1_v4 = kgen.param_constant () [] [value: mojito.param <kgen.simd <Known(1), Known(int)> | Constant(Int(1))>]: <() -> (kgen.simd <Known(1), Known(int)>)> !3;
         r2_v5 = pop.add (r0_v3, r1_v4) [] []: <(kgen.simd <Known(1), Known(int)>, kgen.simd <Known(1), Known(int)>) -> (kgen.simd <Known(1), Known(int)>)> !4;
         v6 = lit.ref_struct_ger (s1_v1) [] [field: builtin.string "a"]: <(lit.ref <lit.struct <"Pair" []>, Untracked(lit.origin <Known(true)>) : lit.origin <Known(true)>, Known(0)>) -> (lit.ref <kgen.simd <Known(1), Known(int)>, Untracked(lit.origin <Known(true)>) : lit.origin <Known(true)>, Known(0)>)>;
         lit.ref_store (r2_v5, v6) [] [mojito_place: mojito.place <Some(lit.struct <"Pair" []>), Some(kgen.simd <Known(1), Known(int)>), Absent>]: <(kgen.simd <Known(1), Known(int)>, lit.ref <kgen.simd <Known(1), Known(int)>, Untracked(lit.origin <Known(true)>) : lit.origin <Known(true)>, Known(0)>) -> ()>;
@@ -154,7 +154,7 @@ builtin.module @main
         s1_v12 = lit.var_decl () [] [mojito_var: mojito.var <"self", false>]: <() -> (lit.ref <lit.struct <"Pair" []>, Untracked(lit.origin <Known(true)>) : lit.origin <Known(true)>, Known(0)>)> !8;
         v13 = lit.ref_struct_ger (s0_v11) [] [field: builtin.string "a"]: <(lit.ref <lit.struct <"Pair" []>, Untracked(lit.origin <Known(true)>) : lit.origin <Known(true)>, Known(0)>) -> (lit.ref <kgen.simd <Known(1), Known(int)>, Untracked(lit.origin <Known(true)>) : lit.origin <Known(true)>, Known(0)>)>;
         r0_v14 = lit.ref_load (v13) [] [mojito_place: mojito.place <Some(lit.struct <"Pair" []>), Some(kgen.simd <Known(1), Known(int)>), Absent>]: <(lit.ref <kgen.simd <Known(1), Known(int)>, Untracked(lit.origin <Known(true)>) : lit.origin <Known(true)>, Known(0)>) -> (kgen.simd <Known(1), Known(int)>)> !9;
-        r1_v15 = kgen.param_constant () [] [value: kgen.param_expr <kgen.simd <Known(1), Known(int)> | Constant(Int(10))>]: <() -> (kgen.simd <Known(1), Known(int)>)> !10;
+        r1_v15 = kgen.param_constant () [] [value: mojito.param <kgen.simd <Known(1), Known(int)> | Constant(Int(10))>]: <() -> (kgen.simd <Known(1), Known(int)>)> !10;
         r2_v16 = pop.add (r0_v14, r1_v15) [] []: <(kgen.simd <Known(1), Known(int)>, kgen.simd <Known(1), Known(int)>) -> (kgen.simd <Known(1), Known(int)>)> !11;
         v17 = lit.ref_struct_ger (s1_v12) [] [field: builtin.string "a"]: <(lit.ref <lit.struct <"Pair" []>, Untracked(lit.origin <Known(true)>) : lit.origin <Known(true)>, Known(0)>) -> (lit.ref <kgen.simd <Known(1), Known(int)>, Untracked(lit.origin <Known(true)>) : lit.origin <Known(true)>, Known(0)>)>;
         lit.ref_store (r2_v16, v17) [] [mojito_place: mojito.place <Some(lit.struct <"Pair" []>), Some(kgen.simd <Known(1), Known(int)>), Absent>]: <(kgen.simd <Known(1), Known(int)>, lit.ref <kgen.simd <Known(1), Known(int)>, Untracked(lit.origin <Known(true)>) : lit.origin <Known(true)>, Known(0)>) -> ()>;
@@ -169,8 +169,8 @@ builtin.module @main
     {
       ^block27v1():
         s0_v22 = lit.var_decl () [] [mojito_var: mojito.var <"pair", false>]: <() -> (lit.ref <lit.struct <"Pair" []>, Untracked(lit.origin <Known(true)>) : lit.origin <Known(true)>, Known(0)>)> !14;
-        r0_v23 = kgen.param_constant () [] [value: kgen.param_expr <kgen.simd <Known(1), Known(int)> | Constant(Int(2))>]: <() -> (kgen.simd <Known(1), Known(int)>)> !15;
-        r1_v24 = kgen.param_constant () [] [value: kgen.param_expr <kgen.simd <Known(1), Known(int)> | Constant(Int(40))>]: <() -> (kgen.simd <Known(1), Known(int)>)> !16;
+        r0_v23 = kgen.param_constant () [] [value: mojito.param <kgen.simd <Known(1), Known(int)> | Constant(Int(2))>]: <() -> (kgen.simd <Known(1), Known(int)>)> !15;
+        r1_v24 = kgen.param_constant () [] [value: mojito.param <kgen.simd <Known(1), Known(int)> | Constant(Int(40))>]: <() -> (kgen.simd <Known(1), Known(int)>)> !16;
         r2_v25 = kgen.struct_create (r0_v23, r1_v24) [] []: <(kgen.simd <Known(1), Known(int)>, kgen.simd <Known(1), Known(int)>) -> (lit.struct <"Pair" []>)> !17;
         r3_v26 = mojito.value_copy (r2_v25) [] [mojito_constructor: kgen.func_symbol <"Pair.__copyinit__", [] : kgen.generator <[], kgen.func <builtin.function <(lit.struct <"Pair" []>) -> (lit.struct <"Pair" []>)>, <[Unspelled], <false, false>, <0, Default>>, <[<"other", PosOrKw, NotVararg, Absent>] {}>>, <[] {}>, []>>]: <(lit.struct <"Pair" []>) -> (lit.struct <"Pair" []>)> !18;
         r4_v27 = mojito.field_get (r3_v26) [] [field: builtin.string "a"]: <(lit.struct <"Pair" []>) -> (kgen.simd <Known(1), Known(int)>)> !19;
@@ -183,14 +183,14 @@ builtin.module @main
         r10_v33 = kgen.param_constant () [] [value: interp.uninitmem <kgen.simd <Known(1), Known(int)>>]: <() -> (kgen.simd <Known(1), Known(int)>)> !25;
         r11_v34 = pop.array_create (r10_v33, r0_v23, r0_v23) [] []: <(kgen.simd <Known(1), Known(int)>, kgen.simd <Known(1), Known(int)>, kgen.simd <Known(1), Known(int)>) -> (pop.array <Known(3), kgen.simd <Known(1), Known(int)>>)> !26;
         r12_v35 = kgen.call (r11_v34) [] [callee: kgen.func_symbol <"dup", [] : kgen.generator <[], kgen.func <builtin.function <(pop.array <Known(3), kgen.simd <Known(1), Known(int)>>) -> (pop.array <Known(3), kgen.simd <Known(1), Known(int)>>)>, <[Unspelled], <false, false>, <0, Default>>, <[<"a", PosOrKw, NotVararg, Absent>] {}>>, <[] {}>, []>>, mojito_call: mojito.call <Absent, Absent, []>]: <(pop.array <Known(3), kgen.simd <Known(1), Known(int)>>) -> (pop.array <Known(3), kgen.simd <Known(1), Known(int)>>)> !27;
-        r13_v36 = pop.array_replace (r1_v24, r12_v35) [] [index: kgen.param_expr <mojito.index  | Constant(Int(1))>]: <(kgen.simd <Known(1), Known(int)>, pop.array <Known(3), kgen.simd <Known(1), Known(int)>>) -> (pop.array <Known(3), kgen.simd <Known(1), Known(int)>>)> !28;
-        r14_v37 = pop.array_get (r13_v36) [] [index: kgen.param_expr <mojito.index  | Constant(Int(1))>]: <(pop.array <Known(3), kgen.simd <Known(1), Known(int)>>) -> (kgen.simd <Known(1), Known(int)>)> !29;
-        r15_v38 = pop.array_get (r13_v36) [] [index: kgen.param_expr <mojito.index  | Constant(Int(2))>]: <(pop.array <Known(3), kgen.simd <Known(1), Known(int)>>) -> (kgen.simd <Known(1), Known(int)>)> !30;
+        r13_v36 = pop.array_replace (r1_v24, r12_v35) [] [index: mojito.param <mojito.index  | Constant(Int(1))>]: <(kgen.simd <Known(1), Known(int)>, pop.array <Known(3), kgen.simd <Known(1), Known(int)>>) -> (pop.array <Known(3), kgen.simd <Known(1), Known(int)>>)> !28;
+        r14_v37 = pop.array_get (r13_v36) [] [index: mojito.param <mojito.index  | Constant(Int(1))>]: <(pop.array <Known(3), kgen.simd <Known(1), Known(int)>>) -> (kgen.simd <Known(1), Known(int)>)> !29;
+        r15_v38 = pop.array_get (r13_v36) [] [index: mojito.param <mojito.index  | Constant(Int(2))>]: <(pop.array <Known(3), kgen.simd <Known(1), Known(int)>>) -> (kgen.simd <Known(1), Known(int)>)> !30;
         r16_v39 = pop.array_repeat (r1_v24) [] []: <(kgen.simd <Known(1), Known(int)>) -> (pop.array <Known(2), kgen.simd <Known(1), Known(int)>>)> !31;
-        r17_v40 = pop.array_get (r16_v39) [] [index: kgen.param_expr <mojito.index  | Constant(Int(1))>]: <(pop.array <Known(2), kgen.simd <Known(1), Known(int)>>) -> (kgen.simd <Known(1), Known(int)>)> !32;
+        r17_v40 = pop.array_get (r16_v39) [] [index: mojito.param <mojito.index  | Constant(Int(1))>]: <(pop.array <Known(2), kgen.simd <Known(1), Known(int)>>) -> (kgen.simd <Known(1), Known(int)>)> !32;
         r18_v41 = kgen.variant_create (r2_v25) [] [index: builtin.integer <1: i64>, mojito_constructor: kgen.func_symbol <"Pair.__moveinit__", [] : kgen.generator <[], kgen.func <builtin.function <(lit.struct <"Pair" []>) -> (lit.struct <"Pair" []>)>, <[DeinitMem], <false, false>, <0, Default>>, <[<"take", PosOrKw, NotVararg, Absent>] {}>>, <[] {}>, []>>]: <(lit.struct <"Pair" []>) -> (kgen.variant <kgen.simd <Known(1), Known(int)>, lit.struct <"Pair" []>>)> !33;
         r19_v42 = kgen.variant_is (r18_v41) [] [index: builtin.integer <1: i64>]: <(kgen.variant <kgen.simd <Known(1), Known(int)>, lit.struct <"Pair" []>>) -> (lit.struct <"Bool" []>)> !34;
-        r20_v43 = mojito.variant_tag (r18_v41) [] []: <(kgen.variant <kgen.simd <Known(1), Known(int)>, lit.struct <"Pair" []>>) -> (lit.struct <"SIMD" [Val(<lit.struct <"DType" []> | Constant(Struct<"DType" ["_mlir_value": Dtype(int)]>)>), Val(<lit.struct <"SIMDLength" []> | Constant(Struct<"SIMDLength" ["_mlir_value": Index(1)]>)>)]>)> !35;
+        r20_v43 = mojito.variant_tag (r18_v41) [] []: <(kgen.variant <kgen.simd <Known(1), Known(int)>, lit.struct <"Pair" []>>) -> (lit.struct <"SIMD" [Val(mojito.param <lit.struct <"DType" []> | Constant(Struct<"DType" ["_mlir_value": Dtype(int)]>)>), Val(mojito.param <lit.struct <"SIMDLength" []> | Constant(Struct<"SIMDLength" ["_mlir_value": Index(1)]>)>)]>)> !35;
         r21_v44 = kgen.variant_get (r18_v41) [] [index: builtin.integer <1: i64>]: <(kgen.variant <kgen.simd <Known(1), Known(int)>, lit.struct <"Pair" []>>) -> (lit.struct <"Pair" []>)> !36;
         r22_v45 = mojito.field_get (r21_v44) [] [field: builtin.string "b"]: <(lit.struct <"Pair" []>) -> (kgen.simd <Known(1), Known(int)>)> !37;
         r23_v46 = mojito.value_copy (r18_v41) [] []: <(kgen.variant <kgen.simd <Known(1), Known(int)>, lit.struct <"Pair" []>>) -> (kgen.variant <kgen.simd <Known(1), Known(int)>, lit.struct <"Pair" []>>)> !38;
@@ -202,7 +202,7 @@ builtin.module @main
         r29_v52 = kgen.variant_create (r1_v24) [] [index: builtin.integer <0: i64>]: <(kgen.simd <Known(1), Known(int)>) -> (kgen.variant <kgen.simd <Known(1), Known(int)>, lit.struct <"Pair" []>>)> !44;
         r30_v53 = kgen.variant_is (r29_v52) [] [index: builtin.integer <1: i64>]: <(kgen.variant <kgen.simd <Known(1), Known(int)>, lit.struct <"Pair" []>>) -> (lit.struct <"Bool" []>)> !45;
         r31_v54 = kgen.variant_get (r29_v52) [] [index: builtin.integer <0: i64>]: <(kgen.variant <kgen.simd <Known(1), Known(int)>, lit.struct <"Pair" []>>) -> (kgen.simd <Known(1), Known(int)>)> !46;
-        r32_v55 = kgen.param_constant () [] [value: kgen.param_expr <kgen.simd <Known(1), Known(int)> | Constant(Int(0))>]: <() -> (kgen.simd <Known(1), Known(int)>)> !47;
+        r32_v55 = kgen.param_constant () [] [value: mojito.param <kgen.simd <Known(1), Known(int)> | Constant(Int(0))>]: <() -> (kgen.simd <Known(1), Known(int)>)> !47;
         r33_v56 = mojito.field_get (r19_v42) [] [field: builtin.string "_mlir_value"]: <(lit.struct <"Bool" []>) -> (kgen.simd <Known(1), Known(bool)>)> !48;
         r34_v57 = mojito.field_get (r30_v53) [] [field: builtin.string "_mlir_value"]: <(lit.struct <"Bool" []>) -> (kgen.simd <Known(1), Known(bool)>)> !49;
         r35_v58 = pop.select (r33_v56, r1_v24, r32_v55) [] []: <(kgen.simd <Known(1), Known(bool)>, kgen.simd <Known(1), Known(int)>, kgen.simd <Known(1), Known(int)>) -> (kgen.simd <Known(1), Known(int)>)> !50;
@@ -218,9 +218,9 @@ builtin.module @main
         r45_v68 = pop.add (r44_v67, r35_v58) [] []: <(kgen.simd <Known(1), Known(int)>, kgen.simd <Known(1), Known(int)>) -> (kgen.simd <Known(1), Known(int)>)> !60;
         r46_v69 = pop.add (r45_v68, r36_v59) [] []: <(kgen.simd <Known(1), Known(int)>, kgen.simd <Known(1), Known(int)>) -> (kgen.simd <Known(1), Known(int)>)> !61;
         r47_v70 = pop.add (r46_v69, r31_v54) [] []: <(kgen.simd <Known(1), Known(int)>, kgen.simd <Known(1), Known(int)>) -> (kgen.simd <Known(1), Known(int)>)> !62;
-        r48_v71 = kgen.param_constant () [] [value: kgen.param_expr <kgen.simd <Known(1), Known(int)> | Constant(Int(310))>]: <() -> (kgen.simd <Known(1), Known(int)>)> !63;
+        r48_v71 = kgen.param_constant () [] [value: mojito.param <kgen.simd <Known(1), Known(int)> | Constant(Int(310))>]: <() -> (kgen.simd <Known(1), Known(int)>)> !63;
         r49_v72 = pop.sub (r47_v70, r48_v71) [] []: <(kgen.simd <Known(1), Known(int)>, kgen.simd <Known(1), Known(int)>) -> (kgen.simd <Known(1), Known(int)>)> !64;
-        r50_v73 = kgen.param_constant () [] [value: kgen.param_expr <kgen.simd <Known(1), Known(int)> | Constant(Int(1))>]: <() -> (kgen.simd <Known(1), Known(int)>)> !65;
+        r50_v73 = kgen.param_constant () [] [value: mojito.param <kgen.simd <Known(1), Known(int)> | Constant(Int(1))>]: <() -> (kgen.simd <Known(1), Known(int)>)> !65;
         r51_v74 = pop.floordiv (r50_v73, r49_v72) [] []: <(kgen.simd <Known(1), Known(int)>, kgen.simd <Known(1), Known(int)>) -> (kgen.simd <Known(1), Known(int)>)> !66;
         hlcf.return r51_v74
     };
@@ -228,7 +228,7 @@ builtin.module @main
     {
       ^block28v1(s0_v75: lit.ref <kgen.struct <(kgen.simd <Known(1), Known(int)>, kgen.simd <Known(1), Known(int)>)>, Untracked(lit.origin <Known(true)>) : lit.origin <Known(true)>, Known(0)>) !67:
         r0_v76 = lit.ref_load (s0_v75) [] [mojito_var_use: mojito.var_use <Copy, Absent>]: <(lit.ref <kgen.struct <(kgen.simd <Known(1), Known(int)>, kgen.simd <Known(1), Known(int)>)>, Untracked(lit.origin <Known(true)>) : lit.origin <Known(true)>, Known(0)>) -> (kgen.struct <(kgen.simd <Known(1), Known(int)>, kgen.simd <Known(1), Known(int)>)>)> !68;
-        r1_v77 = kgen.struct_extract (r0_v76) [] [index: kgen.param_expr <mojito.index  | Constant(Int(1))>]: <(kgen.struct <(kgen.simd <Known(1), Known(int)>, kgen.simd <Known(1), Known(int)>)>) -> (kgen.simd <Known(1), Known(int)>)> !69;
+        r1_v77 = kgen.struct_extract (r0_v76) [] [index: mojito.param <mojito.index  | Constant(Int(1))>]: <(kgen.struct <(kgen.simd <Known(1), Known(int)>, kgen.simd <Known(1), Known(int)>)>) -> (kgen.simd <Known(1), Known(int)>)> !69;
         hlcf.return r1_v77
     };
     kgen.generator () [] [builtin_sym_name: builtin.identifier dup, mojito_symbol: builtin.string "dup", funcTypeGenerator: builtin.type kgen.generator <[], kgen.func <builtin.function <(pop.array <Known(3), kgen.simd <Known(1), Known(int)>>) -> (pop.array <Known(3), kgen.simd <Known(1), Known(int)>>)>, <[Unspelled], <false, false>, <0, Default>>, <[<"a", PosOrKw, NotVararg, Absent>] {}>>, <[] {}>, []>, inlineLevel: builtin.integer <4: i32>, functionType: builtin.type builtin.function <(lit.ref <pop.array <Known(3), kgen.simd <Known(1), Known(int)>>, Untracked(lit.origin <Known(true)>) : lit.origin <Known(true)>, Known(0)>) -> (pop.array <Known(3), kgen.simd <Known(1), Known(int)>>)>, mojito_slots: mojito.slots <[<"a", false>]>, mojito_body: mojito.body <Absent, [], [], [], []>, mojito_fn_decl: mojito.fn_decl <false, false, Absent, kgen.generator <[], kgen.none , <[] {}>, []>>]: <() -> ()>

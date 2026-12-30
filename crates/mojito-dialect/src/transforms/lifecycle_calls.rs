@@ -48,7 +48,7 @@ use crate::fold::materialize_constant;
 use crate::kgen::call::{CallOp, CallOpInterface, CallParamOp, FuncSymbolAttr, RaiseEdgeInterface};
 use crate::kgen::constant::ParamConstantOp;
 use crate::kgen::module::KgenModule;
-use crate::kgen::param::ParamAttr;
+use crate::kgen::param::ParamKey;
 use crate::kgen::param::order::same_lowered;
 use crate::kgen::param::value::PayloadValue;
 use crate::kgen::pog::{OptionalNumber, OptionalType};
@@ -185,7 +185,7 @@ pub fn fold_destroy_witness(
     };
     let int = named_types::int(ctx);
     let mut made = Vec::new();
-    let zero = ParamAttr::constant(ctx, int, PayloadValue::Int(0));
+    let zero = ParamKey::constant(ctx, int, PayloadValue::Int(0));
     materialize_constant(ctx, zero.into(), &mut |_, op| made.push(op))?;
     let [constant] = made[..] else {
         return pliron::input_err_noloc!("an `Int` constant made of several ops");
@@ -290,7 +290,7 @@ pub fn lower_destroy(
                 drop
             });
             let mut made = Vec::new();
-            let none = ParamAttr::constant(ctx, result.get_type(ctx), PayloadValue::None);
+            let none = ParamKey::constant(ctx, result.get_type(ctx), PayloadValue::None);
             materialize_constant(ctx, none.into(), &mut |_, op| {
                 made.push(op);
             })?;

@@ -26,11 +26,12 @@ use crate::kgen::param::list::{known_types, lane_count};
 use crate::kgen::param::operator::closed_value;
 use crate::kgen::param::scalar::integer_value;
 use crate::kgen::param::struct_value::field;
-use crate::kgen::param::value::{PayloadValue, constant, constant_of, hole, spelled_value};
-use crate::kgen::param::{ParamKey, PayloadHole, PayloadNode};
+use crate::kgen::param::value::{PayloadValue, constant, constant_of, spelled_value};
+use crate::kgen::param::{ParamKey, PayloadNode};
 use crate::kgen::parameter_replacer::is_pack_value;
 use crate::kgen::types::{SimdDtypeSlot, SimdWidthSlot};
 use crate::library_names::{ADDRESS_SPACE_VALUE_FIELD, binds_pack_elementwise};
+use crate::mojito::param::{HoleAttr, PayloadHole};
 use crate::named_types;
 use crate::pop::memory::PointerStruct;
 use crate::types::{PayloadAddressSpace, PayloadDtype, PayloadOriginKind, PayloadTyArg, dyn_cast};
@@ -90,13 +91,13 @@ impl PayloadAddressSpace {
     /// which the initializer's space solves.
     pub fn inferred(ctx: &Context) -> Self {
         let ty = named_types::address_space(ctx);
-        Self::Expr(hole(ctx, PayloadHole::Unbound, ty))
+        Self::Expr(HoleAttr::get(ctx, PayloadHole::Unbound, ty))
     }
 
     /// Whether this is the [`Self::inferred`] wildcard.
     pub fn is_inferred(&self, ctx: &Context) -> bool {
         matches!(self, Self::Expr(space)
-            if matches!(space.get(ctx).node, PayloadNode::Hole { .. }))
+            if space.isa::<HoleAttr>(ctx))
     }
 }
 
@@ -175,13 +176,12 @@ pub fn address_space_key(ctx: &Context, space: &PayloadAddressSpace) -> ParamKey
 
 /// The slot holding the `DType` value `dtype`, known once it is constant.
 pub fn dtype_slot(ctx: &Context, dtype: ParamKey) -> Result<SimdDtypeSlot, ParamError> {
-    let payload = dtype.get(ctx);
     let mismatch = |found| ParamError::TypeMismatch {
         operation: format!("{} element type", LangItem::Simd.name()),
         expected: LangItem::DType.name().to_string(),
         found,
     };
-    match payload.node.as_constant() {
+    match dtype.value(ctx) {
         Some(value) => dtype_of_value(value)
             .map(|dtype| SimdDtypeSlot::Known(PayloadDtype(dtype)))
             .ok_or_else(|| mismatch(spelled_value(ctx, value))),
@@ -192,7 +192,7 @@ pub fn dtype_slot(ctx: &Context, dtype: ParamKey) -> Result<SimdDtypeSlot, Param
 /// The slot holding the `SIMDLength` value `length`, known once its lane
 /// count is closed.
 pub fn width_slot(ctx: &Context, length: ParamKey) -> Result<SimdWidthSlot, ParamError> {
-    let ty = length.get(ctx).ty;
+    let ty = length.ty(ctx);
     if !is_simd_length(ctx, ty) {
         return Err(ParamError::TypeMismatch {
             operation: format!("{} width", LangItem::Simd.name()),
@@ -210,7 +210,7 @@ pub fn address_space_slot(
     ctx: &Context,
     space: ParamKey,
 ) -> Result<PayloadAddressSpace, ParamError> {
-    let ty = space.get(ctx).ty;
+    let ty = space.ty(ctx);
     if !is_struct(ctx, ty, LangItem::AddressSpace) {
         return Err(ParamError::TypeMismatch {
             operation: "pointer address space".to_string(),
@@ -233,7 +233,7 @@ pub fn address_space_slot(
 /// (`4 // 2`) among them.
 pub fn known_count(ctx: &Context, count: ParamKey) -> Option<i64> {
     let closed = closed_value(ctx, count)?;
-    integer_value(closed.get(ctx).node.as_constant()?)?.to_i64()
+    integer_value(closed.value(ctx)?)?.to_i64()
 }
 
 /// The arguments of `SIMD[dtype, length]`, each known slot the constant its
@@ -242,8 +242,8 @@ fn vector_arguments(ctx: &Context, args: &[PayloadTyArg]) -> Option<Vec<PayloadT
     let [PayloadTyArg::Val(dtype), PayloadTyArg::Val(length)] = args else {
         return None;
     };
-    let symbolic = dtype.get(ctx).node.as_constant().is_none();
-    if symbolic && !is_struct(ctx, dtype.get(ctx).ty, LangItem::DType) {
+    let symbolic = dtype.value(ctx).is_none();
+    if symbolic && !is_struct(ctx, dtype.ty(ctx), LangItem::DType) {
         return None;
     }
     let dtype = match dtype_slot(ctx, *dtype).ok()? {
@@ -290,7 +290,7 @@ fn literal_argument(
     let [PayloadTyArg::Val(slot)] = args else {
         return None;
     };
-    let PayloadNode::Constant(value) = &slot.get(ctx).node else {
+    let Some(PayloadNode::Constant(value)) = slot.node(ctx) else {
         return None;
     };
     let literal = match value {

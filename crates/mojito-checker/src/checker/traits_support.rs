@@ -6,10 +6,10 @@ use super::overload_support::explicit_parameter_names;
 use super::*;
 use mojito_checked::ast_type::{AstType, SignatureTypes, SpelledArgument, SpelledContract};
 use mojito_dialect::kgen::constraint::map_operands;
+use mojito_dialect::kgen::param::attrs::ParamDeclRefAttr;
 use mojito_dialect::kgen::param::boolean::mutability_read;
 use mojito_dialect::kgen::param::generator::same_signature as declares_same_signature;
-use mojito_dialect::kgen::param::value::decl_ref;
-use mojito_dialect::kgen::param::{ParamPayload, PayloadBinder, PayloadNode, order, scalar};
+use mojito_dialect::kgen::param::{PayloadBinder, order, scalar};
 use mojito_dialect::kgen::parameter_evaluator::ParameterEvaluator;
 use mojito_dialect::lit::origin::{
     OriginParamId, PayloadSeg, TypedOrigin, binder_origin, root_and_path, substitute_implicit,
@@ -500,7 +500,8 @@ fn canonical_own_binder_reads(ctx: &Context, method: &MethodSig) -> MethodSig {
     let params = DeclaredParams::new(ctx, &params);
     for (slot, param) in params.params().iter().enumerate() {
         if param.is_mutability {
-            let read = decl_ref(ctx, canonical_mutability(slot), param.read(ctx).get(ctx).ty);
+            let read =
+                ParamDeclRefAttr::get(ctx, canonical_mutability(slot), param.read(ctx).ty(ctx));
             let (owner, own) = param.id();
             canonical.set_decl_binding(owner, own, read);
             renames = true;
@@ -533,11 +534,8 @@ fn canonical_binder_refs(ctx: &Context, params: &DeclaredParams<'_>) -> SolvedVa
     for (slot, param) in (0u64..).zip(params.arguments_params()) {
         // Its type may read the binders before it (`n: StringLiteral[value]`).
         let ty = renamed.rebound_type(ctx, AstType(param.value_type(ctx))).0;
-        let node = PayloadNode::DeclRef(positional_binder(slot));
-        renamed.bind(
-            param.param_id(),
-            Uniqued::new(ctx, ParamPayload { ty, node }),
-        );
+        let read = ParamDeclRefAttr::get(ctx, positional_binder(slot), ty);
+        renamed.bind(param.param_id(), read);
     }
     renamed
 }

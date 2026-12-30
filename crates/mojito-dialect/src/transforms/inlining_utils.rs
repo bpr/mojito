@@ -118,7 +118,7 @@ use crate::kgen::call::{CallOp, CallOpInterface, RaiseEdgeInterface};
 use crate::kgen::comptime::{ATTR_KEY_MOJITO_SPLICED, ParamAssertOp};
 use crate::kgen::constant::Constant;
 use crate::kgen::constant::SourceLocOp;
-use crate::kgen::param::ParamAttr;
+use crate::kgen::param::ParamKey;
 use crate::kgen::param::order::same_type;
 use crate::kgen::param::value::PayloadValue;
 use crate::kgen::types::{NoneType, PointerType};
@@ -684,7 +684,7 @@ impl<'a> Splice<'a> {
                 Returned::None => {
                     let span = at.value_span(ctx, value);
                     let mut made = Vec::new();
-                    let none = ParamAttr::constant(ctx, value.get_type(ctx), PayloadValue::None);
+                    let none = ParamKey::constant(ctx, value.get_type(ctx), PayloadValue::None);
                     let none = materialize_constant(ctx, none.into(), &mut |_, op| made.push(op))?;
                     for op in made {
                         at.place(ctx, op, vec![span.clone()]);
@@ -1801,5 +1801,5 @@ fn enclosing_function(ctx: &Context, op: Ptr<Operation>) -> Option<Ptr<Operation
 
 /// The `Bool` constant `raised` of the error flag's type `ty`.
 fn flag_constant(ctx: &Context, ty: TypeHandle, raised: bool) -> Constant {
-    ParamAttr::constant(ctx, ty, PayloadValue::Bool(raised)).into()
+    ParamKey::constant(ctx, ty, PayloadValue::Bool(raised)).into()
 }

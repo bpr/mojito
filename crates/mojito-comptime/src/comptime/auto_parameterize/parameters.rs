@@ -476,7 +476,7 @@ fn type_spelling(ctx: &Context, ty: TypeHandle, span: Span) -> Option<Expr> {
                     PayloadTyArg::Ty(ty) => type_spelling(ctx, *ty, span),
                     PayloadTyArg::Val(key) => match read_binder(ctx, *key) {
                         Some(binder) => Some(named(&binder.name, span)),
-                        None => value_expr(ctx, key.get(ctx).node.as_constant()?, span),
+                        None => value_expr(ctx, key.value(ctx)?, span),
                     },
                     PayloadTyArg::Origin { .. } => None,
                 };

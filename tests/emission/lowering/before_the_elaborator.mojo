@@ -19,7 +19,7 @@ def bump[T: Copyable](mut x: T):
 # A `field_ref` at a parameter index is a `kgen.struct_gep` at that parameter.
 # CHECK-LABEL: kgen.generator {{.*}}mojito_symbol: builtin.string "total"
 # CHECK-NOT: lit.var_decl
-# CHECK: kgen.struct_gep ({{.*}}) [] [index: kgen.param_expr <{{.*}}$comptime_for@
+# CHECK: kgen.struct_gep ({{.*}}) [] [index: mojito.param <{{.*}}$comptime_for@
 # CHECK-NOT: lit.var_decl
 def total[T: AnyType](x: T) -> Int:
     comptime r = reflect[T]
@@ -90,7 +90,7 @@ def first_of[*Ts: Writable & Movable](other: Tuple[*Ts]) -> String:
 
 # CHECK-LABEL: kgen.generator {{.*}}mojito_symbol: builtin.string "pack_elements"
 # CHECK-NOT: lit.var_decl
-# CHECK: kgen.struct_gep ({{.*}}) [] [index: kgen.param_expr <{{.*}}$comptime_for@std/builtin/tuple.mojo
+# CHECK: kgen.struct_gep ({{.*}}) [] [index: mojito.param <{{.*}}$comptime_for@std/builtin/tuple.mojo
 # CHECK-NOT: lit.var_decl
 def pack_elements():
     var t: Tuple[Int, Bool] = (7, True)
@@ -165,7 +165,7 @@ def ask(prompt: String) raises -> String:
 # A union payload at a parameter index is a `pop.variant_bitcast` at it.
 # CHECK-LABEL: kgen.generator {{.*}}mojito_symbol: builtin.string "Token._unsafe_get_union_payload"
 # CHECK-NOT: lit.var_decl
-# CHECK: pop.variant_bitcast ({{.*}}) [] [index: kgen.param_expr <{{.*}}DeclRef(<"Token._unsafe_get_union_payload",
+# CHECK: pop.variant_bitcast ({{.*}}) [] [index: kgen.param_decl_ref <"Token._unsafe_get_union_payload",
 union Token(Copyable):
     case eof()
     case integer(Int)

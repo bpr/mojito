@@ -10,9 +10,10 @@ use super::{AtomicCmpxchgOp, AtomicRmwOp, ConstantAttr, Ordering};
 use crate::effects::Effects;
 use crate::effects::tests::case_declares;
 use crate::kgen::constant::Constant;
+use crate::kgen::param::PayloadBinder;
+use crate::kgen::param::attrs::ParamDeclRefAttr;
 use crate::kgen::param::binder::{ParamId, ParamRef};
-use crate::kgen::param::value::{PayloadValue, decl_ref};
-use crate::kgen::param::{ParamAttr, PayloadBinder};
+use crate::kgen::param::value::PayloadValue;
 use crate::kgen::types::DeferredType;
 use crate::mlir::AtomicOrdering;
 use crate::print::tests::verifier_case;
@@ -42,12 +43,12 @@ fn an_ordering_is_its_attribute_or_its_expression() {
         id: ParamId::new("f", 0),
         name: "ordering".into(),
     };
-    let template = decl_ref(&ctx, PayloadBinder::from_ref(&binder), deferred);
+    let template = ParamDeclRefAttr::get(&ctx, PayloadBinder::from_ref(&binder), deferred);
     let ordering = Ordering::of(&ctx, &Constant::of_param(&ctx, template, deferred));
     let Ordering::Constant(constant) = ordering else {
         panic!("a template's ordering is no closed one");
     };
-    assert_eq!(constant.value, ConstantAttr::Param(ParamAttr(template)));
+    assert_eq!(constant.value, ConstantAttr::Param(template));
 }
 
 /// LLVM's verifier refuses these orderings, not the op's: an rmw that is

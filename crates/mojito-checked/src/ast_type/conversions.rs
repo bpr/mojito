@@ -5,13 +5,14 @@
 use mojito_ast::ast::Dtype;
 use mojito_dialect::call_contract::{reference_contracts, value_types};
 use mojito_dialect::kgen::func::PayloadConvention;
+use mojito_dialect::kgen::param::ParamKey;
+use mojito_dialect::kgen::param::attrs::UnknownAttr;
 use mojito_dialect::kgen::param::generator::{
     contract_identity, declared_type, same_signature, yielded,
 };
 use mojito_dialect::kgen::param::order::{
     same, same_argument, same_constraint, same_origin, same_type,
 };
-use mojito_dialect::kgen::param::{ParamKey, PayloadNode};
 use mojito_dialect::kgen::pog::{PogDefault, PogMetadata, VariadicKind};
 use mojito_dialect::kgen::types::{
     FuncType, GeneratorType, NeverType, NoneType, ParamType, ParamTypeBody, PointerType,
@@ -22,6 +23,7 @@ use mojito_dialect::lit::signature::PayloadEnvironment;
 use mojito_dialect::lit::types::{RefPackType, RefType, StructType};
 use mojito_dialect::mangling;
 use mojito_dialect::mojito::ComptimeListType;
+use mojito_dialect::mojito::param::HoleAttr;
 use mojito_dialect::type_facts::{environment_coerces, same_space};
 use mojito_dialect::types::{PayloadDtype, PayloadOriginKind, PayloadTyArg};
 use pliron::context::Context;
@@ -281,7 +283,7 @@ impl AstType {
 /// Whether `vector` leaves its width for its value to infer.
 pub(super) fn infers_width(ctx: &Context, vector: &SimdType) -> bool {
     matches!(&vector.width, SimdWidthSlot::Expr(width)
-        if matches!(width.get(ctx).node, PayloadNode::Hole { .. }))
+        if width.isa::<HoleAttr>(ctx))
 }
 
 /// A function type's inputs by what each is.
@@ -424,7 +426,7 @@ fn arguments_coerce(
     origins: fn(&Context, OriginKey, OriginKey) -> bool,
 ) -> bool {
     // An unsolved `mut=` slot agrees with any: the origin beside it decides.
-    let unsolved = |key: &ParamKey| matches!(key.get(ctx).node, PayloadNode::Unsolved);
+    let unsolved = |key: &ParamKey| key.isa::<UnknownAttr>(ctx);
     from.len() == to.len()
         && from.iter().zip(to).all(|pair| match pair {
             // A function type's argument list is part of its identity, which

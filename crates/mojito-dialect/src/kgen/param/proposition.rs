@@ -6,12 +6,12 @@
 //! does nothing.
 
 use pliron::context::Context;
-use pliron::uniqued_any::Uniqued;
 
 use super::boolean::{bool_constant, domain_type};
 use super::domain::{BoolDomain, is_type, spelled};
 use super::error::ParamError;
-use super::{ParamKey, ParamPayload, PayloadNode, TrivialLifecycle, order};
+use super::{ParamKey, PayloadNode, TrivialLifecycle, order};
+use crate::mojito::param::ParamNodeAttr;
 
 /// Whether `left` and `right` are one parameter value, a `Bool`. Two
 /// constants compare by value, whatever types them. This is not the numeric
@@ -21,7 +21,7 @@ pub fn identical(ctx: &Context, left: ParamKey, right: ParamKey) -> ParamKey {
     if order::same(ctx, left, right) {
         return decided(true);
     }
-    let constant = |key: ParamKey| key.get(ctx).node.as_constant();
+    let constant = |key: ParamKey| key.value(ctx);
     if let (Some(left), Some(right)) = (constant(left), constant(right)) {
         return decided(order::same_value(ctx, left, right));
     }
@@ -60,11 +60,11 @@ pub fn trivial(
 
 fn proposition(ctx: &Context, node: PayloadNode) -> ParamKey {
     let ty = domain_type(ctx, BoolDomain::Bool);
-    Uniqued::new(ctx, ParamPayload { ty, node })
+    ParamNodeAttr::get(ctx, ty, node)
 }
 
 fn require_type(ctx: &Context, operation: &str, subject: ParamKey) -> Result<(), ParamError> {
-    let ty = subject.get(ctx).ty;
+    let ty = subject.ty(ctx);
     if is_type(ctx, ty) {
         Ok(())
     } else {

@@ -547,9 +547,9 @@ impl<'b> InstanceTypes<'b> {
                 }
                 // A raw `x_is_mut`'s binding fills the `Bool` slot as the
                 // `Bool` it creates.
-                if let PayloadNode::DeclRef(binder) = &key.get(ctx).node {
+                if let Some(binder) = key.decl_ref(ctx) {
                     let bound = *self.bindings.values.get(&binder.reference().ok()?)?;
-                    let bound = bool_at(ctx, bound, key.get(ctx).ty).unwrap_or(bound);
+                    let bound = bool_at(ctx, bound, key.ty(ctx)).unwrap_or(bound);
                     return Some(PayloadTyArg::Val(bound));
                 }
                 self.closed_argument(ctx, *key).ok().map(PayloadTyArg::Val)
@@ -640,14 +640,14 @@ impl<'b> InstanceTypes<'b> {
                 .collect::<Result<Vec<_>, _>>()?;
             return Ok(PayloadTyArg::Val(type_list(ctx, &types)));
         }
-        let closed = match &key.get(ctx).node {
-            PayloadNode::TypeShape(ty) => {
+        let closed = match key.node(ctx) {
+            Some(PayloadNode::TypeShape(ty)) => {
                 let ty = walk.ty(*ty)?;
                 constant_of(ctx, PayloadValue::Type(ty))?
             }
             // A specialization's arguments close under the instance too
             // (`twice[k]`).
-            PayloadNode::Constant(PayloadValue::FuncSymbol { symbol, arguments }) => {
+            Some(PayloadNode::Constant(PayloadValue::FuncSymbol { symbol, arguments })) => {
                 let arguments = arguments
                     .iter()
                     .map(|argument| self.argument(walk, argument))
@@ -656,17 +656,17 @@ impl<'b> InstanceTypes<'b> {
                     symbol: symbol.clone(),
                     arguments,
                 };
-                ParamAttr::constant(ctx, key.get(ctx).ty, value).0
+                ParamKey::constant(ctx, key.ty(ctx), value)
             }
-            PayloadNode::Constant(_) => key,
+            Some(PayloadNode::Constant(_)) => key,
             // A `Bool` binder's read the instance leaves unbound (an origin's
             // `mut=` binder its key erases) stays the read, as the unbound
             // origin beside it does.
-            PayloadNode::DeclRef(binder)
-                if is_struct(ctx, key.get(ctx).ty, LangItem::Bool)
-                    && binder
-                        .reference()
-                        .is_ok_and(|binder| !self.bindings.values.contains_key(&binder)) =>
+            None if let Some(binder) = key.decl_ref(ctx)
+                && is_struct(ctx, key.ty(ctx), LangItem::Bool)
+                && binder
+                    .reference()
+                    .is_ok_and(|binder| !self.bindings.values.contains_key(&binder)) =>
             {
                 key
             }
@@ -838,8 +838,7 @@ fn instance_keys(ctx: &Context, args: &[PayloadTyArg]) -> Option<Vec<PayloadTyAr
         .map(|argument| match argument {
             PayloadTyArg::Ty(ty) if !is_elaborated_parametric(ctx, *ty) => Some(argument.clone()),
             PayloadTyArg::Val(key)
-                if key.get(ctx).node.as_constant().is_some()
-                    || symbolic::is_closed_residual(ctx, *key) =>
+                if key.value(ctx).is_some() || symbolic::is_closed_residual(ctx, *key) =>
             {
                 argument_binding(ctx, argument).map(PayloadTyArg::Val)
             }

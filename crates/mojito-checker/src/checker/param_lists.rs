@@ -6,8 +6,9 @@ use super::origins::MLIR_ORIGIN_BINDER;
 use super::*;
 use mojito_ast::call::CompileTimeParam;
 use mojito_dialect::kgen::param::type_value::type_shape;
-use mojito_dialect::kgen::param::{ParamKey, ParamPayload, PayloadNode};
+use mojito_dialect::kgen::param::{ParamKey, PayloadNode};
 use mojito_dialect::kgen::types::TypeType;
+use mojito_dialect::mojito::param::ParamNodeAttr;
 
 /// The `where` clauses the parameters of `params` carry.
 pub(super) fn clauses(params: &DeclaredParams<'_>) -> impl Iterator<Item = ConstraintKey> {
@@ -100,7 +101,7 @@ impl Checker<'_> {
                         })
                     })?;
                 let node = PayloadNode::Origin(*origin);
-                Ok(Uniqued::new(self.ctx, ParamPayload { ty, node }))
+                Ok(ParamNodeAttr::get(self.ctx, ty, node))
             }
         }
     }

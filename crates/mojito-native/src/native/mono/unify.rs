@@ -142,7 +142,7 @@ pub(super) fn apply_defaults(
                 // A literal default binds at its declared type, as a supplied
                 // argument's constant register reads.
                 let closed = closed_argument(ctx, *default, bindings)?;
-                let narrowed = match ParamAttr(closed).value(ctx) {
+                let narrowed = match closed.value(ctx) {
                     Some(PayloadValue::IntLiteral(digits))
                         if int_literal_slot(ctx, param.input).is_none() =>
                     {
@@ -394,11 +394,10 @@ pub(super) fn bind_value(
 ) -> Result<(), String> {
     // A closed application keys the instance unevaluated
     // ([`closed_argument`]).
-    let binding = (ParamAttr(value).value(ctx).is_some()
-        || symbolic::is_closed_residual(ctx, value))
-    .then(|| elaborated_argument(ctx, value))
-    .flatten()
-    .ok_or_else(|| format!("solution for `{}` is not constant", binder.name))?;
+    let binding = (value.value(ctx).is_some() || symbolic::is_closed_residual(ctx, value))
+        .then(|| elaborated_argument(ctx, value))
+        .flatten()
+        .ok_or_else(|| format!("solution for `{}` is not constant", binder.name))?;
     let erased = |value: ParamKey| is_removed(ctx, &PayloadTyArg::Val(value));
     match bindings.values.get(binder) {
         Some(_) if erased(binding) => {}
@@ -418,9 +417,8 @@ pub(super) fn pack_elements(ctx: &Context, ty: TypeHandle) -> Option<Vec<TypeHan
 /// The argument of a parameter the instance's identity does not hold,
 /// upstream's `_REMOVED_ARG`.
 pub(super) fn removed_argument(ctx: &Context) -> PayloadTyArg {
-    let placeholder =
-        ParamAttr::constant(ctx, InferType::get(ctx).into(), PayloadValue::RemovedArg);
-    PayloadTyArg::Val(placeholder.0)
+    let placeholder = ParamKey::constant(ctx, InferType::get(ctx).into(), PayloadValue::RemovedArg);
+    PayloadTyArg::Val(placeholder)
 }
 
 /// Bind each origin's `mut=` parameter of `params`, a struct's whole declared
@@ -452,7 +450,7 @@ fn bind_mutability_args(
             if !bindings.values.contains_key(&binder) && !bindings.removed.contains(&binder) {
                 bindings.removed.push(binder);
             }
-        } else if ParamAttr(*value).value(ctx).is_some()
+        } else if value.value(ctx).is_some()
             && let Some(binding) = elaborated_argument(ctx, *value)
         {
             bindings.values.insert(binder, binding);
@@ -463,8 +461,10 @@ fn bind_mutability_args(
 /// The type the element `element` of a list is, closed or not; `None` for a
 /// value.
 fn type_value(ctx: &Context, element: ParamKey) -> Option<TypeHandle> {
-    match &element.get(ctx).node {
-        PayloadNode::Constant(PayloadValue::Type(ty)) | PayloadNode::TypeShape(ty) => Some(*ty),
+    match element.node(ctx) {
+        Some(PayloadNode::Constant(PayloadValue::Type(ty)) | PayloadNode::TypeShape(ty)) => {
+            Some(*ty)
+        }
         _ => None,
     }
 }

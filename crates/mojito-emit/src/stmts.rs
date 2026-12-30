@@ -51,7 +51,7 @@ use mojito_dialect::kgen::comptime::ParamAssertOp;
 use mojito_dialect::kgen::constant::{Constant, condition};
 use mojito_dialect::kgen::param::domain::is_function;
 use mojito_dialect::kgen::param::value::PayloadValue;
-use mojito_dialect::kgen::param::{ParamAttr, ParamDeclAttr};
+use mojito_dialect::kgen::param::{ParamDeclAttr, ParamKey};
 use mojito_dialect::kgen::pog::OptionalType;
 use mojito_dialect::library_names::MLIR_VALUE_FIELD;
 use mojito_dialect::lifecycle_rules::use_constructor_member;
@@ -464,7 +464,7 @@ impl Emitter<'_> {
         &self,
         ctx: &Context,
         value: Option<TableParam>,
-    ) -> Result<ParamAttr, EmitError> {
+    ) -> Result<ParamKey, EmitError> {
         match value.and_then(|value| self.binders.comptime_test_value(ctx, value.key())) {
             Some(value) => Ok(value),
             None => self.refuse("comptime.unrecorded"),
@@ -622,8 +622,8 @@ impl Emitter<'_> {
                 let conds = values
                     .iter()
                     .map(|value| self.comptime_test(ctx, *value))
-                    .collect::<Result<_, _>>()?;
-                let op = ComptimeIfOp::new(ctx, Vec::new(), conds).get_operation();
+                    .collect::<Result<Vec<_>, _>>()?;
+                let op = ComptimeIfOp::new(ctx, Vec::new(), &conds).get_operation();
                 for (index, arm) in arms.iter().enumerate() {
                     self.in_region(ctx, (op, index), |this, ctx| this.region(ctx, arm))?;
                 }
@@ -807,9 +807,9 @@ impl Emitter<'_> {
             iteration.next_iter,
             iteration.next_value,
         ]
-        .map(|value| ParamAttr(value.key()));
+        .map(TableParam::key);
         let sequence = ComptimeForSequence {
-            param_decl: ParamDeclAttr::new(&iteration.binder, initial.payload(ctx).ty),
+            param_decl: ParamDeclAttr::new(&iteration.binder, initial.ty(ctx)),
             initial,
             has_next,
             get_next_iter,
@@ -819,7 +819,7 @@ impl Emitter<'_> {
         let op = ComptimeForOp::new(ctx, Vec::new(), Vec::new(), sequence).get_operation();
         let index = LoopIndex::of(ctx, iteration, binding);
         self.in_region(ctx, (op, 0), |this, ctx| {
-            let test = ComptimeIfOp::new(ctx, Vec::new(), vec![test]).get_operation();
+            let test = ComptimeIfOp::new(ctx, Vec::new(), &[test]).get_operation();
             let outer = this.binders.clone();
             this.binders = outer.with_loops(ctx, std::slice::from_ref(&index));
             let arms = this
@@ -1604,7 +1604,7 @@ pub fn terminator_op<T: Op>(ctx: &mut Context) -> Ptr<Operation> {
 /// A compile-time assertion's message, a string when the check closed it.
 fn assertion_message(ctx: &Context, message: TableParam) -> Constant {
     let ty = StringType::get(ctx).into();
-    match message.key().get(ctx).node.as_constant() {
+    match message.key().value(ctx) {
         Some(PayloadValue::Str(text)) => Constant::of(ctx, &Const::Str(text.clone()), ty),
         _ => Constant::of(ctx, &Const::Param(message.key()), ty),
     }

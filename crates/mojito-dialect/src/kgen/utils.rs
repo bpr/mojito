@@ -22,6 +22,7 @@ use super::types::{
     FuncType, GeneratorType, ParamListType, ParamType, ParamTypeBody, PointerType, SimdDtypeSlot,
     SimdType, SimdWidthSlot, StructType, VariantType,
 };
+use crate::kgen::param::attrs::ParamIndexRefAttr;
 use crate::kgen::param::binder::{signature_depth, signature_owner};
 use crate::lit::origin::{OriginKey, OriginPayload, PayloadIndex, PayloadTag};
 use crate::lit::types::{self as lit, MetaType, OriginMutSlot, OriginType, RefPackType, RefType};
@@ -60,14 +61,14 @@ pub fn is_elaborated_parametric(ctx: &Context, ty: TypeHandle) -> bool {
 pub(crate) fn is_parametric_argument(ctx: &Context, argument: &PayloadTyArg, keyed: bool) -> bool {
     match argument {
         PayloadTyArg::Ty(ty) => parametric_in(ctx, *ty, keyed),
-        PayloadTyArg::Val(key) => match &key.get(ctx).node {
-            PayloadNode::Constant(value) => is_symbolic(ctx, value, keyed),
-            PayloadNode::TypeShape(ty) => parametric_in(ctx, *ty, keyed),
+        PayloadTyArg::Val(key) => match key.node(ctx) {
+            Some(PayloadNode::Constant(value)) => is_symbolic(ctx, value, keyed),
+            Some(PayloadNode::TypeShape(ty)) => parametric_in(ctx, *ty, keyed),
             _ => !(keyed && is_closed_application(ctx, *key)),
         },
         PayloadTyArg::Origin { origin, .. } => origin_params(ctx, *origin)
             .iter()
-            .any(|read| as_bool(ctx, *read).get(ctx).node.as_constant().is_none()),
+            .any(|read| as_bool(ctx, *read).value(ctx).is_none()),
     }
 }
 
@@ -310,10 +311,13 @@ fn has_free_binders(ctx: &Context, ty: TypeHandle) -> bool {
             walk: &mut Replacing<'_, Self>,
             key: ParamKey,
         ) -> Replaced<ParamKey> {
-            match &key.get(walk.context()).node {
-                PayloadNode::DeclRef(binder) => self.found(walk, binder),
-                PayloadNode::IndexRef { depth, .. } if *depth >= walk.depth() => self.0.set(true),
-                _ => {}
+            let ctx = walk.context();
+            if let Some(binder) = key.decl_ref(ctx) {
+                self.found(walk, binder);
+            } else if let Some(read) = key.dyn_cast::<ParamIndexRefAttr>(ctx)
+                && read.depth >= walk.depth()
+            {
+                self.0.set(true);
             }
             Ok(self.0.get().then_some(key))
         }
@@ -402,15 +406,14 @@ fn origin_params(ctx: &Context, origin: OriginKey) -> Vec<ParamKey> {
 /// [`mentions`] of the types within the parameter `key`.
 fn param_mentions(ctx: &Context, key: ParamKey, holds: &dyn Fn(TypeHandle) -> bool) -> bool {
     let any = |types: &[TypeHandle]| types.iter().any(|ty| mentions(ctx, *ty, holds));
-    let node = &key.get(ctx).node;
-    let held = match node {
-        PayloadNode::TypeShape(ty) => any(&[*ty]),
-        PayloadNode::Select { elements, .. } => any(elements),
-        PayloadNode::Constant(value) => value_mentions(ctx, value, holds),
+    let held = match key.node(ctx) {
+        Some(PayloadNode::TypeShape(ty)) => any(&[*ty]),
+        Some(PayloadNode::Select { elements, .. }) => any(elements),
+        Some(PayloadNode::Constant(value)) => value_mentions(ctx, value, holds),
         _ => false,
     };
-    held || node
-        .operands()
+    held || key
+        .operands(ctx)
         .iter()
         .any(|operand| param_mentions(ctx, *operand, holds))
 }

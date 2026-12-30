@@ -7,7 +7,7 @@
 use super::*;
 use mojito_ast::lang_items::LangItem;
 use mojito_dialect::kgen::param::PayloadBinder;
-use mojito_dialect::kgen::param::value::decl_ref;
+use mojito_dialect::kgen::param::attrs::ParamDeclRefAttr;
 use mojito_dialect::kgen::types::StructType as LiteralStructType;
 use mojito_dialect::lit::origin::{place_owner, root_and_path, static_at, uncast};
 use mojito_dialect::mojito::VariadicPackType;
@@ -45,7 +45,7 @@ impl Checker<'_> {
                 .map_err(|error| error.disp(self.ctx).to_string()),
         )?;
         let key = binder.owner.clone();
-        let iterator = decl_ref(self.ctx, binder, value_type(self.ctx, iterator_ty.0));
+        let iterator = ParamDeclRefAttr::get(self.ctx, binder, value_type(self.ctx, iterator_ty.0));
         let stub = |item: LangItem, ty| {
             let arguments = vec![self.shape(iterator_ty), iterator];
             self.callable_application(item.linked(), arguments, ty)

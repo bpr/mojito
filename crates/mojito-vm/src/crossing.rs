@@ -25,7 +25,7 @@ pub const CTFE_FUEL: usize = 1_000_000;
 /// the type's `value` parameter. `None` when `ty` is no closed literal type.
 pub(crate) fn literal_value(ctx: &Context, ty: TypeHandle) -> Option<PayloadValue> {
     let (_, slot) = literal_slot(ctx, ty)?;
-    Some(match slot.get(ctx).node.as_constant()? {
+    Some(match slot.value(ctx)? {
         PayloadValue::KgenString(text) => PayloadValue::Str(text.clone()),
         PayloadValue::PopIntLiteral(digits) => PayloadValue::IntLiteral(digits.clone()),
         PayloadValue::PopFloatLiteral(text) => PayloadValue::FloatLiteral(text.clone()),

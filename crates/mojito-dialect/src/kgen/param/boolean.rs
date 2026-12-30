@@ -7,7 +7,6 @@
 
 use pliron::context::Context;
 use pliron::r#type::TypeHandle;
-use pliron::uniqued_any::Uniqued;
 
 use mojito_ast::ast::{Dtype, is_ref_mutability_binder};
 use mojito_ast::lang_items::LangItem;
@@ -19,7 +18,8 @@ use super::operator::node;
 use super::param_op::ParamOp;
 use super::struct_value::{SCALAR_FROM_STORAGE_FUNCTION, apply, creation, one_field, read};
 use super::value::{PayloadLane, PayloadValue, constant};
-use super::{ParamKey, ParamPayload, PayloadBinder, PayloadNode, order};
+use super::{ParamKey, PayloadBinder, PayloadNode, order};
+use crate::kgen::param::attrs::ParamDeclRefAttr;
 use crate::kgen::types::SimdType;
 use crate::library_names::MLIR_VALUE_FIELD;
 use crate::named_types;
@@ -121,7 +121,7 @@ pub fn lattice(ctx: &Context, op: ParamOp, domain: BoolDomain, operands: &[Param
 pub fn cond(ctx: &Context, operands: [ParamKey; 3]) -> Result<ParamKey, ParamError> {
     let [condition, then_value, else_value] = operands;
     require_bool(ctx, ParamOp::Cond, condition)?;
-    let (then_type, else_type) = (then_value.get(ctx).ty, else_value.get(ctx).ty);
+    let (then_type, else_type) = (then_value.ty(ctx), else_value.ty(ctx));
     if !same_kind(ctx, then_type, else_type) {
         return Err(ParamError::TypeMismatch {
             operation: ParamOp::Cond.name().to_string(),
@@ -172,7 +172,7 @@ pub fn short_circuit(
 pub fn cast(ctx: &Context, op: ParamOp, operand: ParamKey) -> Result<Option<ParamKey>, ParamError> {
     let i1 = named_types::i1(ctx);
     let storage = domain_type(ctx, BoolDomain::Storage);
-    let ty = operand.get(ctx).ty;
+    let ty = operand.ty(ctx);
     let (operand, to, inverse) = match op {
         ParamOp::CastToBuiltin => {
             let operand = match bool_domain(ctx, ty) {
@@ -193,7 +193,7 @@ pub fn cast(ctx: &Context, op: ParamOp, operand: ParamKey) -> Result<Option<Para
         }));
     }
     Ok(Some(match nested(ctx, inverse, operand) {
-        Some([inner]) if inner.get(ctx).ty == to => *inner,
+        Some([inner]) if inner.ty(ctx) == to => *inner,
         _ => node(ctx, to, op, vec![operand]),
     }))
 }
@@ -218,23 +218,25 @@ pub fn image(
         return Ok(bool_constant(ctx, to, value));
     }
     let mapped = |operand: ParamKey| image(ctx, from, operand, None);
-    let whole = |key: ParamKey| bool_domain(ctx, key.get(ctx).ty) == Some(to);
-    match &key.get(ctx).node {
-        PayloadNode::Op { op, operands } if op.0 == ParamOp::BoolXor => {
+    let whole = |key: ParamKey| bool_domain(ctx, key.ty(ctx)) == Some(to);
+    match key.node(ctx) {
+        Some(PayloadNode::Op { op, operands }) if op.0 == ParamOp::BoolXor => {
             let operands = operands
                 .iter()
                 .map(|key| mapped(*key))
                 .collect::<Result<Vec<_>, _>>();
             xor(ctx, &operands?)
         }
-        PayloadNode::Op { op, operands } if matches!(op.0, ParamOp::BitAnd | ParamOp::BitOr) => {
+        Some(PayloadNode::Op { op, operands })
+            if matches!(op.0, ParamOp::BitAnd | ParamOp::BitOr) =>
+        {
             let operands = operands
                 .iter()
                 .map(|key| mapped(*key))
                 .collect::<Result<Vec<_>, _>>();
             Ok(lattice(ctx, op.0, to, &operands?))
         }
-        PayloadNode::Op { op, operands }
+        Some(PayloadNode::Op { op, operands })
             if op.0 == ParamOp::Cond
                 && let [condition, then_value, else_value] = operands.as_slice() =>
         {
@@ -243,14 +245,14 @@ pub fn image(
                 [*condition, mapped(*then_value)?, mapped(*else_value)?],
             )
         }
-        PayloadNode::StructValue { fields, .. }
+        Some(PayloadNode::StructValue { fields, .. })
             if from == BoolDomain::Bool
                 && let Some(storage) = one_field(fields)
                 && whole(storage) =>
         {
             Ok(storage)
         }
-        PayloadNode::Field { base, name }
+        Some(PayloadNode::Field { base, name })
             if from == BoolDomain::Storage && name == MLIR_VALUE_FIELD && whole(*base) =>
         {
             Ok(*base)
@@ -271,13 +273,13 @@ pub fn image(
 
 /// The truth a closed value of either domain holds.
 pub fn truth(ctx: &Context, key: ParamKey) -> Option<bool> {
-    key.get(ctx).node.as_constant()?.as_bool()
+    key.value(ctx)?.as_bool()
 }
 
 /// `key` as a `Bool`: the one a `!kgen.scalar<bool>` storage creates, any
 /// other value as it is.
 pub fn as_bool(ctx: &Context, key: ParamKey) -> ParamKey {
-    match bool_domain(ctx, key.get(ctx).ty) {
+    match bool_domain(ctx, key.ty(ctx)) {
         Some(BoolDomain::Storage) => image(ctx, BoolDomain::Storage, key, None).unwrap_or(key),
         _ => key,
     }
@@ -292,20 +294,16 @@ pub fn reads_binder(ctx: &Context, key: ParamKey) -> bool {
 /// the `Bool` a storage binder's read creates, which upstream prints as the
 /// binder.
 pub fn read_binder(ctx: &Context, key: ParamKey) -> Option<&PayloadBinder> {
-    let payload = key.get(ctx);
-    let read = match &payload.node {
-        PayloadNode::StructValue { fields, .. }
-            if bool_domain(ctx, payload.ty) == Some(BoolDomain::Bool) =>
+    let read = match key.node(ctx) {
+        Some(PayloadNode::StructValue { fields, .. })
+            if bool_domain(ctx, key.ty(ctx)) == Some(BoolDomain::Bool) =>
         {
             one_field(fields)
-                .filter(|held| bool_domain(ctx, held.get(ctx).ty) == Some(BoolDomain::Storage))
+                .filter(|held| bool_domain(ctx, held.ty(ctx)) == Some(BoolDomain::Storage))
         }
         _ => Some(key),
     };
-    match &read?.get(ctx).node {
-        PayloadNode::DeclRef(binder) => Some(binder),
-        _ => None,
-    }
+    read?.decl_ref(ctx)
 }
 
 /// The `Bool` the declared parameter `binder` decides an origin's mutability
@@ -318,8 +316,7 @@ pub fn mutability_read(ctx: &Context, binder: &PayloadBinder) -> ParamKey {
         BoolDomain::Bool
     };
     let ty = domain_type(ctx, domain);
-    let node = PayloadNode::DeclRef(binder.clone());
-    as_bool(ctx, Uniqued::new(ctx, ParamPayload { ty, node }))
+    as_bool(ctx, ParamDeclRefAttr::get(ctx, binder.clone(), ty))
 }
 
 /// The constant `value` of `domain`.
@@ -344,17 +341,17 @@ pub fn domain_type(ctx: &Context, domain: BoolDomain) -> TypeHandle {
 
 /// The one `Bool` domain every operand is in, if any.
 pub fn shared_domain(ctx: &Context, operands: &[ParamKey]) -> Option<BoolDomain> {
-    let domain = bool_domain(ctx, operands.first()?.get(ctx).ty)?;
+    let domain = bool_domain(ctx, operands.first()?.ty(ctx))?;
     operands
         .iter()
-        .all(|operand| bool_domain(ctx, operand.get(ctx).ty) == Some(domain))
+        .all(|operand| bool_domain(ctx, operand.ty(ctx)) == Some(domain))
         .then_some(domain)
 }
 
 /// The operands of `key`, when it is the operator `op`.
 pub fn nested(ctx: &Context, op: ParamOp, key: ParamKey) -> Option<&[ParamKey]> {
-    match &key.get(ctx).node {
-        PayloadNode::Op { op: held, operands } if held.0 == op => Some(operands),
+    match key.node(ctx) {
+        Some(PayloadNode::Op { op: held, operands }) if held.0 == op => Some(operands),
         _ => None,
     }
 }
@@ -368,23 +365,23 @@ fn require_shared_domain(
 ) -> Result<BoolDomain, ParamError> {
     let domain = operands
         .first()
-        .and_then(|first| bool_domain(ctx, first.get(ctx).ty))
+        .and_then(|first| bool_domain(ctx, first.ty(ctx)))
         .unwrap_or(BoolDomain::Bool);
     match operands
         .iter()
-        .find(|operand| bool_domain(ctx, operand.get(ctx).ty) != Some(domain))
+        .find(|operand| bool_domain(ctx, operand.ty(ctx)) != Some(domain))
     {
         None => Ok(domain),
         Some(operand) => Err(ParamError::TypeMismatch {
             operation: op.name().to_string(),
             expected: spelled(ctx, domain_type(ctx, domain)),
-            found: spelled(ctx, operand.get(ctx).ty),
+            found: spelled(ctx, operand.ty(ctx)),
         }),
     }
 }
 
 fn require_bool(ctx: &Context, op: ParamOp, operand: ParamKey) -> Result<(), ParamError> {
-    let ty = operand.get(ctx).ty;
+    let ty = operand.ty(ctx);
     if bool_domain(ctx, ty) == Some(BoolDomain::Bool) {
         return Ok(());
     }

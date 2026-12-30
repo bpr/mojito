@@ -1,2 +1,2 @@
 Compilation error: verification failed.
-`kgen.struct_extract` carries a `kgen.param_expr` `index`
+`kgen.struct_extract` carries a parameter expression `index`

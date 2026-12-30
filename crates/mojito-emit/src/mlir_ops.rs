@@ -24,7 +24,6 @@ use mojito_dialect::import::{
 };
 use mojito_dialect::kgen::aggregate::{StructExtractOp, StructLoadIndirectOp};
 use mojito_dialect::kgen::constant::{Constant, SourceLocOp};
-use mojito_dialect::kgen::param::ParamAttr;
 use mojito_dialect::kgen::param::domain::is_struct;
 use mojito_dialect::kgen::param::value::PayloadValue;
 use mojito_dialect::kgen::types::{
@@ -133,7 +132,7 @@ impl Emitter<'_> {
                 let [value, other] = self.values(ctx, operands)?[..] else {
                     return self.refuse("mlir.operands");
                 };
-                let mask = ParamAttr(mask.key());
+                let mask = mask.key();
                 let op = ShuffleOp::new(ctx, value, other, mask, ty).get_operation();
                 self.yielded(ctx, op, at)
             }
@@ -331,7 +330,7 @@ impl Emitter<'_> {
         let [base] = self.values(ctx, operands)?[..] else {
             return self.refuse("mlir.operands");
         };
-        let literal = match index.key().get(ctx).node.as_constant() {
+        let literal = match index.key().value(ctx) {
             Some(PayloadValue::IntLiteral(digits)) => digits.parse().ok(),
             _ => None,
         };

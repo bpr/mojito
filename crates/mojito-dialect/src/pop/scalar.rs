@@ -26,7 +26,7 @@
 //! yields the `Bool` struct where upstream's lanes are `!kgen.scalar<bool>`
 //! (R3079), `pop.string_address` yields a `Pointer` of `ui8` where upstream's
 //! is a `!kgen.pointer` of `si8` (R3095), and a `fastmathFlags` is a
-//! `kgen.param_expr` over the `#pop.fmf` text the constant holds, with its
+//! parameter expression over the `#pop.fmf` text the constant holds, with its
 //! form gap.
 
 use pliron::builtin::op_interfaces::{
@@ -79,7 +79,7 @@ pliron::dict_key!(
 );
 pliron::dict_key!(
     /// The key of a `pop.add`'s, `pop.sub`'s, `pop.mul`'s, or `pop.fma`'s
-    /// fast-math flags, a `kgen.param_expr` over the `#pop.fmf` text.
+    /// fast-math flags, a parameter expression over the `#pop.fmf` text.
     ATTR_KEY_FASTMATH,
     "fastmathFlags"
 );

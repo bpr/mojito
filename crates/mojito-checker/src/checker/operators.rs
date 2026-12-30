@@ -1250,7 +1250,7 @@ impl Checker<'_> {
         }
         self.compile_dependent_ct_expr(expr).ok().filter(|value| {
             folds_to_operand
-                || !(runtime && matches!(value.get(self.ctx).node, PayloadNode::Apply { .. }))
+                || !(runtime && matches!(value.node(self.ctx), Some(PayloadNode::Apply { .. })))
         })
     }
 

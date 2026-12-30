@@ -30,7 +30,6 @@ use mojito_common::slot::VarId;
 use mojito_common::token::SourceSpan;
 use mojito_dialect::kgen::aggregate::StructCreateOp;
 use mojito_dialect::kgen::constant::{Constant, ParamConstantOp};
-use mojito_dialect::kgen::param::ParamAttr;
 use mojito_dialect::kgen::pog::{ArgDefaultKey, ArgDefaultPayload, OptionalType};
 use mojito_dialect::lit::var::{Access, LoadConsumeOp, RefLoadOp, RefStoreOp};
 use mojito_dialect::mojito::call::optional_name;
@@ -419,7 +418,7 @@ impl Emitter<'_> {
     ) -> Result<(Value, usize), EmitError> {
         match default.default {
             OmittedDefault::Applied(application) => {
-                let constant = Constant::expression(ctx, ParamAttr(application), default.ty);
+                let constant = Constant::expression(ctx, application, default.ty);
                 Ok(self.filled_attribute(ctx, (default.ty, constant), location))
             }
             OmittedDefault::Constant(constant) => {

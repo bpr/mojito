@@ -75,7 +75,7 @@ builtin.module @main
         {
           ^block11v1():
             r3_v17 = lit.ref_load (s0_v10) [] [mojito_place: mojito.place <Some(lit.struct <"Bool" []>), Some(lit.struct <"Bool" []>), Some(2)>]: <(lit.ref <lit.struct <"Bool" []>, Untracked(lit.origin <Known(true)>) : lit.origin <Known(true)>, Known(0)>) -> (lit.struct <"Bool" []>)> !23;
-            r4_v18 = kgen.param_constant () [] [value: kgen.param_expr <lit.struct <"Bool" []> | Constant(Bool(true))>]: <() -> (lit.struct <"Bool" []>)> !24;
+            r4_v18 = kgen.param_constant () [] [value: mojito.param <lit.struct <"Bool" []> | Constant(Bool(true))>]: <() -> (lit.struct <"Bool" []>)> !24;
             lit.ref_store (r4_v18, s3_v13) [] [mojito_var_store: mojito.var_store <Some(lit.struct <"Bool" []>), false>]: <(lit.struct <"Bool" []>, lit.ref <lit.struct <"Bool" []>, Untracked(lit.origin <Known(true)>) : lit.origin <Known(true)>, Known(0)>) -> ()> !25;
             r5_v19 = lit.load_consume (s3_v13) [] [mojito_var_use: mojito.var_use <Forward, Absent>]: <(lit.ref <lit.struct <"Bool" []>, Untracked(lit.origin <Known(true)>) : lit.origin <Known(true)>, Known(0)>) -> (lit.struct <"Bool" []>)> !26;
             r6_v20 = pop.cmp (r3_v17, r5_v19) [] [pred: kgen.cmp_pred <Eq>]: <(lit.struct <"Bool" []>, lit.struct <"Bool" []>) -> (lit.struct <"Bool" []>)> !27;

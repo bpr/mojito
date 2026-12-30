@@ -96,7 +96,7 @@ fn held_constants_show_their_source() {
     let ctx = &ctx;
     let mut shown = String::new();
     for sample in params {
-        let Some(value) = sample.node.get(ctx).node.as_constant() else {
+        let Some(value) = sample.node.value(ctx) else {
             continue;
         };
         let list = PayloadValue::Tuple(vec![value.clone()]);
@@ -117,7 +117,7 @@ fn operators_show_their_source() {
     let ctx = &registered_context();
     let operands = operands(ctx);
     let node = |op, operands: Vec<ParamKey>| {
-        let ty = operands[0].get(ctx).ty;
+        let ty = operands[0].ty(ctx);
         let op = PayloadOp(op);
         stored(ctx, ty, PayloadNode::Op { op, operands })
     };

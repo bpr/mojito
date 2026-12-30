@@ -67,11 +67,11 @@ builtin.module @main
         {
           ^block12v1():
             r14_v12 = mojito.pointer_convert (r17_v1) [] []: <(kgen.pointer <kgen.param <Binder<<"kept", 0, "T"> ["Copyable", "Deinitable"]; ; >>, Known(0)>) -> (lit.ref <kgen.param <Binder<<"kept", 0, "T"> ["Copyable", "Deinitable"]; ; >>, Untracked(lit.origin <Known(true)>) : lit.origin <Known(true)>, Known(0)>)> !11;
-            r15_v13 = kgen.param_constant () [] [value: kgen.param_expr <lit.struct <"SIMD" [Val(<lit.struct <"DType" []> | Constant(Struct<"DType" ["_mlir_value": Dtype(int)]>)>), Val(<lit.struct <"SIMDLength" []> | Constant(Struct<"SIMDLength" ["_mlir_value": Index(1)]>)>)]> | Constant(Int(0))>]: <() -> (lit.struct <"SIMD" [Val(<lit.struct <"DType" []> | Constant(Struct<"DType" ["_mlir_value": Dtype(int)]>)>), Val(<lit.struct <"SIMDLength" []> | Constant(Struct<"SIMDLength" ["_mlir_value": Index(1)]>)>)]>)> !12;
+            r15_v13 = kgen.param_constant () [] [value: mojito.param <lit.struct <"SIMD" [Val(mojito.param <lit.struct <"DType" []> | Constant(Struct<"DType" ["_mlir_value": Dtype(int)]>)>), Val(mojito.param <lit.struct <"SIMDLength" []> | Constant(Struct<"SIMDLength" ["_mlir_value": Index(1)]>)>)]> | Constant(Int(0))>]: <() -> (lit.struct <"SIMD" [Val(mojito.param <lit.struct <"DType" []> | Constant(Struct<"DType" ["_mlir_value": Dtype(int)]>)>), Val(mojito.param <lit.struct <"SIMDLength" []> | Constant(Struct<"SIMDLength" ["_mlir_value": Index(1)]>)>)]>)> !12;
             r16_v14 = kgen.call_param (r14_v12) [] [callee: kgen.get_witness <kgen.param <Binder<<"kept", 0, "T"> ["Copyable", "Deinitable"]; ; >>, "Deinitable", "__trait_dispatch.__deinit__$ov$" : kgen.generator <[], kgen.func <builtin.function <(lit.ref <kgen.param <SelfType>, Implicit<0, 0> : lit.origin <Known(true)>, Known(0)>) -> (kgen.none )>, <[DeinitMem], <false, false>, <1, Default>>, <[<"self", PosOrKw, NotVararg, Absent>] {}>>, <[] {}>, []>>, mojito_call_param: mojito.call_param <true, false, Absent, true, Some(DeinitMem), kgen.generator <[], kgen.none , <[] {}>, []>, [], Absent, []>]: <(lit.ref <kgen.param <Binder<<"kept", 0, "T"> ["Copyable", "Deinitable"]; ; >>, Untracked(lit.origin <Known(true)>) : lit.origin <Known(true)>, Known(0)>) -> (kgen.none )> !13;
             hlcf.break () [] [label: builtin.string "inlined_cf_scope"]: <() -> ()>
         };
-        r5_v9 = kgen.param_constant () [] [value: kgen.param_expr <kgen.none  | Constant(None)>]: <() -> (kgen.none )> !14;
+        r5_v9 = kgen.param_constant () [] [value: mojito.param <kgen.none  | Constant(None)>]: <() -> (kgen.none )> !14;
         hlcf.return r3_v8
     }
 }

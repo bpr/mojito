@@ -39,7 +39,7 @@ use pliron::value::Value;
 use crate::call_contract::CalleeSignature;
 use crate::fold::FoldAdaptor;
 use crate::kgen::ops::{GeneratorOp, Signature as GeneratorSignature};
-use crate::kgen::param::ParamAttr;
+use crate::kgen::param::ParamKey;
 use crate::location::{location_span, value_location};
 use crate::rewriter::{PatternRewriter, named_values};
 use crate::transforms::callees::Callees;
@@ -134,7 +134,7 @@ impl LifetimeCheck {
         ctx: &Context,
         function: Ptr<Operation>,
     ) -> Result<std::result::Result<(), OwnershipError>> {
-        let constants = |_: &Context, _: Value| -> Option<ParamAttr> { None };
+        let constants = |_: &Context, _: Value| -> Option<ParamKey> { None };
         let adaptor =
             FoldAdaptor::new(&self.types, &self.callees, &constants).with_declared_callees();
         let reader = facts::Reader {
@@ -183,7 +183,7 @@ impl LifetimeCheck {
         ctx: &Context,
         function: Ptr<Operation>,
     ) -> Result<(register_ends::RegisterEnds, values::DropValues)> {
-        let constants = |_: &Context, _: Value| -> Option<ParamAttr> { None };
+        let constants = |_: &Context, _: Value| -> Option<ParamKey> { None };
         let adaptor =
             FoldAdaptor::new(&self.types, &self.callees, &constants).with_declared_callees();
         let reader = facts::Reader {
@@ -214,7 +214,7 @@ impl LifetimeCheck {
         values::DropValues,
         register_loans::DropFacts,
     )> {
-        let constants = |_: &Context, _: Value| -> Option<ParamAttr> { None };
+        let constants = |_: &Context, _: Value| -> Option<ParamKey> { None };
         let adaptor =
             FoldAdaptor::new(&self.types, &self.callees, &constants).with_declared_callees();
         let reader = facts::Reader {
@@ -247,7 +247,7 @@ impl LifetimeCheck {
     /// A body whose slots, places, markers, or types the readers do not
     /// read, or a death whose ops do not build.
     pub fn insert_destructors(&self, ctx: &mut Context, function: Ptr<Operation>) -> Result<()> {
-        let constants = |_: &Context, _: Value| -> Option<ParamAttr> { None };
+        let constants = |_: &Context, _: Value| -> Option<ParamKey> { None };
         let adaptor =
             FoldAdaptor::new(&self.types, &self.callees, &constants).with_declared_callees();
         let reader = facts::Reader {
@@ -315,7 +315,7 @@ impl LifetimeCheck {
         ctx: &mut Context,
         function: Ptr<Operation>,
     ) -> Result<()> {
-        let constants = |_: &Context, _: Value| -> Option<ParamAttr> { None };
+        let constants = |_: &Context, _: Value| -> Option<ParamKey> { None };
         let adaptor =
             FoldAdaptor::new(&self.types, &self.callees, &constants).with_declared_callees();
         let reader = facts::Reader {
@@ -363,7 +363,7 @@ impl LifetimeCheck {
         function: Ptr<Operation>,
         next: &mut Option<u32>,
     ) -> Result<()> {
-        let constants = |_: &Context, _: Value| -> Option<ParamAttr> { None };
+        let constants = |_: &Context, _: Value| -> Option<ParamKey> { None };
         let adaptor =
             FoldAdaptor::new(&self.types, &self.callees, &constants).with_declared_callees();
         let first = next
@@ -398,7 +398,7 @@ impl LifetimeCheck {
         function: Ptr<Operation>,
         next: &mut Option<u32>,
     ) -> Result<()> {
-        let constants = |_: &Context, _: Value| -> Option<ParamAttr> { None };
+        let constants = |_: &Context, _: Value| -> Option<ParamKey> { None };
         let adaptor =
             FoldAdaptor::new(&self.types, &self.callees, &constants).with_declared_callees();
         let first = next
@@ -424,7 +424,7 @@ impl LifetimeCheck {
         ctx: &Context,
         function: Ptr<Operation>,
     ) -> Result<std::result::Result<(), OwnershipError>> {
-        let constants = |_: &Context, _: Value| -> Option<ParamAttr> { None };
+        let constants = |_: &Context, _: Value| -> Option<ParamKey> { None };
         let adaptor =
             FoldAdaptor::new(&self.types, &self.callees, &constants).with_declared_callees();
         let reader = facts::Reader {

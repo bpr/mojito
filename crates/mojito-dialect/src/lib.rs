@@ -5,7 +5,8 @@
 //! lowering read the elaborator's output (`docs/architecture.md`). Their
 //! decisions: `docs/notes/hlcf-dialect.md`.
 //!
-//! Parameter expressions cross as one uniqued `kgen.param_expr` attribute
+//! Parameter expressions cross as uniqued attributes, each a
+//! `ParameterAttr` ([`kgen::attr_interfaces`]) under one handle
 //! ([`kgen::param`]), and origins as uniqued `lit` origin attributes
 //! ([`lit::origin`]). Types cross as their upstream-named `kgen`, `lit`,
 //! `pop`, and builtin types, or as a `mojito` gap type ([`types`]); a callable

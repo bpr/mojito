@@ -91,7 +91,7 @@ impl StructCatalog {
         };
         let known = |key: &ParamKey| {
             matches!(
-                ParamAttr(*key).value(ctx),
+                key.value(ctx),
                 Some(PayloadValue::Bool(_) | PayloadValue::RemovedArg)
             )
         };

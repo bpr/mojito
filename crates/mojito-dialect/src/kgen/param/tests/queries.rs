@@ -38,13 +38,15 @@ fn asked(ctx: &mut Context) -> Vec<ParamKey> {
     let queries: Vec<_> = (keys.iter().copied())
         .filter(|key| {
             matches!(
-                key.get(ctx).node,
-                PayloadNode::Reflect { .. }
-                    | PayloadNode::Conforms { .. }
-                    | PayloadNode::Trivial { .. }
-                    | PayloadNode::PackQuery { .. }
-                    | PayloadNode::TypeMember { .. }
-                    | PayloadNode::Apply { .. }
+                key.node(ctx),
+                Some(
+                    PayloadNode::Reflect { .. }
+                        | PayloadNode::Conforms { .. }
+                        | PayloadNode::Trivial { .. }
+                        | PayloadNode::PackQuery { .. }
+                        | PayloadNode::TypeMember { .. }
+                        | PayloadNode::Apply { .. }
+                )
             )
         })
         .collect();
@@ -162,7 +164,7 @@ fn a_reflection_over_a_parameter_is_open() {
     );
     let names = PayloadValue::Tuple(vec![PayloadValue::Str("x".to_string())]);
     let names = ask(PayloadReflect::FieldNames, names);
-    assert!(names.get(ctx).ty == list_type(ctx, StringType::get(ctx).into()));
+    assert!(names.ty(ctx) == list_type(ctx, StringType::get(ctx).into()));
 }
 
 /// Every proposition, and conformances alone.
@@ -171,7 +173,7 @@ fn propositions_are_answered() {
     let ctx = &mut registered_context();
     let keys = asked(ctx);
     let ctx = &*ctx;
-    let conforms = |key: ParamKey| matches!(key.get(ctx).node, PayloadNode::Conforms { .. });
+    let conforms = |key: ParamKey| matches!(key.node(ctx), Some(PayloadNode::Conforms { .. }));
     let mut text = String::new();
     for holds in [true, false] {
         for every in [true, false] {
@@ -229,7 +231,7 @@ fn type_members_are_answered() {
         ..QueryEvaluationContext::default()
     };
     let value = answered(ctx, member, Some(&context)).expect("answers");
-    assert!(value.get(ctx).ty == string);
+    assert!(value.ty(ctx) == string);
 }
 
 #[test]

@@ -705,20 +705,22 @@ impl<'a> Emitter<'a> {
         dtype: ParamKey,
     ) -> Result<Value, EmitError> {
         let location = node.location();
-        let ty = dtype.get(ctx).ty;
-        match &dtype.get(ctx).node {
-            PayloadNode::DeclRef(reference) => {
+        let ty = dtype.ty(ctx);
+        match dtype.node(ctx) {
+            None if let Some(reference) = dtype.decl_ref(ctx) => {
                 let Some(ty) = self.binders.declared_type(ctx, reference) else {
                     return self.refuse("dtype.unsupported");
                 };
                 self.param_constant_at(ctx, (&location, Some(ty)), dtype, None)
             }
-            PayloadNode::Constant(value) => {
+            Some(PayloadNode::Constant(value)) => {
                 let typed = (Some(AstType::dtype(ctx).0), None);
                 let constant = Const::Value(value.clone());
                 self.constant_at(ctx, &location, typed, &constant)
             }
-            PayloadNode::ListGet { .. } | PayloadNode::Apply { .. } if holds_value(ctx, ty) => {
+            Some(PayloadNode::ListGet { .. } | PayloadNode::Apply { .. })
+                if holds_value(ctx, ty) =>
+            {
                 self.constant_at(ctx, &location, (Some(ty), None), &Const::Param(dtype))
             }
             _ => self.refuse("dtype.unsupported"),
@@ -1040,13 +1042,13 @@ impl<'a> Emitter<'a> {
         value: ParamKey,
         literal_target: Option<TypeHandle>,
     ) -> Result<Value, EmitError> {
-        let constant = match value.get(ctx).node.as_constant() {
+        let constant = match value.value(ctx) {
             Some(PayloadValue::Int(n)) => Const::Int(*n),
             Some(PayloadValue::IntLiteral(digits)) => {
                 Const::IntLiteral(int_literal(digits).map_err(|error| self.failed(&error))?)
             }
             Some(PayloadValue::Bool(b)) => Const::Bool(*b),
-            Some(PayloadValue::Str(text)) if !AstType(value.get(ctx).ty).is_nominal_string(ctx) => {
+            Some(PayloadValue::Str(text)) if !AstType(value.ty(ctx)).is_nominal_string(ctx) => {
                 Const::Str(text.clone())
             }
             Some(PayloadValue::Float(bits)) => Const::Float(f64::from_bits(*bits)),

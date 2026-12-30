@@ -111,7 +111,7 @@ impl<'t> SymbolTable<'t> {
                 if let Some(ty) = alias.type_value(ctx) {
                     walk.ty(ty)?;
                 } else if let Some(value) = alias.param_value(ctx) {
-                    walk.param(value.0)?;
+                    walk.param(value)?;
                 }
             }
             let (types, values) = op.parameterized_members(ctx);
@@ -321,7 +321,7 @@ impl<F: Fn(&str)> ParameterReplacer for References<F> {
         walk: &mut Replacing<'_, Self>,
         key: ParamKey,
     ) -> Replaced<ParamKey> {
-        if let PayloadNode::Apply { function, .. } = &key.get(walk.context()).node {
+        if let Some(PayloadNode::Apply { function, .. }) = key.node(walk.context()) {
             self.refer(function);
         }
         Ok(None)

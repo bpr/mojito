@@ -621,19 +621,16 @@ pub fn place_reference(
             Proj::Field(field) => ger(ctx, GerElement::Field(field.clone())),
             Proj::ConstIndex(index) => ger(ctx, GerElement::Index(GepIndex::Known(*index as u64))),
             Proj::FieldAt(expr) => {
-                let index = GepIndex::Expr(expr.clone());
+                let index = GepIndex::Expr(*expr);
                 ger(ctx, GerElement::Index(index))
             }
             Proj::Index(index) => {
                 let index = operand(*index)?;
                 project(ctx, PayloadProject::Index, Some(index), None)
             }
-            Proj::Variant(alternative) => project(
-                ctx,
-                PayloadProject::Variant,
-                None,
-                Some(alternative.clone()),
-            ),
+            Proj::Variant(alternative) => {
+                project(ctx, PayloadProject::Variant, None, Some(*alternative))
+            }
             Proj::Rebind => project(ctx, PayloadProject::Rebind, None, None),
         };
         reference = op.deref(ctx).get_result(0);

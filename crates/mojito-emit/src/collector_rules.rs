@@ -235,7 +235,7 @@ impl Concatenation {
                 }
                 _ => None,
             })?;
-        let PayloadNode::ListConcat { lists } = &spread.get(ctx).node else {
+        let Some(PayloadNode::ListConcat { lists }) = spread.node(ctx) else {
             return None;
         };
         let operands: Vec<(usize, bool)> = unpacked.iter().copied().enumerate().collect();
@@ -372,12 +372,7 @@ fn reference_pack_at(
 /// The trait or composition `argument` is, when it is one.
 fn trait_value(ctx: &Context, argument: &PayloadTyArg) -> Option<ParamKey> {
     match argument {
-        PayloadTyArg::Val(key)
-            if matches!(
-                key.get(ctx).node.as_constant(),
-                Some(PayloadValue::Trait(_))
-            ) =>
-        {
+        PayloadTyArg::Val(key) if matches!(key.value(ctx), Some(PayloadValue::Trait(_))) => {
             Some(*key)
         }
         _ => None,
@@ -414,9 +409,9 @@ fn leaves_unbound(
 #[cfg(test)]
 mod tests {
     use super::{Bound, CollectedOperands, Concatenation, Segment, kept_order};
+    use mojito_dialect::kgen::param::attrs::ParamDeclRefAttr;
     use mojito_dialect::kgen::param::binder::{ParamId, ParamRef};
     use mojito_dialect::kgen::param::list::{concat, type_list};
-    use mojito_dialect::kgen::param::value::decl_ref;
     use mojito_dialect::kgen::param::{ParamKey, PayloadBinder};
     use mojito_dialect::kgen::types::{ParamListType, ParamType, ParamTypeBody};
     use mojito_dialect::lit::types::TraitType;
@@ -505,7 +500,7 @@ mod tests {
     fn open_pack(ctx: &Context, owner: &str) -> ParamKey {
         let any = TraitType::get(ctx, vec!["AnyType".to_string()]).into();
         let list = ParamListType::get(ctx, any).into();
-        decl_ref(ctx, binder(owner, "Us"), list)
+        ParamDeclRefAttr::get(ctx, binder(owner, "Us"), list)
     }
 
     fn known(ctx: &Context, types: &[fn(&Context) -> TypeHandle]) -> ParamKey {

@@ -22,6 +22,7 @@ use mojito_dialect::lit::origin::{
 };
 use mojito_dialect::lit::signature::{FnOriginMetadata, PayloadEnvironment};
 use mojito_dialect::lit::types::TraitType;
+use mojito_dialect::mojito::param::HoleAttr;
 use mojito_dialect::types::PayloadAddressSpace;
 use mojito_symbol::symbol::OverloadLookup;
 use std::cell::Ref;
@@ -780,7 +781,7 @@ impl Checker<'_> {
                 || !matches!(self.partially_bound_generator(type_params, value), Ok(None));
             if !hoists {
                 match self.evaluating(|| self.compile_dependent_ct_expr(value)) {
-                    Ok(built) if is_type(self.ctx, built.get(self.ctx).ty) => {}
+                    Ok(built) if is_type(self.ctx, built.ty(self.ctx)) => {}
                     Ok(_) => return Ok(()),
                     Err(built) => {
                         return self
@@ -1460,7 +1461,7 @@ impl Checker<'_> {
                         // type the binding declares.
                         let inferred_width = (expected.simd(self.ctx)).is_some_and(|vector| {
                             matches!(vector.width, SimdWidthSlot::Expr(width)
-                                    if matches!(width.get(self.ctx).node, PayloadNode::Hole { .. }))
+                                    if width.isa::<HoleAttr>(self.ctx))
                         });
                         let inferred_space = (expected.pointer_address_space(self.ctx))
                             .is_some_and(|space| space.is_inferred(self.ctx));
@@ -3867,15 +3868,14 @@ impl Checker<'_> {
         let Some(key) = ty.expression(self.ctx) else {
             return false;
         };
-        let expression = key.get(self.ctx);
         let of_known_list = || {
             ty.pack_element(self.ctx).is_some_and(|(list, _)| {
-                matches!(list.get(self.ctx).node, PayloadNode::TypeMember { .. })
+                matches!(list.node(self.ctx), Some(PayloadNode::TypeMember { .. }))
                     || self.pack_in_scope(list)
             })
         };
-        !AstType(expression.ty).isa::<TraitType>(self.ctx)
-            && !matches!(expression.node, PayloadNode::BindParams { .. })
+        !AstType(key.ty(self.ctx)).isa::<TraitType>(self.ctx)
+            && !matches!(key.node(self.ctx), Some(PayloadNode::BindParams { .. }))
             && !ty.is_conditional(self.ctx)
             && !of_known_list()
     }

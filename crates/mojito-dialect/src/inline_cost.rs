@@ -14,7 +14,7 @@ use std::hash::Hash;
 
 use crate::display::is_operand_verification_message;
 use crate::kgen::constant::{Constant, ConstantAttr, decided_condition};
-use crate::kgen::param::ParamAttr;
+use crate::kgen::param::ParamKey;
 use crate::kgen::param::generator::is_closed;
 use crate::kgen::param::value::PayloadValue;
 use crate::kgen::types::PointerType;
@@ -194,8 +194,8 @@ pub fn owned_temporary_cost(
 /// it: a builtin method's application folds to its body, but one of an
 /// ordinary callable (`_integral_type_of(DType.int) == DType.int`) stays
 /// an application only CTFE evaluates.
-pub fn closed_condition(ctx: &Context, value: &ParamAttr) -> bool {
-    is_closed(ctx, value.0) && decided_condition(ctx, value) != Some(false)
+pub fn closed_condition(ctx: &Context, value: ParamKey) -> bool {
+    is_closed(ctx, value) && decided_condition(ctx, value) != Some(false)
 }
 
 /// Whether the `kgen.param.assert` condition `value` still names a
@@ -205,8 +205,8 @@ pub fn closed_condition(ctx: &Context, value: &ParamAttr) -> bool {
 /// holds it as an operation, cleaned or not (`comptime assert k < 3` and
 /// `comptime assert k < 4` in a generic `M[k]` cost one more than the
 /// first alone).
-pub fn open_condition(ctx: &Context, value: &ParamAttr) -> bool {
-    !is_closed(ctx, value.0)
+pub fn open_condition(ctx: &Context, value: ParamKey) -> bool {
+    !is_closed(ctx, value)
 }
 
 /// Whether an assertion carrying `message` stands for a `pop` operation's

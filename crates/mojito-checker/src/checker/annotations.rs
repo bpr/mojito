@@ -3,8 +3,8 @@
 #[allow(clippy::wildcard_imports, reason = "page of one split module")]
 use super::*;
 use mojito_dialect::kgen::param::PayloadBinder;
+use mojito_dialect::kgen::param::attrs::ParamDeclRefAttr;
 use mojito_dialect::kgen::param::domain::dtype_value;
-use mojito_dialect::kgen::param::value::decl_ref;
 use mojito_dialect::kgen::pog::{DeclExtra, OptionalBinder, OptionalType, PassingKind};
 use mojito_dialect::kgen::types::{ParamType, ParamTypeBody, SimdWidthSlot};
 use mojito_dialect::lit::application::dtype_slot;
@@ -318,7 +318,7 @@ pub(super) fn trait_param_existential_binder(trait_param: &ParamRef) -> ParamRef
 pub(super) fn binder_read(ctx: &Context, binder: &ParamRef, ty: TypeHandle) -> ParamKey {
     let mut binder = PayloadBinder::from_ref(binder);
     binder.name = binder.name.trim_start_matches('*').to_string();
-    decl_ref(ctx, binder, ty)
+    ParamDeclRefAttr::get(ctx, binder, ty)
 }
 
 /// The checker's diagnostic for a parameter-expression error.

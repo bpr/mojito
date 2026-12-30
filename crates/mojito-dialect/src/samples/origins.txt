@@ -1,6 +1,6 @@
 # Origins of every form, each projection step and kind of operand among them.
 
-!Int = lit.struct <"SIMD" [Val(<lit.struct <"DType" []> | Constant(Struct<"DType" ["_mlir_value": Dtype(int)]>)>), Val(<lit.struct <"SIMDLength" []> | Constant(Struct<"SIMDLength" ["_mlir_value": Index(1)]>)>)]>
+!Int = lit.struct <"SIMD" [Val(mojito.param <lit.struct <"DType" []> | Constant(Struct<"DType" ["_mlir_value": Dtype(int)]>)>), Val(mojito.param <lit.struct <"SIMDLength" []> | Constant(Struct<"SIMDLength" ["_mlir_value": Index(1)]>)>)]>
 !Bool = lit.struct <"Bool" []>
 
 Binder(0) // origin#0
@@ -16,8 +16,8 @@ Untracked(lit.origin <Known(true)>) // MutUntrackedOrigin
 Untracked(lit.origin <Known(false)>) // ImmUntrackedOrigin
 Unbound // _
 MutCast<Binder(0) : lit.origin <Known(false)>> // ImmOrigin(origin#0)
-MutCast<Field<StaticRoot, "__constants__"> : lit.origin <Expr(<!Bool | DeclRef(<"f", 2, "m">)>)>> // ImmStaticOrigin.unsafe_mut_cast[m]()
-Element<Interior<Binder(0), Expr(<kgen.string  | DeclRef(<"f", 1, "name">)>)>, Expr(<!Int | DeclRef(<"f", 0, "i">)>)> // origin#0._get_owned_interior[name]._get_element[i]
+MutCast<Field<StaticRoot, "__constants__"> : lit.origin <Expr(kgen.param_decl_ref <"f", 2, "m"> : !Bool)>> // ImmStaticOrigin.unsafe_mut_cast[m]()
+Element<Interior<Binder(0), Expr(kgen.param_decl_ref <"f", 1, "name"> : kgen.string )>, Expr(kgen.param_decl_ref <"f", 0, "i"> : !Int)> // origin#0._get_owned_interior[name]._get_element[i]
 Subtree(SelfRef) // origin_of(self)._subtree
 Field<OriginOf(1), "x"> // origin_of(origin#1).x
 Any(lit.origin <Known(true)>) // MutUnsafeAnyOrigin

@@ -10,10 +10,11 @@ use pliron::context::Context;
 use super::*;
 use crate::display::source;
 use crate::kgen::param::ParamKey;
+use crate::kgen::param::attrs::UnknownAttr;
 use crate::kgen::param::list::{type_list, value_list};
 use crate::kgen::param::type_value::{type_expr, type_shape};
 use crate::kgen::param::value::{
-    PayloadCell, PayloadLane, PayloadMemory, PayloadValueField, constant, constant_of, unsolved,
+    PayloadCell, PayloadLane, PayloadMemory, PayloadValueField, constant, constant_of,
 };
 use crate::kgen::types::{StringType, TypeType};
 use crate::lit::types::MetaType;
@@ -98,7 +99,7 @@ fn arguments(ctx: &Context) -> Vec<PayloadTyArg> {
         type_shape(ctx, parameter(ctx), any),
         type_list(ctx, &[int, parameter(ctx)]),
         value_list(ctx, vec![n, type_expr(ctx, int)]).expect("a list"),
-        unsolved(ctx, bool),
+        UnknownAttr::get(ctx, bool),
     ];
     let closed = closed.map(|value| {
         let placed = constant_of(ctx, value.clone());

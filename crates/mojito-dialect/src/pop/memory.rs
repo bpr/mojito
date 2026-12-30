@@ -604,7 +604,7 @@ impl Verify for GlobalConstantOp {
         let Some(constant) = self.constant(ctx) else {
             return verify_err!(
                 self.loc(ctx),
-                "`pop.global_constant` requires a `kgen.param_expr` or `interp.uninitmem` value"
+                "`pop.global_constant` requires a parameter expression or `interp.uninitmem` value"
             );
         };
         let result = self.result_type(ctx);
@@ -735,9 +735,7 @@ impl PointerStruct {
         else {
             return None;
         };
-        if !is_struct(ctx, space.get(ctx).ty, LangItem::AddressSpace)
-            || !holds_loan(ctx, self.origin)
-        {
+        if !is_struct(ctx, space.ty(ctx), LangItem::AddressSpace) || !holds_loan(ctx, self.origin) {
             return None;
         }
         let decided = as_bool(ctx, *mutability);

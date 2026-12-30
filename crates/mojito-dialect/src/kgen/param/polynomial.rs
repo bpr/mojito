@@ -63,14 +63,13 @@ impl<'c> Polynomial<'c> {
         key: ParamKey,
         zeros: ZeroTerms,
     ) -> Result<Self, ParamError> {
-        let payload = key.get(ctx);
-        if let Some(value) = payload.node.as_constant().and_then(scalar::integer_value) {
+        if let Some(value) = key.value(ctx).and_then(scalar::integer_value) {
             return Ok(Self::constant(ctx, domain, &value));
         }
-        match &payload.node {
-            PayloadNode::Op { op, operands }
+        match key.node(ctx) {
+            Some(PayloadNode::Op { op, operands })
                 if matches!(op.0, ParamOp::Add | ParamOp::Mul)
-                    && int_domain(ctx, payload.ty).is_some() =>
+                    && int_domain(ctx, key.ty(ctx)).is_some() =>
             {
                 if op.0 == ParamOp::Mul {
                     return Self::product(ctx, domain, operands, zeros);
@@ -204,10 +203,9 @@ impl<'c> Polynomial<'c> {
 /// Whether evaluation cannot fail once the parameters are bound: no
 /// partial operator occurs below.
 pub fn is_total(ctx: &Context, key: ParamKey) -> bool {
-    let node = &key.get(ctx).node;
-    !matches!(node, PayloadNode::Op { op, .. } if op.0.is_partial())
-        && node
-            .operands()
+    !matches!(key.node(ctx), Some(PayloadNode::Op { op, .. }) if op.0.is_partial())
+        && key
+            .operands(ctx)
             .into_iter()
             .all(|operand| is_total(ctx, operand))
 }

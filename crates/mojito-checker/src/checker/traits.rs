@@ -2839,7 +2839,7 @@ impl Checker<'_> {
     pub(super) fn param_expr_ty(&self, value: ParamKey, self_ty: AstType) -> Option<AstType> {
         match self.constant(value) {
             Some(constant) => self.constant_value_ty(constant, self_ty),
-            None => spellable_type(self.ctx, value.get(self.ctx).ty)
+            None => spellable_type(self.ctx, value.ty(self.ctx))
                 .map(AstType)
                 .or_else(|| self.type_pack_list_ty(value)),
         }
@@ -2986,7 +2986,7 @@ impl Checker<'_> {
         // A spread of a tabulated list (`variadic_ptr_map` of a pack)
         // conforms as its every element does.
         if let Some(list) = ty.list_spread(ctx)
-            && let PayloadNode::ListTabulate { element, .. } = &list.get(ctx).node
+            && let Some(PayloadNode::ListTabulate { element, .. }) = list.node(ctx)
         {
             return self.conformance(AstType(resolve(ctx, *element)), tr);
         }
@@ -3039,23 +3039,25 @@ impl Checker<'_> {
     /// states: a `conforms_to` or `IsTrivially*` atom (under the predicate's
     /// spelling) over a type parameter, or a pack's `conforms_to`.
     pub(super) fn binder_fact(&self, known: ParamKey) -> Option<(ParamId, String)> {
-        let binder = |subject: ParamKey| match subject.get(self.ctx).node {
-            PayloadNode::TypeShape(ty) => Some(AstType(ty).type_binder(self.ctx)?.param_id()),
+        let binder = |subject: ParamKey| match subject.node(self.ctx) {
+            Some(PayloadNode::TypeShape(ty)) => {
+                Some(AstType(*ty).type_binder(self.ctx)?.param_id())
+            }
             _ => None,
         };
-        match &known.get(self.ctx).node {
-            PayloadNode::Conforms {
+        match known.node(self.ctx) {
+            Some(PayloadNode::Conforms {
                 subject,
                 trait_name,
-            } => Some((binder(*subject)?, trait_name.clone())),
-            PayloadNode::Trivial { lifecycle, subject } => Some((
+            }) => Some((binder(*subject)?, trait_name.clone())),
+            Some(PayloadNode::Trivial { lifecycle, subject }) => Some((
                 binder(*subject)?,
                 mojito_dialect::conformance::trivial_predicate_spelling(*lifecycle).to_string(),
             )),
-            PayloadNode::PackQuery {
+            Some(PayloadNode::PackQuery {
                 pack,
                 query: PayloadPackQuery::Conforms(trait_name),
-            } => Some((
+            }) => Some((
                 PayloadTyArg::Val(*pack).as_binder(self.ctx)?.param_id(),
                 trait_name.clone(),
             )),
@@ -5028,7 +5030,7 @@ fn generator_witnesses(
     let params = params.generator(ctx);
     let constant = generator_constant(ctx, &params, body).ok();
     let Some(PayloadValue::Generator { ty: actual, .. }) =
-        constant.and_then(|constant| constant.get(ctx).node.as_constant())
+        constant.and_then(|constant| constant.value(ctx))
     else {
         return false;
     };
@@ -5037,7 +5039,7 @@ fn generator_witnesses(
         return false;
     };
     let actual = AstType(generator_type(ctx, actual));
-    let Some(value) = body.get(ctx).node.as_constant() else {
+    let Some(value) = body.value(ctx) else {
         return actual.generator_converts(ctx, expected);
     };
     let Some((required, actual)) = (expected.value_generator(ctx)).zip(actual.value_generator(ctx))
@@ -5238,7 +5240,7 @@ fn unconverted_struct_default(ctx: &Context, param: &DeclaredParam<'_>) -> bool 
         return false;
     };
     let ty = AstType(param.input);
-    let found = AstType(default.get(ctx).ty);
+    let found = AstType(default.ty(ctx));
     param.is_value()
         && ty.isa::<StructType>(ctx)
         && !found

@@ -287,7 +287,7 @@ impl Checker<'_> {
             .transpose()?;
         let mask = lanes
             .as_deref()
-            .map_or(built, |lanes| known_mask(self.ctx, lanes).0);
+            .map_or(built, |lanes| known_mask(self.ctx, lanes));
         Ok(ShuffleMask { mask, lanes, count })
     }
 

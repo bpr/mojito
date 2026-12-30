@@ -38,11 +38,11 @@ pub(in crate::native) use method_call::{
 use mojito_dialect::display::source;
 use mojito_dialect::import::GeneratorModule;
 use mojito_dialect::kgen::module::KgenModule;
+use mojito_dialect::kgen::param::ParamKey;
 use mojito_dialect::kgen::param::generator::names_no_parameter;
 use mojito_dialect::kgen::param::value::{
     PayloadTarget, PayloadValue, elaborated_argument, elaborated_constant,
 };
-use mojito_dialect::kgen::param::{ParamAttr, ParamKey};
 use mojito_dialect::kgen::parameter_replacer::Replaced;
 use mojito_dialect::layout::{DeclaredFields, LayoutCx, LayoutError, StructFieldIndex};
 use mojito_dialect::lit::structs::StructDeclOp;
@@ -337,7 +337,7 @@ impl Bindings {
             .chain(self.self_instance.iter_mut().map(|(_, ty)| ty))
             .for_each(|ty| *ty = type_facts::erase_origins(ctx, *ty));
         self.values.values_mut().for_each(|binding| {
-            if let Some(erased) = ParamAttr(*binding).value(ctx).and_then(|_| {
+            if let Some(erased) = binding.value(ctx).and_then(|_| {
                 elaborated_argument(ctx, type_facts::erase_param_origins(ctx, *binding))
             }) {
                 *binding = erased;

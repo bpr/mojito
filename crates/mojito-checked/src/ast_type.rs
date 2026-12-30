@@ -540,7 +540,7 @@ impl AstType {
     #[must_use]
     pub fn array_parts(self, ctx: &Context) -> Option<(Self, i64)> {
         let (element, length) = self.array_arguments(ctx)?;
-        match length.get(ctx).node.as_constant()? {
+        match length.value(ctx)? {
             PayloadValue::Int(length) => Some((element, *length)),
             _ => None,
         }
@@ -558,7 +558,7 @@ impl AstType {
             .find(|family| names(&applied.symbol, family))?;
         match applied.args.as_slice() {
             [PayloadTyArg::Val(dtype)] => {
-                domain::dtype_value(dtype.get(ctx).node.as_constant()?).map(|dtype| (family, dtype))
+                domain::dtype_value(dtype.value(ctx)?).map(|dtype| (family, dtype))
             }
             _ => None,
         }
@@ -739,7 +739,7 @@ impl AstType {
     #[must_use]
     pub fn int_literal_value(self, ctx: &Context) -> Option<IntLiteral> {
         let slot = self.literal_slot(ctx, LiteralKind::Int)?;
-        match slot.get(ctx).node.as_constant()? {
+        match slot.value(ctx)? {
             PayloadValue::PopIntLiteral(digits) => value::int_literal(digits).ok(),
             _ => None,
         }
@@ -749,7 +749,7 @@ impl AstType {
     #[must_use]
     pub fn float_literal_value(self, ctx: &Context) -> Option<FloatLiteral> {
         let slot = self.literal_slot(ctx, LiteralKind::Float)?;
-        match slot.get(ctx).node.as_constant()? {
+        match slot.value(ctx)? {
             PayloadValue::PopFloatLiteral(text) => value::float_literal(text).ok(),
             _ => None,
         }
@@ -1110,7 +1110,7 @@ impl AstType {
         if let Some(held) = self.dyn_cast::<TraitType>(ctx) {
             return Some(held.0.clone());
         }
-        let bound = dyn_cast::<MetaType>(ctx, self.expression(ctx)?.get(ctx).ty)?.0;
+        let bound = dyn_cast::<MetaType>(ctx, self.expression(ctx)?.ty(ctx))?.0;
         dyn_cast::<TraitType>(ctx, bound).map(|held| held.0.clone())
     }
 
@@ -1141,11 +1141,11 @@ impl AstType {
     /// Float64`) whose condition is still open.
     #[must_use]
     pub fn conditional_parts(self, ctx: &Context) -> Option<(ParamKey, Self, Self)> {
-        match &self.expression(ctx)?.get(ctx).node {
-            PayloadNode::Op {
+        match self.expression(ctx)?.node(ctx) {
+            Some(PayloadNode::Op {
                 op: PayloadOp(ParamOp::Cond),
                 operands,
-            } => match operands.as_slice() {
+            }) => match operands.as_slice() {
                 [condition, then_ty, else_ty] => Some((
                     *condition,
                     Self(resolve(ctx, *then_ty)),
@@ -1166,8 +1166,8 @@ impl AstType {
     /// parameter.
     #[must_use]
     pub fn pack_element(self, ctx: &Context) -> Option<(ParamKey, ParamKey)> {
-        match &self.expression(ctx)?.get(ctx).node {
-            PayloadNode::ListGet { list, index } => Some((*list, *index)),
+        match self.expression(ctx)?.node(ctx) {
+            Some(PayloadNode::ListGet { list, index }) => Some((*list, *index)),
             _ => None,
         }
     }

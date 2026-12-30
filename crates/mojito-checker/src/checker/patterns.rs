@@ -78,8 +78,8 @@ use mojito_ast::lang_items::LangItem;
 use mojito_checked::checked::{
     CheckedCommand, CheckedNodeId, CheckedPathRead, CheckedStmtId, MatchEmission, MatchPlan,
 };
+use mojito_dialect::kgen::param::list;
 use mojito_dialect::kgen::param::type_value::resolve;
-use mojito_dialect::kgen::param::{PayloadNode, list};
 use mojito_dialect::lit::origin::TypedOrigin;
 
 impl Checker<'_> {
@@ -1574,10 +1574,8 @@ impl Checker<'_> {
     /// parameter only by its declaration.
     fn subject_binder(&self, payload: AstType, subject: AstType) -> AstType {
         let ctx = self.ctx;
-        let read = payload.expression(ctx).map(|key| &key.get(ctx).node);
-        let (Some(PayloadNode::DeclRef(read)), Some(subject)) =
-            (read, subject.non_pointer_struct(ctx))
-        else {
+        let read = (payload.expression(ctx)).and_then(|key| key.decl_ref(ctx));
+        let (Some(read), Some(subject)) = (read, subject.non_pointer_struct(ctx)) else {
             return payload;
         };
         (subject.args.iter())

@@ -237,14 +237,14 @@ def forwarded_sibling() -> Int:
 # storage declares an `n`, which its method reads, and `frame` applies it to
 # its own. `sig` names none. Its parameter `m` is its method's.
 # CHECK-LABEL: kgen.generator {{.*}}mojito_symbol: builtin.string "frame"
-# CHECK: lit.var_decl () [] [mojito_var: mojito.var <"body", false>]: <() -> (lit.ref <lit.struct <"frame$body$__storage" [Val(<{{.*}}DeclRef(<"frame", 0, "n">)>)]>
+# CHECK: lit.var_decl () [] [mojito_var: mojito.var <"body", false>]: <() -> (lit.ref <lit.struct <"frame$body$__storage" [Val(kgen.param_decl_ref <"frame", 0, "n"> : {{.*}})]>
 # CHECK: lit.var_decl () [] [mojito_var: mojito.var <"sig", false>]: <() -> (lit.ref <lit.struct <"frame$sig$__storage" []>
 # CHECK-LABEL: kgen.generator {{.*}}mojito_symbol: builtin.string "frame$body$__storage.__init__"
 # CHECK-SAME: <[<"n", PosOrKw, NotVararg, Absent>] {}>, [Value<"frame$body$__storage", 0>]>
 # CHECK-LABEL: kgen.generator {{.*}}mojito_symbol: builtin.string "frame$body$__storage.body"
 # CHECK-SAME: <[<"self", PosOrKw, NotVararg, Absent>] {}>>, <[] {}>, []>
-# CHECK-SAME: functionType: builtin.type builtin.function <(lit.ref <lit.struct <"frame$body$__storage" [Val(<{{.*}}DeclRef(<"frame$body$__storage", 0, "n">)>)]>
-# CHECK: kgen.param_constant {{.*}}DeclRef(<"frame$body$__storage", 0, "n">)
+# CHECK-SAME: functionType: builtin.type builtin.function <(lit.ref <lit.struct <"frame$body$__storage" [Val(kgen.param_decl_ref <"frame$body$__storage", 0, "n"> : {{.*}})]>
+# CHECK: kgen.param_constant {{.*}}kgen.param_decl_ref <"frame$body$__storage", 0, "n">
 # CHECK-LABEL: kgen.generator {{.*}}mojito_symbol: builtin.string "frame$sig$__storage.__init__"
 # CHECK-SAME: <[<"x", PosOrKw, NotVararg, Absent>, <"self", Implicit, NotVararg, Absent>] {}>>, <[] {}>, []>
 # CHECK-LABEL: kgen.generator {{.*}}mojito_symbol: builtin.string "frame$sig$__storage.sig"
@@ -344,7 +344,7 @@ def function_value(k: Int) -> Int:
 # instance, which its arguments name.
 # CHECK-LABEL: kgen.generator {{.*}}mojito_symbol: builtin.string "specialized"
 # CHECK: [[F:[a-z0-9_]+]] = lit.var_decl () [] [mojito_var: mojito.var <"f"
-# CHECK: [[VALUE:[a-z0-9_]+]] = mojito.closure_make () [] [callee: kgen.func_symbol <"specialized$inner", [Val(<{{.*}}Constant(Int(1))>)]
+# CHECK: [[VALUE:[a-z0-9_]+]] = mojito.closure_make () [] [callee: kgen.func_symbol <"specialized$inner", [Val(mojito.param <{{.*}}Constant(Int(1))>)]
 # CHECK-NEXT: lit.ref_store ([[VALUE]], [[F]])
 # CHECK-NOT: mojito.closure_make
 # CHECK: [[CALLEE:[a-z0-9_]+]] = lit.ref_load ([[F]])

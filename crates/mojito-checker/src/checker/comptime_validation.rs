@@ -14,6 +14,7 @@ use mojito_dialect::conformance::Conformance;
 use mojito_dialect::declaration::{FunctionDeclaration, FunctionTypes};
 use mojito_dialect::kgen::constraint::map_operands;
 use mojito_dialect::kgen::declared_params::{is_spread, type_arguments};
+use mojito_dialect::kgen::param::attrs::ParamDeclRefAttr;
 use mojito_dialect::kgen::param::boolean::{self, bool_constant, read_binder, reads_binder, truth};
 use mojito_dialect::kgen::param::conversion::{constant_as, materialized};
 use mojito_dialect::kgen::param::domain::{
@@ -27,7 +28,7 @@ use mojito_dialect::kgen::param::scalar::vector;
 use mojito_dialect::kgen::param::struct_value::{apply, struct_value};
 use mojito_dialect::kgen::param::target::{KgenTarget, current_target};
 use mojito_dialect::kgen::param::type_value::{as_type, resolve};
-use mojito_dialect::kgen::param::value::{PayloadTarget, constant_of, decl_ref, typed_constant};
+use mojito_dialect::kgen::param::value::{PayloadTarget, constant_of, typed_constant};
 use mojito_dialect::kgen::param::{
     self, PayloadBinder, PayloadField, PayloadNode, PayloadPackQuery, PayloadSlot, list, operator,
     proposition,
@@ -2376,7 +2377,7 @@ impl Checker<'_> {
         if self.outside_bodies() || !scalar || self.constant(expression).is_some() {
             return;
         }
-        if let PayloadNode::Apply { function, .. } = &expression.get(self.ctx).node
+        if let Some(PayloadNode::Apply { function, .. }) = expression.node(self.ctx)
             && mojito_symbol::symbol::lifted_owner(function).is_some()
         {
             return;
@@ -2390,8 +2391,8 @@ impl Checker<'_> {
         let mut applies = false;
         param::visit(self.ctx, expression, &mut |part| {
             applies |= matches!(
-                &part.get(self.ctx).node,
-                PayloadNode::Apply { function, .. } if !is_stub(function)
+                part.node(self.ctx),
+                Some(PayloadNode::Apply { function, .. }) if !is_stub(function)
             );
         });
         if applies {
@@ -3754,7 +3755,7 @@ impl Checker<'_> {
         let folded = match body {
             FoldedBody::Value(value) => replaced(value).and_then(|folded| match application {
                 Some(application) => Some(respelled_struct_value(self.ctx, folded, application)),
-                None => (!matches!(folded.get(self.ctx).node, PayloadNode::StructValue { .. }))
+                None => (!matches!(folded.node(self.ctx), Some(PayloadNode::StructValue { .. })))
                     .then_some(folded),
             }),
             FoldedBody::Fields(fields) => application.and_then(|application| {
@@ -3999,9 +4000,7 @@ impl Checker<'_> {
             _ => materialized(ctx, value, ty.0).and_then(|closed| constant_of(ctx, closed).ok()),
         };
         let held = value_type(ctx, ty.0);
-        if let Some(argument) =
-            argument.filter(|argument| same_type(ctx, argument.get(ctx).ty, held))
-        {
+        if let Some(argument) = argument.filter(|argument| same_type(ctx, argument.ty(ctx), held)) {
             return Some(argument);
         }
         let source = self
@@ -4018,7 +4017,7 @@ impl Checker<'_> {
         let argument = self
             .string_parameter_application(value, ty)
             .unwrap_or(value);
-        let found = argument.get(self.ctx).ty;
+        let found = argument.ty(self.ctx);
         if same_type(self.ctx, found, value_type(self.ctx, ty.0)) {
             return Some(argument);
         }
@@ -4063,7 +4062,7 @@ impl Checker<'_> {
                     .filter(|candidate| {
                         !read.contains(candidate)
                             && binders.iter().any(|kept| {
-                                let over = AstType(kept.get(self.ctx).ty);
+                                let over = AstType(kept.ty(self.ctx));
                                 self.declared_binder(*kept)
                                     .is_some_and(|kept| read.contains(&kept))
                                     && over.names_binder(self.ctx, candidate)
@@ -4102,7 +4101,7 @@ impl Checker<'_> {
                         .zip(&binders)
                         .all(|(known, binder)| same(self.ctx, *known, *binder))
                     && known.bindings == bindings
-                    && same_type(self.ctx, known.application.get(self.ctx).ty, held)
+                    && same_type(self.ctx, known.application.ty(self.ctx), held)
             })
             .map(|known| known.application);
         known.or_else(|| {
@@ -4207,16 +4206,16 @@ impl Checker<'_> {
                     // subject) is the binder it reads.
                     let mut typed = false;
                     param::visit(self.ctx, denoted, &mut |part| {
-                        let embedded = match &part.get(self.ctx).node {
-                            PayloadNode::DeclRef(binder) => {
+                        let embedded = match part.node(self.ctx) {
+                            None if let Some(binder) = part.decl_ref(self.ctx) => {
                                 read.insert(binder.param_id());
                                 return;
                             }
-                            PayloadNode::TypeShape(ty)
-                            | PayloadNode::Constant(PayloadValue::Type(ty)) => {
-                                std::slice::from_ref(ty)
-                            }
-                            PayloadNode::Select { elements, .. } => elements,
+                            Some(
+                                PayloadNode::TypeShape(ty)
+                                | PayloadNode::Constant(PayloadValue::Type(ty)),
+                            ) => std::slice::from_ref(ty),
+                            Some(PayloadNode::Select { elements, .. }) => elements,
                             _ => return,
                         };
                         for embedded in embedded {
@@ -4268,7 +4267,7 @@ impl Checker<'_> {
             let constant = self
                 .fact(span, |facts| facts.param_constant().map(|(value, _)| value))
                 .is_some_and(|value| {
-                    let types = [value.key(), *application].map(|key| key.get(self.ctx).ty);
+                    let types = [value.key(), *application].map(|key| key.ty(self.ctx));
                     same_type(self.ctx, types[0], types[1])
                         && !names_module_constant(self.ctx, *application)
                 });
@@ -4370,7 +4369,7 @@ impl Checker<'_> {
             && (self.closed_module_attribute(value).is_some()
                 || self
                     .compile_dependent_ct_expr(value)
-                    .is_ok_and(|built| is_type(self.ctx, built.get(self.ctx).ty)))
+                    .is_ok_and(|built| is_type(self.ctx, built.ty(self.ctx))))
         {
             return Ok(None);
         }
@@ -4576,7 +4575,7 @@ impl Checker<'_> {
                 let expected = self
                     .resolve_storage_annotation(annotation, super::StorageStrictness::AllowBare)?;
                 let found = self.spelled_kind(generator);
-                if !generator_converts(self.ctx, generator.get(self.ctx).ty, expected.0) {
+                if !generator_converts(self.ctx, generator.ty(self.ctx), expected.0) {
                     return Err(TypeError::TypeMismatch {
                         expected: expected.display(self.printer()).to_string(),
                         found,
@@ -5045,7 +5044,7 @@ impl Checker<'_> {
             if self.local_comptime_application(name).is_some()
                 || (self.binding_scope(name) == Some(0)
                     && self.module_constant_value(name).is_some_and(|expression| {
-                        matches!(expression.get(self.ctx).node, PayloadNode::Apply { .. })
+                        matches!(expression.node(self.ctx), Some(PayloadNode::Apply { .. }))
                     }))))
     }
 
@@ -5073,7 +5072,7 @@ impl Checker<'_> {
         names_read(value).iter().any(|name| {
             self.binding_scope(name) == Some(0)
                 && self.module_constant_value(name).is_some_and(|expression| {
-                    matches!(expression.get(self.ctx).node, PayloadNode::Apply { .. })
+                    matches!(expression.node(self.ctx), Some(PayloadNode::Apply { .. }))
                 })
         })
     }
@@ -5096,12 +5095,11 @@ impl Checker<'_> {
         if !self.function_bases.is_empty() {
             return application;
         }
-        let applied = application.get(self.ctx);
-        let PayloadNode::Apply { args, .. } = &applied.node else {
+        let Some(PayloadNode::Apply { args, .. }) = application.node(self.ctx) else {
             return application;
         };
         let renamed = mojito_symbol::symbol::lifted_constant_name(name);
-        let renamed = apply(self.ctx, &renamed, args.clone(), applied.ty);
+        let renamed = apply(self.ctx, &renamed, args.clone(), application.ty(self.ctx));
         self.lifted_expressions
             .borrow_mut()
             .insert(value.source_span(), renamed);
@@ -5139,7 +5137,7 @@ impl Checker<'_> {
     /// (`comptime L = SIMDLength(n)` does not solve `w` of `SIMDLength(w)`).
     /// Any other expression is held as it is.
     fn alias_value(&self, value: &Expr, expression: ParamKey) -> ParamKey {
-        let PayloadNode::StructValue { fields, .. } = &expression.get(self.ctx).node else {
+        let Some(PayloadNode::StructValue { fields, .. }) = expression.node(self.ctx) else {
             return expression;
         };
         let alias = self
@@ -5313,7 +5311,11 @@ impl Checker<'_> {
                         .and_then(|packs| packs.get(binder.name.trim_start_matches('*')))
                         .copied()
                         .unwrap_or_else(|| {
-                            decl_ref(self.ctx, binder.clone(), TypeType::get(self.ctx).into())
+                            ParamDeclRefAttr::get(
+                                self.ctx,
+                                binder.clone(),
+                                TypeType::get(self.ctx).into(),
+                            )
                         })
                 })
                 .collect();
@@ -5324,7 +5326,7 @@ impl Checker<'_> {
             let mut lists: Vec<ParamKey> = packs
                 .into_iter()
                 .flat_map(HashMap::values)
-                .filter(|list| !is_type_list(self.ctx, list.get(self.ctx).ty))
+                .filter(|list| !is_type_list(self.ctx, list.ty(self.ctx)))
                 .copied()
                 .collect();
             lists.sort_by(|left, right| compare(self.ctx, *left, *right));
@@ -6527,9 +6529,9 @@ impl Checker<'_> {
     pub(super) fn opaque_element(&self, ty: AstType) -> Option<AstType> {
         let read = ty.expression(self.ctx)?;
         let reflected =
-            |node: ParamKey| matches!(node.get(self.ctx).node, PayloadNode::Reflect { .. });
-        let list = match &read.get(self.ctx).node {
-            PayloadNode::ListGet { list, .. } => Some(*list),
+            |node: ParamKey| matches!(node.node(self.ctx), Some(PayloadNode::Reflect { .. }));
+        let list = match read.node(self.ctx) {
+            Some(PayloadNode::ListGet { list, .. }) => Some(*list),
             _ => None,
         };
         let pack = list.and_then(|list| read_binder(self.ctx, list));
@@ -6537,7 +6539,7 @@ impl Checker<'_> {
             .and_then(|list| self.member_list_traits(list))
             .or_else(|| self.generator_result_traits(read))
             .or_else(|| {
-                let composed = AstType(read.get(self.ctx).ty).dyn_cast::<TraitType>(self.ctx);
+                let composed = AstType(read.ty(self.ctx)).dyn_cast::<TraitType>(self.ctx);
                 composed.map(|composed| composed.0.clone())
             });
         if pack.is_none()
@@ -6558,11 +6560,11 @@ impl Checker<'_> {
             .unwrap_or_default();
         let spelled = self.printer().source(read).to_string();
         for known in self.assumptions.borrow().iter().flatten() {
-            let guaranteed = match &known.get(self.ctx).node {
-                PayloadNode::Conforms {
+            let guaranteed = match known.node(self.ctx) {
+                Some(PayloadNode::Conforms {
                     subject,
                     trait_name,
-                } if same(self.ctx, *subject, read) => Some(trait_name.clone()),
+                }) if same(self.ctx, *subject, read) => Some(trait_name.clone()),
                 _ => self
                     .binder_fact(*known)
                     .filter(|(id, _)| pack.is_some_and(|reference| reference.param_id() == *id))
@@ -6643,15 +6645,14 @@ impl Checker<'_> {
     /// an open declaration's, innermost first, else the enclosing struct's.
     fn type_pack_declared(&self, pack: ParamKey) -> Option<AstType> {
         let list = read_binder(self.ctx, pack)?.param_id();
-        if !is_type_list(self.ctx, pack.get(self.ctx).ty) {
+        if !is_type_list(self.ctx, pack.ty(self.ctx)) {
             return None;
         }
         let names_list = |ty: &AstType| {
             ty.non_simd_struct(self.ctx).is_some_and(|applied| {
                 applied.symbol == LangItem::TypeList.linked()
                     && matches!(applied.args.as_slice(), [_, PayloadTyArg::Val(named)]
-                        if matches!(&named.get(self.ctx).node, PayloadNode::DeclRef(named)
-                            if is_declared_by(named, &list)))
+                        if matches!(named.decl_ref(self.ctx), Some(named) if is_declared_by(named, &list)))
             })
         };
         self.param_scopes
@@ -6767,15 +6768,15 @@ impl Checker<'_> {
     /// as (`comptime _types: _MLIR.KGENParamListType[Copyable]` read as
     /// `T._types`); `None` when `list` reads no such member.
     fn member_list_traits(&self, list: ParamKey) -> Option<Vec<String>> {
-        let PayloadNode::TypeMember {
+        let Some(PayloadNode::TypeMember {
             subject,
             name,
             args,
-        } = &list.get(self.ctx).node
+        }) = list.node(self.ctx)
         else {
             return None;
         };
-        let PayloadNode::TypeShape(subject) = &subject.get(self.ctx).node else {
+        let Some(PayloadNode::TypeShape(subject)) = subject.node(self.ctx) else {
             return None;
         };
         let subject = AstType(*subject);
@@ -6795,7 +6796,7 @@ impl Checker<'_> {
     /// (`G[Int]` over `G: __generator_type[T: AnyType] Copyable`) yields a type
     /// of: its generator type's result. `None` for any other node.
     fn generator_result_traits(&self, expr: ParamKey) -> Option<Vec<String>> {
-        let PayloadNode::BindParams { generator, args } = &expr.get(self.ctx).node else {
+        let Some(PayloadNode::BindParams { generator, args }) = expr.node(self.ctx) else {
             return None;
         };
         let body = self
@@ -6824,10 +6825,7 @@ impl Checker<'_> {
 
     /// The declared parameter `value` is a reference to, by identity.
     fn declared_binder(&self, value: ParamKey) -> Option<ParamId> {
-        match &value.get(self.ctx).node {
-            PayloadNode::DeclRef(binder) => Some(binder.param_id()),
-            _ => None,
-        }
+        value.decl_ref(self.ctx).map(PayloadBinder::param_id)
     }
 
     /// Add to `read` the binder of `ty` when it is a bare type parameter.
@@ -7237,8 +7235,8 @@ enum BuiltinFold {
 /// the pin displays and the elaborator answers (`L(n) + L(1)` for the
 /// `Self(...)` its `__add__` returns).
 fn respelled_struct_value(ctx: &Context, folded: ParamKey, application: ParamKey) -> ParamKey {
-    match &folded.get(ctx).node {
-        PayloadNode::StructValue { fields, .. } => struct_value(ctx, fields, application),
+    match folded.node(ctx) {
+        Some(PayloadNode::StructValue { fields, .. }) => struct_value(ctx, fields, application),
         _ => folded,
     }
 }
@@ -7832,9 +7830,8 @@ fn conversion_own_arguments<'g>(
 /// Whether `application` applies a module constant's lifted function
 /// (`$comptime$NAME$module`), which names the constant at every read.
 fn names_module_constant(ctx: &Context, application: ParamKey) -> bool {
-    matches!(&application.get(ctx).node,
-    PayloadNode::Apply { function, .. }
-        if matches!(
+    matches!(application.node(ctx),
+    Some(PayloadNode::Apply { function, .. }) if matches!(
             mojito_symbol::symbol::lifted_owner(function),
             Some(mojito_symbol::symbol::LiftedOwner::Constant(_))
         ))

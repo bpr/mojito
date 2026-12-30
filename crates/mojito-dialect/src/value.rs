@@ -97,7 +97,7 @@ impl Const {
     pub fn value_ty(&self, ctx: &Context, function_ty: Option<TypeHandle>) -> Option<TypeHandle> {
         let ty = match self {
             Self::Function(_) | Self::FunctionInstance { .. } => return function_ty,
-            Self::Param(key) => Some(key.get(ctx).ty),
+            Self::Param(key) => Some(key.ty(ctx)),
             closed => closed.closed().and_then(|value| type_of(ctx, &value).ok()),
         };
         ty.filter(|ty| holds_value(ctx, *ty))

@@ -60,7 +60,7 @@ pub fn truth_lowering(ctx: &Context, operand: TypeHandle) -> Option<TruthLowerin
         return Some(TruthLowering::Itself);
     }
     if let Some((_, value)) = literal_slot(ctx, operand) {
-        return literal_truth(value.get(ctx).node.as_constant()?).map(TruthLowering::Constant);
+        return literal_truth(value.value(ctx)?).map(TruthLowering::Constant);
     }
     let held = storage(ctx, operand);
     let in_storage = held.is_some();

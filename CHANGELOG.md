@@ -14,6 +14,16 @@ to evolve under the `0.x` compatibility rules.
   (R3287). No behavior changes yet. The three slices R751 asked for are R3593
   to R3595.
 
+- A parameter expression is an attribute class behind the interface
+  `ParameterAttr` (R3587), as upstream has a class for each kind, where one
+  attribute held an enum of 23. A reference to a declared parameter, a reference
+  by position, and an unknown value have classes of their own, spelled
+  `kgen.param_decl_ref`, `kgen.param_index_ref`, `kgen.unknown`, and
+  `mojito.hole`. Every other kind is `mojito.param` until R3786 to R3795 give it
+  one. A reference that names no declaration or no parameter is refused.
+  The artifact format is 8.0 and the package format 388, so an older artifact
+  must be written again. No program's output changes.
+
 - A type, a parameter expression, a compile-time value, and an origin each have
   one form (R3586), the dialects', as upstream has one form of each. The crate
   `mojito-types` is gone, and so are the modules the facade re-exported from it:

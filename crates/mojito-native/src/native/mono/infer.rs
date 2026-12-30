@@ -409,7 +409,7 @@ impl Specializer<'_> {
     /// the enclosing instance ([`closed_argument`]). `None` when it stays
     /// open.
     fn closed_value(&self, ctx: &Context, value: ParamKey) -> Option<ParamKey> {
-        if ParamAttr(value).value(ctx).is_some() {
+        if value.value(ctx).is_some() {
             return Some(value);
         }
         closed_argument(ctx, value, &self.enclosing).ok()
@@ -420,7 +420,7 @@ impl Specializer<'_> {
     /// (`(SIMDLength(1), SIMDLength(2))`, a construction freezing to its
     /// struct constant). `None` while an element stays open.
     fn closed_list(&self, ctx: &Context, list: ParamKey) -> Option<ParamKey> {
-        if let Some(value) = ParamAttr(list).value(ctx) {
+        if let Some(value) = list.value(ctx) {
             return (!holds_place(ctx, list))
                 .then(|| elaborated_constant(ctx, value.clone()))
                 .flatten();
@@ -663,5 +663,5 @@ impl Specializer<'_> {
 /// known, or a parameter list still open.
 fn is_value_list(ctx: &Context, list: ParamKey) -> bool {
     matches!(elements(ctx, list, None), Ok(Some(_)))
-        || ParamAttr(list).value(ctx).is_none() && isa::<ParamListType>(ctx, list.get(ctx).ty)
+        || list.value(ctx).is_none() && isa::<ParamListType>(ctx, list.ty(ctx))
 }

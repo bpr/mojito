@@ -40,7 +40,7 @@ use crate::ffi;
 use crate::ffi::CType;
 use crate::hlcf::ops::new_op;
 use crate::kgen::constant::{Constant, ConstantAttr, constant_of, replace_constant};
-use crate::kgen::param::ParamAttr;
+use crate::kgen::param::ParamKey;
 use crate::kgen::param::domain::{int_literal_slot, is_struct, known, spelled_type, vector};
 use crate::kgen::param::value::PayloadValue;
 use crate::kgen::types::{NoneType, StringType, StructType};
@@ -51,7 +51,7 @@ use crate::types::{dyn_cast, isa};
 
 pliron::dict_key!(
     /// The key of a `pop.external_call`'s callee, a `!kgen.string`
-    /// constant ([`ParamAttr`]).
+    /// constant ([`ParamKey`]).
     ATTR_KEY_FUNC,
     "func"
 );
@@ -88,19 +88,21 @@ impl ExternalCallOp {
         results: Vec<TypeHandle>,
     ) -> Self {
         let name = PayloadValue::KgenString(symbol.to_string());
-        let func = ParamAttr::constant(ctx, StringType::get(ctx).into(), name);
+        let func = ParamKey::constant(ctx, StringType::get(ctx).into(), name);
         let op: Self = new_op(ctx, results, args, 0);
-        op.get_operation()
-            .deref_mut(ctx)
-            .attributes
-            .set(ATTR_KEY_FUNC.clone(), func);
+        let operation = op.get_operation();
+        func.hold(
+            ctx,
+            &mut operation.deref_mut(ctx).attributes,
+            &ATTR_KEY_FUNC,
+        );
         op
     }
 
     /// The C function the call names.
     pub fn callee(&self, ctx: &Context) -> Result<String> {
         let operation = self.get_operation().deref(ctx);
-        let func = operation.attributes.get::<ParamAttr>(&ATTR_KEY_FUNC);
+        let func = ParamKey::held(ctx, &operation.attributes, &ATTR_KEY_FUNC);
         match func.and_then(|func| func.value(ctx)) {
             Some(PayloadValue::KgenString(symbol)) => Ok(symbol.clone()),
             _ => input_err_noloc!("a `pop.external_call` names its callee by a `!kgen.string`"),

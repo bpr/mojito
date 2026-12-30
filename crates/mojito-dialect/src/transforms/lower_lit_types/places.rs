@@ -30,7 +30,7 @@ use crate::import::builtin_cast;
 use crate::kgen::comptime::RebindOp;
 use crate::kgen::constant::ParamConstantOp;
 use crate::kgen::memory::{GepIndex, StructGepOp, gep_index};
-use crate::kgen::param::ParamAttr;
+use crate::kgen::param::ParamKey;
 use crate::kgen::param::domain::spelled_type;
 use crate::kgen::param::order::same_type;
 use crate::kgen::param::value::PayloadValue;
@@ -216,7 +216,7 @@ impl Walk<'_, '_> {
                     self.element_address(ctx, op, address, ty, index)
                 }
                 Some(GerElement::Index(GepIndex::Expr(attr))) => {
-                    let index = GepIndex::of(ctx, &attr);
+                    let index = GepIndex::of(ctx, attr);
                     let address = self.struct_gep(ctx, op, address, index, recorded);
                     Ok((address, recorded))
                 }
@@ -367,7 +367,7 @@ impl Walk<'_, '_> {
             }
             let int = index_scalar(ctx);
             let k = PayloadValue::Int(i64::try_from(index).unwrap_or(i64::MAX));
-            let constant = ParamAttr::constant(ctx, int, k);
+            let constant = ParamKey::constant(ctx, int, k);
             let made = ParamConstantOp::new(ctx, constant.into(), int).get_operation();
             let constant = self.define(ctx, op, made);
             let pointer = PointerType::generic(ctx, element);

@@ -7,7 +7,7 @@ builtin.module @main
         lit.fn () [] [builtin_sym_name: builtin.identifier __trait_dispatch_get, mojito_symbol: builtin.string "__trait_dispatch.get", funcTypeGenerator: builtin.type kgen.generator <[], kgen.func <builtin.function <(lit.ref <kgen.param <SelfType>, Implicit<0, 0> : lit.origin <Known(false)>, Known(0)>) -> (kgen.param <SelfType>)>, <[Unspelled], <false, false>, <1, Default>>, <[<"self", PosOrKw, NotVararg, Absent>] {}>>, <[] {}>, []>, inlineLevel: builtin.integer <0: i32>, functionType: builtin.type builtin.function <(lit.ref <kgen.param <SelfType>, Implicit<0, 0> : lit.origin <Known(false)>, Known(0)>) -> (kgen.param <SelfType>)>, sourceName: builtin.string "get", mojito_trait_fn: mojito.trait_fn <0>]: <() -> ()>
         {
           ^block3v1(v0: lit.ref <kgen.param <SelfType>, Implicit<0, 0> : lit.origin <Known(false)>, Known(0)>):
-            v9 = kgen.param_constant () [] [value: kgen.param_expr <mojito.index  | Constant(Index(0))>]: <() -> (mojito.index )>;
+            v9 = kgen.param_constant () [] [value: mojito.param <mojito.index  | Constant(Index(0))>]: <() -> (mojito.index )>;
             hlcf.unreachable () [] []: <() -> ()>
         }
     }

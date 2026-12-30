@@ -1331,7 +1331,17 @@ package's checked syntax.
 | W7.20d | R3783 (landed 2026-12-29) | `mojito-comptime` reads a package's parameters and spells a KGEN type as Rust types. Landed with one module that spells a type's handle as syntax, which the check asks too. What was found is below. | `mojito-comptime` names no type of the lattice. | Nothing |
 | W7.20e | R3784 (landed 2026-12-29) | The seam, the second type section, and each `import_*` stay for their last callers. Landed with all three deleted, and with the names of a specialization that no phase wrote. What was found is below. | No `import_*` of a type or an attribute has a caller. | W7.14c, W7.20c, W7.20d |
 | W7.21 | R3586 (landed 2026-12-29) | `mojito-types` defines a second type lattice with no reader. Landed with the crate deleted, and with the tables of ops, intrinsics, and C callees in the dialects. What was found is below. | A type, a parameter, a value, and an origin each have one form. | W7.14c, W7.20e |
-| W7.22 | R3587 | Every parameter expression is one attribute class, where upstream has a class for each kind. | `ParamAttr` is an interface over the classes, as upstream's `ParamExprAttr` constraint is. | W7.21 |
+| W7.22 | R3587 (landed 2026-12-29) | Every parameter expression is one attribute class, where upstream has a class for each kind. Landed with the interface `ParameterAttr`, a handle over any class of it, and the classes of the leaves. The rest is W7.22b to W7.22k. What was found is below. | An op's slot takes any `ParameterAttr`, and no leaf is a variant of `PayloadNode`. | W7.21 |
+| W7.22b | R3786 | A list or pack expression is a variant of `PayloadNode`. | The six variants are gone. | W7.22 |
+| W7.22c | R3787 | An operator is a variant, where upstream has `ParamOperatorAttr`. | `Op`, `Apply`, and `Identical` are gone. | W7.22b |
+| W7.22d | R3788 | An operator upstream gives a class of its own is an opcode. | `ParamOp` holds only `POC`'s opcodes. | W7.22c |
+| W7.22e | R3789 | A type, struct, or reflection expression is a variant. | The eight variants are gone. | W7.22d |
+| W7.22f | R3790 | An origin is a payload, where upstream has `lit` classes. | `OriginKey` and `OriginPayload` are gone. | W7.22e, R3068 (every origin is typed) |
+| W7.22g | R3791 | A constant's children are nested values. | No `PayloadValue` holds another. | W7.22f |
+| W7.22h | R3792 | A scalar constant is a variant of `PayloadValue`. | The variants are gone. | W7.22g |
+| W7.22i | R3793 | A literal, string, or target constant is a variant. | The variants are gone. | W7.22h |
+| W7.22j | R3794 | An aggregate constant is a variant. | The variants are gone. | W7.22i, R3074 (an aggregate is typed as its struct) |
+| W7.22k | R3795 | A type, function, or memory constant is a variant. | `PayloadValue`, `PayloadNode`, and `ParamNodeAttr` are gone, and operands sort by upstream's `compare`. | W7.22j, R3073 (each such constant carries its type) |
 
 #### W8: a body is final when its check ends
 
@@ -1350,7 +1360,7 @@ package's checked syntax.
 
 | Slice | Entry | Issue | Stop condition | Depends |
 |---|---|---|---|---|
-| W9.1 | R3596 | The emitter runs after the whole program is checked. | `emit_program` takes no whole `CheckedProgram`. | W7.22, W8.8, R626 and R627 (a losing overload candidate leaves nothing behind) |
+| W9.1 | R3596 | The emitter runs after the whole program is checked. | `emit_program` takes no whole `CheckedProgram`. | W7.22k, W8.8, R626 and R627 (a losing overload candidate leaves nothing behind) |
 | W9.2 | R3597 | A straight-line statement goes through a region tree before it is emitted. | `mojito-hir` lowers none of them. | W9.1 |
 | W9.3 | R3598 | A loop or an `if` is emitted from a region tree. | `mojito-hir` lowers no loop and no `if`. | W9.2, R1227 |
 | W9.4 | R3599 | A `try` or a `with` is emitted from a region tree. | `mojito-hir` lowers neither. | W9.3 |
@@ -2543,8 +2553,8 @@ package's checked syntax.
   - The solve of a generic call still reads a `FuncTy`
     (`Checker::infer_generic_call` and the rules it calls), whose parameters are
     a `ParamDecl` list (R3750).
-  - The dialects have two unsolved values: `PayloadNode::Unsolved`, a slot an
-    application leaves open, and `PayloadNode::Hole`, a `_` its initializer
+  - The dialects have two unsolved values: `UnknownAttr`, a slot an
+    application leaves open, and `HoleAttr`, a `_` its initializer
     solves. `is_open` answers the first alone.
   - `check` prints what it did over the 3,811 fixtures, and `emit-mir` over the
     397 programs sampled. Checking the bundled library from source takes about
@@ -2951,6 +2961,31 @@ package's checked syntax.
     does, before this change as after it.
   - The workspace is some 26,000 lines shorter, and the package format stays 387.
   - `check`, `own`, or `run` over 1,906 fixtures prints what it did.
+- What R3587 (W7.22) found, on 2026-12-29:
+  - Upstream has no `ParamExprAttr`. The interface is `ParameterAttr`
+    (`KGENAttrInterfaces.td`), and a slot that takes any expression is a
+    `TypedAttr`.
+  - A class is a plain Pliron attribute that holds its fields and its type. Only
+    the handle is uniqued: `ParamKey` is a `Copy` newtype over Pliron's
+    `Uniqued<AttrObj>`, so a class needs no storage of its own.
+  - An op's slot holds the class's attribute, not the handle. `ParamKey::held`
+    reads one back.
+  - A variant is not a class. `Constant` hides 28 kinds of value, and `Op` some
+    50 operators of which many are classes upstream. Ten entries split the rest
+    (W7.22b to W7.22k).
+  - A reference to a parameter is the one leaf with a rule: it names a
+    declaration and a parameter. `verify-parameters` runs each nested
+    expression's own verifier, which Pliron runs for an op's direct attributes
+    alone.
+  - The order of a commutative operator's operands stays Mojito's own, a number
+    per kind. Upstream's `ParameterAttr::compare` waits for W7.22k, since it
+    compares classes that are still variants.
+  - The text changes, for the first time in W7. A class is spelled by its name
+    wherever it stands, so the artifact is version 8.0 and the package format is
+    388.
+  - `run` over 230 fixtures prints what it did, and `emit-mir` over 38 prints
+    what it did once the old text is respelled. A debug build takes about 5%
+    longer to check, elaborate, and run a program, and its memory does not move.
 - Not yet known of W6 to W10, and the entry that asks:
   - which inferred effects the pin's declared types already express (W8.1);
   - how many of the 205 `record_at` calls write to a node whose check has

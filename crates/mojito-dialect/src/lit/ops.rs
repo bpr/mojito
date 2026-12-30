@@ -38,7 +38,7 @@ use crate::hlcf::ops::{
     UnreachableOp, enclosing_function, is_unreachable_block, label, new_op, set_label,
 };
 use crate::kgen::ops::{FuncOp, FunctionLikeInterface, Signature, signature_func};
-use crate::kgen::param::ParamAttr;
+use crate::kgen::param::ParamKey;
 use crate::mojito::{ATTR_KEY_MOJITO_TRY_ERROR_SLOTS, TryErrorSlotsAttr};
 use crate::place::TryLabel;
 
@@ -168,7 +168,7 @@ impl ControlFlowNode for TryOp {
     fn entry_targets(
         &self,
         ctx: &Context,
-        _operands: &[Option<ParamAttr>],
+        _operands: &[Option<ParamKey>],
     ) -> Vec<ControlFlowTarget> {
         let arguments = region_arguments(ctx, self.get_operation(), TRY_REGION);
         vec![ControlFlowTarget::region(TRY_REGION, arguments)]
@@ -238,7 +238,7 @@ impl ControlFlowTerminator for TryYieldOp {
     fn branch_targets(
         &self,
         ctx: &Context,
-        _operands: &[Option<ParamAttr>],
+        _operands: &[Option<ParamKey>],
     ) -> Vec<ControlFlowTarget> {
         let values = self.get_operation().deref(ctx).operands().collect();
         match self.region(ctx) {
@@ -319,7 +319,7 @@ impl ControlFlowTerminator for TryRaiseOp {
     fn branch_targets(
         &self,
         ctx: &Context,
-        _operands: &[Option<ParamAttr>],
+        _operands: &[Option<ParamKey>],
     ) -> Vec<ControlFlowTarget> {
         let (Some(found), Some(handler)) = (self.matching_try(ctx), self.handler(ctx)) else {
             return Vec::new();
@@ -383,7 +383,7 @@ impl ControlFlowTerminator for ErrorReturnOp {
     fn branch_targets(
         &self,
         _ctx: &Context,
-        _operands: &[Option<ParamAttr>],
+        _operands: &[Option<ParamKey>],
     ) -> Vec<ControlFlowTarget> {
         vec![ControlFlowTarget::after(Vec::new())]
     }

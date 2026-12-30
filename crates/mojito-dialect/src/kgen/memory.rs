@@ -3,7 +3,7 @@
 //! addresses.
 //!
 //! Its `index` is upstream's typed attribute: an integer for a known
-//! field, or a `kgen.param_expr` a template's instantiation closes, as a
+//! field, or a parameter expression a template's instantiation closes, as a
 //! `pop.variant.bitcast`'s is ([`set_gep_index`], [`gep_index`]).
 
 use pliron::builtin::attributes::IntegerAttr;
@@ -22,7 +22,7 @@ use pliron::r#type::{TypeHandle, Typed};
 use pliron::value::Value;
 use pliron::verify_err;
 
-use super::param::ParamAttr;
+use super::param::ParamKey;
 use super::param::scalar::integer_value;
 use super::types::{ParamType, PointerType, StructType};
 use crate::bytecode::bytecode;
@@ -41,20 +41,20 @@ pliron::dict_key!(
 );
 
 /// A `kgen.struct_gep`'s field index.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum GepIndex {
     Known(u64),
-    Expr(ParamAttr),
+    Expr(ParamKey),
 }
 
 impl GepIndex {
     /// The index the parameter `attr` is: the position it closed to, else
     /// its expression.
-    pub fn of(ctx: &Context, attr: &ParamAttr) -> Self {
+    pub fn of(ctx: &Context, attr: ParamKey) -> Self {
         attr.value(ctx)
             .and_then(integer_value)
             .and_then(|index| index.to_u64())
-            .map_or_else(|| Self::Expr(attr.clone()), Self::Known)
+            .map_or_else(|| Self::Expr(attr), Self::Known)
     }
 
     /// The position a closed index names.
@@ -84,7 +84,7 @@ bytecode! {
 }
 
 /// Set `op`'s `index` attribute to `index`, an integer or a
-/// `kgen.param_expr`, as upstream's index-typed attributes are.
+/// parameter expression, as upstream's index-typed attributes are.
 pub fn set_gep_index(ctx: &mut Context, op: Ptr<Operation>, index: GepIndex) {
     match index {
         GepIndex::Known(index) => {
@@ -93,10 +93,9 @@ pub fn set_gep_index(ctx: &mut Context, op: Ptr<Operation>, index: GepIndex) {
                 .attributes
                 .set(ATTR_KEY_INDEX.clone(), attr);
         }
-        GepIndex::Expr(expr) => op
-            .deref_mut(ctx)
-            .attributes
-            .set(ATTR_KEY_INDEX.clone(), expr),
+        GepIndex::Expr(expr) => {
+            expr.hold(ctx, &mut op.deref_mut(ctx).attributes, &ATTR_KEY_INDEX);
+        }
     }
 }
 
@@ -106,12 +105,7 @@ pub fn gep_index(ctx: &Context, op: Ptr<Operation>) -> Option<GepIndex> {
     op.attributes
         .get::<IntegerAttr>(&ATTR_KEY_INDEX)
         .map(|index| GepIndex::Known(index.value().to_u64()))
-        .or_else(|| {
-            op.attributes
-                .get::<ParamAttr>(&ATTR_KEY_INDEX)
-                .cloned()
-                .map(GepIndex::Expr)
-        })
+        .or_else(|| ParamKey::held(ctx, &op.attributes, &ATTR_KEY_INDEX).map(GepIndex::Expr))
 }
 
 /// `kgen.struct.gep`: the `!kgen.pointer` to field `index` of the struct

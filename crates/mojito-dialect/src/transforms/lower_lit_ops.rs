@@ -59,7 +59,7 @@ use crate::kgen::call::{CallOp, CallParamOp};
 use crate::kgen::constant::{ParamConstantOp, bool_scalar};
 use crate::kgen::module::KgenModule;
 use crate::kgen::ops::{FuncOp, GeneratorOp};
-use crate::kgen::param::ParamAttr;
+use crate::kgen::param::ParamKey;
 use crate::kgen::param::value::PayloadValue;
 use crate::library_names::MLIR_VALUE_FIELD;
 use crate::lit::ownership::{MarkDestroyedOp, MarkInitializedOp, OwnershipUseOp};
@@ -348,7 +348,7 @@ pub(crate) fn lower_consumes(
                 call
             }
             (DestroyLowering::Nothing, _) => {
-                let none = ParamAttr::constant(ctx, result.get_type(ctx), PayloadValue::None);
+                let none = ParamKey::constant(ctx, result.get_type(ctx), PayloadValue::None);
                 rewriter.replace_by_constant(ctx, site, none)?;
                 count += 1;
                 continue;
@@ -400,7 +400,7 @@ fn lower_truth_tests(
             }
             TruthLowering::Constant(truth) => {
                 let truth = PayloadValue::Bool(truth);
-                let truth = ParamAttr::constant(ctx, result.get_type(ctx), truth);
+                let truth = ParamKey::constant(ctx, result.get_type(ctx), truth);
                 rewriter.replace_by_constant(ctx, site, truth)?;
                 continue;
             }
@@ -540,6 +540,6 @@ fn destroy_witness_call(
 
 /// The `kgen.param_constant` of `k`, typed `ty`, unlinked.
 fn constant(ctx: &mut Context, k: PayloadValue, ty: TypeHandle) -> Ptr<Operation> {
-    let constant = ParamAttr::constant(ctx, ty, k);
+    let constant = ParamKey::constant(ctx, ty, k);
     ParamConstantOp::new(ctx, constant.into(), ty).get_operation()
 }

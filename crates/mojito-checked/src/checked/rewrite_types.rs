@@ -28,7 +28,6 @@ use super::{
 };
 use crate::ast_type::{AstType, TableParam};
 use mojito_dialect::kgen::memory::GepIndex;
-use mojito_dialect::kgen::param::ParamAttr;
 use mojito_dialect::kgen::param::ParamKey;
 use mojito_dialect::kgen::param::error::ParamError;
 use mojito_dialect::kgen::parameter_replacer::{ParameterReplacer, Replacing};
@@ -180,7 +179,7 @@ impl RewriteTypes for FunctionReference {
 /// A position closed to a number names no type.
 impl RewriteTypes for GepIndex {
     fn rewrite_types(&mut self, rewrite: &mut dyn Rewrite) {
-        if let Self::Expr(ParamAttr(index)) = self
+        if let Self::Expr(index) = self
             && let Ok(rebuilt) = rewrite.param(*index)
         {
             *index = rebuilt;

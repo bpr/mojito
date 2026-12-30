@@ -66,12 +66,12 @@ impl Emitter<'_> {
             }
             VariantOp::Get { index, .. } => {
                 self.storage_op(ctx, (operand, node), ty, |ctx, variant, ty| {
-                    VariantGetOp::new(ctx, variant, index.clone(), ty).get_operation()
+                    VariantGetOp::new(ctx, variant, *index, ty).get_operation()
                 })
             }
             VariantOp::Is { index, .. } => {
                 self.storage_op(ctx, (operand, node), ty, |ctx, variant, ty| {
-                    VariantIsOp::new(ctx, variant, index.clone(), ty).get_operation()
+                    VariantIsOp::new(ctx, variant, *index, ty).get_operation()
                 })
             }
             VariantOp::Tag { .. } => {
@@ -88,7 +88,7 @@ impl Emitter<'_> {
                 let variant = self.move_place_into(ctx, &place, moved)?;
                 let dest = self.fresh(&node.location(), None);
                 self.interior_invalidations(ctx, expression)?;
-                let op = VariantTakeOp::new(ctx, variant, index.clone(), ty).get_operation();
+                let op = VariantTakeOp::new(ctx, variant, *index, ty).get_operation();
                 self.define(ctx, op, &[dest]);
                 Ok(op.deref(ctx).get_result(0))
             }
@@ -152,7 +152,7 @@ impl Emitter<'_> {
             Some(ty) => self.constructor(ctx, ty, UseMode::Move)?,
             None => None,
         };
-        let op = VariantCreateOp::new(ctx, payload, index.clone(), moved_by, into).get_operation();
+        let op = VariantCreateOp::new(ctx, payload, *index, moved_by, into).get_operation();
         self.define(ctx, op, &[dest]);
         Ok(op.deref(ctx).get_result(0))
     }

@@ -2,13 +2,17 @@
 //! hold what a declaration op has no upstream slot for: each one's fields, in
 //! the order they are written.
 
+use pliron::uniqued_any::Uniqued;
+
+use super::param::{HoleAttr, ParamNodeAttr, PayloadHole};
 use super::{
     ComptimeListType, Conditions, FnDeclAttr, IndexType, InferType, MetaListType, MetaTupleType,
     OptionalName, PayloadAssociatedParameter, PayloadAssociatedType, PayloadAssociatedValue,
     PayloadDestructor, PayloadMember, PayloadObligatedField, PayloadProvidedDefault,
     RuntimePackType, StructDeclAttr, TraitFnAttr, VariadicPackType,
 };
-use crate::bytecode::{bytecode, types};
+use crate::bytecode::{Bytecode, Reader, Writer, bytecode, expressions, types};
+use crate::kgen::param::ParamPayload;
 
 types! {
     0 InferType {},
@@ -20,12 +24,19 @@ types! {
     6 MetaListType { 0: elements },
 }
 
+expressions! {
+    0x80 ParamNodeAttr { 0 },
+    0x81 HoleAttr { kind, token, ty },
+}
+
 bytecode! {
+    enum PayloadHole { 0 Unknown, 1 Unbound }
     enum OptionalName { 0 Absent, 1 Some(name) }
     enum PayloadAssociatedParameter { 0 Type(binder), 1 Value(binder), 2 Origin(id) }
 }
 
 bytecode! {
+    struct ParamPayload { ty, node }
     struct FnDeclAttr { method, synthesized, enclosing, region_binders }
     struct TraitFnAttr { arity }
     struct StructDeclAttr {
@@ -46,4 +57,17 @@ bytecode! {
     struct PayloadProvidedDefault { name, arity }
     struct PayloadAssociatedType { name, params, template }
     struct PayloadAssociatedValue { name, params, body }
+}
+
+/// The payload itself: the entry of the attribute that holds it is the one it
+/// has in a section.
+impl Bytecode for Uniqued<ParamPayload> {
+    fn write(&self, writer: &mut Writer<'_>) -> Result<(), String> {
+        self.get(writer.context()).write(writer)
+    }
+
+    fn read(reader: &mut Reader<'_>) -> Result<Self, String> {
+        let payload = Bytecode::read(reader)?;
+        Ok(Self::new(reader.context(), payload))
+    }
 }

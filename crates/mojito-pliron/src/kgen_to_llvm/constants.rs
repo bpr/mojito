@@ -76,7 +76,7 @@ impl ConstantData {
             ConstantAttr::UninitMem(_) => return Ok(Self::Uninit),
             ConstantAttr::Param(attr) => attr,
         };
-        let PayloadNode::Constant(value) = &attr.payload(ctx).node else {
+        let Some(PayloadNode::Constant(value)) = attr.node(ctx) else {
             return Err(PARAMETER_CONSTANT.to_string());
         };
         match value {
@@ -136,7 +136,7 @@ pub fn materialized(
 /// `constant` as a refusal spells it.
 pub fn spelled_constant(ctx: &Context, constant: &Constant) -> String {
     match &constant.value {
-        ConstantAttr::Param(value) => source(ctx, value.0).to_string(),
+        ConstantAttr::Param(value) => source(ctx, *value).to_string(),
         ConstantAttr::UninitMem(_) => "#interp.uninitmem".to_string(),
     }
 }

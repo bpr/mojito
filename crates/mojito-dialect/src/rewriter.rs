@@ -30,7 +30,7 @@ use crate::hlcf::ops::{ComptimeYieldOp, IfOp, MatchOp, YieldOp, new_op};
 use crate::import::register_name;
 use crate::kgen::aggregate::StructCreateOp;
 use crate::kgen::constant::Constant;
-use crate::kgen::param::ParamAttr;
+use crate::kgen::param::ParamKey;
 use crate::kgen::param::value::PayloadValue;
 use crate::lit::ops::{ELSE_REGION, FIRST_HANDLER_REGION, TryOp};
 use crate::location::{
@@ -106,7 +106,7 @@ impl<'a> PatternRewriter<'a> {
         &mut self,
         ctx: &mut Context,
         op: Ptr<Operation>,
-        k: ParamAttr,
+        k: ParamKey,
     ) -> Result<Vec<Ptr<Operation>>> {
         let (result, loc) = (op.deref(ctx).get_result(0), op.deref(ctx).loc().clone());
         let mut made = Vec::new();
@@ -137,7 +137,7 @@ impl<'a> PatternRewriter<'a> {
         like: Value,
     ) -> Option<Value> {
         let location = self.location(ctx, op, vec![self.fresh_span(ctx, like)]);
-        let constant = ParamAttr::constant(ctx, like.get_type(ctx), value);
+        let constant = ParamKey::constant(ctx, like.get_type(ctx), value);
         let constant = materialize_constant(ctx, constant.into(), &mut |ctx, made| {
             made.deref_mut(ctx).set_loc(location.clone());
             made.insert_before(ctx, op);

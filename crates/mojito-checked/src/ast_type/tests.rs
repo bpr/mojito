@@ -247,7 +247,7 @@ fn a_list_and_a_pack_answer_their_elements() {
     );
     let (element, length) = array.array_arguments(ctx).expect("an array's arguments");
     assert_eq!(element.0, bool.0);
-    assert!(length.get(ctx).node.as_constant().is_some());
+    assert!(length.value(ctx).is_some());
     assert!(list.array_arguments(ctx).is_none());
 }
 

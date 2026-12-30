@@ -5748,7 +5748,7 @@ impl Checker<'_> {
                     return None;
                 };
                 let value = (ParameterEvaluator::new().evaluated_param(self.ctx, *default)).ok()?;
-                let value = value.get(self.ctx).node.as_constant()?;
+                let value = value.value(self.ctx)?;
                 self.constant_value_ty(value, ty)
             }) else {
                 continue;
@@ -5951,7 +5951,7 @@ impl Checker<'_> {
         if declared.value_generator(ctx).is_some() {
             return Some(declared);
         }
-        let PayloadNode::BindParams { generator, .. } = &declared.expression(ctx)?.get(ctx).node
+        let Some(PayloadNode::BindParams { generator, .. }) = declared.expression(ctx)?.node(ctx)
         else {
             return None;
         };
@@ -5979,7 +5979,7 @@ impl Checker<'_> {
             return spread.ok().map(|(element, _)| element);
         }
         match self.value_pack_spread(argument) {
-            Some(pack) => dyn_cast::<ParamListType>(self.ctx, pack.get(self.ctx).ty)
+            Some(pack) => dyn_cast::<ParamListType>(self.ctx, pack.ty(self.ctx))
                 .map(|list| list.0)
                 .filter(|element| holds_value(self.ctx, *element))
                 .map(AstType),
@@ -7104,7 +7104,7 @@ fn solve_value_binders_from_defaults<'p, 'g: 'p>(
     for param in params {
         if let PogDefault::Value(default) = param.pog.default
             && let Some(declared) = param.element_type(ctx)
-            && let actual = default.get(ctx).ty
+            && let actual = default.ty(ctx)
             && holds_value(ctx, actual)
         {
             solve_value_args(ctx, AstType(declared), AstType(actual), solutions);
@@ -7171,7 +7171,7 @@ impl Checker<'_> {
         let context = || format!("default for parameter '{}'", param.pog.name);
         let bound = environment.evaluator(ctx);
         let evaluated = bound.evaluated_param(ctx, default).ok();
-        let value = match evaluated.and_then(|value| value.get(ctx).node.as_constant()) {
+        let value = match evaluated.and_then(|value| value.value(ctx)) {
             Some(value) => value,
             // A closed application the elaborator evaluates, or a default over
             // binders still open at the use (`Self.dtype` at a receiver in its
@@ -7179,7 +7179,7 @@ impl Checker<'_> {
             // earlier parameters it reads are their arguments (`w[dtype]()` at
             // `dtype = DType.float32`).
             None if holds_value(ctx, param.input)
-                && order::same_type(ctx, default.get(ctx).ty, param.input) =>
+                && order::same_type(ctx, default.ty(ctx), param.input) =>
             {
                 let bound = bound.rebound_param(ctx, default).unwrap_or(default);
                 return Ok(PayloadTyArg::value(ctx, bound));
@@ -7254,10 +7254,8 @@ impl Checker<'_> {
             }
             CallableDefaultPayload::Parameter(earlier) => {
                 environment.get(&earlier.param_id()).filter(|value| {
-                    matches!(
-                        value.get(ctx).node.as_constant(),
-                        Some(PayloadValue::FuncSymbol { .. })
-                    ) || read_binder(ctx, *value).is_some()
+                    matches!(value.value(ctx), Some(PayloadValue::FuncSymbol { .. }))
+                        || read_binder(ctx, *value).is_some()
                 })
             }
             CallableDefaultPayload::If {
@@ -7280,7 +7278,7 @@ impl Checker<'_> {
                         if !binds_every_read(ctx, params, &read, bound) {
                             return None;
                         }
-                        let operand = |value: ParamKey| match value.get(ctx).node.as_constant() {
+                        let operand = |value: ParamKey| match value.value(ctx) {
                             None => Some(value),
                             Some(PayloadValue::FuncSymbol { symbol, arguments })
                                 if holds_place(ctx, value) =>

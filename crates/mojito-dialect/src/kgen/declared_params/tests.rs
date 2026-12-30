@@ -3,7 +3,6 @@
 use mojito_ast::lang_items::LangItem;
 
 use super::*;
-use crate::kgen::param::value::unsolved;
 use crate::kgen::param_list::Parameter;
 use crate::kgen::pog::{ConstraintPayload, PassingKind, PayloadOperand};
 use crate::lit::origin::static_at;
@@ -122,7 +121,7 @@ fn a_parameter_answers_what_it_is() {
         let answers: Vec<_> = declared.params().iter().map(answers).collect();
         assert_eq!(answers, expected);
         for param in declared.params().iter().filter(|param| param.is_value()) {
-            let unsolved = unsolved(ctx, param.input);
+            let unsolved = UnknownAttr::get(ctx, param.input);
             assert_eq!(param.unsolved(ctx), PayloadTyArg::Val(unsolved));
         }
     }

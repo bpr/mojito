@@ -56,7 +56,7 @@ use crate::aggregate_parts::{Extract, LOOP_LIMIT, Part, Shape, shape};
 use crate::export::{body_removals, value_register};
 use crate::fold::{FoldAdaptor, defining_constant};
 use crate::kgen::aggregate::{StructCreateOp, StructExtractOp};
-use crate::kgen::param::ParamAttr;
+use crate::kgen::param::ParamKey;
 use crate::kgen::param::binder::ParamId;
 use crate::kgen::param::order::same_lowered;
 use crate::kgen::param::value::PayloadValue;
@@ -646,7 +646,7 @@ fn extraction(ctx: &mut Context, part: &Part, value: Value) -> Ptr<Operation> {
         Extract::Field(field) => FieldGetOp::new(ctx, value, field, ty).get_operation(),
         Extract::Element(index) => {
             let index = PayloadValue::Int(*index);
-            let index = ParamAttr::constant(ctx, IndexType::get(ctx).into(), index).into();
+            let index = ParamKey::constant(ctx, IndexType::get(ctx).into(), index).into();
             if part.array {
                 ArrayGetOp::new(ctx, value, index, ty).get_operation()
             } else {

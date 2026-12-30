@@ -208,7 +208,7 @@ def function_values():
 # CHECK-LABEL: kgen.generator {{.*}}mojito_symbol: builtin.string "parameter_value"
 # CHECK: [[TMP:[a-z0-9_]+]] = lit.var_decl () [] [mojito_var: mojito.var <"$call_result_tmp_{{.*}}lit.struct <"DType"
 # CHECK-NOT: lit.load_consume ([[TMP]])
-# CHECK: [[DTYPE:[a-z0-9_]+]] = kgen.param_constant {{.*}}DeclRef(<"parameter_value", 0, "dtype">)
+# CHECK: [[DTYPE:[a-z0-9_]+]] = kgen.param_constant {{.*}}kgen.param_decl_ref <"parameter_value", 0, "dtype">
 # CHECK-NEXT: lit.ref_store ([[DTYPE]], [[TMP]])
 # CHECK-NEXT: [[ADDRESS:[a-z0-9_]+]] = mojito.ref_make ([[TMP]])
 # CHECK-NOT: lit.load_consume ([[TMP]])

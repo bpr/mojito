@@ -460,7 +460,7 @@ impl ParameterReplacer for AbstractSelf {
         walk: &mut Replacing<'_, Self>,
         key: ParamKey,
     ) -> Replaced<ParamKey> {
-        let selects = matches!(key.get(walk.context()).node, PayloadNode::Select { .. });
+        let selects = matches!(key.node(walk.context()), Some(PayloadNode::Select { .. }));
         Ok((!selects).then_some(key))
     }
 

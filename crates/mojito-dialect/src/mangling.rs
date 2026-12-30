@@ -9,7 +9,6 @@
 
 use pliron::context::Context;
 use pliron::r#type::TypeHandle;
-use pliron::uniqued_any::Uniqued;
 use pliron::utils::table::HMap;
 
 use mojito_ast::lang_items::LangItem;
@@ -22,6 +21,7 @@ use crate::call_contract::value_types;
 use crate::display::{PrinterContext, known_space, source};
 use crate::kgen::declared_params::DeclaredParams;
 use crate::kgen::func::PayloadConvention;
+use crate::kgen::param::attrs::ParamDeclRefAttr;
 use crate::kgen::param::binder::CONTRACT_BINDER_OWNER;
 use crate::kgen::param::boolean::read_binder;
 use crate::kgen::param::domain::{
@@ -30,7 +30,7 @@ use crate::kgen::param::domain::{
 use crate::kgen::param::generator::{contract_identity, declared_type, is_closed};
 use crate::kgen::param::list::known_types;
 use crate::kgen::param::value::PayloadValue;
-use crate::kgen::param::{ParamKey, ParamPayload, PayloadBinder, PayloadNode};
+use crate::kgen::param::{ParamKey, PayloadBinder, PayloadNode};
 use crate::kgen::parameter_evaluator::{ParameterEvaluator, parameter_references};
 use crate::kgen::parameter_replacer::{ParameterReplacer, Replaced, Replacing, ScopedBinder};
 use crate::kgen::pog::{DeclExtra, OptionalType, PassingKind, VariadicKind};
@@ -50,7 +50,7 @@ pub fn instance_symbol(ctx: &Context, template: &str, arguments: &[PayloadTyArg]
         .map(|argument| match argument {
             PayloadTyArg::Ty(ty) => KeyArg::Ty(*ty),
             PayloadTyArg::Origin { .. } => KeyArg::Origin,
-            PayloadTyArg::Val(key) => KeyArg::Value(key.get(ctx).node.as_constant().map_or_else(
+            PayloadTyArg::Val(key) => KeyArg::Value(key.value(ctx).map_or_else(
                 || KeyValue::Residual(*key),
                 |value| KeyValue::Known(value.clone()),
             )),
@@ -69,7 +69,7 @@ pub fn instance_symbol(ctx: &Context, template: &str, arguments: &[PayloadTyArg]
 pub fn member_table_name(ctx: &Context, ty: TypeHandle) -> Option<String> {
     let applied = dyn_cast::<lit::StructType>(ctx, ty)?;
     if let Some((LiteralKind::String, text)) = literal_slot(ctx, ty)
-        && text.get(ctx).node.as_constant().is_some()
+        && text.value(ctx).is_some()
     {
         return Some(instance_symbol(ctx, &applied.symbol, &applied.args));
     }
@@ -166,9 +166,9 @@ impl HandleForm<'_> {
             PayloadTyArg::Origin { .. } => return KeyArg::Origin,
             PayloadTyArg::Val(key) => *key,
         };
-        let known = match &key.get(ctx).node {
-            PayloadNode::Constant(value) => Some(value.clone()),
-            PayloadNode::TypeShape(ty) => Some(PayloadValue::Type(*ty)),
+        let known = match key.node(ctx) {
+            Some(PayloadNode::Constant(value)) => Some(value.clone()),
+            Some(PayloadNode::TypeShape(ty)) => Some(PayloadValue::Type(*ty)),
             _ => known_types(ctx, key, None).map(|types| {
                 PayloadValue::Tuple(types.into_iter().map(PayloadValue::Type).collect())
             }),
@@ -323,7 +323,7 @@ impl KeyForm for HandleForm<'_> {
     }
 
     fn value_binder(&self, expression: &ParamKey) -> Option<(String, TypeHandle)> {
-        let ty = expression.get(self.0).ty;
+        let ty = expression.ty(self.0);
         read_binder(self.0, *expression)
             .filter(|_| holds_value(self.0, ty))
             .map(|binder| (binder.name.clone(), ty))
@@ -408,10 +408,6 @@ fn over_slots(ctx: &Context, contract: &GeneratorType) -> TypeHandle {
             slot: index,
             name: format!("${index}"),
         };
-        let read = |node| {
-            let ty = param.value_type(ctx);
-            Uniqued::new(ctx, ParamPayload { ty, node })
-        };
         let (owner, place) = param.id();
         match param.decl {
             DeclExtra::Type { callable_bound, .. } => {
@@ -429,13 +425,21 @@ fn over_slots(ctx: &Context, contract: &GeneratorType) -> TypeHandle {
                 let ty = ParamType::get(ctx, body).into();
                 if param.is_variadic() {
                     packs.0.insert((slot.owner.clone(), slot.slot), ty);
-                    evaluator.set_decl_binding(owner, place, read(PayloadNode::DeclRef(slot)));
+                    evaluator.set_decl_binding(
+                        owner,
+                        place,
+                        ParamDeclRefAttr::get(ctx, slot, param.value_type(ctx)),
+                    );
                 } else {
                     evaluator.set_type_binding(ctx, (owner, place), ty);
                 }
             }
             DeclExtra::Value { .. } => {
-                evaluator.set_decl_binding(owner, place, read(PayloadNode::DeclRef(slot)));
+                evaluator.set_decl_binding(
+                    owner,
+                    place,
+                    ParamDeclRefAttr::get(ctx, slot, param.value_type(ctx)),
+                );
             }
             DeclExtra::Origin { .. } => {}
         }
@@ -459,9 +463,8 @@ fn erased_value(ctx: &Context, value: &PayloadValue) -> PayloadValue {
 
 /// Whether a function is applied in `key`.
 fn applies(ctx: &Context, key: ParamKey) -> bool {
-    let node = &key.get(ctx).node;
-    matches!(node, PayloadNode::Apply { .. })
-        || node.operands().into_iter().any(|part| applies(ctx, part))
+    matches!(key.node(ctx), Some(PayloadNode::Apply { .. }))
+        || key.operands(ctx).into_iter().any(|part| applies(ctx, part))
 }
 
 #[cfg(test)]

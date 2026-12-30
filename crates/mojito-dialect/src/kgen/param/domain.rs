@@ -114,13 +114,12 @@ pub fn spelled_type(ctx: &Context, ty: TypeHandle) -> String {
 
 /// The type `result`, an operand of `op`, names.
 pub fn named_type(ctx: &Context, op: ParamOp, result: ParamKey) -> Result<TypeHandle, ParamError> {
-    let payload = result.get(ctx);
-    match &payload.node {
-        PayloadNode::TypeShape(ty) | PayloadNode::Constant(PayloadValue::Type(ty)) => Ok(*ty),
+    match result.node(ctx) {
+        Some(PayloadNode::TypeShape(ty) | PayloadNode::Constant(PayloadValue::Type(ty))) => Ok(*ty),
         _ => Err(ParamError::TypeMismatch {
             operation: op.name().to_string(),
             expected: "a type".to_string(),
-            found: spelled(ctx, payload.ty),
+            found: spelled(ctx, result.ty(ctx)),
         }),
     }
 }
@@ -184,14 +183,13 @@ pub fn literal_slot(ctx: &Context, ty: TypeHandle) -> Option<(LiteralKind, Param
     ]
     .into_iter()
     .find_map(|(item, kind)| (applied.symbol == item.linked()).then_some(kind))?;
-    let payload = slot.get(ctx);
-    let literal = match (kind, payload.node.as_constant()) {
+    let literal = match (kind, slot.value(ctx)) {
         (LiteralKind::String, Some(value)) => matches!(value, PayloadValue::KgenString(_)),
         (LiteralKind::Int, Some(value)) => matches!(value, PayloadValue::PopIntLiteral(_)),
         (LiteralKind::Float, Some(value)) => matches!(value, PayloadValue::PopFloatLiteral(_)),
-        (LiteralKind::String, None) => isa::<StringType>(ctx, payload.ty),
-        (LiteralKind::Int, None) => isa::<IntLiteralType>(ctx, payload.ty),
-        (LiteralKind::Float, None) => isa::<FloatLiteralType>(ctx, payload.ty),
+        (LiteralKind::String, None) => isa::<StringType>(ctx, slot.ty(ctx)),
+        (LiteralKind::Int, None) => isa::<IntLiteralType>(ctx, slot.ty(ctx)),
+        (LiteralKind::Float, None) => isa::<FloatLiteralType>(ctx, slot.ty(ctx)),
     };
     literal.then_some((kind, *slot))
 }
@@ -230,14 +228,13 @@ pub fn vector(ctx: &Context, ty: TypeHandle) -> Option<SimdType> {
     let [PayloadTyArg::Val(dtype), PayloadTyArg::Val(length)] = applied.args.as_slice() else {
         return None;
     };
-    let width = match length.get(ctx).node.as_constant() {
+    let width = match length.value(ctx) {
         Some(length) => SimdWidthSlot::Known(length_value(length)?),
         None => SimdWidthSlot::Expr(*length),
     };
-    let payload = dtype.get(ctx);
-    let dtype = match payload.node.as_constant() {
+    let dtype = match dtype.value(ctx) {
         Some(value) => SimdDtypeSlot::Known(crate::types::PayloadDtype(dtype_value(value)?)),
-        None if is_struct(ctx, payload.ty, LangItem::DType) => SimdDtypeSlot::Expr(*dtype),
+        None if is_struct(ctx, dtype.ty(ctx), LangItem::DType) => SimdDtypeSlot::Expr(*dtype),
         None => return None,
     };
     Some(SimdType { width, dtype })
@@ -266,7 +263,7 @@ pub fn known_dtype(ctx: &Context, vector: &SimdType) -> Option<Dtype> {
     match &vector.dtype {
         SimdDtypeSlot::Known(dtype) => Some(dtype.0),
         SimdDtypeSlot::Address => None,
-        SimdDtypeSlot::Expr(key) => key.get(ctx).node.as_constant().and_then(dtype_value),
+        SimdDtypeSlot::Expr(key) => key.value(ctx).and_then(dtype_value),
     }
 }
 
@@ -371,7 +368,7 @@ pub fn is_trait(ctx: &Context, ty: TypeHandle) -> bool {
     let ParamTypeBody::Expr(key) = &parameter.0 else {
         return false;
     };
-    is_trait_metatype(ctx, key.get(ctx).ty)
+    is_trait_metatype(ctx, key.ty(ctx))
 }
 
 /// Whether `ty` is the metatype of a trait, the type of a trait read as a
@@ -489,7 +486,7 @@ pub fn is_string(ctx: &Context, ty: TypeHandle) -> bool {
 pub fn known_width(ctx: &Context, vector: &SimdType) -> Option<i64> {
     match &vector.width {
         SimdWidthSlot::Known(width) => Some(*width),
-        SimdWidthSlot::Expr(key) => key.get(ctx).node.as_constant().and_then(length_value),
+        SimdWidthSlot::Expr(key) => key.value(ctx).and_then(length_value),
     }
 }
 
