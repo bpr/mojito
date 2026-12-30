@@ -12,10 +12,10 @@ use super::*;
 use mojito_ast::ast::trait_entry_names;
 use mojito_checked::ast_type::{SignatureTypes, SpelledArgument, SpelledContract};
 use mojito_common::timing;
+use mojito_dialect::kgen::param::PayloadBinder;
 use mojito_dialect::kgen::param::domain::is_type;
-use mojito_dialect::kgen::param::type_attrs::BindParamsAttr;
+use mojito_dialect::kgen::param::type_attrs::{BindParamsAttr, GetWitnessAttr};
 use mojito_dialect::kgen::param::value::int_literal;
-use mojito_dialect::kgen::param::{PayloadBinder, PayloadNode};
 use mojito_dialect::kgen::types::{DeferredType, FuncType, GeneratorType, NoneType};
 use mojito_dialect::lit::origin::{
     PayloadIndex, PayloadSeg, TypedOrigin, binder_origin, owner_origin, place_owner, place_parts,
@@ -3871,8 +3871,10 @@ impl Checker<'_> {
         };
         let of_known_list = || {
             ty.pack_element(self.ctx).is_some_and(|(list, _)| {
-                matches!(list.node(self.ctx), Some(PayloadNode::TypeMember { .. }))
-                    || self.pack_in_scope(list)
+                // A member with parameters is read through its binding.
+                let bound = list.dyn_cast::<BindParamsAttr>(self.ctx);
+                let read = bound.map_or(list, |bound| bound.generator);
+                read.isa::<GetWitnessAttr>(self.ctx) || self.pack_in_scope(list)
             })
         };
         !AstType(key.ty(self.ctx)).isa::<TraitType>(self.ctx)

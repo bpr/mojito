@@ -284,7 +284,7 @@ fn generators(ctx: &Context) -> Vec<ParamKey> {
     let symbol = conversion::constant_as(ctx, &symbol, generic);
     let [add, view, symbol] = [add, view, symbol].map(|made| made.expect("a constant"));
     let subject = shape(ctx, ParamType::get(ctx, ParamTypeBody::SelfType).into());
-    let member = |ty| type_value::type_member(ctx, subject, "member", Vec::new(), ty);
+    let member = |ty| type_value::type_member(ctx, subject, ("Tr", "member"), ty);
     vec![
         add,
         view,

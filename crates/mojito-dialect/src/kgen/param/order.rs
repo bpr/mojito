@@ -149,7 +149,6 @@ pub fn ordered(ctx: &Context, left: ParamKey, right: ParamKey) -> (ParamKey, Par
 pub const fn node_rank(node: &PayloadNode) -> u8 {
     match node {
         PayloadNode::Constant(_) => 0,
-        PayloadNode::TypeMember { .. } => 17,
         PayloadNode::Origin(_) => 20,
     }
 }
@@ -159,11 +158,6 @@ pub fn node_terms(ctx: &Context, node: &PayloadNode) -> Vec<Term> {
     match node {
         PayloadNode::Constant(value) => vec![value_term(ctx, value)],
         PayloadNode::Origin(origin) => vec![origin_term(ctx, *origin)],
-        PayloadNode::TypeMember {
-            subject,
-            name,
-            args,
-        } => vec![param(*subject), text(name), params(args)],
     }
 }
 

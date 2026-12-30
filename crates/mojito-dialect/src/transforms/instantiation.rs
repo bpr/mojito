@@ -275,7 +275,7 @@ fn fold_destroy_witnesses(ctx: &mut Context, op: Ptr<Operation>, next: &mut u32)
         let Some(witness) = call.callee(ctx) else {
             continue;
         };
-        if !is_parametric(ctx, witness.type_value) {
+        if !is_parametric(ctx, witness.subject(ctx)) {
             calls.push(call);
         }
     }

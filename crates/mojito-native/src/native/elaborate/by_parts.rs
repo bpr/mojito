@@ -42,7 +42,10 @@ impl Instantiation<'_, '_, '_, '_> {
     ) -> Result<(), MonoError> {
         let template = self.template.clone();
         for call in destroys {
-            let Some(storage) = call.callee(self.ctx).map(|witness| witness.type_value) else {
+            let Some(storage) = call
+                .callee(self.ctx)
+                .map(|witness| witness.subject(self.ctx))
+            else {
                 continue;
             };
             if call

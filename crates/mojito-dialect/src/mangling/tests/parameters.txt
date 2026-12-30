@@ -64,9 +64,9 @@ W$mono$TAssoc$Int$Element$Vreflect$5bT$5d$2eunqualified$5fname$28$29
 # reflect[T].name[qualified_builtins=True]()
 W$mono$Vreflect$5bT$5d$2ename$5bqualified$5fbuiltins$3dTrue$5d$28$29
 W$mono$TAssoc$Int$Element$Vreflect$5bT$5d$2ename$5bqualified$5fbuiltins$3dTrue$5d$28$29
-# T.K[n]
-W$mono$VT$2eK$5bn$5d
-W$mono$TAssoc$Int$Element$VT$2eK$5bn$5d
+# T.K
+W$mono$VT$2eK
+W$mono$TAssoc$Int$Element$VT$2eK
 # TypeList[Ts.values]().length
 W$mono$VTypeList$5bTs$2evalues$5d$28$29$2elength
 W$mono$TAssoc$Int$Element$VTypeList$5bTs$2evalues$5d$28$29$2elength

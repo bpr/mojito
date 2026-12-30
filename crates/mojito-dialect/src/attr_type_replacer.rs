@@ -28,13 +28,14 @@ use pliron::value::Value;
 
 use crate::attr_type_walker::{VARIANT_INDEXED, constant_keys, holds_no_part};
 use crate::hlcf::ops::{ATTR_KEY_CONDS, ComptimeForOp};
-use crate::kgen::call::{FuncSymbolAttr, GetWitnessAttr};
+use crate::kgen::call::{ATTR_KEY_CALLEE, FuncSymbolAttr};
 use crate::kgen::conformance::ATTR_KEY_VALUE;
 use crate::kgen::constant::{ParamConstantOp, constant_bool, constant_of, replace_constant};
 use crate::kgen::memory::{ATTR_KEY_INDEX, StructGepOp};
 use crate::kgen::ops::{ATTR_KEY_FUNCTION_TYPE, FunctionLikeInterface, GeneratorOp};
 use crate::kgen::param::error::ParamError;
 use crate::kgen::param::generator::declared_type;
+use crate::kgen::param::type_attrs::GetWitnessAttr;
 use crate::kgen::param::value::PayloadValue;
 use crate::kgen::param::{ParamDeclAttr, ParamKey, PayloadBinder};
 use crate::kgen::pog::OptionalType;
@@ -385,6 +386,16 @@ impl<'r, R: Replacement> Replacer<'r, R> {
         key: &Identifier,
         attribute: &dyn pliron::attribute::Attribute,
     ) -> Result<Option<pliron::attribute::AttrObj>> {
+        if *key == ATTR_KEY_CALLEE
+            && let Some(witness) = attribute.downcast_ref::<GetWitnessAttr>()
+        {
+            // The requirement called is resolved by its call, not evaluated.
+            let subject = witness.subject(ctx);
+            let replaced = self.ty(ctx, subject);
+            return Ok(
+                (replaced != subject).then(|| Box::new(witness.of_subject(ctx, replaced)) as _)
+            );
+        }
         if let Some(param) = ParamKey::of(ctx, attribute) {
             return Ok(self
                 .expression(ctx, param)
@@ -464,15 +475,6 @@ impl<'r, R: Replacement> Replacer<'r, R> {
                 ..call.clone()
             };
             return Ok((replaced != *call).then(|| Box::new(replaced) as _));
-        }
-        if let Some(witness) = attribute.downcast_ref::<GetWitnessAttr>() {
-            let type_value = self.ty(ctx, witness.type_value);
-            return Ok((type_value != witness.type_value).then(|| {
-                Box::new(GetWitnessAttr {
-                    type_value,
-                    ..witness.clone()
-                }) as _
-            }));
         }
         if let Some(store) = attribute.downcast_ref::<VarStoreAttr>() {
             let replaced = VarStoreAttr {

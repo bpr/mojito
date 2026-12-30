@@ -399,6 +399,27 @@ fn a_module_qualified_trait_bound_binds_a_type_parameter() {
 }
 
 #[test]
+fn a_type_member_names_the_last_trait_by_module_then_name() {
+    // `zz.A` sorts after `aa.Z`, so a read through both is `A`'s.
+    let d = TempDir::new();
+    d.write("zz.mojo", "trait A:\n    comptime K: Int\n");
+    d.write("aa.mojo", "trait Z:\n    comptime K: Int\n");
+    let source = |bound: &str| {
+        format!(
+            "from zz import A\nfrom aa import Z\n\nstruct Buf[n: Int]:\n    def __init__(out self):\n        pass\n\nstruct S(A, Z):\n    comptime K: Int = 4\n\ndef f[T: {bound}](x: Buf[T.K]):\n    print(T.K)\n\ndef g[T: A & Z](x: Buf[T.K]):\n    f[T](x)\n\ndef main():\n    g[S](Buf[4]())\n"
+        )
+    };
+    let main = d.write("main.mojo", &source("A"));
+    assert_eq!(run(&main).unwrap(), "4\n");
+    let main = d.write("main.mojo", &source("Z"));
+    let error = run(&main).unwrap_err().to_string();
+    assert!(
+        error.contains("expected Buf[T.K], found Buf[T.K]"),
+        "{error}"
+    );
+}
+
+#[test]
 fn transitive_and_dotted_imports() {
     let d = TempDir::new();
     d.write(

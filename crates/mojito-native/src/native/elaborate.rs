@@ -207,7 +207,7 @@ use mojito_dialect::hlcf::ops::{
 use mojito_dialect::import::{GeneratorModule, STD_PACKAGE, repick_pointer_conversion};
 use mojito_dialect::kgen::aggregate::StructExtractOp;
 use mojito_dialect::kgen::call::{
-    CallIndirectOp, CallOp, CallOpInterface, CallParamOp, FuncSymbolAttr, GetWitnessAttr,
+    ATTR_KEY_CALLEE, CallIndirectOp, CallOp, CallOpInterface, CallParamOp, FuncSymbolAttr,
     RaiseEdgeInterface, verify_recorded_members, verify_symbol_uses,
 };
 use mojito_dialect::kgen::comptime::ParamAssertOp;
@@ -223,6 +223,7 @@ use mojito_dialect::kgen::ops::{
 use mojito_dialect::kgen::param::ParamKey;
 use mojito_dialect::kgen::param::domain::{laneless_dtype, spelled_type};
 use mojito_dialect::kgen::param::generator::{applies, is_closed};
+use mojito_dialect::kgen::param::type_attrs::GetWitnessAttr;
 use mojito_dialect::kgen::param::value::{PayloadValue, spelled_value};
 use mojito_dialect::kgen::pog::OptionalType;
 use mojito_dialect::kgen::types::{DeferredType, NoneType, StringType, VariantType};
@@ -1005,7 +1006,7 @@ impl<'a> Instantiation<'_, 'a, '_, '_> {
             self.lifecycle
                 .iter()
                 .filter_map(|&site| self.destroy_witness(site))
-                .map(|witness| witness.type_value),
+                .map(|witness| witness.subject(self.ctx)),
         );
         let types = handles;
         if let Some(dtype) = types.iter().find_map(|ty| laneless_dtype(self.ctx, *ty)) {
@@ -1028,7 +1029,7 @@ impl<'a> Instantiation<'_, 'a, '_, '_> {
         let (mut torn_down, mut copied, mut moved) = (Vec::new(), Vec::new(), Vec::new());
         for &site in &self.lifecycle {
             if let Some(witness) = self.destroy_witness(site) {
-                torn_down.push(witness.type_value);
+                torn_down.push(witness.subject(self.ctx));
                 continue;
             }
             let operation = site.deref(self.ctx);
@@ -1212,7 +1213,9 @@ impl<'a> Instantiation<'_, 'a, '_, '_> {
     /// `kgen.variant_create` moves in.
     fn lifecycle_site(&mut self, site: Ptr<Operation>) -> Option<(TypeHandle, &'static str)> {
         if let Some(call) = Operation::get_op::<CallParamOp>(site, self.ctx) {
-            let element = call.callee(self.ctx).map(|witness| witness.type_value);
+            let element = call
+                .callee(self.ctx)
+                .map(|witness| witness.subject(self.ctx));
             if element.is_none() {
                 self.refuse(
                     Construct::NotAGeneratorOp,
@@ -1406,9 +1409,9 @@ impl<'a> Instantiation<'_, 'a, '_, '_> {
             );
             return Ok(());
         };
-        match self.close_handle(witness.type_value, bindings)? {
+        match self.close_handle(witness.subject(self.ctx), bindings)? {
             Ok(closed) => {
-                if closed != witness.type_value {
+                if closed != witness.subject(self.ctx) {
                     call.set_callee_type(self.ctx, closed);
                 }
                 self.lifecycle.push(call.get_operation());
@@ -2198,6 +2201,10 @@ impl<'a> Instantiation<'_, 'a, '_, '_> {
         let mut open = Vec::new();
         let mut types = Vec::new();
         for (key, attribute) in &op.deref(self.ctx).attributes.0 {
+            // The requirement called is the call's own processor's to close.
+            if *key == ATTR_KEY_CALLEE {
+                continue;
+            }
             if let Some(parameter) = ParamKey::of(self.ctx, &**attribute) {
                 if !is_closed(self.ctx, parameter) || applies(self.ctx, parameter) {
                     open.push((key.clone(), parameter));

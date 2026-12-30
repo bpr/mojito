@@ -873,7 +873,7 @@ R3046 covers them (§Parameter attribute).
 | `ListGet` | 1600 | 103 |
 | `IndexRef` | 261 | 83 |
 | `Conforms` | 190 | 41 |
-| `TypeMember` | 195 | 30 |
+| `TypeMember` (now `GetWitnessAttr`) | 195 | 30 |
 | `Reflect` | 295 | 28 |
 | `ListLiteral` | 70 | 20 |
 | `BindParams` | 28 | 8 |
@@ -1012,9 +1012,12 @@ it an interface over a class per kind
      reflection query the class upstream has for it (R3789). A triviality and
      an unqualified type name have none upstream, so theirs are
      `mojito.type_is_trivial` and `mojito.unqualified_type_name`.
-   - Every other kind, a constant, an origin, or a type's member, is a
-     `PayloadNode` variant in one class, `mojito.param`, whose documentation
-     names the class it stands for. R3808 and R3790 to R3795 give each its own.
+   - A type's member is `kgen.get_witness<type, trait, "member"> : TYPE`, the
+     class a `kgen.call_param`'s callee is too, its subject a parameter and its
+     trait part of its identity (R3808).
+   - Every other kind, a constant or an origin, is a `PayloadNode` variant in one
+     class, `mojito.param`, whose documentation names the class it stands for.
+     R3790 to R3795 give each its own.
    - `CloneIntoContext`, `StableHash`, `Printable`, and `Parsable` are
      Pliron derives; nothing is hand-cloned as A1's `clone_param` was.
 2. **Identity is finer than `ParamExpr` equality.** A struct value's

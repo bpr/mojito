@@ -2123,7 +2123,7 @@ every trait a conjunctive `conforms_to(Ts.values, Trait)` or
 nothing else — a struct-header conditional conformance, a disjunction, and a
 `comptime if` guard license nothing, as at the pin. An element of a bound's
 raw-list member (`TypeList[Trait=AnyType, T._types]()[0]`, a `ParamListGetAttr` over a
-`PayloadNode::TypeMember`) is viewed the same way, its bounds the trait the
+`GetWitnessAttr`) is viewed the same way, its bounds the trait the
 member's declared list holds (`_MLIR.KGENParamListType[Copyable]`); at a call,
 `Checker::resolve_assoc_ty` answers the substituted member read on the
 concrete conformer (`Checker::answer_concrete_members`), so the element
@@ -2441,8 +2441,9 @@ parameter is a `TypeParamAttr`, a struct value a `lit::attrs::LITStructAttr`, th
 read of a struct's field a `StructExtractAttr`, a generator bound to some of its
 parameters a `BindParamsAttr`, and a conformance a `TypeConformsToTraitAttr`
 (`kgen::param::type_attrs`). Each reflection query is a class too: a field count
-is the `ParamListSizeAttr` of a `StructFieldTypesAttr`. Every other kind, a
-constant, an origin, or a type's member, is a `PayloadNode` in
+is the `ParamListSizeAttr` of a `StructFieldTypesAttr`. A type's member is a
+`GetWitnessAttr`, the class a `kgen.call_param`'s callee is too. Every other kind,
+a constant or an origin, is a `PayloadNode` in
 `mojito::param::ParamNodeAttr` (R3587). A class answers for its operands, its
 replacement, its place in the order, and its display. Two
 expressions the front end can prove equal are the same node, so type equality
@@ -6149,26 +6150,30 @@ A struct's compile-time value members ride beside them:
 expression over the struct's own binders
 (`ConformanceFacts::associated_values`, text schema 1.36). A read of a member
 through a type that is still a parameter (`T.K`, `Self.T.K`) is a
-`PayloadNode::TypeMember` node, upstream's member lookup on a type the
-elaborator binds; the checker records it as `CheckedOp::ParamConstant`
+`GetWitnessAttr` (`#kgen.get_witness`): the type, the trait that declares the
+member, its name, and its type, which the elaborator answers once it binds the
+type. The trait is part of the member's identity, so `Buf[T.K]` through two traits
+that each declare `K` is two types. Of every trait the type's bound composes or
+refines, it is the last to declare the member by module path and then name
+(`Checker::lookup_trait_value_member`), as upstream's `resolveBody` of a
+composition keeps the last. A substitution keeps the trait the read named. The
+checker records it as `CheckedOp::ParamConstant`
 (`Checker::read_type_member`, `type_member_value`), the emitter carries it as
 `Const::Param`, and `native::mono` answers it per instance
-(`QueryEvaluationContext` with `type_member_answer`,
-`mono/symbolic.rs`), evaluating the member under the bound instance's own
-bindings. A member whose value is a compile-time application (`comptime V =
-P(2)`) is first expanded to that application, closed over the instance's
-bindings (`QueryEvaluationContext` with `type_member_application`,
-from `Specializer::applied`), which the elaborator then runs on the VM like any
-application, as upstream's substitution reads the witness's attribute. A field
-read off such a member (`T.V.a`) is a `StructExtractAttr` over the read, as for
-a compile-time binding, so only the field crosses. A read on a closed type
-(`A.K`, `B[4].K`, `Self.K`) folds in the checker. A parameterized value member,
-upstream's generator, rides in `StructTypes::parameterized_values`
-(`ConformanceFacts::parameterized_values`, text schema 1.80): its body over the
-struct's binders and its own parameters. A read through a bound (`T.get[0]`) is
-a `TypeMember` node carrying the arguments the checker bound against the
-trait's requirement, which `type_member_answer` binds to the conformer's
-parameters by position before evaluating the body under the instance.
+(`InstanceContext::type_member`, `mono/evaluator.rs`), evaluating the member
+under the bound instance's own bindings. A member whose value is a compile-time
+application (`comptime V = P(2)`) is that application, closed over the
+instance's bindings, which the elaborator then runs on the VM like any other,
+as upstream's substitution reads the witness's attribute. A field read off
+such a member (`T.V.a`) is a `StructExtractAttr` over the read, as for a
+compile-time binding, so only the field crosses. A read on a closed type
+(`A.K`, `B[4].K`, `Self.K`) folds in the checker. A parameterized value
+member, upstream's generator, rides in `StructTypes::parameterized_values`
+(`ConformanceFacts::parameterized_values`, text schema 1.80): its body over
+the struct's binders and its own parameters. A read through a bound
+(`T.get[0]`) is a `BindParamsAttr` over the witness, with the arguments the
+checker bound against the trait's requirement. The elaborator answers the
+witness with the conformer's constant generator, which the binding then folds.
 Elaborated ops carry no value members.
 
 A generic `def` call carries the compile-time arguments the checker solved, in

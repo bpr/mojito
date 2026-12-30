@@ -28,13 +28,14 @@ use mojito_dialect::conformance::TrivialLifecycle;
 use mojito_dialect::construction::{InitializerConstruction, initializer_construction};
 use mojito_dialect::consumes::{ConsumeJudge, DestroyLowering, destroy_lowering};
 use mojito_dialect::hlcf::ops::ComptimeForSequence;
-use mojito_dialect::kgen::call::{FuncSymbolAttr, GetWitnessAttr};
+use mojito_dialect::kgen::call::FuncSymbolAttr;
 use mojito_dialect::kgen::constant::{Constant, ConstantAttr};
 use mojito_dialect::kgen::declared_params::DeclaredParams;
 use mojito_dialect::kgen::module::KgenModule;
 use mojito_dialect::kgen::param::PayloadNode;
 use mojito_dialect::kgen::param::domain::declared_struct;
 use mojito_dialect::kgen::param::list::known_types;
+use mojito_dialect::kgen::param::type_attrs::GetWitnessAttr;
 use mojito_dialect::kgen::param::type_value::as_type;
 use mojito_dialect::kgen::param::value::spelled_value;
 use mojito_dialect::kgen::types::VariantType;
@@ -1021,7 +1022,7 @@ impl Specializer<'_> {
     ) -> Result<Closed<Option<InitializerConstruction>>, MonoError> {
         let bindings = self.instance_bindings(bindings);
         self.substituting(ctx, template, &bindings, |_| {
-            let Ok(ty) = close_type(ctx, witness.type_value, &bindings) else {
+            let Ok(ty) = close_type(ctx, witness.subject(ctx), &bindings) else {
                 return Ok(None);
             };
             Ok(initializer_construction(
@@ -1579,7 +1580,7 @@ fn unconstructed_error(ctx: &Context, witness: &GetWitnessAttr) -> MonoError {
         function: None,
         construct: format!(
             "{verb} `{}` through the `{}` initializer without a concrete binding",
-            source(ctx, witness.type_value),
+            source(ctx, witness.subject(ctx)),
             witness.trait_symbol
         ),
     }

@@ -925,7 +925,7 @@ impl Checker<'_> {
                 pending.extend(
                     info.comptime_members
                         .values()
-                        .filter_map(|member| match member {
+                        .filter_map(|member| match &member.requirement {
                             CtMemberReq::Type { bounds, .. } => Some(bounds),
                             CtMemberReq::Value(_) => None,
                         })

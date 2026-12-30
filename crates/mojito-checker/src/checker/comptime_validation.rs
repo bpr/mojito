@@ -28,10 +28,10 @@ use mojito_dialect::kgen::param::renaming::{Renamed, Renaming};
 use mojito_dialect::kgen::param::scalar::vector;
 use mojito_dialect::kgen::param::struct_value::{apply, struct_value};
 use mojito_dialect::kgen::param::target::{KgenTarget, current_target};
-use mojito_dialect::kgen::param::type_attrs::BindParamsAttr;
+use mojito_dialect::kgen::param::type_attrs::{BindParamsAttr, GetWitnessAttr};
 use mojito_dialect::kgen::param::type_value::{as_type, open_type, reflection_of, resolve};
 use mojito_dialect::kgen::param::value::{PayloadTarget, constant_of, typed_constant};
-use mojito_dialect::kgen::param::{self, PayloadBinder, PayloadNode, list, operator, proposition};
+use mojito_dialect::kgen::param::{self, PayloadBinder, list, operator, proposition};
 use mojito_dialect::kgen::parameter_evaluator::ParameterEvaluator;
 use mojito_dialect::kgen::pog::{ArgDefaultPayload, DeclExtra, PogDefault};
 use mojito_dialect::kgen::types::{
@@ -6775,22 +6775,9 @@ impl Checker<'_> {
     /// as (`comptime _types: _MLIR.KGENParamListType[Copyable]` read as
     /// `T._types`); `None` when `list` reads no such member.
     fn member_list_traits(&self, list: ParamKey) -> Option<Vec<String>> {
-        let Some(PayloadNode::TypeMember {
-            subject,
-            name,
-            args,
-        }) = list.node(self.ctx)
-        else {
-            return None;
-        };
-        let subject = AstType(open_type(self.ctx, *subject)?);
-        subject.type_binder(self.ctx)?;
-        let bounds = self.refined_bound(subject)?;
-        let declared = args
-            .is_empty()
-            .then(|| self.lookup_trait_assoc_value_ty(&bounds, name))
-            .flatten()?;
-        declared
+        let witness = list.dyn_cast::<GetWitnessAttr>(self.ctx)?;
+        AstType(open_type(self.ctx, witness.type_value)?).type_binder(self.ctx)?;
+        AstType(witness.ty)
             .param_list_element(self.ctx)?
             .dyn_cast::<TraitType>(self.ctx)
             .map(|composed| composed.0.clone())

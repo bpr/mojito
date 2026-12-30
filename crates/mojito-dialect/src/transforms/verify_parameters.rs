@@ -20,6 +20,7 @@
 //! - **A struct type** names a declared struct and holds one argument per
 //!   parameter at the parameter's own position, upstream's
 //!   `LIT::StructType::verifySymbolUses`.
+//! - **A type's member** names a declared trait.
 //! - **A parameter or an argument `remove-unused-params` removed** is one
 //!   nothing in the body reads. Upstream rewrites the body and its callers
 //!   where Mojito records the removal on the generator's `mojito.body`, so
@@ -68,6 +69,7 @@ use crate::kgen::param::domain::{
     same_kind, spelled, vector,
 };
 use crate::kgen::param::order::same_type;
+use crate::kgen::param::type_attrs::GetWitnessAttr;
 use crate::kgen::param::type_value::{as_type, open_type};
 use crate::kgen::param::value::PayloadValue;
 use crate::kgen::param::{ParamKey, PayloadBinder, canonical_operation, spelled_param};
@@ -523,7 +525,7 @@ impl GeneratorVerifier<'_> {
             }
             HeldPart::ParamDecls(decls) => dyn_cast::<GeneratorType>(ctx, *decls)
                 .map_or(Ok(()), |decls| uses.param_decls(&decls, |_| Ok(()))),
-            HeldPart::Witness(witness) => uses.ty(witness.type_value),
+            HeldPart::Witness(witness) => uses.expression(witness.type_value),
         }
     }
 
@@ -1059,6 +1061,9 @@ impl<'a> ParameterCollector<'a> {
             None if let Some(read) = value.dyn_cast::<StructExtractAttr>(ctx) => {
                 self.struct_field(read)?;
             }
+            None if let Some(witness) = value.dyn_cast::<GetWitnessAttr>(ctx) => {
+                self.type_member(witness)?;
+            }
             None => {
                 canonical_operation(ctx, value)?;
                 if let Some(given) = value.given_type(ctx) {
@@ -1068,6 +1073,21 @@ impl<'a> ParameterCollector<'a> {
             _ => {}
         }
         (value.operands(ctx).into_iter()).try_for_each(|operand| self.expression(operand))
+    }
+
+    /// The type's member `witness` as a use of the trait it names. Upstream
+    /// checks no use of one. Whether the trait declares the member is not
+    /// asked, since a `lit.trait_decl` holds its methods alone (R759).
+    fn type_member(&self, witness: &GetWitnessAttr) -> Held {
+        let name = &witness.trait_symbol;
+        match self.types.module().lookup_trait(name) {
+            Ok(Some(_)) => Ok(()),
+            Ok(None) => Err(format!(
+                "trait `{name}` of the member `{}` is not declared",
+                witness.witness_name
+            )),
+            Err(error) => Err(error.disp(self.ctx).to_string()),
+        }
     }
 
     /// The struct value `held` as a use of its struct's declaration, upstream's

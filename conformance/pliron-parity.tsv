@@ -2030,6 +2030,8 @@ assets/ok/tuple_unpack_place_copies.mojo	main	exe-differential	sanitized
 assets/ok/type_and_trait_read_as_value.mojo	main	exe-differential	sanitized
 assets/ok/type_argument_origin_method_alias.mojo	main	exe-differential	sanitized
 assets/ok/type_comparison_values.mojo	main	exe-differential	sanitized
+assets/ok/type_member_declaring_trait.mojo	main	exe-differential	sanitized
+assets/ok/type_member_generator_over_struct.mojo	main	exe-differential	sanitized
 assets/ok/type_member_read_lowercase_root.mojo	main	exe-differential	sanitized
 assets/ok/type_member_string_materialized.mojo	main	exe-differential	sanitized
 assets/ok/type_member_struct_value_reads.mojo	main	exe-differential	sanitized

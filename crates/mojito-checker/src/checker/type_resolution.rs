@@ -1070,7 +1070,7 @@ impl Checker<'_> {
     ) -> Option<Vec<mojito_ast::ast::TypeParam>> {
         if base_ty.is_self_type(self.ctx) {
             let member = self.trait_self_comptime.last()?.get(name)?;
-            return match member {
+            return match &member.requirement {
                 CtMemberReq::Type { params, .. } if !params.is_empty() => Some(params.clone()),
                 _ => None,
             };
@@ -2722,7 +2722,7 @@ impl Checker<'_> {
         if let Some(reqs) = self.trait_self_comptime.last()
             && let Some(req) = reqs.get(name)
         {
-            return match req {
+            return match &req.requirement {
                 CtMemberReq::Type { .. } => {
                     let base = AstType::self_type(self.ctx);
                     Ok(AstType::associated(self.ctx, base, name, Vec::new()))

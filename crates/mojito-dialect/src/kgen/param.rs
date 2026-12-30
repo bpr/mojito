@@ -338,13 +338,6 @@ pub enum PayloadNode {
     /// A `lit` origin attribute ([`crate::lit::origin`]), typed by the
     /// node's meta-type.
     Origin(OriginKey),
-    /// `#kgen.get_witness`: a type's member from its witness table.
-    #[format("`<` $subject `, ` $name ` [` vec($args, CharSpace(`,`)) `]>`")]
-    TypeMember {
-        subject: ParamKey,
-        name: String,
-        args: Vec<ParamKey>,
-    },
 }
 
 impl PayloadNode {
@@ -352,18 +345,7 @@ impl PayloadNode {
     pub const fn as_constant(&self) -> Option<&PayloadValue> {
         match self {
             Self::Constant(value) => Some(value),
-            _ => None,
-        }
-    }
-
-    /// The parameters directly below this node, in order. The parameters
-    /// within its types are none.
-    pub fn operands(&self) -> Vec<ParamKey> {
-        match self {
-            Self::TypeMember { subject, args, .. } => {
-                std::iter::once(subject).chain(args).copied().collect()
-            }
-            Self::Constant(_) | Self::Origin(_) => Vec::new(),
+            Self::Origin(_) => None,
         }
     }
 }

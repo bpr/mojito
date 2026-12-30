@@ -218,7 +218,7 @@ pub fn is_destroy_index(ctx: &Context, op: Ptr<Operation>) -> bool {
         return false;
     };
     matches!(constant.closed(ctx), Some(PayloadValue::Int(0)))
-        && !is_parametric(ctx, witness.type_value)
+        && !is_parametric(ctx, witness.subject(ctx))
 }
 
 /// The destroy `call` lowered as `destroy` says, in its place.
@@ -254,7 +254,7 @@ pub fn lower_destroy(
         return pliron::input_err_noloc!("a destroy witness call whose receiver is no reference");
     };
     let read_element = |ctx: &mut Context, rewriter: &mut PatternRewriter<'_>| {
-        let load = LoadOp::new(ctx, reference, witness.type_value).get_operation();
+        let load = LoadOp::new(ctx, reference, witness.subject(ctx)).get_operation();
         rewriter.define_fresh(ctx, site, load, result);
         load.insert_before(ctx, site);
         load.deref(ctx).get_result(0)

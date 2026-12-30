@@ -25,12 +25,13 @@ use pliron::r#type::TypeHandle;
 
 use crate::hlcf::ops::ATTR_KEY_CONDS;
 use crate::index::CmpPredicateAttr;
-use crate::kgen::call::{FuncSymbolAttr, GetWitnessAttr};
+use crate::kgen::call::{ATTR_KEY_CALLEE, FuncSymbolAttr};
 use crate::kgen::comptime::{ATTR_KEY_COND, ATTR_KEY_MESSAGE, ATTR_KEY_MOJITO_MESSAGE_FORM};
 use crate::kgen::conformance::ATTR_KEY_VALUE;
 use crate::kgen::constant::{ATTR_KEY_INLINE_COUNT, Constant, ConstantAttr, constant_of};
 use crate::kgen::memory::{ATTR_KEY_INDEX, StructGepOp};
 use crate::kgen::param::error::ParamError;
+use crate::kgen::param::type_attrs::GetWitnessAttr;
 use crate::kgen::param::{ParamDeclAttr, ParamKey, PayloadBinder};
 use crate::kgen::parameter_replacer::{ParameterReplacer, Replacing};
 use crate::kgen::pog::OptionalType;
@@ -85,6 +86,7 @@ pub enum HeldPart {
     ParamArgs(Vec<PayloadParamArg>),
     /// The `!kgen.generator` whose input list is a contract's parameters.
     ParamDecls(TypeHandle),
+    /// The requirement a `kgen.call_param` calls.
     Witness(GetWitnessAttr),
 }
 
@@ -122,7 +124,7 @@ impl HeldPart {
                 }
             }
             Self::Witness(witness) => {
-                walk.ty(witness.type_value)?;
+                walk.ty(witness.subject(walk.context()))?;
             }
         }
         Ok(())
@@ -168,6 +170,12 @@ pub fn held_parts(ctx: &Context, op: Ptr<Operation>) -> Result<Vec<HeldPart>> {
     let operation = op.deref(ctx);
     for (key, attribute) in &operation.attributes.0 {
         if constants.contains(&key) {
+            continue;
+        }
+        if *key == ATTR_KEY_CALLEE
+            && let Some(witness) = attribute.downcast_ref::<GetWitnessAttr>()
+        {
+            parts.push(HeldPart::Witness(witness.clone()));
             continue;
         }
         if let Some(value) = ParamKey::of(ctx, &**attribute) {
@@ -309,8 +317,6 @@ fn push_parts(ctx: &Context, attribute: &dyn Attribute, parts: &mut Vec<HeldPart
         parts.push(HeldPart::ParamDecls(call.param_decls));
         parts.push(HeldPart::TypeArgs(call.instantiated_args.clone()));
         parts.push(HeldPart::ParamArgs(call.param_args.clone()));
-    } else if let Some(witness) = attribute.downcast_ref::<GetWitnessAttr>() {
-        parts.push(HeldPart::Witness(witness.clone()));
     } else if let Some(call) = attribute.downcast_ref::<OperatorCallAttr>() {
         parts.push(HeldPart::Symbol(call.resolved.clone()));
     } else if let Some(store) = attribute.downcast_ref::<VarStoreAttr>() {

@@ -29,7 +29,7 @@ reflect[reflect[T].field["x"].T].field_count() = 2 : Int
 reflect[reflect[T].base_name()].field_count() = 2 : Int
 reflect[reflect[T].unqualified_name()].field_count() = 2 : Int
 reflect[reflect[T].name[qualified_builtins=True]()].field_count() = 2 : Int
-reflect[T.K[n]].field_count() = 2 : Int
+reflect[T.K].field_count() = 2 : Int
 reflect[TypeList[Ts.values]().length].field_count() = 2 : Int
 reflect[conforms_to(Ts.values, Copyable)].field_count() = 2 : Int
 reflect[TypeList[Ts.values]().all[IsTriviallyMovable]()].field_count() = 2 : Int

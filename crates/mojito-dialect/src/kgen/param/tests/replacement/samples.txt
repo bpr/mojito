@@ -60,9 +60,9 @@ reflect[T].unqualified_name()
 reflect[T].name[qualified_builtins=True]()
   closed: reflect[Bool].name[qualified_builtins=True]() : __mlir_type.`!kgen.string`
   open: reflect[U].name[qualified_builtins=True]() : __mlir_type.`!kgen.string`
-T.K[n]
-  closed: Bool.K[1] : Int
-  open: U.K[j] : Int
+T.K
+  closed: Bool.K : Int
+  open: U.K : Int
 TypeList[Ts.values]().length
   closed: 2 : Int
   open: TypeList[Us.values]().length : Int

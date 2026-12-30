@@ -196,7 +196,7 @@ impl LifecycleRuns {
                 }
             } else if let Some(witness) = destroy_witness(ctx, op).and_then(|call| call.callee(ctx))
             {
-                runs.destroyed.push(witness.type_value);
+                runs.destroyed.push(witness.subject(ctx));
             } else if Operation::is_op::<ValueCopyOp>(op, ctx) {
                 match constructor(ctx, op) {
                     Some(member) => runs.named.push(member.symbol),

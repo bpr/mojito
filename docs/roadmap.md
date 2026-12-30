@@ -30,7 +30,7 @@ landing, filing, or moving an entry edits that entry alone. The **Model:**
 bullet is an estimate, not a sort key. An entry marked *(standing)* is
 guidance kept in view, never scheduled.
 
-Next free ID: **R3814**.
+Next free ID: **R3816**.
 
 ## Ordered Work
 
@@ -1454,44 +1454,11 @@ node of a Rust type, parameter, value, or origin, or the reverse (R3784,
   (2026-12-29), and a `//`, `%`, or `**` of an `Int` is the application of its
   dunder since R3804 (2026-12-29). A type, a struct value, a field's read, a
   partial binding, a conformance, and each reflection query have theirs since
-  R3789 (2026-12-30). A constant, an origin, and a type's member are still
+  R3789 (2026-12-30), and a type's member, which now names the trait that
+  declares it, since R3808 (2026-12-30). A constant and an origin are still
   variants of `PayloadNode` in one class, `ParamNodeAttr`.
 - An entry that adds or removes a class raises the artifact's and the package's
   version, since both spell each class by its name.
-
-- [ ] **R3808 A type's member is a variant of `PayloadNode`, which names no trait**
-
-  Slice W7.22o of `docs/pliron-backend-pivot-plan.md`. `T.K` over a type parameter
-  is `PayloadNode::TypeMember`, where upstream's is `#kgen.get_witness`: the type,
-  the trait's symbol, the member's name, and its type.
-  - A member with parameters (`T.get[3]`) is upstream's `BindParamsAttr` over the
-    witness, so `TypeMember`'s `args` go.
-  - `kgen.get_witness` already names an op's attribute, `GetWitnessAttr`
-    (`crates/mojito-dialect/src/kgen/call.rs`), which holds its subject as a bare
-    type. Merge the two, with one typed subject.
-  - The trait is part of the member's identity. `trait A` and `trait C` both
-    declare `comptime K: Int`, and `Buf[T.K]` is passed on:
-
-    | From | To | Pin | Mojito |
-    |---|---|---|---|
-    | `T: A & C` or `T: C & A` | `f[T: A]` | rejects | accepts |
-    | `T: A & C` or `T: C & A` | `f[T: C]` | accepts | accepts |
-    | `T: R`, where `R(P)` declares `K` again | `f[T: P]` | rejects | accepts |
-    | `K` inherited by `B(A)`, not declared again | `f[T: A]` | accepts | accepts |
-
-  - So a witness names the trait that declares the member, a second declaration names
-    the refining trait, and the order of a bound does not matter. Of unrelated
-    traits the pin takes the last by name. Probe more than this one pair of names.
-  - The class and the rule for its trait land together: naming the first bound
-    would refuse a call the pin accepts.
-  - `Checker::lookup_trait_assoc_value_ty` and `lookup_trait_generator`
-    (`checker/traits.rs`) read a table that forgets which trait declared a member.
-    `KgenModule::declaring_trait` (`kgen/module.rs`) is a model.
-  - Done when `PayloadNode::TypeMember` is gone, one class serves ops and
-    parameters, the pin's rejections above are `assets/type_error` fixtures, and
-    its acceptances run.
-  - Depends on nothing.
-  - Model: Opus, Planned.
 
 - [ ] **R3790 An origin is one payload, where upstream has a `lit` class for
   each kind**
@@ -1503,7 +1470,7 @@ node of a Rust type, parameter, value, or origin, or the reverse (R3784,
   - Done when `PayloadNode::Origin`, `OriginKey`, and `OriginPayload` are gone,
     each class has a verifier with refused cases, and no program's output
     changes.
-  - Depends on R3808 (W7.22o), R3068 (every origin is typed first).
+  - Depends on R3068 (every origin is typed first).
   - Model: Opus, Planned.
 
 ### Every Compile-Time Value Is An Attribute Class
@@ -9139,7 +9106,7 @@ Within the track, an entry Mojito runs to a wrong result, or accepts where the p
   elaborator with "unsupported comptime if condition ... the instance does
   not decide", where the pin prints `int`.
   - `Specializer::decide_proposition` (`mono/specializer.rs`) resolves the
-    leaf's applications only: the `PayloadNode::TypeMember` read of `T.Get`
+    leaf's applications only: the `GetWitnessAttr` read of `T.Get`
     over the bound subject is never folded to the type `S` declares for
     it before `constraint_holds` compares it.
   - Probe: a parameterized member, `T.Get[0] == Int` under `comptime
@@ -9755,8 +9722,7 @@ Track: `divergences`.
   - So the class goes once the predicate is a `comptime` alias over a member read,
     which R2130 asks of its declaration.
   - Found while landing R3789 (2026-12-30).
-  - Depends on R3808 (a member's read names its trait), R3662 (the predicates take
-    the pin's names).
+  - Depends on R3662 (the predicates take the pin's names).
   - Model: Opus, Planned.
 
 - [ ] **R3810 A type's unqualified name is a query of Mojito's own, where upstream's
@@ -9812,10 +9778,47 @@ Track: `divergences`.
     reads off the reference's own type, a trait.
   - `SelfType` is the reference to a trait's own parameter `_Self`.
   - `Assoc` is `#kgen.get_witness` again, so a member's type has two spellings.
+  - `Assoc` names no trait, where the witness does (`GetWitnessAttr`). So with
+    `comptime E` in both `A` and `C`, a `Buf[T.E]` of `T: A & C` passed to
+    `f[T: A]`, which the pin rejects, is accepted. Passed to `f[T: C]`, both accept
+    it.
+  - Probe: a value of type `T.E` itself converts at the pin whichever trait
+    declares it (`canZeroCostConvertParamTypes`).
   - Start with `Assoc`, and split the rest off if one session cannot land all three.
   - Found while planning R3789 (2026-12-30).
-  - Depends on R3808 (a member is one class).
+  - Depends on nothing.
   - Model: Opus, Planned.
+
+- [ ] **R3814 A member two bounds declare is read through one declaration, where
+  upstream merges the two**
+
+  With `comptime E: Movable` in `A` and `comptime E: Copyable` in `C`,
+  `need_c[T.E]()` runs at the pin under `T: A & C`. Mojito refuses it.
+  - The pin also rejects `T: A & C` when the two declare `K` at different types
+    ("invalid redefinition of 'K'"). Mojito accepts the bound and reads `T.K` at one
+    of the types.
+  - `Checker::lookup_trait_value_member` (`checker/traits.rs`) gives back the last
+    declaration by module and name, which is the one a witness names, and reads
+    its type alone.
+  - The lever: `merge_associated_requirement` (`checker/traits_support.rs`), which a
+    trait's own bases go through, over the bounds of a composition.
+  - Found while landing R3808 (2026-12-30).
+  - Depends on nothing.
+  - Model: Opus, Planned.
+
+- [ ] **R3815 A value member of an associated type is refused**
+
+  `T.E.K` in `def f[T: B]()`, over `comptime E: A` in `B` and `comptime K: Int` in
+  `A`, prints 6 at the pin. Mojito reads `T.E.K` as a type and refuses it.
+  - `type_member_value` (`checker/constraints.rs`) asks for the bounds of a
+    parameter by `type_binder`, where `refined_bound` already answers for an
+    associated type.
+  - Probe: with `E: A & C` and `K` in both traits, `Buf[T.E.K]` passes to a function
+    that takes it through `C` and not to one that takes it through `A`, as a
+    parameter's own member does.
+  - Found while landing R3808 (2026-12-30).
+  - Depends on nothing.
+  - Model: Opus, Not Planned.
 
 - [ ] **R3796 An unknown compile-time value carries a token, where upstream's
   `#kgen.unknown` carries none**
@@ -13963,6 +13966,10 @@ deliberately not on this list; they are in [`docs/non-goals.md`](non-goals.md).
     `parameterized_associated_types` and `parameterized_associated_values`
     (`docs/notes/hlcf-dialect.md` §Gaps), since no `lit.alias_decl` holds
     a parameter list.
+  - Probe: `lit.trait_decl` holds its `lit.fn` requirements alone, where
+    upstream's holds its aliases too. So `verify-parameters` checks that the
+    trait a `kgen.get_witness` names is declared, and not that it declares the
+    member at that type.
   - Depends on nothing.
   - Model: Opus, Not Planned.
 

@@ -16,8 +16,9 @@ use pliron::result::Result;
 use pliron::r#type::TypeHandle;
 
 use crate::declaration::TraitDeclaration;
+use crate::kgen::param::type_attrs::GetWitnessAttr;
+use crate::kgen::param::type_value::type_expr;
 
-use crate::kgen::call::GetWitnessAttr;
 use crate::kgen::module::KgenModule;
 use crate::lit::types::{OriginMutSlot, RefType};
 use crate::pop::memory::address_space;
@@ -93,17 +94,17 @@ pub fn destroy_witness(
     element: TypeHandle,
 ) -> Result<GetWitnessAttr> {
     let requirement = &TraitDeclaration::deinitializer().dispatch;
-    let Some(signature) = module.witness_signature(ctx, DEINITABLE, requirement)? else {
+    let Some(ty) = module.witness_signature(ctx, DEINITABLE, requirement)? else {
         return input_err_noloc!(
             "a destroy calls `{requirement}` through `{DEINITABLE}`, which declares no such \
              requirement"
         );
     };
     Ok(GetWitnessAttr {
-        type_value: element,
+        type_value: type_expr(ctx, element),
         trait_symbol: DEINITABLE.to_string(),
         witness_name: requirement.clone(),
-        signature,
+        ty,
     })
 }
 

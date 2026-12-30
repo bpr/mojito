@@ -147,7 +147,7 @@ Hole: ?unknown0
 StructExtract: s.v
 ParamListTabulate: param_list.tabulate(n, [idx] $0.0)
 ParamListConcat: param_list.concat(vs, vs)
-TypeMember: T.K[n]
+GetWitness: T.K
 BindParams: G[n, _]
 LITStruct: L(n, 0)
 Origin: origin#0

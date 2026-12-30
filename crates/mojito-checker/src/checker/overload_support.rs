@@ -171,6 +171,26 @@ pub(super) enum CtMemberReq {
     },
 }
 
+/// A trait's `comptime` member, its own or one it inherits.
+#[derive(Clone, serde::Serialize, serde::Deserialize)]
+pub(super) struct TraitMember {
+    /// The trait whose body declares it, which a read of it names: of the
+    /// traits that do, the last by [`Checker::trait_symbol_path`], as
+    /// upstream's composition keeps the last declaration of a name.
+    pub(super) declared_by: String,
+    pub(super) requirement: CtMemberReq,
+}
+
+impl TraitMember {
+    /// The type of a value member; `None` for an associated type.
+    pub(super) const fn value_type(&self) -> Option<AstType> {
+        match &self.requirement {
+            CtMemberReq::Value(ty) => Some(*ty),
+            CtMemberReq::Type { .. } => None,
+        }
+    }
+}
+
 pub(super) enum OverloadSelect {
     NoMatch,
     Ambiguous,

@@ -25,12 +25,13 @@ use mojito_symbol::symbol::struct_template;
 use super::module::KgenModule;
 use super::param::boolean::bool_constant;
 use super::param::conversion::constant_as;
+use super::param::generator::generator_as;
 use super::param::param_op::ParamOp;
 use super::param::struct_value::struct_value;
-use super::param::type_attrs::TypeConformsToTraitAttr;
+use super::param::type_attrs::{GetWitnessAttr, TypeConformsToTraitAttr};
 use super::param::type_value::{ReflectionQuery, reflection_of, type_shape};
 use super::param::value::{PayloadValue, constant_of, is_symbolic};
-use super::param::{ParamKey, PayloadNode, list};
+use super::param::{ParamKey, list};
 use super::parameter_replacer::Replaced;
 use super::types::{ParamType, ParamTypeBody};
 use crate::kgen::param::domain::BoolDomain;
@@ -135,9 +136,8 @@ pub type ApplicationAnswer<'q> = &'q dyn Fn(&str, &[ParamKey]) -> Replaced<Paylo
 /// `get_sizeof`, or `get_alignof`), and its operands.
 pub type TargetAnswer<'q> = &'q dyn Fn(ParamOp, &[ParamKey]) -> Replaced<PayloadValue>;
 
-/// The answer for a type's member read: its subject, its name, and its
-/// arguments.
-pub type MemberAnswer<'q> = &'q dyn Fn(ParamKey, &str, &[ParamKey]) -> Replaced<ParamKey>;
+/// The answer for a type's member read.
+pub type MemberAnswer<'q> = &'q dyn Fn(&GetWitnessAttr) -> Replaced<ParamKey>;
 
 /// The answers of a phase that knows the program's declarations.
 ///
@@ -151,11 +151,9 @@ pub struct QueryEvaluationContext<'q> {
     /// conformance, predicate, or membership test.
     pub proposition: Option<&'q dyn Fn(ParamKey) -> Option<bool>>,
     /// A type member's, given the type the read declares (a literal `7` read
-    /// as the `Int` a requirement declares).
+    /// as the `Int` a requirement declares). A member with parameters is a
+    /// generator, the body it yields given the declared one's.
     pub type_member: Option<MemberAnswer<'q>>,
-    /// A type member's, as the member's own expression: one whose value is an
-    /// application (`comptime V = P(2)`) is that application.
-    pub type_member_body: Option<MemberAnswer<'q>>,
     pub application: Option<ApplicationAnswer<'q>>,
     pub target: Option<TargetAnswer<'q>>,
 }
@@ -184,19 +182,15 @@ impl ParameterEvaluationContext for QueryEvaluationContext<'_> {
                 };
                 Ok(answer(subject, &query)?.map(|value| reflected(ctx, key.ty(ctx), value)))
             }
-            Some(PayloadNode::TypeMember {
-                subject,
-                name,
-                args,
-            }) => {
-                if let Some(answer) = self.type_member_body {
-                    return answer(*subject, name, args);
-                }
+            None if let Some(witness) = key.dyn_cast::<GetWitnessAttr>(ctx) => {
                 let Some(answer) = self.type_member else {
                     return Ok(None);
                 };
-                answer(*subject, name, args)?
+                answer(witness)?
                     .map(|answer| match answer.value(ctx) {
+                        Some(value) if let Some(read) = generator_as(ctx, value, key.ty(ctx)) => {
+                            Ok(read)
+                        }
                         Some(value) => typed(value).or_else(|_| constant_of(ctx, value.clone())),
                         None => Ok(answer),
                     })

@@ -259,7 +259,7 @@ fn attribute_part(ctx: &Context, part: &HeldPart) -> Held {
         HeldPart::Witness(witness) => Err(dangling(format_args!(
             "{} of {}",
             witness.witness_name,
-            spelled_type(ctx, witness.type_value)
+            spelled_type(ctx, witness.subject(ctx))
         ))),
     }
 }

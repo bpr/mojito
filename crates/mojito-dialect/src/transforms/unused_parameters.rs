@@ -722,7 +722,7 @@ impl Census<'_, '_, '_> {
         }
         let destroys = destroy_witness(ctx, op).and_then(|call| call.callee(ctx));
         self.destroyed
-            .extend(destroys.map(|witness| witness.type_value));
+            .extend(destroys.map(|witness| witness.subject(ctx)));
         if reads_layout_alone(ctx, op) {
             return Ok(());
         }

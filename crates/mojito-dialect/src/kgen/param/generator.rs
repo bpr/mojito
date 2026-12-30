@@ -7,12 +7,13 @@ use pliron::context::Context;
 use pliron::r#type::TypeHandle;
 
 use super::binder::CONTRACT_BINDER_OWNER;
+use super::conversion::constant_as;
 use super::domain::{is_type, spellable_type, spelled, value_type};
 use super::error::ParamError;
 use super::order::same_type;
 use super::renaming::{Renamed, Renaming, positional_name};
 use super::type_attrs::BindParamsAttr;
-use super::type_value::{open_type, resolve, type_member};
+use super::type_value::{open_type, resolve};
 use super::value::{PayloadValue, constant, constant_of, is_symbolic, spelled_value};
 use super::{ParamKey, PayloadNode, PayloadSlot};
 use crate::kgen::constraint::condition_and_message;
@@ -33,11 +34,11 @@ use crate::types::{PayloadOriginKind, PayloadTyArg, dyn_cast, isa};
 /// - Every slot of a constant generator bound is its body at the arguments,
 ///   and some of them the generator over the rest.
 /// - Every slot of a generic function's symbol bound is its specialization
-///   (`twice[4]`), and of a type's member read unapplied (`T.get`) the
-///   member's application (`T.get[4]`).
+///   (`twice[4]`).
 /// - A binding of a partial binding binds the first's open slots.
-/// - Any other generator is still a parameter and stays a node, typed as the
-///   application's result or as the generator over the open slots.
+/// - Any other generator is still a parameter (`G`, or a type's member
+///   `T.get`) and stays a node, typed as the application's result or as the
+///   generator over the open slots.
 ///
 /// What the arguments replace is evaluated in `context`.
 pub fn bind_params(
@@ -122,17 +123,6 @@ pub fn bind_params(
                 return constant_of(ctx, PayloadValue::Generator { ty, body });
             }
         }
-        (
-            Some(PayloadNode::TypeMember {
-                subject,
-                name,
-                args: applied,
-            }),
-            Some(complete),
-        ) if applied.is_empty() => {
-            let result = value_type(ctx, applied_type()?);
-            return Ok(type_member(ctx, *subject, name, complete.clone(), result));
-        }
         _ if let Some(BindParamsAttr {
             generator: inner,
             params: bound,
@@ -198,6 +188,24 @@ pub fn generator_constant(
     };
     let ty = declared_type(ctx, ty);
     constant_of(ctx, PayloadValue::Generator { ty, body })
+}
+
+/// The constant generator `value` read where the generator type `declared` is.
+///
+/// Its constant body is converted to the type `declared` yields: `8`, the body
+/// of `comptime get[i: Int] = 8`, to the `Int` a trait's `get` yields. `None`
+/// for any other value, and for a body that is of that type or does not convert.
+pub fn generator_as(ctx: &Context, value: &PayloadValue, declared: TypeHandle) -> Option<ParamKey> {
+    let PayloadValue::Generator { ty, body } = value else {
+        return None;
+    };
+    let (own, declared) = (signature_of(ctx, *ty)?, signature_of(ctx, declared)?);
+    let wanted = yielded(ctx, declared.body).ok()?;
+    if is_type(ctx, wanted) || same_type(ctx, body.ty(ctx), wanted) {
+        return None;
+    }
+    let body = constant_as(ctx, body.value(ctx)?, wanted).ok()?;
+    generator_constant(ctx, &own, body).ok()
 }
 
 /// The generator type of `signature`, which owns its parameters.

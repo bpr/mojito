@@ -38,7 +38,7 @@ use crate::kgen::param::error::ParamError;
 use crate::kgen::param::order::{self, Term, form, number, param, predicate};
 use crate::kgen::param::type_attrs::{REFLECTION_RANK, write_reflection};
 use crate::kgen::param::type_query::{TypeQuery, type_queries, verify_type_value};
-use crate::kgen::param::type_value::{self, ReflectionQuery, TypeNameForm, type_shape};
+use crate::kgen::param::type_value::{ReflectionQuery, TypeNameForm, type_shape};
 use crate::kgen::param::value::{PayloadValue, constant, type_of};
 use crate::kgen::param::{
     ParamKey, ParamPayload, PayloadNode, PayloadPackPredicate, generator, proposition,
@@ -82,12 +82,8 @@ impl ParameterAttr for ParamNodeAttr {
         Self::get(ctx, ty, self.node(ctx).clone())
     }
 
-    fn operands(&self, ctx: &Context) -> Vec<ParamKey> {
-        self.node(ctx).operands()
-    }
-
-    fn is_closed(&self, ctx: &Context) -> bool {
-        (self.node(ctx).operands().iter()).all(|part| generator::is_closed(ctx, *part))
+    fn is_closed(&self, _: &Context) -> bool {
+        true
     }
 
     fn replace_sub_elements(
@@ -636,17 +632,6 @@ fn replace_node(
         PayloadNode::Origin(origin) => {
             let node = PayloadNode::Origin(walk.origin(*origin)?);
             ParamNodeAttr::get(ctx, walk.declared(ty)?, node)
-        }
-        PayloadNode::TypeMember {
-            subject,
-            name,
-            args,
-        } => {
-            let args = (args.iter())
-                .map(|arg| walk.param(*arg))
-                .collect::<Result<_, _>>()?;
-            let (subject, declared) = (walk.param(*subject)?, walk.declared(ty)?);
-            type_value::type_member(ctx, subject, name, args, declared)
         }
     })
 }

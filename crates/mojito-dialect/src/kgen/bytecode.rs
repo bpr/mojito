@@ -10,7 +10,7 @@ use super::param::attrs::{
     ParamListTabulateAttr, ParamOperatorAttr, SIMDSplatAttr, UnknownAttr,
 };
 use super::param::type_attrs::{
-    BindParamsAttr, GetBaseTypeNameAttr, GetTypeNameAttr, IsStructTypeAttr,
+    BindParamsAttr, GetBaseTypeNameAttr, GetTypeNameAttr, GetWitnessAttr, IsStructTypeAttr,
     StructFieldIndexByNameAttr, StructFieldNamesAttr, StructFieldTypeByNameAttr,
     StructFieldTypesAttr, TypeConformsToTraitAttr, TypeParamAttr,
 };
@@ -81,6 +81,7 @@ expressions! {
     0x97 StructFieldTypeByNameAttr { type_value, field_name, ty },
     0x98 GetTypeNameAttr { type_value, qualified_builtins },
     0x99 GetBaseTypeNameAttr { type_value },
+    0x9a GetWitnessAttr { type_value, trait_symbol, witness_name, ty },
 }
 
 bytecode! {
@@ -155,7 +156,6 @@ bytecode! {
     enum PayloadNode {
         0 Constant(value),
         6 Origin(origin),
-        9 TypeMember { subject, name, args },
     }
     enum TrivialLifecycle { 0 Movable, 1 Copyable, 2 Deinitable }
     enum PayloadPackPredicate { 0 Trivial(lifecycle), 1 Alias(name) }

@@ -23,7 +23,7 @@ FieldNamed("x") = reflect[n].field["x"].T : Type
 TypeName(Name { qualified_builtins: true }) = reflect[n].name[qualified_builtins=True]() : __mlir_type.`!kgen.string`
 TypeName(Base) = reflect[n].base_name() : __mlir_type.`!kgen.string`
 TypeName(Unqualified) = reflect[n].unqualified_name() : __mlir_type.`!kgen.string`
-member = n.K[n] : Int
+member = n.K : Int
 denotes n
 
 # u
@@ -40,7 +40,7 @@ FieldNamed("x") = reflect[u].field["x"].T : Type
 TypeName(Name { qualified_builtins: true }) = reflect[u].name[qualified_builtins=True]() : __mlir_type.`!kgen.string`
 TypeName(Base) = reflect[u].base_name() : __mlir_type.`!kgen.string`
 TypeName(Unqualified) = reflect[u].unqualified_name() : __mlir_type.`!kgen.string`
-member = u.K[u] : Int
+member = u.K : Int
 denotes u
 
 # i
@@ -57,7 +57,7 @@ FieldNamed("x") = reflect[i].field["x"].T : Type
 TypeName(Name { qualified_builtins: true }) = reflect[i].name[qualified_builtins=True]() : __mlir_type.`!kgen.string`
 TypeName(Base) = reflect[i].base_name() : __mlir_type.`!kgen.string`
 TypeName(Unqualified) = reflect[i].unqualified_name() : __mlir_type.`!kgen.string`
-member = i.K[i] : Int
+member = i.K : Int
 denotes i
 
 # b
@@ -74,7 +74,7 @@ FieldNamed("x") = reflect[b].field["x"].T : Type
 TypeName(Name { qualified_builtins: true }) = reflect[b].name[qualified_builtins=True]() : __mlir_type.`!kgen.string`
 TypeName(Base) = reflect[b].base_name() : __mlir_type.`!kgen.string`
 TypeName(Unqualified) = reflect[b].unqualified_name() : __mlir_type.`!kgen.string`
-member = b.K[b] : Int
+member = b.K : Int
 denotes b
 
 # v
@@ -91,7 +91,7 @@ FieldNamed("x") = reflect[v].field["x"].T : Type
 TypeName(Name { qualified_builtins: true }) = reflect[v].name[qualified_builtins=True]() : __mlir_type.`!kgen.string`
 TypeName(Base) = reflect[v].base_name() : __mlir_type.`!kgen.string`
 TypeName(Unqualified) = reflect[v].unqualified_name() : __mlir_type.`!kgen.string`
-member = v.K[v] : Int
+member = v.K : Int
 denotes v
 
 # raw
@@ -108,7 +108,7 @@ FieldNamed("x") = reflect[raw].field["x"].T : Type
 TypeName(Name { qualified_builtins: true }) = reflect[raw].name[qualified_builtins=True]() : __mlir_type.`!kgen.string`
 TypeName(Base) = reflect[raw].base_name() : __mlir_type.`!kgen.string`
 TypeName(Unqualified) = reflect[raw].unqualified_name() : __mlir_type.`!kgen.string`
-member = raw.K[raw] : Int
+member = raw.K : Int
 denotes raw
 
 # s
@@ -125,7 +125,7 @@ FieldNamed("x") = reflect[s].field["x"].T : Type
 TypeName(Name { qualified_builtins: true }) = reflect[s].name[qualified_builtins=True]() : __mlir_type.`!kgen.string`
 TypeName(Base) = reflect[s].base_name() : __mlir_type.`!kgen.string`
 TypeName(Unqualified) = reflect[s].unqualified_name() : __mlir_type.`!kgen.string`
-member = s.K[s] : Int
+member = s.K : Int
 denotes s
 
 # T
@@ -142,7 +142,7 @@ FieldNamed("x") = reflect[T].field["x"].T : Type
 TypeName(Name { qualified_builtins: true }) = reflect[T].name[qualified_builtins=True]() : __mlir_type.`!kgen.string`
 TypeName(Base) = reflect[T].base_name() : __mlir_type.`!kgen.string`
 TypeName(Unqualified) = reflect[T].unqualified_name() : __mlir_type.`!kgen.string`
-member = T.K[T] : Int
+member = T.K : Int
 denotes T
 
 # p
@@ -159,7 +159,7 @@ FieldNamed("x") = reflect[p].field["x"].T : Type
 TypeName(Name { qualified_builtins: true }) = reflect[p].name[qualified_builtins=True]() : __mlir_type.`!kgen.string`
 TypeName(Base) = reflect[p].base_name() : __mlir_type.`!kgen.string`
 TypeName(Unqualified) = reflect[p].unqualified_name() : __mlir_type.`!kgen.string`
-member = p.K[p] : Int
+member = p.K : Int
 denotes p
 
 # 2
@@ -176,7 +176,7 @@ FieldNamed("x") = reflect[2].field["x"].T : Type
 TypeName(Name { qualified_builtins: true }) = reflect[2].name[qualified_builtins=True]() : __mlir_type.`!kgen.string`
 TypeName(Base) = reflect[2].base_name() : __mlir_type.`!kgen.string`
 TypeName(Unqualified) = reflect[2].unqualified_name() : __mlir_type.`!kgen.string`
-member = 2.K[2] : Int
+member = 2.K : Int
 denotes 2
 
 # 5/2
@@ -193,7 +193,7 @@ FieldNamed("x") = reflect[5/2].field["x"].T : Type
 TypeName(Name { qualified_builtins: true }) = reflect[5/2].name[qualified_builtins=True]() : __mlir_type.`!kgen.string`
 TypeName(Base) = reflect[5/2].base_name() : __mlir_type.`!kgen.string`
 TypeName(Unqualified) = reflect[5/2].unqualified_name() : __mlir_type.`!kgen.string`
-member = 5/2.K[5/2] : Int
+member = 5/2.K : Int
 denotes 5/2
 
 # "a"
@@ -210,7 +210,7 @@ FieldNamed("x") = reflect["a"].field["x"].T : Type
 TypeName(Name { qualified_builtins: true }) = reflect["a"].name[qualified_builtins=True]() : __mlir_type.`!kgen.string`
 TypeName(Base) = reflect["a"].base_name() : __mlir_type.`!kgen.string`
 TypeName(Unqualified) = reflect["a"].unqualified_name() : __mlir_type.`!kgen.string`
-member = "a".K["a"] : Int
+member = "a".K : Int
 denotes "a"
 
 # Ts
@@ -227,7 +227,7 @@ FieldNamed("x") = reflect[Ts].field["x"].T : Type
 TypeName(Name { qualified_builtins: true }) = reflect[Ts].name[qualified_builtins=True]() : __mlir_type.`!kgen.string`
 TypeName(Base) = reflect[Ts].base_name() : __mlir_type.`!kgen.string`
 TypeName(Unqualified) = reflect[Ts].unqualified_name() : __mlir_type.`!kgen.string`
-member = Ts.K[Ts] : Int
+member = Ts.K : Int
 denotes Ts
 
 # vs
@@ -244,7 +244,7 @@ FieldNamed("x") = reflect[vs].field["x"].T : Type
 TypeName(Name { qualified_builtins: true }) = reflect[vs].name[qualified_builtins=True]() : __mlir_type.`!kgen.string`
 TypeName(Base) = reflect[vs].base_name() : __mlir_type.`!kgen.string`
 TypeName(Unqualified) = reflect[vs].unqualified_name() : __mlir_type.`!kgen.string`
-member = vs.K[vs] : Int
+member = vs.K : Int
 denotes vs
 
 # Int
@@ -261,7 +261,7 @@ FieldNamed("x") = reflect[Int].field["x"].T : Type
 TypeName(Name { qualified_builtins: true }) = reflect[Int].name[qualified_builtins=True]() : __mlir_type.`!kgen.string`
 TypeName(Base) = reflect[Int].base_name() : __mlir_type.`!kgen.string`
 TypeName(Unqualified) = reflect[Int].unqualified_name() : __mlir_type.`!kgen.string`
-member = Int.K[Int] : Int
+member = Int.K : Int
 denotes Int
 
 # Bool
@@ -278,7 +278,7 @@ FieldNamed("x") = reflect[Bool].field["x"].T : Type
 TypeName(Name { qualified_builtins: true }) = reflect[Bool].name[qualified_builtins=True]() : __mlir_type.`!kgen.string`
 TypeName(Base) = reflect[Bool].base_name() : __mlir_type.`!kgen.string`
 TypeName(Unqualified) = reflect[Bool].unqualified_name() : __mlir_type.`!kgen.string`
-member = Bool.K[Bool] : Int
+member = Bool.K : Int
 denotes Bool
 
 # (1, 2)
@@ -295,7 +295,7 @@ FieldNamed("x") = reflect[(1, 2)].field["x"].T : Type
 TypeName(Name { qualified_builtins: true }) = reflect[(1, 2)].name[qualified_builtins=True]() : __mlir_type.`!kgen.string`
 TypeName(Base) = reflect[(1, 2)].base_name() : __mlir_type.`!kgen.string`
 TypeName(Unqualified) = reflect[(1, 2)].unqualified_name() : __mlir_type.`!kgen.string`
-member = (1, 2).K[(1, 2)] : Int
+member = (1, 2).K : Int
 denotes (1, 2)
 
 # (Int, Bool)
@@ -312,7 +312,7 @@ FieldNamed("x") = reflect[(Int, Bool)].field["x"].T : Type
 TypeName(Name { qualified_builtins: true }) = reflect[(Int, Bool)].name[qualified_builtins=True]() : __mlir_type.`!kgen.string`
 TypeName(Base) = reflect[(Int, Bool)].base_name() : __mlir_type.`!kgen.string`
 TypeName(Unqualified) = reflect[(Int, Bool)].unqualified_name() : __mlir_type.`!kgen.string`
-member = (Int, Bool).K[(Int, Bool)] : Int
+member = (Int, Bool).K : Int
 denotes (Int, Bool)
 
 # the target

@@ -38,7 +38,7 @@ use mojito_symbol::symbol::{
 
 use super::{
     CallIndirectOp, CallOp, CallOpInterface, CallOperands, CallParamOp, FuncSymbolAttr,
-    GetWitnessAttr, RaiseEdgeInterface,
+    RaiseEdgeInterface,
 };
 use crate::call_bindings::{
     addressed_operand, by_address_parameter, by_address_receiver, signature_operand_parameters,
@@ -59,6 +59,7 @@ use crate::kgen::module::Callee;
 use crate::kgen::ops::{ExternGeneratorOp, FuncOp, GeneratorOp, Signature, signature_func};
 use crate::kgen::param::domain::{declared_struct, spelled_type};
 use crate::kgen::param::order::same_type;
+use crate::kgen::param::type_attrs::GetWitnessAttr;
 use crate::kgen::parameter_evaluator::ParameterEvaluator;
 use crate::kgen::pog::{
     ArgDefaultPayload, DeclExtra, OptionalNumber, OptionalType, PassingKind, PogDefault,
@@ -180,7 +181,7 @@ pub(super) fn verify_call_param(
     let Some(call) = Call::of(ctx, &op, &callee.witness_name) else {
         return Ok(());
     };
-    let type_value = callee.type_value;
+    let subject = callee.subject(ctx);
     let held = match (call.operands.leading, call.result) {
         (Some(receiver), _) => {
             let receiver = receiver.get_type(ctx);
@@ -188,18 +189,18 @@ pub(super) fn verify_call_param(
         }
         (None, result) => result.map(|result| result.get_type(ctx)),
     };
-    if !held.is_some_and(|held| same_type(ctx, held, type_value)) {
+    if !held.is_some_and(|held| same_type(ctx, held, subject)) {
         return call.refuse(&format!(
             "looks its witness up in {}, which is not its {}'s type",
-            spelled_type(ctx, type_value),
+            spelled_type(ctx, subject),
             if gap.receiver { "receiver" } else { "result" }
         ));
     }
     let method = requirement_method(&callee.witness_name);
     call.verify_adapter(method, gap.refresult, &gap.result_adapter)?;
-    let signed = SignedCallee::of(ctx, &callee.witness_name, callee.signature)?;
+    let signed = SignedCallee::of(ctx, &callee.witness_name, callee.ty)?;
     let declared = SignedTypes::of(&signed.operands, &signed.results)
-        .map(|ty| replace_abstract_self(ctx, ty, type_value));
+        .map(|ty| replace_abstract_self(ctx, ty, subject));
     call.verify_declared(
         &signed.operands,
         &call.operands.arguments,
@@ -952,17 +953,17 @@ impl CallUses<'_> {
         else {
             return call.refuse(&format!("names no requirement of the trait `{trait_name}`"));
         };
-        if declared != callee.signature {
+        if declared != callee.ty {
             return call.refuse(&format!(
                 "is typed {}, but the requirement of `{trait_name}` declares {}",
-                callee.signature.disp(self.ctx),
+                callee.ty.disp(self.ctx),
                 declared.disp(self.ctx)
             ));
         }
         if spread_position(&gap.spread).is_some() {
             return Ok(());
         }
-        self.verify_requirement_addresses(&call, callee.signature, call.operands.leading)
+        self.verify_requirement_addresses(&call, callee.ty, call.operands.leading)
     }
 
     /// A method call binds the function it was resolved to, the signature

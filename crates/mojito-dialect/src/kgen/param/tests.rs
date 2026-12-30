@@ -23,7 +23,7 @@ use crate::kgen::param::attrs::{
     ParamOperatorAttr, SIMDSplatAttr, UnknownAttr,
 };
 use crate::kgen::param::type_attrs::{
-    BindParamsAttr, GetBaseTypeNameAttr, GetTypeNameAttr, IsStructTypeAttr,
+    BindParamsAttr, GetBaseTypeNameAttr, GetTypeNameAttr, GetWitnessAttr, IsStructTypeAttr,
     StructFieldIndexByNameAttr, StructFieldNamesAttr, StructFieldTypeByNameAttr,
     StructFieldTypesAttr, TypeConformsToTraitAttr, TypeParamAttr,
 };
@@ -97,6 +97,7 @@ fn node_name(ctx: &Context, key: ParamKey) -> &'static str {
             () if key.isa::<StoreToMemAttr>(ctx) => "StoreToMem",
             () if key.isa::<TypeParamAttr>(ctx) => "TypeParam",
             () if key.isa::<BindParamsAttr>(ctx) => "BindParams",
+            () if key.isa::<GetWitnessAttr>(ctx) => "GetWitness",
             () if key.isa::<TypeConformsToTraitAttr>(ctx) => "TypeConformsToTrait",
             () if key.isa::<IsStructTypeAttr>(ctx) => "IsStructType",
             () if key.isa::<StructFieldNamesAttr>(ctx) => "StructFieldNames",
@@ -115,7 +116,6 @@ fn node_name(ctx: &Context, key: ParamKey) -> &'static str {
     match node {
         PayloadNode::Constant(_) => "Constant",
         PayloadNode::Origin(_) => "Origin",
-        PayloadNode::TypeMember { .. } => "TypeMember",
     }
 }
 

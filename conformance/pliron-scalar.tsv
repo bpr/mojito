@@ -2029,6 +2029,8 @@ assets/ok/tuple_unpack_place_copies.mojo	-	ineligible	no-scalar-entry-shape
 assets/ok/type_and_trait_read_as_value.mojo	-	ineligible	no-scalar-entry-shape
 assets/ok/type_argument_origin_method_alias.mojo	-	ineligible	no-scalar-entry-shape
 assets/ok/type_comparison_values.mojo	-	ineligible	no-scalar-entry-shape
+assets/ok/type_member_declaring_trait.mojo	-	ineligible	no-scalar-entry-shape
+assets/ok/type_member_generator_over_struct.mojo	-	ineligible	no-scalar-entry-shape
 assets/ok/type_member_read_lowercase_root.mojo	-	ineligible	no-scalar-entry-shape
 assets/ok/type_member_string_materialized.mojo	-	ineligible	no-scalar-entry-shape
 assets/ok/type_member_struct_value_reads.mojo	-	ineligible	no-scalar-entry-shape

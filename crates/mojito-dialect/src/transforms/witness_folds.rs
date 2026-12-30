@@ -442,7 +442,8 @@ fn fold_witness_call(ctx: &mut Context, call: CallParamOp, types: &TrivialTypes)
     {
         return Ok(());
     }
-    let Some(member) = witness_member(ctx, callee.type_value, &callee.witness_name, types)? else {
+    let Some(member) = witness_member(ctx, callee.subject(ctx), &callee.witness_name, types)?
+    else {
         return Ok(());
     };
     let requirement = MethodCallAttr {

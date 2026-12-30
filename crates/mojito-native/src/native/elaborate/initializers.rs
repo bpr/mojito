@@ -123,7 +123,7 @@ impl Instantiation<'_, '_, '_, '_> {
             Ok(Some(construction)) => construction,
             Ok(None) => return Ok(None),
             Err((construct, detail)) => {
-                let ty = source(self.ctx, witness.type_value).to_string();
+                let ty = source(self.ctx, witness.subject(self.ctx)).to_string();
                 self.refuse(construct, format!("constructing `{ty}`: {detail}"));
                 return Ok(None);
             }

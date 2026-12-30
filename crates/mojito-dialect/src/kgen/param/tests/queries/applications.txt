@@ -24,7 +24,7 @@ f(reflect[T].unqualified_name()) = 5 : Int
 g() = 5 : Int
 f(reflect[T].name[qualified_builtins=True]()) = 5 : Int
 g() = 5 : Int
-f(T.K[n]) = 5 : Int
+f(T.K) = 5 : Int
 g() = 5 : Int
 f(TypeList[Ts.values]().length) = 5 : Int
 g() = 5 : Int

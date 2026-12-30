@@ -6,20 +6,21 @@ use std::fmt;
 use pliron::context::Context;
 use pliron::r#type::TypeHandle;
 
+use super::ParamKey;
 use super::attrs::ParamListSizeAttr;
 use super::boolean::bool_constant;
 use super::domain::{BoolDomain, spelled_type};
 use super::error::ReflectError;
 use super::type_attrs::{
-    GetBaseTypeNameAttr, GetTypeNameAttr, IsStructTypeAttr, StructFieldIndexByNameAttr,
-    StructFieldNamesAttr, StructFieldTypeByNameAttr, StructFieldTypesAttr, TypeParamAttr,
+    GetBaseTypeNameAttr, GetTypeNameAttr, GetWitnessAttr, IsStructTypeAttr,
+    StructFieldIndexByNameAttr, StructFieldNamesAttr, StructFieldTypeByNameAttr,
+    StructFieldTypesAttr, TypeParamAttr,
 };
 use super::value::{PayloadValue, constant};
-use super::{ParamKey, PayloadNode};
 use crate::kgen::types::{ParamListType, ParamType, ParamTypeBody, StringType, TypeType};
 use crate::kgen::utils::is_parametric;
 use crate::lit::types::{StructType, TraitType};
-use crate::mojito::param::{ParamNodeAttr, UnqualifiedTypeNameAttr};
+use crate::mojito::param::UnqualifiedTypeNameAttr;
 use crate::types::dyn_cast;
 
 /// What a reflection asks of a type, which its class holds
@@ -272,22 +273,22 @@ pub fn reflection_value(
     })
 }
 
-/// The compile-time member `name` of the type `subject`, applied to `args`
-/// when it is parameterized, of its declared type `ty`. The elaborator
-/// answers it from the subject's witness table.
+/// The compile-time member `name` of the type `subject`, which the trait
+/// `declared_by` declares of the type `ty`. The elaborator answers it from the
+/// subject's witness table.
 pub fn type_member(
     ctx: &Context,
     subject: ParamKey,
-    name: &str,
-    args: Vec<ParamKey>,
+    (declared_by, name): (&str, &str),
     ty: TypeHandle,
 ) -> ParamKey {
-    let node = PayloadNode::TypeMember {
-        subject,
-        name: name.to_string(),
-        args,
+    let witness = GetWitnessAttr {
+        type_value: subject,
+        trait_symbol: declared_by.to_string(),
+        witness_name: name.to_string(),
+        ty,
     };
-    ParamNodeAttr::get(ctx, ty, node)
+    ParamKey::new(ctx, witness)
 }
 
 /// The type whose name `key` asks for, and the spelling it asks.

@@ -33,7 +33,7 @@
 #
 # Lifting a mask moves a row to another family rather than closing it: the pin
 # reports one complaint at a time.
-# swept-count	1636
+# swept-count	1639
 assets/type_error/abandoned_default_argument_archetype.mojo	compile-reject	agree	error: '(expression temporary)' abandoned without being explicitly destroyed: unhandled explicitly destroyed type 'Scaler'
 assets/type_error/abandoned_default_argument_struct.mojo	compile-reject	agree	error: '(expression temporary)' abandoned without being explicitly destroyed: type 'Res' does not conform to 'Deinitable' and must be explicitly destroyed
 assets/type_error/address_space_unknown_leading_dot.mojo	compile-reject	agree	error: function instantiation failed
@@ -1567,6 +1567,9 @@ assets/type_error/type_annotation_is_a_construction.mojo	compile-reject	agree	er
 assets/type_error/type_argument_origin_function_alias.mojo	compile-reject	agree	error: aliasing values passed mutably to 'items' argument and passed mutably to 'default' argument in 'pick' call
 assets/type_error/type_argument_origin_pointer_write_alias.mojo	compile-reject	agree	error: aliasing values passed mutably to 'self' argument and passed mutably to 'value' argument in 'unsafe_write' call
 assets/type_error/type_comparison_value_with_value.mojo	compile-reject	agree	error: 'Movable' does not implement the '__le__' method
+assets/type_error/type_member_of_another_trait.mojo	compile-reject	agree	error: invalid call to 'f': value passed to 'x' cannot be converted from 'Buf[T.K]' to 'Buf[T.K]'
+assets/type_error/type_member_redeclared_by_refinement.mojo	compile-reject	agree	error: invalid call to 'f': value passed to 'x' cannot be converted from 'Buf[T.K]' to 'Buf[T.K]'
+assets/type_error/type_member_refined_in_signature.mojo	compile-reject	agree	error: invalid call to 'f': value passed to 'x' cannot be converted from 'Buf[T.K]' to 'Buf[T.K]'
 assets/type_error/type_member_unknown.mojo	compile-reject	agree	error: 'Int32' value has no attribute 'size'
 assets/type_error/type_of_all_types_spelled.mojo	compile-reject	agree	error: use of unknown declaration '__TypeOfAllTypes'
 assets/type_error/type_of_later_parameter.mojo	compile-reject	agree	error: use of unknown declaration 'x'

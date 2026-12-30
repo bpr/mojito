@@ -9,7 +9,6 @@ use crate::kgen::parameter_evaluation_context::{
     CallEvaluation, Evaluation, QueryEvaluationContext,
 };
 use crate::kgen::parameter_evaluator::{ParameterEvaluator, folded};
-use crate::kgen::parameter_replacer::Replaced;
 use crate::kgen::types::StringType;
 use crate::samples::{list_type, shown};
 
@@ -37,7 +36,7 @@ fn asked(ctx: &mut Context) -> Vec<ParamKey> {
     let three = int(ctx, 3);
     let queries: Vec<_> = (keys.iter().copied())
         .filter(|key| {
-            matches!(key.node(ctx), Some(PayloadNode::TypeMember { .. }))
+            key.isa::<GetWitnessAttr>(ctx)
                 || type_value::reflection_of(ctx, *key).is_some()
                 || key.isa::<TypeConformsToTraitAttr>(ctx)
                 || key.isa::<TypeIsTrivialAttr>(ctx)
@@ -192,8 +191,7 @@ fn propositions_are_answered() {
     expect_file!["queries/propositions.txt"].assert_eq(&text);
 }
 
-/// A member's value is one of the type the read declares, and its own
-/// expression is given as it is.
+/// A member's value is one of the type the read declares.
 #[test]
 fn type_members_are_answered() {
     let ctx = &mut registered_context();
@@ -204,29 +202,21 @@ fn type_members_are_answered() {
     for literal in [literal, PayloadValue::Str("a".to_string())] {
         let value = held(ctx, literal);
         let context = QueryEvaluationContext {
-            type_member: Some(&|_, _, _| Ok(Some(value))),
+            type_member: Some(&|_| Ok(Some(value))),
             ..QueryEvaluationContext::default()
         };
         writeln!(text, "# {}", source(ctx, value)).expect("writes");
         text += &answers(ctx, &keys, |key| answered(ctx, key, Some(&context)));
     }
-    let body = struct_value::apply(ctx, "P", Vec::new(), named_types::int(ctx));
-    let answer = |_: ParamKey, _: &str, _: &[ParamKey]| -> Replaced<ParamKey> { Ok(Some(body)) };
-    let context = QueryEvaluationContext {
-        type_member_body: Some(&answer),
-        ..QueryEvaluationContext::default()
-    };
-    writeln!(text, "# {}, unevaluated", source(ctx, body)).expect("writes");
-    text += &answers(ctx, &keys, |key| answered(ctx, key, Some(&context)));
     expect_file!["queries/type_members.txt"].assert_eq(&text);
 
     // A `String` member keeps that type, where its value is a literal.
     let string = plain(ctx, LangItem::String.linked());
     let subject = type_value::type_expr(ctx, named_types::int(ctx));
-    let member = type_value::type_member(ctx, subject, "NAME", Vec::new(), string);
+    let member = type_value::type_member(ctx, subject, ("Tr", "NAME"), string);
     let value = held(ctx, PayloadValue::Str("a".to_string()));
     let context = QueryEvaluationContext {
-        type_member: Some(&|_, _, _| Ok(Some(value))),
+        type_member: Some(&|_| Ok(Some(value))),
         ..QueryEvaluationContext::default()
     };
     let value = answered(ctx, member, Some(&context)).expect("answers");

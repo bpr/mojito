@@ -807,7 +807,7 @@ pub struct Checker<'c> {
     self_ty: Option<AstType>,
     /// Trait-associated comptime requirements in scope while checking a trait's
     /// own method requirement signatures, so `Self.Element` can resolve.
-    trait_self_comptime: Vec<HashMap<String, CtMemberReq>>,
+    trait_self_comptime: Vec<HashMap<String, TraitMember>>,
     /// Exact integer constants declared by `comptime NAME = value`.
     comptimes: declaration_table::DeclarationTable<'c, mojito_common::literal::IntLiteral>,
     /// Module constants declared by `comptime NAME = <literal>`, which a
@@ -4803,7 +4803,7 @@ struct TraitInfo {
     #[serde(serialize_with = "interface::sorted")]
     methods: HashMap<String, Vec<MethodSig>>,
     #[serde(serialize_with = "interface::sorted")]
-    comptime_members: HashMap<String, CtMemberReq>,
+    comptime_members: HashMap<String, TraitMember>,
     /// Per-member declaration constraints, one entry per trailing `where`
     /// clause on the requirement.
     #[serde(serialize_with = "interface::sorted")]

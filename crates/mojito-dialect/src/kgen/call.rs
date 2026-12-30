@@ -67,6 +67,8 @@ use crate::fold::rules::calls_directly;
 use crate::fold::{Canonicalize, FoldAdaptor, defined_by};
 use crate::hlcf::interfaces::op_name;
 use crate::hlcf::ops::{IfOp, is_condition, new_op};
+use crate::kgen::param::type_attrs::GetWitnessAttr;
+use crate::kgen::param::type_value::type_expr;
 use crate::lit::origin::OriginPayload;
 use crate::lit::type_decl_info::TypeDeclInfo;
 use crate::lit::types::RefType;
@@ -616,35 +618,6 @@ impl Verify for CallIndirectOp {
     }
 }
 
-/// `#kgen.get_witness<type, trait, "name"> : signature`: upstream's
-/// `GetWitnessAttr`, the entry `name` of the table recording `type`'s
-/// conformance to `trait`, typed by the requirement's `!kgen.generator`.
-///
-/// The trait and the entry are Mojito's strings (the note's §Gaps, "Symbol
-/// names"): the entry is the requirement's dispatch symbol, which names it
-/// among the trait's overloads as upstream's witness name does.
-#[pliron_attr(
-    name = "kgen.get_witness",
-    format = "`<` $type_value `, ` $trait_symbol `, ` $witness_name ` : ` $signature `>`",
-    verifier = "succ"
-)]
-#[derive(
-    Hash, PartialEq, Eq, Debug, Clone, CloneIntoContext, CloneAttributeIntoContext, StableHash,
-)]
-pub struct GetWitnessAttr {
-    pub type_value: TypeHandle,
-    pub trait_symbol: String,
-    pub witness_name: String,
-    pub signature: TypeHandle,
-}
-
-#[attr_interface_impl]
-impl TypedAttrInterface for GetWitnessAttr {
-    fn get_type(&self, _ctx: &Context) -> TypeHandle {
-        self.signature
-    }
-}
-
 /// `kgen.call_param`: call the requirement its `callee`, a
 /// `#kgen.get_witness`, names on the receiver, operand 0, as upstream
 /// calls through a trait bound; an initializer's witness (`T()`,
@@ -682,10 +655,10 @@ impl CallParamOp {
 
     /// Call the witness of `type_value` instead, as upstream's elaborator
     /// concretizes the `#kgen.get_witness` type in place.
-    pub fn set_callee_type(&self, ctx: &Context, type_value: TypeHandle) {
+    pub fn set_callee_type(&self, ctx: &Context, subject: TypeHandle) {
         let attributes = &mut self.get_operation().deref_mut(ctx).attributes;
         if let Some(mut callee) = attributes.get::<GetWitnessAttr>(&ATTR_KEY_CALLEE).cloned() {
-            callee.type_value = type_value;
+            callee.type_value = type_expr(ctx, subject);
             attributes.set(ATTR_KEY_CALLEE.clone(), callee);
         }
     }
@@ -719,14 +692,14 @@ impl Verify for CallParamOp {
                 "`kgen.call_param` requires a `kgen.get_witness` callee"
             );
         };
-        if dyn_cast::<GeneratorType>(ctx, callee.signature)
+        if dyn_cast::<GeneratorType>(ctx, callee.ty)
             .is_none_or(|generator| !isa::<FuncType>(ctx, generator.body))
         {
             return verify_err!(
                 self.loc(ctx),
                 "`kgen.call_param`'s witness `{}` is typed by a `!kgen.generator` over a `!kgen.func`, not {}",
                 callee.witness_name,
-                callee.signature.disp(ctx)
+                callee.ty.disp(ctx)
             );
         }
         let Some(gap) = self.gap(ctx) else {

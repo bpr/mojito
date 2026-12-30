@@ -66,6 +66,8 @@
 use mojito_checked::ast_type::AstType;
 use mojito_dialect::call_contract::{CallShape, no_binders};
 use mojito_dialect::kgen::module::Callee;
+use mojito_dialect::kgen::param::type_attrs::GetWitnessAttr;
+use mojito_dialect::kgen::param::type_value::type_expr;
 use mojito_dialect::lit::origin::single_place;
 use mojito_dialect::mojito::{RuntimePackType, VariadicPackType};
 use pliron::context::{Context, Ptr};
@@ -87,9 +89,7 @@ use mojito_common::token::SourceSpan;
 use mojito_dialect::declaration::ResultConvention;
 use mojito_dialect::hlcf::ops::{IfOp, YieldOp, new_op};
 use mojito_dialect::import::pointer_conversion;
-use mojito_dialect::kgen::call::{
-    CallIndirectOp, CallOp, CallParamOp, FuncSymbolAttr, GetWitnessAttr,
-};
+use mojito_dialect::kgen::call::{CallIndirectOp, CallOp, CallParamOp, FuncSymbolAttr};
 use mojito_dialect::kgen::pog::OptionalType;
 use mojito_dialect::kgen::types::{ParamType, StructType as LiteralStructType, VariantType};
 use mojito_dialect::lifecycle_rules::initializer_arguments;
@@ -845,17 +845,17 @@ impl<'a> Emitter<'a> {
     }
 
     /// The `kgen.call_param` callee of the witness of the requirement of the
-    /// dispatch symbol `requirement` in the conformance of `type_value` to
-    /// the trait `trait_name` declaring it, carrying `gap`: its `#kgen.get_witness`, with the requirement's
-    /// signature.
+    /// dispatch symbol `requirement` in the conformance of `subject` to the
+    /// trait `trait_name` declaring it, carrying `gap`: its
+    /// `#kgen.get_witness`, with the requirement's signature.
     pub fn witness_call_target(
         &self,
         ctx: &Context,
-        (type_value, trait_name): (TypeHandle, &str),
+        (subject, trait_name): (TypeHandle, &str),
         requirement: &str,
         gap: CallParamAttr,
     ) -> Result<CallTarget, EmitError> {
-        let Some(signature) = self
+        let Some(ty) = self
             .types
             .module()
             .witness_signature(ctx, trait_name, requirement)
@@ -864,10 +864,10 @@ impl<'a> Emitter<'a> {
             return self.refuse("method.witness");
         };
         let witness = GetWitnessAttr {
-            type_value,
+            type_value: type_expr(ctx, subject),
             trait_symbol: trait_name.to_string(),
             witness_name: requirement.to_string(),
-            signature,
+            ty,
         };
         Ok(CallTarget::Witness { witness, gap })
     }

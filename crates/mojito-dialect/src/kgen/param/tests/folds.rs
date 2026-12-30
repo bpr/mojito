@@ -992,7 +992,7 @@ fn propositions_and_queries() {
             let what = format!("{query:?}");
             table.line(&what, &Ok(type_value::reflect(ctx, *subject, &query)));
         }
-        let member = type_value::type_member(ctx, *subject, "K", vec![*subject], int_type);
+        let member = type_value::type_member(ctx, *subject, ("Tr", "K"), int_type);
         table.line("member", &Ok(member));
         let denoted = type_value::resolve(ctx, *subject);
         writeln!(table.text, "denotes {}", source(ctx, denoted)).expect("writes");

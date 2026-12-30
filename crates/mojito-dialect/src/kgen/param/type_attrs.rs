@@ -22,7 +22,7 @@ use super::error::ParamError;
 use super::generator::{self, bind_params};
 use super::order::{Term, form, optional_params, param, text, ty as type_term};
 use super::type_query::{TypeQuery, type_queries, verify_type_value};
-use super::type_value::{ReflectionQuery, TypeNameForm, type_shape};
+use super::type_value::{ReflectionQuery, TypeNameForm, resolve, type_expr, type_shape};
 use super::value::PayloadValue;
 use super::{ParamKey, PayloadSlot, proposition};
 use crate::display::{PrinterContext, print_bind_params, print_conformance};
@@ -345,6 +345,100 @@ impl ParameterAttr for TypeConformsToTraitAttr {
         _: u8,
     ) -> fmt::Result {
         print_conformance(f, printer, self)
+    }
+}
+
+/// `#kgen.get_witness`: the member `witness_name` of the type `type_value`, of
+/// the type `ty`, as the table of its conformance to the trait `trait_symbol`
+/// records it.
+///
+/// - A type's compile-time member (`T.K`) names the trait that declares it, so
+///   one name read through two traits is two members, as upstream's are.
+/// - A `kgen.call_param`'s callee names a requirement by its dispatch symbol,
+///   which tells it from the trait's overloads of its name, and `ty` is the
+///   requirement's `!kgen.generator`.
+///
+/// The trait and the member are strings, where upstream's are a trait symbol
+/// and a `StringAttr` (`docs/notes/hlcf-dialect.md`, "Symbol names").
+#[pliron_attr(
+    name = "kgen.get_witness",
+    format = "`<` $type_value `, ` $trait_symbol `, ` $witness_name `> : ` $ty"
+)]
+#[derive(
+    Hash, PartialEq, Eq, Debug, Clone, CloneIntoContext, CloneAttributeIntoContext, StableHash,
+)]
+pub struct GetWitnessAttr {
+    pub type_value: ParamKey,
+    pub trait_symbol: String,
+    pub witness_name: String,
+    pub ty: TypeHandle,
+}
+
+impl GetWitnessAttr {
+    /// The type whose member it is.
+    pub fn subject(&self, ctx: &Context) -> TypeHandle {
+        resolve(ctx, self.type_value)
+    }
+
+    /// The same member of `subject`.
+    #[must_use]
+    pub fn of_subject(&self, ctx: &Context, subject: TypeHandle) -> Self {
+        Self {
+            type_value: type_expr(ctx, subject),
+            ..self.clone()
+        }
+    }
+}
+
+impl Verify for GetWitnessAttr {
+    fn verify(&self, ctx: &Context) -> Result<()> {
+        verify_type_value(ctx, "kgen.get_witness", self.type_value)
+    }
+}
+
+impl TypeQuery for GetWitnessAttr {
+    const RANK: u8 = 17;
+
+    fn parts(&self) -> Vec<ParamKey> {
+        vec![self.type_value]
+    }
+
+    fn answer_type(&self, _: &Context) -> TypeHandle {
+        self.ty
+    }
+
+    fn at_type(&self, ty: TypeHandle) -> Self {
+        Self { ty, ..self.clone() }
+    }
+
+    fn over(
+        &self,
+        ctx: &Context,
+        parts: &[ParamKey],
+        ty: TypeHandle,
+    ) -> std::result::Result<ParamKey, ParamError> {
+        let type_value = parts[0];
+        Ok(ParamKey::new(
+            ctx,
+            Self {
+                type_value,
+                ty,
+                ..self.clone()
+            },
+        ))
+    }
+
+    fn terms(&self) -> Vec<Term> {
+        vec![
+            param(self.type_value),
+            text(&self.trait_symbol),
+            text(&self.witness_name),
+        ]
+    }
+
+    fn print(&self, f: &mut fmt::Formatter<'_>, printer: PrinterContext<'_>) -> fmt::Result {
+        let subject = printer.source(self.type_value);
+        write!(f, "{subject}.{}", self.witness_name)
     }
 }
 
@@ -794,6 +888,7 @@ impl TypeQuery for GetBaseTypeNameAttr {
 }
 
 type_queries!(
+    GetWitnessAttr,
     IsStructTypeAttr,
     StructFieldNamesAttr,
     StructFieldTypesAttr,

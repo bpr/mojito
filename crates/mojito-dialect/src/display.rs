@@ -129,7 +129,6 @@ pub(crate) fn print_node(
     printer: PrinterContext<'_>,
     node: &PayloadNode,
 ) -> fmt::Result {
-    let show = |key: &ParamKey| printer.source(*key);
     match node {
         PayloadNode::Constant(PayloadValue::Bool(value)) => f.write_str(truth_spelling(*value)),
         PayloadNode::Constant(PayloadValue::StoreToMem(referent)) => {
@@ -137,14 +136,6 @@ pub(crate) fn print_node(
         }
         PayloadNode::Constant(value) => write!(f, "{}", printer.source(value)),
         PayloadNode::Origin(origin) => write!(f, "{}", printer.source(*origin)),
-        PayloadNode::TypeMember {
-            subject,
-            name,
-            args,
-        } => {
-            write!(f, "{}.{name}", show(subject))?;
-            write_brackets(f, args.iter().map(show))
-        }
     }
 }
 

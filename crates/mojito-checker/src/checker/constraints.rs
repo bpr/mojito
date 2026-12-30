@@ -4,7 +4,6 @@
 //! Extracted from `checker.rs`; see `docs/symbol-map.md`.
 
 use super::scopes::ScopeValue;
-use mojito_dialect::kgen::param::type_attrs::{BindParamsAttr, StructFieldTypesAttr};
 use mojito_dialect::lit::attrs::{LITStructAttr, StructExtractAttr};
 use mojito_dialect::lit::origin::binder_origin;
 
@@ -27,15 +26,16 @@ use mojito_dialect::kgen::param::domain::{
     BoolDomain, holds_value, is_list, is_type, is_type_list, same_kind, spellable_type, spelled,
     value_type,
 };
-use mojito_dialect::kgen::param::generator::{self, bind_params, generator_constant};
+use mojito_dialect::kgen::param::generator::{bind_params, generator_constant};
 use mojito_dialect::kgen::param::list;
 use mojito_dialect::kgen::param::order::same;
 use mojito_dialect::kgen::param::struct_value::{
     apply, bool_of_i1, field, i1_of_bool, int_of_index, scalar_from_storage,
 };
 use mojito_dialect::kgen::param::target::{KgenTarget, LayoutQuery, layout_query};
+use mojito_dialect::kgen::param::type_attrs::GetWitnessAttr;
 use mojito_dialect::kgen::param::type_value::{
-    ReflectionQuery, as_type, open_type, reflection_of, resolve, type_member, type_shape,
+    ReflectionQuery, as_type, open_type, resolve, type_member, type_shape,
 };
 use mojito_dialect::kgen::param::value::{
     PayloadValueField, constant, constant_of, float_literal, int_literal, is_symbolic, origin_value,
@@ -54,8 +54,7 @@ use mojito_dialect::kgen::types::{
 };
 use mojito_dialect::lit::types::{OriginType, StructType, TraitType};
 use mojito_dialect::mojito::param::{
-    HoleAttr, ParamListContainsAttr, ParamListIndexOfAttr, ParamListSatisfiesAttr, PayloadHole,
-    TypeIsTrivialAttr,
+    HoleAttr, ParamListContainsAttr, ParamListSatisfiesAttr, PayloadHole, TypeIsTrivialAttr,
 };
 use mojito_dialect::mojito::{IndexType, InferType};
 use mojito_dialect::pop::attrs::{
@@ -1219,15 +1218,12 @@ impl Checker<'_> {
     ) -> Option<Result<ParamKey, TypeError>> {
         let subject = self.member_subject(object)?;
         if subject.type_binder(self.ctx).is_some() {
-            let generator = self.lookup_trait_generator(&self.refined_bound(subject)?, field)?;
-            return Some(self.generator_application(subject, field, generator, args));
+            let member = self.lookup_trait_value_member(&self.refined_bound(subject)?, field)?;
+            return self.generator_application(subject, field, member, args);
         }
         if subject.is_self_type(self.ctx) {
-            let CtMemberReq::Value(ty) = self.trait_self_comptime.last()?.get(field)? else {
-                return None;
-            };
-            ty.value_generator(self.ctx)?;
-            return Some(self.generator_application(subject, field, *ty, args));
+            let member = self.trait_self_value_member(field)?;
+            return self.generator_application(subject, field, member, args);
         }
         // A pointer's members are the declared `Pointer`'s.
         let (name, arguments) = if subject.is_pointer(self.ctx) {
@@ -1273,26 +1269,27 @@ impl Checker<'_> {
     }
 
     /// A bound's generator requirement `field` (`comptime get[idx: Int]:
-    /// Int`) applied through the type parameter `subject` to `args`: bound
-    /// against the requirement's own parameters (arity, keywords by its
-    /// names, kinds, `where` clauses), the read the elaborator answers from
-    /// the instance's member.
+    /// Int`), which the trait `declared_by` declares, applied through the type
+    /// parameter `subject` to `args`: bound against the requirement's own
+    /// parameters (arity, keywords by its names, kinds, `where` clauses), the
+    /// read the elaborator answers from the instance's member. `None` for a
+    /// requirement without parameters.
     fn generator_application(
         &self,
         subject: AstType,
         field: &str,
-        generator: AstType,
+        (declared_by, generator): (String, AstType),
         args: &[mojito_ast::ast::ParamArg],
-    ) -> Result<ParamKey, TypeError> {
+    ) -> Option<Result<ParamKey, TypeError>> {
+        let params = generator.value_generator(self.ctx)?;
+        let params = DeclaredParams::new(self.ctx, &params);
         let label = format!("{}.{field}", self.spelled_type(subject));
-        let params = generator.dyn_cast::<GeneratorType>(self.ctx);
-        let params =
-            (params.as_deref()).expect("a parameterized requirement's type is a generator");
-        let params = DeclaredParams::new(self.ctx, params);
-        let (arguments, _) = self.resolve_partial_use_params(&label, &params, args)?;
-        let subject = self.shape(subject);
-        let unapplied = type_member(self.ctx, subject, field, Vec::new(), generator.0);
-        self.bind_generator(self.get_and_fold(unapplied)?, &arguments)
+        Some((|| {
+            let (arguments, _) = self.resolve_partial_use_params(&label, &params, args)?;
+            let subject = self.shape(subject);
+            let unapplied = type_member(self.ctx, subject, (&declared_by, field), generator.0);
+            self.bind_generator(self.get_and_fold(unapplied)?, &arguments)
+        })())
     }
 
     /// `value`, answered by the check's declarations when it is a query they
@@ -4725,8 +4722,8 @@ impl Checker<'_> {
             // A parameterized requirement is generator-typed, so read
             // unapplied it is the generator the instance's member is
             // (`comptime g = T.get`).
-            if let Some(ty) = self.lookup_trait_assoc_value_ty(&bounds, field) {
-                return Some(Ok(self.open_member_read(subject, field, ty)));
+            if let Some(member) = self.lookup_trait_value_member(&bounds, field) {
+                return Some(Ok(self.open_member_read(subject, field, &member)));
             }
             let declared = bounds
                 .iter()
@@ -4754,8 +4751,8 @@ impl Checker<'_> {
         }
         // A trait's own `comptime` requirement, read in its scope.
         if subject.is_self_type(self.ctx) {
-            let ty = self.trait_self_value_ty(field)?;
-            return Some(Ok(self.open_member_read(subject, field, ty)));
+            let member = self.trait_self_value_member(field)?;
+            return Some(Ok(self.open_member_read(subject, field, &member)));
         }
         // A declared struct's member, a bridged type's (`StringLiteral`'s
         // `value`) included.
@@ -4776,7 +4773,7 @@ impl Checker<'_> {
         }
         let value = self
             .struct_value_member(info, arguments, field)
-            .or_else(|| self.struct_generator_member(subject, info, arguments, field))
+            .or_else(|| self.struct_member_generator(info, arguments, field))
             .or_else(|| {
                 self.struct_type_parameter_at(info, arguments, field)
                     .map(Ok)
@@ -4795,11 +4792,16 @@ impl Checker<'_> {
         }))
     }
 
-    /// The read of the value member `field`, declared `ty`, of the open type
-    /// `subject`.
-    fn open_member_read(&self, subject: AstType, field: &str, ty: AstType) -> ParamKey {
+    /// The read of the value member `field`, which the trait `declared_by`
+    /// declares of the type `ty`, of the open type `subject`.
+    fn open_member_read(
+        &self,
+        subject: AstType,
+        field: &str,
+        (declared_by, ty): &(String, AstType),
+    ) -> ParamKey {
         let ty = value_type(self.ctx, ty.0);
-        type_member(self.ctx, self.shape(subject), field, Vec::new(), ty)
+        type_member(self.ctx, self.shape(subject), (declared_by, field), ty)
     }
 
     /// `ty`, a trait requirement's type, with its abstract `Self` replaced
@@ -4852,10 +4854,11 @@ impl Checker<'_> {
         }
         let subject = self.member_subject(object)?;
         if subject.type_binder(self.ctx).is_some() {
-            return self.lookup_trait_assoc_value_ty(&self.refined_bound(subject)?, field);
+            let member = self.lookup_trait_value_member(&self.refined_bound(subject)?, field);
+            return member.map(|(_, ty)| ty);
         }
         if subject.is_self_type(self.ctx) {
-            return self.trait_self_value_ty(field);
+            return self.trait_self_value_member(field).map(|(_, ty)| ty);
         }
         let (name, arguments) = self.non_simd_application(subject)?;
         self.declared_member_value_ty(self.structs.get(&name)?, &arguments, field)
@@ -4935,32 +4938,6 @@ impl Checker<'_> {
         }
     }
 
-    /// A struct's parameterized member `field`, type- or value-bodied, read
-    /// unapplied (`A.get`, `S[3].plus`, `S.B` over `comptime B[n: Int] =
-    /// Box[n]`): the generator its declaration is, upstream's `#kgen.gen`,
-    /// at the struct's arguments. Over arguments still symbolic it is the
-    /// member read the elaborator answers per instance. `None` when `field`
-    /// is no parameterized member with a generator view.
-    fn struct_generator_member(
-        &self,
-        subject: AstType,
-        info: &StructInfo,
-        arguments: &[PayloadTyArg],
-        field: &str,
-    ) -> Option<Result<ParamKey, TypeError>> {
-        Some(
-            self.struct_member_generator(info, arguments, field)?
-                .map(|generator| {
-                    if self.generator_is_closed(generator) {
-                        generator
-                    } else {
-                        let ty = AstType(generator.ty(self.ctx));
-                        self.open_member_read(subject, field, ty)
-                    }
-                }),
-        )
-    }
-
     /// The type a struct application `arguments` binds at its type
     /// parameter `field` (`type_of(p).T`, `other.T` in a signature), as
     /// upstream reads a value's type parameter through its type. `None`
@@ -4983,10 +4960,12 @@ impl Checker<'_> {
         }
     }
 
-    /// A struct's parameterized member `field`, type- or value-bodied, as
-    /// the constant generator its declaration is ([`ParameterizedMember::generator_view`]),
-    /// its body at the struct application's `arguments`. `None` when
-    /// `field` is no parameterized member.
+    /// A struct's parameterized member `field`, type- or value-bodied, read
+    /// unapplied (`A.get`, `S[3].plus`, `S.B` over `comptime B[n: Int] =
+    /// Box[n]`): the constant generator its declaration is
+    /// ([`ParameterizedMember::generator_view`]), upstream's `#kgen.gen`, its
+    /// body at the struct application's `arguments`, symbolic or not. `None`
+    /// when `field` is no parameterized member.
     fn struct_member_generator(
         &self,
         info: &StructInfo,
@@ -5009,7 +4988,7 @@ impl Checker<'_> {
 
     /// Whether `object.field` reads a struct's parameterized type member
     /// unapplied while an explicit parameter is left to bind: the generator
-    /// [`Self::struct_generator_member`] answers, as upstream reads any
+    /// [`Self::struct_member_generator`] answers, as upstream reads any
     /// parameterized member unapplied, not a type.
     fn reads_type_member_generator(&self, object: &Expr, field: &str) -> bool {
         self.member_subject(object)
@@ -7004,7 +6983,7 @@ impl Checker<'_> {
         }
     }
 
-    /// `ty` with every argument-free member read whose subject `subject_of`
+    /// `ty` with every member read whose subject `subject_of`
     /// maps to a type answered by that type's value member; `ty` as it was
     /// when an answer fails to rebuild.
     fn answer_member_reads(
@@ -7012,11 +6991,9 @@ impl Checker<'_> {
         ty: AstType,
         subject_of: impl Fn(ParamKey) -> Option<AstType>,
     ) -> AstType {
-        let member = |shape: ParamKey, name: &str, args: &[ParamKey]| {
-            let Some(subject) = subject_of(shape) else {
-                return Ok(None);
-            };
-            Ok(self.subject_value_member(subject, name, args))
+        let member = |witness: &GetWitnessAttr| {
+            Ok(subject_of(witness.type_value)
+                .and_then(|subject| self.subject_value_member(subject, witness)))
         };
         let context = QueryEvaluationContext {
             type_member: Some(&member),
@@ -7027,55 +7004,31 @@ impl Checker<'_> {
         evaluator.rebound_type(self.ctx, ty.0).map_or(ty, AstType)
     }
 
-    /// The value member `field` of `subject` read at `args`: a member
-    /// without arguments as it stands, a parameterized member as its
-    /// generator bound to `args` (upstream's `#kgen.bind_params`), which a
-    /// concrete struct's closed member folds. Through a type parameter the
-    /// read stays, now on the substituted subject.
-    fn subject_value_member(
-        &self,
-        subject: AstType,
-        field: &str,
-        args: &[ParamKey],
-    ) -> Option<ParamKey> {
-        if !args.is_empty() {
-            let generator = self.subject_generator_member(subject, field)?;
-            let args: Vec<_> = args.iter().copied().map(PayloadSlot::Bound).collect();
-            return bind_params(self.ctx, generator, &args, None).ok();
-        }
+    /// The value member `witness` names, of `subject`: a struct's at its
+    /// arguments, one with parameters as its generator, which a binding folds
+    /// even over arguments still symbolic (`Self.k` at the conformer's own
+    /// binders). Through a type parameter the read stays, now on the
+    /// substituted subject and of the trait it named.
+    fn subject_value_member(&self, subject: AstType, witness: &GetWitnessAttr) -> Option<ParamKey> {
         if subject.type_binder(self.ctx).is_some() {
-            let ty = self.lookup_trait_assoc_value_ty(&self.refined_bound(subject)?, field)?;
-            return Some(self.open_member_read(subject, field, ty));
+            return Some(ParamKey::new(
+                self.ctx,
+                witness.of_subject(self.ctx, subject.0),
+            ));
         }
+        let field = &witness.witness_name;
         let (name, arguments) = self.non_simd_application(subject)?;
-        self.struct_value_member(self.structs.get(&name)?, &arguments, field)?
+        let info = self.structs.get(&name)?;
+        self.struct_member_generator(info, &arguments, field)
+            .or_else(|| self.struct_value_member(info, &arguments, field))?
             .ok()
     }
 
-    /// The parameterized value member `field` of `subject` read unapplied:
-    /// a type parameter's bound generator requirement, or a struct's
-    /// member as the generator constant it declares at the struct's
-    /// arguments, which a complete binding folds even over arguments still
-    /// symbolic (`Self.k` at the conformer's own binders).
-    fn subject_generator_member(&self, subject: AstType, field: &str) -> Option<ParamKey> {
-        if subject.type_binder(self.ctx).is_some() {
-            let ty = self
-                .lookup_trait_assoc_value_ty(&self.refined_bound(subject)?, field)
-                .filter(|ty| ty.value_generator(self.ctx).is_some())?;
-            return Some(self.open_member_read(subject, field, ty));
-        }
-        let (name, arguments) = self.non_simd_application(subject)?;
-        self.struct_member_generator(self.structs.get(&name)?, &arguments, field)?
-            .ok()
-    }
-
-    /// The declared type of the value requirement `field` of the trait
-    /// whose scope is being checked, which its own `Self` reads.
-    fn trait_self_value_ty(&self, field: &str) -> Option<AstType> {
-        match self.trait_self_comptime.last()?.get(field)? {
-            CtMemberReq::Value(ty) => Some(*ty),
-            CtMemberReq::Type { .. } => None,
-        }
+    /// The value requirement `field` of the trait whose scope is being checked,
+    /// which its own `Self` reads: the trait the read names, and its type.
+    fn trait_self_value_member(&self, field: &str) -> Option<(String, AstType)> {
+        let member = self.trait_self_comptime.last()?.get(field)?;
+        Some((member.declared_by.clone(), member.value_type()?))
     }
 
     /// The type `object` names as the subject of a member read: `Self`, a
@@ -7507,56 +7460,6 @@ impl Checker<'_> {
     fn is_scalar_value(&self, value: ParamKey) -> bool {
         self.value_type(value)
             .is_some_and(|ty| ty.has_host_scalar_value(self.ctx) || ty.is_bool(self.ctx))
-    }
-
-    /// Whether the body of the constant generator `generator` names no
-    /// parameter but its own.
-    fn generator_is_closed(&self, generator: ParamKey) -> bool {
-        let ctx = self.ctx;
-        let Some(PayloadValue::Generator { ty, body }) = self.constant(generator) else {
-            return false;
-        };
-        let params = generator::signature_of(ctx, *ty);
-        let own: Vec<_> = (params.iter())
-            .flat_map(|params| &params.decls)
-            .map(DeclExtra::id)
-            .collect();
-        let owned = |binder: &PayloadBinder| {
-            (own.iter()).any(|(owner, slot)| *binder.owner == **owner && binder.slot == *slot)
-        };
-        let opens = |held: AstType| match held.dyn_cast::<ParamType>(ctx).as_deref() {
-            Some(ParamType(ParamTypeBody::Binder { binder, .. })) => !owned(binder),
-            held => held.is_some(),
-        };
-        let closed = |ty: &TypeHandle| !AstType(*ty).mentions(ctx, &opens);
-        let asks_of_list = |part: ParamKey| {
-            (part.dyn_cast::<ParamListSizeAttr>(ctx))
-                .is_some_and(|size| !size.param_list.isa::<StructFieldTypesAttr>(ctx))
-                || part.isa::<ParamListSatisfiesAttr>(ctx)
-                || part.isa::<ParamListContainsAttr>(ctx)
-                || part.isa::<ParamListIndexOfAttr>(ctx)
-        };
-        let is_answered = |part: ParamKey| {
-            part.isa::<TypeIsTrivialAttr>(ctx)
-                || reflection_of(ctx, part).is_some()
-                || part.isa::<LITStructAttr>(ctx)
-                || part.isa::<StructExtractAttr>(ctx)
-                || part.isa::<BindParamsAttr>(ctx)
-        };
-        !reads(ctx, *body, &|part| match part.node(ctx) {
-            _ if let Some(ty) = as_type(ctx, part) => !closed(&ty),
-            None if let Some((subject, _)) = proposition::conformance(ctx, part) => {
-                is_list(ctx, subject.ty(ctx))
-            }
-            None if is_answered(part) => false,
-            None if let Some(binder) = part.decl_ref(ctx) => !owned(binder),
-            None if part.operation(ctx).is_some() => {
-                (part.given_type(ctx)).is_some_and(|ty| !closed(&ty))
-            }
-            None if part.is_elaborated(ctx) => false,
-            None => part.operands(ctx).is_empty() || asks_of_list(part),
-            Some(_) => false,
-        })
     }
 
     /// The result type a `#kgen.param.expr<get_env, {}> : T` reads its define

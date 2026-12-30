@@ -231,7 +231,7 @@ fn lower_destroys(
         let Some(witness) = call.callee(ctx) else {
             continue;
         };
-        let element = witness.type_value;
+        let element = witness.subject(ctx);
         if is_parametric(ctx, element) {
             continue;
         }

@@ -84,7 +84,7 @@ pub fn construct_initializers(
         };
         let Ok(construction) = initializer_construction(
             ctx,
-            witness.type_value,
+            witness.subject(ctx),
             &witness.witness_name,
             call_arguments(ctx, call).len(),
             types.module(),

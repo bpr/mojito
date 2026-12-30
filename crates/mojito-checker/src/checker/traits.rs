@@ -380,7 +380,8 @@ impl Checker<'_> {
                 )));
             }
         }
-        let mut ct_members = HashMap::new();
+        let symbol_path = trait_path(module_symbol_path(module), name);
+        let mut ct_members: HashMap<String, (Vec<String>, TraitMember)> = HashMap::new();
         let mut ct_constraints = HashMap::new();
         // A compiler-known lifecycle parent declares no member a refinement
         // inherits here; the conformance rules answer it by refinement.
@@ -394,12 +395,9 @@ impl Checker<'_> {
                     TypeError::InvariantViolation(format!("trait '{parent}' was not registered"))
                 }
             })?;
-            for (member, requirement) in &inherited.comptime_members {
-                if let Some(existing) = ct_members.get_mut(member) {
-                    merge_associated_requirement(self, existing, requirement, member)?;
-                } else {
-                    ct_members.insert(member.clone(), requirement.clone());
-                }
+            for (name, member) in &inherited.comptime_members {
+                let path = self.trait_symbol_path(&member.declared_by);
+                self.declare_trait_member(&mut ct_members, name, member.clone(), &path)?;
             }
             for (member, constraint) in &inherited.comptime_constraints {
                 ct_constraints
@@ -458,12 +456,15 @@ impl Checker<'_> {
                     )));
                 }
             }
-            if let Some(existing) = ct_members.get_mut(&member.name) {
-                merge_associated_requirement(self, existing, &requirement, &member.name)?;
-            } else {
-                ct_members.insert(member.name.clone(), requirement);
-            }
+            let declared = TraitMember {
+                declared_by: name.to_string(),
+                requirement,
+            };
+            self.declare_trait_member(&mut ct_members, &member.name, declared, &symbol_path)?;
         }
+        let ct_members: HashMap<String, TraitMember> = (ct_members.into_iter())
+            .map(|(name, (_, member))| (name, member))
+            .collect();
         // Requirement signatures resolve `Self` to the abstract conforming type.
         let abstract_self = AstType::self_type(self.ctx);
         let saved_self_ty = self.self_ty.replace(abstract_self);
@@ -2286,7 +2287,8 @@ impl Checker<'_> {
             }
         }
         witnesses.sort_by(|left, right| left.requirement.cmp(&right.requirement));
-        for (member, req) in &trait_info.comptime_members {
+        for (member, declared) in &trait_info.comptime_members {
+            let req = &declared.requirement;
             let witness_constraints = struct_info
                 .parameterized_associated
                 .get(member)
@@ -4093,8 +4095,7 @@ impl Checker<'_> {
     /// name. A compiler-known lifecycle trait the bundled library leaves
     /// undeclared roots at its upstream module.
     fn trait_symbol_path(&self, name: &str) -> Vec<String> {
-        let shown = name.rsplit('$').next().unwrap_or(name).to_string();
-        let mut path = match self.traits.own().get(name) {
+        let module = match self.traits.own().get(name) {
             Some(info) => info.module.clone(),
             None => self
                 .installed
@@ -4113,8 +4114,7 @@ impl Checker<'_> {
                 .map(str::to_string)
                 .collect(),
         };
-        path.push(shown);
-        path
+        trait_path(module, name)
     }
 
     /// Whether a parameter's bounds prove `Deinitable`: the trait itself or
@@ -4520,10 +4520,12 @@ impl Checker<'_> {
         bounds
             .iter()
             .filter_map(|b| self.traits.get(b))
-            .find_map(|info| match info.comptime_members.get(member) {
-                Some(CtMemberReq::Type { bounds, .. }) => Some(bounds.clone()),
-                _ => None,
-            })
+            .find_map(
+                |info| match &info.comptime_members.get(member)?.requirement {
+                    CtMemberReq::Type { bounds, .. } => Some(bounds.clone()),
+                    CtMemberReq::Value(_) => None,
+                },
+            )
     }
 
     /// The bound an archetype is refined to in this scope, upstream's
@@ -4596,45 +4598,54 @@ impl Checker<'_> {
         bounds
             .iter()
             .filter_map(|b| self.traits.get(b))
-            .find_map(|info| match info.comptime_members.get(member) {
-                Some(CtMemberReq::Type { params, .. }) if !params.is_empty() => {
-                    Some(params.clone())
-                }
-                _ => None,
-            })
+            .find_map(
+                |info| match &info.comptime_members.get(member)?.requirement {
+                    CtMemberReq::Type { params, .. } if !params.is_empty() => Some(params.clone()),
+                    _ => None,
+                },
+            )
     }
 
-    /// The parameterized value requirement `member` of a bound trait
-    /// (`comptime get[idx: Int]: Int`): the generator type it declares.
-    pub(super) fn lookup_trait_generator(
+    /// The value member `member` of a type of `bounds` (`comptime K: Int`): the
+    /// trait a read of it names, and the type it is declared of, a generator's
+    /// for one with parameters (`comptime get[idx: Int]: Int`).
+    ///
+    /// Of the bounds and all they refine, the trait is the last to declare the
+    /// member by [`Self::trait_symbol_path`], whatever the order of the bounds,
+    /// as upstream's composition resolves the name.
+    pub(super) fn lookup_trait_value_member(
         &self,
         bounds: &[String],
         member: &str,
-    ) -> Option<AstType> {
+    ) -> Option<(String, AstType)> {
         bounds
             .iter()
-            .filter_map(|b| self.traits.get(b))
-            .find_map(|info| match info.comptime_members.get(member) {
-                Some(CtMemberReq::Value(ty)) => {
-                    ty.value_generator(self.ctx).is_some().then_some(*ty)
-                }
-                _ => None,
-            })
+            .filter_map(|bound| self.traits.get(bound)?.comptime_members.get(member))
+            .filter_map(|member| Some((&member.declared_by, member.value_type()?)))
+            .max_by_key(|(declared_by, _)| self.trait_symbol_path(declared_by))
+            .map(|(declared_by, ty)| (declared_by.clone(), ty))
     }
 
-    /// Find a value-valued associated comptime member required by a bound trait.
-    pub(super) fn lookup_trait_assoc_value_ty(
+    /// Add `member`, which the trait of the path `path` declares under `name`,
+    /// to `members`, each beside its trait's path: a second declaration of a
+    /// name is merged with the first, and the last by path is the one named.
+    fn declare_trait_member(
         &self,
-        bounds: &[String],
-        member: &str,
-    ) -> Option<AstType> {
-        bounds
-            .iter()
-            .filter_map(|b| self.traits.get(b))
-            .find_map(|info| match info.comptime_members.get(member) {
-                Some(CtMemberReq::Value(ty)) => Some(*ty),
-                _ => None,
-            })
+        members: &mut HashMap<String, (Vec<String>, TraitMember)>,
+        name: &str,
+        member: TraitMember,
+        path: &[String],
+    ) -> Result<(), TypeError> {
+        let Some((last, existing)) = members.get_mut(name) else {
+            members.insert(name.to_string(), (path.to_vec(), member));
+            return Ok(());
+        };
+        merge_associated_requirement(self, &mut existing.requirement, &member.requirement, name)?;
+        if last.as_slice() < path {
+            *last = path.to_vec();
+            existing.declared_by = member.declared_by;
+        }
+        Ok(())
     }
 
     /// Whether the default of header parameter `param` reads a member of a
@@ -4963,6 +4974,13 @@ fn lifecycle_trait_parent(name: &str) -> Option<&'static str> {
         "Copyable" => Some("Movable"),
         _ => None,
     }
+}
+
+/// The symbol path of the trait `name` in the module of the path `module`: the
+/// module's, then the name its source spells.
+fn trait_path(mut module: Vec<String>, name: &str) -> Vec<String> {
+    module.push(name.rsplit('$').next().unwrap_or(name).to_string());
+    module
 }
 
 /// The symbol path upstream roots a module's declarations at: a bundled

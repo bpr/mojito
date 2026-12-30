@@ -14,6 +14,14 @@ to evolve under the `0.x` compatibility rules.
   (R3287). No behavior changes yet. The three slices R751 asked for are R3593
   to R3595.
 
+- A type's member (`T.K`) names the trait that declares it (R3808), as upstream's
+  `#kgen.get_witness` does, and is a class of its own where it was a kind of
+  `mojito.param`. Of the bound's traits and their bases that declare the member, it is
+  the last by module and name. So with `K` in both `A` and `C`, a `Buf[T.K]` of
+  `T: A & C` no longer passes to an `f[T: A]` that takes `Buf[T.K]`, as at the pin.
+  A `kgen.call_param`'s callee is the same class. The artifact format is 16.0 and the
+  package format 396, so an older artifact must be written again.
+
 - A type that names a parameter, a struct value, a field's read, a partial
   binding, a conformance, and a reflection query are attribute classes of their own,
   each with a verifier (R3789), as upstream's are: `kgen.type`, `lit.struct`,

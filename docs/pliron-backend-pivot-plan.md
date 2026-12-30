@@ -1339,7 +1339,7 @@ package's checked syntax.
 | W7.22m | R3803 (landed 2026-12-29) | An exclusive-or or a lane comparison has an opcode of its own. Landed as `xor`, `eq`, `lt`, and `le`. What was found is below. | The five opcodes are gone, and `floordiv` is `floor_div_s`. | W7.22l |
 | W7.22n | R3804 (landed 2026-12-29) | `**` over parameters is an operator, where upstream applies `__pow__`. Landed as the application, for `//` and `%` over an `Int` too. What was found is below. | `Pow` and `is_unfolded_call` are gone. | W7.22m |
 | W7.22e | R3789 (landed 2026-12-30) | A type, struct, or reflection expression is a variant. Landed as 14 classes, each with a verifier. A type's member is W7.22o. What was found is below. | Seven of the eight variants are gone. | W7.22m |
-| W7.22o | R3808 | A type's member is a variant, which names no trait. | `TypeMember` is gone, and one class serves ops and parameters. | W7.22e |
+| W7.22o | R3808 (landed 2026-12-30) | A type's member is a variant, which names no trait. Landed as `GetWitnessAttr`, with the trait. What was found is below. | `TypeMember` is gone, and one class serves ops and parameters. | W7.22e |
 | W7.22f | R3790 | An origin is a payload, where upstream has `lit` classes. | `OriginKey` and `OriginPayload` are gone. | W7.22o, R3068 (every origin is typed) |
 | W7.22g | R3791 | A constant's children are nested values. | No `PayloadValue` holds another. | W7.22f |
 | W7.22h | R3792 | A scalar constant is a variant of `PayloadValue`. | The variants are gone. | W7.22g |
@@ -3116,6 +3116,24 @@ package's checked syntax.
     `type_error`, `ownership_ok`, and `ownership_error` prints what it did, and the
     old `emit-mir` of 436 of them, respelled, is the new one byte for byte.
   - The artifact is version 15.0 and the package format is 395.
+- What R3808 (W7.22o) found, on 2026-12-30:
+  - A `kgen.call_param`'s callee and a parameter's `T.K` are one class,
+    `GetWitnessAttr`, whose subject is a parameter. A callee's subject was a bare
+    type.
+  - Of the bound's traits and their bases that declare a member, the pin names the
+    last by module path and then name, whatever the order of the bound. So a trait
+    that refines `P` and declares `K` again names its own `K` only if it sorts after
+    `P`.
+  - A substitution keeps the trait the read named. Picking again at the new type
+    would accept what the pin rejects.
+  - A member with parameters is `BindParamsAttr` over the witness, so the
+    elaborator answers `T.get` with a constant generator and the binding folds.
+  - `verify-parameters` checks that the trait is declared. That it declares the
+    member waits for the aliases of `lit.trait_decl` (R759).
+  - A member's type, `ParamTypeBody::Assoc`, still names no trait (R3813). Two
+    declarations of one member are not merged (R3814).
+  - `check` over 3,917 fixtures prints what it did.
+  - The artifact is version 16.0 and the package format is 396.
 - Not yet known of W6 to W10, and the entry that asks:
   - which inferred effects the pin's declared types already express (W8.1);
   - how many of the 205 `record_at` calls write to a node whose check has

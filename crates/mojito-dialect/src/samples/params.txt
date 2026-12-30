@@ -25,7 +25,7 @@ kgen.struct_field_type_by_name <kgen.param_decl_ref <"f", 2, "T"> : kgen.type , 
 kgen.get_base_type_name <kgen.param_decl_ref <"f", 2, "T"> : kgen.type > // reflect[T].base_name()
 mojito.unqualified_type_name <kgen.param_decl_ref <"f", 2, "T"> : kgen.type > // reflect[T].unqualified_name()
 kgen.get_type_name <kgen.param_decl_ref <"f", 2, "T"> : kgen.type , mojito.param <!Bool | Constant(Bool(true))>> // reflect[T].name[qualified_builtins=True]()
-mojito.param <!Int | TypeMember<kgen.param_decl_ref <"f", 2, "T"> : kgen.type , "K" [kgen.param_decl_ref <"f", 0, "n"> : !Int]>> // T.K[n]
+kgen.get_witness <kgen.param_decl_ref <"f", 2, "T"> : kgen.type , "Tr", "K"> : !Int // T.K
 kgen.param_list_size <kgen.param_decl_ref <"f", 3, "Ts"> : kgen.param_list <kgen.type >> // TypeList[Ts.values]().length
 kgen.type_conforms_to_trait <kgen.param_decl_ref <"f", 3, "Ts"> : kgen.param_list <kgen.type >, mojito.param <lit.meta <lit.trait <"Copyable">> | Constant(Trait["Copyable"])>> // conforms_to(Ts.values, Copyable)
 mojito.param_list_satisfies <kgen.param_decl_ref <"f", 3, "Ts"> : kgen.param_list <kgen.type >, Trivial(Movable), true> // TypeList[Ts.values]().all[IsTriviallyMovable]()

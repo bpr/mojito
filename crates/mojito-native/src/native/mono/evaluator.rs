@@ -19,20 +19,19 @@ use mojito_ast::lang_items::LangItem;
 use mojito_dialect::kgen::declared_params::{DeclaredParams, reads};
 use mojito_dialect::kgen::param::domain::{is_type, literal_slot};
 use mojito_dialect::kgen::param::error::ParamError;
-use mojito_dialect::kgen::param::generator::{bind_params, is_closed_application};
+use mojito_dialect::kgen::param::generator::{generator_constant, is_closed_application};
 use mojito_dialect::kgen::param::list::type_list;
 use mojito_dialect::kgen::param::operator::closed_value;
 use mojito_dialect::kgen::param::param_op::ParamOp;
 use mojito_dialect::kgen::param::scalar::integer_value;
 use mojito_dialect::kgen::param::struct_value::frozen;
-use mojito_dialect::kgen::param::type_attrs::TypeParamAttr;
+use mojito_dialect::kgen::param::type_attrs::{GetWitnessAttr, TypeParamAttr};
 use mojito_dialect::kgen::param::type_value::{
     ReflectionQuery, as_type, open_type, reflection_value,
 };
 use mojito_dialect::kgen::param::value::{
     PayloadTarget, constant_of, is_symbolic as value_is_symbolic, spelled_value,
 };
-use mojito_dialect::kgen::param::{PayloadNode, PayloadSlot};
 use mojito_dialect::kgen::parameter_evaluation_context::{
     ParameterEvaluationContext, QueryEvaluationContext,
 };
@@ -140,7 +139,8 @@ pub(super) fn folded(
     reach: Reach,
     propositions: Option<&PropositionAnswer<'_>>,
 ) -> Result<ParamKey, MonoError> {
-    if key.value(ctx).is_some() {
+    // A generator's body reads the parameters around it.
+    if (key.value(ctx)).is_some_and(|value| !matches!(value, PayloadValue::Generator { .. })) {
         return Ok(key);
     }
     let evaluated = |key, asked| {
@@ -334,91 +334,39 @@ pub(super) fn declared_struct_instance(
     }))
 }
 
-/// The value of the compile-time member `name` of `subject`, applied to
-/// `args`, at the instance: the member's own parameter, with the bindings it
-/// reads under.
+/// The compile-time member `witness` names at the instance: the member's own
+/// parameter, with the bindings it reads under, the source struct instance's.
+/// A struct has one member of a name, whichever trait the witness names.
 ///
-/// Those are the source struct instance's, and for a parameterized member also
-/// its parameters bound to `args` by position, each evaluated under the
-/// reader's `bindings`. `None` when the subject or a type argument the
-/// bindings leave symbolic keeps the read; an absent member, or an arity
-/// mismatch, is an error.
-pub(super) fn member_body(
+/// A member with parameters of its own is its generator. `None` when the
+/// bindings leave the subject symbolic, which keeps the read; an absent member
+/// is an error.
+fn member_body(
     ctx: &Context,
-    subject: ParamKey,
-    name: &str,
-    args: &[ParamKey],
+    witness: &GetWitnessAttr,
     bindings: &Bindings,
 ) -> Replaced<(ParamKey, Bindings)> {
-    let Some(subject) = closed_subject(ctx, subject, bindings) else {
+    let name = &witness.witness_name;
+    let Some(subject) = closed_subject(ctx, witness.type_value, bindings) else {
         return Ok(None);
     };
     let unsupported = |error: MonoError| ParamError::Unsupported(error.construct);
     let Some(instance) = struct_instance(ctx, subject, bindings).map_err(unsupported)? else {
         return Ok(None);
     };
-    let spelled = || source(ctx, subject).to_string();
-    let absent = || {
-        ParamError::Unsupported(format!(
+    let value = if let Some(value) = instance.op.associated_value(ctx, name) {
+        value
+    } else if let Some(member) = instance.op.parameterized_value(ctx, name)
+        && let Some(params) = dyn_cast::<GeneratorType>(ctx, member.params)
+    {
+        generator_constant(ctx, &params, member.body)?
+    } else {
+        return Err(ParamError::Unsupported(format!(
             "`{}` has no compile-time member `{name}`",
-            spelled()
-        ))
+            source(ctx, subject)
+        )));
     };
-    let own =
-        |instance: &StructInstance| instance.op.associated_value(ctx, name).ok_or_else(absent);
-    if args.is_empty() {
-        let value = own(&instance)?;
-        return Ok(Some((value, instance.bindings)));
-    }
-    let arity = |declared: usize| {
-        if declared == args.len() {
-            return Ok(());
-        }
-        Err(ParamError::Unsupported(format!(
-            "`{}.{name}` takes {declared} compile-time argument(s), got {}",
-            spelled(),
-            args.len()
-        )))
-    };
-    let Some(member) = instance.op.parameterized_value(ctx, name) else {
-        // Any other member applied is a generator value (`comptime get =
-        // K.k`), bound to `args` as upstream's `#kgen.bind_params` binds it.
-        let generator = evaluate(ctx, own(&instance)?, &instance.bindings).map_err(unsupported)?;
-        let PayloadValue::Generator { ty, .. } = &generator else {
-            return Err(absent());
-        };
-        arity(dyn_cast::<GeneratorType>(ctx, *ty).map_or(0, |held| held.inputs.len()))?;
-        let mut slots = Vec::with_capacity(args.len());
-        for arg in args {
-            let argument = match member_argument(ctx, *arg, bindings)? {
-                Some(PayloadTyArg::Ty(ty)) => constant_of(ctx, PayloadValue::Type(ty))?,
-                Some(PayloadTyArg::Val(value)) => value,
-                Some(PayloadTyArg::Origin { .. }) => *arg,
-                None => return Ok(None),
-            };
-            slots.push(PayloadSlot::Bound(argument));
-        }
-        let generator = constant_of(ctx, generator)?;
-        let bound = bind_params(ctx, generator, &slots, None)?;
-        return Ok(Some((bound, instance.bindings)));
-    };
-    let generator = dyn_cast::<GeneratorType>(ctx, member.params);
-    let declared = generator
-        .as_ref()
-        .map(|generator| DeclaredParams::new(ctx, generator))
-        .ok_or_else(absent)?;
-    arity(declared.params().len())?;
-    let mut arguments = Vec::with_capacity(args.len());
-    for arg in args {
-        let Some(argument) = member_argument(ctx, *arg, bindings)? else {
-            return Ok(None);
-        };
-        arguments.push(argument);
-    }
-    let mut member_bindings = instance.bindings;
-    bind_ty_args(ctx, &declared, &arguments, &mut member_bindings)
-        .map_err(ParamError::Unsupported)?;
-    Ok(Some((member.body, member_bindings)))
+    Ok(Some((value, instance.bindings)))
 }
 
 /// Whether `key` applies a function `applications` lowers.
@@ -510,17 +458,11 @@ impl InstanceContext<'_> {
         answer.map(Some).map_err(ParamError::Reflect)
     }
 
-    /// The value of the compile-time member `name` of `subject`: the member's
+    /// The value of the compile-time member `witness` names: the member's
     /// own parameter evaluated under its bindings ([`member_body`]), so
-    /// `Self.n + 1` of `B[4]` is `5` and `get[0]` of `S[4, 5]` is `4`.
-    fn type_member(
-        &self,
-        ctx: &Context,
-        subject: ParamKey,
-        name: &str,
-        args: &[ParamKey],
-    ) -> Replaced<ParamKey> {
-        let Some((body, bindings)) = member_body(ctx, subject, name, args, self.bindings)? else {
+    /// `Self.n + 1` of `B[4]` is `5`.
+    fn type_member(&self, ctx: &Context, witness: &GetWitnessAttr) -> Replaced<ParamKey> {
+        let Some((body, bindings)) = member_body(ctx, witness, self.bindings)? else {
             return Ok(None);
         };
         evaluate(ctx, body, &bindings)
@@ -640,14 +582,12 @@ impl ParameterEvaluationContext for InstanceContext<'_> {
         let applications = self.bindings.applications.as_ref();
         let asked = applications.map_or(0, waiting);
         let reflection = |subject, query: &_| self.reflection(ctx, subject, query);
-        let type_member =
-            |subject, name: &str, args: &[_]| self.type_member(ctx, subject, name, args);
+        let type_member = |witness: &_| self.type_member(ctx, witness);
         let application = |function: &str, args: &[_]| self.application(ctx, function, args);
         let answer = QueryEvaluationContext {
             reflection: Some(&reflection),
             proposition: self.propositions,
             type_member: Some(&type_member),
-            type_member_body: None,
             application: Some(&application),
             target: Some(&|op, operands: &[_]| Ok(self.target(ctx, op, operands))),
         }
@@ -694,25 +634,6 @@ fn closed_subject(ctx: &Context, subject: ParamKey, bindings: &Bindings) -> Opti
         None => as_type(ctx, subject)?,
     };
     (!is_elaborated_parametric(ctx, ty)).then_some(ty)
-}
-
-/// The argument `arg` of a compile-time member read, evaluated under the
-/// reader's `bindings`; `None` for a type they leave symbolic.
-fn member_argument(ctx: &Context, arg: ParamKey, bindings: &Bindings) -> Replaced<PayloadTyArg> {
-    let unsupported = |error: MonoError| ParamError::Unsupported(error.construct);
-    if let Some(ty) = as_type(ctx, arg) {
-        let ty = close_type(ctx, ty, bindings).map_err(unsupported)?;
-        return Ok((!is_elaborated_parametric(ctx, ty)).then_some(PayloadTyArg::Ty(ty)));
-    }
-    // An origin binder's attribute erases from the instance.
-    if let Some(PayloadNode::Origin(origin)) = arg.node(ctx) {
-        return Ok(Some(PayloadTyArg::Origin {
-            origin: *origin,
-            kind: mojito_dialect::types::PayloadOriginKind::Origin,
-        }));
-    }
-    let value = evaluate(ctx, arg, bindings).map_err(unsupported)?;
-    constant_of(ctx, value).map(|value| Some(PayloadTyArg::Val(value)))
 }
 
 /// The constant the folded `key` denotes, or the error naming what leaves it
