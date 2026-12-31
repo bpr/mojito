@@ -553,7 +553,7 @@ impl Checker<'_> {
             return;
         }
         if let Ok(value) = self.compile_dependent_ct_expr(operand)
-            && self.constant(value).is_some()
+            && value.is_constant(self.ctx)
         {
             self.record_param_read(operand.source_span(), value, None);
         }

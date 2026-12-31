@@ -13,5 +13,5 @@ pub(super) fn nominal_template(name: &str) -> &str {
 /// Whether `binding` is an application [`closed_argument`] keys an instance
 /// by.
 pub(super) fn is_closed_residual(ctx: &Context, binding: ParamKey) -> bool {
-    binding.value(ctx).is_none() && is_closed_application(ctx, binding)
+    !binding.is_constant(ctx) && is_closed_application(ctx, binding)
 }

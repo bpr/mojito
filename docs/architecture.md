@@ -9175,7 +9175,7 @@ verification refuses `mojito.scalar_truth`, and neither backend runs one.
   `Canonicalizer` (MLIR's `canonicalize`), which upstream runs after
   `EliminateDeadSymbols`, `SROA`, and `Mem2Reg`. It first replaces each op its
   fold (over `mojito_dialect::fold::rules`'s rules) folds over operands defined
-  once by a folded `const` (`PayloadValue::is_folded`) by that `const`, repeating until
+  once by a folded `const` (`ParamKey::is_folded`) by that `const`, repeating until
   nothing folds (R842), as MLIR's greedy driver applies a `fold` that returns an
   attribute; a result may have several definitions, but every operand has one,
   so each read sees its constant. A built-in comparison of one int-like
@@ -9301,7 +9301,7 @@ verification refuses `mojito.scalar_truth`, and neither backend runs one.
   constant at a closed index is its element's (`ArrayGetOp::fold`), each only
   of a value whose copy and destruction run no code
   (`mojito_dialect::fold::rules`); such an aggregate constant is a folded one
-  (`PayloadValue::is_folded`), so `sccp` tracks it too, and a materialized comptime
+  (`ParamKey::is_folded`), so `sccp` tracks it too, and a materialized comptime
   table reaches its slot as one constant
   (`tests/dialect_passes/canonicalize/aggregate_constants.mlir`). A `pop.select`
   of two equal cases, or on a constant condition, is the case it picks, as
@@ -9704,7 +9704,7 @@ verification refuses `mojito.scalar_truth`, and neither backend runs one.
   `resolveBreak` does; a loop's body, a `comptime if`, and a `try` are
   executable, the other ops' results overdefined. A scalar `const` (`Int`,
   `Float64`, `Bool`, `IntLiteral`, `FloatLiteral`, or a `UInt` or SIMD
-  constant, `PayloadValue::is_folded`) is its constant attribute; a parameter read
+  constant, `ParamKey::is_folded`) is its constant attribute; a parameter read
   (`Const::Param`) and an aggregate `Const::Value` are overdefined, the first
   the elaborator's to fold per instance. An op is the constant its op's fold
   (over `mojito_dialect::fold::rules`'s rules, MLIR's `fold` returning an

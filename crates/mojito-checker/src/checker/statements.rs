@@ -666,7 +666,7 @@ impl Checker<'_> {
         let built = self.fold_ct_expr(value);
         if built
             .as_ref()
-            .is_ok_and(|folded| self.constant(*folded).is_some())
+            .is_ok_and(|folded| folded.is_constant(self.ctx))
         {
             return None;
         }

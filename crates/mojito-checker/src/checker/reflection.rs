@@ -21,7 +21,7 @@ use mojito_dialect::kgen::param::struct_value::field as struct_field;
 use mojito_dialect::kgen::param::type_value::{
     ReflectionQuery, TypeNameForm, as_type, reflect, reflection_of, reflection_value,
 };
-use mojito_dialect::kgen::param::value::{PayloadValue, constant_of, is_symbolic};
+use mojito_dialect::kgen::param::value::{PayloadValue, constant_of, is_symbolic, self_typed};
 use mojito_dialect::kgen::parameter_replacer::Replaced;
 use mojito_dialect::kgen::types::StringType;
 use mojito_dialect::library_names::LITERAL_VALUE_MEMBER;
@@ -280,7 +280,7 @@ impl Checker<'_> {
         if *query == ReflectionQuery::FieldCount
             && let Some(count) = self.reflection_answer(shape, query).map_err(param_error)?
         {
-            return constant_of(self.ctx, count).map_err(param_error);
+            return self_typed(self.ctx, count).map_err(param_error);
         }
         let answer = self.get_and_fold(reflect(self.ctx, shape, query))?;
         if named {
@@ -296,7 +296,7 @@ impl Checker<'_> {
         &self,
         subject: ParamKey,
         query: &ReflectionQuery,
-    ) -> Replaced<PayloadValue> {
+    ) -> Replaced<ParamKey> {
         let Some(subject) = as_type(self.ctx, subject).map(AstType) else {
             return Ok(None);
         };

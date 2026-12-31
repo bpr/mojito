@@ -215,6 +215,7 @@ fn a_bound_value_is_typed_by_its_parameter() {
         dtype: PayloadDtype(Dtype::Float32),
         lanes: vec![PayloadLane::Float(1f64.to_bits()); 4],
     };
+    let constant = |key: ParamKey| key.value(ctx).expect("a constant").clone();
     let values = [
         PayloadValue::Int(3),
         literal("3"),
@@ -223,8 +224,8 @@ fn a_bound_value_is_typed_by_its_parameter() {
         PayloadValue::Bool(true),
         PayloadValue::Str("a".to_string()),
         PayloadValue::KgenString("a".to_string()),
-        domain::dtype_constant(ctx, Dtype::Int8),
-        domain::length_constant(ctx, 4),
+        constant(domain::dtype_constant(ctx, Dtype::Int8)),
+        constant(domain::length_constant(ctx, 4)),
         lane,
         types_value(ctx),
         PayloadValue::Tuple(nested(ctx, [literal("1"), literal("2")])),
@@ -287,7 +288,7 @@ fn generators(ctx: &Context) -> Vec<ParamKey> {
         symbol: "identity".to_string(),
         arguments: Vec::new(),
     };
-    let symbol = conversion::constant_as(ctx, &symbol, generic);
+    let symbol = conversion::constant_as(ctx, held(ctx, symbol), generic);
     let [add, view, symbol] = [add, view, symbol].map(|made| made.expect("a constant"));
     let subject = shape(ctx, ParamType::get(ctx, ParamTypeBody::SelfType).into());
     let member = |ty| type_value::type_member(ctx, subject, ("Tr", "member"), ty);
@@ -545,7 +546,7 @@ fn an_outer_parameter_a_declaration_names_is_replaced() {
         (("f", 2), held(ctx, PayloadValue::Bool(true))),
         (
             ("f", 3),
-            conversion::constant_as(ctx, &twice(), contract).expect("a symbol"),
+            conversion::constant_as(ctx, held(ctx, twice()), contract).expect("a symbol"),
         ),
     ]);
     let named =

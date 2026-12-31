@@ -278,8 +278,7 @@ impl Checker<'_> {
                 .transpose()?,
             None => None,
         };
-        let exhaustive =
-            (flag.and_then(|flag| self.constant(flag))).and_then(PayloadValue::as_bool);
+        let exhaustive = flag.and_then(|flag| flag.as_bool(self.ctx));
         Ok(Some(Constructors { names, exhaustive }))
     }
 }

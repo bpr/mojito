@@ -1342,8 +1342,11 @@ package's checked syntax.
 | W7.22o | R3808 (landed 2026-12-30) | A type's member is a variant, which names no trait. Landed as `GetWitnessAttr`, with the trait. What was found is below. | `TypeMember` is gone, and one class serves ops and parameters. | W7.22e |
 | W7.22f | R3790 (landed 2026-12-30) | An origin is a payload, where upstream has `lit` classes. Landed as ten `lit` classes and four `mojito` ones, each with a verifier. What was found is below. | `OriginKey` and `OriginPayload` are gone. | W7.22o |
 | W7.22g | R3791 (landed 2026-12-30) | A constant's children are nested values. Landed as constant attributes, each with its own type, and a verifier that refuses any other child. What was found is below. | No `PayloadValue` holds another. | W7.22f |
-| W7.22h | R3792 | A scalar constant is a variant of `PayloadValue`. | The variants are gone. | W7.22g |
-| W7.22i | R3793 | A literal, string, or target constant is a variant. | The variants are gone. | W7.22h |
+| W7.22h | R3792 (landed 2026-12-31) | A scalar constant is a variant of `PayloadValue`. Landed as folds that take and give typed constants. The classes are W7.22p to W7.22r. What was found is below. | No fold's signature names `PayloadValue`. | W7.22g |
+| W7.22p | R3847 | A closed value outside the folds is passed without its type. | No other signature names `PayloadValue`. | W7.22h |
+| W7.22q | R3848 | An `index`, `i1`, or `ui8` constant is a variant. | `Index` is gone. | W7.22p |
+| W7.22r | R3849 | A lane constant is one of five variants. | The five are gone. | W7.22q |
+| W7.22i | R3793 | A literal, string, or target constant is a variant. | The variants are gone. | W7.22r |
 | W7.22j | R3794 | An aggregate constant is a variant. | The variants are gone. | W7.22i, R3074 (an aggregate is typed as its struct) |
 | W7.22k | R3795 | A type, function, or memory constant is a variant. | `PayloadValue`, `PayloadNode`, and `ParamNodeAttr` are gone, and operands sort by upstream's `compare`. | W7.22j, R3073 (each such constant carries its type) |
 
@@ -3173,6 +3176,21 @@ package's checked syntax.
   - `check` and `run` take the time they did, within the noise. An artifact's text grows
     by 5 to 15 percent, and the `std` package by 1.6 KB.
   - The artifact is version 27.0 and the package format is 409.
+- What R3792 (W7.22h) found, on 2026-12-31:
+  - The work is four slices, not one, and this was the first: a fold reads and gives
+    typed constants. R3847, R3848, and R3849 are the others.
+  - A fold gives its result the type its value has alone, and the caller types it for its
+    place, where upstream's fold gives the type at once. An `Int` in `!kgen.simd` storage
+    and one typed `Int` therefore still fold alike.
+  - Dozens of places asked whether an attribute is a constant by asking for its value. A
+    scalar with a class of its own has no `PayloadValue`, so each would have answered
+    "no" with nothing failing to compile. They now ask `ParamKey::is_constant`, upstream's
+    `isConstant`. About 70 more ask it by matching the value against `None`
+    (R3848).
+  - Upstream types `#kgen.simd` at `!kgen.simd` alone and wraps it in a `#lit.struct` for
+    an `Int`. Mojito cannot yet, since a constant struct is typed by its name (R3794).
+  - `run` over 600 fixtures, `own` over 1,584 that are refused, and `emit-mir` over 200
+    print what they did. The formats stay at 27.0 and 409.
 - What R3588 (W8.1) found, on 2026-12-30:
   - No inferred effect is needed. Each loan a call installs is in the
     destination's type already, or it is wrong, so W8.2 deletes the replay and

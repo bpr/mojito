@@ -69,7 +69,7 @@ pub(crate) fn is_parametric_argument(ctx: &Context, argument: &PayloadTyArg, key
         },
         PayloadTyArg::Origin(origin) => origin_params(ctx, *origin)
             .iter()
-            .any(|read| as_bool(ctx, *read).value(ctx).is_none()),
+            .any(|read| !as_bool(ctx, *read).is_constant(ctx)),
     }
 }
 

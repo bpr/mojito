@@ -11,12 +11,13 @@ use super::attrs::SIMDSplatAttr;
 use super::boolean::{bool_constant, domain_type, image, not, truth};
 use super::domain::{BoolDomain, is_type, known_dtype, same_kind, spelled, storage};
 use super::error::ParamError;
+use super::lane::CtLane;
 use super::literal::literal_at;
 use super::operator::{arithmetic_domain, node, polynomial_node};
 use super::param_op::ParamOp;
 use super::polynomial::{Polynomial, ZeroTerms, is_total};
 use super::struct_value::storage_owner;
-use super::value::{PayloadLane, PayloadValue, constant_of, typed_constant};
+use super::value::{PayloadValue, typed_constant};
 use super::{ParamKey, operator, order, scalar};
 use crate::kgen::types::{SimdDtypeSlot, SimdType, SimdWidthSlot};
 use crate::mlir::{CmpPredicate, SimdReduction};
@@ -41,8 +42,8 @@ pub fn comparison(
             "only == and != are defined for compile-time types".to_string(),
         ));
     }
-    if let (Some(a), Some(b)) = (left.value(ctx), right.value(ctx)) {
-        return scalar::fold_comparison(ctx, op, a, b).and_then(|value| constant_of(ctx, value));
+    if left.is_constant(ctx) && right.is_constant(ctx) {
+        return scalar::fold_comparison(ctx, op, left, right);
     }
     // `x < 10` over a non-`Int` scalar is `SIMD.__lt__(self, rhs: Self)`,
     // whose implicit `SIMD.__init__(IntLiteral)` materializes the literal.
@@ -133,8 +134,9 @@ pub fn lane_compare(
     right: ParamKey,
 ) -> Result<ParamKey, ParamError> {
     let mask = mask_type(ctx, op, [left, right])?;
-    if let (Some(a), Some(b)) = (left.value(ctx), right.value(ctx))
-        && let Ok(value) = scalar::fold_lane_compare(ctx, op, a, b)
+    if left.is_constant(ctx)
+        && right.is_constant(ctx)
+        && let Ok(value) = scalar::fold_lane_compare(ctx, op, left, right)
     {
         return typed_constant(ctx, value, mask);
     }
@@ -242,8 +244,8 @@ pub fn simd_reduce(
             found: spelled(ctx, mask.ty(ctx)),
         });
     };
-    if let Some(value) = mask.value(ctx)
-        && let Ok(value) = scalar::fold_mask_reduction(reduction, value)
+    if mask.is_constant(ctx)
+        && let Ok(value) = scalar::fold_mask_reduction(ctx, reduction, mask)
     {
         return Ok(bool_constant(ctx, BoolDomain::Storage, value));
     }
@@ -314,21 +316,15 @@ fn truth_tested_order(
 /// whose lane count may be open, or those of the literal `0` or another converted
 /// into one (`Self(0)._mlir_value` in a `bool` `SIMD`'s body).
 fn is_uniform_mask(ctx: &Context, key: ParamKey, value: bool) -> bool {
-    match key.value(ctx) {
-        Some(PayloadValue::Bool(held)) => *held == value,
-        Some(PayloadValue::Simd { dtype, lanes }) if dtype.0 == Dtype::Bool => lanes
-            .iter()
-            .all(|lane| matches!(lane, PayloadLane::Bool(held) if *held == value)),
-        Some(_) => false,
-        None => {
-            if let Some(splat) = key.dyn_cast::<SIMDSplatAttr>(ctx) {
-                return truth(ctx, splat.arg) == Some(value);
-            }
-            let converted = key.dyn_cast::<IntLiteralConvertAttr>(ctx);
-            matches!(
-                converted.and_then(|converted| converted.input.value(ctx)),
-                Some(PayloadValue::PopIntLiteral(digits)) if (digits != "0") == value
-            )
-        }
+    if let Some((dtype, lanes)) = key.lanes(ctx) {
+        return dtype == Dtype::Bool && lanes.iter().all(|lane| *lane == CtLane::Bool(value));
     }
+    if let Some(splat) = key.dyn_cast::<SIMDSplatAttr>(ctx) {
+        return truth(ctx, splat.arg) == Some(value);
+    }
+    let converted = key.dyn_cast::<IntLiteralConvertAttr>(ctx);
+    matches!(
+        converted.and_then(|converted| converted.input.value(ctx)),
+        Some(PayloadValue::PopIntLiteral(digits)) if (digits != "0") == value
+    )
 }

@@ -20,6 +20,7 @@ use super::value::{PayloadValue, constant, nested_type};
 use crate::kgen::types::{ParamListType, ParamType, ParamTypeBody, StringType, TypeType};
 use crate::kgen::utils::is_parametric;
 use crate::lit::types::{StructType, TraitType};
+use crate::mojito::MetaTupleType;
 use crate::mojito::param::UnqualifiedTypeNameAttr;
 use crate::named_types;
 use crate::types::dyn_cast;
@@ -231,11 +232,12 @@ pub fn reflection_value(
     query: &ReflectionQuery,
     fields: Option<&[(String, TypeHandle)]>,
     type_name: &dyn Fn(TypeHandle, &TypeNameForm) -> String,
-) -> Result<PayloadValue, ReflectError> {
+) -> Result<ParamKey, ReflectError> {
     match query {
-        ReflectionQuery::IsStruct => return Ok(PayloadValue::Bool(true)),
+        ReflectionQuery::IsStruct => return Ok(ParamKey::boolean(ctx, true)),
         ReflectionQuery::TypeName(form) => {
-            return Ok(PayloadValue::KgenString(type_name(subject, form)));
+            let name = PayloadValue::KgenString(type_name(subject, form));
+            return Ok(constant(ctx, StringType::get(ctx).into(), name));
         }
         _ => {}
     }
@@ -253,8 +255,13 @@ pub fn reflection_value(
                 field: wanted.to_string(),
             })
     };
+    let list = |values: Vec<ParamKey>| {
+        let types = values.iter().map(|value| value.ty(ctx)).collect();
+        let ty = MetaTupleType::get(ctx, types).into();
+        constant(ctx, ty, PayloadValue::Tuple(values))
+    };
     Ok(match query {
-        ReflectionQuery::FieldNames => PayloadValue::Tuple(
+        ReflectionQuery::FieldNames => list(
             fields
                 .iter()
                 .map(|(name, _)| {
@@ -264,12 +271,12 @@ pub fn reflection_value(
                 .collect(),
         ),
         ReflectionQuery::FieldTypes => {
-            PayloadValue::Tuple(fields.iter().map(|(_, ty)| nested_type(ctx, *ty)).collect())
+            list(fields.iter().map(|(_, ty)| nested_type(ctx, *ty)).collect())
         }
-        ReflectionQuery::FieldIndex(name) => PayloadValue::Int(position(name)? as i64),
-        ReflectionQuery::FieldNamed(name) => PayloadValue::Type(fields[position(name)?].1),
+        ReflectionQuery::FieldIndex(name) => ParamKey::int(ctx, position(name)? as i64),
+        ReflectionQuery::FieldNamed(name) => nested_type(ctx, fields[position(name)?].1),
         ReflectionQuery::FieldCount | ReflectionQuery::IsStruct | ReflectionQuery::TypeName(_) => {
-            PayloadValue::Int(fields.len() as i64)
+            ParamKey::int(ctx, fields.len() as i64)
         }
     })
 }
@@ -296,7 +303,7 @@ pub fn type_member(
 fn type_name_of(ctx: &Context, key: ParamKey) -> Option<(ParamKey, TypeNameForm)> {
     let held = key.0.get(ctx);
     if let Some(held) = held.downcast_ref::<GetTypeNameAttr>() {
-        let qualified_builtins = held.qualified_builtins.value(ctx)?.as_bool()?;
+        let qualified_builtins = held.qualified_builtins.as_bool(ctx)?;
         Some((held.type_value, TypeNameForm::Name { qualified_builtins }))
     } else if let Some(held) = held.downcast_ref::<GetBaseTypeNameAttr>() {
         Some((held.type_value, TypeNameForm::Base))

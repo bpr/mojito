@@ -30,8 +30,7 @@ pub fn identical(ctx: &Context, left: ParamKey, right: ParamKey) -> ParamKey {
     if order::same(ctx, left, right) {
         return decided(true);
     }
-    let constant = |key: ParamKey| key.value(ctx);
-    if let (Some(left), Some(right)) = (constant(left), constant(right)) {
+    if left.is_constant(ctx) && right.is_constant(ctx) {
         return decided(order::same_value(ctx, left, right));
     }
     let (left, right) = order::ordered(ctx, left, right);

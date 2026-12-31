@@ -59,9 +59,15 @@ pub fn same(ctx: &Context, left: ParamKey, right: ParamKey) -> bool {
     compare(ctx, left, right).is_eq()
 }
 
-/// Whether two constants hold one value, whatever types them.
-pub fn same_value(ctx: &Context, left: &PayloadValue, right: &PayloadValue) -> bool {
-    same_term(ctx, &value_term(ctx, left), &value_term(ctx, right))
+/// Whether two constants hold one value, whatever types them. Any other two
+/// keys are compared as parameters ([`same`]).
+pub fn same_value(ctx: &Context, left: ParamKey, right: ParamKey) -> bool {
+    match (left.value(ctx), right.value(ctx)) {
+        (Some(left), Some(right)) => {
+            same_term(ctx, &value_term(ctx, left), &value_term(ctx, right))
+        }
+        _ => same(ctx, left, right),
+    }
 }
 
 /// Whether two handles are one type, as two parameters of them compare.

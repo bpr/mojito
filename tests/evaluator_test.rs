@@ -1680,8 +1680,8 @@ fn augmented_assignment_evaluates_the_place_once() {
 // --- SIMD lane writes ---
 
 fn lane(v: &PayloadValue, i: usize) -> i128 {
-    match v.lanes() {
-        Some((_, lanes)) if let CtLane::Int(lane) = lanes[i] => lane,
+    match v {
+        PayloadValue::Simd { lanes, .. } if let CtLane::Int(lane) = lanes[i].lane() => lane,
         _ => panic!("not an int SIMD"),
     }
 }

@@ -23,7 +23,6 @@ use super::domain::{
 use super::error::ParamError;
 use super::operator::{closed_value, get};
 use super::param_op::ParamOp;
-use super::scalar::integer_value;
 use super::struct_value::{apply, field, int_of_index, struct_value};
 use super::type_value::{as_type, resolve, type_expr, type_shape};
 use super::value::{PayloadValue, constant, constant_of, nested_key, nested_type};
@@ -79,7 +78,7 @@ impl ParamListSizeAttr {
             let count = i64::try_from(count).map_err(|_| {
                 ParamError::Arithmetic("parameter list is too long to count".to_string())
             })?;
-            constant_of(ctx, PayloadValue::Int(count))
+            Ok(ParamKey::int(ctx, count))
         };
         if let Some(elements) = held_elements(ctx, list) {
             return count(elements.len());
@@ -135,7 +134,7 @@ impl ParamListGetAttr {
             let kind = declared.unwrap_or_else(|| TypeType::get(ctx).into());
             return select(ctx, &types, index, kind);
         }
-        let position = known(ctx, index);
+        let position = index.as_integer(ctx);
         let outside = |position: &IntLiteral, count: &dyn std::fmt::Display| {
             ParamError::Arithmetic(format!(
                 "parameter list index {position} is out of range for {count} element(s)"
@@ -170,7 +169,7 @@ impl ParamListGetAttr {
             }
         }
         if let Some(tabulation) = list.dyn_cast::<ParamListTabulateAttr>(ctx) {
-            if let (Some(position), Some(count)) = (&position, known(ctx, tabulation.count))
+            if let (Some(position), Some(count)) = (&position, tabulation.count.as_integer(ctx))
                 && (position.is_negative() || *position >= count)
             {
                 return Err(outside(position, &count));
@@ -183,13 +182,14 @@ impl ParamListGetAttr {
         if let Some(lists) = concatenated(ctx, list) {
             let mut offset = position.as_ref().and_then(IntLiteral::to_i64);
             for part in lists {
-                let length = known(ctx, ParamListSizeAttr::get(ctx, *part)?)
+                let length = ParamListSizeAttr::get(ctx, *part)?
+                    .as_integer(ctx)
                     .and_then(|length| length.to_i64());
                 let (Some(position), Some(length)) = (offset, length) else {
                     break;
                 };
                 if position < length {
-                    let index = constant_of(ctx, PayloadValue::Int(position))?;
+                    let index = ParamKey::int(ctx, position);
                     return Self::get(ctx, *part, index, declared, context);
                 }
                 offset = Some(position - length);
@@ -370,7 +370,7 @@ pub fn select(
             found: spelled(ctx, index.ty(ctx)),
         });
     }
-    let Some(position) = known(ctx, index) else {
+    let Some(position) = index.as_integer(ctx) else {
         return Ok(open_select(ctx, elements, index, kind));
     };
     if position.is_negative() {
@@ -397,7 +397,7 @@ pub fn list_at(ctx: &Context, list: ParamKey, declared: TypeHandle) -> ParamKey 
     let element = |ty| dyn_cast::<ParamListType>(ctx, ty).map(|list| list.0);
     let plain = element(list.ty(ctx)).is_some_and(|element| isa::<TypeType>(ctx, element));
     let Some(kind) =
-        element(declared).filter(|kind| plain && is_trait(ctx, *kind) && list.value(ctx).is_none())
+        element(declared).filter(|kind| plain && is_trait(ctx, *kind) && !list.is_constant(ctx))
     else {
         return list;
     };
@@ -416,7 +416,7 @@ pub fn list_at(ctx: &Context, list: ParamKey, declared: TypeHandle) -> ParamKey 
 /// whose element `i` is `list[length - 1 - i]`.
 pub fn reverse(ctx: &Context, list: ParamKey) -> Result<ParamKey, ParamError> {
     let length = ParamListSizeAttr::get(ctx, list)?;
-    let minus_one = constant_of(ctx, PayloadValue::Int(-1))?;
+    let minus_one = ParamKey::int(ctx, -1);
     let backward = get(ctx, ParamOp::Mul, &[tabulate_index(ctx), minus_one])?;
     let last = raised(ctx, length, 1)?;
     let index = get(ctx, ParamOp::Add, &[last, minus_one, backward])?;
@@ -478,7 +478,7 @@ pub fn elements(
         return Ok(Some(open.values.clone()));
     }
     if let Some(held) = list.dyn_cast::<ParamListTabulateAttr>(ctx) {
-        let Some(count) = known(ctx, held.count) else {
+        let Some(count) = held.count.as_integer(ctx) else {
             return Ok(None);
         };
         let count = count.to_i64().filter(|count| *count >= 0).ok_or_else(|| {
@@ -486,7 +486,7 @@ pub fn elements(
         })?;
         return (0..count)
             .map(|index| {
-                let index = constant_of(ctx, PayloadValue::Int(index))?;
+                let index = ParamKey::int(ctx, index);
                 tabulated(ctx, held.element, index, context)
             })
             .collect::<Result<_, _>>()
@@ -628,19 +628,13 @@ pub fn length_of_lanes(
 /// The size slot of a `!pop.array` holding the `index` `size`: a count once
 /// it is closed.
 pub fn array_size(ctx: &Context, size: ParamKey) -> Result<ArraySizeSlot, ParamError> {
-    let known =
-        closed_value(ctx, size).and_then(|closed| closed.value(ctx).and_then(integer_value));
+    let known = closed_value(ctx, size).and_then(|closed| closed.as_integer(ctx));
     match known.and_then(|known| known.to_i64()) {
         Some(known) => u64::try_from(known)
             .map(ArraySizeSlot::Known)
             .map_err(|_| ParamError::NotConstant(format!("a negative array size {known}"))),
         None => Ok(ArraySizeSlot::Expr(size)),
     }
-}
-
-/// The integer the constant `key` is.
-fn known(ctx: &Context, key: ParamKey) -> Option<IntLiteral> {
-    key.value(ctx).and_then(integer_value)
 }
 
 /// The values `keys` are, as a constant list holds them, when each is a

@@ -308,9 +308,11 @@ mod tests {
         let ctx = &registered_context();
         let spelled = |value: &PayloadValue| value_expr(ctx, value, SPAN);
         let text = Expr::new(ExprKind::Str("ab".to_string()), SPAN);
+        let dtype = dtype_constant(ctx, Dtype::Float32);
+        let dtype = dtype.value(ctx).expect("a constant");
         for (value, expected) in [
             (PayloadValue::Int(-2), int(-2)),
-            (dtype_constant(ctx, Dtype::Float32), float32()),
+            (dtype.clone(), float32()),
             (
                 PayloadValue::KgenString("ab".to_string()),
                 member(text.clone(), "value"),

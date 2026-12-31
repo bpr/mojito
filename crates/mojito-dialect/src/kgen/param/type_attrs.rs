@@ -817,16 +817,12 @@ impl TypeQuery for GetTypeNameAttr {
     }
 
     fn print(&self, f: &mut fmt::Formatter<'_>, printer: PrinterContext<'_>) -> fmt::Result {
-        let flag = match self.qualified_builtins.value(printer.ctx) {
-            Some(PayloadValue::Bool(qualified_builtins)) => {
-                let form = TypeNameForm::Name {
-                    qualified_builtins: *qualified_builtins,
-                };
-                let query = ReflectionQuery::TypeName(form);
-                return write_reflection(f, printer, self.type_value, &query);
-            }
-            _ => printer.source(self.qualified_builtins),
-        };
+        if let Some(qualified_builtins) = self.qualified_builtins.as_bool(printer.ctx) {
+            let form = TypeNameForm::Name { qualified_builtins };
+            let query = ReflectionQuery::TypeName(form);
+            return write_reflection(f, printer, self.type_value, &query);
+        }
+        let flag = printer.source(self.qualified_builtins);
         write_reflection(
             f,
             printer,

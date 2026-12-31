@@ -234,10 +234,8 @@ impl Checker<'_> {
             .filter(|ty| !ty.has_host_scalar_value(self.ctx))?;
         let (dtype, width) = ty.simd_shape(self.ctx)?;
         let width = usize::try_from(width).ok()?;
-        let lane =
-            scalar::converted_lane(self.constant(value)?, dtype).filter(|_| dtype.has_lane())?;
-        self.ct_param(scalar::vector(dtype, &vec![lane; width]))
-            .ok()
+        let lane = scalar::converted_lane(self.ctx, value, dtype).filter(|_| dtype.has_lane())?;
+        Some(ParamKey::vector(self.ctx, dtype, &vec![lane; width]))
     }
 
     /// Whether `annotation` declares a constant `Int`.
@@ -775,19 +773,16 @@ impl Checker<'_> {
         // (`comptime F: Float64 = 2` is `2.0`); `Int` and `UInt` keep
         // their host form.
         let sized_scalar = !target.is_int(self.ctx) && !target.is_uint(self.ctx);
-        let literal = self.constant(value).filter(|constant| {
-            matches!(
-                constant,
-                PayloadValue::IntLiteral(_) | PayloadValue::FloatLiteral(_)
-            )
-        });
+        let literal = matches!(
+            self.constant(value),
+            Some(PayloadValue::IntLiteral(_) | PayloadValue::FloatLiteral(_))
+        );
         Ok(target
             .scalar_simd_dtype(self.ctx)
-            .filter(|_| sized_scalar)
-            .zip(literal)
-            .and_then(|(dtype, literal)| {
-                let lane = scalar::converted_lane(literal, dtype)?;
-                constant_of(self.ctx, scalar::vector(dtype, &[lane])).ok()
+            .filter(|_| sized_scalar && literal)
+            .and_then(|dtype| {
+                let lane = scalar::converted_lane(self.ctx, value, dtype)?;
+                Some(ParamKey::vector(self.ctx, dtype, &[lane]))
             })
             .unwrap_or(value))
     }
@@ -973,7 +968,7 @@ impl Checker<'_> {
             context: "a compile-time value declared with a type".to_string(),
         };
         if let Some(value) = self.constant(compiled) {
-            return constant_as(self.ctx, value, ty.0)
+            return constant_as(self.ctx, compiled, ty.0)
                 .map_err(|_| mismatch(self.printer().source(value).to_string()));
         }
         // A type body converts through its metatype, which converts to no
@@ -1309,7 +1304,9 @@ impl Checker<'_> {
         symbol: FunctionSymbol,
         ty: AstType,
     ) -> Result<ParamKey, TypeError> {
-        constant_as(self.ctx, &symbol.into_value(), ty.0).map_err(param_error)
+        nested(self.ctx, symbol.into_value())
+            .and_then(|symbol| constant_as(self.ctx, symbol, ty.0))
+            .map_err(param_error)
     }
 
     /// The type of the compile-time value `value` as a diagnostic shows it.
@@ -1701,8 +1698,8 @@ impl Checker<'_> {
                         self.spelled_kind(operand)
                     ))
                 }),
-            Some(value) => match materialized(self.ctx, value, target.0) {
-                Some(converted) => self.ct_param(converted),
+            Some(value) => match materialized(self.ctx, operand, target.0) {
+                Some(converted) => self.ct_constant(converted),
                 None => called().ok_or_else(|| {
                     TypeError::NotComptime(format!(
                         "'{name}({})' is not a compile-time {name}",
@@ -1793,7 +1790,10 @@ impl Checker<'_> {
         let declared = |value: PayloadValue| {
             self.lookup(name)
                 .filter(|ty| !ty.is_int_literal(self.ctx))
-                .and_then(|ty| constant_as(self.ctx, &value, ty.0).ok())
+                .and_then(|ty| {
+                    let value = nested(self.ctx, value.clone()).ok()?;
+                    constant_as(self.ctx, value, ty.0).ok()
+                })
                 .or_else(|| constant_of(self.ctx, value).ok())
         };
         match self.module_constant_entry(name)? {
@@ -2129,7 +2129,7 @@ impl Checker<'_> {
             && let Some(index) = (params.params().iter())
                 .position(|param| param.pog.name == name && param.is_value())
             && let Some(bound) = params.source_argument(self.ctx, &arguments, index)
-            && (bound.as_constant(self.ctx).is_some()
+            && (bound.as_constant_key(self.ctx).is_some()
                 || bound.type_list_elements(self.ctx).is_some())
         {
             return Some(bound.clone());
@@ -2550,10 +2550,10 @@ impl Checker<'_> {
                     }
                     _ => None,
                 };
-                let arm = |value: ParamKey| match (self.constant(value), common) {
-                    (Some(constant), Some(ty)) if !same_type(ctx, value.ty(ctx), ty.0) => {
-                        materialized(ctx, constant, ty.0)
-                            .map_or(Ok(value), |converted| self.ct_param(converted))
+                let arm = |value: ParamKey| match common {
+                    Some(ty) if value.is_constant(ctx) && !same_type(ctx, value.ty(ctx), ty.0) => {
+                        materialized(ctx, value, ty.0)
+                            .map_or(Ok(value), |converted| self.ct_constant(converted))
                     }
                     _ => Ok(value),
                 };
@@ -2619,10 +2619,10 @@ impl Checker<'_> {
                 self.bound_operator(expr).is_some(),
             );
         }
-        if let Some(value) = self.constant(built) {
-            return scalar::fold_invert(value)
+        if built.is_constant(self.ctx) {
+            return scalar::fold_invert(self.ctx, built)
                 .map_err(param_error)
-                .and_then(|value| self.ct_param(value));
+                .and_then(|value| self.ct_constant(value));
         }
         // A `Bool`'s is its `__invert__`, whose builtin body xors the
         // storage with `True`; a body that does not fold yet is that xor.
@@ -2682,8 +2682,8 @@ impl Checker<'_> {
         // value its body folds to; the call of any other stays, closed or not
         // (`Buf[Int(3) ** 2]` is no `Buf[9]`).
         let simd_dunder = operator::applies_dunder(op)
-            || self.constant(left_built).is_none()
-            || self.constant(right_built).is_none();
+            || !left_built.is_constant(self.ctx)
+            || !right_built.is_constant(self.ctx);
         let dunder_operand = |built: ParamKey| {
             struct_operand(built)
                 || (simd_dunder && (self.simd_valued(built) || self.bool_valued(built)))
@@ -2758,12 +2758,12 @@ impl Checker<'_> {
         left_built: ParamKey,
         right_built: ParamKey,
     ) -> Result<ParamKey, TypeError> {
-        match (self.constant(left_built), self.constant(right_built)) {
-            (Some(left), Some(right)) => scalar::fold_source_operator(self.ctx, op, left, right)
+        if left_built.is_constant(self.ctx) && right_built.is_constant(self.ctx) {
+            return scalar::fold_source_operator(self.ctx, op, left_built, right_built)
                 .map_err(param_error)
-                .and_then(|value| self.ct_param(value)),
-            _ => operator::infix(self.ctx, op, left_built, right_built).map_err(param_error),
+                .and_then(|value| self.ct_constant(value));
         }
+        operator::infix(self.ctx, op, left_built, right_built).map_err(param_error)
     }
 
     /// The compile-time value of `left and right` or `left or right`, each
@@ -2796,13 +2796,13 @@ impl Checker<'_> {
             }
             let shown = ty.display(self.printer());
             match self.constant(value) {
-                Some(constant) => materialized(self.ctx, constant, ty.0)
+                Some(constant) => materialized(self.ctx, value, ty.0)
                     .ok_or_else(|| TypeError::TypeMismatch {
                         expected: shown.to_string(),
                         found: self.printer().source(constant).to_string(),
                         context: format!("compile-time operand of '{}'", op.symbol()),
                     })
-                    .and_then(|value| self.ct_param(value)),
+                    .and_then(|value| self.ct_constant(value)),
                 None => Err(TypeError::NotComptime(format!(
                     "compile-time operand of '{}' converting a symbolic '{}' value to '{shown}'",
                     op.symbol(),
@@ -2812,7 +2812,7 @@ impl Checker<'_> {
         };
         let condition = self.truth_value(op, left_expr, left)?;
         let take_right = |truth: bool| truth == (op == InfixOp::And);
-        let closed = self.constant(condition).and_then(PayloadValue::as_bool);
+        let closed = condition.as_bool(self.ctx);
         let (left, right) = match (common, closed) {
             (Some(ty), Some(truth)) => {
                 return convert(if take_right(truth) { right } else { left }, ty);
@@ -3935,9 +3935,9 @@ impl Checker<'_> {
                     // The index binds `__getitem_param__[idx: Int]`'s
                     // parameter, so a literal is materialized as `Int`.
                     let index = match self.constant(index) {
-                        Some(literal @ PayloadValue::IntLiteral(_)) => {
-                            materialized(self.ctx, literal, AstType::int(self.ctx).0)
-                                .map_or(Ok(index), |int| self.ct_param(int))?
+                        Some(PayloadValue::IntLiteral(_)) => {
+                            materialized(self.ctx, index, AstType::int(self.ctx).0)
+                                .map_or(Ok(index), |int| self.ct_constant(int))?
                         }
                         _ => index,
                     };
@@ -4078,6 +4078,12 @@ impl Checker<'_> {
             PayloadValue::Type(ty) => Ok(self.shape(AstType(ty))),
             value => constant_of(self.ctx, value).map_err(param_error),
         }
+    }
+
+    /// The constant `value` a fold gives, as [`Self::ct_param`] builds one.
+    pub(super) fn ct_constant(&self, value: ParamKey) -> Result<ParamKey, TypeError> {
+        self.constant(value)
+            .map_or(Ok(value), |constant| self.ct_param(constant.clone()))
     }
 
     /// The KGEN type `` __mlir_type.`name` `` names, or the attribute
@@ -5234,7 +5240,9 @@ impl Checker<'_> {
                         .iter()
                         .any(|value| matches!(value, PayloadValue::KgenString(_)))
                 {
-                    scalar::fold_infix(self.ctx, *op, a, b).map_err(param_error)?;
+                    let [a, b] = [a, b].map(|value| nested(self.ctx, value.clone()));
+                    a.and_then(|a| scalar::fold_infix(self.ctx, *op, a, b?))
+                        .map_err(param_error)?;
                 }
                 match op {
                     InfixOp::Eq => ConstraintPayload::Eq(left, right),
@@ -6725,8 +6733,8 @@ impl Checker<'_> {
         if residual_values(ctx, &left, &right) {
             return operator::infix(ctx, op, self.bound_key(&left)?, self.bound_key(&right)?);
         }
-        let holds = (left.as_constant(ctx))
-            .zip(right.as_constant(ctx))
+        let holds = (left.as_constant_key(ctx))
+            .zip(right.as_constant_key(ctx))
             .is_some_and(|(left, right)| {
                 scalar::comparison_holds(ctx, op, left, right).unwrap_or(false)
             });
@@ -7192,7 +7200,8 @@ impl Checker<'_> {
             .flatten();
         // A function symbol holds no signature: it is a value of the
         // parameter's declared callable type.
-        if let Some(symbol @ PayloadValue::FuncSymbol { .. }) = argument.as_constant(self.ctx)
+        if let Some(symbol) = argument.as_key()
+            && matches!(self.constant(symbol), Some(PayloadValue::FuncSymbol { .. }))
             && param.is_value()
             && !AstType(param.input).is_symbolic(self.ctx)
         {
@@ -7424,7 +7433,7 @@ impl Checker<'_> {
     /// Its operators are its struct's dunder calls, whose builtin bodies are
     /// `pop.int_literal_bin` or `pop.float_literal_bin` over its type's `value`.
     fn open_literal(&self, value: ParamKey) -> bool {
-        self.constant(value).is_none()
+        !value.is_constant(self.ctx)
             && self
                 .value_type(value)
                 .is_some_and(|ty| ty.is_numeric_literal(self.ctx))

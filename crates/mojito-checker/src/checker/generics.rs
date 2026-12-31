@@ -2043,7 +2043,7 @@ impl Checker<'_> {
         check_origin_mutability_argument(self.ctx, name, params, binder, argument, origins)?;
         let value = self.origin_mutability_argument_value(argument);
         if let Some(read) = value
-            && read.value(self.ctx).is_none()
+            && !read.is_constant(self.ctx)
             && let found = read.ty(self.ctx)
             && holds_value(self.ctx, found)
             && bool_domain(self.ctx, found) != Some(BoolDomain::Bool)

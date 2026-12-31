@@ -39,7 +39,7 @@ use crate::kgen::param::conversion::constant_as;
 use crate::kgen::param::domain::{BoolDomain, LiteralKind, is_function, literal_slot, spelled};
 use crate::kgen::param::error::ParamError;
 use crate::kgen::param::list::{known_types, type_list};
-use crate::kgen::param::value::{PayloadValue, constant_of};
+use crate::kgen::param::value::{PayloadValue, self_typed};
 use crate::kgen::param::{ParamKey, PayloadBinder, spelled_param};
 use crate::kgen::parameter_evaluator::{ParameterEvaluator, parameter_references, spread_list};
 use crate::kgen::parameter_replacer::{ParameterReplacer, Replaced, Replacing};
@@ -454,8 +454,9 @@ impl<'d> Instantiation<'d> {
                 // parameter value. The function is typed at the binder's type
                 // under the binders bound before it (`def(var Int) -> Int` for
                 // `def(var T.Element) -> R`).
-                let symbol = key.value(ctx).filter(|value| {
-                    !param.is_variadic() && matches!(value, PayloadValue::FuncSymbol { .. })
+                let symbol = Some(*key).filter(|key| {
+                    let is_symbol = matches!(key.value(ctx), Some(PayloadValue::FuncSymbol { .. }));
+                    !param.is_variadic() && is_symbol
                 })?;
                 let ty = self.ty(ctx, param.input).ok()?;
                 let value = constant_as(ctx, symbol, ty).ok()?;
@@ -640,7 +641,7 @@ impl DeferredMutabilities<'_> {
         let PayloadTyArg::Val(key) = argument else {
             return Ok(false);
         };
-        Ok(key.value(ctx).is_none()
+        Ok(!key.is_constant(ctx)
             && parameter_references(ctx, argument)?.iter().any(|named| {
                 self.0
                     .open_mutabilities
@@ -732,9 +733,9 @@ fn owner_arguments(
     for (param, argument) in params.iter().zip(&mut declared) {
         if param.is_visible_type_pack(ctx)
             && let PayloadTyArg::Val(key) = argument
-            && let Some(value) = key.value(ctx)
+            && key.is_constant(ctx)
         {
-            *key = constant_of(ctx, value.clone()).ok()?;
+            *key = self_typed(ctx, *key).ok()?;
         }
     }
     Some(declared)

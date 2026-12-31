@@ -96,7 +96,7 @@ impl PayloadTyArg {
                 Self::Origin(_) => Err(unlisted("an origin")),
             })
             .collect::<Result<Vec<_>, _>>()?;
-        let closed = keys.iter().all(|key| key.value(ctx).is_some());
+        let closed = keys.iter().all(|key| key.is_constant(ctx));
         if !closed && keys.iter().any(|key| holds_place(ctx, *key)) {
             return Err(unlisted("a value nothing is known of"));
         }
@@ -150,9 +150,14 @@ impl PayloadTyArg {
         self.as_key()?.value(ctx)
     }
 
+    /// [`Self::as_constant`] as the attribute it is.
+    pub fn as_constant_key(&self, ctx: &Context) -> Option<ParamKey> {
+        self.as_key().filter(|key| key.is_constant(ctx))
+    }
+
     /// The expression a value argument is, when it is no constant.
     pub fn as_residual(&self, ctx: &Context) -> Option<ParamKey> {
-        self.as_key().filter(|key| key.value(ctx).is_none())
+        self.as_key().filter(|key| !key.is_constant(ctx))
     }
 
     /// The type a value argument holds, closed or not.
@@ -301,9 +306,10 @@ impl PayloadValue {
             | Self::KgenTarget(_)
             | Self::Generator { .. } => true,
             Self::List(values) | Self::Tuple(values) => values.iter().any(|value| {
-                value.value(ctx).is_none_or(|value| {
-                    matches!(value, Self::Type(_)) || value.is_compile_time_only(ctx)
-                })
+                !value.is_constant(ctx)
+                    || value.value(ctx).is_some_and(|value| {
+                        matches!(value, Self::Type(_)) || value.is_compile_time_only(ctx)
+                    })
             }),
             _ => false,
         }

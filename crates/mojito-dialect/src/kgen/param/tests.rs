@@ -431,11 +431,13 @@ fn a_dtype_and_a_length_read_back() {
     let ctx = &registered_context();
     for dtype in [Dtype::Int, Dtype::Float32, Dtype::Bool] {
         let built = domain::dtype_constant(ctx, dtype);
-        assert_eq!(domain::dtype_value(ctx, &built), Some(dtype));
+        let built = built.value(ctx).expect("a constant");
+        assert_eq!(domain::dtype_value(ctx, built), Some(dtype));
     }
     for lanes in [1, 8] {
         let built = domain::length_constant(ctx, lanes);
-        assert_eq!(domain::length_value(ctx, &built), Some(lanes));
+        let built = built.value(ctx).expect("a constant");
+        assert_eq!(domain::length_value(ctx, built), Some(lanes));
     }
 }
 

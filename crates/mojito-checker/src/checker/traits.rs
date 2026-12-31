@@ -28,7 +28,7 @@ use mojito_dialect::kgen::param::generator::{
 };
 use mojito_dialect::kgen::param::proposition::conformance;
 use mojito_dialect::kgen::param::type_value::{as_type, open_type, resolve};
-use mojito_dialect::kgen::param::value::{is_symbolic, type_of};
+use mojito_dialect::kgen::param::value::{is_symbolic, nested, type_of};
 use mojito_dialect::kgen::param::{PayloadBinder, order};
 use mojito_dialect::kgen::pog::DeclExtra;
 use mojito_dialect::kgen::types::{
@@ -240,7 +240,8 @@ impl Checker<'_> {
             }
         };
         let metatype = AstType::trait_metatype(self.ctx, declared);
-        let constant = constant_as(self.ctx, &PayloadValue::Trait(found.traits), metatype.0)
+        let constant = nested(self.ctx, PayloadValue::Trait(found.traits))
+            .and_then(|traits| constant_as(self.ctx, traits, metatype.0))
             .map_err(super::annotations::param_error)?;
         self.local_comptime_parameters
             .last_mut()
@@ -2737,10 +2738,8 @@ impl Checker<'_> {
                 actual.is_some_and(|actual| {
                     actual.generator_converts(self.ctx, *expected)
                         || self.converts_by_origins(actual, *expected)
-                }) || self
-                    .constant(value)
-                    .and_then(|constant| materialized(self.ctx, constant, expected.0))
-                    .is_some()
+                }) || value.is_constant(self.ctx)
+                    && materialized(self.ctx, value, expected.0).is_some()
             }
             CtMemberReq::Type { bounds, .. } => {
                 let Some(ty) = as_type(self.ctx, value).map(AstType) else {
@@ -3437,7 +3436,7 @@ impl Checker<'_> {
             .into_iter()
             .reduce(|left, right| self.stated(ConstraintPayload::Or(left, right)));
         if let Some(hook) = hook {
-            let holds = match self.constant(hook.key()).and_then(PayloadValue::as_bool) {
+            let holds = match hook.key().as_bool(self.ctx) {
                 Some(true) => capability,
                 Some(false) => None,
                 None => match capability {
@@ -3993,9 +3992,7 @@ impl Checker<'_> {
             {
                 return self
                     .struct_member_at(info, &applied.args, hook.key())
-                    .is_ok_and(|value| {
-                        self.constant(value).and_then(PayloadValue::as_bool) == Some(true)
-                    });
+                    .is_ok_and(|value| value.as_bool(self.ctx) == Some(true));
             }
             // Fields are stored at the declaration's parameters;
             // recurse at this instantiation's arguments so a generic
@@ -4988,9 +4985,9 @@ fn generator_witnesses(
         return false;
     };
     let actual = AstType(generator_type(ctx, actual));
-    let Some(value) = body.value(ctx) else {
+    if !body.is_constant(ctx) {
         return actual.generator_converts(ctx, expected);
-    };
+    }
     let Some((required, actual)) = (expected.value_generator(ctx)).zip(actual.value_generator(ctx))
     else {
         return false;
@@ -5004,7 +5001,7 @@ fn generator_witnesses(
         &DeclaredParams::new(ctx, &required),
         &DeclaredParams::new(ctx, &params),
     );
-    same_signature(ctx, &required, &actual) && materialized(ctx, value, result).is_some()
+    same_signature(ctx, &required, &actual) && materialized(ctx, body, result).is_some()
 }
 
 /// The outer checker scope saved while a struct's members resolve at the

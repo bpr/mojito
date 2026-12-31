@@ -21,7 +21,7 @@ use mojito_dialect::kgen::param::domain::{
 };
 use mojito_dialect::kgen::param::list::known_types;
 use mojito_dialect::kgen::param::type_value::as_type;
-use mojito_dialect::kgen::param::value::{constant_of, nested_key, spelled_value};
+use mojito_dialect::kgen::param::value::{constant_of, nested, nested_key, spelled_value};
 use mojito_dialect::kgen::parameter_evaluator::parameter_references;
 use mojito_dialect::kgen::pog::{
     ArgDefaultKey, ArgDefaultPayload, ConstraintPayload, DeclExtra, PogDefault,
@@ -1363,7 +1363,7 @@ impl<'a> Specializer<'a> {
             .result
             .map(|result| result.ty)
             .or_else(returned)
-            .and_then(|ty| constant_as(ctx, &value, ty).ok())
+            .and_then(|ty| constant_as(ctx, nested(ctx, value.clone()).ok()?, ty).ok())
             .and_then(|value| value.value(ctx).cloned())
             .unwrap_or(value);
         self.evaluations
@@ -1657,7 +1657,7 @@ impl<'a> Specializer<'a> {
         bindings: &Bindings,
     ) -> Result<bool, MonoError> {
         self.evaluated(ctx, template, cond, bindings)?
-            .and_then(|value| value.as_bool())
+            .and_then(|value| nested(ctx, value).ok()?.as_bool(ctx))
             .ok_or_else(|| {
                 self.error(
                     Some(template),

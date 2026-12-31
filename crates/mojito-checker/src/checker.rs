@@ -48,7 +48,6 @@ use mojito_dialect::kgen::param::error::ParamError;
 use mojito_dialect::kgen::param::operator::closed_value;
 use mojito_dialect::kgen::param::order::{same, same_argument, same_origin, same_type};
 use mojito_dialect::kgen::param::param_op::ParamOp;
-use mojito_dialect::kgen::param::scalar::integer_value;
 use mojito_dialect::kgen::param::struct_value::apply;
 use mojito_dialect::kgen::param::type_value::type_shape;
 use mojito_dialect::kgen::param::value::{PayloadValue, spelled_value};
@@ -1143,9 +1142,9 @@ impl<'c> Checker<'c> {
 
     /// The integer the closed compile-time value `value` is.
     fn constant_int(&self, value: ParamKey) -> Option<i64> {
-        self.constant(closed_value(self.ctx, value)?)
-            .and_then(integer_value)
-            .and_then(|value| value.to_i64())
+        closed_value(self.ctx, value)?
+            .as_integer(self.ctx)?
+            .to_i64()
     }
 
     /// The attribute the module constant `name` folded to
@@ -1167,7 +1166,7 @@ impl<'c> Checker<'c> {
 
     /// The `DType` value of the known `dtype`.
     fn dtype_key(&self, dtype: Dtype) -> Result<ParamKey, TypeError> {
-        self.ct_param(dtype_constant(self.ctx, dtype))
+        self.ct_constant(dtype_constant(self.ctx, dtype))
     }
 
     /// The origins of `instance`, an instance of a struct, when there is one,
@@ -1800,7 +1799,7 @@ impl<'c> Checker<'c> {
                         (Some(value), Some(expected)) if value != expected);
                     let narrows = converts_to_immutable
                         && known(expected) == Some(false)
-                        && value.value(ctx).is_none();
+                        && !value.is_constant(ctx);
                     if differ || narrows {
                         (a.clone(), b.clone())
                     } else {

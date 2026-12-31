@@ -974,7 +974,7 @@ impl Display for Source<'_, &PayloadCell> {
 /// which a parameter of its own may not be (`true`, where a `Bool` parameter is
 /// `True`).
 #[derive(Clone, Copy)]
-struct Held(ParamKey);
+pub(crate) struct Held(pub ParamKey);
 
 impl Display for Source<'_, Held> {
     fn fmt(&self, f: &mut Formatter<'_>) -> fmt::Result {
@@ -2023,8 +2023,8 @@ fn is_implicit_argument(ctx: &Context, key: ParamKey) -> bool {
     if let Some(binder) = key.decl_ref(ctx) {
         return ref_binder_display(&binder.name).is_some();
     }
-    key.value(ctx)
-        .is_some_and(|value| value.as_bool().is_some() || is_address_space_value(ctx, value))
+    key.as_bool(ctx).is_some()
+        || (key.value(ctx)).is_some_and(|value| is_address_space_value(ctx, value))
 }
 
 /// Whether `value` is a known `AddressSpace`.
@@ -2035,10 +2035,8 @@ fn is_address_space_value(ctx: &Context, value: &PayloadValue) -> bool {
     let [field] = fields.as_slice() else {
         return false;
     };
-    let space = field.value.value(ctx).and_then(|space| match space {
-        PayloadValue::Int(space) | PayloadValue::Index(space) => Some(*space),
-        length => length_value(ctx, length),
-    });
+    let length = || length_value(ctx, field.value.value(ctx)?);
+    let space = field.value.as_index(ctx).or_else(length);
     name == LangItem::AddressSpace.linked()
         && space.is_some_and(|space| u32::try_from(space).is_ok())
 }

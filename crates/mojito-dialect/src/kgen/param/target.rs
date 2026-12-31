@@ -106,7 +106,7 @@ pub fn target_read(
 ) -> Result<ParamKey, ParamError> {
     let field = name.value(ctx);
     if let (Some(target), Some(name)) = (target.value(ctx), field) {
-        return constant_of(ctx, fold_target_read(op, target, name)?);
+        return fold_target_read(ctx, op, target, name);
     }
     let ty: TypeHandle = match (op, field) {
         (ParamOp::TargetHasFeature, _) => named_types::bool(ctx),
@@ -158,10 +158,11 @@ pub fn layout_query(ctx: &Context, query: LayoutQuery, ty: ParamKey, target: Par
 }
 
 fn fold_target_read(
+    ctx: &Context,
     op: ParamOp,
     target: &PayloadValue,
     name: &PayloadValue,
-) -> Result<PayloadValue, ParamError> {
+) -> Result<ParamKey, ParamError> {
     let (PayloadValue::KgenTarget(target), PayloadValue::KgenString(name)) = (target, name) else {
         return Err(unsupported(&format!(
             "'{}' expects a '!kgen.target' and a '!kgen.string' name",
@@ -170,11 +171,11 @@ fn fold_target_read(
     };
     let target = target.target();
     if op == ParamOp::TargetHasFeature {
-        return Ok(PayloadValue::Bool(target.has_feature(name)));
+        return Ok(ParamKey::boolean(ctx, target.has_feature(name)));
     }
     match target.field(name) {
-        Some(TargetField::Text(text)) => Ok(PayloadValue::KgenString(text)),
-        Some(TargetField::Index(value)) => Ok(PayloadValue::Index(value)),
+        Some(TargetField::Text(text)) => constant_of(ctx, PayloadValue::KgenString(text)),
+        Some(TargetField::Index(value)) => Ok(ParamKey::index(ctx, value)),
         _ => Err(unsupported(&format!(
             "'target_get_field' reads no field '{name}'"
         ))),
@@ -184,10 +185,10 @@ fn fold_target_read(
 /// Whether the define `name` exists, a `Bool`, or its value as a
 /// `!kgen.string` or an `index`, by the type `ty`. The value of an undefined
 /// name is an error, as at the pin.
-fn fold_get_env(ctx: &Context, ty: TypeHandle, name: &str) -> Result<PayloadValue, ParamError> {
+fn fold_get_env(ctx: &Context, ty: TypeHandle, name: &str) -> Result<ParamKey, ParamError> {
     let value = compile_time_define(name);
     if ty == named_types::bool(ctx) {
-        return Ok(PayloadValue::Bool(value.is_some()));
+        return Ok(ParamKey::boolean(ctx, value.is_some()));
     }
     let value = value.ok_or_else(|| {
         ParamError::Constraint(format!(
@@ -195,11 +196,11 @@ fn fold_get_env(ctx: &Context, ty: TypeHandle, name: &str) -> Result<PayloadValu
         ))
     })?;
     if isa::<StringType>(ctx, ty) {
-        Ok(PayloadValue::KgenString(value))
+        constant_of(ctx, PayloadValue::KgenString(value))
     } else if isa::<IndexType>(ctx, ty) {
         value
             .parse()
-            .map(PayloadValue::Index)
+            .map(|value| ParamKey::index(ctx, value))
             .map_err(|_| ParamError::Constraint(format!("define '{name}' is not an integer")))
     } else {
         Err(ParamError::TypeMismatch {

@@ -619,7 +619,7 @@ fn verify_ordering(
     let Ordering::Constant(constant) = ordering else {
         return Ok(());
     };
-    if constant.value.value(ctx).is_some() {
+    if matches!(constant.value, ConstantAttr::Param(key) if key.is_constant(ctx)) {
         return verify_err!(
             op.loc(ctx),
             "'{}' op requires attribute '{attribute}'",

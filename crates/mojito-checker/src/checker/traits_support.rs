@@ -123,8 +123,8 @@ pub(super) fn rebind_generator_result(
 /// compares them, and a value it does not compare (a tuple, a frozen struct)
 /// structurally.
 pub(super) fn ty_args_equal(ctx: &Context, left: &PayloadTyArg, right: &PayloadTyArg) -> bool {
-    (left.as_constant(ctx))
-        .zip(right.as_constant(ctx))
+    (left.as_constant_key(ctx))
+        .zip(right.as_constant_key(ctx))
         .and_then(|(left, right)| scalar::comparison_holds(ctx, InfixOp::Eq, left, right))
         .unwrap_or_else(|| same_argument(ctx, left, right))
 }

@@ -1084,8 +1084,10 @@ impl Loader<'_> {
         point: SourcePoint,
         loaded: &LoadedFunction,
     ) -> Result<Op, String> {
+        let point = point.payload(self.ctx);
+        let value = point.value(self.ctx).ok_or("a source location no value")?;
         Ok(Op::Materialize {
-            image: Box::new(self.materialized(&point.payload(self.ctx), dest)?),
+            image: Box::new(self.materialized(value, dest)?),
             dest: self.slot(dest, loaded)?,
         })
     }

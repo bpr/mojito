@@ -114,11 +114,11 @@ fn reflections_are_answered() {
     let context = QueryEvaluationContext {
         reflection: Some(&|_, query| {
             Ok(match query {
-                ReflectionQuery::IsStruct => Some(PayloadValue::Bool(true)),
-                ReflectionQuery::FieldCount => Some(PayloadValue::Int(2)),
+                ReflectionQuery::IsStruct => Some(ParamKey::boolean(ctx, true)),
+                ReflectionQuery::FieldCount => Some(int(ctx, 2)),
                 ReflectionQuery::FieldTypes => {
                     let types = types.map(PayloadValue::Type);
-                    Some(PayloadValue::Tuple(nested(ctx, types)))
+                    Some(held(ctx, PayloadValue::Tuple(nested(ctx, types))))
                 }
                 _ => None,
             })
@@ -141,7 +141,7 @@ fn a_reflection_over_a_parameter_is_open() {
     let subject = type_value::type_expr(ctx, plain(ctx, "S"));
     let ask = |query, value: PayloadValue| {
         let context = QueryEvaluationContext {
-            reflection: Some(&|_, _| Ok(Some(value.clone()))),
+            reflection: Some(&|_, _| value::nested(ctx, value.clone()).map(Some)),
             ..QueryEvaluationContext::default()
         };
         answered(

@@ -233,9 +233,7 @@ fn attribute_part(ctx: &Context, part: &HeldPart) -> Held {
         HeldPart::Symbol(_) => Ok(()),
         HeldPart::Constant(constant) => closed_constant(ctx, constant),
         HeldPart::Condition(value) if constant_bool(ctx, *value).is_some() => Ok(()),
-        HeldPart::Index(value) | HeldPart::Expression(value) if value.value(ctx).is_some() => {
-            Ok(())
-        }
+        HeldPart::Index(value) | HeldPart::Expression(value) if value.is_constant(ctx) => Ok(()),
         HeldPart::Condition(value) | HeldPart::Index(value) | HeldPart::Expression(value) => {
             Err(dangling(spelled_param(ctx, *value)))
         }

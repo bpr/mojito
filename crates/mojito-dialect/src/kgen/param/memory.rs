@@ -9,7 +9,7 @@ use super::domain::{holds_value, spelled, value_type};
 use super::error::ParamError;
 use super::operator::node;
 use super::param_op::ParamOp;
-use super::value::{PayloadValue, constant_of, nested};
+use super::value::{PayloadValue, constant_of, nested_key};
 use crate::interp::StoreToMemAttr;
 use crate::lit::origin::static_at;
 use crate::lit::types::RefType;
@@ -24,11 +24,8 @@ impl StoreToMemAttr {
     ///
     /// A `value` that is a type or a compile-time aggregate.
     pub fn get(ctx: &Context, value: ParamKey) -> Result<ParamKey, ParamError> {
-        if let Some(referent) = value.value(ctx) {
-            return constant_of(
-                ctx,
-                PayloadValue::StoreToMem(nested(ctx, referent.clone())?),
-            );
+        if let Some(referent) = nested_key(ctx, value) {
+            return constant_of(ctx, PayloadValue::StoreToMem(referent));
         }
         if !holds_value(ctx, value.ty(ctx)) {
             return Err(ParamError::TypeMismatch {

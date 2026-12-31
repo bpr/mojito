@@ -112,15 +112,14 @@ fn cast(ctx: &Context, cast: BuiltinCast, operand: ParamKey) -> Result<ParamKey,
         return Ok(folded);
     }
     let held = int_domain(ctx, operand.ty(ctx));
-    let closed = operand.value(ctx);
     let (from, to) = match cast {
-        BuiltinCast::ToBuiltin if held == Some(IntDomain::Literal) && closed.is_none() => {
+        BuiltinCast::ToBuiltin if held == Some(IntDomain::Literal) && !operand.is_constant(ctx) => {
             (IntDomain::Literal, IntDomain::Index)
         }
         BuiltinCast::ToBuiltin => (IntDomain::IntStorage, IntDomain::Index),
         BuiltinCast::FromBuiltin => (IntDomain::Index, IntDomain::IntStorage),
     };
-    let operand = match (closed, held) {
+    let operand = match (operand.value(ctx), held) {
         (Some(PayloadValue::IntLiteral(digits)), _) if from == IntDomain::IntStorage => {
             let value =
                 int_literal(digits).map_err(|error| ParamError::Unsupported(error.to_string()))?;
@@ -163,8 +162,8 @@ fn ui8_cast(
     if operand.ty(ctx) != from {
         return Ok(None);
     }
-    if let Some(value) = operand.value(ctx) {
-        return typed_constant(ctx, value.clone(), to).map(Some);
+    if operand.is_constant(ctx) {
+        return typed_constant(ctx, operand, to).map(Some);
     }
     Ok(Some(
         (cast.inverse().operand(ctx, operand))

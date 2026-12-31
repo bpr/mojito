@@ -399,8 +399,7 @@ fn lower_truth_tests(
                 continue;
             }
             TruthLowering::Constant(truth) => {
-                let truth = PayloadValue::Bool(truth);
-                let truth = ParamKey::constant(ctx, result.get_type(ctx), truth);
+                let truth = ParamKey::boolean(ctx, truth).retyped(ctx, result.get_type(ctx));
                 rewriter.replace_by_constant(ctx, site, truth)?;
                 continue;
             }
@@ -414,15 +413,12 @@ fn lower_truth_tests(
         // `Self(0)` at a symbolic `dtype` is `#pop.int_literal_convert<0>`
         // at the storage, which each instance folds.
         let (literal, zero) = if let Some(zero) = zero {
-            (None, constant(ctx, zero, storage))
+            (None, constant(ctx, zero.retyped(ctx, storage)))
         } else {
             let literal = zero_literal();
             let literal_type = named_types::int_literal(ctx, &literal);
-            let literal = constant(
-                ctx,
-                PayloadValue::IntLiteral(literal.to_string()),
-                literal_type,
-            );
+            let literal = PayloadValue::IntLiteral(literal.to_string());
+            let literal = constant(ctx, ParamKey::constant(ctx, literal_type, literal));
             let value = literal.deref(ctx).get_result(0);
             let zero = LiteralMaterializeOp::new(ctx, value, storage).get_operation();
             (Some(literal), zero)
@@ -538,8 +534,8 @@ fn destroy_witness_call(
     .get_operation())
 }
 
-/// The `kgen.param_constant` of `k`, typed `ty`, unlinked.
-fn constant(ctx: &mut Context, k: PayloadValue, ty: TypeHandle) -> Ptr<Operation> {
-    let constant = ParamKey::constant(ctx, ty, k);
+/// The `kgen.param_constant` of `constant`, unlinked.
+fn constant(ctx: &mut Context, constant: ParamKey) -> Ptr<Operation> {
+    let ty = constant.ty(ctx);
     ParamConstantOp::new(ctx, constant.into(), ty).get_operation()
 }

@@ -16,7 +16,8 @@ use super::operator::{closed_value, domain_name, machine_type, map_polynomial, n
 use super::param_op::ParamOp;
 use super::polynomial::{Polynomial, ZeroTerms};
 use super::value::{
-    PayloadValue, PayloadValueField, constant, constant_of, nested, spelled_value, typed_constant,
+    PayloadValue, PayloadValueField, ScalarValue, constant, constant_of, nested, nested_key,
+    self_typed, spelled_constant, typed_constant,
 };
 use super::{ParamKey, order, spelled_param};
 use crate::kgen::attr_interfaces::OperationAttr;
@@ -63,15 +64,16 @@ pub fn field(
         expected: format!("a field of `{owner}`"),
         found: name.to_string(),
     };
+    // A constant `SIMD`'s storage is that constant at the storage type, an
+    // `Int`'s, a `UInt`'s, and a `Float64`'s among them.
+    let scalar = base.as_scalar(ctx);
+    if storage
+        && base.lanes(ctx).is_some()
+        && !matches!(scalar, Some(ScalarValue::Index(_) | ScalarValue::Bool(_)))
+    {
+        return typed_constant(ctx, base, ty);
+    }
     match base.value(ctx) {
-        // A constant `SIMD`'s storage is that constant at the storage type,
-        // an `Int`'s, a `UInt`'s, and a `Float64`'s among them.
-        Some(
-            value @ (PayloadValue::Simd { .. }
-            | PayloadValue::Int(_)
-            | PayloadValue::UInt(_)
-            | PayloadValue::Float(_)),
-        ) if storage => return typed_constant(ctx, value.clone(), ty),
         Some(PayloadValue::Struct {
             name: owner,
             fields,
@@ -82,14 +84,14 @@ pub fn field(
                 .ok_or_else(|| missing(owner.clone()))
                 .map(|field| field.value);
         }
-        Some(value) => {
+        _ if base.is_constant(ctx) => {
             return Err(ParamError::TypeMismatch {
                 operation: format!("field `{name}`"),
                 expected: "a struct value".to_string(),
-                found: spelled_value(ctx, value),
+                found: spelled_constant(ctx, base),
             });
         }
-        None => {}
+        _ => {}
     }
     if storage
         && let Some(scalar @ (IntDomain::Int | IntDomain::UInt)) = int_domain(ctx, base.ty(ctx))
@@ -219,8 +221,8 @@ pub fn storage_owner(ctx: &Context, storage: ParamKey) -> Option<ParamKey> {
     if let Some(base) = storage_read(ctx, storage) {
         return Some(base);
     }
-    if let Some(value) = storage.value(ctx) {
-        return constant_of(ctx, value.clone()).ok();
+    if storage.is_constant(ctx) {
+        return self_typed(ctx, storage).ok();
     }
     match int_domain(ctx, storage.ty(ctx))? {
         IntDomain::IntStorage => create(ctx, IntDomain::Int, storage, None).ok(),
@@ -242,24 +244,20 @@ pub fn storage_read(ctx: &Context, key: ParamKey) -> Option<ParamKey> {
 ///
 /// A field may be such a construction too (`AddressSpace(SIMDLength(3))`).
 /// `None` for any other parameter.
-pub fn frozen(ctx: &Context, key: ParamKey) -> Option<PayloadValue> {
+pub fn frozen(ctx: &Context, key: ParamKey) -> Option<ParamKey> {
     let built = key.dyn_cast::<LITStructAttr>(ctx)?;
     let held = dyn_cast::<StructType>(ctx, built.ty).filter(|held| held.args.is_empty())?;
     let fields = (built.fields.iter())
         .map(|field| {
-            let value = closed_value(ctx, field.value)
-                .and_then(|closed| closed.value(ctx).cloned())
-                .or_else(|| frozen(ctx, field.value))?;
+            let value = closed_value(ctx, field.value).or_else(|| frozen(ctx, field.value))?;
             Some(PayloadValueField {
                 name: field.name.clone(),
-                value: nested(ctx, value).ok()?,
+                value: nested_key(ctx, value)?,
             })
         })
         .collect::<Option<_>>()?;
-    Some(PayloadValue::Struct {
-        name: held.symbol.clone(),
-        fields,
-    })
+    let name = held.symbol.clone();
+    nested(ctx, PayloadValue::Struct { name, fields }).ok()
 }
 
 /// The value of a lone `_mlir_value` field.
@@ -392,7 +390,7 @@ fn created(ctx: &Context, storage: ParamKey, spelling: ParamKey) -> Option<Param
         return lane_operation(ctx, storage, operation)
             .filter(|vector| order::same_type(ctx, vector.ty(ctx), ty));
     }
-    constant_of(ctx, storage.value(ctx)?.clone()).ok()
+    self_typed(ctx, storage).ok()
 }
 
 /// The lane-wise `operation` the storage `stored` is, over the vectors owning

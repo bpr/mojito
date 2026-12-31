@@ -23,7 +23,6 @@ use pliron::value::Value;
 use pliron::verify_err;
 
 use super::param::ParamKey;
-use super::param::scalar::integer_value;
 use super::types::{ParamType, PointerType, StructType};
 use crate::bytecode::bytecode;
 use crate::effects::{Effects, MemoryEffectsInterface, side_effects};
@@ -51,8 +50,7 @@ impl GepIndex {
     /// The index the parameter `attr` is: the position it closed to, else
     /// its expression.
     pub fn of(ctx: &Context, attr: ParamKey) -> Self {
-        attr.value(ctx)
-            .and_then(integer_value)
+        attr.as_integer(ctx)
             .and_then(|index| index.to_u64())
             .map_or_else(|| Self::Expr(attr), Self::Known)
     }

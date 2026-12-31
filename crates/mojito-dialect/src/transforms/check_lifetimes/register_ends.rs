@@ -335,7 +335,7 @@ impl Ends<'_> {
                 if self.owned_typed(result)?
                     && let Some(constant) = Operation::get_op::<ParamConstantOp>(op, ctx)
                     && let Some(k) = constant.constant(ctx)
-                    && k.closed(ctx).is_none()
+                    && k.closed_key(ctx).is_none()
                     && matches!(k.value, ConstantAttr::Param(_))
                     && is_function(ctx, k.value.ty(ctx))
                 {

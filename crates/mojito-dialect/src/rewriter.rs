@@ -97,7 +97,7 @@ impl<'a> PatternRewriter<'a> {
             };
             return self.constant_bool(ctx, field);
         }
-        self.adaptor.constant(ctx, value)?.as_bool()
+        self.adaptor.constant(ctx, value)?.as_bool(ctx)
     }
 
     /// Put the constant `k` where `op`, whose one result it is, stands;

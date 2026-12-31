@@ -30,7 +30,7 @@ landing, filing, or moving an entry edits that entry alone. The **Model:**
 bullet is an estimate, not a sort key. An entry marked *(standing)* is
 guidance kept in view, never scheduled.
 
-Next free ID: **R3847**.
+Next free ID: **R3850**.
 
 ## Ordered Work
 
@@ -1494,15 +1494,79 @@ has an attribute class for each. The track takes the kinds a family at a time.
 - An entry that adds or removes a class raises the artifact's and the package's
   version, since both spell each class by its name.
 
-- [ ] **R3792 A scalar constant is one variant of `PayloadValue`**
+- [ ] **R3847 A closed value outside the folds is passed without its type**
 
-  Slice W7.22h of `docs/pliron-backend-pivot-plan.md`.
-  - `Int`, `UInt`, `Index`, `Bool`, `Float`, and `Simd` are upstream's
-    `#kgen.simd` and the builtin attributes.
-  - A builtin attribute takes the interface, as upstream's
-    `injectAttrInterfaces` gives it.
-  - Done when the variants are gone and no program's output changes.
+  Slice W7.22p of `docs/pliron-backend-pivot-plan.md`, and slice 2 of
+  `R3792-a-scalar-constant-is-one-variant-plan.md`. A fold takes and gives a
+  `ParamKey` since R3792 (2026-12-31). Everything else still hands over a
+  `PayloadValue`, which has no type.
+  - Probe: `Const::Value` and `Const::closed` (`kgen/param/value.rs`), and
+    `Constant::{of, of_value, closed, index, reading, replaced}`
+    (`kgen/constant.rs`).
+  - Probe: `PayloadOperand::Value` (`kgen/pog.rs`), the one stored form, so the
+    package format rises.
+  - Probe: replacement. `kgen/parameter_replacer.rs`, `mojito/param.rs`, and the
+    `ApplicationAnswer` and `TargetAnswer` of
+    `kgen/parameter_evaluation_context.rs`.
+  - Probe: `domain::{dtype_value, length_value}`, `value::{type_of, is_symbolic,
+    spelled_value}`, `PayloadTyArg::{constant, as_constant}`, `materialize.rs`,
+    `source_expr.rs`, `reflected_names.rs`, `mangling.rs`, `display.rs`, and
+    `transforms/`.
+  - Probe: the VM's boundary (`machine/{comptime,mod,load}.rs`, `backend.rs`,
+    `crossing.rs`), and `mojito-native/src/native/mono/`, whose evaluator, `select`,
+    and `seam` wrap a bare value with `nested` to ask a fold.
+  - Probe: `mojito-emit`, `mojito-checked`, `mojito-comptime`, and the checker's
+    `constant`, `ct_param`, `constant_argument`, `ListedDefault::Declared`, and
+    `ModuleConstant::Value`.
+  - `Binding::value` (`src/compiler.rs`) goes, since its context ends with the
+    run. The tests compare `Binding::text`.
+  - Done when `PayloadValue` is named in a signature or a field only by
+    `kgen/param/value.rs`, the constant node, its encoding, and what handles the
+    variants of R3793 to R3795, and no program's output changes.
   - Depends on nothing.
+  - Model: Opus, Planned.
+
+- [ ] **R3848 An `index`, `i1`, or `ui8` constant is a variant of
+  `PayloadValue`**
+
+  Slice W7.22q of `docs/pliron-backend-pivot-plan.md`, and slice 3 of
+  `R3792-a-scalar-constant-is-one-variant-plan.md`. Upstream's are the builtin
+  `IntegerAttr`.
+  - Give Pliron's `IntegerAttr` the interface `ParameterAttr` at `i1` and `ui8`,
+    as upstream's `injectAttrInterfaces` does. An `index` takes a stand-in,
+    `mojito.integer`, recorded in `docs/pliron-future.md`.
+  - Probe: an `Int` typed `index` in `transforms/pack_spreads.rs` and
+    `transforms/sroa.rs`.
+  - Probe: `ParamKey::value` answers `None` for such a constant, so a `match` that
+    takes `None` for an expression is wrong without failing to compile. Search
+    `match .*\.value\(.*ctx\)`, `let Some\(.*\.value\(.*ctx\) else`, and the
+    checker's `match self.constant(`. About 70 places match.
+  - Probe: Pliron's builtin dialect has no code for the attribute in a package
+    (`kgen/bytecode.rs`).
+  - `is_folded` keeps refusing a lone `index` (R3716).
+  - Done when `PayloadValue::Index` is gone and no program's output changes.
+  - Depends on R3847 (W7.22p).
+  - Model: Opus, Planned.
+
+- [ ] **R3849 A lane constant is one of five variants of `PayloadValue`**
+
+  Slice W7.22r of `docs/pliron-backend-pivot-plan.md`, and slice 4 of
+  `R3792-a-scalar-constant-is-one-variant-plan.md`. `Int`, `UInt`, `Float`,
+  `Bool`, and `Simd` are upstream's one `#kgen.simd`.
+  - Upstream's verifier takes a resolved type, as many values as its size, and
+    each value of its dtype. Turn it on after its sites are fixed.
+  - Probe: an `Int` zero for a `UInt` (`construction.rs`, `zero`), and a zero at a
+    type still open (`transforms/initializers.rs`, `construct`).
+  - Probe: `Constant::retyped`, from `elaborate.rs` and `rebinds.rs`, keeps the
+    value at any type.
+  - Probe: `tests/snapshots/artifacts/vm_simd_ops.mlir` and
+    `tests/dialect_verifier/mojito/store_to_mem_referent_type.mlir` hold a constant
+    of another dtype.
+  - The bridges between a host scalar and one lane go: `held_value` and `holds`
+    (`fold/rules.rs`), and `ParamKey::host_scalar` and `lanes_constant`.
+  - Operand order and every message stay as they are.
+  - Done when the five variants are gone and no program's output changes.
+  - Depends on R3848 (W7.22q).
   - Model: Opus, Planned.
 
 - [ ] **R3793 A literal, string, or target constant is one variant of
@@ -1512,7 +1576,7 @@ has an attribute class for each. The track takes the kinds a family at a time.
   - Probe: `IntLiteral`, `FloatLiteral`, `PopIntLiteral`, `PopFloatLiteral`,
     `Str`, `KgenString`, `Dtype`, `None`, `KgenTarget`, and `MlirAttr`.
   - Done when the variants are gone and no program's output changes.
-  - Depends on R3792 (W7.22h).
+  - Depends on R3849 (W7.22r).
   - Model: Opus, Planned.
 
 - [ ] **R3794 An aggregate constant is one variant of `PayloadValue`**
@@ -1523,6 +1587,8 @@ has an attribute class for each. The track takes the kinds a family at a time.
     holds a list only when an element of it is no constant (R3786).
   - Probe: `ParamNodeAttr`'s verifier refuses a constant that holds what is no
     constant. Each class takes that rule over for its own children.
+  - Probe: an `Int` or a `Bool` constant is lanes typed as the library's struct,
+    where upstream wraps the storage's `#kgen.simd` in a `#lit.struct`.
   - Done when the variants are gone and no program's output changes.
   - Depends on R3793 (W7.22i), R3074 (an aggregate is typed as its struct).
   - Model: Opus, Planned.
@@ -16741,14 +16807,14 @@ follow-ups the landed producer stages filed come last.
 - [ ] **R3716 An op does not fold over a lone `index` constant, where
   upstream's does**
 
-  `PayloadValue::is_folded` (`kgen/param/value.rs`) refuses an `index`
+  `ParamKey::is_folded` (`kgen/param/value.rs`) refuses an `index`
   constant, though it takes one inside a struct or an array. Upstream's
   `fold` reads any attribute.
   - Probe: with the refusal removed, 120 of 121 sampled fixtures print the same
     `emit-dialect` module. `simd_dtype_alias.mojo` has two equal `index`
     constants made one.
   - Lever: remove the refusal, then update the goldens that change.
-  - Done when `PayloadValue::is_folded` has no case for `index`.
+  - Done when `ParamKey::is_folded` has no case for `index`.
   - Found while landing R3543 (2026-12-26).
   - Depends on nothing.
   - Model: Opus, Not Planned.

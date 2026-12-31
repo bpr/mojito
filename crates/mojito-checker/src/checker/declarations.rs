@@ -18,7 +18,7 @@ use mojito_dialect::kgen::param::domain::holds_value;
 use mojito_dialect::kgen::param::generator::bind_params;
 use mojito_dialect::kgen::param::type_attrs::BindParamsAttr;
 use mojito_dialect::kgen::param::type_value::resolve;
-use mojito_dialect::kgen::param::value::{constant, spelled_value};
+use mojito_dialect::kgen::param::value::{constant, nested, spelled_constant};
 use mojito_dialect::kgen::param::{PayloadBinder, PayloadSlot, list, order};
 use mojito_dialect::kgen::parameter_evaluator::{ParameterEvaluator, parameter_references};
 use mojito_dialect::kgen::pog::{
@@ -1686,7 +1686,9 @@ impl Checker<'_> {
         if !self.traits_satisfy(&value.ty, bound) {
             return Err(mismatch(self.spelled_type(metatype(value.ty))));
         }
-        constant_as(self.ctx, &PayloadValue::Trait(value.traits), expected.0).map_err(param_error)
+        nested(self.ctx, PayloadValue::Trait(value.traits))
+            .and_then(|value| constant_as(self.ctx, value, expected.0))
+            .map_err(param_error)
     }
 
     /// Lower a callable contract with its own `def[...]` binders. They open
@@ -7034,7 +7036,7 @@ impl Checker<'_> {
         let context = || format!("default for parameter '{}'", param.pog.name);
         let bound = environment.evaluator(ctx);
         let evaluated = bound.evaluated_param(ctx, default).ok();
-        let value = match evaluated.and_then(|value| value.value(ctx)) {
+        let value = match evaluated.filter(|value| value.is_constant(ctx)) {
             Some(value) => value,
             // A closed application the elaborator evaluates, or a default over
             // binders still open at the use (`Self.dtype` at a receiver in its
@@ -7053,7 +7055,7 @@ impl Checker<'_> {
             .map(|value| PayloadTyArg::value(ctx, value))
             .map_err(|_| TypeError::TypeMismatch {
                 expected: self.spelled_type(AstType(param.input)),
-                found: spelled_value(ctx, value),
+                found: spelled_constant(ctx, value),
                 context: context(),
             })
     }
@@ -7149,7 +7151,7 @@ impl Checker<'_> {
                             {
                                 self.open_specialization(symbol, arguments)
                             }
-                            Some(closed) => constant_as(ctx, closed, ty).ok(),
+                            Some(_) => constant_as(ctx, value, ty).ok(),
                         };
                         let operands = [
                             rebound(*condition)?,

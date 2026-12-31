@@ -21,7 +21,6 @@ use super::param_op::ParamOp;
 use super::struct_value::{
     SCALAR_FROM_STORAGE_FUNCTION, apply, creation, one_field, storage_read, struct_value,
 };
-use super::value::{PayloadLane, PayloadValue, constant};
 use super::{ParamKey, PayloadBinder, order};
 use crate::kgen::param::attrs::ParamDeclRefAttr;
 use crate::kgen::types::SimdType;
@@ -29,7 +28,6 @@ use crate::library_names::MLIR_VALUE_FIELD;
 use crate::lit::attrs::{LITStructAttr, StructExtractAttr};
 use crate::mlir::CmpPredicate;
 use crate::named_types;
-use crate::types::PayloadDtype;
 
 /// `and` or `or`: flattened, constants folded, duplicates dropped, and
 /// sorted. The dominating constant wins only once every operand is known to
@@ -197,7 +195,7 @@ pub fn cast(
     };
     if let Some(value) = truth(ctx, operand) {
         return Ok(Some(if to == i1 {
-            constant(ctx, i1, PayloadValue::Bool(value))
+            ParamKey::boolean(ctx, value).retyped(ctx, i1)
         } else {
             bool_constant(ctx, BoolDomain::Storage, value)
         }));
@@ -322,7 +320,7 @@ pub fn respelled(ctx: &Context, key: ParamKey, spelling: ParamKey) -> ParamKey {
 
 /// The truth a closed value of either domain holds.
 pub fn truth(ctx: &Context, key: ParamKey) -> Option<bool> {
-    key.value(ctx)?.as_bool()
+    key.as_bool(ctx)
 }
 
 /// `key` as a `Bool`: the one a `!kgen.scalar<bool>` storage creates, any
@@ -368,14 +366,11 @@ pub fn mutability_read(ctx: &Context, binder: &PayloadBinder) -> ParamKey {
 
 /// The constant `value` of `domain`.
 pub fn bool_constant(ctx: &Context, domain: BoolDomain, value: bool) -> ParamKey {
-    let payload = match domain {
-        BoolDomain::Bool => PayloadValue::Bool(value),
-        BoolDomain::Storage => PayloadValue::Simd {
-            dtype: PayloadDtype(Dtype::Bool),
-            lanes: vec![PayloadLane::import(&CtLane::Bool(value))],
-        },
-    };
-    constant(ctx, domain_type(ctx, domain), payload)
+    match domain {
+        BoolDomain::Bool => ParamKey::boolean(ctx, value),
+        BoolDomain::Storage => ParamKey::vector(ctx, Dtype::Bool, &[CtLane::Bool(value)])
+            .retyped(ctx, domain_type(ctx, domain)),
+    }
 }
 
 /// The type of a value of `domain`.

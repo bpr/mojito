@@ -196,8 +196,8 @@ pub fn generator_constant(
 /// Its constant body is converted to the type `declared` yields: `8`, the body
 /// of `comptime get[i: Int] = 8`, to the `Int` a trait's `get` yields. `None`
 /// for any other value, and for a body that is of that type or does not convert.
-pub fn generator_as(ctx: &Context, value: &PayloadValue, declared: TypeHandle) -> Option<ParamKey> {
-    let PayloadValue::Generator { ty, body } = value else {
+pub fn generator_as(ctx: &Context, value: ParamKey, declared: TypeHandle) -> Option<ParamKey> {
+    let PayloadValue::Generator { ty, body } = value.value(ctx)? else {
         return None;
     };
     let (own, declared) = (signature_of(ctx, *ty)?, signature_of(ctx, declared)?);
@@ -205,7 +205,7 @@ pub fn generator_as(ctx: &Context, value: &PayloadValue, declared: TypeHandle) -
     if is_type(ctx, wanted) || same_type(ctx, body.ty(ctx), wanted) {
         return None;
     }
-    let body = constant_as(ctx, body.value(ctx)?, wanted).ok()?;
+    let body = constant_as(ctx, *body, wanted).ok()?;
     generator_constant(ctx, &own, body).ok()
 }
 

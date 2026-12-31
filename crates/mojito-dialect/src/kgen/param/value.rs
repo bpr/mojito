@@ -25,8 +25,8 @@ use mojito_symbol::symbol::is_nominal_instance;
 
 use super::error::ParamError;
 use super::lane::CtLane;
-use super::{ParamKey, PayloadNode, domain, generator};
-use crate::display::source;
+use super::{ParamKey, PayloadNode, domain, generator, spelled_param};
+use crate::display::{Held, source};
 use crate::kgen::types::{
     DTypeType, DeferredType, NoneType, StringType, TargetType, TypeType, VariantType,
 };
@@ -156,62 +156,6 @@ impl PayloadValue {
         }
     }
 
-    /// The truth of a `Bool` or a one-lane `bool` vector, as upstream's
-    /// `SIMDAttr::getAsBool` reads one.
-    pub const fn as_bool(&self) -> Option<bool> {
-        match self {
-            Self::Bool(value) => Some(*value),
-            Self::Simd { dtype, lanes } if matches!(dtype.0, Dtype::Bool) => match lanes.as_slice()
-            {
-                [PayloadLane::Bool(value)] => Some(*value),
-                _ => None,
-            },
-            _ => None,
-        }
-    }
-
-    /// The dtype and lanes of a constant of a lane type: a vector's own, or
-    /// the one lane of a host `Int`, `UInt`, `index`, `Float64`, or `Bool`.
-    pub fn lanes(&self) -> Option<(Dtype, Vec<CtLane>)> {
-        let (dtype, lane) = match self {
-            Self::Simd { dtype, lanes } => {
-                return Some((dtype.0, lanes.iter().map(PayloadLane::lane).collect()));
-            }
-            Self::Int(value) | Self::Index(value) => (Dtype::Int, CtLane::Int((*value).into())),
-            Self::UInt(value) => (Dtype::UInt, CtLane::Int((*value).into())),
-            Self::Float(bits) => (Dtype::Float64, CtLane::Float(*bits)),
-            Self::Bool(value) => (Dtype::Bool, CtLane::Bool(*value)),
-            _ => return None,
-        };
-        Some((dtype, vec![lane]))
-    }
-
-    /// Whether this is a constant an op's fold reads: a built-in scalar or
-    /// literal, a vector, or a struct or `!pop.array` constant of scalars and
-    /// vectors.
-    pub fn is_folded(&self, ctx: &Context) -> bool {
-        match self {
-            Self::IntLiteral(_) | Self::FloatLiteral(_) => true,
-            Self::Index(_) => false,
-            value => value.is_folded_part(ctx),
-        }
-    }
-
-    /// Whether an aggregate a fold reads may hold this value.
-    fn is_folded_part(&self, ctx: &Context) -> bool {
-        let folded = |key: &ParamKey| {
-            key.value(ctx)
-                .is_some_and(|value| value.is_folded_part(ctx))
-        };
-        match self {
-            Self::Int(_) | Self::UInt(_) | Self::Index(_) | Self::Float(_) | Self::Bool(_) => true,
-            Self::Simd { lanes, .. } => !lanes.is_empty(),
-            Self::Struct { fields, .. } => fields.iter().all(|field| folded(&field.value)),
-            Self::PopArray { elements, .. } => elements.iter().all(folded),
-            _ => false,
-        }
-    }
-
     /// The value with each function symbol it holds, itself or a leaf of an
     /// aggregate, a variant's payload, or frozen memory, and the arguments its
     /// bracket bound replaced by what `named` answers.
@@ -331,29 +275,6 @@ impl PayloadValue {
             })
     }
 
-    /// The lanes of the closed `pop.simd_shuffle` mask this value is: a
-    /// `#pop.array` of `index` elements, each a single-field struct lowered to
-    /// its field down to an `index` (an `Array[SIMDLength, n]`'s storage), as
-    /// the pin lowers a struct attribute before its verifier reads the mask. `None` when an element lowers to no `index`.
-    pub fn mask_lanes(&self, ctx: &Context) -> Option<Vec<usize>> {
-        fn lane(ctx: &Context, element: ParamKey) -> Option<usize> {
-            match element.value(ctx)? {
-                PayloadValue::Index(lane) => usize::try_from(*lane).ok(),
-                PayloadValue::Struct { fields, .. } => match fields.as_slice() {
-                    [field] => lane(ctx, field.value),
-                    _ => None,
-                },
-                _ => None,
-            }
-        }
-        match self {
-            Self::PopArray { elements, .. } => {
-                elements.iter().map(|element| lane(ctx, *element)).collect()
-            }
-            _ => None,
-        }
-    }
-
     /// The values directly below this one: an aggregate's elements, a
     /// variant's payload, or the written cells of frozen memory.
     pub(crate) fn held(&self) -> Vec<ParamKey> {
@@ -387,10 +308,10 @@ impl PayloadValue {
                 _ => None,
             }
         } else if is(LangItem::List) {
-            let Self::Int(len) = self.field("_len")?.value(ctx)? else {
+            let ScalarValue::Int(len) = self.field("_len")?.as_scalar(ctx)? else {
                 return None;
             };
-            if *len == 0 {
+            if len == 0 {
                 return Some(Vec::new());
             }
             let pointer = ["_storage", "_alloc", "_ptr"]
@@ -404,7 +325,7 @@ impl PayloadValue {
                 return None;
             };
             let start = usize::try_from(*offset).ok()?;
-            let end = start.checked_add(usize::try_from(*len).ok()?)?;
+            let end = start.checked_add(usize::try_from(len).ok()?)?;
             cells
                 .get(start..end)?
                 .iter()
@@ -420,6 +341,202 @@ impl PayloadValue {
                 .collect()
         } else {
             None
+        }
+    }
+}
+
+/// The scalar a constant is, as a fold tells one kind from another.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub enum ScalarValue {
+    /// An `Int`.
+    Int(i64),
+    /// A `UInt`.
+    UInt(u64),
+    /// An MLIR `index`.
+    Index(i64),
+    /// A `Float64`.
+    Float(f64),
+    /// A `Bool`.
+    Bool(bool),
+}
+
+/// The scalar and vector constants: one constructor per kind, each typed by the
+/// library's type of it, and what a fold reads of one, as upstream's folds read
+/// a `SIMDAttr` and an `IntegerAttr`.
+impl ParamKey {
+    /// The `Int` `value`, upstream's `SIMDAttr::getScalarIndex`.
+    pub fn int(ctx: &Context, value: i64) -> Self {
+        constant(ctx, named_types::int(ctx), PayloadValue::Int(value))
+    }
+
+    /// The `UInt` `value`.
+    pub fn uint(ctx: &Context, value: u64) -> Self {
+        constant(ctx, named_types::uint(ctx), PayloadValue::UInt(value))
+    }
+
+    /// The MLIR `index` `value`.
+    pub fn index(ctx: &Context, value: i64) -> Self {
+        constant(ctx, IndexType::get(ctx).into(), PayloadValue::Index(value))
+    }
+
+    /// The `Float64` `value`.
+    pub fn float64(ctx: &Context, value: f64) -> Self {
+        let value = PayloadValue::Float(value.to_bits());
+        constant(ctx, named_types::float64(ctx), value)
+    }
+
+    /// The `Bool` `value`, upstream's `SIMDAttr::getScalarBool`.
+    pub fn boolean(ctx: &Context, value: bool) -> Self {
+        constant(ctx, named_types::bool(ctx), PayloadValue::Bool(value))
+    }
+
+    /// The vector of `lanes` of `dtype`.
+    pub fn vector(ctx: &Context, dtype: Dtype, lanes: &[CtLane]) -> Self {
+        let ty = simd(ctx, dtype, lanes.len() as i64);
+        let value = PayloadValue::Simd {
+            dtype: PayloadDtype(dtype),
+            lanes: lanes.iter().map(PayloadLane::import).collect(),
+        };
+        constant(ctx, ty, value)
+    }
+
+    /// The host scalar that one `lane` of `dtype` is, an `Int`, a `UInt`, or a
+    /// `Float64`; `None` for a lane of any other dtype, which its vector holds.
+    pub fn host_scalar(ctx: &Context, dtype: Dtype, lane: &CtLane) -> Option<Self> {
+        match (dtype, lane) {
+            (Dtype::Float64, CtLane::Float(bits)) => {
+                Some(Self::float64(ctx, f64::from_bits(*bits)))
+            }
+            (Dtype::Int, CtLane::Int(lane)) => {
+                i64::try_from(*lane).ok().map(|lane| Self::int(ctx, lane))
+            }
+            (Dtype::UInt, CtLane::Int(lane)) => {
+                u64::try_from(*lane).ok().map(|lane| Self::uint(ctx, lane))
+            }
+            _ => None,
+        }
+    }
+
+    /// The host scalar the constant is; `None` for a vector, one of one lane
+    /// among them, and for any other value.
+    pub fn as_scalar(self, ctx: &Context) -> Option<ScalarValue> {
+        Some(match self.value(ctx)? {
+            PayloadValue::Int(value) => ScalarValue::Int(*value),
+            PayloadValue::UInt(value) => ScalarValue::UInt(*value),
+            PayloadValue::Index(value) => ScalarValue::Index(*value),
+            PayloadValue::Float(bits) => ScalarValue::Float(f64::from_bits(*bits)),
+            PayloadValue::Bool(value) => ScalarValue::Bool(*value),
+            _ => return None,
+        })
+    }
+
+    /// The dtype and lanes of a vector constant; `None` for a host scalar and
+    /// for any other value.
+    pub fn as_vector(self, ctx: &Context) -> Option<(Dtype, Vec<CtLane>)> {
+        match self.value(ctx)? {
+            PayloadValue::Simd { dtype, lanes } => {
+                Some((dtype.0, lanes.iter().map(PayloadLane::lane).collect()))
+            }
+            _ => None,
+        }
+    }
+
+    /// The dtype and lanes of a constant of a lane type: a vector's own, or
+    /// the one lane of a host `Int`, `UInt`, `index`, `Float64`, or `Bool`.
+    pub fn lanes(self, ctx: &Context) -> Option<(Dtype, Vec<CtLane>)> {
+        let (dtype, lane) = match self.as_scalar(ctx) {
+            None => return self.as_vector(ctx),
+            Some(ScalarValue::Int(value) | ScalarValue::Index(value)) => {
+                (Dtype::Int, CtLane::Int(value.into()))
+            }
+            Some(ScalarValue::UInt(value)) => (Dtype::UInt, CtLane::Int(value.into())),
+            Some(ScalarValue::Float(value)) => (Dtype::Float64, CtLane::Float(value.to_bits())),
+            Some(ScalarValue::Bool(value)) => (Dtype::Bool, CtLane::Bool(value)),
+        };
+        Some((dtype, vec![lane]))
+    }
+
+    /// The truth of a `Bool` or a one-lane `bool` vector, upstream's
+    /// `SIMDAttr::getAsBool`.
+    pub fn as_bool(self, ctx: &Context) -> Option<bool> {
+        match self.lanes(ctx)?.1.as_slice() {
+            [CtLane::Bool(value)] => Some(*value),
+            _ => None,
+        }
+    }
+
+    /// The value of an `index` or an `Int`, upstream's `getScalarIndexValue`.
+    pub fn as_index(self, ctx: &Context) -> Option<i64> {
+        match self.as_scalar(ctx)? {
+            ScalarValue::Int(value) | ScalarValue::Index(value) => Some(value),
+            _ => None,
+        }
+    }
+
+    /// The integer a constant denotes, an `Int`'s, a `UInt`'s, an `index`'s, or
+    /// an exact literal's; a `#pop` literal attribute denotes none.
+    pub fn as_integer(self, ctx: &Context) -> Option<IntLiteral> {
+        match self.as_scalar(ctx) {
+            Some(ScalarValue::Int(value) | ScalarValue::Index(value)) => Some(value.into()),
+            Some(ScalarValue::UInt(value)) => Some(value.into()),
+            Some(_) => None,
+            None => match self.value(ctx)? {
+                PayloadValue::IntLiteral(digits) => int_literal(digits).ok(),
+                _ => None,
+            },
+        }
+    }
+
+    /// Whether this is a constant an op's fold reads: a built-in scalar or
+    /// literal, a vector, or a struct or `!pop.array` constant of scalars and
+    /// vectors.
+    pub fn is_folded(self, ctx: &Context) -> bool {
+        match self.value(ctx) {
+            Some(PayloadValue::IntLiteral(_) | PayloadValue::FloatLiteral(_)) => true,
+            _ if matches!(self.as_scalar(ctx), Some(ScalarValue::Index(_))) => false,
+            _ => self.is_folded_part(ctx),
+        }
+    }
+
+    /// The lanes of the closed `pop.simd_shuffle` mask this value is: a
+    /// `#pop.array` of `index` elements, each a single-field struct lowered to
+    /// its field down to an `index` (an `Array[SIMDLength, n]`'s storage), as
+    /// the pin lowers a struct attribute before its verifier reads the mask.
+    /// `None` when an element lowers to no `index`.
+    pub fn mask_lanes(self, ctx: &Context) -> Option<Vec<usize>> {
+        fn lane(ctx: &Context, element: ParamKey) -> Option<usize> {
+            if let Some(ScalarValue::Index(lane)) = element.as_scalar(ctx) {
+                return usize::try_from(lane).ok();
+            }
+            match element.value(ctx)? {
+                PayloadValue::Struct { fields, .. } => match fields.as_slice() {
+                    [field] => lane(ctx, field.value),
+                    _ => None,
+                },
+                _ => None,
+            }
+        }
+        match self.value(ctx)? {
+            PayloadValue::PopArray { elements, .. } => {
+                elements.iter().map(|element| lane(ctx, *element)).collect()
+            }
+            _ => None,
+        }
+    }
+
+    /// Whether an aggregate a fold reads may hold this value.
+    fn is_folded_part(self, ctx: &Context) -> bool {
+        if let Some((_, lanes)) = self.lanes(ctx) {
+            return !lanes.is_empty();
+        }
+        match self.value(ctx) {
+            Some(PayloadValue::Struct { fields, .. }) => {
+                fields.iter().all(|field| field.value.is_folded_part(ctx))
+            }
+            Some(PayloadValue::PopArray { elements, .. }) => {
+                elements.iter().all(|element| element.is_folded_part(ctx))
+            }
+            _ => false,
         }
     }
 }
@@ -685,6 +802,18 @@ pub fn nested(ctx: &Context, value: PayloadValue) -> std::result::Result<ParamKe
     Ok(constant(ctx, ty, value))
 }
 
+/// The constant `key` typed by its value alone ([`constant_of`]).
+///
+/// # Errors
+///
+/// An expression, and a constant that names a parameter.
+pub fn self_typed(ctx: &Context, key: ParamKey) -> std::result::Result<ParamKey, ParamError> {
+    match key.value(ctx) {
+        Some(value) => constant_of(ctx, value.clone()),
+        None => Err(ParamError::NotConstant(spelled_param(ctx, key))),
+    }
+}
+
 /// The constant `key` as an aggregate holds it ([`nested`]). `None` for a key
 /// that is no constant.
 pub fn nested_key(ctx: &Context, key: ParamKey) -> Option<ParamKey> {
@@ -700,8 +829,8 @@ pub fn nested_type(ctx: &Context, ty: TypeHandle) -> ParamKey {
 /// ([`is_elaborated_parametric`](crate::kgen::utils::is_elaborated_parametric)).
 pub fn is_symbolic(ctx: &Context, value: &PayloadValue, keyed: bool) -> bool {
     let symbolic = |key: ParamKey| {
-        key.value(ctx)
-            .is_none_or(|value| is_symbolic(ctx, value, keyed))
+        !key.is_constant(ctx)
+            || (key.value(ctx)).is_some_and(|value| is_symbolic(ctx, value, keyed))
     };
     let own = match value {
         PayloadValue::Type(ty) => parametric_in(ctx, *ty, keyed),
@@ -715,6 +844,11 @@ pub fn is_symbolic(ctx: &Context, value: &PayloadValue, keyed: bool) -> bool {
         _ => false,
     };
     own || value.held().into_iter().any(symbolic)
+}
+
+/// The constant `key` as a diagnostic spells its value.
+pub fn spelled_constant(ctx: &Context, key: ParamKey) -> String {
+    source(ctx, Held(key)).to_string()
 }
 
 /// `value` as a diagnostic spells it.
@@ -762,17 +896,22 @@ pub(super) fn held_origin(ctx: &Context, value: ParamKey) -> Option<ParamKey> {
 /// The constant `value` at the type `ty`. A `!kgen.simd` storage holds its
 /// vector's constants, a `!kgen.dtype` a dtype, and a builtin `ui8` its
 /// lane. Any other type leaves the value typed by itself.
+///
+/// # Errors
+///
+/// As [`self_typed`].
 pub fn typed_constant(
     ctx: &Context,
-    value: PayloadValue,
+    value: ParamKey,
     ty: TypeHandle,
 ) -> std::result::Result<ParamKey, ParamError> {
     let byte = || dyn_cast::<IntegerType>(ctx, ty).is_some_and(|ty| ty.width() == 8);
     let holds = domain::storage(ctx, ty).is_some() || isa::<DTypeType>(ctx, ty) || byte();
-    if holds && !is_symbolic(ctx, &value, false) {
-        return Ok(constant(ctx, ty, value));
+    let closed = |value| !is_symbolic(ctx, value, false);
+    if holds && value.value(ctx).is_some_and(closed) {
+        return Ok(value.retyped(ctx, ty));
     }
-    constant_of(ctx, value)
+    self_typed(ctx, value)
 }
 
 /// Whether the type `ty` of a parameter is parametric, a type a compile-time

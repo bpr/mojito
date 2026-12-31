@@ -49,9 +49,9 @@ pub enum FoldResult {
 }
 
 impl FoldResult {
-    /// The constant `value`, of the type of `result`.
-    pub fn constant(ctx: &Context, value: PayloadValue, result: Value) -> Self {
-        Self::Constant(ParamKey::constant(ctx, result.get_type(ctx), value))
+    /// The constant `value`, at the type of `result`.
+    pub fn constant(ctx: &Context, value: ParamKey, result: Value) -> Self {
+        Self::Constant(value.retyped(ctx, result.get_type(ctx)))
     }
 }
 
@@ -122,13 +122,13 @@ impl<'a> FoldAdaptor<'a> {
         self.types.type_decl_info()
     }
 
-    /// The value of the constant `value` holds, when it is one a fold reads.
-    pub fn constant<'c>(&self, ctx: &'c Context, value: Value) -> Option<&'c PayloadValue> {
-        (self.constants)(ctx, value)?.value(ctx)
+    /// The constant `value` holds, when it is one a fold reads.
+    pub fn constant(&self, ctx: &Context, value: Value) -> Option<ParamKey> {
+        (self.constants)(ctx, value)
     }
 
     /// `value` as a fold rule reads it.
-    pub fn operand<'c>(&self, ctx: &'c Context, value: Value) -> Operand<'c> {
+    pub fn operand(&self, ctx: &Context, value: Value) -> Operand {
         Operand {
             ty: value.get_type(ctx),
             constant: self.constant(ctx, value),
@@ -136,7 +136,7 @@ impl<'a> FoldAdaptor<'a> {
     }
 
     /// Each of `values`, every one a constant.
-    pub fn constants<'c>(&self, ctx: &'c Context, values: &[Value]) -> Option<Vec<Operand<'c>>> {
+    pub fn constants(&self, ctx: &Context, values: &[Value]) -> Option<Vec<Operand>> {
         values
             .iter()
             .map(|value| {
@@ -185,11 +185,11 @@ pub fn fold(ctx: &Context, op: Ptr<Operation>, adaptor: &FoldAdaptor<'_>) -> Opt
 }
 
 /// The constant a `kgen.param_constant` defining `value` is, when it is one
-/// a fold reads ([`PayloadValue::is_folded`]).
+/// a fold reads ([`ParamKey::is_folded`]).
 pub fn defining_constant(ctx: &Context, value: Value) -> Option<ParamKey> {
     let constant = defined_by::<ParamConstantOp>(ctx, value)?.constant(ctx)?;
     let attr = constant.folded(ctx)?;
-    attr.value(ctx)?.is_folded(ctx).then_some(attr)
+    attr.is_folded(ctx).then_some(attr)
 }
 
 /// The `T` defining `value`, if one does.
@@ -215,11 +215,9 @@ pub fn materialize_constant(
         Some(PayloadValue::Tuple(values)) if values.len() == elements.len() => elements
             .iter()
             .zip(values)
-            .map(|(element, value)| {
-                let value = value.value(ctx)?.clone();
-                Some(ParamKey::constant(ctx, *element, value))
-            })
-            .collect::<Option<Vec<_>>>(),
+            .map(|(element, value)| value.retyped(ctx, *element))
+            .collect::<Vec<_>>()
+            .into(),
         _ => None,
     };
     if let Some(parts) = parts {

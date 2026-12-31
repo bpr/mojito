@@ -26,7 +26,6 @@ use crate::fold::FoldAdaptor;
 use crate::kgen::call::{CallOp, CallParamOp, FuncSymbolAttr, RaiseEdgeInterface};
 use crate::kgen::constant::ParamConstantOp;
 use crate::kgen::module::KgenModule;
-use crate::kgen::param::ParamKey;
 use crate::lifecycle_rules::initializer_arguments;
 use crate::mojito::lifecycle::ValueCopyOp;
 use crate::mojito::memory::reference_depth;
@@ -124,7 +123,7 @@ pub fn construct(
     let mut operands = call_arguments(ctx, call);
     let made = match construction {
         InitializerConstruction::Zero(zero) => {
-            let zero = ParamKey::constant(ctx, ty, zero);
+            let zero = zero.retyped(ctx, ty);
             ParamConstantOp::new(ctx, zero.into(), ty).get_operation()
         }
         InitializerConstruction::Call {

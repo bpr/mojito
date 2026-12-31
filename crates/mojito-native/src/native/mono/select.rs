@@ -4,7 +4,7 @@
 use super::*;
 use mojito_dialect::kgen::constant::Constant;
 use mojito_dialect::kgen::param::string::fold_data_to_str;
-use mojito_dialect::kgen::param::value::spelled_value;
+use mojito_dialect::kgen::param::value::{nested, spelled_value};
 
 impl Specializer<'_> {
     /// The text of a failed assertion's `message` at the instance, as upstream
@@ -45,6 +45,10 @@ impl Specializer<'_> {
 fn message_text(ctx: &Context, value: &PayloadValue) -> Option<String> {
     match value {
         PayloadValue::Str(text) | PayloadValue::KgenString(text) => Some(text.clone()),
-        view => fold_data_to_str(ctx, view, &PayloadValue::List(Vec::new())).ok(),
+        view => {
+            let [view, rest] =
+                [view.clone(), PayloadValue::List(Vec::new())].map(|value| nested(ctx, value).ok());
+            fold_data_to_str(ctx, view?, rest?).ok()
+        }
     }
 }

@@ -396,7 +396,7 @@ pub(super) fn bind_value(
 ) -> Result<(), String> {
     // A closed application keys the instance unevaluated
     // ([`closed_argument`]).
-    let binding = (value.value(ctx).is_some() || symbolic::is_closed_residual(ctx, value))
+    let binding = (value.is_constant(ctx) || symbolic::is_closed_residual(ctx, value))
         .then(|| elaborated_argument(ctx, value))
         .flatten()
         .ok_or_else(|| format!("solution for `{}` is not constant", binder.name))?;
@@ -452,7 +452,7 @@ fn bind_mutability_args(
             if !bindings.values.contains_key(&binder) && !bindings.removed.contains(&binder) {
                 bindings.removed.push(binder);
             }
-        } else if value.value(ctx).is_some()
+        } else if value.is_constant(ctx)
             && let Some(binding) = elaborated_argument(ctx, *value)
         {
             bindings.values.insert(binder, binding);

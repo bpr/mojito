@@ -17,8 +17,9 @@ use mojito_ast::lang_items::LangItem;
 use mojito_symbol::symbol::struct_template;
 
 use crate::kgen::module::KgenModule;
+use crate::kgen::param::ParamKey;
 use crate::kgen::param::domain::{is_struct, known, spelled_type, vector};
-use crate::kgen::param::value::PayloadValue;
+use crate::kgen::param::value::{PayloadValue, constant};
 use crate::kgen::types::{NoneType, ParamType};
 use crate::kgen::utils::{function, is_parametric};
 use crate::lit::structs::StructDeclOp;
@@ -30,7 +31,7 @@ use crate::types::{dyn_cast, isa};
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum InitializerConstruction {
     /// A scalar's zero value.
-    Zero(PayloadValue),
+    Zero(ParamKey),
     /// A call of the member `initializer` of the struct `ty` on the call's
     /// operands, `ty`'s arguments passed
     /// ([`crate::lifecycle_rules::initializer_arguments`]).
@@ -131,16 +132,16 @@ fn declaration(ctx: &Context, ty: TypeHandle, module: &KgenModule) -> Option<Str
 }
 
 /// The zero of `ty`, when it is a scalar default-constructed as a constant.
-fn zero(ctx: &Context, ty: TypeHandle) -> Option<PayloadValue> {
+fn zero(ctx: &Context, ty: TypeHandle) -> Option<ParamKey> {
     if is_struct(ctx, ty, LangItem::Bool) {
-        return Some(PayloadValue::Bool(false));
+        return Some(ParamKey::boolean(ctx, false));
     }
     if isa::<NoneType>(ctx, ty) {
-        return Some(PayloadValue::None);
+        return Some(constant(ctx, ty, PayloadValue::None));
     }
     match known(ctx, &vector(ctx, ty)?)? {
-        (Dtype::Int | Dtype::UInt, 1) => Some(PayloadValue::Int(0)),
-        (Dtype::Float64, 1) => Some(PayloadValue::Float(0.0f64.to_bits())),
+        (Dtype::Int | Dtype::UInt, 1) => Some(ParamKey::int(ctx, 0)),
+        (Dtype::Float64, 1) => Some(ParamKey::float64(ctx, 0.0)),
         _ => None,
     }
 }

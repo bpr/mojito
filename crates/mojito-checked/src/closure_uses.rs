@@ -1064,7 +1064,7 @@ fn binder_uses(
                         PayloadTyArg::Ty(ty) => types.push(AstType(*ty)),
                         PayloadTyArg::Val(key) => match as_type(ctx, *key) {
                             Some(ty) => types.push(AstType(ty)),
-                            None if key.value(ctx).is_some() => {}
+                            None if key.is_constant(ctx) => {}
                             None => exprs.push(*key),
                         },
                         PayloadTyArg::Origin(_) => origins.extend(named_in(ctx, argument)),

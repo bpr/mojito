@@ -26,6 +26,7 @@ use crate::kgen::param::attrs::{
     CastFromBuiltinAttr, CastToBuiltinAttr, ParamIndexRefAttr, SIMDSplatAttr,
 };
 use crate::kgen::param::error::ParamError;
+use crate::kgen::param::lane::CtLane;
 use crate::kgen::param::param_op::ParamOp;
 use crate::kgen::param::target::{CompileTimeDefines, LayoutQuery, with_compile_time_defines};
 use crate::kgen::param::type_value::{ReflectionQuery, TypeNameForm};
@@ -461,7 +462,7 @@ fn comparisons_and_reductions() {
     let types = [named_types::int(ctx), plain(ctx, "Box")];
     let types = types.map(|ty| held(ctx, PayloadValue::Type(ty)));
     table.operators("a type", &COMPARISONS, &types);
-    let dtypes = [Dtype::Int, Dtype::Float32].map(|it| held(ctx, domain::dtype_constant(ctx, it)));
+    let dtypes = [Dtype::Int, Dtype::Float32].map(|it| domain::dtype_constant(ctx, it));
     table.operators("DType", &COMPARISONS, &dtypes);
     for (at, ty) in vectors(ctx).into_iter().enumerate() {
         let title = format!("{} and its storage", source(ctx, ty));
@@ -485,7 +486,7 @@ fn comparisons_and_reductions() {
     let mask = |value: &[bool]| {
         let lanes = value.iter().map(|lane| PayloadLane::Bool(*lane)).collect();
         let ty = storage(ctx, Dtype::Bool, value.len() as i64);
-        value::typed_constant(ctx, self::lanes(Dtype::Bool, lanes), ty).expect("a mask")
+        value::typed_constant(ctx, held(ctx, self::lanes(Dtype::Bool, lanes)), ty).expect("a mask")
     };
     let masks = [
         mask(&[true]),
@@ -562,20 +563,21 @@ fn constant_folds() {
         [uint8.clone(), uint8],
         [float32(&[2.5, 1.0]), float32(&[2.5, f64::NAN])],
         [mask.clone(), mask],
-        [
-            domain::dtype_constant(ctx, Dtype::Int),
-            domain::dtype_constant(ctx, Dtype::Float32),
-        ],
+        [Dtype::Int, Dtype::Float32].map(|dtype| {
+            let dtype = domain::dtype_constant(ctx, dtype);
+            dtype.value(ctx).expect("a constant").clone()
+        }),
         [PayloadValue::Int(1), PayloadValue::Str("a".into())],
         [PayloadValue::None, PayloadValue::None],
     ];
-    let shown = |fold: Result<PayloadValue, ParamError>| match fold {
-        Ok(value) => value::spelled_value(ctx, &value),
+    let shown = |fold: Result<ParamKey, ParamError>| match fold {
+        Ok(value) => value::spelled_constant(ctx, value),
         Err(error) => format!("error: {error}"),
     };
     let mut text = String::new();
-    for [left, right] in &pairs {
-        let [l, r] = [left, right].map(|value| value::spelled_value(ctx, value));
+    for pair in pairs {
+        let [left, right] = pair.map(|value| held(ctx, value));
+        let [l, r] = [left, right].map(|value| value::spelled_constant(ctx, value));
         writeln!(text, "# {l} and {r}").expect("writes");
         for infix in [
             InfixOp::Add,
@@ -604,13 +606,14 @@ fn constant_folds() {
             let folded = shown(scalar::fold_lane_compare(ctx, compare, left, right));
             writeln!(text, "lanes {} = {folded}", compare.name()).expect("writes");
         }
-        writeln!(text, "neg = {}", shown(scalar::fold_neg(left))).expect("writes");
-        writeln!(text, "invert = {}", shown(scalar::fold_invert(left))).expect("writes");
+        writeln!(text, "neg = {}", shown(scalar::fold_neg(ctx, left))).expect("writes");
+        writeln!(text, "invert = {}", shown(scalar::fold_invert(ctx, left))).expect("writes");
         for (name, reduction) in [
             ("simd_reduce_and", SimdReduction::And),
             ("simd_reduce_or", SimdReduction::Or),
         ] {
-            let folded = scalar::fold_mask_reduction(reduction, left).map(PayloadValue::Bool);
+            let folded = scalar::fold_mask_reduction(ctx, reduction, left)
+                .map(|holds| ParamKey::boolean(ctx, holds));
             writeln!(text, "{name} = {}", shown(folded)).expect("writes");
         }
         text.push('\n');
@@ -878,7 +881,10 @@ fn casts_and_rebinds() {
     let raw = param(ctx, 0, "raw", storage(ctx, Dtype::Float32, 1));
     let half = value::typed_constant(
         ctx,
-        lanes(Dtype::Float32, vec![PayloadLane::Float(2.5f64.to_bits())]),
+        held(
+            ctx,
+            lanes(Dtype::Float32, vec![PayloadLane::Float(2.5f64.to_bits())]),
+        ),
         storage(ctx, Dtype::Float32, 1),
     );
     let n = param(ctx, 1, "n", named_types::int(ctx));
@@ -950,9 +956,8 @@ fn propositions_and_queries() {
     let mut table = Table::new(ctx);
     table.section("identity");
     let values = values(ctx);
-    let dtype = domain::dtype_constant(ctx, Dtype::Int);
-    let typed = value::constant(ctx, DTypeType::get(ctx).into(), dtype.clone());
-    let named = held(ctx, dtype);
+    let named = domain::dtype_constant(ctx, Dtype::Int);
+    let typed = named.retyped(ctx, DTypeType::get(ctx).into());
     let renamed = param(ctx, 0, "m", named_types::int(ctx));
     for (left, right) in [
         (values[0], values[0]),
@@ -1101,7 +1106,7 @@ fn elements_and_selections() {
         held(ctx, PayloadValue::Index(1)),
         held(ctx, literal(1)),
         held(ctx, PayloadValue::Bool(true)),
-        held(ctx, domain::length_constant(ctx, 1)),
+        domain::length_constant(ctx, 1),
         n,
         tabulate_index(ctx),
         width,
@@ -1319,4 +1324,47 @@ fn domains() {
         .expect("writes");
     }
     expect_file!["folds/domains.txt"].assert_eq(&text);
+}
+
+/// A constant answers that it is one, whatever types it, and an expression
+/// that it is none.
+#[test]
+fn a_constant_says_it_is_one() {
+    let ctx = &registered_context();
+    let int_type = named_types::int(ctx);
+    let n = param(ctx, 0, "n", int_type);
+    let one = int(ctx, 1);
+    let stored = one.retyped(ctx, storage(ctx, Dtype::Int, 1));
+    let mask = ParamKey::vector(ctx, Dtype::Bool, &vec![CtLane::Bool(true); 4]);
+    let sum = infix(ctx, InfixOp::Add, n, one);
+    for (key, constant) in [
+        (one, true),
+        (stored, true),
+        (mask, true),
+        (n, false),
+        (sum, false),
+    ] {
+        assert_eq!(key.is_constant(ctx), constant, "{}", source(ctx, key));
+    }
+}
+
+/// A fold reads its operands' values whatever types them, and its result has
+/// the type its value has alone.
+#[test]
+fn a_fold_types_its_result_by_the_value() {
+    let ctx = &registered_context();
+    let int_type = named_types::int(ctx);
+    let raw = |value| int(ctx, value).retyped(ctx, storage(ctx, Dtype::Int, 1));
+    for operands in [[int(ctx, 2), int(ctx, 3)], [raw(2), raw(3)]] {
+        let [left, right] = operands;
+        let sum = scalar::fold_infix(ctx, InfixOp::Add, left, right);
+        assert_eq!(sum, Ok(ParamKey::int(ctx, 5)));
+        assert_eq!(scalar::fold_neg(ctx, left), Ok(ParamKey::int(ctx, -2)));
+        let below = scalar::fold_infix(ctx, InfixOp::Lt, left, right);
+        assert_eq!(below, Ok(ParamKey::boolean(ctx, true)));
+    }
+    let lanes = |value| ParamKey::vector(ctx, Dtype::Int32, &vec![CtLane::Int(value); 2]);
+    let product = scalar::fold_infix(ctx, InfixOp::Mul, lanes(2), lanes(3));
+    assert_eq!(product, Ok(lanes(6)));
+    assert_eq!(ParamKey::int(ctx, 5).ty(ctx), int_type);
 }

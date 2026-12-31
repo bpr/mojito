@@ -70,7 +70,7 @@ pub fn instance_symbol(ctx: &Context, template: &str, arguments: &[PayloadTyArg]
 pub fn member_table_name(ctx: &Context, ty: TypeHandle) -> Option<String> {
     let applied = dyn_cast::<lit::StructType>(ctx, ty)?;
     if let Some((LiteralKind::String, text)) = literal_slot(ctx, ty)
-        && text.value(ctx).is_some()
+        && text.is_constant(ctx)
     {
         return Some(instance_symbol(ctx, &applied.symbol, &applied.args));
     }

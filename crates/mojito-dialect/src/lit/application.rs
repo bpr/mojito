@@ -24,9 +24,8 @@ use crate::kgen::param::domain::{
 use crate::kgen::param::error::ParamError;
 use crate::kgen::param::list::{known_types, lane_count};
 use crate::kgen::param::operator::closed_value;
-use crate::kgen::param::scalar::integer_value;
 use crate::kgen::param::struct_value::field;
-use crate::kgen::param::value::{PayloadValue, constant, constant_of, spelled_value};
+use crate::kgen::param::value::{PayloadValue, constant_of, spelled_value};
 use crate::kgen::param::{ParamKey, PayloadNode};
 use crate::kgen::parameter_replacer::is_pack_value;
 use crate::kgen::types::{SimdDtypeSlot, SimdWidthSlot};
@@ -168,10 +167,7 @@ pub fn width_key(ctx: &Context, width: &SimdWidthSlot) -> ParamKey {
 /// [`address_space_slot`].
 pub fn address_space_key(ctx: &Context, space: &PayloadAddressSpace) -> ParamKey {
     match space {
-        PayloadAddressSpace::Known(known) => {
-            let ty = named_types::address_space(ctx);
-            constant(ctx, ty, address_space_constant(ctx, *known))
-        }
+        PayloadAddressSpace::Known(known) => address_space_constant(ctx, *known),
         PayloadAddressSpace::Expr(space) => *space,
     }
 }
@@ -234,7 +230,7 @@ pub fn address_space_slot(
 /// The integer a closed count is.
 pub fn known_count(ctx: &Context, count: ParamKey) -> Option<i64> {
     let closed = closed_value(ctx, count)?;
-    integer_value(closed.value(ctx)?)?.to_i64()
+    closed.as_integer(ctx)?.to_i64()
 }
 
 /// The arguments of `SIMD[dtype, length]`, each known slot the constant its
@@ -243,7 +239,7 @@ fn vector_arguments(ctx: &Context, args: &[PayloadTyArg]) -> Option<Vec<PayloadT
     let [PayloadTyArg::Val(dtype), PayloadTyArg::Val(length)] = args else {
         return None;
     };
-    let symbolic = dtype.value(ctx).is_none();
+    let symbolic = !dtype.is_constant(ctx);
     if symbolic && !is_struct(ctx, dtype.ty(ctx), LangItem::DType) {
         return None;
     }
@@ -338,16 +334,12 @@ fn pointer_at(
 
 /// The `DType` value `dtype` is.
 fn known_dtype(ctx: &Context, dtype: Dtype) -> ParamKey {
-    constant(ctx, named_types::dtype(ctx), dtype_constant(ctx, dtype))
+    dtype_constant(ctx, dtype)
 }
 
 /// The `SIMDLength` value of `lanes` lanes.
 fn known_length(ctx: &Context, lanes: i64) -> ParamKey {
-    constant(
-        ctx,
-        named_types::simd_length(ctx),
-        length_constant(ctx, lanes),
-    )
+    length_constant(ctx, lanes)
 }
 
 #[cfg(test)]

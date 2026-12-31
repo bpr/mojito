@@ -41,10 +41,11 @@ use pliron::value::{DefiningEntity, Value};
 
 use mojito_common::token::{SourceSpan, Span};
 
+use crate::kgen::param::ParamKey;
 use crate::kgen::param::value::{PayloadValue, constant};
 use crate::kgen::pog::OptionalNumber;
 use crate::kgen::types::StringType;
-use crate::mojito::{IndexType, SpanAttr, UniquedLocAttr};
+use crate::mojito::{IndexType, MetaTupleType, SpanAttr, UniquedLocAttr};
 
 /// The file a site in a compile-time application reports, upstream's
 /// answer in a parameter context, beside its zero line and column.
@@ -84,14 +85,15 @@ impl SourcePoint {
     }
 
     /// The `(line, column, file)` constant a `kgen.source_loc` folds to.
-    pub fn payload(self, ctx: &Context) -> PayloadValue {
-        let index = |value| constant(ctx, IndexType::get(ctx).into(), PayloadValue::Index(value));
-        let file = PayloadValue::KgenString(self.file);
-        PayloadValue::Tuple(vec![
-            index(self.line),
-            index(self.column),
-            constant(ctx, StringType::get(ctx).into(), file),
-        ])
+    pub fn payload(self, ctx: &Context) -> ParamKey {
+        let (index, string) = (IndexType::get(ctx).into(), StringType::get(ctx).into());
+        let values = vec![
+            ParamKey::index(ctx, self.line),
+            ParamKey::index(ctx, self.column),
+            constant(ctx, string, PayloadValue::KgenString(self.file)),
+        ];
+        let ty = MetaTupleType::get(ctx, vec![index, index, string]).into();
+        constant(ctx, ty, PayloadValue::Tuple(values))
     }
 }
 

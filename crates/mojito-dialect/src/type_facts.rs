@@ -38,7 +38,7 @@ use crate::kgen::param::list::known_types;
 use crate::kgen::param::order::{
     same, same_lowered, same_lowered_param, same_origin, same_type, same_value,
 };
-use crate::kgen::param::value::{PayloadLane, PayloadValue, origin_value};
+use crate::kgen::param::value::{PayloadLane, PayloadValue, nested_type, origin_value};
 use crate::kgen::param::{ParamKey, PayloadBinder};
 use crate::kgen::parameter_evaluator::parameter_references;
 use crate::kgen::parameter_replacer::{ParameterReplacer, Replaced, Replacing};
@@ -553,7 +553,7 @@ pub fn residual_arguments_conflict(ctx: &Context, found: TypeHandle, expected: T
                 }
                 (PayloadTyArg::Val(left), PayloadTyArg::Val(right)) => {
                     let judged =
-                        |key: ParamKey| key.value(ctx).is_none() && !over_type_pattern(ctx, key);
+                        |key: ParamKey| !key.is_constant(ctx) && !over_type_pattern(ctx, key);
                     judged(*left)
                         && judged(*right)
                         && !same_lowered_param(ctx, *left, *right)
@@ -581,7 +581,7 @@ pub fn contains_type_param(ctx: &Context, ty: TypeHandle) -> bool {
             // method's signature) is an ABI slot the instance binds.
             PayloadTyArg::Val(key) => match as_type(ctx, *key) {
                 Some(held) => contains_type_param(ctx, held),
-                None => key.value(ctx).is_none(),
+                None => !key.is_constant(ctx),
             },
             PayloadTyArg::Origin(_) => false,
         });
@@ -1404,22 +1404,22 @@ fn arguments_compatible(ctx: &Context, found: ParamKey, expected: ParamKey) -> b
         });
     }
     let spelled = |key: ParamKey| {
-        let open = || open_type(ctx, key).map(PayloadValue::Type);
-        key.value(ctx).cloned().or_else(open)
+        let open = || open_type(ctx, key).map(|ty| nested_type(ctx, ty));
+        Some(key).filter(|key| key.is_constant(ctx)).or_else(open)
     };
     match (spelled(found), spelled(expected)) {
-        (Some(found), Some(expected)) => values_compatible(ctx, &found, &expected),
+        (Some(found), Some(expected)) => values_compatible(ctx, found, expected),
         _ => same_lowered_param(ctx, found, expected),
     }
 }
 
-fn values_compatible(ctx: &Context, found: &PayloadValue, expected: &PayloadValue) -> bool {
-    match (found, expected) {
-        (PayloadValue::Type(found), PayloadValue::Type(expected)) => {
+fn values_compatible(ctx: &Context, found: ParamKey, expected: ParamKey) -> bool {
+    match (found.value(ctx), expected.value(ctx)) {
+        (Some(PayloadValue::Type(found)), Some(PayloadValue::Type(expected))) => {
             types_compatible(ctx, *found, *expected)
         }
-        (PayloadValue::Tuple(found), PayloadValue::Tuple(expected))
-        | (PayloadValue::List(found), PayloadValue::List(expected)) => {
+        (Some(PayloadValue::Tuple(found)), Some(PayloadValue::Tuple(expected)))
+        | (Some(PayloadValue::List(found)), Some(PayloadValue::List(expected))) => {
             every_pair(found, expected, |found, expected| {
                 arguments_compatible(ctx, *found, *expected)
             })

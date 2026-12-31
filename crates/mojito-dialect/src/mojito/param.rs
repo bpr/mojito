@@ -73,11 +73,7 @@ impl ParamNodeAttr {
 impl Verify for ParamNodeAttr {
     fn verify(&self, ctx: &Context) -> pliron::result::Result<()> {
         let PayloadNode::Constant(value) = self.node(ctx);
-        match value
-            .held()
-            .into_iter()
-            .find(|held| held.value(ctx).is_none())
-        {
+        match value.held().into_iter().find(|held| !held.is_constant(ctx)) {
             Some(open) => input_err_noloc!(
                 "a constant holds `{}`, which is no constant",
                 spelled_param(ctx, open)
@@ -102,6 +98,10 @@ impl ParameterAttr for ParamNodeAttr {
 
     fn retyped(&self, ctx: &Context, ty: TypeHandle) -> ParamKey {
         Self::get(ctx, ty, self.node(ctx).clone())
+    }
+
+    fn is_constant(&self) -> bool {
+        true
     }
 
     fn is_closed(&self, _: &Context) -> bool {

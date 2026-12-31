@@ -20,6 +20,7 @@ use mojito_ast::lang_items::LangItem;
 use crate::call_contract::{CalleeResults, CalleeSignature};
 use crate::kgen::declared_params::DeclaredParams;
 use crate::kgen::module::Callee;
+use crate::kgen::param::ParamKey;
 use crate::kgen::param::domain::{
     LiteralKind, declared_struct, held_vector, int_literal_slot, is_bool_or_i1, is_host_scalar,
     is_struct, known, known_dtype, literal_slot, storage, vector as simd_vector,
@@ -27,10 +28,11 @@ use crate::kgen::param::domain::{
 use crate::kgen::param::lane::CtLane;
 use crate::kgen::param::order::same_type;
 use crate::kgen::param::scalar::{
-    converted_lanes, fold_infix, fold_invert, fold_neg, host_scalar, lanes_constant,
-    unary_constant, vector,
+    converted_lanes, fold_infix, fold_invert, fold_neg, lanes_constant, unary_constant,
 };
-use crate::kgen::param::value::{PayloadValue, PayloadValueField, nested};
+use crate::kgen::param::value::{
+    PayloadValue, PayloadValueField, ScalarValue, constant_of, nested_key,
+};
 use crate::kgen::types::{FuncType, GeneratorType};
 use crate::library_names::MLIR_VALUE_FIELD;
 use crate::lit::type_decl_info::TypeDeclInfo;
@@ -43,19 +45,18 @@ use crate::pop::types::{ArraySizeSlot, ArrayType};
 use crate::type_facts::{erase_origins, held_alike};
 use crate::types::{dyn_cast, isa};
 
-/// An operand as a fold reads it: its type, and the value of the constant
-/// attribute it holds.
-#[derive(Debug, Clone)]
-pub struct Operand<'c> {
+/// An operand as a fold reads it: its type, and the constant attribute it holds.
+#[derive(Debug, Clone, Copy)]
+pub struct Operand {
     pub ty: TypeHandle,
-    /// A value [`PayloadValue::is_folded`] admits.
-    pub constant: Option<&'c PayloadValue>,
+    /// A constant [`ParamKey::is_folded`] admits.
+    pub constant: Option<ParamKey>,
 }
 
-impl<'c> Operand<'c> {
-    /// The value of the constant, when its kind is the one the type names.
-    fn value(&self, ctx: &Context) -> Option<&'c PayloadValue> {
-        self.constant.filter(|value| holds(ctx, self.ty, value))
+impl Operand {
+    /// The constant, when its kind is the one the type names.
+    fn value(&self, ctx: &Context) -> Option<ParamKey> {
+        self.constant.filter(|value| holds(ctx, self.ty, *value))
     }
 }
 
@@ -76,12 +77,12 @@ pub fn binary(
     op: InfixOp,
     (left, right): (&Operand, &Operand),
     dest: TypeHandle,
-) -> Option<PayloadValue> {
+) -> Option<ParamKey> {
     let (left, right) = (left.value(ctx)?, right.value(ctx)?);
-    let value = if is_numeric_literal(left) && is_numeric_literal(right) {
+    let value = if is_numeric_literal(ctx, left) && is_numeric_literal(ctx, right) {
         fold_infix(ctx, op, left, right).ok()?
     } else {
-        binary_constant(op, left, right)?
+        binary_constant(ctx, op, left, right)?
     };
     held_value(ctx, value, dest)
 }
@@ -98,23 +99,25 @@ pub fn binary_operand(
     (left, right): (&Operand, &Operand),
     dest: TypeHandle,
 ) -> Option<Side> {
-    let zero = |operand: &Operand| operand.constant.is_some_and(integer_zero);
+    let zero = |operand: &Operand| {
+        operand
+            .constant
+            .is_some_and(|constant| integer_zero(ctx, constant))
+    };
     let side = match op {
         InfixOp::Eq | InfixOp::Ne => {
             let kept = CtLane::Bool(op == InfixOp::Eq);
             let (Dtype::Bool, width) = known(ctx, &storage(ctx, right.ty)?)? else {
                 return None;
             };
-            match right.constant? {
-                PayloadValue::Simd { dtype, lanes }
-                    if dtype.0 == Dtype::Bool
-                        && usize::try_from(width) == Ok(lanes.len())
-                        && lanes.iter().all(|lane| lane.lane() == kept) =>
-                {
-                    Side::Left
-                }
-                _ => return None,
+            let (dtype, lanes) = right.constant?.as_vector(ctx)?;
+            if dtype != Dtype::Bool
+                || usize::try_from(width) != Ok(lanes.len())
+                || lanes.iter().any(|lane| *lane != kept)
+            {
+                return None;
             }
+            Side::Left
         }
         InfixOp::Add | InfixOp::Sub if zero(right) => Side::Left,
         InfixOp::Add if zero(left) => Side::Right,
@@ -139,7 +142,7 @@ pub fn self_comparison(
     op: InfixOp,
     operand: TypeHandle,
     dest: TypeHandle,
-) -> Option<PayloadValue> {
+) -> Option<ParamKey> {
     let holds = match op {
         InfixOp::Eq | InfixOp::Le | InfixOp::Ge => true,
         InfixOp::Ne | InfixOp::Lt | InfixOp::Gt => false,
@@ -154,30 +157,25 @@ pub fn self_comparison(
         return None;
     }
     let value = if is_struct(ctx, dest, LangItem::Bool) {
-        PayloadValue::Bool(holds)
+        ParamKey::boolean(ctx, holds)
     } else {
         let (Dtype::Bool, width) = known_lanes(ctx, dest)? else {
             return None;
         };
         let lanes = vec![CtLane::Bool(holds); usize::try_from(width).ok()?];
-        vector(Dtype::Bool, &lanes)
+        ParamKey::vector(ctx, Dtype::Bool, &lanes)
     };
     held_value(ctx, value, dest)
 }
 
 /// The constant a built-in unary `op` over a constant is.
-pub fn unary(
-    ctx: &Context,
-    op: PrefixOp,
-    operand: &Operand,
-    dest: TypeHandle,
-) -> Option<PayloadValue> {
+pub fn unary(ctx: &Context, op: PrefixOp, operand: &Operand, dest: TypeHandle) -> Option<ParamKey> {
     let value = operand.value(ctx)?;
     let folded = match op {
-        _ if !is_numeric_literal(value) => unary_constant(op, value)?,
-        PrefixOp::Neg => fold_neg(value).ok()?,
-        PrefixOp::Invert => fold_invert(value).ok()?,
-        PrefixOp::Pos => value.clone(),
+        _ if !is_numeric_literal(ctx, value) => unary_constant(ctx, op, value)?,
+        PrefixOp::Neg => fold_neg(ctx, value).ok()?,
+        PrefixOp::Invert => fold_invert(ctx, value).ok()?,
+        PrefixOp::Pos => value,
         PrefixOp::Not => return None,
     };
     held_value(ctx, folded, dest)
@@ -195,14 +193,15 @@ pub fn literal_materialize(
     ctx: &Context,
     literal: &Operand,
     target: TypeHandle,
-) -> Option<PayloadValue> {
-    let literal = match literal.value(ctx)? {
+) -> Option<ParamKey> {
+    let literal = match literal.value(ctx)?.value(ctx)? {
         PayloadValue::IntLiteral(digits) => PayloadValue::PopIntLiteral(digits.clone()),
         PayloadValue::FloatLiteral(text) => PayloadValue::PopFloatLiteral(text.clone()),
         _ => return None,
     };
+    let literal = constant_of(ctx, literal).ok()?;
     let (dtype, width) = known(ctx, &storage(ctx, target)?)?;
-    let value = (width > 0).then(|| converted_lanes(&literal, dtype, width));
+    let value = (width > 0).then(|| converted_lanes(ctx, literal, dtype, width));
     held_value(ctx, value.flatten()?, target)
 }
 
@@ -214,20 +213,20 @@ pub fn simd_splat(
     (dtype, width): (Dtype, i64),
     element: &Operand,
     dest: TypeHandle,
-) -> Option<PayloadValue> {
+) -> Option<ParamKey> {
     let width = usize::try_from(width).ok().filter(|width| *width > 0)?;
     let element_dtype = if is_bool_or_i1(ctx, element.ty) {
         Dtype::Bool
     } else {
         known_dtype(ctx, &storage(ctx, element.ty)?)?
     };
-    let (_, lanes) = element.value(ctx)?.lanes()?;
+    let (_, lanes) = element.value(ctx)?.lanes(ctx)?;
     let [lane] = lanes.as_slice() else {
         return None;
     };
     let lane = splat_lane(element_dtype, dtype, lane.lane()).ok()?;
     let lanes = vec![CtLane::of_lane(lane); width];
-    held_value(ctx, vector(dtype, &lanes), dest)
+    held_value(ctx, ParamKey::vector(ctx, dtype, &lanes), dest)
 }
 
 /// The lane at a constant `position` of a constant `vector`, upstream's
@@ -237,14 +236,15 @@ pub fn simd_extract(
     ctx: &Context,
     (vector_operand, position): (&Operand, &Operand),
     dest: TypeHandle,
-) -> Option<PayloadValue> {
-    let (dtype, lanes) = vector_operand.value(ctx)?.lanes()?;
-    let (_, index) = position.value(ctx)?.lanes()?;
+) -> Option<ParamKey> {
+    let (dtype, lanes) = vector_operand.value(ctx)?.lanes(ctx)?;
+    let (_, index) = position.value(ctx)?.lanes(ctx)?;
     let [CtLane::Int(index)] = index.as_slice() else {
         return None;
     };
     let lane = lanes.get(usize::try_from(*index).ok()?)?;
-    held_value(ctx, vector(dtype, std::slice::from_ref(lane)), dest)
+    let lane = ParamKey::vector(ctx, dtype, std::slice::from_ref(lane));
+    held_value(ctx, lane, dest)
 }
 
 /// The constant a host integer cast into one integer lane of `dtype` is: it
@@ -255,20 +255,25 @@ pub fn simd_cast(
     value: &Operand,
     dtype: Dtype,
     dest: TypeHandle,
-) -> Option<PayloadValue> {
+) -> Option<ParamKey> {
     let value = value.value(ctx)?;
-    if !dtype.is_integral() || !matches!(value, PayloadValue::Int(_) | PayloadValue::UInt(_)) {
+    let integer = matches!(
+        value.as_scalar(ctx)?,
+        ScalarValue::Int(_) | ScalarValue::UInt(_)
+    );
+    if !dtype.is_integral() || !integer {
         return None;
     }
-    let (source, lanes) = value.lanes()?;
+    let (source, lanes) = value.lanes(ctx)?;
     let lane = cast_lane(source, dtype, lanes.first()?.lane());
-    held_value(ctx, vector(dtype, &[CtLane::of_lane(lane)]), dest)
+    let value = ParamKey::vector(ctx, dtype, &[CtLane::of_lane(lane)]);
+    held_value(ctx, value, dest)
 }
 
 /// The constant a copy of a constant is, where the copy is its operand
 /// ([`copy_forwards`]).
-pub fn copy(ctx: &Context, value: &Operand, dest: TypeHandle) -> Option<PayloadValue> {
-    held_value(ctx, value.value(ctx)?.clone(), dest)
+pub fn copy(ctx: &Context, value: &Operand, dest: TypeHandle) -> Option<ParamKey> {
+    held_value(ctx, value.value(ctx)?, dest)
 }
 
 /// Whether a copy or an unnamed move of a `value` into a `dest` is its
@@ -324,7 +329,7 @@ pub fn struct_create(
     fields: &[Operand],
     dest: TypeHandle,
     info: &TypeDeclInfo,
-) -> Option<PayloadValue> {
+) -> Option<ParamKey> {
     if fields.is_empty() {
         let (_, value) = literal_slot(ctx, dest)?;
         let value = match value.value(ctx)? {
@@ -332,11 +337,11 @@ pub fn struct_create(
             PayloadValue::PopFloatLiteral(text) => PayloadValue::FloatLiteral(text.clone()),
             _ => return None,
         };
-        return held_value(ctx, value, dest);
+        return held_value(ctx, constant_of(ctx, value).ok()?, dest);
     }
     if simd_vector(ctx, dest).is_some() {
         return match fields {
-            [storage] => held_value(ctx, storage.value(ctx)?.clone(), dest),
+            [storage] => held_value(ctx, storage.value(ctx)?, dest),
             _ => None,
         };
     }
@@ -354,11 +359,12 @@ pub fn struct_create(
         .map(|((name, _), operand)| {
             Some(PayloadValueField {
                 name: name.clone(),
-                value: nested(ctx, operand.value(ctx)?.clone()).ok()?,
+                value: nested_key(ctx, operand.value(ctx)?)?,
             })
         })
         .collect::<Option<Vec<_>>>()?;
-    held_value(ctx, PayloadValue::Struct { name, fields }, dest)
+    let value = constant_of(ctx, PayloadValue::Struct { name, fields });
+    held_value(ctx, value.ok()?, dest)
 }
 
 /// The constant the field `field` of a constant `base`, of the type `dest`, is:
@@ -373,17 +379,17 @@ pub fn field_get(
     field: &str,
     dest: TypeHandle,
     info: &TypeDeclInfo,
-) -> Option<PayloadValue> {
+) -> Option<ParamKey> {
     let storage = field == MLIR_VALUE_FIELD;
     let value = if storage && simd_vector(ctx, base.ty).is_some() {
-        base.value(ctx)?.clone()
+        base.value(ctx)?
     } else if storage && is_struct(ctx, base.ty, LangItem::Bool) {
-        let PayloadValue::Bool(value) = base.value(ctx)? else {
+        let ScalarValue::Bool(value) = base.value(ctx)?.as_scalar(ctx)? else {
             return None;
         };
-        vector(Dtype::Bool, &[CtLane::Bool(*value)])
+        ParamKey::vector(ctx, Dtype::Bool, &[CtLane::Bool(value)])
     } else if bits_value(ctx, dest, info) {
-        base.value(ctx)?.field(field)?.value(ctx)?.clone()
+        base.value(ctx)?.value(ctx)?.field(field)?
     } else {
         return None;
     };
@@ -399,15 +405,14 @@ pub fn array_get(
     index: i64,
     dest: TypeHandle,
     info: &TypeDeclInfo,
-) -> Option<PayloadValue> {
+) -> Option<ParamKey> {
     if !bits_value(ctx, dest, info) {
         return None;
     }
-    let PayloadValue::PopArray { elements, .. } = array.value(ctx)? else {
+    let PayloadValue::PopArray { elements, .. } = array.value(ctx)?.value(ctx)? else {
         return None;
     };
-    let element = elements.get(usize::try_from(index).ok()?)?;
-    held_value(ctx, element.value(ctx)?.clone(), dest)
+    held_value(ctx, *elements.get(usize::try_from(index).ok()?)?, dest)
 }
 
 /// The constant an array of the type `dest` created of constant `elements` is,
@@ -418,7 +423,7 @@ pub fn array_create(
     elements: &[Operand],
     dest: TypeHandle,
     info: &TypeDeclInfo,
-) -> Option<PayloadValue> {
+) -> Option<ParamKey> {
     let element = dyn_cast::<ArrayType>(ctx, dest)?.element;
     if !bits_value(ctx, element, info) {
         return None;
@@ -427,10 +432,10 @@ pub fn array_create(
         element,
         elements: elements
             .iter()
-            .map(|operand| nested(ctx, operand.value(ctx)?.clone()).ok())
+            .map(|operand| nested_key(ctx, operand.value(ctx)?))
             .collect::<Option<_>>()?,
     };
-    held_value(ctx, value, dest)
+    held_value(ctx, constant_of(ctx, value).ok()?, dest)
 }
 
 /// Whether a value of `ty` occupies no bytes, so a store of one writes
@@ -501,38 +506,48 @@ pub fn calls_directly(ctx: &Context, target: &Callee, callee: TypeHandle) -> boo
 /// A `!kgen.simd` register holds its vector's constants, an `Int`, `UInt`,
 /// or `Float64` lane is its host scalar, and a `Bool` placed in a one-lane
 /// mask is the mask's lane.
-fn held_value(ctx: &Context, value: PayloadValue, ty: TypeHandle) -> Option<PayloadValue> {
-    let value = match value {
-        PayloadValue::Simd { dtype, lanes } if is_host_scalar(ctx, ty) => {
-            let [lane] = lanes.as_slice() else {
-                return None;
-            };
-            host_scalar(dtype.0, &lane.lane())?
-        }
-        PayloadValue::Bool(value) if known_lanes(ctx, ty) == Some((Dtype::Bool, 1)) => {
-            vector(Dtype::Bool, &[CtLane::Bool(value)])
-        }
-        value => value,
+fn held_value(ctx: &Context, value: ParamKey, ty: TypeHandle) -> Option<ParamKey> {
+    let value = if let Some((dtype, lanes)) = value.as_vector(ctx)
+        && is_host_scalar(ctx, ty)
+    {
+        let [lane] = lanes.as_slice() else {
+            return None;
+        };
+        ParamKey::host_scalar(ctx, dtype, lane)?
+    } else if let Some(ScalarValue::Bool(value)) = value.as_scalar(ctx)
+        && known_lanes(ctx, ty) == Some((Dtype::Bool, 1))
+    {
+        ParamKey::vector(ctx, Dtype::Bool, &[CtLane::Bool(value)])
+    } else {
+        value
     };
-    holds(ctx, ty, &value).then_some(value)
+    holds(ctx, ty, value).then_some(value)
 }
 
 /// Whether `value`'s kind is the one the register type `ty` names. A
 /// `!kgen.simd` register holds its vector's constants.
-fn holds(ctx: &Context, ty: TypeHandle, value: &PayloadValue) -> bool {
+fn holds(ctx: &Context, ty: TypeHandle, value: ParamKey) -> bool {
+    let lanes = |dtype, width| known_lanes(ctx, ty) == Some((dtype, width));
+    if let Some(scalar) = value.as_scalar(ctx) {
+        return match scalar {
+            ScalarValue::Int(_) => lanes(Dtype::Int, 1),
+            ScalarValue::UInt(_) => lanes(Dtype::UInt, 1),
+            ScalarValue::Index(_) => isa::<IndexType>(ctx, ty),
+            ScalarValue::Float(_) => lanes(Dtype::Float64, 1),
+            ScalarValue::Bool(_) => is_bool_or_i1(ctx, ty),
+        };
+    }
+    if let Some((dtype, held)) = value.as_vector(ctx) {
+        return i64::try_from(held.len()).is_ok_and(|width| lanes(dtype, width));
+    }
+    let Some(value) = value.value(ctx) else {
+        return false;
+    };
     match value {
-        PayloadValue::Int(_) => known_lanes(ctx, ty) == Some((Dtype::Int, 1)),
-        PayloadValue::UInt(_) => known_lanes(ctx, ty) == Some((Dtype::UInt, 1)),
-        PayloadValue::Index(_) => isa::<IndexType>(ctx, ty),
-        PayloadValue::Float(_) => known_lanes(ctx, ty) == Some((Dtype::Float64, 1)),
-        PayloadValue::Bool(_) => is_bool_or_i1(ctx, ty),
         PayloadValue::IntLiteral(_) => int_literal_slot(ctx, ty).is_some(),
         PayloadValue::FloatLiteral(_) => {
             matches!(literal_slot(ctx, ty), Some((LiteralKind::Float, _)))
         }
-        PayloadValue::Simd { dtype, lanes } => known_lanes(ctx, ty).is_some_and(|(own, width)| {
-            own == dtype.0 && usize::try_from(width) == Ok(lanes.len())
-        }),
         // An instance's constant names the instance, its type the template.
         PayloadValue::Struct { .. } => declared_struct(ctx, ty).is_some(),
         PayloadValue::PopArray { element, elements } => {
@@ -561,18 +576,23 @@ fn bits_value(ctx: &Context, ty: TypeHandle, info: &TypeDeclInfo) -> bool {
 
 /// Whether `value` is an exact numeric literal, an `IntLiteral` or
 /// `FloatLiteral`.
-const fn is_numeric_literal(value: &PayloadValue) -> bool {
+fn is_numeric_literal(ctx: &Context, value: ParamKey) -> bool {
     matches!(
-        value,
-        PayloadValue::IntLiteral(_) | PayloadValue::FloatLiteral(_)
+        value.value(ctx),
+        Some(PayloadValue::IntLiteral(_) | PayloadValue::FloatLiteral(_))
     )
 }
 
 /// The operator `op` over two constants of one lane type, by its
 /// evaluator ([`crate::mlir::binary_lane`]); `None` where the
 /// evaluator computes no lane.
-fn binary_constant(op: InfixOp, left: &PayloadValue, right: &PayloadValue) -> Option<PayloadValue> {
-    let ((dtype, xs), (other, ys)) = (left.lanes()?, right.lanes()?);
+fn binary_constant(
+    ctx: &Context,
+    op: InfixOp,
+    left: ParamKey,
+    right: ParamKey,
+) -> Option<ParamKey> {
+    let ((dtype, xs), (other, ys)) = (left.lanes(ctx)?, right.lanes(ctx)?);
     if dtype != other || xs.len() != ys.len() {
         return None;
     }
@@ -582,12 +602,12 @@ fn binary_constant(op: InfixOp, left: &PayloadValue, right: &PayloadValue) -> Op
         .map(|(a, b)| binary_lane(op, dtype, a.lane(), b.lane()).ok())
         .map(|lane| lane.map(CtLane::of_lane))
         .collect::<Option<Vec<_>>>()?;
-    lanes_constant(left, dtype, &lanes)
+    lanes_constant(ctx, left, dtype, &lanes)
 }
 
 /// Whether `value` is an integer zero: every lane of it the integer `0`.
-fn integer_zero(value: &PayloadValue) -> bool {
-    value.lanes().is_some_and(|(_, lanes)| {
+fn integer_zero(ctx: &Context, value: ParamKey) -> bool {
+    value.lanes(ctx).is_some_and(|(_, lanes)| {
         !lanes.is_empty() && lanes.iter().all(|lane| *lane == CtLane::Int(0))
     })
 }
@@ -597,11 +617,8 @@ mod tests {
     use super::*;
     use crate::samples;
 
-    fn extracted(position: i64) -> Option<PayloadValue> {
+    fn extracted(ctx: &Context, position: i64) -> Option<ParamKey> {
         let lanes = [5, 6, 7, 8].map(CtLane::Int);
-        let constant = vector(Dtype::Int32, &lanes);
-        let position = PayloadValue::Int(position);
-        let ctx = &Context::new();
         let operand = |ty, constant| Operand {
             ty,
             constant: Some(constant),
@@ -609,8 +626,14 @@ mod tests {
         simd_extract(
             ctx,
             (
-                &operand(samples::storage(ctx, Dtype::Int32, 4), &constant),
-                &operand(samples::storage(ctx, Dtype::Int, 1), &position),
+                &operand(
+                    samples::storage(ctx, Dtype::Int32, 4),
+                    ParamKey::vector(ctx, Dtype::Int32, &lanes),
+                ),
+                &operand(
+                    samples::storage(ctx, Dtype::Int, 1),
+                    ParamKey::int(ctx, position),
+                ),
             ),
             samples::storage(ctx, Dtype::Int32, 1),
         )
@@ -618,13 +641,15 @@ mod tests {
 
     #[test]
     fn a_constant_position_picks_its_lane() {
-        let lane = vector(Dtype::Int32, &[CtLane::Int(7)]);
-        assert_eq!(extracted(2), Some(lane));
+        let ctx = &Context::new();
+        let lane = ParamKey::vector(ctx, Dtype::Int32, &[CtLane::Int(7)]);
+        assert_eq!(extracted(ctx, 2), Some(lane));
     }
 
     #[test]
     fn a_position_outside_the_vector_does_not_fold() {
-        assert_eq!(extracted(4), None);
-        assert_eq!(extracted(-1), None);
+        let ctx = &Context::new();
+        assert_eq!(extracted(ctx, 4), None);
+        assert_eq!(extracted(ctx, -1), None);
     }
 }

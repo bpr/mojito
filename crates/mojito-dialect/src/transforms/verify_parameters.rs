@@ -1026,7 +1026,7 @@ impl<'a> ParameterCollector<'a> {
             PayloadTyArg::Ty(ty) => computed_spread(ctx, *ty),
             _ => None,
         };
-        let open = |argument: &PayloadTyArg| matches!(argument, PayloadTyArg::Val(value) if value.value(ctx).is_none());
+        let open = |argument: &PayloadTyArg| matches!(argument, PayloadTyArg::Val(value) if !value.is_constant(ctx));
         let types = declared
             .filter(|_| !args.iter().any(|argument| spread(argument).is_some()))
             .filter(|_| args.iter().any(open))

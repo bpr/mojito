@@ -25,12 +25,13 @@ use mojito_dialect::kgen::param::generator::generator_converts;
 use mojito_dialect::kgen::param::memory::{load_from_mem, referent};
 use mojito_dialect::kgen::param::order::{compare, same_value};
 use mojito_dialect::kgen::param::renaming::{Renamed, Renaming};
-use mojito_dialect::kgen::param::scalar::vector;
 use mojito_dialect::kgen::param::struct_value::{apply, struct_value};
 use mojito_dialect::kgen::param::target::{KgenTarget, current_target};
 use mojito_dialect::kgen::param::type_attrs::{BindParamsAttr, GetWitnessAttr};
 use mojito_dialect::kgen::param::type_value::{as_type, open_type, reflection_of, resolve};
-use mojito_dialect::kgen::param::value::{PayloadTarget, constant_of, nested_key, typed_constant};
+use mojito_dialect::kgen::param::value::{
+    PayloadTarget, constant_of, nested, nested_key, self_typed, typed_constant,
+};
 use mojito_dialect::kgen::param::{self, PayloadBinder, list, operator, proposition};
 use mojito_dialect::kgen::parameter_evaluator::ParameterEvaluator;
 use mojito_dialect::kgen::pog::{ArgDefaultPayload, DeclExtra, PogDefault};
@@ -719,13 +720,13 @@ impl Checker<'_> {
 
     /// The constant a call omitting an argument applies. `None` for a default
     /// that is no constant.
-    fn default_constant<'d>(&'d self, default: &'d ListedDefault) -> Option<&'d PayloadValue> {
+    fn default_constant(&self, default: &ListedDefault) -> Option<ParamKey> {
         match default {
-            ListedDefault::Declared(value) => Some(value),
+            ListedDefault::Declared(value) => nested(self.ctx, value.clone()).ok(),
             ListedDefault::Spelled(default) => spells_constant(default)
                 .then(|| self.compile_dependent_ct_expr(default).ok())
                 .flatten()
-                .and_then(|value| self.constant(value)),
+                .filter(|value| value.is_constant(self.ctx)),
         }
     }
 
@@ -1093,7 +1094,9 @@ pub(super) fn mlir_attribute_expr(
         return Ok((current_target(ctx), AstType(TargetType::get(ctx).into())));
     }
     let (value, ty) = mlir_attribute(ctx, text)?;
-    let value = typed_constant(ctx, value, ty.0).map_err(param_error)?;
+    let value = nested(ctx, value)
+        .and_then(|value| typed_constant(ctx, value, ty.0))
+        .map_err(param_error)?;
     Ok((value, ty))
 }
 
@@ -2374,7 +2377,7 @@ impl Checker<'_> {
         let scalar = self
             .value_type(expression)
             .is_some_and(|ty| ty.is_int(self.ctx) || ty.is_bool(self.ctx));
-        if self.outside_bodies() || !scalar || self.constant(expression).is_some() {
+        if self.outside_bodies() || !scalar || expression.is_constant(self.ctx) {
             return;
         }
         if let Some((function, _)) = expression.application(self.ctx)
@@ -2706,11 +2709,12 @@ impl Checker<'_> {
         };
         let natural = self.aggregate_type(value)?;
         let element = |index: usize, ty: AstType| {
-            let Some(element) = elements[index].value(self.ctx) else {
+            let key = elements[index];
+            let Some(element) = key.value(self.ctx) else {
                 return Ok(None);
             };
             self.aggregate_application(element, ty).map_or_else(
-                || Ok(self.applied_closed(element, ty)),
+                || Ok(self.applied_closed(key, ty)),
                 |applied| applied.map(Some),
             )
         };
@@ -3462,7 +3466,9 @@ impl Checker<'_> {
             let mut arguments = Vec::with_capacity(own.len() + count + signature.arguments.len());
             for marker in signature.param_tys(self.ctx) {
                 let marker = self.substitute_at(marker, info, instance_args);
-                let Some(marker) = self.applied_closed(&PayloadValue::None, marker) else {
+                let Some(marker) = (self.ct_param(PayloadValue::None).ok())
+                    .and_then(|none| self.applied_closed(none, marker))
+                else {
                     return Ok(None);
                 };
                 arguments.push(marker);
@@ -3978,7 +3984,7 @@ impl Checker<'_> {
         let default = match default {
             ListedDefault::Spelled(default) => default,
             ListedDefault::Declared(value) => {
-                return self.applied_closed(value, ty);
+                return self.applied_closed(nested(self.ctx, value.clone()).ok()?, ty);
             }
         };
         names_read(default)
@@ -3999,16 +4005,18 @@ impl Checker<'_> {
     /// over `__add__(self, rhs: Self)` applies `__add__` to `L(4)` and
     /// `L(1)` ([`Self::implicit_parameter_application`]).
     pub(super) fn applied_value(&self, value: ParamKey, ty: AstType) -> Option<ParamKey> {
-        match self.constant(value) {
-            Some(closed) => self.applied_closed(closed, ty),
-            None => self.applied_residual(value, ty),
+        if value.is_constant(self.ctx) {
+            self.applied_closed(value, ty)
+        } else {
+            self.applied_residual(value, ty)
         }
     }
 
     /// [`Self::applied_value`] of a closed value.
-    pub(super) fn applied_closed(&self, value: &PayloadValue, ty: AstType) -> Option<ParamKey> {
+    pub(super) fn applied_closed(&self, value: ParamKey, ty: AstType) -> Option<ParamKey> {
         let ctx = self.ctx;
-        let argument = match value {
+        let closed = value.value(ctx)?;
+        let argument = match closed {
             // A function's symbol carries no signature: it is a value of
             // the function type it materializes at.
             PayloadValue::FuncSymbol { .. } => constant_as(ctx, value, ty.0).ok(),
@@ -4017,14 +4025,14 @@ impl Checker<'_> {
             PayloadValue::Simd { .. } if ty.storage_slots(ctx).is_some() => {
                 constant_as(ctx, value, ty.0).ok()
             }
-            _ => materialized(ctx, value, ty.0).and_then(|closed| constant_of(ctx, closed).ok()),
+            _ => materialized(ctx, value, ty.0).and_then(|value| self_typed(ctx, value).ok()),
         };
         let held = value_type(ctx, ty.0);
         if let Some(argument) = argument.filter(|argument| same_type(ctx, argument.ty(ctx), held)) {
             return Some(argument);
         }
         let source = self
-            .constant_value_ty(value, ty)
+            .constant_value_ty(closed, ty)
             .filter(|source| !source.is_equal_canon(ctx, ty))?;
         self.implicit_parameter_application(source, ty, |slot| self.applied_closed(value, slot))
             .ok()
@@ -4614,7 +4622,7 @@ impl Checker<'_> {
         if let Some(symbol) = self.annotated_function_value(annotation, value) {
             let symbol = symbol?;
             if self.function_bases.is_empty() {
-                if self.constant(symbol).is_some() && !self.has_module_constant_entry(name) {
+                if symbol.is_constant(self.ctx) && !self.has_module_constant_entry(name) {
                     self.module_values.insert(name.to_string(), symbol.into());
                 }
             } else {
@@ -4774,8 +4782,8 @@ impl Checker<'_> {
                         .resolve_storage_annotation(annotation, super::StorageStrictness::AllowBare)
                         .ok()?;
                     let held = self
-                        .applied_closed(self.constant(closed)?, expected)
-                        .filter(|held| self.constant(*held).is_some())?;
+                        .applied_closed(closed, expected)
+                        .filter(|held| held.is_constant(self.ctx))?;
                     self.lifted_expressions
                         .borrow_mut()
                         .insert(value.source_span(), held);
@@ -5137,7 +5145,7 @@ impl Checker<'_> {
             .compile_dependent_ct_expr(value)
             .ok()
             .or_else(|| self.lifted_application(value))
-            .filter(|expression| self.constant(*expression).is_none())?;
+            .filter(|expression| !expression.is_constant(self.ctx))?;
         self.record_compiled_expression(value, expression);
         Some(expression)
     }
@@ -5172,7 +5180,7 @@ impl Checker<'_> {
         self.compile_dependent_ct_expr(value)
             .ok()
             .filter(|expression| {
-                self.constant(*expression).is_some() && self.value_type(*expression).is_some()
+                expression.is_constant(self.ctx) && self.value_type(*expression).is_some()
             })
     }
 
@@ -7729,7 +7737,8 @@ fn typed_mlir_attribute(ctx: &Context, body: &str, ty: &str) -> Option<(PayloadV
         .split(',')
         .map(|lane| mojito_dialect::kgen::param::lane::CtLane::parse_attribute(lane, dtype))
         .collect::<Option<Vec<_>>>()?;
-    (i64::try_from(lanes.len()).ok() == Some(width)).then(|| (vector(dtype, &lanes), storage))
+    let vector = ParamKey::vector(ctx, dtype, &lanes).value(ctx)?.clone();
+    (i64::try_from(lanes.len()).ok() == Some(width)).then_some((vector, storage))
 }
 
 /// The construction `String(t"…")` a template-string `message` of a

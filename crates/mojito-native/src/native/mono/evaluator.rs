@@ -23,14 +23,13 @@ use mojito_dialect::kgen::param::generator::{generator_constant, is_closed_appli
 use mojito_dialect::kgen::param::list::type_list;
 use mojito_dialect::kgen::param::operator::closed_value;
 use mojito_dialect::kgen::param::param_op::ParamOp;
-use mojito_dialect::kgen::param::scalar::integer_value;
 use mojito_dialect::kgen::param::struct_value::frozen;
 use mojito_dialect::kgen::param::type_attrs::{GetWitnessAttr, TypeParamAttr};
 use mojito_dialect::kgen::param::type_value::{
     ReflectionQuery, as_type, open_type, reflection_value,
 };
 use mojito_dialect::kgen::param::value::{
-    PayloadTarget, constant_of, is_symbolic as value_is_symbolic, spelled_value,
+    PayloadTarget, constant_of, is_symbolic as value_is_symbolic, nested, self_typed, spelled_value,
 };
 use mojito_dialect::kgen::parameter_evaluation_context::{
     ParameterEvaluationContext, QueryEvaluationContext,
@@ -79,8 +78,8 @@ pub(super) fn evaluate_reached(
 /// elaborator folds a `kgen.struct.gep`'s; `None` while the bindings leave it
 /// open.
 pub(super) fn position(ctx: &Context, key: ParamKey, bindings: &Bindings) -> Option<usize> {
-    let index = integer_value(&evaluate(ctx, key, bindings).ok()?)?;
-    usize::try_from(index.to_u64()?).ok()
+    let index = nested(ctx, evaluate(ctx, key, bindings).ok()?).ok()?;
+    usize::try_from(index.as_integer(ctx)?.to_u64()?).ok()
 }
 
 /// The argument the parameter `key` keys an instance by: its constant, or,
@@ -106,7 +105,7 @@ pub(super) fn closed_argument_answering(
     propositions: Option<&PropositionAnswer<'_>>,
 ) -> Result<ParamKey, MonoError> {
     if let Some(applications) = &bindings.applications
-        && key.value(ctx).is_none()
+        && !key.is_constant(ctx)
         && let Ok(folded) = folded(ctx, key, bindings, Reach::Keyed, propositions)
         && settled(ctx, folded).is_none()
         && is_closed_application(ctx, folded)
@@ -182,7 +181,8 @@ pub(super) enum Reach {
 /// The struct constant or the constant the folded parameter `key` is, `None`
 /// for one still open or applying a function.
 pub(super) fn settled(ctx: &Context, key: ParamKey) -> Option<PayloadValue> {
-    frozen(ctx, key).or_else(|| closed_value(ctx, key)?.value(ctx).cloned())
+    let settled = frozen(ctx, key).or_else(|| closed_value(ctx, key))?;
+    settled.value(ctx).cloned()
 }
 
 /// The failure of a substitution the parameters error `error` stops.
@@ -429,7 +429,7 @@ impl InstanceContext<'_> {
         ctx: &Context,
         subject: ParamKey,
         query: &ReflectionQuery,
-    ) -> Replaced<PayloadValue> {
+    ) -> Replaced<ParamKey> {
         let Some(subject) = closed_subject(ctx, subject, self.bindings) else {
             return Ok(None);
         };
@@ -492,7 +492,7 @@ impl InstanceContext<'_> {
                         .and_then(|ty| elaborated_constant(ctx, PayloadValue::Type(ty)));
                 }
                 frozen(ctx, *arg)
-                    .and_then(|value| constant_of(ctx, value).ok())
+                    .and_then(|value| self_typed(ctx, value).ok())
                     .or(Some(*arg))
             })
             .collect::<Option<Vec<_>>>();

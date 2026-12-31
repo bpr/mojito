@@ -28,7 +28,7 @@ use super::param::generator::generator_converts;
 use super::param::list::{elements, list_at};
 use super::param::struct_value::{frozen, struct_value};
 use super::param::type_value::{resolve, type_shape};
-use super::param::value::{PayloadValue, constant_of};
+use super::param::value::{PayloadValue, self_typed};
 use super::param::{ParamKey, PayloadBinder, PayloadNode, order, spelled_param};
 use super::parameter_evaluation_context::{CallEvaluation, Evaluation, refolded};
 use super::parameter_replacer::{ParameterReplacer, Replaced, Replacing, ScopedBinder};
@@ -621,11 +621,11 @@ fn constructed<R: ParameterReplacer>(
         })
         .collect::<Result<Vec<_>, ParamError>>()?;
     let built = struct_value(ctx, &fields, held.spelling);
-    if built.value(ctx).is_some() {
+    if built.is_constant(ctx) {
         return Ok(Some(built));
     }
     frozen(ctx, built)
-        .map(|value| constant_of(ctx, value))
+        .map(|value| self_typed(ctx, value))
         .transpose()
 }
 
@@ -724,7 +724,7 @@ fn typed(
             if (holds_value(ctx, declared) || function_list)
                 && !order::same_type(ctx, value.ty(ctx), declared)
             {
-                constant_as(ctx, held, declared)?
+                constant_as(ctx, value, declared)?
             } else {
                 value
             }

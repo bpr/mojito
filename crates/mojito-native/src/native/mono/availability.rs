@@ -21,7 +21,7 @@ use mojito_dialect::conformance::{
 use mojito_dialect::kgen::param::PayloadPackPredicate;
 use mojito_dialect::kgen::param::domain::{declared_struct, is_list, vector};
 use mojito_dialect::kgen::param::list::known_types;
-use mojito_dialect::kgen::param::order::{same, same_value};
+use mojito_dialect::kgen::param::order::same_value;
 use mojito_dialect::kgen::param::proposition::conformance;
 use mojito_dialect::kgen::param::scalar;
 use mojito_dialect::kgen::param::type_value::as_type;
@@ -524,11 +524,9 @@ fn equal(ctx: &Context, left: &PayloadTyArg, right: &PayloadTyArg) -> bool {
         }
         // A value the folder does not compare (a tuple, a frozen struct)
         // compares structurally.
-        (PayloadTyArg::Val(l), PayloadTyArg::Val(r)) => compared(ctx, InfixOp::Eq, left, right)
-            .unwrap_or_else(|| match (l.value(ctx), r.value(ctx)) {
-                (Some(left), Some(right)) => same_value(ctx, left, right),
-                _ => same(ctx, *l, *r),
-            }),
+        (PayloadTyArg::Val(l), PayloadTyArg::Val(r)) => {
+            compared(ctx, InfixOp::Eq, left, right).unwrap_or_else(|| same_value(ctx, *l, *r))
+        }
         _ => false,
     }
 }
@@ -539,6 +537,8 @@ fn compared(ctx: &Context, op: InfixOp, left: &PayloadTyArg, right: &PayloadTyAr
     let (PayloadTyArg::Val(left), PayloadTyArg::Val(right)) = (left, right) else {
         return Some(false);
     };
-    let (left, right) = (*left, *right);
-    scalar::compare(ctx, op, left.value(ctx)?, right.value(ctx)?).ok()
+    if !left.is_constant(ctx) || !right.is_constant(ctx) {
+        return None;
+    }
+    scalar::compare(ctx, op, *left, *right).ok()
 }

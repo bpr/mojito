@@ -1426,7 +1426,7 @@ impl Checker<'_> {
         if let Some(binder) = index.decl_ref(self.ctx) {
             return Some(Expr::new(ExprKind::Identifier(binder.name.clone()), span));
         }
-        integer_value(index.value(self.ctx)?).map(|index| Expr::new(ExprKind::Int(index), span))
+        (index.as_integer(self.ctx)).map(|index| Expr::new(ExprKind::Int(index), span))
     }
 
     /// The name of the innermost local `comptime` binding that denotes

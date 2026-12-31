@@ -22,7 +22,7 @@ use super::scalar::{cast_lanes, compare, converted_lanes, unsupported};
 use super::struct_value::{apply, struct_value};
 use super::type_value::type_shape;
 use super::value::{
-    PayloadValue, constant, constant_of, float_literal, int_literal, spelled_value, typed_constant,
+    PayloadValue, constant_of, float_literal, int_literal, spelled_constant, typed_constant,
 };
 use crate::kgen::types::{SimdType, TypeType};
 use crate::kgen::utils::is_parametric;
@@ -128,7 +128,7 @@ impl FloatLiteralIsaAttr {
             FloatLiteralSpecialValues::NegZero => value.is_negative_zero(),
             FloatLiteralSpecialValues::Normal => !value.is_negative_zero(),
         };
-        constant_of(ctx, PayloadValue::Bool(holds))
+        Ok(ParamKey::boolean(ctx, holds))
     }
 }
 
@@ -312,15 +312,16 @@ pub fn literal_at(ctx: &Context, operand: ParamKey, other: TypeHandle) -> ParamK
         ),
         _ => return operand,
     };
+    let Ok(literal) = constant_of(ctx, slot) else {
+        return operand;
+    };
     if let Some((dtype, width)) = known(ctx, &vector) {
-        return converted_lanes(&slot, dtype, width)
-            .map_or(operand, |value| constant(ctx, other, value));
+        return converted_lanes(ctx, literal, dtype, width)
+            .map_or(operand, |value| value.retyped(ctx, other));
     }
-    let converted = constant_of(ctx, slot).and_then(|literal| {
-        let storage = SimdType::get(ctx, vector.width, vector.dtype).into();
-        convert(ctx, storage, literal).map(|value| (literal, value))
-    });
-    converted.map_or(operand, |(literal, value)| {
+    let storage = SimdType::get(ctx, vector.width, vector.dtype).into();
+    let converted = convert(ctx, storage, literal);
+    converted.map_or(operand, |value| {
         let args = vec![
             type_shape(ctx, other, TypeType::get(ctx).into()),
             literal,
@@ -341,19 +342,19 @@ fn every_lane(
     ctx: &Context,
     operation: &str,
     (value, ty): (ParamKey, TypeHandle),
-    lanes: fn(&PayloadValue, Dtype, i64) -> Option<PayloadValue>,
+    lanes: fn(&Context, ParamKey, Dtype, i64) -> Option<ParamKey>,
 ) -> Result<Option<ParamKey>, ParamError> {
     require_lanes(ctx, ty)?;
-    let Some(constant) = value.value(ctx).filter(|_| !is_parametric(ctx, ty)) else {
+    if !value.is_constant(ctx) || is_parametric(ctx, ty) {
         return Ok(None);
-    };
+    }
     let vector = held_vector(ctx, ty)
         .and_then(|vector| known(ctx, &vector))
-        .and_then(|(dtype, width)| lanes(constant, dtype, width))
+        .and_then(|(dtype, width)| lanes(ctx, value, dtype, width))
         .ok_or_else(|| {
             unsupported(&format!(
                 "'{operation}' of '{}' at '{}' has no compile-time value",
-                spelled_value(ctx, constant),
+                spelled_constant(ctx, value),
                 spelled_type(ctx, ty)
             ))
         })?;
@@ -372,15 +373,19 @@ fn compared(
     require_type(ctx, name, lhs, literal)?;
     require_type(ctx, name, rhs, literal)?;
     let exact = |side: ParamKey| match side.value(ctx)? {
-        PayloadValue::PopIntLiteral(digits) => Some(PayloadValue::IntLiteral(digits.clone())),
-        PayloadValue::PopFloatLiteral(text) => Some(PayloadValue::FloatLiteral(text.clone())),
+        PayloadValue::PopIntLiteral(digits) => {
+            constant_of(ctx, PayloadValue::IntLiteral(digits.clone())).ok()
+        }
+        PayloadValue::PopFloatLiteral(text) => {
+            constant_of(ctx, PayloadValue::FloatLiteral(text.clone())).ok()
+        }
         _ => None,
     };
     let Some((left, right)) = exact(lhs).zip(exact(rhs)) else {
         return Ok(None);
     };
-    let holds = compare(ctx, op, &left, &right)?;
-    constant_of(ctx, PayloadValue::Bool(holds)).map(Some)
+    let holds = compare(ctx, op, left, right)?;
+    Ok(Some(ParamKey::boolean(ctx, holds)))
 }
 
 /// The exact integer `digits` spell.

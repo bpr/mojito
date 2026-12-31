@@ -13,7 +13,7 @@ use mojito_common::literal::IntLiteral;
 use super::domain::{IntDomain, int_domain};
 use super::error::ParamError;
 use super::param_op::ParamOp;
-use super::{ParamKey, order, scalar};
+use super::{ParamKey, order};
 use crate::kgen::attr_interfaces::OperationAttr;
 
 /// The largest polynomial a canonicalizing constructor builds. Exceeding it is
@@ -64,7 +64,7 @@ impl<'c> Polynomial<'c> {
         key: ParamKey,
         zeros: ZeroTerms,
     ) -> Result<Self, ParamError> {
-        if let Some(value) = key.value(ctx).and_then(scalar::integer_value) {
+        if let Some(value) = key.as_integer(ctx) {
             return Ok(Self::constant(ctx, domain, &value));
         }
         match key.operator(ctx) {

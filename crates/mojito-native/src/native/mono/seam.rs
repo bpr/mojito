@@ -37,7 +37,7 @@ use mojito_dialect::kgen::param::domain::declared_struct;
 use mojito_dialect::kgen::param::list::known_types;
 use mojito_dialect::kgen::param::type_attrs::GetWitnessAttr;
 use mojito_dialect::kgen::param::type_value::as_type;
-use mojito_dialect::kgen::param::value::spelled_value;
+use mojito_dialect::kgen::param::value::{nested, spelled_value};
 use mojito_dialect::kgen::types::VariantType;
 use mojito_dialect::kgen::utils::is_elaborated_parametric;
 use mojito_dialect::library_names::{
@@ -923,7 +923,9 @@ impl Specializer<'_> {
             Closed::Value(None) => return Ok(Closed::Value(None)),
             Closed::Blocked(blocker) => return Ok(Closed::Blocked(blocker)),
         };
-        gather::mask_lanes(ctx, &mask)
+        nested(ctx, mask)
+            .map_err(|error| error.to_string())
+            .and_then(|mask| gather::mask_lanes(ctx, mask))
             .map(|lanes| Closed::Value(Some(lanes)))
             .map_err(|message| self.instantiation_failure(template, message))
     }

@@ -181,6 +181,11 @@ impl ParamKey {
             .map(|operation| operation.get_type(ctx))
     }
 
+    /// Whether it is a constant ([`ParameterAttr::is_constant`]).
+    pub fn is_constant(self, ctx: &Context) -> bool {
+        self.expression(ctx).is_constant()
+    }
+
     /// The value a constant is; `None` for an expression.
     pub fn value(self, ctx: &Context) -> Option<&PayloadValue> {
         self.node(ctx)?.as_constant()

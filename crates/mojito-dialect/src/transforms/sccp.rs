@@ -51,6 +51,7 @@ use crate::hlcf::interfaces::{
 use crate::hlcf::ops::{IfElifCondYieldOp, IfOp, LoopOp, MatchOp};
 use crate::kgen::constant::ParamConstantOp;
 use crate::kgen::param::ParamKey;
+use crate::kgen::param::order::same_value;
 use crate::rewriter::{
     PatternRewriter, arguments, nested_ops, operands, region_block, region_blocks, results,
 };
@@ -284,7 +285,7 @@ impl Solver<'_> {
         let met = match (self.lattice.get(&value), element) {
             (Some(Element::Overdefined), _) => return,
             (Some(Element::Constant(held)), Element::Constant(new))
-                if held.value(ctx) == new.value(ctx) =>
+                if same_value(ctx, *held, new) =>
             {
                 return;
             }

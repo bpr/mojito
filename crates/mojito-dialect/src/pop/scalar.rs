@@ -475,7 +475,7 @@ impl FoldInterface for SelectOp {
         let op = self.get_operation().deref(ctx);
         let (condition, on_true, on_false) =
             (op.get_operand(0), op.get_operand(1), op.get_operand(2));
-        let picked = if on_true == on_false || adaptor.constant(ctx, condition)?.as_bool()? {
+        let picked = if on_true == on_false || adaptor.constant(ctx, condition)?.as_bool(ctx)? {
             on_true
         } else {
             on_false

@@ -17,7 +17,7 @@ use mojito_symbol::symbol::{is_stdlib_string_struct, struct_template};
 
 use super::ParamKey;
 use super::error::ParamError;
-use super::value::{PayloadValue, PayloadValueField, constant};
+use super::value::{PayloadValue, PayloadValueField, ScalarValue, constant};
 use crate::display::{ParameterType, laneless_simd_message, source};
 use crate::kgen::types::{
     DTypeType, FuncType, GeneratorType, ParamListType, ParamType, ParamTypeBody, SimdDtypeSlot,
@@ -27,7 +27,6 @@ use crate::kgen::utils::mentions;
 use crate::library_names::{ADDRESS_SPACE_VALUE_FIELD, MLIR_VALUE_FIELD};
 use crate::lit::types::{MetaType, StructType, TraitType};
 use crate::mojito::{IndexType, MetaListType, MetaTupleType};
-use crate::named_types;
 use crate::pop::types::{FloatLiteralType, IntLiteralType};
 use crate::types::{PayloadDtype, PayloadTyArg, dyn_cast, isa};
 
@@ -225,7 +224,7 @@ pub fn vector(ctx: &Context, ty: TypeHandle) -> Option<SimdType> {
         None => SimdWidthSlot::Expr(*length),
     };
     let dtype = match dtype.value(ctx) {
-        Some(value) => SimdDtypeSlot::Known(crate::types::PayloadDtype(dtype_value(ctx, value)?)),
+        Some(value) => SimdDtypeSlot::Known(PayloadDtype(dtype_value(ctx, value)?)),
         None if is_struct(ctx, dtype.ty(ctx), LangItem::DType) => SimdDtypeSlot::Expr(*dtype),
         None => return None,
     };
@@ -261,7 +260,7 @@ pub fn known_dtype(ctx: &Context, vector: &SimdType) -> Option<Dtype> {
 
 /// The dtype a closed `DType` value is.
 pub fn dtype_value(ctx: &Context, value: &PayloadValue) -> Option<Dtype> {
-    match struct_field(ctx, value, LangItem::DType)? {
+    match struct_field(value, LangItem::DType)?.value(ctx)? {
         PayloadValue::Dtype(dtype) => Some(dtype.0),
         _ => None,
     }
@@ -269,9 +268,10 @@ pub fn dtype_value(ctx: &Context, value: &PayloadValue) -> Option<Dtype> {
 
 /// The `DType` value `dtype` is, whose one field is upstream's
 /// `#kgen.dtype.constant`.
-pub fn dtype_constant(ctx: &Context, dtype: Dtype) -> PayloadValue {
+pub fn dtype_constant(ctx: &Context, dtype: Dtype) -> ParamKey {
     let field = PayloadValue::Dtype(PayloadDtype(dtype));
     struct_of(
+        ctx,
         LangItem::DType,
         MLIR_VALUE_FIELD,
         constant(ctx, DTypeType::get(ctx).into(), field),
@@ -504,52 +504,48 @@ pub fn known_width(ctx: &Context, vector: &SimdType) -> Option<i64> {
 
 /// The lane count a closed `SIMDLength` value is.
 pub fn length_value(ctx: &Context, value: &PayloadValue) -> Option<i64> {
-    match struct_field(ctx, value, LangItem::SimdLength)? {
-        PayloadValue::Index(lanes) => Some(*lanes),
+    match struct_field(value, LangItem::SimdLength)?.as_scalar(ctx)? {
+        ScalarValue::Index(lanes) => Some(lanes),
         _ => None,
     }
 }
 
 /// The closed `SIMDLength` value of `lanes` lanes.
-pub fn length_constant(ctx: &Context, lanes: i64) -> PayloadValue {
-    let index = IndexType::get(ctx).into();
+pub fn length_constant(ctx: &Context, lanes: i64) -> ParamKey {
     struct_of(
+        ctx,
         LangItem::SimdLength,
         MLIR_VALUE_FIELD,
-        constant(ctx, index, PayloadValue::Index(lanes)),
+        ParamKey::index(ctx, lanes),
     )
 }
 
 /// The closed `AddressSpace(space)`, over its one `SIMDLength` field.
-pub fn address_space_constant(ctx: &Context, space: u32) -> PayloadValue {
-    let length = named_types::simd_length(ctx);
+pub fn address_space_constant(ctx: &Context, space: u32) -> ParamKey {
     struct_of(
+        ctx,
         LangItem::AddressSpace,
         ADDRESS_SPACE_VALUE_FIELD,
-        constant(ctx, length, length_constant(ctx, space.into())),
+        length_constant(ctx, space.into()),
     )
 }
 
 /// The `item` struct value whose one field, `field`, is `value`.
-fn struct_of(item: LangItem, field: &str, value: ParamKey) -> PayloadValue {
-    PayloadValue::Struct {
-        name: item.linked().to_string(),
-        fields: vec![PayloadValueField {
-            name: field.to_string(),
-            value,
-        }],
-    }
+fn struct_of(ctx: &Context, item: LangItem, field: &str, value: ParamKey) -> ParamKey {
+    let name = item.linked().to_string();
+    let ty = StructType::get(ctx, name.clone(), Vec::new()).into();
+    let fields = vec![PayloadValueField {
+        name: field.to_string(),
+        value,
+    }];
+    constant(ctx, ty, PayloadValue::Struct { name, fields })
 }
 
 /// The value of the one field of a closed `item` struct value.
-fn struct_field<'c>(
-    ctx: &'c Context,
-    value: &PayloadValue,
-    item: LangItem,
-) -> Option<&'c PayloadValue> {
+fn struct_field(value: &PayloadValue, item: LangItem) -> Option<ParamKey> {
     match value {
         PayloadValue::Struct { name, fields } if name == item.linked() => match fields.as_slice() {
-            [field] => field.value.value(ctx),
+            [field] => Some(field.value),
             _ => None,
         },
         _ => None,

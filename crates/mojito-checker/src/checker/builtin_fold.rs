@@ -1453,19 +1453,19 @@ impl Checker<'_> {
             .and_then(|slots| AstType::vector(ctx, &slots.dtype, &slots.width))
             .unwrap_or(ty);
         let value = self.builtin_operand(value)?;
-        let value = match self.constant(value) {
-            Some(closed) => {
+        let value = match value {
+            closed if closed.is_constant(ctx) => {
                 let closed = materialized(ctx, closed, vector.0)?;
                 typed_constant(ctx, closed, self.folded_kind(ty)).ok()?
             }
-            None if !self.is_folded_value_of(value, ty) => {
+            value if !self.is_folded_value_of(value, ty) => {
                 let (found, declared) = (self.value_type(value)?, ty);
                 self.implicit_parameter_application(found, declared, |_| Some(value))
                     .ok()
                     .flatten()
                     .filter(|converted| !converted.is_elaborated(ctx))?
             }
-            None => value,
+            value => value,
         };
         self.is_folded_value_of(value, ty).then_some(value)
     }

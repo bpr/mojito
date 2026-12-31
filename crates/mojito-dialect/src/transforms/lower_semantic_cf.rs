@@ -349,7 +349,7 @@ fn lower_if(
 /// materialized constant.
 fn constant_condition(ctx: &Context, value: Value) -> Option<bool> {
     let constant = defined_by::<ParamConstantOp>(ctx, value)?.constant(ctx)?;
-    constant.folded(ctx)?.value(ctx)?.as_bool()
+    constant.folded(ctx)?.as_bool(ctx)
 }
 
 /// Upstream's `markRegionDeadDueToConstantCond`: leave region `index` of `op`

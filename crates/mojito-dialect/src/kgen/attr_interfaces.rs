@@ -43,6 +43,12 @@ pub trait ParameterAttr: TypedAttrInterface {
         Vec::new()
     }
 
+    /// Whether it is a constant, a value with no expression left to evaluate,
+    /// upstream's `isConstant`.
+    fn is_constant(&self) -> bool {
+        false
+    }
+
     /// Whether no parameter, index, or hole occurs in it.
     fn is_closed(&self, ctx: &Context) -> bool;
 

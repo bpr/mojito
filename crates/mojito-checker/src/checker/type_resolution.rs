@@ -816,15 +816,13 @@ impl Checker<'_> {
             return Ok(generator);
         };
         let expected = expected.body;
-        let Some(constant) =
-            (self.constant(*body)).filter(|_| !order::same_type(ctx, body.ty(ctx), expected))
-        else {
+        if !body.is_constant(ctx) || order::same_type(ctx, body.ty(ctx), expected) {
             return Ok(generator);
-        };
+        }
         let Some(params) = signature_of(ctx, *ty) else {
             return Ok(generator);
         };
-        let body = constant_as(ctx, constant, expected).map_err(param_error)?;
+        let body = constant_as(ctx, *body, expected).map_err(param_error)?;
         generator_constant(ctx, &params, body).map_err(param_error)
     }
 
@@ -2083,7 +2081,7 @@ impl Checker<'_> {
             }
             // Only a `ref` argument's implicit `x_is_mut` is read as a raw
             // mutability (`ParamRef::mutability_meta`).
-            if self.constant(storage).is_none()
+            if !storage.is_constant(self.ctx)
                 && !read_binder(self.ctx, storage)
                     .is_some_and(|binder| mojito_ast::ast::is_ref_mutability_binder(&binder.name))
             {
@@ -3156,7 +3154,7 @@ impl Checker<'_> {
             .flatten()
             .filter(|lanes| self.is_integer_value(*lanes));
         let Some(lanes) = lanes else {
-            let converted = (value.as_constant(self.ctx))
+            let converted = (value.as_constant_key(self.ctx))
                 .and_then(|value| constant_as(self.ctx, value, param.input).ok());
             return Ok(converted.map_or_else(
                 || value.clone(),
@@ -3373,19 +3371,19 @@ impl Checker<'_> {
                             Ok(value) => value,
                             Err(error) => match self
                                 .lifted_application(expr)
-                                .filter(|expression| self.constant(*expression).is_none())
+                                .filter(|expression| !expression.is_constant(self.ctx))
                             {
                                 Some(expression) => expression,
                                 None => return Err(self.unevaluated_argument(error, expr)),
                             },
                         },
                     };
-                    let open = self.constant(value).is_none();
+                    let open = !value.is_constant(self.ctx);
                     let value = open
                         .then(|| self.string_parameter_application(value, slot))
                         .flatten()
                         .unwrap_or(value);
-                    let open = self.constant(value).is_none();
+                    let open = !value.is_constant(self.ctx);
                     if open && as_type(self.ctx, value).is_none() {
                         self.record_compiled_expression(expr, value);
                     }
@@ -3512,11 +3510,12 @@ impl Checker<'_> {
                     if open {
                         return Ok(bound(argument));
                     }
-                    if let Some(value) = self
-                        .constant(value)
-                        .and_then(|closed| materialized(self.ctx, closed, slot.0))
+                    if value.is_constant(self.ctx)
+                        && let Some(value) = materialized(self.ctx, value, slot.0)
                     {
-                        return self.constant_argument(value).map(bound);
+                        return self
+                            .ct_constant(value)
+                            .map(|value| bound(PayloadTyArg::value(self.ctx, value)));
                     }
                     // A literal at a vector whose dtype is still symbolic
                     // (`Scalar[dtype]`) is its declared literal initializer's
@@ -4855,8 +4854,8 @@ impl Checker<'_> {
             }
             None => return Err(unfit()),
             Some(PayloadValue::Struct { .. }) => value,
-            Some(count) => {
-                let width = integer_value(count)
+            Some(_) => {
+                let width = (value.as_integer(self.ctx))
                     .and_then(|width| width.to_i64())
                     .ok_or_else(unfit)?;
                 return Ok((positive_width(SimdWidthSlot::Known(width))?, attribute));
@@ -4871,7 +4870,7 @@ impl Checker<'_> {
     pub(super) fn simd_length_parameter(&self, width: &SimdWidthSlot) -> Option<ParamKey> {
         match width {
             SimdWidthSlot::Expr(length) => Some(*length),
-            SimdWidthSlot::Known(count) => self.ct_param(length_constant(self.ctx, *count)).ok(),
+            SimdWidthSlot::Known(count) => self.ct_constant(length_constant(self.ctx, *count)).ok(),
         }
     }
 

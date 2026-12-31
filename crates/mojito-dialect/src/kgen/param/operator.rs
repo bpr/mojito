@@ -27,7 +27,7 @@ use super::literal::literal_at;
 use super::param_op::ParamOp;
 use super::polynomial::{Polynomial, ZeroTerms};
 use super::struct_value::{apply, function_symbol};
-use super::value::{PayloadValue, constant, constant_of, int_literal, typed_constant};
+use super::value::{PayloadValue, constant, int_literal, typed_constant};
 use super::{ParamKey, PayloadOp, boolean, comparison, memory, order, scalar, string, target};
 use crate::kgen::types::SimdType;
 use crate::mojito::IndexType;
@@ -183,12 +183,10 @@ pub const fn applies_dunder(op: InfixOp) -> bool {
 ///
 /// An operand that is no vector and no literal constant.
 pub fn negation(ctx: &Context, operand: ParamKey) -> Result<ParamKey, ParamError> {
-    match operand.value(ctx) {
-        Some(value) if is_numeric_literal(ctx, operand.ty(ctx)) => {
-            scalar::fold_neg(value).and_then(|value| constant_of(ctx, value))
-        }
-        _ => SIMDNegAttr::get(ctx, operand),
+    if operand.is_constant(ctx) && is_numeric_literal(ctx, operand.ty(ctx)) {
+        return scalar::fold_neg(ctx, operand);
     }
+    SIMDNegAttr::get(ctx, operand)
 }
 
 impl SIMDNegAttr {
@@ -207,9 +205,7 @@ impl SIMDNegAttr {
                 found: spelled(ctx, ty),
             });
         }
-        let folded = folded_at(ctx, ty, &[operand], |constants| {
-            scalar::fold_neg(constants[0])
-        })?;
+        let folded = folded_at(ctx, ty, &[operand], || scalar::fold_neg(ctx, operand))?;
         Ok(folded.unwrap_or_else(|| ParamKey::new(ctx, Self { operand })))
     }
 }
@@ -234,10 +230,10 @@ impl SIMDSubAttr {
         let operands = [lhs, rhs];
         let ty = result_type(ctx, ("sub", true), &operands)?;
         let operands = converted(ctx, &operands, ty);
-        let folded = folded_at(ctx, ty, &operands, |constants| {
-            scalar::fold_infix(ctx, InfixOp::Sub, constants[0], constants[1])
-        })?;
         let (lhs, rhs) = (operands[0], operands[1]);
+        let folded = folded_at(ctx, ty, &operands, || {
+            scalar::fold_infix(ctx, InfixOp::Sub, lhs, rhs)
+        })?;
         Ok(folded.unwrap_or_else(|| ParamKey::new(ctx, Self { lhs, rhs })))
     }
 }
@@ -266,7 +262,7 @@ pub fn rebuild(
 /// parameter, for one the elaborator answers, and for an operator with no value
 /// (a division by zero).
 pub fn closed_value(ctx: &Context, key: ParamKey) -> Option<ParamKey> {
-    if key.value(ctx).is_some() {
+    if key.is_constant(ctx) {
         return Some(key);
     }
     let operation = key.operation(ctx)?;
@@ -278,7 +274,7 @@ pub fn closed_value(ctx: &Context, key: ParamKey) -> Option<ParamKey> {
     operation
         .fold_over(ctx, &operands, key.ty(ctx))
         .ok()
-        .filter(|folded| folded.value(ctx).is_some())
+        .filter(|folded| folded.is_constant(ctx))
 }
 
 /// The arithmetic operator `op`: over one integer domain the canonical
@@ -377,7 +373,7 @@ pub(super) fn arithmetic_domain(
         return Ok(Some(IntDomain::Literal));
     };
     for (operand, domain) in operands.iter().zip(domains) {
-        let converts = domain == IntDomain::Literal && operand.value(ctx).is_some();
+        let converts = domain == IntDomain::Literal && operand.is_constant(ctx);
         if domain != machine && !converts {
             return Err(ParamError::TypeMismatch {
                 operation: op.name().to_string(),
@@ -438,16 +434,22 @@ pub(super) fn polynomial_node(ctx: &Context, polynomial: &Polynomial) -> ParamKe
 /// The constant of the domain `domain` that `value` reduces to.
 pub(super) fn integer(ctx: &Context, domain: IntDomain, value: &IntLiteral) -> ParamKey {
     let signed = || value.wrapping_signed(64).unwrap_or_default();
-    let payload = match domain {
-        IntDomain::Int | IntDomain::IntStorage => PayloadValue::Int(signed()),
-        IntDomain::Index => PayloadValue::Index(signed()),
-        IntDomain::UInt | IntDomain::UIntStorage => {
-            PayloadValue::UInt(value.wrapping_unsigned(64).unwrap_or_default())
+    let unsigned = || value.wrapping_unsigned(64).unwrap_or_default();
+    match domain {
+        IntDomain::Int => ParamKey::int(ctx, signed()),
+        IntDomain::IntStorage => {
+            ParamKey::int(ctx, signed()).retyped(ctx, machine_type(ctx, domain))
         }
-        IntDomain::Literal => PayloadValue::IntLiteral(value.to_string()),
-    };
-    let ty = domain_type(ctx, domain).unwrap_or_else(|| named_types::int_literal(ctx, value));
-    constant(ctx, ty, payload)
+        IntDomain::Index => ParamKey::index(ctx, signed()),
+        IntDomain::UInt => ParamKey::uint(ctx, unsigned()),
+        IntDomain::UIntStorage => {
+            ParamKey::uint(ctx, unsigned()).retyped(ctx, machine_type(ctx, domain))
+        }
+        IntDomain::Literal => {
+            let ty = named_types::int_literal(ctx, value);
+            constant(ctx, ty, PayloadValue::IntLiteral(value.to_string()))
+        }
+    }
 }
 
 /// `left op right` over two numeric literal constants, whose dunder is builtin.
@@ -457,18 +459,15 @@ fn literal_dunder(
     left: ParamKey,
     right: ParamKey,
 ) -> Result<ParamKey, ParamError> {
-    let literal = |operand: ParamKey| {
-        (operand.value(ctx)).filter(|_| is_numeric_literal(ctx, operand.ty(ctx)))
-    };
-    match (literal(left), literal(right)) {
-        (Some(left), Some(right)) => {
-            scalar::fold_infix(ctx, op, left, right).and_then(|value| constant_of(ctx, value))
-        }
-        _ => Err(ParamError::Unsupported(format!(
-            "'{}' over a 'SIMD' value is a call of its dunder",
-            op.symbol()
-        ))),
+    let literal =
+        |operand: ParamKey| operand.is_constant(ctx) && is_numeric_literal(ctx, operand.ty(ctx));
+    if literal(left) && literal(right) {
+        return scalar::fold_infix(ctx, op, left, right);
     }
+    Err(ParamError::Unsupported(format!(
+        "'{}' over a 'SIMD' value is a call of its dunder",
+        op.symbol()
+    )))
 }
 
 fn arity(op: ParamOp, operands: &[ParamKey]) -> ParamError {
@@ -514,12 +513,11 @@ fn ring(
 /// `a * 2**k`.
 fn shift(ctx: &Context, base: ParamKey, amount: ParamKey) -> Result<ParamKey, ParamError> {
     let bits = amount
-        .value(ctx)
-        .and_then(scalar::integer_value)
+        .as_integer(ctx)
         .and_then(|bits| bits.to_i64())
         .filter(|bits| (0..63).contains(bits));
     match (domain_of(ctx, base), bits) {
-        (Some(domain), Some(bits)) if base.value(ctx).is_none() => {
+        (Some(domain), Some(bits)) if !base.is_constant(ctx) => {
             let factor = integer(ctx, domain, &IntLiteral::from(1_i64 << bits));
             ring(ctx, ParamOp::Mul, &[base, factor], ZeroTerms::Drop)
         }
@@ -537,9 +535,7 @@ fn floor_division(
     divisor: ParamKey,
 ) -> Result<ParamKey, ParamError> {
     let operands = [dividend, divisor];
-    let by = (divisor.value(ctx))
-        .and_then(scalar::integer_value)
-        .and_then(|by| by.to_i64());
+    let by = divisor.as_integer(ctx).and_then(|by| by.to_i64());
     match (by, int_domain(ctx, dividend.ty(ctx))) {
         (Some(0), _) => {
             let (ty, operands) = same_typed(ctx, op, &operands)?;
@@ -562,9 +558,7 @@ fn rebind(ctx: &Context, operand: ParamKey, ty: TypeHandle) -> ParamKey {
     let ty = value_type(ctx, ty);
     // A closed list of types is a list of any trait's types.
     let retyped_list = || {
-        operand.value(ctx).is_some()
-            && is_type_list(ctx, ty)
-            && is_list_of(ctx, operand.ty(ctx), ty)
+        operand.is_constant(ctx) && is_type_list(ctx, ty) && is_list_of(ctx, operand.ty(ctx), ty)
     };
     if order::same_type(ctx, operand.ty(ctx), ty) || retyped_list() {
         return operand;
@@ -591,7 +585,7 @@ fn refuse_open_literals(
     operands: &[ParamKey],
 ) -> Result<(), ParamError> {
     let is_literal = |operand: &ParamKey| is_numeric_literal(ctx, operand.ty(ctx));
-    match operands.iter().find(|operand| operand.value(ctx).is_none()) {
+    match operands.iter().find(|operand| !operand.is_constant(ctx)) {
         Some(open) if operands.iter().all(is_literal) => Err(ParamError::TypeMismatch {
             operation: operation.to_string(),
             expected: "a machine value".to_string(),
@@ -607,7 +601,7 @@ fn refuse_open_literals(
 /// it unevaluated.
 fn opaque(ctx: &Context, op: ParamOp, operands: &[ParamKey]) -> Result<ParamKey, ParamError> {
     let (ty, operands) = same_typed(ctx, op, operands)?;
-    let folded = folded_at(ctx, ty, &operands, |constants| fold(ctx, op, constants))?;
+    let folded = folded_at(ctx, ty, &operands, || fold(ctx, op, &operands))?;
     Ok(folded.unwrap_or_else(|| node(ctx, ty, op, operands)))
 }
 
@@ -628,18 +622,19 @@ fn folded_at(
     ctx: &Context,
     ty: TypeHandle,
     operands: &[ParamKey],
-    fold: impl FnOnce(&[&PayloadValue]) -> Result<PayloadValue, ParamError>,
+    fold: impl FnOnce() -> Result<ParamKey, ParamError>,
 ) -> Result<Option<ParamKey>, ParamError> {
-    let constants: Option<Vec<_>> = operands.iter().map(|operand| operand.value(ctx)).collect();
-    let Some(Ok(value)) = constants.map(|constants| fold(&constants)) else {
+    if !operands.iter().all(|operand| operand.is_constant(ctx)) {
+        return Ok(None);
+    }
+    let Ok(value) = fold() else {
         return Ok(None);
     };
     if storage(ctx, ty).is_some() {
-        typed_constant(ctx, value, ty)
+        typed_constant(ctx, value, ty).map(Some)
     } else {
-        constant_of(ctx, value)
+        Ok(Some(value))
     }
-    .map(Some)
 }
 
 /// `operands` with each numeric literal constant among them at the type `ty` of
@@ -686,7 +681,7 @@ fn result_type(
         .find(|ty| !literal(*ty))
         .unwrap_or(first);
     for operand in operands {
-        let converts = operand.value(ctx).is_some() && literal(operand.ty(ctx));
+        let converts = operand.is_constant(ctx) && literal(operand.ty(ctx));
         if !converts && !order::same_type(ctx, operand.ty(ctx), machine) {
             return Err(mismatch(spelled(ctx, first), operand.ty(ctx)));
         }
@@ -695,15 +690,11 @@ fn result_type(
 }
 
 /// Fold `op` over constants, left to right.
-fn fold(
-    ctx: &Context,
-    op: ParamOp,
-    operands: &[&PayloadValue],
-) -> Result<PayloadValue, ParamError> {
+fn fold(ctx: &Context, op: ParamOp, operands: &[ParamKey]) -> Result<ParamKey, ParamError> {
     match (op.infix(), operands) {
         (Some(infix), [first, rest @ ..]) if !rest.is_empty() => {
-            rest.iter().try_fold((*first).clone(), |left, right| {
-                scalar::fold_infix(ctx, infix, &left, right)
+            rest.iter().try_fold(*first, |left, right| {
+                scalar::fold_infix(ctx, infix, left, *right)
             })
         }
         _ => Err(ParamError::Arity {

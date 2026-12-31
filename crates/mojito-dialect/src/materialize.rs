@@ -382,7 +382,9 @@ impl Image {
                 dtype.name()
             ))
         };
-        let one = |value: &PayloadValue| converted_lane(value, dtype).ok_or_else(unsupported);
+        let one = |value: PayloadValue| {
+            converted_lane(ctx, held(ctx, value)?, dtype).ok_or_else(unsupported)
+        };
         let lanes: Vec<CtLane> = match value {
             // A struct of one field over lanes (a `SIMD`'s storage) holds
             // the field's lanes.
@@ -397,11 +399,11 @@ impl Image {
                 .map(|lane| fit_lane(&lane.lane(), dtype))
                 .collect::<Option<_>>()
                 .ok_or_else(unsupported)?,
-            PayloadValue::Index(index) => vec![one(&PayloadValue::Int(*index))?],
+            PayloadValue::Index(index) => vec![one(PayloadValue::Int(*index))?],
             PayloadValue::Dtype(code) if width == 1 => {
                 vec![CtLane::Int(i128::from(code.0.code()))]
             }
-            value => vec![one(value)?],
+            value => vec![one(value.clone())?],
         };
         let lanes = match lanes.as_slice() {
             [lane] => vec![lane.clone(); width],

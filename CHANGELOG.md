@@ -14,6 +14,15 @@ to evolve under the `0.x` compatibility rules.
   (R3287). No behavior changes yet. The three slices R751 asked for are R3593
   to R3595.
 
+- A compile-time fold takes and gives typed constants (R3792), as upstream's folds
+  read and give a `SIMDAttr` or an `IntegerAttr`. No program changes, and neither
+  format does. In the library, `kgen::param::scalar`'s folds, `FoldResult::constant`,
+  and `kgen::param::conversion` and `domain`'s constructors take and return a
+  `ParamKey`, where they took a `PayloadValue`. `ParamKey` gains `is_constant`, a
+  constructor for each kind of scalar, and the readers `as_scalar`, `as_vector`,
+  `lanes`, `as_bool`, `as_index`, `as_integer`, `is_folded`, and `mask_lanes`, four of
+  which leave `PayloadValue`. `scalar::{integer_value, host_scalar, vector}` go.
+
 - What a compile-time aggregate holds is a typed constant of its own (R3791), as
   each element of upstream's aggregates is a typed attribute. No program changes.
   In the library, `PayloadValue`'s `Struct`, `Tuple`, `List`, `PopArray`, `Variant`,

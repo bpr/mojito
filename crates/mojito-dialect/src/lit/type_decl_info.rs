@@ -39,9 +39,8 @@ use crate::kgen::param::domain::{
 };
 use crate::kgen::param::list::known_types;
 use crate::kgen::param::order::same_value;
-use crate::kgen::param::scalar::integer_value;
 use crate::kgen::param::type_value::{reflection_of, type_shape};
-use crate::kgen::param::value::PayloadValue;
+use crate::kgen::param::value::{PayloadValue, nested};
 use crate::kgen::param::{ParamKey, PayloadBinder};
 use crate::kgen::parameter_evaluator::{ParameterEvaluator, folded};
 use crate::kgen::parameter_replacer::{ParameterReplacer, Replaced, Replacing};
@@ -1137,7 +1136,7 @@ pub fn is_parametric_function(ctx: &Context, ty: TypeHandle) -> bool {
 pub(crate) fn instance_symbol(ctx: &Context, ty: TypeHandle) -> Option<String> {
     let closed = vector(ctx, ty).is_some_and(|vector| known(ctx, &vector).is_some())
         || matches!(literal_slot(ctx, ty), Some((LiteralKind::String, text))
-            if text.value(ctx).is_some());
+            if text.is_constant(ctx));
     closed.then(|| member_table_name(ctx, ty)).flatten()
 }
 
@@ -1310,17 +1309,18 @@ impl<'a> Judge<'a> {
     /// while either is open.
     fn equal(&self, left: &PayloadOperand, right: &PayloadOperand) -> Option<bool> {
         let (left, right) = (self.constant(left)?, self.constant(right)?);
-        Some(match (integer_value(&left), integer_value(&right)) {
+        let ctx = self.ctx;
+        Some(match (left.as_integer(ctx), right.as_integer(ctx)) {
             (Some(left), Some(right)) => left == right,
-            _ => same_value(self.ctx, &left, &right),
+            _ => same_value(ctx, left, right),
         })
     }
 
     /// The constant `operand` is at the application's arguments.
-    fn constant(&self, operand: &PayloadOperand) -> Option<PayloadValue> {
+    fn constant(&self, operand: &PayloadOperand) -> Option<ParamKey> {
         let ctx = self.ctx;
         let key = match operand {
-            PayloadOperand::Value(value) => return Some(value.clone()),
+            PayloadOperand::Value(value) => return nested(ctx, value.clone()).ok(),
             PayloadOperand::Expr(key) => *key,
             PayloadOperand::Param(binder) => match self.bound(binder)? {
                 Bound::Type(ty) => type_shape(ctx, *ty, TypeType::get(ctx).into()),
@@ -1332,7 +1332,7 @@ impl<'a> Judge<'a> {
             }
         };
         let key = folded(ctx, self.evaluator.rebound_param(ctx, key).ok()?).ok()?;
-        key.value(ctx).cloned()
+        Some(key).filter(|key| key.is_constant(ctx))
     }
 
     /// The type `operand` names: a parameter's is the one it is bound to, and

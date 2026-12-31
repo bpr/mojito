@@ -181,7 +181,10 @@ fn a_location_reports_the_site_its_count_names() {
             .iter()
             .map(|constant| constant.closed(&ctx).unwrap().clone());
         let made = nested(&ctx, made);
-        assert_eq!(PayloadValue::Tuple(made), expected.payload(&ctx));
+        assert_eq!(
+            Some(&PayloadValue::Tuple(made)),
+            expected.payload(&ctx).value(&ctx)
+        );
     }
 }
 

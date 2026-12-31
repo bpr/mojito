@@ -49,7 +49,7 @@ use mojito_symbol::symbol::is_nominal_instance;
 use super::conformance::ATTR_KEY_VALUE;
 use super::param::boolean::truth;
 use super::param::domain::{LiteralKind, is_function, is_string, literal_slot};
-use super::param::value::PayloadValue;
+use super::param::value::{PayloadValue, ScalarValue};
 use super::param::{ParamKey, PayloadNode};
 use super::pog::OptionalType;
 use super::types::{GeneratorType, ParamListType, SimdType, StringType};
@@ -157,6 +157,17 @@ impl Constant {
             .flatten()
     }
 
+    /// The constant itself, when it is one that reads as its value
+    /// ([`Self::closed`]).
+    pub fn closed_key(&self, ctx: &Context) -> Option<ParamKey> {
+        match self.value {
+            ConstantAttr::Param(attr) if !self.is_expression_form() => {
+                Some(attr).filter(|attr| attr.is_constant(ctx))
+            }
+            _ => None,
+        }
+    }
+
     /// The attribute, when a fold may read its value: a constant node, but
     /// for a scalar whose form gap says it is not read as that scalar.
     pub fn folded(&self, ctx: &Context) -> Option<ParamKey> {
@@ -170,10 +181,7 @@ impl Constant {
     /// The element a closed `index` attribute names (`pop.array_get`'s,
     /// `pop.array_replace`'s); `None` for an expression.
     pub fn index(&self, ctx: &Context) -> Option<i64> {
-        match self.closed(ctx)? {
-            PayloadValue::Int(index) | PayloadValue::Index(index) => Some(*index),
-            _ => None,
-        }
+        self.closed_key(ctx)?.as_index(ctx)
     }
 
     /// The symbol of the function a function constant names, and whether it
@@ -209,7 +217,7 @@ impl Constant {
         let ConstantAttr::Param(attr) = &self.value else {
             return None;
         };
-        if self.closed(ctx).is_some() {
+        if self.closed_key(ctx).is_some() {
             return None;
         }
         Some(match &self.form {
@@ -280,7 +288,7 @@ impl Constant {
         let ConstantAttr::Param(attr) = &self.value else {
             return Self::uninit_mem(ty);
         };
-        if self.closed(ctx).is_some() {
+        if self.closed_key(ctx).is_some() {
             return Self {
                 value: ConstantAttr::Param(attr.retyped(ctx, ty)),
                 form: self.form.clone(),
@@ -328,7 +336,7 @@ impl Constant {
             Self::expression(ctx, names, attr.ty(ctx))
         } else {
             let replaced = replacement.param(ctx, *attr)?;
-            let closed = replaced.value(ctx).is_some();
+            let closed = replaced.is_constant(ctx);
             Self {
                 value: ConstantAttr::Param(replaced),
                 form: closed.then_some(ConstFormAttr(PayloadConstForm::Param)),
@@ -345,7 +353,7 @@ impl Constant {
                 form: Some(ConstFormAttr(PayloadConstForm::NameList(meta))),
             };
         }
-        let closed = attr.value(ctx).is_some();
+        let closed = attr.is_constant(ctx);
         Self {
             value: ConstantAttr::Param(attr),
             form: closed.then_some(ConstFormAttr(PayloadConstForm::Param)),
@@ -698,11 +706,12 @@ impl SourceLocOp {
     /// How many frames out the inline count names, when it is closed: none
     /// for a negative count.
     fn closed_count(self, ctx: &Context) -> Option<usize> {
-        Some(match self.inline_count(ctx)?.closed(ctx)? {
-            PayloadValue::Index(count) | PayloadValue::Int(count) => {
-                usize::try_from(*count).unwrap_or(0)
+        let count = self.inline_count(ctx)?.closed_key(ctx)?;
+        Some(match count.as_scalar(ctx) {
+            Some(ScalarValue::Index(count) | ScalarValue::Int(count)) => {
+                usize::try_from(count).unwrap_or(0)
             }
-            PayloadValue::UInt(count) => usize::try_from(*count).unwrap_or(usize::MAX),
+            Some(ScalarValue::UInt(count)) => usize::try_from(count).unwrap_or(usize::MAX),
             _ => 0,
         })
     }
@@ -782,7 +791,7 @@ pub fn resolve_source_loc(
     place: &mut dyn FnMut(&Context, Ptr<Operation>),
 ) -> Result<Value> {
     let (point, ty) = (op.reported(ctx), op.result_type(ctx));
-    let point = ParamKey::constant(ctx, ty, point.payload(ctx));
+    let point = point.payload(ctx).retyped(ctx, ty);
     materialize_constant(ctx, point.into(), place)
 }
 
@@ -795,22 +804,19 @@ pub fn condition(ctx: &Context, value: ParamKey) -> ParamKey {
 /// The value of `attr` when it is a `!kgen.scalar<bool>` constant, as
 /// upstream's `SIMDAttr::getAsBool` reads one.
 pub fn constant_bool(ctx: &Context, attr: ParamKey) -> Option<bool> {
-    match attr.value(ctx)? {
-        PayloadValue::Bool(value) if is_bool_scalar(ctx, attr.ty(ctx)) => Some(*value),
-        _ => None,
-    }
+    decided_condition(ctx, attr).filter(|_| is_bool_scalar(ctx, attr.ty(ctx)))
 }
 
 /// The compile-time condition `value`, a `!kgen.scalar<bool>` constant.
 pub fn bool_condition(ctx: &Context, value: bool) -> ParamKey {
-    ParamKey::constant(ctx, bool_scalar(ctx), PayloadValue::Bool(value))
+    ParamKey::boolean(ctx, value).retyped(ctx, bool_scalar(ctx))
 }
 
 /// What the compile-time condition `cond` is decided to be; `None` for one
 /// that still names a parameter.
 pub fn decided_condition(ctx: &Context, cond: ParamKey) -> Option<bool> {
-    match cond.value(ctx)? {
-        PayloadValue::Bool(value) => Some(*value),
+    match cond.as_scalar(ctx)? {
+        ScalarValue::Bool(value) => Some(value),
         _ => None,
     }
 }

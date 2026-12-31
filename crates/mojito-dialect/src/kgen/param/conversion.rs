@@ -16,9 +16,9 @@ use super::domain::{
 };
 use super::error::ParamError;
 use super::lane::CtLane;
-use super::scalar::{cast_lanes, host_scalar, vector as lanes_of};
+use super::scalar::cast_lanes;
 use super::value::{
-    PayloadValue, constant, constant_of, is_symbolic, nested, spelled_value, type_of,
+    PayloadValue, ScalarValue, nested, nested_key, self_typed, spelled_constant, type_of,
     typed_constant,
 };
 use super::{ParamKey, order};
@@ -33,38 +33,32 @@ use crate::types::{PayloadTyArg, dyn_cast, isa};
 
 /// The constant `value` is where the type `ty` is declared, its literals
 /// converted to it.
-pub fn constant_as(
-    ctx: &Context,
-    value: &PayloadValue,
-    ty: TypeHandle,
-) -> Result<ParamKey, ParamError> {
+pub fn constant_as(ctx: &Context, value: ParamKey, ty: TypeHandle) -> Result<ParamKey, ParamError> {
     // A pack of callables' list holds each bound function's symbol, and a
     // `!kgen.simd` its own vector's lanes, an `Int`'s, a `UInt`'s, and a
     // `Float64`'s as the host scalar.
     let symbols = dyn_cast::<ParamListType>(ctx, ty).is_some_and(|list| is_function(ctx, list.0))
-        && matches!(value, PayloadValue::Tuple(values)
+        && matches!(value.value(ctx), Some(PayloadValue::Tuple(values))
         if values.iter().all(|value| {
             matches!(value.value(ctx), Some(PayloadValue::FuncSymbol { .. }))
         }));
     if symbols {
-        return Ok(constant(ctx, ty, value.clone()));
+        return Ok(value.retyped(ctx, ty));
     }
-    let lanes = |value: &PayloadValue| match value {
-        PayloadValue::Simd { dtype, lanes } => Some((dtype.0, lanes.len() as i64)),
-        PayloadValue::Int(_) => Some((Dtype::Int, 1)),
-        PayloadValue::UInt(_) => Some((Dtype::UInt, 1)),
-        PayloadValue::Float(_) => Some((Dtype::Float64, 1)),
-        _ => None,
+    let lanes = match value.as_scalar(ctx) {
+        Some(ScalarValue::Index(_) | ScalarValue::Bool(_)) => None,
+        _ => value.lanes(ctx),
     };
-    if let Some(held) = lanes(value)
-        && storage(ctx, ty).and_then(|storage| known(ctx, &storage)) == Some(held)
+    if let Some((dtype, lanes)) = lanes
+        && storage(ctx, ty).and_then(|storage| known(ctx, &storage))
+            == Some((dtype, lanes.len() as i64))
     {
-        return typed_constant(ctx, value.clone(), ty);
+        return typed_constant(ctx, value, ty);
     }
     let value = materialized(ctx, value, ty).ok_or_else(|| ParamError::TypeMismatch {
         operation: "parameter value".to_string(),
         expected: spelled_type(ctx, ty),
-        found: spelled_value(ctx, value),
+        found: spelled_constant(ctx, value),
     })?;
     if isa::<DTypeType>(ctx, ty) || is_byte(ctx, ty) {
         return typed_constant(ctx, value, ty);
@@ -72,11 +66,16 @@ pub fn constant_as(
     let named = arguments_of(ctx, ty, LangItem::Tuple).is_some()
         || is_string(ctx, ty)
         || is_function(ctx, ty)
-        || matches!(value, PayloadValue::Struct { .. } | PayloadValue::Trait(_));
-    if named && !is_symbolic(ctx, &value, false) {
-        return Ok(constant(ctx, value_type(ctx, ty), value));
-    }
-    constant_of(ctx, value)
+        || matches!(
+            value.value(ctx),
+            Some(PayloadValue::Struct { .. } | PayloadValue::Trait(_))
+        );
+    let value = self_typed(ctx, value)?;
+    Ok(if named {
+        value.retyped(ctx, value_type(ctx, ty))
+    } else {
+        value
+    })
 }
 
 /// `value` read where a value of the type `to` is declared.
@@ -96,19 +95,16 @@ pub fn bool_at(ctx: &Context, value: ParamKey, to: TypeHandle) -> Result<ParamKe
     }
 }
 
-/// `value` as a value of the declared type `ty`: an exact literal converted,
-/// and a value `ty` already holds as it is.
-pub fn materialized(ctx: &Context, value: &PayloadValue, ty: TypeHandle) -> Option<PayloadValue> {
+/// `value` as a value of the declared type `ty`, typed by itself: an exact
+/// literal converted, and a value `ty` already holds as it is.
+pub fn materialized(ctx: &Context, value: ParamKey, ty: TypeHandle) -> Option<ParamKey> {
     use PayloadValue as Value;
     let vector = vector(ctx, ty).and_then(|vector| known(ctx, &vector));
     let literal = literal_slot(ctx, ty).map(|(kind, _)| kind);
-    let held = |value: ParamKey, ty: TypeHandle| {
-        nested(ctx, materialized(ctx, value.value(ctx)?, ty)?).ok()
-    };
     let each = |values: &[ParamKey], element: TypeHandle| {
         values
             .iter()
-            .map(|value| held(*value, element))
+            .map(|value| materialized(ctx, *value, element))
             .collect::<Option<Vec<_>>>()
     };
     let paired = |values: &[ParamKey], types: &[TypeHandle]| {
@@ -117,48 +113,54 @@ pub fn materialized(ctx: &Context, value: &PayloadValue, ty: TypeHandle) -> Opti
                 values
                     .iter()
                     .zip(types)
-                    .map(|(value, ty)| held(*value, *ty))
+                    .map(|(value, ty)| materialized(ctx, *value, *ty))
                     .collect::<Option<Vec<_>>>()
             })
             .flatten()
     };
-    let holds = match value {
-        Value::Int(_) => vector == Some((Dtype::Int, 1)),
-        Value::UInt(_) => vector == Some((Dtype::UInt, 1)),
-        Value::Float(_) => vector == Some((Dtype::Float64, 1)),
-        Value::Bool(value) => match vector {
-            Some((Dtype::Bool, width)) => {
-                let width = usize::try_from(width).ok()?;
-                return Some(lanes_of(Dtype::Bool, &vec![CtLane::Bool(*value); width]));
-            }
-            _ => is_struct(ctx, ty, LangItem::Bool) || is_integer(ctx, ty, 1),
-        },
+    if let Some(scalar) = value.as_scalar(ctx) {
+        let holds = match scalar {
+            ScalarValue::Int(_) => vector == Some((Dtype::Int, 1)),
+            ScalarValue::UInt(_) => vector == Some((Dtype::UInt, 1)),
+            ScalarValue::Float(_) => vector == Some((Dtype::Float64, 1)),
+            ScalarValue::Index(_) => isa::<IndexType>(ctx, ty),
+            ScalarValue::Bool(value) => match vector {
+                Some((Dtype::Bool, width)) => {
+                    let lanes = vec![CtLane::Bool(value); usize::try_from(width).ok()?];
+                    return Some(ParamKey::vector(ctx, Dtype::Bool, &lanes));
+                }
+                _ => is_struct(ctx, ty, LangItem::Bool) || is_integer(ctx, ty, 1),
+            },
+        };
+        return holds.then(|| nested_key(ctx, value)).flatten();
+    }
+    if let Some((dtype, lanes)) = value.as_vector(ctx) {
+        let held = vector == Some((dtype, lanes.len() as i64));
+        if held
+            && let [lane] = lanes.as_slice()
+            && matches!(dtype, Dtype::Int | Dtype::UInt | Dtype::Float64)
+        {
+            return ParamKey::host_scalar(ctx, dtype, lane);
+        }
+        let holds = held || dtype == Dtype::UInt8 && is_byte(ctx, ty);
+        return holds.then(|| nested_key(ctx, value)).flatten();
+    }
+    let holds = match value.value(ctx)? {
         Value::IntLiteral(_) | Value::FloatLiteral(_) => {
-            let own = if matches!(value, Value::IntLiteral(_)) {
+            let own = if matches!(value.value(ctx), Some(Value::IntLiteral(_))) {
                 LiteralKind::Int
             } else {
                 LiteralKind::Float
             };
             if literal != Some(own) {
                 let (dtype, _) = vector.filter(|(_, width)| *width == 1)?;
-                return cast_lanes(value, dtype, 1);
+                return cast_lanes(ctx, value, dtype, 1);
             }
             true
         }
-        Value::Index(_) => isa::<IndexType>(ctx, ty),
         Value::None => isa::<NoneType>(ctx, ty) || is_struct(ctx, ty, LangItem::NoneType),
         Value::Str(_) => literal == Some(LiteralKind::String) || is_string(ctx, ty),
         Value::Dtype(_) => isa::<DTypeType>(ctx, ty),
-        Value::Simd { dtype, lanes } => {
-            let held = (dtype.0, lanes.len() as i64);
-            if vector == Some(held)
-                && let [lane] = lanes.as_slice()
-                && matches!(held.0, Dtype::Int | Dtype::UInt | Dtype::Float64)
-            {
-                return host_scalar(held.0, &lane.lane());
-            }
-            vector == Some(held) || held.0 == Dtype::UInt8 && is_byte(ctx, ty)
-        }
         Value::Struct { name, .. } => dyn_cast::<StructType>(ctx, ty)
             .is_some_and(|target| struct_template(name) == struct_template(&target.symbol)),
         Value::Trait(_) => {
@@ -170,9 +172,9 @@ pub fn materialized(ctx: &Context, value: &PayloadValue, ty: TypeHandle) -> Opti
         Value::PopFloatLiteral(_) => isa::<FloatLiteralType>(ctx, ty),
         Value::MlirAttr(_) => isa::<DeferredType>(ctx, ty),
         Value::KgenTarget(_) => isa::<TargetType>(ctx, ty),
-        Value::PopArray { .. } => {
+        held @ Value::PopArray { .. } => {
             isa::<ArrayType>(ctx, ty)
-                && type_of(ctx, value).is_ok_and(|own| order::same_type(ctx, own, ty))
+                && type_of(ctx, held).is_ok_and(|own| order::same_type(ctx, own, ty))
         }
         Value::Generator { .. } => isa::<GeneratorType>(ctx, ty) && !is_function(ctx, ty),
         Value::FuncSymbol { .. } => is_function(ctx, ty),
@@ -180,11 +182,11 @@ pub fn materialized(ctx: &Context, value: &PayloadValue, ty: TypeHandle) -> Opti
             let types = dyn_cast::<LiteralStructType>(ctx, ty)
                 .map(|held| held.0.clone())
                 .or_else(|| arguments_of(ctx, ty, LangItem::Tuple));
-            return match types {
+            let values = match types {
                 Some(types) => paired(values, &types),
                 None => each(values, dyn_cast::<ParamListType>(ctx, ty)?.0),
-            }
-            .map(Value::Tuple);
+            };
+            return nested(ctx, Value::Tuple(values?)).ok();
         }
         Value::List(values) => {
             let element = match dyn_cast::<ComptimeListType>(ctx, ty) {
@@ -194,14 +196,11 @@ pub fn materialized(ctx: &Context, value: &PayloadValue, ty: TypeHandle) -> Opti
                     _ => return None,
                 },
             };
-            return each(values, element).map(Value::List);
+            return nested(ctx, Value::List(each(values, element)?)).ok();
         }
-        Value::Variant { .. }
-        | Value::Pointer { .. }
-        | Value::StoreToMem(_)
-        | Value::RemovedArg => false,
+        _ => false,
     };
-    holds.then(|| value.clone())
+    holds.then(|| nested_key(ctx, value)).flatten()
 }
 
 /// The type arguments of `ty` when it applies the struct `item` to types

@@ -409,7 +409,7 @@ impl Specializer<'_> {
     /// the enclosing instance ([`closed_argument`]). `None` when it stays
     /// open.
     fn closed_value(&self, ctx: &Context, value: ParamKey) -> Option<ParamKey> {
-        if value.value(ctx).is_some() {
+        if value.is_constant(ctx) {
             return Some(value);
         }
         closed_argument(ctx, value, &self.enclosing).ok()
@@ -663,5 +663,5 @@ impl Specializer<'_> {
 /// known, or a parameter list still open.
 fn is_value_list(ctx: &Context, list: ParamKey) -> bool {
     matches!(elements(ctx, list, None), Ok(Some(_)))
-        || list.value(ctx).is_none() && isa::<ParamListType>(ctx, list.ty(ctx))
+        || !list.is_constant(ctx) && isa::<ParamListType>(ctx, list.ty(ctx))
 }

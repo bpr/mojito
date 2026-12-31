@@ -26,7 +26,7 @@ impl Specializer<'_> {
 
 /// The lanes of a closed mask attribute `constant`, or the failure of one
 /// that is no list of indices.
-pub(super) fn mask_lanes(ctx: &Context, constant: &PayloadValue) -> Result<Vec<usize>, String> {
+pub(super) fn mask_lanes(ctx: &Context, constant: ParamKey) -> Result<Vec<usize>, String> {
     constant
         .mask_lanes(ctx)
         .ok_or_else(|| "'pop.simd.shuffle' op expected mask to be a list of indices".to_string())

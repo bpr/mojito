@@ -1054,8 +1054,8 @@ fn selected_targets(
     constants: &[Option<ParamKey>],
     [holds, fails]: [ControlFlowTarget; 2],
 ) -> Vec<ControlFlowTarget> {
-    let condition = constants.first().and_then(Option::as_ref);
-    match condition.and_then(|condition| condition.value(ctx)?.as_bool()) {
+    let condition = constants.first().copied().flatten();
+    match condition.and_then(|condition| condition.as_bool(ctx)) {
         Some(true) => vec![holds],
         Some(false) => vec![fails],
         None => vec![holds, fails],

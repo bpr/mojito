@@ -30,7 +30,7 @@ use super::param::param_op::ParamOp;
 use super::param::struct_value::struct_value;
 use super::param::type_attrs::{GetWitnessAttr, TypeConformsToTraitAttr};
 use super::param::type_value::{ReflectionQuery, reflection_of, type_shape};
-use super::param::value::{PayloadValue, constant_of, is_symbolic};
+use super::param::value::{PayloadValue, constant_of, is_symbolic, self_typed};
 use super::param::{ParamKey, list};
 use super::parameter_replacer::Replaced;
 use super::types::{ParamType, ParamTypeBody};
@@ -126,7 +126,7 @@ impl ParameterEvaluationContext for CallEvaluation {
 }
 
 /// The answer for a `reflect[T]` query: its subject, and what is asked of it.
-pub type ReflectionAnswer<'q> = &'q dyn Fn(ParamKey, &ReflectionQuery) -> Replaced<PayloadValue>;
+pub type ReflectionAnswer<'q> = &'q dyn Fn(ParamKey, &ReflectionQuery) -> Replaced<ParamKey>;
 
 /// The answer for an unevaluated application: its function, and its
 /// arguments.
@@ -162,8 +162,6 @@ impl ParameterEvaluationContext for QueryEvaluationContext<'_> {
     fn evaluate_context_specific(&self, ctx: &Context, key: ParamKey) -> Replaced<ParamKey> {
         let constant =
             |value: Option<PayloadValue>| value.map(|value| constant_of(ctx, value)).transpose();
-        // The constant `value` where the node is read, of the node's type.
-        let typed = |value: &PayloadValue| constant_as(ctx, value, key.ty(ctx));
         let holds = || {
             let holds = self.proposition.and_then(|answer| answer(key))?;
             Some(bool_constant(ctx, BoolDomain::Bool, holds))
@@ -187,12 +185,14 @@ impl ParameterEvaluationContext for QueryEvaluationContext<'_> {
                     return Ok(None);
                 };
                 answer(witness)?
-                    .map(|answer| match answer.value(ctx) {
-                        Some(value) if let Some(read) = generator_as(ctx, value, key.ty(ctx)) => {
-                            Ok(read)
+                    .map(|answer| {
+                        if !answer.is_constant(ctx) {
+                            return Ok(answer);
                         }
-                        Some(value) => typed(value).or_else(|_| constant_of(ctx, value.clone())),
-                        None => Ok(answer),
+                        // The constant where the node is read, of its type.
+                        generator_as(ctx, answer, key.ty(ctx))
+                            .map_or_else(|| constant_as(ctx, answer, key.ty(ctx)), Ok)
+                            .or_else(|_| self_typed(ctx, answer))
                     })
                     .transpose()
             }
@@ -215,9 +215,11 @@ impl ParameterEvaluationContext for QueryEvaluationContext<'_> {
 /// It is a constant of that type, except over a field type that still names a
 /// parameter (a generic struct's own `Self.T`), which no constant holds: that
 /// is the type itself, or the list of them.
-fn reflected(ctx: &Context, ty: TypeHandle, value: PayloadValue) -> ParamKey {
-    if is_symbolic(ctx, &value, true) {
-        match &value {
+fn reflected(ctx: &Context, ty: TypeHandle, value: ParamKey) -> ParamKey {
+    if let Some(value) = value.value(ctx)
+        && is_symbolic(ctx, value, true)
+    {
+        match value {
             PayloadValue::Type(field) => return type_shape(ctx, *field, ty),
             PayloadValue::Tuple(fields) => {
                 let fields: Option<Vec<_>> = (fields.iter())
@@ -233,7 +235,7 @@ fn reflected(ctx: &Context, ty: TypeHandle, value: PayloadValue) -> ParamKey {
             _ => {}
         }
     }
-    constant_as(ctx, &value, ty).unwrap_or_else(|_| ParamKey::constant(ctx, ty, value))
+    constant_as(ctx, value, ty).unwrap_or_else(|_| value.retyped(ctx, ty))
 }
 
 /// `key` through its folding constructor: the value of an operation over
@@ -244,7 +246,7 @@ pub(super) fn refolded(ctx: &Context, key: ParamKey) -> Replaced<ParamKey> {
     let folded = if let Some(operation) = key.operation(ctx) {
         operation.fold_over(ctx, &operation.operands(ctx), key.ty(ctx))?
     } else if let Some(held) = key.dyn_cast::<LITStructAttr>(ctx) {
-        if held.spelling.value(ctx).is_some() {
+        if held.spelling.is_constant(ctx) {
             held.spelling
         } else {
             struct_value(ctx, &held.fields, held.spelling)

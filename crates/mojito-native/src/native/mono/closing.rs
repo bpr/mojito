@@ -815,7 +815,7 @@ fn instance_keys(ctx: &Context, args: &[PayloadTyArg]) -> Option<Vec<PayloadTyAr
         .map(|argument| match argument {
             PayloadTyArg::Ty(ty) if !is_elaborated_parametric(ctx, *ty) => Some(argument.clone()),
             PayloadTyArg::Val(key)
-                if key.value(ctx).is_some() || symbolic::is_closed_residual(ctx, *key) =>
+                if key.is_constant(ctx) || symbolic::is_closed_residual(ctx, *key) =>
             {
                 argument_binding(ctx, argument).map(PayloadTyArg::Val)
             }
