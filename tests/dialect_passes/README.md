@@ -70,8 +70,8 @@ with `<case>.error`. A `check-lifetimes` error case is a compile's module
 with an operand edited by hand, or the module `import-mojo` prints of a
 program the pass refuses; its `<case>.mojo` says which
 (`check-lifetimes/use_after_move.mojo`). Its report starts with the location
-of the use it refuses, when the case keeps that value's, and is otherwise the
-module's. A rule of an op's verifier, or of
+of the use it refuses, when the case keeps that of the value or the op, and is
+otherwise the module's. A rule of an op's verifier, or of
 the symbol uses, that no pass is about has its case in
 `tests/dialect_verifier/`.
 
