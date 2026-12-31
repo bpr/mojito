@@ -9,14 +9,27 @@
 
 from std.range import range
 from std.builtin.len import len
+from std.memory.memory import forget_deinit
 
 
 struct TString[*Ts: Movable & Writable](Deinitable, Movable, Writable):
+    comptime __unsafe_is_trivially_deinitable = Self.Ts.all[
+        IsTriviallyDeinitable
+    ]()
+
     var storage: Tuple[*Self.Ts]
 
     @inline(.always)
     def __init__(out self, var *args: *Self.Ts):
         self.storage = Tuple(*args^)
+
+    # The pin's `TString` holds references, so it is `Deinitable` whatever it
+    # interpolates. This one destroys the copies whose type can be.
+    def __deinit__(deinit self):
+        comptime for i in range(len(Self.Ts)):
+            comptime if conforms_to(Self.Ts[i], Deinitable):
+                Pointer(to=self.storage[i]).unsafe_deinit_pointee()
+        forget_deinit(self.storage^)
 
     def write_to(self, mut writer: Some[Writer]):
         comptime for i in range(len(Self.Ts)):

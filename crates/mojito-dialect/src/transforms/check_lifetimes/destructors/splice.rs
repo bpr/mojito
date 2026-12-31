@@ -28,7 +28,7 @@ use super::super::register_loans::accesses::OpAccesses;
 use super::super::values::Death;
 use super::{DropLiveness, DropPlan, Exit, Hole, Need, ends_in_never_call, loan_extras};
 use crate::call_contract::CalleeSignature;
-use crate::hlcf::ops::{ComptimeIfOp, IfOp};
+use crate::hlcf::ops::{ComptimeIfOp, IfOp, UnreachableOp};
 use crate::import::place_reference;
 use crate::lit::ops::{ELSE_REGION, FIRST_HANDLER_REGION, TRY_REGION, TryOp};
 use crate::lit::ownership::MarkDestroyedOp;
@@ -718,6 +718,7 @@ impl<'a> Splice<'a> {
             deaths[arm] = self.dying(&taken, &unified);
             deaths[arm + 1] = self.dying(&next, &unified);
         }
+        self.clear_unreached(regions, &mut deaths);
         deaths
     }
 
@@ -744,7 +745,19 @@ impl<'a> Splice<'a> {
                 later.extend(on.iter().cloned());
             }
         }
+        self.clear_unreached(regions, &mut deaths);
         deaths
+    }
+
+    /// Drop the entry deaths of each region of `regions` that is only
+    /// `hlcf.unreachable`: nothing dies where no control arrives.
+    fn clear_unreached(&self, regions: &[Ptr<BasicBlock>], deaths: &mut [Vec<Death>]) {
+        for (region, deaths) in regions.iter().zip(deaths) {
+            let first = region.deref(self.ctx).get_head();
+            if first.is_some_and(|op| Operation::is_op::<UnreachableOp>(op, self.ctx)) {
+                deaths.clear();
+            }
+        }
     }
 
     /// What dies entering a region whose effective live-in is `live` when

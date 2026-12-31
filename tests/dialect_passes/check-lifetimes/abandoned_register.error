@@ -1,0 +1,2 @@
+[fused<mojito.span <947, 961, Absent>>["abandoned_slot.mojo": line: 45, column: 11]] Compilation error: invalid input program.
+'(expression temporary)' abandoned without being explicitly destroyed: free it

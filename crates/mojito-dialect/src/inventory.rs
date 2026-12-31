@@ -85,6 +85,8 @@ pub const DIALECT_OPS: &[DialectOp] = &[
         entry: "R3078",
         malformed_tests: &[
             "tests/dialect_verifier/lit/trait_decl_holds_another_op",
+            "tests/dialect_verifier/lit/trait_decl_message_without_module",
+            "tests/dialect_verifier/lit/trait_decl_module_without_message",
             "tests/dialect_verifier/lit/trait_decl_outside_a_module",
             "tests/dialect_verifier/lit/trait_decl_parameter_declaration_missing",
             "tests/dialect_verifier/lit/trait_decl_params_missing",

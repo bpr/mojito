@@ -1357,7 +1357,7 @@ package's checked syntax.
 | W8.3 | R3590 (landed 2026-12-30, with W8.2) | The check of a program runs in rounds. | Each body is checked once. | W8.2 |
 | W8.4 | R3591 (landed 2026-12-30) | A pass over the checked program settles how each reference result is read. Landed as the deletion of that pass and of the one that settled how each value is passed. What was found is below. | Both functions are deleted. | W8.3 |
 | W8.5 | R3592 (landed 2026-12-30) | Conformances are collected for the emitter after every body is checked. Landed with each struct's facts stated before any body, and with the lifted applications recorded as each body ends. What was found is below. | A body's facts can be read before the next body is checked. | W8.3 |
-| W8.6 | R3593 | An `@explicit_destroy` value that is abandoned whole is found by an AST walk. | `explicit_destroy.rs` no longer reports a whole value, and each fixture's diagnostic is unchanged. | W6.17 |
+| W8.6 | R3593 (landed 2026-12-30) | An `@explicit_destroy` value that is abandoned whole is found by an AST walk. Landed in `check-lifetimes`, which asks each death it places for a destructor. What was found is below. | `explicit_destroy.rs` no longer reports a whole value, and each fixture's diagnostic is unchanged. | W6.17 |
 | W8.7 | R3594 | An `@explicit_destroy` value lost on a raise, or in part, is found by an AST walk. | `check-lifetimes` makes every report `explicit_destroy.rs` makes. | W8.6 |
 | W8.8 | R3595 | The spliced syntax is kept for the explicit-destruction walk alone. | Nothing walks the program between its last body's check and the handoff. | W8.4, W8.5, W8.7 |
 
@@ -3303,6 +3303,23 @@ package's checked syntax.
     prints the same text.
   - What is left between the last body and the handoff is the walk over
     `@explicit_destroy` values and the seal.
+- What R3593 (W8.6) found, on 2026-12-30:
+  - Upstream asks each death it places whether the type has a destructor
+    (`emitDestructorCall`, `getDestructorForType`). The pass now does, off the ops
+    (`check_lifetimes/abandoned.rs`, `TypeDeclInfo::destructor_for_type`). A trait's
+    op holds why it is linear (`linearTypeErrorMsg`), as upstream's does.
+  - The walk missed values the pin reports: a field a `deinit self` method leaves,
+    an operator's discarded result, and a value only a dead `comptime if` arm
+    consumes. The bundled library abandoned five. All are fixed.
+  - The pass must ask before copy elision, which hides a value whose last copy it
+    turns into a move.
+  - At the pin a `comptime assert` narrows the type of a value made after it. No
+    type narrows here, so the pass reads the asserts ahead of the value's first store.
+    What that misses is R3845.
+  - The checker still reports two overwrites itself, through a reference and of a
+    stored operand (R3844).
+  - Checking 4,541 programs reports the same text as before, except one probe
+    whose field the pin refuses too (R408).
 - Not yet known of W6 to W10, and the entry that asks:
   - how many of the 205 `record_at` calls write to a node whose check has
     ended (W9.9).

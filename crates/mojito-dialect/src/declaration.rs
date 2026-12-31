@@ -404,10 +404,21 @@ pub struct ExplicitDestroyInfo {
 
 impl ExplicitDestroyInfo {
     /// The message of a struct `name` that is not `Deinitable` without
-    /// declaring `@explicit_destroy`.
-    pub fn default_message(name: &str) -> String {
+    /// declaring `@explicit_destroy`, upstream's
+    /// `getDefaultLinearTypeErrorMsg`: `conditional` where it declares the
+    /// conformance under a condition its arguments do not prove.
+    pub fn default_message(name: &str, conditional: bool) -> String {
         let shown = mojito_symbol::symbol::unqualified_struct_name(name);
-        format!("type '{shown}' does not conform to 'Deinitable' and must be explicitly destroyed")
+        if conditional {
+            format!(
+                "type '{shown}' does not conditionally conform to 'Deinitable' for these \
+                 parameters"
+            )
+        } else {
+            format!(
+                "type '{shown}' does not conform to 'Deinitable' and must be explicitly destroyed"
+            )
+        }
     }
 }
 
@@ -482,8 +493,16 @@ pub struct TraitDeclaration {
     /// no other encoding may rely on it.
     #[serde(skip)]
     pub name: String,
+    /// The dotted path of the module that declares the trait, as a struct's
+    /// is ([`StructDeclaration::module`]): with its name, the symbol a
+    /// composition's traits are ordered by.
+    pub module: String,
     /// Its parents, in declaration order.
     pub refines: Vec<String>,
+    /// Why a value known by the trait alone cannot be implicitly destroyed
+    /// ([`Self::linear_message`]): absent exactly when the trait is or refines
+    /// `Deinitable`.
+    pub linear_type_error_msg: Option<String>,
     /// Its own requirements, defaulted or not, in declaration order, one
     /// per overload: a lookup of `Trait.method` finds every one, as
     /// upstream's trait declares each, and a defaulted one's member
@@ -495,6 +514,26 @@ impl TraitDeclaration {
     /// The name of a trait's `Self` binder, as upstream's diagnostics
     /// name it.
     pub const SELF_BINDER: &'static str = "_Self";
+
+    /// The module upstream declares the compiler-known lifecycle trait `name`
+    /// in, which no program or package declares here; `None` for any other
+    /// trait.
+    pub fn lifecycle_module(name: &str) -> Option<&'static str> {
+        Some(match name {
+            "AnyType" => "std.traits.anytype",
+            "Movable" => "std.traits.movable",
+            "Copyable" | "ImplicitlyCopyable" => "std.traits.copyable",
+            "Deinitable" => "std.traits.deinitable",
+            _ => return None,
+        })
+    }
+
+    /// The `linearTypeErrorMsg` upstream gives the trait `name`, one that does
+    /// not refine `Deinitable`.
+    pub fn linear_message(name: &str) -> String {
+        let shown = name.rsplit('$').next().unwrap_or(name);
+        format!("unhandled explicitly destroyed type '{shown}'")
+    }
 
     /// Trait `name`'s one compile-time parameter, `_Self: name`: its slot
     /// 0, owned by the trait, which its members' `Self` names.
@@ -558,6 +597,11 @@ impl TraitDeclaration {
                 .into_iter()
                 .map(|name| TraitDeclaration {
                     name: name.to_string(),
+                    module: TraitDeclaration::lifecycle_module(name)
+                        .unwrap_or_default()
+                        .to_string(),
+                    linear_type_error_msg: (name != "Deinitable")
+                        .then(|| TraitDeclaration::linear_message(name)),
                     refines: crate::conformance::compiler_trait_parents(name)
                         .iter()
                         .map(ToString::to_string)

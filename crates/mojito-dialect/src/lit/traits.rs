@@ -11,6 +11,10 @@
 //!   cross.
 //! - `immediateParents`, the `#kgen.trait_symbols` of its `refines`, in
 //!   declaration order ([`TraitSymbolsAttr`]).
+//! - `linearTypeErrorMsg`, why a value known by the trait alone cannot be
+//!   implicitly destroyed, absent for a trait that is or refines
+//!   `Deinitable`, and with it the `mojito.trait_decl` gap, the declaring
+//!   module ([`TraitDeclAttr`]).
 //! - The body: one `lit.fn` per requirement, in order ([`FnOp`]).
 //!
 //! A requirement is a method declaration with a receiver: its
@@ -57,8 +61,11 @@ use crate::kgen::func::PayloadConvention;
 use crate::kgen::ops::{FunctionLikeInterface, Signature, function_type, signature_func};
 use crate::kgen::pog::{ConstraintOwner, VariadicKind};
 use crate::kgen::types::{GeneratorType, NoneType};
-use crate::lit::structs::ATTR_KEY_PARAMS;
-use crate::mojito::{ATTR_KEY_MOJITO_SYMBOL, ATTR_KEY_MOJITO_TRAIT_FN, TraitFnAttr};
+use crate::lit::structs::{ATTR_KEY_LINEAR_TYPE_ERROR_MSG, ATTR_KEY_PARAMS};
+use crate::mojito::{
+    ATTR_KEY_MOJITO_SYMBOL, ATTR_KEY_MOJITO_TRAIT_DECL, ATTR_KEY_MOJITO_TRAIT_FN, TraitDeclAttr,
+    TraitFnAttr,
+};
 use crate::types::{dyn_cast, isa};
 
 pliron::dict_key!(
@@ -107,6 +114,21 @@ impl TraitDeclOp {
             .attributes
             .get::<TraitSymbolsAttr>(&ATTR_KEY_IMMEDIATE_PARENTS)
             .map(|attr| attr.0.clone())
+    }
+
+    /// Why a value known by the trait alone cannot be implicitly destroyed;
+    /// `None` for a trait that is or refines `Deinitable`.
+    pub fn linear_type_error_msg(&self, ctx: &Context) -> Option<String> {
+        string(ctx, self.get_operation(), &ATTR_KEY_LINEAR_TYPE_ERROR_MSG)
+    }
+
+    /// The dotted path of the module declaring a linear trait.
+    pub fn module_path(&self, ctx: &Context) -> Option<String> {
+        self.get_operation()
+            .deref(ctx)
+            .attributes
+            .get::<TraitDeclAttr>(&ATTR_KEY_MOJITO_TRAIT_DECL)
+            .map(|extra| extra.module.clone())
     }
 
     /// The requirements the declaration itself lists, in order.
@@ -172,6 +194,13 @@ impl Verify for TraitDeclOp {
             return verify_err!(
                 self.loc(ctx),
                 "a `lit.trait_decl`'s `immediateParents` are a `#kgen.trait_symbols`"
+            );
+        }
+        if self.linear_type_error_msg(ctx).is_some() != self.module_path(ctx).is_some() {
+            return verify_err!(
+                self.loc(ctx),
+                "a `lit.trait_decl` carries a `linearTypeErrorMsg` exactly when it carries a \
+                 `mojito.trait_decl`"
             );
         }
         let block = self.body(ctx);
@@ -317,6 +346,9 @@ pub struct TraitForm {
     pub name: String,
     pub params: TypeHandle,
     pub immediate_parents: Vec<String>,
+    pub linear_type_error_msg: Option<String>,
+    /// The declaring module's dotted path.
+    pub module: String,
     pub requirements: Vec<RequirementForm>,
 }
 
@@ -343,6 +375,8 @@ impl TraitForm {
             name: declaration.name.clone(),
             params: *param_list,
             immediate_parents: declaration.refines.clone(),
+            linear_type_error_msg: declaration.linear_type_error_msg.clone(),
+            module: declaration.module.clone(),
             requirements: declaration
                 .requirements
                 .iter()
@@ -399,6 +433,18 @@ impl TraitForm {
                 ATTR_KEY_IMMEDIATE_PARENTS.clone(),
                 TraitSymbolsAttr(self.immediate_parents),
             );
+            if let Some(message) = self.linear_type_error_msg {
+                attributes.set(
+                    ATTR_KEY_LINEAR_TYPE_ERROR_MSG.clone(),
+                    StringAttr::new(message),
+                );
+                attributes.set(
+                    ATTR_KEY_MOJITO_TRAIT_DECL.clone(),
+                    TraitDeclAttr {
+                        module: self.module,
+                    },
+                );
+            }
         }
         let block = BasicBlock::new(ctx, None, vec![]);
         block.insert_at_front(op.get_region(ctx), ctx);

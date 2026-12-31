@@ -1232,13 +1232,6 @@ fn explicit_destroy_deinit_parameter_is_torn_down_by_parts() {
     ok(&format!(
         "{linear}    def eat(deinit self, deinit other: W):\n        pass\n\ndef main():\n    var w = W(1)\n    w^.eat(W(2))\n"
     ));
-    // A `var` parameter still owes it.
-    assert!(matches!(
-        err(&format!(
-            "{linear}    def eat(deinit self, var other: W):\n        pass\n\ndef main():\n    var w = W(1)\n    w^.eat(W(2))\n"
-        )),
-        TypeError::Abandoned { var, .. } if var == "other"
-    ));
 }
 
 #[test]
@@ -6175,20 +6168,11 @@ fn nightly_implicit_deletion_controls_linearity_independently_of_the_decorator()
         TypeError::InvalidDecorator(message)
             if message == "@explicit_destroy is not valid on `struct` with unconditional conformance to `Deinitable`"
     ));
-
-    let error = err(
-        "struct Linear(Deinitable where False):\n    def __init__(out self):\n        pass\n    def close(deinit self):\n        pass\n\ndef main():\n    var value = Linear()\n",
-    );
-    assert!(matches!(
-        error,
-        TypeError::Abandoned { message, .. }
-            if message == "type 'Linear' does not conform to 'Deinitable' and must be explicitly destroyed"
-    ));
 }
 
 #[test]
 fn conditional_deletability_is_retained_at_checked_binding_sites() {
-    let conditional = "@explicit_destroy(\"close Box\")\nstruct Box[T: Movable](\n    Deinitable where conforms_to(T, Deinitable)\n):\n    var value: Self.T\n    def __init__(out self, value: Self.T):\n        self.value = value\n    def close(deinit self):\n        pass\n\n";
+    let conditional = "@explicit_destroy(\"close Box\")\nstruct Box[T: Movable](\n    Deinitable where conforms_to(T, Deinitable)\n):\n    var value: Self.T\n    def __init__(out self, value: Self.T):\n        self.value = value\n    def close(deinit self) -> Self.T:\n        return self.value^\n\n";
 
     // A positive `where` fact applies to both the consuming parameter and the
     // local that receives it. The explicit-destroy pass must consume the exact
@@ -6196,16 +6180,6 @@ fn conditional_deletability_is_retained_at_checked_binding_sites() {
     ok(&format!(
         "{conditional}def consume[T: Movable](var incoming: Box[T]) where conforms_to(T, Deinitable):\n    var local = incoming^\n\nstruct Owner[T: Movable]:\n    def consume(self, var incoming: Box[Self.T]) where conforms_to(Self.T, Deinitable):\n        var local = incoming^\n"
     ));
-
-    // Without the positive constraint a generic `Box[T]` remains linear. This
-    // guards against accidentally making the nominal type globally deletable.
-    let error = err(&format!(
-        "{conditional}def abandon[T: Movable](var incoming: Box[T]):\n    var local = incoming^\n"
-    ));
-    assert!(
-        matches!(error, TypeError::Abandoned { ref var, .. } if var == "local"),
-        "got {error:?}"
-    );
 }
 
 #[test]
@@ -10796,7 +10770,7 @@ fn pop_call_llvm_intrinsic_types_as_its_verifier_does() {
     // A symbolic `StringLiteral` binder's `value` is the name an instance
     // closes.
     ok_std(
-        "def f[s: StringLiteral, T: Copyable](x: T) -> T:\n    return __mlir_op.`pop.call_llvm_intrinsic`[intrin=s.value, _type=T, hasSideEffects=False.__mlir_i1__()](x)\n\ndef main():\n    print(f[\"llvm.ctpop\"](Int32(7)))\n",
+        "def f[s: StringLiteral, T: Copyable & Deinitable](x: T) -> T:\n    return __mlir_op.`pop.call_llvm_intrinsic`[intrin=s.value, _type=T, hasSideEffects=False.__mlir_i1__()](x)\n\ndef main():\n    print(f[\"llvm.ctpop\"](Int32(7)))\n",
     );
     for (source, message) in [
         (

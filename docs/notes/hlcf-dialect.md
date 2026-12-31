@@ -1398,7 +1398,7 @@ declaration, in `traits` order, before the struct declarations.
 
 | Op | Upstream | Holds |
 |---|---|---|
-| `lit.trait_decl` | `LIT_TraitDeclOp` | `sym_name` (legalized) and `mojito_symbol`; `params`, the one `_Self` binder as a `!kgen.generator` over `kgen.none`; `immediateParents`, the `#kgen.trait_symbols` of `refines`; its body the requirements |
+| `lit.trait_decl` | `LIT_TraitDeclOp` | `sym_name` (legalized) and `mojito_symbol`; `params`, the one `_Self` binder as a `!kgen.generator` over `kgen.none`; `immediateParents`, the `#kgen.trait_symbols` of `refines`; `linearTypeErrorMsg`, on a trait that does not refine `Deinitable`, with `mojito.trait_decl`, the declaring module its symbol is ordered by; its body the requirements |
 | `lit.fn` | `LIT_FnOp` | `sym_name` (legalized) and `mojito_symbol`, the dispatch symbol; `sourceName`, the requirement's name; `funcTypeGenerator`, `functionType`, and `inlineLevel` as a generator's; `mojito_trait_fn`, the arity; its body one block taking the `functionType`'s inputs and ending in `hlcf.unreachable` |
 
 A requirement's signature is the one `kgen::decl` builds for a method

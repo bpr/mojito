@@ -2791,7 +2791,7 @@ impl Checker<'_> {
             span,
             binding.slots,
             &effective,
-            &self.declared_slots(
+            &self.declared_by_address_slots(
                 binding.conventions,
                 &exclusivity.declared,
                 &exclusivity.bound,

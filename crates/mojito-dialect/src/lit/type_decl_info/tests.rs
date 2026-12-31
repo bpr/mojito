@@ -87,6 +87,9 @@ fn message() -> ExplicitDestroyObligation {
 fn refining(name: &str, parents: &[&str]) -> TraitDeclaration {
     TraitDeclaration {
         name: name.to_string(),
+        module: "main".to_string(),
+        linear_type_error_msg: (name != "Deinitable" && !parents.contains(&"Deinitable"))
+            .then(|| TraitDeclaration::linear_message(name)),
         refines: parents.iter().map(ToString::to_string).collect(),
         requirements: Vec::new(),
     }
@@ -673,4 +676,83 @@ fn an_argument_is_borrowed_in_a_register_when_dropping_it_runs_no_code() {
     assert!(borrowed(named_types::int(ctx)));
     let answers = ["Trivial", "Dropped", "InMemory"].map(|name| borrowed(plain(ctx, name)));
     assert_eq!(answers, [true, false, false]);
+}
+
+/// A type parameter's destructor is its composition's: a trait that refines
+/// `Deinitable` gives it one, and else the composition's first trait, by its
+/// module and its name, says why it has none.
+#[test]
+fn a_parameter_s_destructor_is_its_composition_s() {
+    let asked = Asked::of(|_| {
+        let first = TraitDeclaration {
+            module: "app".to_string(),
+            ..refining("Zeta", &["Movable"])
+        };
+        let last = TraitDeclaration {
+            module: "zoo".to_string(),
+            ..refining("Alpha", &[])
+        };
+        (
+            Vec::new(),
+            vec![first, last, refining("Closed", &["Deinitable"])],
+        )
+    });
+    let ctx = &asked.ctx;
+    for (bounds, linear) in [
+        (&[][..], Some("AnyType")),
+        (&["Movable"], Some("AnyType")),
+        (&["Alpha"], Some("AnyType")),
+        (&["Alpha", "Zeta"], Some("Zeta")),
+        (&["Deinitable"], None),
+        (&["Alpha", "Closed"], None),
+    ] {
+        let ty = type_read(ctx, &binder("f", 0, "T"), bounds);
+        let expected = linear.map_or(SpecialMemberInfo::Available, |name| {
+            SpecialMemberInfo::Unavailable {
+                message: TraitDeclaration::linear_message(name),
+                archetype: true,
+            }
+        });
+        let answered = (asked.info).destructor_for_type(ctx, ty, &Assumptions::default());
+        assert_eq!(answered.expect("answers"), expected, "{bounds:?}");
+    }
+}
+
+/// A struct's destructor is its `Deinitable` row's: its condition must be
+/// proven at the arguments, and a struct that spells no row has one.
+#[test]
+fn a_struct_s_destructor_is_its_declared_conformance_s() {
+    let asked = Asked::of(|ctx| {
+        let t = PayloadOperand::Param(PayloadBinder::from_ref(&binder("Box", 0, "T")));
+        let conforms = ConstraintPayload::Conforms {
+            operand: t,
+            trait_name: DEINITABLE.to_string(),
+        };
+        let mut boxed = structure(ctx, "Box", [own_param(ctx, "Box")], &[]);
+        boxed.types.declared = vec![row(DEINITABLE, vec![ConstraintKey::new(ctx, conforms)])];
+        let mut linear = structure(ctx, "Linear", [], &[]);
+        linear.types.declared = vec![row(DEINITABLE, Vec::new())];
+        linear.declaration.explicit_destroy = Some(message());
+        (
+            vec![boxed, linear, structure(ctx, "Plain", [], &[])],
+            Vec::new(),
+        )
+    });
+    let ctx = &asked.ctx;
+    let [plain, linear] = ["Plain", "Linear"].map(|name| plain(ctx, name));
+    let unavailable = |message: String| SpecialMemberInfo::Unavailable {
+        message,
+        archetype: false,
+    };
+    let open = || unavailable(ExplicitDestroyInfo::default_message("Box", true));
+    for (ty, expected) in [
+        (plain, SpecialMemberInfo::Available),
+        (linear, unavailable("destroy it".to_string())),
+        (over(ctx, "Box", &[plain]), SpecialMemberInfo::Available),
+        (over(ctx, "Box", &[linear]), open()),
+        (over(ctx, "Box", &[own_type(ctx, "f")]), open()),
+    ] {
+        let answered = (asked.info).destructor_for_type(ctx, ty, &Assumptions::default());
+        assert_eq!(answered.expect("answers"), expected);
+    }
 }

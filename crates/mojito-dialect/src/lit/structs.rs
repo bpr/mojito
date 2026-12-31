@@ -101,7 +101,8 @@ pliron::dict_key!(
     "transparentWrapper"
 );
 pliron::dict_key!(
-    /// The key of a `lit.struct_decl`'s explicit-destroy message.
+    /// The key of a `lit.struct_decl`'s or a `lit.trait_decl`'s
+    /// explicit-destroy message.
     ATTR_KEY_LINEAR_TYPE_ERROR_MSG,
     "linearTypeErrorMsg"
 );

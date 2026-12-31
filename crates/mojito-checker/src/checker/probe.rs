@@ -121,6 +121,5 @@ define_probe! {
     storage_contexts,
     unconsumed_temporaries,
     linear_temporaries,
-    abandoned_defaults,
     raising_iterations,
 }

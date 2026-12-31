@@ -1,0 +1,2 @@
+Compilation error: invalid input program.
+'b' abandoned without being explicitly destroyed: type 'Box' does not conditionally conform to 'Deinitable' for these parameters

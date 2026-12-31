@@ -42,6 +42,8 @@ fn written(ctx: &Context) -> [DeclaredTrait; 2] {
     };
     let declaration = |name: &str, refines: &[&str], requirements| TraitDeclaration {
         name: name.to_string(),
+        module: "main".to_string(),
+        linear_type_error_msg: Some(TraitDeclaration::linear_message(name)),
         refines: refines.iter().map(ToString::to_string).collect(),
         requirements,
     };
@@ -154,6 +156,8 @@ fn a_witness_finds_its_requirement_through_the_parents() {
     let child = DeclaredTrait {
         declaration: TraitDeclaration {
             name: "V".to_string(),
+            module: String::new(),
+            linear_type_error_msg: None,
             refines: vec!["U".to_string(), "T".to_string()],
             requirements: Vec::new(),
         },

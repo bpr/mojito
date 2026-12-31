@@ -263,7 +263,8 @@ pub fn check_lit_pipeline(
 /// [`PIPELINE`] then runs on the module it leaves.
 ///
 /// In debug builds the module is verified after each step, and the first
-/// finding, if any, is returned, naming the step.
+/// finding, if any, is returned, naming the step. A value a body abandons is a
+/// finding in every build.
 ///
 /// # Errors
 ///
@@ -273,9 +274,12 @@ pub fn lower_lit_pipeline(ctx: &mut Context, module: ModuleOp) -> Result<Vec<Str
     if !findings.is_empty() {
         return Ok(findings);
     }
-    {
+    let elaborated = {
         let _drops = mojito_common::timing::span("drops.elaborate");
-        crate::transforms::check_lifetimes::elaborate_drops(ctx, module)?;
+        crate::transforms::check_lifetimes::elaborate_drops(ctx, module)?
+    };
+    if let Err(violation) = elaborated {
+        return Ok(vec![violation.to_string()]);
     }
     let step = crate::transforms::check_lifetimes::PASS_NAME;
     let findings = verified(ctx, module, format_args!("`{step}`"), false);

@@ -2102,7 +2102,7 @@ parameters may assume nothing about the instantiation, so such arms join as
 `if` branches do: a value one arm alone destroys is abandoned, or uninitialized
 if used afterwards, even when every instantiation selects that arm, as upstream
 (`explicit_destroy::check_comptime_if`,
-`assets/type_error/comptime_if_arm_conditional_destroy.mojo`). A condition
+`assets/ownership_error/comptime_if_arm_conditional_destroy.mojo`). A condition
 naming no parameter folds to one arm, and its arms join as alternatives. A
 `comptime for` body must leave every outer obligation as it found it. There is
 no second checker run: source validation and its tolerance for a body it could
@@ -3743,7 +3743,7 @@ for them (`EmittedNodes::roots`, recorded as `check_module_block` enters each
 root statement, and `EmittedNodes::wrapper_bodies`, by the wrapper's position),
 as upstream's module op holds its body ops, and the seal splices each root's
 desugar as it does every body's. `explicit_destroy` still walks the spliced
-syntax with span-keyed facts (R3593 to R3595), the one reader left of the
+syntax with span-keyed facts (R3594 and R3595), the one reader left of the
 syntax half of `desugar::splice_desugars`. An overload candidate — of a free call or of an
 overloaded function value — is checked inside `Checker::probe`
 (`checker/probe.rs`): every store journals what a write displaces while a probe
@@ -7165,7 +7165,7 @@ check_and_elaborate(ctx: &mut Context, module: ModuleOp, declarations: &Declarat
 ```
 
 `check_ownership(&[Stmt])` is a compatibility wrapper for unchecked callers; it
-rechecks, emits, and only checks (`check_emitted`). Production compilation
+rechecks, emits, and drops the module it checked (`check_emitted`). Production compilation
 emits the existing `CheckedProgram` as `kgen.generator` ops keeping their slots
 (`mojito_emit::program::emit_program`), and on each function in turn runs the
 move/init and persistent-loan analysis and then drop elaboration
@@ -7391,8 +7391,22 @@ in the module's symbol table (`KgenModule::declaration`), then the destructor
 insertion, copy elision, the destructor calls, and the lowering of copies and
 moves, as upstream's `CheckLifetimes::processFunction` runs
 `UninitializedValueScan` and then `DestructorInsertion` on one function
-(R3499). The first violation ends the pass. `check_module` and
-`elaborate_drops` run each half alone.
+(R3499). The first violation ends the pass. `elaborate_drops` runs the second
+half alone, on a package body checked before.
+
+The insertion is where an abandoned value is found, as upstream's
+`emitDestructorCall` finds it (R3593). Once each death is placed, and before
+copy elision, the pass asks of each `mojito.destroy` and `mojito.drop_reg`
+whether the dying type has a destructor
+(`check_lifetimes/abandoned.rs`, `TypeDeclInfo::destructor_for_type`). The
+context of the death proves the type's bounds (`lit::assumptions`): the
+function's `where` clauses, and the condition of each `comptime if` arm around
+it. Upstream's backward walk reports the later of two values first, so the pass
+asks the last death first, and reports one. A death of a part names the whole
+variable. A death in a region that is only `hlcf.unreachable` is not placed.
+At the pin a `comptime assert` narrows the type of a value made after it. No
+type narrows here, so the asserts ahead of the op that made the value are read
+instead (R3845). A library body that abandons a value fails the package's build.
 
 ### Persistent local loans
 
@@ -8835,16 +8849,18 @@ refined bound proves `Deinitable`, with the message of the first trait of the
 bound's ancestor-closed composition in symbol-path order
 (`getMessageIfTraitIsLinear` over `sortAndDeduplicateTraitSymbols`); a struct
 instance is linear unless its `Deinitable` condition holds under the scope's
-assumptions, with the struct's message. The checker records the verdict per
-parameter, binding, and temporary (`CheckedDeletability`, `linear_temporaries`,
-and `abandoned_defaults` for a default a call evaluates for a borrowing
-parameter), and the walk reads it rather than any type's shape or spelled name.
+assumptions, with the struct's message. `check-lifetimes` reports a value
+abandoned whole, from the deaths it places and the same verdict read off the ops
+(Stage 6, `TypeDeclInfo::destructor_for_type`). The checker records its
+verdict per parameter, binding, and temporary (`CheckedDeletability`,
+`linear_temporaries`), and the walk of the rest reads it rather than any type's
+shape or spelled name.
 The optional `@explicit_destroy("message")` decorator does not control
 linearity; it supplies the required user-facing diagnostic when an obligation
 is violated and is inert on an implicitly deletable type. A checked,
 stable-binding obligation analysis requires every initialized linear value to
-reach exactly one named `deinit self` method on every exit. It rejects
-abandonment, overwrite, and inconsistent branch or loop states. A write through
+reach exactly one named `deinit self` method on every exit. It rejects a value
+left in part, one lost on a raise, and inconsistent branch or loop states. A write through
 a reference (`ref r = x; r = v`, `same(x) = v`) is an overwrite the checker
 rejects at the store itself, since the reference owns no obligation the
 analysis could track. The ops keep the resulting declaration metadata. The

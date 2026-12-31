@@ -77,6 +77,6 @@ bytecode! {
     struct MemberForm { name, ty }
     struct ConformanceForm { trait_name, conditions, witnesses }
     struct Witness { requirement, member }
-    struct TraitForm { name, params, immediate_parents, requirements }
+    struct TraitForm { name, params, immediate_parents, linear_type_error_msg, module, requirements }
     struct RequirementForm { signature, source_name, extra }
 }

@@ -728,7 +728,7 @@ impl Checker<'_> {
             &span,
             &selected.slots,
             &effective_conventions,
-            &self.declared_slots(
+            &self.declared_by_address_slots(
                 &selected.conventions,
                 &selected.declared_params,
                 &selected.param_types,

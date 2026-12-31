@@ -50,17 +50,10 @@ pub struct SpanFacts {
     /// Spans of `^` transfers the checker bound to a read parameter or
     /// receiver: they lend their place and consume nothing.
     pub lent: HashSet<SourceSpan>,
-    /// Temporaries the enclosing body owns but cannot destroy, in a position
-    /// that takes no ownership of them, each with its verdict.
-    pub linear_temporaries: HashMap<SourceSpan, Linear>,
     /// Linear temporaries in a position that takes ownership of them: each
     /// is owned in flight from its evaluation until the operation that
     /// consumes it.
     pub owned_temporaries: HashMap<SourceSpan, Linear>,
-    /// Calls that evaluate a default the enclosing body cannot destroy for
-    /// a parameter that does not own it, each with its verdict: the call
-    /// abandons the temporary once it returns.
-    pub abandoned_defaults: HashMap<SourceSpan, Linear>,
     /// The linear binders of comprehension generators, keyed by their
     /// iterable, as [`CheckedDeletability::bindings`] records them.
     pub generators: HashMap<SourceSpan, Linear>,
@@ -83,9 +76,7 @@ pub(crate) fn check(
     if types.is_empty()
         && deletability.declarations.is_empty()
         && deletability.bindings.is_empty()
-        && spans.linear_temporaries.is_empty()
         && spans.owned_temporaries.is_empty()
-        && spans.abandoned_defaults.is_empty()
     {
         return Ok(());
     }
@@ -185,14 +176,8 @@ fn check_expr(
     types: &DeclarationTable<ExplicitDestroyInfo>,
 ) -> Result<(), TypeError> {
     let span = expr.source_span();
-    if let Some(linear) = env.spans.linear_temporaries.get(&span) {
-        return Err(abandoned(TEMPORARY, linear));
-    }
     let baseline = (env.in_flight.len(), env.pending.len());
     check_operands(expr, env, node_facts, types)?;
-    if let Some(linear) = env.spans.abandoned_defaults.get(&span) {
-        return Err(abandoned(TEMPORARY, linear));
-    }
     if consumes_operands(expr) {
         consume_operands(env, baseline, types)?;
     }
@@ -506,16 +491,10 @@ impl Env {
             .find_map(|scope| scope.get(name).copied())
     }
 
+    /// Report the first of `ids` that ends with only some of its parts
+    /// consumed. One that is still whole is `check-lifetimes`' to report.
     fn check_ids(&self, ids: impl IntoIterator<Item = usize>) -> Result<(), TypeError> {
-        for id in ids {
-            let var = &self.vars[id];
-            if !var.obligations.is_empty()
-                && let Some(linear) = &var.linear
-            {
-                return Err(abandoned(&var.name, linear));
-            }
-        }
-        Ok(())
+        ids.into_iter().try_for_each(|id| self.vars[id].ends())
     }
 
     /// [`Self::check_ids`] on a raise edge.
@@ -603,6 +582,21 @@ struct Var {
     /// whole obligation is decomposed into its linear child fields.
     obligations: HashSet<Vec<String>>,
     moved: HashSet<Vec<String>>,
+}
+
+impl Var {
+    /// Refuse the end of a value that some of its parts have left and others
+    /// have not.
+    fn ends(&self) -> Result<(), TypeError> {
+        match &self.linear {
+            Some(linear)
+                if !self.obligations.is_empty() && !self.obligations.contains(&Vec::new()) =>
+            {
+                Err(abandoned(&self.name, linear))
+            }
+            _ => Ok(()),
+        }
+    }
 }
 
 /// The description of an expression temporary in a diagnostic.
@@ -1046,11 +1040,7 @@ fn check_stmt(
             check_expr(discarded, &mut env, node_facts, types)?;
             finish_statement(&mut env, types)?;
             if let Some(id) = env.lookup(name) {
-                if !env.vars[id].obligations.is_empty()
-                    && let Some(linear) = &env.vars[id].linear
-                {
-                    return Err(abandoned(&env.vars[id].name, linear));
-                }
+                env.vars[id].ends()?;
                 env.vars[id].uninitialized = false;
                 env.vars[id].obligations = if env.vars[id].linear.is_some() {
                     HashSet::from([Vec::new()])

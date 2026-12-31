@@ -456,6 +456,27 @@ pub fn fused_spans(
     }
 }
 
+/// The span of the op `op` itself, whatever its location fuses beside it;
+/// `None` for an op at `?`.
+///
+/// # Errors
+///
+/// A location no op has.
+pub fn own_span(ctx: &Context, op: Ptr<Operation>) -> Result<Option<SourceSpan>> {
+    let location = match op.deref(ctx).loc().clone() {
+        Location::Named { child_loc, .. } => *child_loc,
+        location => location,
+    };
+    let own = match location {
+        Location::Fused {
+            metadata: None,
+            mut locations,
+        } if !locations.is_empty() => locations.swap_remove(0),
+        location => location,
+    };
+    Ok(own_loc(ctx, &own)?.map(|loc| loc.span))
+}
+
 /// The spans of a block's `count` arguments, from its location: none for
 /// `?`, the location of a block placed for the lowering.
 pub fn argument_spans(

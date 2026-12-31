@@ -3173,8 +3173,7 @@ impl Checker<'_> {
             return None;
         }
         Some(ExplicitDestroyInfo {
-            message: (info.explicit_destroy_message.clone())
-                .unwrap_or_else(|| ExplicitDestroyInfo::default_message(name)),
+            message: self.linear_struct_message(name, info),
             declared: info.explicit_destroy_message.is_some(),
             destructors: info.explicit_destructors.clone(),
             fields: info
@@ -3201,7 +3200,10 @@ impl Checker<'_> {
                     param_list: TraitDeclaration::self_list(self.ctx, name).finish(self.ctx),
                     declaration: TraitDeclaration {
                         name: name.clone(),
+                        module: info.module.join("."),
                         refines: info.refines.clone(),
+                        linear_type_error_msg: (!self.trait_implies(name, "Deinitable"))
+                            .then(|| TraitDeclaration::linear_message(name)),
                         requirements,
                     },
                     requirements: types,
@@ -4044,12 +4046,21 @@ impl Checker<'_> {
         let name = applied.symbol.as_str();
         let info = self.structs.get(name)?;
         Some(Linear {
-            message: info
-                .explicit_destroy_message
-                .clone()
-                .unwrap_or_else(|| ExplicitDestroyInfo::default_message(name)),
+            message: self.linear_struct_message(name, info),
             archetype: false,
             destroy_type: Some(name.to_string()),
+        })
+    }
+
+    /// The message a value of the struct `name` is abandoned with: the one it
+    /// declares, else [`ExplicitDestroyInfo::default_message`].
+    fn linear_struct_message(&self, name: &str, info: &StructInfo) -> String {
+        info.explicit_destroy_message.clone().unwrap_or_else(|| {
+            let conditional = info.conforms.iter().any(|row| row == "Deinitable")
+                && declared_condition(self.ctx, info, "Deinitable").is_some_and(|condition| {
+                    !matches!(condition.get(self.ctx), ConstraintPayload::Bool(false))
+                });
+            ExplicitDestroyInfo::default_message(name, conditional)
         })
     }
 
@@ -4103,10 +4114,7 @@ impl Checker<'_> {
             .min()
             .map_or_else(
                 || "type conforms to no traits".to_string(),
-                |(_, name)| {
-                    let shown = name.rsplit('$').next().unwrap_or(&name);
-                    format!("unhandled explicitly destroyed type '{shown}'")
-                },
+                |(_, name)| TraitDeclaration::linear_message(&name),
             )
     }
 
@@ -4115,7 +4123,12 @@ impl Checker<'_> {
     /// name. A compiler-known lifecycle trait the bundled library leaves
     /// undeclared roots at its upstream module.
     fn trait_symbol_path(&self, name: &str) -> Vec<String> {
-        let module = match self.traits.own().get(name) {
+        trait_path(self.trait_module(name), name)
+    }
+
+    /// The path of the module declaring the trait `name`.
+    fn trait_module(&self, name: &str) -> Vec<String> {
+        match self.traits.own().get(name) {
             Some(info) => info.module.clone(),
             None => self
                 .installed
@@ -4123,18 +4136,12 @@ impl Checker<'_> {
                 .and_then(|(installed, _)| {
                     installed.declaring_module(interface::Table::Traits, name)
                 })
-                .or_else(|| {
-                    LIFECYCLE_TRAIT_MODULES
-                        .iter()
-                        .find(|(lifecycle, _)| *lifecycle == name)
-                        .map(|(_, module)| *module)
-                })
+                .or_else(|| TraitDeclaration::lifecycle_module(name))
                 .unwrap_or("std")
                 .split('.')
                 .map(str::to_string)
                 .collect(),
-        };
-        trait_path(module, name)
+        }
     }
 
     /// Whether a parameter's bounds prove `Deinitable`: the trait itself or
@@ -4999,16 +5006,6 @@ pub(super) fn refines_trait(
         required,
     )
 }
-
-/// The upstream modules declaring the compiler-known lifecycle traits,
-/// which the bundled library leaves undeclared.
-const LIFECYCLE_TRAIT_MODULES: &[(&str, &str)] = &[
-    ("AnyType", "std.traits.anytype"),
-    ("Movable", "std.traits.movable"),
-    ("Copyable", "std.traits.copyable"),
-    ("ImplicitlyCopyable", "std.traits.copyable"),
-    ("Deinitable", "std.traits.deinitable"),
-];
 
 /// The parent upstream's `std.traits` declares for the compiler-known
 /// lifecycle trait `name`.

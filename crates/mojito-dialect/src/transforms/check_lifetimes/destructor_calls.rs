@@ -91,7 +91,7 @@ pub(super) fn emit(
 
 /// The place the `mojito.destroy` `destroy` of the body `slots` describes
 /// ends: a whole slot, typed as its referent, or the place it carries.
-fn dying_place(ctx: &Context, slots: &Slots, destroy: DestroyOp) -> Result<Place> {
+pub(super) fn dying_place(ctx: &Context, slots: &Slots, destroy: DestroyOp) -> Result<Place> {
     let reference = destroy.get_operand(ctx);
     let Some(place) = destroy.place(ctx) else {
         let slot = slots.values.get(&reference).copied().map_or_else(

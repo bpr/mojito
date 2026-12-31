@@ -231,6 +231,7 @@ assets/ok/comptime_assert_ends_out_result_path.mojo	main	exe-differential	saniti
 assets/ok/comptime_assert_judged_per_instance.mojo	main	exe-differential	sanitized
 assets/ok/comptime_assert_open_false_ends_path.mojo	main	exe-differential	sanitized
 assets/ok/comptime_assert_proves_conformance.mojo	main	exe-differential	sanitized
+assets/ok/comptime_assert_proves_destruction.mojo	main	exe-differential	sanitized
 assets/ok/comptime_assert_proves_proposition.mojo	main	exe-differential	sanitized
 assets/ok/comptime_assert_static_string_message.mojo	main	exe-differential	sanitized
 assets/ok/comptime_body_type_by_value.mojo	main	exe-differential	sanitized
@@ -962,6 +963,7 @@ assets/ok/mut_pointer_parameter_reassign.mojo	main	exe-differential	sanitized
 assets/ok/mut_pointer_parameter_reseat.mojo	main	exe-differential	sanitized
 assets/ok/mut_ref_writeback.mojo	main	exe-differential	sanitized
 assets/ok/named_out_result_runs_no_move.mojo	main	exe-differential	sanitized
+assets/ok/named_result_of_a_type_parameter.mojo	main	exe-differential	sanitized
 assets/ok/named_result_returned_inside_try.mojo	main	exe-differential	sanitized
 assets/ok/named_result_transferred.mojo	main	exe-differential	sanitized
 assets/ok/named_shared_views.mojo	main	exe-differential	sanitized

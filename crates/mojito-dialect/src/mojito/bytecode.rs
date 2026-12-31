@@ -13,7 +13,7 @@ use super::{
     ComptimeListType, Conditions, FnDeclAttr, IndexType, InferType, MetaListType, MetaTupleType,
     OptionalName, PayloadAssociatedParameter, PayloadAssociatedType, PayloadAssociatedValue,
     PayloadDestructor, PayloadMember, PayloadObligatedField, PayloadProvidedDefault,
-    RuntimePackType, StructDeclAttr, TraitFnAttr, VariadicPackType,
+    RuntimePackType, StructDeclAttr, TraitDeclAttr, TraitFnAttr, VariadicPackType,
 };
 use crate::bytecode::{Bytecode, Reader, Writer, bytecode, expressions, types};
 use crate::kgen::param::ParamPayload;
@@ -51,6 +51,7 @@ bytecode! {
 bytecode! {
     struct ParamPayload { ty, node }
     struct FnDeclAttr { method, synthesized, enclosing, region_binders }
+    struct TraitDeclAttr { module }
     struct TraitFnAttr { arity }
     struct StructDeclAttr {
         module,

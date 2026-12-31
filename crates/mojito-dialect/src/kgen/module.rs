@@ -475,6 +475,16 @@ impl KgenModule {
     ///
     /// As [`Self::lookup_trait`].
     pub fn is_or_refines(&self, ctx: &Context, candidate: &str, item: LangItem) -> Result<bool> {
+        self.is_or_refines_trait(ctx, candidate, item.linked())
+    }
+
+    /// Whether the trait `candidate` is the trait `name` or refines it,
+    /// directly or through its parents.
+    ///
+    /// # Errors
+    ///
+    /// As [`Self::lookup_trait`].
+    pub fn is_or_refines_trait(&self, ctx: &Context, candidate: &str, name: &str) -> Result<bool> {
         let unread = Cell::new(None);
         let parents = |name: &str| match self.lookup_trait(name) {
             Ok(found) => found?.parents(ctx).map(Cow::Owned),
@@ -483,8 +493,7 @@ impl KgenModule {
                 None
             }
         };
-        let refines = candidate == item.linked()
-            || crate::conformance::refines(&parents, candidate, item.linked());
+        let refines = candidate == name || crate::conformance::refines(&parents, candidate, name);
         unread.into_inner().map_or(Ok(refines), Err)
     }
 

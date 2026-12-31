@@ -62,7 +62,9 @@ struct Set[
     Equatable where conforms_to(T, Copyable) and conforms_to(T, Equatable),
     Hashable where conforms_to(T, Copyable) and conforms_to(T, Hashable),
     Iterable where conforms_to(T, Copyable),
-    IterableOwned where conforms_to(T, Deinitable),
+    IterableOwned where conforms_to(T, Deinitable) and conforms_to(
+        S, Deinitable
+    ),
     Movable where conforms_to(S, Movable),
     Sized,
     Writable where conforms_to(T, Copyable) and conforms_to(T, Writable),
@@ -186,13 +188,17 @@ struct Set[
             destroy_func(self.items.pop(0))
 
     # Consuming teardown: `clear_with` under a consumed receiver.
-    def deinit_with[F: def(var Self.T)](deinit self, deinit_func: F, /):
+    def deinit_with[F: def(var Self.T)](
+        deinit self, deinit_func: F, /
+    ) where conforms_to(Self.S, Deinitable):
         while len(self.items) > 0:
             deinit_func(self.items.pop(0))
         self.items^._unsafe_assume_destroyed_and_deallocate()
 
     # Consume the set for its element list.
-    def _take_items(deinit self) -> List[Self.T]:
+    def _take_items(
+        deinit self,
+    ) -> List[Self.T] where conforms_to(Self.S, Deinitable):
         return self.items^
 
     # In-place union with `other`.
@@ -206,21 +212,26 @@ struct Set[
 
     def intersection_update(mut self, other: Self) where conforms_to(
         Self.T, Deinitable
-    ) and conforms_to(Self.T, Copyable) and conforms_to(Self.S, Copyable):
+    ) and conforms_to(Self.T, Copyable) and conforms_to(
+        Self.S, Copyable & Deinitable
+    ):
         var result = self.intersection(other)
         self.items = result^._take_items()
 
     def difference_update(mut self, other: Self) where conforms_to(
         Self.T, Deinitable
-    ) and conforms_to(Self.T, Copyable) and conforms_to(Self.S, Copyable):
-        var result = self.difference(other)
-        self.items = result^._take_items()
+    ) and conforms_to(Self.T, Copyable):
+        for element in other:
+            self.discard(element)
 
     def symmetric_difference_update(mut self, other: Self) where conforms_to(
         Self.T, Deinitable
-    ) and conforms_to(Self.T, Copyable) and conforms_to(Self.S, Copyable):
-        var result = self.symmetric_difference(other)
-        self.items = result^._take_items()
+    ) and conforms_to(Self.T, Copyable):
+        for element in other:
+            if element in self:
+                self.discard(element)
+            else:
+                self.add(element.copy())
 
     def union(self, other: Self) -> Self where conforms_to(
         Self.T, Deinitable
@@ -284,7 +295,7 @@ struct Set[
 
     def __isub__(mut self, other: Self) where conforms_to(
         Self.T, Deinitable
-    ) and conforms_to(Self.T, Copyable) and conforms_to(Self.S, Copyable):
+    ) and conforms_to(Self.T, Copyable):
         self.difference_update(other)
 
     # The comparisons, hashing, and printing are available for copyable
@@ -292,22 +303,18 @@ struct Set[
     def issubset(self, other: Self) -> Bool where conforms_to(Self.T, Copyable):
         if len(self.items) > len(other.items):
             return False
-        var i = 0
-        while i < len(self.items):
-            if not other.contains(self.items._get_copy(i)):
+        for element in self:
+            if element not in other:
                 return False
-            i += 1
         return True
 
     def issuperset(self, other: Self) -> Bool where conforms_to(Self.T, Copyable):
         return other.issubset(self)
 
     def isdisjoint(self, other: Self) -> Bool where conforms_to(Self.T, Copyable):
-        var i = 0
-        while i < len(self.items):
-            if other.contains(self.items._get_copy(i)):
+        for element in self:
+            if element in other:
                 return False
-            i += 1
         return True
 
     def __eq__(self, other: Self) -> Bool where conforms_to(Self.T, Copyable):
@@ -356,7 +363,9 @@ struct Set[
 
     def __iter__(
         var self,
-    ) -> Self.IteratorOwnedType where conforms_to(Self.T, Deinitable):
+    ) -> Self.IteratorOwnedType where conforms_to(
+        Self.T, Deinitable
+    ) and conforms_to(Self.S, Deinitable):
         # Consuming iteration drains the backing list in insertion order.
         return {self^._take_items(), 0}
 

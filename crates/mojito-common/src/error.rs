@@ -1550,6 +1550,18 @@ pub enum OwnershipError {
         span: crate::token::SourceSpan,
         invalidated_at: Box<crate::token::SourceSpan>,
     },
+    /// A value that must be explicitly destroyed dies: at the end of its
+    /// scope, overwritten, or discarded.
+    Abandoned {
+        /// The variable, or [`Self::TEMPORARY`].
+        var: String,
+        /// Why it cannot be implicitly destroyed.
+        message: String,
+        /// Whether its type is a parameter, which a bound could make
+        /// `Deinitable`.
+        archetype: bool,
+        span: crate::token::SourceSpan,
+    },
 }
 
 impl fmt::Display for OwnershipError {
@@ -1593,11 +1605,29 @@ impl fmt::Display for OwnershipError {
                      note: origin was invalidated here (bytes {start}..{end})"
                 )
             }
+            Self::Abandoned {
+                var,
+                message,
+                archetype,
+                ..
+            } => {
+                write!(
+                    f,
+                    "'{var}' abandoned without being explicitly destroyed: {message}"
+                )?;
+                if *archetype {
+                    write!(f, "\nnote: consider adding trait conformance to Deinitable")?;
+                }
+                Ok(())
+            }
         }
     }
 }
 
 impl OwnershipError {
+    /// How a diagnostic names a value no variable holds.
+    pub const TEMPORARY: &str = "(expression temporary)";
+
     /// The source span (byte range) of the offending use.
     pub const fn span(&self) -> (usize, usize) {
         match self {
@@ -1608,7 +1638,8 @@ impl OwnershipError {
             | Self::FieldDestroyedOutOfTheMiddle { span, .. }
             | Self::ReferenceParameterLeftUninitialized { span, .. }
             | Self::LoanConflict { span, .. }
-            | Self::InvalidatedInteriorReference { span, .. } => span.span,
+            | Self::InvalidatedInteriorReference { span, .. }
+            | Self::Abandoned { span, .. } => span.span,
         }
     }
 
@@ -1621,7 +1652,8 @@ impl OwnershipError {
             | Self::FieldDestroyedOutOfTheMiddle { span, .. }
             | Self::ReferenceParameterLeftUninitialized { span, .. }
             | Self::LoanConflict { span, .. }
-            | Self::InvalidatedInteriorReference { span, .. } => span.source.as_deref(),
+            | Self::InvalidatedInteriorReference { span, .. }
+            | Self::Abandoned { span, .. } => span.source.as_deref(),
         }
     }
 

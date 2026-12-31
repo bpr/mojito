@@ -33,7 +33,9 @@ use mojito_dialect::import::GeneratorModule;
 use mojito_dialect::kgen::declared_params::DeclaredParams;
 use mojito_dialect::kgen::param::binder::{ParamId, ParamRef};
 use mojito_dialect::kgen::param_list::{ParamList, Parameter};
-use mojito_dialect::kgen::pog::{ArgDefaultKey, ArgDefaultPayload, OptionalType, always};
+use mojito_dialect::kgen::pog::{
+    ArgDefaultKey, ArgDefaultPayload, ConstraintKey, ConstraintPayload, OptionalType, always,
+};
 use mojito_dialect::kgen::types::NoneType;
 use mojito_dialect::lit::application::application;
 use mojito_dialect::lit::origin::behind_implicit;
@@ -207,12 +209,17 @@ pub fn declare_unit(
         Some(UnitFrame::Lifecycle(structure, member)) => {
             let byref_result = member.is_initializer()
                 && declarations.initializer_byref_result(&structure.declaration.name, false);
-            declarations.functions.push(synthesized_declaration(
+            let mut declared = synthesized_declaration(
                 ctx,
                 (&structure.declaration.name, structure.param_list(ctx)),
                 member,
                 byref_result,
-            ));
+            );
+            if member == SynthesizedMember::Destroy {
+                declared.types.availability =
+                    destructor_conditions(ctx, checked, &structure.declaration.name);
+            }
+            declarations.functions.push(declared);
         }
     }
 }
@@ -1283,6 +1290,23 @@ fn declare_member<P: DeclaredParam>(
         declarations,
         invariant_errors,
     );
+}
+
+/// The clauses under which the synthesized destructor of the struct `name`
+/// exists: the condition of its conformance to `Deinitable`, as upstream's
+/// `synthesizeEmptyDtorStub` constrains the one it makes.
+fn destructor_conditions(
+    ctx: &Context,
+    checked: &CheckedProgram,
+    name: &str,
+) -> Vec<ConstraintKey> {
+    let rows = checked.conformances().declared.get(name);
+    rows.into_iter()
+        .flatten()
+        .filter(|row| row.trait_name == "Deinitable")
+        .flat_map(|row| row.conditions.iter().copied())
+        .filter(|condition| *condition.get(ctx) != ConstraintPayload::Bool(true))
+        .collect()
 }
 
 /// Declare the parameter defaults of `m`, the bodiless `index`-th method of

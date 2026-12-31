@@ -5,7 +5,7 @@
 //! `DestructorInsertion`, the only ownership check and drop elaboration the
 //! compiler runs. A program's module gets both in one pass, a function at a
 //! time ([`check_and_elaborate`]), as upstream's `processFunction` runs
-//! them. [`check_module`] and [`elaborate_drops`] are the halves alone.
+//! them. [`elaborate_drops`] is the second half alone.
 //!
 //! The check reads the `kgen.generator` module the emitter built, and drop
 //! elaboration rewrites it before `lower-lit`. The check walks each body
@@ -24,6 +24,10 @@
 //! forward for the loan generations reaching each op, and reports the first
 //! access a live reference's loans exclude, at the span of the value it reads
 //! ([`crate::loan_lattice`]).
+//!
+//! Drop elaboration's own report is of a value that must be explicitly
+//! destroyed and dies all the same ([`abandoned`]), read off the deaths it
+//! placed.
 
 use pliron::builtin::ops::ModuleOp;
 use pliron::context::{Context, Ptr};
@@ -40,13 +44,15 @@ use crate::call_contract::CalleeSignature;
 use crate::fold::FoldAdaptor;
 use crate::kgen::ops::{GeneratorOp, Signature as GeneratorSignature};
 use crate::kgen::param::ParamKey;
-use crate::location::{location_span, value_location};
-use crate::rewriter::{PatternRewriter, named_values};
+use crate::location::{location_span, own_span, value_location};
+use crate::rewriter::{PatternRewriter, named_values, nested_ops};
 use crate::transforms::callees::Callees;
 use crate::transforms::lower_lit_types::module_functions;
 use crate::transforms::trivial_types::TrivialTypes;
 use mojito_common::error::OwnershipError;
+use mojito_common::token::SourceSpan;
 
+mod abandoned;
 mod constructor_calls;
 mod copy_destroys;
 mod destructor_calls;
@@ -473,28 +479,43 @@ impl LifetimeCheck {
     }
 
     /// The whole drop elaboration of the generator `function`, checked:
-    /// its deaths ([`Self::insert_destructors`]), its dying copies elided
+    /// its deaths ([`Self::insert_destructors`]), none of a value that must be
+    /// explicitly destroyed ([`abandoned`]), its dying copies elided
     /// ([`Self::optimize_copy_destroys`]), its destructors called
     /// ([`Self::emit_destructor_calls`]), and its copies and moves lowered
     /// to their constructors' calls ([`Self::lower_copies_and_moves`]). A
     /// value those steps make is named past every register the body named
     /// before copy elision.
-    fn elaborate(&self, ctx: &mut Context, function: Ptr<Operation>) -> Result<()> {
+    ///
+    /// The inner error is an abandoned value, asked for before copy elision, which
+    /// would take one of two copies of it away: as upstream's, no optimization
+    /// makes a program that abandons a value valid. The body then keeps its deaths
+    /// and gets no destructor's call.
+    fn elaborate(
+        &self,
+        ctx: &mut Context,
+        function: Ptr<Operation>,
+    ) -> Result<std::result::Result<(), OwnershipError>> {
         self.insert_destructors(ctx, function)?;
+        if let Some(error) = abandoned::abandoned(ctx, function, self.types.type_decl_info())? {
+            return Ok(Err(error));
+        }
         let mut next = crate::rewriter::named_register_bound(ctx, function);
         self.optimize_copy_destroys(ctx, function)?;
         self.emit_destructor_calls(ctx, function, &mut next)?;
-        self.lower_copies_and_moves(ctx, function, &mut next)
+        self.lower_copies_and_moves(ctx, function, &mut next)?;
+        Ok(Ok(()))
     }
 }
 
 /// Upstream's `CheckLifetimes` over the generators of `module`.
 ///
-/// Each, in the module's order, is checked ([`check_module`]'s check) and
-/// then gets its destructors ([`elaborate_drops`]'s), as upstream's
+/// Each, in the module's order, is checked, its moves and interior origins and
+/// then its loans of places, and then gets its destructors ([`elaborate_drops`]'s), as upstream's
 /// `processFunction` runs `UninitializedValueScan` and then
-/// `DestructorInsertion` on a function. The first violation ends the pass
-/// and is the inner error.
+/// `DestructorInsertion` on a function, each reporting its own violations: the
+/// second a value abandoned without being explicitly destroyed. The first
+/// violation ends the pass and is the inner error.
 ///
 /// # Errors
 ///
@@ -508,14 +529,18 @@ pub fn check_and_elaborate(
         if let Err(violation) = check.check(ctx, function)? {
             return Ok(Err(violation));
         }
-        check.elaborate(ctx, function)?;
+        if let Err(violation) = check.elaborate(ctx, function)? {
+            return Ok(Err(violation));
+        }
     }
     Ok(Ok(()))
 }
 
-/// Check the ownership of the program the emitter built as `module`
-/// and rewrite nothing: [`check_module`] for a
+/// Check the ownership of the program the emitter built as `module`, for a
 /// caller that wants the verdict alone.
+///
+/// It is [`check_and_elaborate`]'s, whose drop elaboration places the deaths
+/// that say what a body abandons. The caller drops the module.
 ///
 /// `lower-semantic-cf` ([`crate::transforms::lower_semantic_cf`]) first
 /// copies each `finally`, as upstream's `buildCheckLITPipeline` runs
@@ -534,7 +559,7 @@ pub fn check_emitted(
         let _lower = mojito_common::timing::span("lower-semantic-cf");
         crate::transforms::lower_semantic_cf::lower_semantic_cf(ctx, module);
     }
-    check_module(ctx, module).unwrap_or_else(|error| {
+    check_and_elaborate(ctx, module).unwrap_or_else(|error| {
         Err(OwnershipError::InvalidInput(format!(
             "the check of lifetimes refused: {}",
             error.disp(ctx)
@@ -542,32 +567,13 @@ pub fn check_emitted(
     })
 }
 
-/// Check every generator of `module`, in its order:
-/// its moves and interior origins, then its loans of
-/// places; the first violation.
-///
-/// # Errors
-///
-/// As [`LifetimeCheck::check_function`] and [`LifetimeCheck::check_loans`].
-pub fn check_module(
-    ctx: &Context,
-    module: ModuleOp,
-) -> Result<std::result::Result<(), OwnershipError>> {
-    let check = LifetimeCheck::new(ctx, module)?;
-    for function in generators(ctx, module) {
-        if let Err(violation) = check.check(ctx, function)? {
-            return Ok(Err(violation));
-        }
-    }
-    Ok(Ok(()))
-}
-
 /// Drop elaboration alone over every generator of `module`, checked
 /// before.
 ///
 /// It is upstream's `DestructorInsertion`, the half of `CheckLifetimes`
 /// after its check. A package body gets it when it is finished, since the
-/// library's build checked it. Each body gets its deaths ([`LifetimeCheck::insert_destructors`]), its
+/// library's build checked it, and this half's own violation, a value the
+/// body abandons, is the inner error. Each body gets its deaths ([`LifetimeCheck::insert_destructors`]), its
 /// dying copies elided ([`LifetimeCheck::optimize_copy_destroys`]), its
 /// destructors called ([`LifetimeCheck::emit_destructor_calls`]), and its
 /// copies and moves lowered to their constructors' calls
@@ -576,32 +582,46 @@ pub fn check_module(
 /// # Errors
 ///
 /// A step's refusal.
-pub fn elaborate_drops(ctx: &mut Context, module: ModuleOp) -> Result<()> {
+pub fn elaborate_drops(
+    ctx: &mut Context,
+    module: ModuleOp,
+) -> Result<std::result::Result<(), OwnershipError>> {
     let check = LifetimeCheck::new(ctx, module)?;
     for function in generators(ctx, module) {
-        check.elaborate(ctx, function)?;
+        if let Err(violation) = check.elaborate(ctx, function)? {
+            return Ok(Err(violation));
+        }
     }
-    Ok(())
+    Ok(Ok(()))
 }
 
-/// The location in `module` of the value `violation` is reported at,
-/// `module`'s own where no value has the violation's span.
+/// The location in `module` of the value, or else of the op, `violation` is
+/// reported at, `module`'s own where none has the violation's span.
 fn violation_location(
     ctx: &Context,
     module: Ptr<Operation>,
     violation: &OwnershipError,
 ) -> Location {
+    let is_violation = |span: &SourceSpan| {
+        span.span == violation.span() && span.source.as_deref() == violation.source()
+    };
     let reported = |location: &Location| {
-        location_span(ctx, location).is_ok_and(|span| {
-            span.is_some_and(|(span, _)| {
-                span.span == violation.span() && span.source.as_deref() == violation.source()
-            })
-        })
+        location_span(ctx, location)
+            .is_ok_and(|span| span.is_some_and(|(span, _)| is_violation(&span)))
+    };
+    let op_reported = |op: &Ptr<Operation>| {
+        own_span(ctx, *op).is_ok_and(|span| span.is_some_and(|span| is_violation(&span)))
     };
     named_values(ctx, module)
         .into_iter()
         .map(|(_, value)| value_location(ctx, value))
         .find(reported)
+        .or_else(|| {
+            nested_ops(ctx, module)
+                .into_iter()
+                .find(op_reported)
+                .map(|op| op.deref(ctx).loc().clone())
+        })
         .unwrap_or_else(|| module.deref(ctx).loc().clone())
 }
 

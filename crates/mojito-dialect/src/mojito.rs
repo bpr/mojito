@@ -5,9 +5,9 @@
 //! [`FnDeclAttr`], [`SpanAttr`]) are what a `kgen.generator` and a location
 //! carry beyond upstream's slots ([`crate::import`]), and [`StructDeclAttr`]
 //! and [`ConditionsAttr`] what a `lit.struct_decl` and its `kgen.conformance`
-//! tables carry beyond theirs ([`crate::lit::structs`]), and [`TraitFnAttr`]
-//! what a trait requirement's `lit.fn` carries beyond its own
-//! ([`crate::lit::traits`]). The calls' gaps are in [`call`], and the
+//! tables carry beyond theirs ([`crate::lit::structs`]), and [`TraitDeclAttr`]
+//! and [`TraitFnAttr`] what a `lit.trait_decl` and a requirement's `lit.fn`
+//! carry beyond theirs ([`crate::lit::traits`]). The calls' gaps are in [`call`], and the
 //! constants' in [`constant`], the origins' in [`origin`], the memory ops' in [`memory`], the aggregate
 //! ops' in [`aggregate`], the scalar ops' in [`scalar`], the lifecycle ops' in
 //! [`lifecycle`], the variant reads' in [`variant`], the variable slots' and
@@ -77,6 +77,12 @@ pliron::dict_key!(
     /// The key of a `lit.struct_decl`'s [`StructDeclAttr`].
     ATTR_KEY_MOJITO_STRUCT_DECL,
     "mojito_struct_decl"
+);
+
+pliron::dict_key!(
+    /// The key of a linear trait's `lit.trait_decl`'s [`TraitDeclAttr`].
+    ATTR_KEY_MOJITO_TRAIT_DECL,
+    "mojito_trait_decl"
 );
 
 pliron::dict_key!(
@@ -385,6 +391,24 @@ pub struct StructDeclAttr {
     pub provided_defaults: Vec<PayloadProvidedDefault>,
     pub parameterized_associated_types: Vec<PayloadAssociatedType>,
     pub parameterized_associated_values: Vec<PayloadAssociatedValue>,
+}
+
+/// `mojito.trait_decl<module>`: what a linear trait's declaration keeps
+/// beyond its `lit.trait_decl`'s slots.
+///
+/// It is the declaring module's dotted path, which upstream's
+/// `lit.file_module` nesting gives. With the trait's name it orders the traits
+/// of a composition, whose first names why a value of it is linear.
+#[pliron_attr(
+    name = "mojito.trait_decl",
+    format = "`<` $module `>`",
+    verifier = "succ"
+)]
+#[derive(
+    Hash, PartialEq, Eq, Debug, Clone, CloneIntoContext, CloneAttributeIntoContext, StableHash,
+)]
+pub struct TraitDeclAttr {
+    pub module: String,
 }
 
 /// `mojito.trait_fn<arity>`: what a trait requirement keeps beyond its

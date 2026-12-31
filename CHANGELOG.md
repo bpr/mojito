@@ -14,6 +14,22 @@ to evolve under the `0.x` compatibility rules.
   (R3287). No behavior changes yet. The three slices R751 asked for are R3593
   to R3595.
 
+- A value that must be explicitly destroyed and is abandoned whole is found by
+  `check-lifetimes`, as upstream finds it (R3593), where a walk over the syntax found
+  it. The messages are unchanged. Programs change as at the pin:
+  - the result of an operator, a subscript, `and`, or `or` is a temporary like any
+    other call's, so one that is not `Deinitable` is refused when nothing consumes it
+    (R3128);
+  - a value that a `comptime if` arm never taken would have consumed is abandoned;
+  - a `deinit self` method that leaves such a field undestroyed is refused, naming
+    `'self'`;
+  - of two abandoned values the later one is reported.
+  `Dict.deinit_with` and `Set.deinit_with` need a `Deinitable` hasher state.
+  `Set.difference_update` and `symmetric_difference_update` no longer need a copyable
+  one. `ownership` reports what `check` did as a type error, so the 25 fixtures moved.
+  The artifact format is 25.1 and the package format 407. R351 ran as at the pin
+  already and is closed.
+
 - A struct's conformances are verified, and what the emitter reads of them is stated,
   before any body is checked (R3592), as upstream emits a struct's conformance tables
   ahead of its methods. The facts a body's lifted compile-time expressions leave are

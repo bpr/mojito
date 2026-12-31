@@ -959,3 +959,60 @@ fn immutable_ref_arguments_are_shared_reads_at_the_call() {
         own_linked(named_write)
     );
 }
+
+/// The value `source` abandons and why.
+fn abandoned(source: &str) -> (String, String) {
+    match own_linked(source) {
+        Err(OwnershipError::Abandoned { var, message, .. }) => (var, message),
+        other => panic!("expected an abandoned value, got {other:?}"),
+    }
+}
+
+#[test]
+fn a_linear_parameter_is_abandoned_where_a_deinit_one_is_not() {
+    let program = |convention| {
+        format!(
+            "@explicit_destroy(\"use eat\")\nstruct W(Movable, Deinitable where False):\n    var v: Int\n    def __init__(out self, v: Int):\n        self.v = v\n    def eat(deinit self, {convention} other: W):\n        pass\n\ndef main():\n    var w = W(1)\n    w^.eat(W(2))\n"
+        )
+    };
+    assert!(own_linked(&program("deinit")).is_ok());
+    let (var, message) = abandoned(&program("var"));
+    assert_eq!((var.as_str(), message.as_str()), ("other", "use eat"));
+}
+
+#[test]
+fn a_struct_that_denies_its_destructor_is_abandoned_without_the_decorator() {
+    let (var, message) = abandoned(
+        "struct Linear(Deinitable where False):\n    def __init__(out self):\n        pass\n    def close(deinit self):\n        pass\n\ndef main():\n    var value = Linear()\n",
+    );
+    assert_eq!(var, "value");
+    assert_eq!(
+        message,
+        "type 'Linear' does not conform to 'Deinitable' and must be explicitly destroyed"
+    );
+}
+
+#[test]
+fn a_conditional_destructor_is_proven_by_the_enclosing_clauses() {
+    let conditional = "@explicit_destroy(\"close Box\")\nstruct Box[T: Movable](\n    Movable, Deinitable where conforms_to(T, Deinitable)\n):\n    var value: Self.T\n    def __init__(out self, var value: Self.T):\n        self.value = value^\n\n";
+    assert!(
+        own_linked(&format!(
+            "{conditional}def consume[T: Movable](var incoming: Box[T]) where conforms_to(T, Deinitable):\n    var local = incoming^\n\ndef main():\n    pass\n"
+        ))
+        .is_ok()
+    );
+    let (var, message) = abandoned(&format!(
+        "{conditional}def abandon[T: Movable](var incoming: Box[T]):\n    var local = incoming^\n\ndef main():\n    pass\n"
+    ));
+    assert_eq!((var.as_str(), message.as_str()), ("local", "close Box"));
+}
+
+#[test]
+fn an_abandoned_value_is_reported_where_it_dies() {
+    let source = "struct Linear(Deinitable where False):\n    def __init__(out self):\n        pass\n\ndef main():\n    var value = Linear()\n";
+    let Err(error) = own_linked(source) else {
+        panic!("expected an abandoned value");
+    };
+    let (start, _) = error.span();
+    assert!(source[start..].starts_with("Linear()"), "{start}");
+}

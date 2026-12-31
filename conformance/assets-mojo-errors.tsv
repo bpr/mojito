@@ -33,9 +33,7 @@
 #
 # Lifting a mask moves a row to another family rather than closing it: the pin
 # reports one complaint at a time.
-# swept-count	1658
-assets/type_error/abandoned_default_argument_archetype.mojo	compile-reject	agree	error: '(expression temporary)' abandoned without being explicitly destroyed: unhandled explicitly destroyed type 'Scaler'
-assets/type_error/abandoned_default_argument_struct.mojo	compile-reject	agree	error: '(expression temporary)' abandoned without being explicitly destroyed: type 'Res' does not conform to 'Deinitable' and must be explicitly destroyed
+# swept-count	1663
 assets/type_error/address_space_unknown_leading_dot.mojo	compile-reject	agree	error: function instantiation failed
 assets/type_error/address_space_unknown_name.mojo	compile-reject	agree	error: function instantiation failed
 assets/type_error/array_literal_constructor_length_mismatch.mojo	compile-reject	agree	error: no matching function in initialization
@@ -207,7 +205,6 @@ assets/type_error/string_iterator_interior_not_owner.mojo	compile-reject	agree	e
 assets/type_error/string_view_returned_at_string_origin.mojo	compile-reject	agree	error: invalid call to '__init__': lacking evidence to prove correctness
 assets/type_error/struct_comptime_mlir_origin_not_int.mojo	compile-reject	agree	error: cannot implicitly convert 'LITImmOrigin' value to 'Int'
 assets/type_error/struct_mutable_origin_without_converting_constructor.mojo	compile-reject	agree	error: invalid call to 'imm': value passed to 'v' cannot be converted from 'View[origin_of(x)]' to 'View[o]'
-assets/type_error/struct_not_deinitable_reason_abandoned.mojo	compile-reject	agree	error: 's' abandoned without being explicitly destroyed: call close() instead
 assets/type_error/struct_origin_binder_interior_is_distinct.mojo	compile-reject	agree	error: cannot implicitly convert 'S[o]' value to 'S[origin_of(o["e"])]': no implicit constructor found
 assets/type_error/struct_origin_binder_subtree_to_base.mojo	compile-reject	agree	error: cannot implicitly convert 'S[origin_of(origin_of(o).subtree)]' value to 'S[o]': no implicit constructor found
 assets/type_error/struct_origin_mutability_binder_bare_read.mojo	compile-reject	agree	error: unqualified access to struct parameter 'mut'; use 'Self.mut' instead
@@ -232,6 +229,21 @@ assets/origin_error/pointer_write_immutable.mojo	compile-reject	ledgered	error: 
 assets/origin_error/projected_origin_mismatch.mojo	compile-reject	agree	error: cannot return reference with incompatible origin: 'origin_of(self.right)' vs 'origin_of(self.left)'
 assets/origin_error/returned_local.mojo	compile-reject	agree	error: cannot return reference with incompatible origin: 'origin_of(local)' vs 'origin_of(source)'
 assets/origin_error/returned_pointer_deref_immutable_write.mojo	compile-reject	agree	error: expression must be mutable in assignment
+assets/ownership_error/abandoned_aliased_linear_parameter.mojo	compile-reject	agree	error: 'x' abandoned without being explicitly destroyed: close me
+assets/ownership_error/abandoned_default_argument_archetype.mojo	compile-reject	agree	error: '(expression temporary)' abandoned without being explicitly destroyed: unhandled explicitly destroyed type 'Scaler'
+assets/ownership_error/abandoned_default_argument_struct.mojo	compile-reject	agree	error: '(expression temporary)' abandoned without being explicitly destroyed: type 'Res' does not conform to 'Deinitable' and must be explicitly destroyed
+assets/ownership_error/abandoned_deinit_self_field.mojo	compile-reject	agree	error: 'self' abandoned without being explicitly destroyed: close it
+assets/ownership_error/abandoned_on_continue.mojo	compile-reject	agree	error: 'r' abandoned without being explicitly destroyed: close it
+assets/ownership_error/abandoned_opaque_pack_element_binding.mojo	compile-reject	agree	error: 'y' abandoned without being explicitly destroyed: unhandled explicitly destroyed type 'Defaultable'
+assets/ownership_error/abandoned_operator_result.mojo	compile-reject	agree	error: '(expression temporary)' abandoned without being explicitly destroyed: close it
+assets/ownership_error/abandoned_past_dead_comptime_arm.mojo	compile-reject	agree	error: 'a' abandoned without being explicitly destroyed: close it
+assets/ownership_error/abandoned_reflected_field_binding.mojo	compile-reject	agree	error: 'v' abandoned without being explicitly destroyed: unhandled explicitly destroyed type 'Defaultable'
+assets/ownership_error/abandoned_selected_operand.mojo	compile-reject	agree	error: '(expression temporary)' abandoned without being explicitly destroyed: unhandled explicitly destroyed type 'Boolable'
+assets/ownership_error/abandoned_struct_temporary.mojo	compile-reject	agree	error: '(expression temporary)' abandoned without being explicitly destroyed: type 'Res' does not conform to 'Deinitable' and must be explicitly destroyed
+assets/ownership_error/abandoned_temporary_names_first_linear_bound.mojo	compile-reject	agree	error: '(expression temporary)' abandoned without being explicitly destroyed: unhandled explicitly destroyed type 'Comparable'
+assets/ownership_error/allocation_implicit_drop.mojo	compile-reject	ledgered	error: use of unknown declaration 'alloc'; did you mean to import it from 'std.memory'? Add 'from std.memory import alloc'
+assets/ownership_error/array_display_temporary_abandoned.mojo	compile-reject	agree	error: '(expression temporary)' abandoned without being explicitly destroyed: Use `deinit_with()` to explicitly destroy an `Array` of non-`Deinitable` elements
+assets/ownership_error/array_linear_element_needs_explicit_destroy.mojo	compile-reject	agree	error: 'a' abandoned without being explicitly destroyed: Use `deinit_with()` to explicitly destroy an `Array` of non-`Deinitable` elements
 assets/ownership_error/by_value_argument_read_after_move.mojo	compile-reject	agree	error: use of uninitialized value 'a'
 assets/ownership_error/capturing_lambda_display_moved_capture.mojo	compile-reject	agree	error: use of uninitialized value 'label'
 assets/ownership_error/carrier_argument_stales_interior.mojo	compile-reject	agree	error: use of invalidated interior reference 'xs["element"]'
@@ -245,11 +257,14 @@ assets/ownership_error/comprehension_shadowing_binder_use_after_move.mojo	compil
 assets/ownership_error/comptime_for_body_move_then_use.mojo	compile-reject	agree	error: use of uninitialized value 'a'
 assets/ownership_error/comptime_for_body_move_without_refill.mojo	compile-reject	agree	error: use of uninitialized value 'a'
 assets/ownership_error/comptime_for_zero_iterations_move.mojo	compile-reject	agree	error: use of uninitialized value 'a'
+assets/ownership_error/comptime_if_arm_conditional_destroy.mojo	compile-reject	agree	error: 'r' abandoned without being explicitly destroyed: close it
 assets/ownership_error/comptime_if_constructor_arm_leaves_field_uninitialized.mojo	compile-reject	agree	error: 'self.x' is uninitialized at the implicit return from this function
 assets/ownership_error/comptime_if_other_arm_moves_after_return.mojo	compile-reject	agree	error: use of uninitialized value 'b'
 assets/ownership_error/comptime_if_untaken_arm_move.mojo	compile-reject	agree	error: use of uninitialized value 'a'
 assets/ownership_error/comptime_if_untaken_arm_uses_moved.mojo	compile-reject	agree	error: use of uninitialized value 'a'
 assets/ownership_error/comptime_if_untaken_unused_declaration_moves.mojo	compile-reject	agree	error: use of uninitialized value 'a'
+assets/ownership_error/comptime_keyed_abandoned_temporary.mojo	compile-reject	agree	error: '(expression temporary)' abandoned without being explicitly destroyed: unhandled explicitly destroyed type 'Writable'
+assets/ownership_error/comptime_with_body_abandoned.mojo	compile-reject	agree	error: 'r' abandoned without being explicitly destroyed: close it
 assets/ownership_error/conditional_move.mojo	compile-reject	agree	error: use of uninitialized value 'a'
 assets/ownership_error/def_interior_view_result_stale_after_append.mojo	compile-reject	agree	error: use of invalidated interior reference 'l["element"]'
 assets/ownership_error/def_interior_view_result_stale_after_reassign.mojo	compile-reject	agree	error: use of invalidated interior reference 'l["element"]'
@@ -258,6 +273,8 @@ assets/ownership_error/destructure_starred_source_moved.mojo	compile-reject	agre
 assets/ownership_error/destructure_starred_source_mutated.mojo	compile-reject	agree	error: use of invalidated interior reference 'values["element"]'
 assets/ownership_error/dict_setitem_during_iteration.mojo	runs	subset	the pin runs it; Mojito rejects: invalidated interior reference
 assets/ownership_error/discarded_after_move.mojo	compile-reject	agree	error: use of uninitialized value 'item'
+assets/ownership_error/discarded_linear_call_result.mojo	compile-reject	agree	error: '(expression temporary)' abandoned without being explicitly destroyed: close me
+assets/ownership_error/discarded_type_parameter_call_result.mojo	compile-reject	agree	error: '(expression temporary)' abandoned without being explicitly destroyed: unhandled explicitly destroyed type 'AnyType'
 assets/ownership_error/display_argument_element_read_after_invalidation.mojo	compile-reject	agree	error: use of invalidated interior reference 'lst["element"]'
 assets/ownership_error/display_element_read_after_invalidation.mojo	compile-reject	agree	error: use of invalidated interior reference 'il["element"]'
 assets/ownership_error/double_move.mojo	compile-reject	agree	error: use of uninitialized value 'a'
@@ -266,17 +283,22 @@ assets/ownership_error/element_call_after_container_move.mojo	compile-reject	agr
 assets/ownership_error/element_field_pointer_stale_after_append.mojo	compile-reject	agree	error: use of invalidated interior reference 'rows["element"]'
 assets/ownership_error/element_field_view_stale_after_store.mojo	compile-reject	agree	error: use of invalidated interior reference 'rows["element"].name["bytes"]'
 assets/ownership_error/element_reference_under_projected_binder_stale.mojo	compile-reject	agree	error: use of invalidated interior reference 'l["element"]'
+assets/ownership_error/explicit_destroy_discard.mojo	compile-reject	agree	error: 'tx' abandoned without being explicitly destroyed: call commit or rollback
+assets/ownership_error/explicit_destroy_not_yet_executable.mojo	compile-reject	agree	error: 'resource' abandoned without being explicitly destroyed: close the resource
 assets/ownership_error/file_read_closed_handle.mojo	compile-reject	agree	error: use of uninitialized value 'f'
 assets/ownership_error/for_target_source_moved.mojo	compile-reject	agree	error: use of uninitialized value 'pairs'
+assets/ownership_error/generic_abandoned_temporary.mojo	compile-reject	agree	error: '(expression temporary)' abandoned without being explicitly destroyed: unhandled explicitly destroyed type 'Writable'
 assets/ownership_error/if_case_payload_stale_after_subject_reassignment.mojo	compile-reject	agree	error: use of invalidated interior reference 'opt["value"]'
 assets/ownership_error/initializer_field_unset_on_a_path.mojo	compile-reject	agree	error: 'self.value' is uninitialized at the implicit return from this function
 assets/ownership_error/initializer_moved_field_before_self_assignment.mojo	compile-reject	agree	error: field 'self.first' destroyed out of the middle of a value, preventing the overall value from being destroyed
+assets/ownership_error/instantiated_generic_abandoned_binding.mojo	compile-reject	agree	error: 'y' abandoned without being explicitly destroyed: unhandled explicitly destroyed type 'Writable'
 assets/ownership_error/interior_pointer_offset_stale.mojo	compile-reject	agree	error: use of invalidated interior reference 'b["items"]'
 assets/ownership_error/interior_pointer_stale_after_mutation.mojo	compile-reject	ledgered	error: `Pointer` does not support indexing like `ptr[i]`. A pointer refers to one value, not an array, and does not know how many values follow it, so it cannot check `i` against any bounds. Use `ptr.unsafe_offset(i)[]` to offset the pointer by `i` elements and dereference the result, or use a `Span` over the memory, which knows its length and can check indices against it.
 assets/ownership_error/interior_tag_binder_stale_after_append.mojo	compile-reject	agree	error: use of invalidated interior reference 'l["element"]'
 assets/ownership_error/interior_tag_ref_call_result_names_result.mojo	compile-reject	agree	error: use of invalidated interior reference 'l["other"]'
 assets/ownership_error/interior_view_consume_after_mutation.mojo	compile-reject	agree	error: no matching function in initialization
 assets/ownership_error/interior_view_destroy_after_mutation.mojo	compile-reject	agree	error: no matching function in initialization
+assets/ownership_error/linear_bound_message_sorts_by_module.mojo	compile-reject	agree	error: 'x' abandoned without being explicitly destroyed: unhandled explicitly destroyed type 'Comparable'
 assets/ownership_error/list_dunder_iter_stale_after_reassign.mojo	compile-reject	agree	error: use of invalidated interior reference 'l["element"]'
 assets/ownership_error/list_element_view_stale_after_append.mojo	compile-reject	agree	error: use of invalidated interior reference 'ys["element"]'
 assets/ownership_error/list_element_view_stale_after_break_from_try.mojo	compile-reject	agree	error: use of invalidated interior reference 'ys["element"]'
@@ -301,6 +323,7 @@ assets/ownership_error/mut_self_transfer_left_uninitialized.mojo	compile-reject	
 assets/ownership_error/offset_pointee_field_stale_after_append.mojo	compile-reject	agree	error: use of invalidated interior reference 'rows["element"]'
 assets/ownership_error/operator_view_stale_after_append.mojo	compile-reject	agree	error: use of invalidated interior reference 'l["element"]'
 assets/ownership_error/origin_alias_application_stale_after_append.mojo	compile-reject	agree	error: use of invalidated interior reference 'l["element"]'
+assets/ownership_error/owned_pointer_linear_pointee_must_be_consumed.mojo	compile-reject	ledgered	error: no matching function in initialization
 assets/ownership_error/owned_pointer_ptr_stale_after_reassign.mojo	compile-reject	agree	error: use of invalidated interior reference 'o["value"]'
 assets/ownership_error/pack_struct_use_after_move.mojo	compile-reject	agree	error: use of uninitialized value 'p'
 assets/ownership_error/parameterized_method_view_owner_moved.mojo	compile-reject	agree	error: use of uninitialized value 'b'
@@ -340,6 +363,7 @@ assets/ownership_error/reference_row_iteration_invalidated_by_row_append.mojo	co
 assets/ownership_error/register_borrow_of_transferred_argument.mojo	compile-reject	agree	error: use of uninitialized value 'x'
 assets/ownership_error/reversed_list_stale_after_clear.mojo	compile-reject	agree	error: use of invalidated interior reference 'l["element"]'
 assets/ownership_error/self_field_store_under_live_view.mojo	compile-reject	agree	error: use of invalidated interior reference 'self.name["bytes"]'
+assets/ownership_error/some_parameter_linear_local.mojo	compile-reject	agree	error: 'u' abandoned without being explicitly destroyed: unhandled explicitly destroyed type 'Writable'
 assets/ownership_error/span_argument_stales_nested_interior.mojo	compile-reject	agree	error: use of invalidated interior reference 'rows["element"]["element"]'
 assets/ownership_error/span_conversion_stale_after_append.mojo	compile-reject	agree	error: use of invalidated interior reference 'l["element"]'
 assets/ownership_error/span_iteration_source_append.mojo	compile-reject	agree	error: use of invalidated interior reference 'xs["element"]'
@@ -350,6 +374,8 @@ assets/ownership_error/string_c_string_span_stale_after_append.mojo	compile-reje
 assets/ownership_error/string_codepoints_iter_stale_after_append.mojo	compile-reject	agree	error: use of invalidated interior reference 's["bytes"]'
 assets/ownership_error/string_span_stale_after_iadd.mojo	compile-reject	agree	error: use of invalidated interior reference 's["bytes"]'
 assets/ownership_error/string_view_survives_append.mojo	compile-reject	agree	error: use of invalidated interior reference 's["bytes"]'
+assets/ownership_error/struct_not_deinitable_reason_abandoned.mojo	compile-reject	agree	error: 's' abandoned without being explicitly destroyed: call close() instead
+assets/ownership_error/struct_operator_abandoned_temporary.mojo	compile-reject	agree	error: '(expression temporary)' abandoned without being explicitly destroyed: type 'Res' does not conform to 'Deinitable' and must be explicitly destroyed
 assets/ownership_error/subtree_branch_join_stale.mojo	compile-reject	agree	error: use of invalidated interior reference 'origin_of(b).subtree'
 assets/ownership_error/subtree_loop_backedge_stale.mojo	compile-reject	agree	error: use of invalidated interior reference 'origin_of(b).subtree'
 assets/ownership_error/subtree_pointer_argument_stales_subtree.mojo	compile-reject	agree	error: use of invalidated interior reference 'origin_of(a).subtree'
@@ -364,6 +390,7 @@ assets/ownership_error/template_method_reference_local_invalidated.mojo	compile-
 assets/ownership_error/transfer_into_var_parameter.mojo	compile-reject	agree	error: use of uninitialized value 'a'
 assets/ownership_error/try_break_move_then_use_after_loop.mojo	compile-reject	agree	error: use of uninitialized value 'x'
 assets/ownership_error/try_continue_move_reentered.mojo	compile-reject	agree	error: use of uninitialized value 's'
+assets/ownership_error/tuple_deinit_with_abandoned_element.mojo	compile-reject	agree	error: 'element' abandoned without being explicitly destroyed: unhandled explicitly destroyed type 'AnyType'
 assets/ownership_error/use_after_move.mojo	compile-reject	agree	error: use of uninitialized value 'a'
 assets/ownership_error/use_after_move_after_try.mojo	compile-reject	agree	error: use of uninitialized value 's'
 assets/ownership_error/use_after_move_in_try_else.mojo	compile-reject	agree	error: use of uninitialized value 's'
@@ -450,12 +477,7 @@ assets/runtime_error/span_index_out_of_range.mojo	trap	agree	error: execution cr
 assets/runtime_error/span_slice_out_of_range.mojo	trap	agree	error: execution crashed
 assets/runtime_error/string_span_grapheme_slice_out_of_range.mojo	trap	agree	error: execution crashed
 assets/runtime_error/walrus.mojo	trap	agree	boom
-assets/type_error/abandoned_aliased_linear_parameter.mojo	compile-reject	agree	error: 'x' abandoned without being explicitly destroyed: close me
-assets/type_error/abandoned_opaque_pack_element_binding.mojo	compile-reject	agree	error: 'y' abandoned without being explicitly destroyed: unhandled explicitly destroyed type 'Defaultable'
 assets/type_error/abandoned_refined_chain_link.mojo	compile-reject	agree	error: '(expression temporary)' abandoned without being explicitly destroyed: unhandled explicitly destroyed type 'Comparable'
-assets/type_error/abandoned_reflected_field_binding.mojo	compile-reject	agree	error: 'v' abandoned without being explicitly destroyed: unhandled explicitly destroyed type 'Defaultable'
-assets/type_error/abandoned_struct_temporary.mojo	compile-reject	agree	error: '(expression temporary)' abandoned without being explicitly destroyed: type 'Res' does not conform to 'Deinitable' and must be explicitly destroyed
-assets/type_error/abandoned_temporary_names_first_linear_bound.mojo	compile-reject	agree	error: '(expression temporary)' abandoned without being explicitly destroyed: unhandled explicitly destroyed type 'Comparable'
 assets/type_error/absable_no_power.mojo	compile-reject	agree	error: 'T' does not implement the '__pow__' method
 assets/type_error/abs_undeclared_absable.mojo	compile-reject	agree	error: invalid call to 'abs': value passed to 'value' cannot be converted from 'S' to 'T', argument type 'S' does not conform to trait 'Absable'
 assets/type_error/accesses_expanding.mojo	compile-reject	agree	error: access specification may not expand the argument's default access
@@ -468,7 +490,6 @@ assets/type_error/accesses_unreachable_origin.mojo	compile-reject	agree	error: a
 assets/type_error/accesses_var_argument.mojo	compile-reject	agree	error: 'var' arguments are always mutable and cannot have refined access specifications
 assets/type_error/accesses_variadic_argument.mojo	compile-reject	agree	error: variadic arguments and packs cannot have refined access specifications
 assets/type_error/advanced_origins_untracked_local.mojo	compile-reject	agree	error: invalid call to 'observe_untracked': value passed to 'value' cannot be converted from 'Int' to ref 'Int'
-assets/type_error/allocation_implicit_drop.mojo	compile-reject	ledgered	error: use of unknown declaration 'alloc'; did you mean to import it from 'std.memory'? Add 'from std.memory import alloc'
 assets/type_error/always_inline_arm_field_read_priced_inlined.mojo	compile-reject	agree	error: function instantiation failed
 assets/type_error/always_inline_arm_field_read_priced_kept.mojo	compile-reject	agree	error: function instantiation failed
 assets/type_error/always_inline_binder_count_priced_inlined.mojo	compile-reject	agree	error: function instantiation failed
@@ -549,9 +570,7 @@ assets/type_error/application_where_violated.mojo	compile-reject	agree	error: in
 assets/type_error/argument_origin_exclusivity.mojo	compile-reject	agree	error: aliasing values passed mutably to 'sink' argument and passed mutably to 'box' argument in 'stash' call
 assets/type_error/array_display_length_mismatch.mojo	compile-reject	agree	error: no matching function in initialization
 assets/type_error/array_display_requires_movable_element.mojo	compile-reject	agree	error: no matching function in initialization
-assets/type_error/array_display_temporary_abandoned.mojo	compile-reject	agree	error: '(expression temporary)' abandoned without being explicitly destroyed: Use `deinit_with()` to explicitly destroy an `Array` of non-`Deinitable` elements
 assets/type_error/array_element_assignment_immutable.mojo	compile-reject	agree	error: expression must be mutable in assignment
-assets/type_error/array_linear_element_needs_explicit_destroy.mojo	compile-reject	agree	error: 'a' abandoned without being explicitly destroyed: Use `deinit_with()` to explicitly destroy an `Array` of non-`Deinitable` elements
 assets/type_error/assert_statement_int_condition.mojo	compile-reject	agree	error: no matching function in call to 'debug_assert'
 assets/type_error/assert_statement_tuple_condition.mojo	compile-reject	agree	error: no matching function in call to 'debug_assert'
 assets/type_error/assignment_target_not_mutable.mojo	compile-reject	agree	error: expression must be mutable in assignment
@@ -652,7 +671,6 @@ assets/type_error/comptime_for_tuple.mojo	compile-reject	agree	error: 'Tuple[Str
 assets/type_error/comptime_for_value_pack_not_implicitly_copyable.mojo	compile-reject	agree	error: cannot materialize comptime value of type '_ParameterListIter[*ParameterList()].Element' to runtime because it is not 'ImplicitlyCopyable'
 assets/type_error/comptime_for_without_iter.mojo	compile-reject	agree	error: 'Count' does not implement the '__iter__' method
 assets/type_error/comptime_generic_alias_type_value_annotation.mojo	compile-reject	agree	error: cannot implicitly convert 'Copyable' value to 'Int'
-assets/type_error/comptime_if_arm_conditional_destroy.mojo	compile-reject	agree	error: 'r' abandoned without being explicitly destroyed: close it
 assets/type_error/comptime_if_capturing_call_operand.mojo	compile-reject	agree	error: cannot use a dynamic value in operator argument
 assets/type_error/comptime_if_case_dynamic_subject.mojo	compile-reject	agree	error: cannot use a dynamic value in 'match' subject
 assets/type_error/comptime_if_case_var_binding.mojo	compile-reject	agree	error: 'var' bindings are not supported in 'comptime match'
@@ -665,7 +683,6 @@ assets/type_error/comptime_initializer_dynamic_tuple_element.mojo	compile-reject
 assets/type_error/comptime_initializer_dynamic_value.mojo	compile-reject	agree	error: cannot use a dynamic value in comptime initializer
 assets/type_error/comptime_initializer_raising_call.mojo	compile-reject	agree	error: cannot call raising function in comptime initializer
 assets/type_error/comptime_int_truediv_zero_divisor.mojo	compile-reject	agree	error: function instantiation failed
-assets/type_error/comptime_keyed_abandoned_temporary.mojo	compile-reject	agree	error: '(expression temporary)' abandoned without being explicitly destroyed: unhandled explicitly destroyed type 'Writable'
 assets/type_error/comptime_layout_constant_mismatch.mojo	compile-reject	agree	error: invalid call to 'g': value passed to 'x' cannot be converted from 'SIMD[.float32, 16]' to 'SIMD[.float32, size_of[Pair]()]'
 assets/type_error/comptime_list_runtime_use.mojo	compile-reject	agree	error: cannot materialize comptime value of type 'Array[Int, Int(3)]' to runtime because it is not 'ImplicitlyCopyable'
 assets/type_error/comptime_local_display_method_crossing.mojo	compile-reject	agree	error: cannot materialize comptime value of type 'Array[Int, Int(3)]' to runtime because it is not 'ImplicitlyCopyable'
@@ -701,7 +718,6 @@ assets/type_error/comptime_type_ordering_rejected.mojo	compile-reject	agree	erro
 assets/type_error/comptime_type_pack_annotation_mismatch.mojo	compile-reject	agree	error: cannot implicitly convert 'TypeList[Ts.values]' value to 'Int'
 assets/type_error/comptime_unread_constant_is_checked.mojo	compile-reject	agree	error: invalid call to 'f': value passed to 'x' cannot be converted from 'StringLiteral["x"]' to 'Int'
 assets/type_error/comptime_value_constant_as_type_default.mojo	compile-reject	agree	error: cannot implicitly convert 'Mode' value to 'AnyType' in default parameter
-assets/type_error/comptime_with_body_abandoned.mojo	compile-reject	agree	error: 'r' abandoned without being explicitly destroyed: close it
 assets/type_error/conditional_annotation_binder_value_arm.mojo	compile-reject	agree	error: value of type 'AnyStruct[Int]' is not compatible with value of type 'Int'
 assets/type_error/conditional_annotation_unknown_name.mojo	compile-reject	agree	error: use of unknown declaration 'Undeclared'
 assets/type_error/conditional_equal_literal_arms_materialize.mojo	compile-reject	agree	error: invalid call to 'k': value passed to 'x' cannot be converted from 'Int' to 'Int8'
@@ -760,8 +776,6 @@ assets/type_error/dict_display_symbolic_value_lacks_evidence.mojo	compile-reject
 assets/type_error/dict_requires_hashable_key.mojo	compile-reject	agree	error: 'Dict' parameter 'K' has 'KeyElement' type, but value has type 'AnyStruct[Key]'
 assets/type_error/dict_view_index_rejected.mojo	compile-reject	agree	error: '_DictKeyIter[Int, Int, DefaultHashBuilder[AHasher[SIMD[.uint64, 4](0)]], origin_of(d)]' is not subscriptable, it does not implement the `__getitem__`/`__setitem__` methods
 assets/type_error/dict_view_len_rejected.mojo	compile-reject	agree	error: no matching function in call to 'len'
-assets/type_error/discarded_linear_call_result.mojo	compile-reject	agree	error: '(expression temporary)' abandoned without being explicitly destroyed: close me
-assets/type_error/discarded_type_parameter_call_result.mojo	compile-reject	agree	error: '(expression temporary)' abandoned without being explicitly destroyed: unhandled explicitly destroyed type 'AnyType'
 assets/type_error/display_argument_instance_parameter_mismatch.mojo	compile-reject	agree	error: cannot implicitly convert 'StringLiteral["a"]' value to 'List[Int]': no implicit constructor found
 assets/type_error/dtype_compare_int_rejected.mojo	compile-reject	agree	error: invalid call to '__eq__': value passed to 'rhs' cannot be converted from 'IntLiteral[5]' to 'DType'
 assets/type_error/dtype_dynamic_comptime_if_rejected.mojo	compile-reject	agree	error: cannot use a dynamic value in 'comptime if' condition
@@ -786,10 +800,8 @@ assets/type_error/erased_origin_parameter.mojo	compile-reject	agree	error: 'List
 assets/type_error/except_unreachable_handler_reads_binding.mojo	compile-reject	agree	error: use of uninitialized value 'e'
 assets/type_error/explicit_destroy_conditional.mojo	compile-reject	agree	error: 'resource' abandoned without being explicitly destroyed: close the resource
 assets/type_error/explicit_destroy_consumed_after_raise_in_try.mojo	compile-reject	agree	error: 'l' abandoned without being explicitly destroyed: L must be closed
-assets/type_error/explicit_destroy_discard.mojo	compile-reject	agree	error: 'tx' abandoned without being explicitly destroyed: call commit or rollback
 assets/type_error/explicit_destroy_double.mojo	compile-reject	agree	error: use of uninitialized value 'resource'
 assets/type_error/explicit_destroy_local_abandoned_on_raise.mojo	compile-reject	agree	error: 'l' abandoned without being explicitly destroyed: L must be closed
-assets/type_error/explicit_destroy_not_yet_executable.mojo	compile-reject	agree	error: 'resource' abandoned without being explicitly destroyed: close the resource
 assets/type_error/explicit_destroy_partial_move.mojo	compile-reject	agree	error: use of uninitialized value 'resource.name'
 assets/type_error/explicit_destroy_raising.mojo	compile-reject	agree	error: use of uninitialized value 'transaction'
 assets/type_error/explicit_destroy_temporary_abandoned_on_raise.mojo	compile-reject	agree	error: '(expression temporary)' abandoned without being explicitly destroyed: L must be closed
@@ -838,7 +850,6 @@ assets/type_error/generator_type_result_composition_non_trait.mojo	compile-rejec
 assets/type_error/generator_type_valued_mismatch.mojo	compile-reject	agree	error: cannot implicitly convert 'IntLiteral[5]' value to 'G[Int]' in 'var' initializer
 assets/type_error/generator_unbound_not_writable.mojo	compile-reject	agree	error: invalid call to 'print': an element of 'values' with type '__generator_type[b: Int] Int' does not conform to trait 'Writable'; either prove the conformance with 'conforms_to', or add conformance
 assets/type_error/generator_value_runtime_read.mojo	compile-reject	agree	error: invalid call to 'print': an element of 'values' with type '__generator_type[Idx: Int] Int' does not conform to trait 'Writable'; either prove the conformance with 'conforms_to', or add conformance
-assets/type_error/generic_abandoned_temporary.mojo	compile-reject	agree	error: '(expression temporary)' abandoned without being explicitly destroyed: unhandled explicitly destroyed type 'Writable'
 assets/type_error/generic_callable_value_contextual_specialization.mojo	compile-reject	agree	error: cannot implicitly convert 'def identity[T: Copyable](value: T) thin -> T' value to 'def(Int) thin -> Int' in 'var' initializer
 assets/type_error/generic_constructor_argument_alias.mojo	compile-reject	agree	error: aliasing values passed mutably to 'a' argument and passed immutably to 'b' argument in 'G[Int]' initializer call
 assets/type_error/generic_constructor_keyword_argument_alias.mojo	compile-reject	agree	error: aliasing values passed mutably to 'a' argument and passed immutably to 'b' argument in 'G[Int]' initializer call
@@ -921,7 +932,6 @@ assets/type_error/inplace_subscript_missing.mojo	compile-reject	agree	error: 'On
 assets/type_error/inplace_subscript_raises_unhandled.mojo	compile-reject	agree	error: cannot call function that may raise in a context that cannot raise
 assets/type_error/input_outside_raising_context.mojo	compile-reject	agree	error: cannot call function that may raise in a context that cannot raise
 assets/type_error/instance_method_value_ref_self.mojo	compile-reject	agree	error: cannot use parametric function as a runtime closure
-assets/type_error/instantiated_generic_abandoned_binding.mojo	compile-reject	agree	error: 'y' abandoned without being explicitly destroyed: unhandled explicitly destroyed type 'Writable'
 assets/type_error/int_conversion_undeclared_raising.mojo	compile-reject	agree	error: no matching function in initialization
 assets/type_error/int_literal_floordiv_float_literal.mojo	compile-reject	agree	error: function instantiation failed
 assets/type_error/int_literal_local_not_concrete.mojo	compile-reject	agree	error: cannot implicitly convert 'IntLiteral[3]' value to 'IntLiteral[_]' in 'var' initializer
@@ -967,7 +977,6 @@ assets/type_error/lane_gather_template_slice_bounds.mojo	compile-reject	agree	er
 assets/type_error/legacy_implicitly_deletable.mojo	compile-reject	agree	error: use of unknown declaration 'ImplicitlyDestructible'
 assets/type_error/len_sized_raising_cannot_raise.mojo	compile-reject	agree	error: cannot call function that may raise in a context that cannot raise
 assets/type_error/len_undeclared_sized_struct.mojo	compile-reject	agree	error: no matching function in call to 'len'
-assets/type_error/linear_bound_message_sorts_by_module.mojo	compile-reject	agree	error: 'x' abandoned without being explicitly destroyed: unhandled explicitly destroyed type 'Comparable'
 assets/type_error/linear_parameter_abandoned_on_raise.mojo	compile-reject	agree	error: 't' abandoned without being explicitly destroyed: unhandled explicitly destroyed type 'AnyType'
 assets/type_error/list_anytype_append_requires_movable.mojo	compile-reject	agree	error: invalid call to 'append': violated constraint
 assets/type_error/list_display_int_float_literal_ambiguous_merge.mojo	compile-reject	agree	error: ambiguous merge: left value has type 'IntLiteral[1]' and right value has type 'FloatLiteral[2.5]', and both convert to each other
@@ -1174,7 +1183,6 @@ assets/type_error/owned_iteration_linear_element.mojo	compile-reject	agree	error
 assets/type_error/owned_iteration_linear_user_iterator.mojo	compile-reject	agree	error: constraint for 'Iterator' does not imply constraint for ancestor trait 'Deinitable'; strengthen the derived constraint by adding the ancestor's constraint with 'and'
 assets/type_error/owned_pack_element_transfer.mojo	compile-reject	agree	error: expression does not designate a value with an origin
 assets/type_error/owned_pack_iteration_linear_break.mojo	compile-reject	agree	error: value of type 'Conn' cannot be implicitly copied, it does not conform to 'ImplicitlyCopyable'
-assets/type_error/owned_pointer_linear_pointee_must_be_consumed.mojo	compile-reject	ledgered	error: no matching function in initialization
 assets/type_error/owned_pointer_take_is_renamed.mojo	compile-reject	agree	error: 'OwnedPointer[Int]' value has no attribute 'take'
 assets/type_error/pack_alias_unqualified.mojo	compile-reject	agree	error: unqualified access to struct parameter 'Ts'; use 'Self.Ts' instead
 assets/type_error/pack_bound_violation.mojo	compile-reject	agree	error: 'Pair' parameter 'Ts' has 'Copyable & Deinitable' type, but value has type 'AnyStruct[NoCopy]'
@@ -1445,7 +1453,6 @@ assets/type_error/slice_literal_ambiguous.mojo	compile-reject	agree	error: ambig
 assets/type_error/slice_two_argument_none.mojo	compile-reject	agree	error: no matching function in initialization
 assets/type_error/some_generic_callee_unmet.mojo	compile-reject	agree	error: invalid call to 'f': value passed to 't' cannot be converted from 'NW' to 'T', argument type 'NW' does not conform to trait 'Writable'
 assets/type_error/some_inside_parameter_type.mojo	compile-reject	agree	error: 'List' parameter 'T' has 'AnyType' type, but value has type '__generator_type[T: Writable] Writable'
-assets/type_error/some_parameter_linear_local.mojo	compile-reject	agree	error: 'u' abandoned without being explicitly destroyed: unhandled explicitly destroyed type 'Writable'
 assets/type_error/some_trait_parameter_method_unmet.mojo	compile-reject	agree	error: invalid call to 'm': value passed to 't' cannot be converted from 'NW' to 'T', argument type 'NW' does not conform to trait 'Writable'
 assets/type_error/some_trait_parameter_unmet.mojo	compile-reject	agree	error: invalid call to 'f': value passed to 't' cannot be converted from 'NW' to 'T', argument type 'NW' does not conform to trait 'Writable'
 assets/type_error/span_implicit_return_escape.mojo	compile-reject	agree	error: invalid call to '__init__': lacking evidence to prove correctness
@@ -1495,7 +1502,6 @@ assets/type_error/struct_not_conformance_duplicate.mojo	compile-reject	agree	err
 assets/type_error/struct_not_conformance_module_qualified_also_listed.mojo	compile-reject	agree	error: trait 'Writable' must not be listed and also opted out with 'not'; remove one of the entries
 assets/type_error/struct_not_conformance_module_qualified_duplicate.mojo	compile-reject	agree	error: trait 'Writable' must be opted out at most once; remove the duplicate 'not'
 assets/type_error/struct_not_conformance_where_false_also_listed.mojo	compile-reject	agree	error: trait 'Movable' must not be listed and also opted out with 'not'; remove one of the entries
-assets/type_error/struct_operator_abandoned_temporary.mojo	compile-reject	agree	error: '(expression temporary)' abandoned without being explicitly destroyed: type 'Res' does not conform to 'Deinitable' and must be explicitly destroyed
 assets/type_error/struct_origin_cast_free_call_result_write.mojo	compile-reject	agree	error: expression must be mutable in assignment
 assets/type_error/struct_param_bare_bracket_slot.mojo	compile-reject	agree	error: unqualified access to struct parameter 'length'; use 'Self.length' instead
 assets/type_error/struct_subscript_value_arity.mojo	compile-reject	agree	error: unexpected parameter
@@ -1565,7 +1571,6 @@ assets/type_error/tstring.mojo	compile-reject	agree	error: no matching function 
 assets/type_error/tuple_comptime_for_element_passed_mut.mojo	compile-reject	agree	error: aliasing values passed mutably to 'a' argument and passed mutably to 'b' argument in 'swap_add' call
 assets/type_error/tuple_concat_non_tuple.mojo	compile-reject	agree	error: invalid call to 'concat': value passed to 'other' cannot be converted from 'IntLiteral[3]' to 'Tuple[*OtherTs]', it depends on an unresolved parameter 'OtherTs.values'
 assets/type_error/tuple_default_element_not_defaultable.mojo	compile-reject	agree	error: no matching function in initialization
-assets/type_error/tuple_deinit_with_abandoned_element.mojo	compile-reject	agree	error: 'element' abandoned without being explicitly destroyed: unhandled explicitly destroyed type 'AnyType'
 assets/type_error/tuple_display_argument_deduces_before_conversion.mojo	compile-reject	agree	error: invalid call to 'g': value passed to 't' cannot be converted from 'Tuple[Int, Float64]' to 'Tuple[Int8, Float32]'
 assets/type_error/tuple_display_materializes_before_implicit_conversion.mojo	compile-reject	agree	error: cannot implicitly convert 'Tuple[Int, Int]' value to 'Optional[Tuple[Int8, Int8]]'
 assets/type_error/tuple_display_non_movable_element.mojo	compile-reject	agree	error: no matching function in initialization

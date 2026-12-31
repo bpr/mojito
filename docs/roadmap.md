@@ -30,7 +30,7 @@ landing, filing, or moving an entry edits that entry alone. The **Model:**
 bullet is an estimate, not a sort key. An entry marked *(standing)* is
 guidance kept in view, never scheduled.
 
-Next free ID: **R3844**.
+Next free ID: **R3846**.
 
 ## Ordered Work
 
@@ -1567,27 +1567,44 @@ over it is left, which reports what `@explicit_destroy` values owe.
   (R3589, whose findings are in the pivot plan).
 - A program whose verdict changes must change toward the pin's.
 
-- [ ] **R3593 An `@explicit_destroy` value that is abandoned whole is found by
-  an AST walk**
-
-  Slice W8.6 of `docs/pliron-backend-pivot-plan.md`.
-  - Report it in `check-lifetimes`, where upstream does
-    (`CheckLifetimes.cpp`), from the liveness the pass has.
-  - Leave the walk's other reports in place.
-  - Done when `explicit_destroy.rs` no longer reports a whole value, and each
-    fixture's diagnostic is unchanged.
-  - Depends on R3554 (W6.17).
-  - Model: Opus, Planned.
-
 - [ ] **R3594 An `@explicit_destroy` value lost on a raise, or in part, is
   found by an AST walk**
 
   Slice W8.7 of `docs/pliron-backend-pivot-plan.md`.
   - The walk models raise edges, operands in flight, and `try` joins by hand
     (R749). The pass already has those edges.
+  - A value still whole where control leaves is already the pass's to report
+    (`check_lifetimes/abandoned.rs`, R3593).
+  - The pass must add upstream's note "value was not consumed when an error is
+    thrown" to a death on a raise. A value the walk misses there is reported
+    without it.
+  - The walk says "was conditionally destroyed" of a value one branch alone
+    consumes, where the pin says it is abandoned.
   - Done when `check-lifetimes` makes every report `explicit_destroy.rs`
     makes.
   - Depends on R3593 (W8.6).
+  - Model: Opus, Not Planned.
+
+- [ ] **R3844 An overwritten value that must be explicitly destroyed is
+  reported by the checker**
+
+  A store through a reference (`ref r = x`, then `r = v`), and one of an
+  operand a pointer operation replaces, destroy the old value. Upstream reports
+  both from `CheckLifetimes`. Mojito's checker does, at the store.
+  - `Checker::check_overwritten_referent` (`checker/places.rs`) has three
+    callers, and `check_stored_operand_destroyed`
+    (`checker/method_calls/pointer_ops.rs`) one.
+  - The pass already places a death at such a store
+    (`check_lifetimes/destructors/stores.rs`), so `check_lifetimes/abandoned.rs`
+    can judge it once the checker stops.
+  - The pin says "value abandoned without being explicitly destroyed", with no
+    name. The checker names the reference.
+  - Probe: `assets/type_error/reference_binding_write_linear_parameter.mojo`,
+    `reference_call_write_linear_parameter.mojo`, and
+    `reference_write_explicit_destroy.mojo`.
+  - Done when both functions are gone and the three fixtures are ownership
+    errors.
+  - Depends on R3593.
   - Model: Opus, Not Planned.
 
 - [ ] **R3595 The spliced syntax is kept for the explicit-destruction walk
@@ -3218,8 +3235,10 @@ Every catch-up track closes a gap between Mojito and the pinned Mojo. Within the
     conforms_to(IteratorType.Element, Movable & Deinitable)`, which needs R792.
   - It also breaks generic borrowed loops while the bundled `Iterable`
     declares an `Element` upstream does not.
-  - The lever: an `Assoc` arm in `destruction_verdict` whose root base is an
-    own parameter (`is_own_parameter`), judged by `archetype_verdict`.
+  - The lever: `TypeDeclInfo::destructor_for_type`
+    (`crates/mojito-dialect/src/lit/type_decl_info.rs`), whose `composition`
+    asks nothing of an `Assoc`. `destruction_verdict` needs the same arm while
+    the walk reads it (R3594).
   - Probe: `x.first() > y.first()` in `def bigger[C: Holder](x: C, y: C)`,
     for `comptime Elem: Comparable & ImplicitlyCopyable` in `trait Holder`,
     runs in Mojito, where the pin rejects both operand temporaries
@@ -3237,37 +3256,6 @@ Every catch-up track closes a gap between Mojito and the pinned Mojo. Within the
     (`tests/vm_test.rs`) discards an `Element: Movable` with `_ =
     it.__next__()`; give it a non-discarding read when this lands.
   - Depends on R792, R669.
-  - Model: Opus, Not Planned.
-
-- [ ] **R3128 An operator's or subscript's result temporary is not asked
-  whether it may be abandoned**
-
-  Upstream's `a + b`, `-a`, and `a[i]` are calls of `__add__`,
-  `__neg__`, and `__getitem__`, so a result the expression discards is a
-  call's temporary, which the pin rejects when its type is not
-  `Deinitable`. `record_linear_temporary` (`checker/places.rs`) records
-  only a `Call`, `MethodCall`, `Invoke`, or display, so Mojito runs such
-  a program.
-  - Probe: `(a + a).val()` in `def one[T: Getter](a: T)`, where `Getter`
-    declares `__add__(self, other: Self) -> Self` and `val`, prints `2`
-    in Mojito. The pin rejects it: "'(expression temporary)' abandoned
-    without being explicitly destroyed: unhandled explicitly destroyed
-    type 'Getter'". The same holds over a pack element
-    (`(args[i] + args[i]).val()`).
-  - Probe: `(-a).val()` through `__neg__(self) -> Self`, the same.
-  - Probe: `a[3].val()` through `__getitem__(self, i: Int) -> Self`, the
-    same.
-  - Probe: `if a or b:`, `Bool(a and b)`, and `String(a or b)` over `a: X,
-    b: X` for `X: Boolable & ImplicitlyCopyable & Writable` run in Mojito.
-    The pin rejects each result ("unhandled explicitly destroyed type
-    'Boolable'", found while landing R3465).
-  - Probe: `a.dup().val()` and `make(a).val()` are already rejected as
-    at the pin.
-  - Found while landing R2328 (2026-12-13).
-  - Off the dialect path: landing it closes no `mojito.*` gap
-    (`docs/notes/hlcf-dialect.md` §Gaps), so a run closing gaps leaves it
-    out.
-  - Depends on nothing.
   - Model: Opus, Not Planned.
 
 - [ ] **R1500 An owned capture is a closure-local snapshot, where
@@ -3543,16 +3531,6 @@ Every catch-up track closes a gap between Mojito and the pinned Mojo. Within the
     argument stays in its register (`Flatten::operand_expr_c`).
   - Depends on nothing.
   - Model: Opus, Planned.
-
-- [ ] **R351 A named `out` result of a type parameter is reported abandoned**
-
-  Problem: `def make[T: Defaultable & Movable](out result: T): result =
-  T()` stops with "'result' abandoned without being explicitly destroyed",
-  where the pin prints the default value.
-  - The result is returned, so it owes no destruction in the callee.
-  - A named result of a concrete type runs, on a function and on a method.
-  - Depends on nothing.
-  - Model: Opus, Not Planned.
 
 - [ ] **R353 A `Pointer` to a tuple element does not bind at the tuple's
   annotated origin**
@@ -9486,6 +9464,20 @@ Track: `divergences`.
   upstream regression is a probe
   (`var_case_rvalue_tuple_literal_sibling.mojo`), not an entry here.
 
+- [ ] **R3845 A `comptime assert` does not narrow the type of what follows it**
+
+  At the pin, `comptime assert conforms_to(T, Deinitable)` gives a value of `T`
+  moved after it a destructor. Mojito refuses the program, since no type
+  narrows and only the asserts ahead of a value's first store are read.
+  - Probe: `var x = mk[T]()`, the assert, then `_ = x^`, in `def g[T:
+    Defaultable & Movable]()`. The pin runs it. Mojito says "'x' abandoned
+    without being explicitly destroyed".
+  - The stand-in is `Assumptions::assume_asserted` (`lit/assumptions.rs`).
+  - Done when a value's type carries what an assert proved, and that function
+    is gone.
+  - Depends on nothing.
+  - Model: Opus, Not Planned.
+
 - [ ] **R3842 A store to a field copies the bits of a place that is not copyable**
 
   `g.t = h.t` over a `Tok` that is only `Movable` runs, and both owners then
@@ -10657,6 +10649,8 @@ Track: `divergences`.
   - Lever: an origin-parameterized reference pack on the bundled `TString`
     (`TString[origins, //, *Ts]`), which the capability ledger has long
     named as the missing shape.
+  - It also ends `TString.__deinit__`, which destroys the copies it holds. The
+    pin's holds none.
   - Depends on nothing.
   - Model: Opus, Not Planned.
 
@@ -11402,8 +11396,9 @@ Track: `divergences`.
   bounded `Deinitable`**
 
   Problem: `struct Box[*Ts: Copyable]` holding `var v: Variant[*Self.Ts]`
-  compiles and runs in Mojito, where the pin rejects the field: "field 'v'
-  has non-'Deinitable' type 'Variant[*Ts.values]'".
+  is refused by the pin at the field: "field 'v' has non-'Deinitable' type
+  'Variant[*Ts.values]'". Mojito accepts the declaration, and reports `'self'`
+  abandoned from the destructor it writes for the struct.
   - `Variant` is `Deinitable` only where every alternative is, and the pin
     demands that of every field at the declaration.
   - Pinned by `conformance/probes/variant_pack_field_not_deinitable.mojo`.

@@ -900,10 +900,6 @@ pub struct Checker<'c> {
     /// whose bounds do not prove `Deinitable`: the caller owns each and cannot
     /// destroy it (`explicit_destroy`'s abandoned-temporary rule).
     linear_temporaries: RefCell<FactMap<SourceSpan, crate::explicit_destroy::Linear>>,
-    /// Calls that leave out an argument whose parameter does not own it and
-    /// whose type the enclosing body cannot destroy: the default the call
-    /// evaluates is a temporary it abandons, each with its verdict.
-    abandoned_defaults: RefCell<FactMap<SourceSpan, crate::explicit_destroy::Linear>>,
     /// Iterables whose selected `__iter__` raises: the loop header is a
     /// raise point (`explicit_destroy`'s raise edges).
     raising_iterations: RefCell<FactSet<SourceSpan>>,
@@ -1081,7 +1077,6 @@ impl<'c> Checker<'c> {
             consumed_parameter_reads: RefCell::new(FactSet::default()),
             unconsumed_temporaries: RefCell::new(FactSet::default()),
             linear_temporaries: RefCell::new(FactMap::default()),
-            abandoned_defaults: RefCell::new(FactMap::default()),
             raising_iterations: RefCell::new(FactSet::default()),
             return_ref_contracts: Vec::new(),
             return_annotations: Vec::new(),
@@ -4038,16 +4033,16 @@ fn run_explicit_destroy(checker: &Checker, program: &[Stmt]) -> Result<(), TypeE
     let deletability = checker.explicit_destroy_deletability.borrow();
     // An installed struct's entry is the package build's.
     let types = checker.explicit_destroy_table(checker.explicit_destroy_types.clone());
-    // A non-`Deinitable` temporary in a position that takes no ownership of
-    // it is one the caller owns and cannot implicitly destroy; any other is
-    // owned in flight until the operation that consumes it.
+    // A non-`Deinitable` temporary in a position that takes ownership of it
+    // is owned in flight until the operation that consumes it.
     let unconsumed = checker.unconsumed_temporaries.borrow();
-    let (linear_temporaries, owned_temporaries): (HashMap<_, _>, HashMap<_, _>) = checker
+    let owned_temporaries: HashMap<_, _> = checker
         .linear_temporaries
         .borrow()
         .iter()
+        .filter(|(span, _)| !unconsumed.contains(span))
         .map(|(span, linear)| (span.clone(), linear.clone()))
-        .partition(|(span, _)| unconsumed.contains(span));
+        .collect();
     crate::explicit_destroy::check(
         program,
         &emitter,
@@ -4064,14 +4059,7 @@ fn run_explicit_destroy(checker: &Checker, program: &[Stmt]) -> Result<(), TypeE
                 .filter(|(_, facts)| facts.borrowed_read_call_place)
                 .map(|(span, _)| span.clone())
                 .collect(),
-            linear_temporaries,
             owned_temporaries,
-            abandoned_defaults: checker
-                .abandoned_defaults
-                .borrow()
-                .iter()
-                .map(|(span, linear)| (span.clone(), linear.clone()))
-                .collect(),
             generators: checker
                 .comprehension_iterables
                 .borrow()

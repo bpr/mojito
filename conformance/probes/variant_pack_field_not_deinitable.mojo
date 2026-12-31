@@ -3,7 +3,8 @@
 #
 # The pin (2026-10-06) rejects the field: "field 'v' has non-'Deinitable'
 # type 'Variant[*Ts.values]'", since `Variant` is `Deinitable` only where
-# every alternative is. Mojito accepts it and prints `True False`.
+# every alternative is. Mojito accepts the field, then reports `'self'`
+# abandoned: the destructor it writes for `Box` cannot destroy it.
 # docs/roadmap.md R408.
 from std.utils import Variant
 

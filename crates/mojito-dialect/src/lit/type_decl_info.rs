@@ -20,19 +20,27 @@ use mojito_ast::lang_items::LangItem;
 use mojito_native_core::target::{NativeTarget, Triple};
 
 use super::application::application;
+use super::assumptions::Assumptions;
 use super::signature::PayloadEnvironment;
 use super::structs::StructDeclOp;
-use super::types::{RefPackType, RefType, StructType};
-use crate::conformance::{TrivialLifecycle, trivial_predicate_name, trivial_predicate_spelling};
-use crate::kgen::declared_params::{DeclaredParams, type_arguments};
+use super::types::{RefPackType, RefType, StructType, TraitType};
+use crate::conformance::{
+    Conformance, TYPE_OF_ALL_TYPES, TrivialLifecycle, compiler_trait_parents, leaf_conforms,
+    trivial_predicate_name, trivial_predicate_spelling,
+};
+use crate::declaration::{ExplicitDestroyInfo, TraitDeclaration};
+use crate::kgen::declared_params::DeclaredParams;
 use crate::kgen::module::KgenModule;
+use crate::kgen::param::attrs::ParamListGetAttr;
+use crate::kgen::param::boolean::read_binder;
 use crate::kgen::param::domain::{
     LiteralKind, declared_struct, is_function, is_numeric_literal, is_struct, known, literal_slot,
     vector,
 };
+use crate::kgen::param::list::known_types;
 use crate::kgen::param::order::same_value;
 use crate::kgen::param::scalar::integer_value;
-use crate::kgen::param::type_value::type_shape;
+use crate::kgen::param::type_value::{reflection_of, type_shape};
 use crate::kgen::param::value::PayloadValue;
 use crate::kgen::param::{ParamKey, PayloadBinder};
 use crate::kgen::parameter_evaluator::{ParameterEvaluator, folded};
@@ -404,6 +412,69 @@ impl TypeDeclInfo {
         })
     }
 
+    /// Whether a value of `ty` can be implicitly destroyed where `known` holds,
+    /// as upstream's `getDestructorForType` answers.
+    ///
+    /// It can for a register-passable trivial type, whose destructor does
+    /// nothing, and for any type that is neither a parameter nor a struct.
+    ///
+    /// A type parameter is judged by the composition of its bounds and what
+    /// `known` states of it: one trait that is or refines `Deinitable` gives it a
+    /// destructor, and otherwise it is linear, with the message of the
+    /// composition's first trait. An associated type is not asked.
+    ///
+    /// A struct is judged by its declared conformance to `Deinitable`, whose
+    /// condition `known` must prove at the struct's arguments: one it leaves open
+    /// is no proof. A struct that spells no such conformance has the implicit one.
+    ///
+    /// # Errors
+    ///
+    /// As [`Self::copy_is_identity`].
+    pub fn destructor_for_type(
+        &self,
+        ctx: &Context,
+        ty: TypeHandle,
+        known: &Assumptions,
+    ) -> Result<SpecialMemberInfo> {
+        if known.is_contradictory() || self.copy_is_identity(ctx, ty)? {
+            return Ok(SpecialMemberInfo::Available);
+        }
+        if let Some(param) = dyn_cast::<ParamType>(ctx, ty) {
+            let Some(mut bounds) = composition(ctx, &param.0) else {
+                return Ok(SpecialMemberInfo::Available);
+            };
+            bounds.extend(known.traits_of(ctx, ty));
+            let message = self.linear_message(ctx, &bounds)?;
+            return Ok(message.map_or(SpecialMemberInfo::Available, |message| {
+                SpecialMemberInfo::Unavailable {
+                    message,
+                    archetype: true,
+                }
+            }));
+        }
+        let Some((declaration, arguments)) = self.nominal(ctx, ty) else {
+            return Ok(SpecialMemberInfo::Available);
+        };
+        let conformances = declaration.declared_conformances(ctx);
+        let Some((_, conditions)) = conformances.iter().find(|(name, _)| name == DEINITABLE) else {
+            return Ok(SpecialMemberInfo::Available);
+        };
+        let holds = row_holds_at(ctx, (declaration, &arguments), conditions, &|ty, name| {
+            self.conforms_where(ctx, ty, name, known)
+        })?;
+        if holds == Some(true) {
+            return Ok(SpecialMemberInfo::Available);
+        }
+        let message = declaration.linear_type_error_msg(ctx).unwrap_or_else(|| {
+            let name = declaration.symbol(ctx).unwrap_or_default();
+            ExplicitDestroyInfo::default_message(&name, true)
+        });
+        Ok(SpecialMemberInfo::Unavailable {
+            message,
+            archetype: false,
+        })
+    }
+
     /// Whether an owned (`var`) argument of type `ty` stays behind its address
     /// once upstream's `LowerArgConventions` has lowered it.
     ///
@@ -445,6 +516,114 @@ impl TypeDeclInfo {
                 .layout_of(ctx, ty)
                 .is_ok_and(|layout| layout.size > MEM_TO_REG_SIZE_LIMIT))
         })
+    }
+
+    /// Whether `ty` conforms to `trait_name`, or to the `IsTrivially*` predicate
+    /// it spells, where `known` holds. `None` where only an instance decides.
+    fn conforms_where(
+        &self,
+        ctx: &Context,
+        ty: TypeHandle,
+        trait_name: &str,
+        known: &Assumptions,
+    ) -> Result<Option<bool>> {
+        if trait_name == DEINITABLE {
+            let destructor = self.destructor_for_type(ctx, ty, known)?;
+            return Ok(Some(destructor == SpecialMemberInfo::Available));
+        }
+        let stated = known.traits_of(ctx, ty);
+        if let Some(kind) = trivial_predicate_name(trait_name) {
+            if stated.iter().any(|name| name == trait_name) {
+                return Ok(Some(true));
+            }
+            return match kind {
+                TrivialLifecycle::Deinitable if !isa::<ParamType>(ctx, ty) => self
+                    .drop_runs_no_code(ctx, ty)
+                    .map(|trivial| trivial.then_some(true)),
+                _ => self.trivial_lifecycle(ctx, ty, kind),
+            };
+        }
+        let holds = |name: &str| self.module.is_or_refines_trait(ctx, name, trait_name);
+        if let Some(param) = dyn_cast::<ParamType>(ctx, ty) {
+            let bounds = composition(ctx, &param.0).unwrap_or_default();
+            return any(bounds.iter().chain(&stated), |name| holds(name))
+                .map(|proven| proven.then_some(true));
+        }
+        let mut element =
+            |ty: TypeHandle, name: &str| match self.conforms_where(ctx, ty, name, known) {
+                Ok(Some(true)) => Conformance::Proven,
+                _ => Conformance::Unknown,
+            };
+        if let Some(leaf) = leaf_conforms(ctx, ty, trait_name, &mut element) {
+            return Ok((leaf == Conformance::Proven).then_some(true));
+        }
+        let Some((declaration, arguments)) = self.struct_instance(ctx, ty) else {
+            return Ok(None);
+        };
+        let lifecycle = declaration.conformance(ctx, trait_name);
+        let declared = declaration.declared_conformances(ctx);
+        let rows = lifecycle
+            .into_iter()
+            .map(|row| (trait_name.to_string(), row));
+        any(rows.chain(declared), |(name, conditions)| {
+            Ok(holds(&name)?
+                && row_holds_at(ctx, (declaration, &arguments), &conditions, &|ty, name| {
+                    self.conforms_where(ctx, ty, name, known)
+                })? == Some(true))
+        })
+        .map(|proven| proven.then_some(true))
+    }
+
+    /// Why a value known by the traits `bounds` alone cannot be implicitly
+    /// destroyed, as upstream's `getMessageIfTraitIsLinear` answers over the
+    /// composition `canonicalizeTraitCompositionSymbols` closes.
+    ///
+    /// The composition is each trait with its ancestors and `AnyType`, ordered
+    /// by symbol path: the declaring module's, then the trait's name. `None`
+    /// where one of them has a destructor, being or refining `Deinitable`, and
+    /// else the message of the first.
+    fn linear_message(&self, ctx: &Context, bounds: &[String]) -> Result<Option<String>> {
+        let mut pending: Vec<String> = bounds
+            .iter()
+            .filter(|bound| *bound != TYPE_OF_ALL_TYPES && trivial_predicate_name(bound).is_none())
+            .cloned()
+            .collect();
+        if !pending.is_empty() || bounds.is_empty() {
+            pending.push("AnyType".to_string());
+        }
+        let mut closure: Vec<(Vec<String>, String, String)> = Vec::new();
+        while let Some(name) = pending.pop() {
+            if closure.iter().any(|(_, seen, _)| *seen == name) {
+                continue;
+            }
+            let declared = self.module.lookup_trait(&name)?;
+            let (module, message) = if let Some(declaration) = declared {
+                pending.extend(declaration.parents(ctx).unwrap_or_default());
+                (
+                    declaration.module_path(ctx).unwrap_or_default(),
+                    declaration.linear_type_error_msg(ctx),
+                )
+            } else {
+                let parents = compiler_trait_parents(&name);
+                pending.extend(parents.iter().map(ToString::to_string));
+                (
+                    TraitDeclaration::lifecycle_module(&name)
+                        .unwrap_or("std")
+                        .to_string(),
+                    (name != DEINITABLE).then(|| TraitDeclaration::linear_message(&name)),
+                )
+            };
+            let Some(message) = message else {
+                return Ok(None);
+            };
+            let mut path: Vec<String> = module.split('.').map(str::to_string).collect();
+            path.push(name.rsplit('$').next().unwrap_or(&name).to_string());
+            closure.push((path, name, message));
+        }
+        Ok(Some(closure.into_iter().min().map_or_else(
+            || "type conforms to no traits".to_string(),
+            |(_, _, message)| message,
+        )))
     }
 
     /// The one field, at its arguments, a value of the struct type `ty` is held
@@ -642,6 +821,20 @@ impl TypeDeclInfo {
     }
 }
 
+/// What a type has for a lifecycle member, upstream's `SpecialMemberInfo`.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum SpecialMemberInfo {
+    /// The type has it, whether or not it runs any code.
+    Available,
+    /// The type does not have it.
+    Unavailable {
+        /// Why not.
+        message: String,
+        /// Whether the type is a parameter, which a bound could give one.
+        archetype: bool,
+    },
+}
+
 /// Whether `ty` is a compiler-known scalar or KGEN value, whose drop runs no
 /// code: a `!kgen.string` is a borrowed descriptor of static text, and a
 /// `!kgen.generator` of a value holds nothing.
@@ -777,6 +970,9 @@ impl ParameterReplacer for OpenMutabilities<'_> {
 /// option (`maxInlineSize`).
 const MEM_TO_REG_SIZE_LIMIT: u64 = 256;
 
+/// The trait of a type with a destructor.
+const DEINITABLE: &str = "Deinitable";
+
 /// The traits a register-passable struct declares one of.
 const REGISTER_PASSABLE: [LangItem; 2] = [
     LangItem::RegisterPassable,
@@ -794,6 +990,65 @@ fn all<T>(
         }
     }
     Ok(true)
+}
+
+/// Whether `holds` answers yes for one of `items`, asked until one does.
+fn any<T>(
+    items: impl IntoIterator<Item = T>,
+    mut holds: impl FnMut(T) -> Result<bool>,
+) -> Result<bool> {
+    for item in items {
+        if holds(item)? {
+            return Ok(true);
+        }
+    }
+    Ok(false)
+}
+
+/// The traits bounding the type parameter `param`, upstream's `!lit.trait` of
+/// its parameter.
+///
+/// An element of a pack is bounded as the pack is, and one of any other list,
+/// such as a struct's reflected field types, by nothing. `None` for a parameter
+/// this asks nothing of: a callable's, one whose bound is a parameter itself, a
+/// trait's `Self`, and an associated type.
+fn composition(ctx: &Context, param: &ParamTypeBody) -> Option<Vec<String>> {
+    match param {
+        ParamTypeBody::Binder {
+            bounds,
+            callable_bound: None,
+            trait_param: None,
+            ..
+        } => Some(bounds.clone()),
+        ParamTypeBody::Expr(key) => {
+            if let Some(TraitType(traits)) = dyn_cast::<TraitType>(ctx, key.ty(ctx)).as_deref() {
+                return Some(traits.clone());
+            }
+            let is_element = key
+                .dyn_cast::<ParamListGetAttr>(ctx)
+                .is_some_and(|element| read_binder(ctx, element.param_list).is_none());
+            (is_element || reflection_of(ctx, *key).is_some()).then(Vec::new)
+        }
+        ParamTypeBody::Binder { .. } | ParamTypeBody::SelfType | ParamTypeBody::Assoc { .. } => {
+            None
+        }
+    }
+}
+
+/// The types of the pack the arguments `rest` begin with, which the value of its
+/// `TypeList` ends. `None` where a parameter gives them.
+fn pack_types(ctx: &Context, rest: &[PayloadTyArg]) -> Option<Vec<TypeHandle>> {
+    match rest.first() {
+        Some(PayloadTyArg::Val(list)) => known_types(ctx, *list, None),
+        _ => Some(
+            rest.iter()
+                .map_while(|argument| match argument {
+                    PayloadTyArg::Ty(ty) => Some(*ty),
+                    PayloadTyArg::Val(_) | PayloadTyArg::Origin(_) => None,
+                })
+                .collect(),
+        ),
+    }
 }
 
 /// Leave open each origin's `mut=` argument among `arguments`, an application
@@ -957,7 +1212,7 @@ impl<'a> Judge<'a> {
             let bound = if param.is_type_pack() {
                 arguments
                     .get(position..)
-                    .and_then(type_arguments)
+                    .and_then(|rest| pack_types(ctx, rest))
                     .map(Bound::Pack)
             } else if param.is_variadic() {
                 None

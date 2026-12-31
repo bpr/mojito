@@ -1,4 +1,4 @@
-# Mojito Artifact Format, Version 25.0
+# Mojito Artifact Format, Version 25.1
 
 This document is the normative description of a Mojito artifact: what
 `mojito emit-mir` writes, and what `mojito exec` runs and `mojito opt`
@@ -15,7 +15,7 @@ own line:
 
 ```text
 builtin.module @main
-  [mojito_artifact_version: mojito.artifact_version <25, 0>]
+  [mojito_artifact_version: mojito.artifact_version <25, 1>]
 {
   ^block1v1():
     lit.trait_decl ...
@@ -99,7 +99,8 @@ each kind its class (`mojito.local_origin <3> : lit.origin <Known(true)>` for
 function's origin argument as an `Origin` struct value for a kind of
 `mojito.param`. `as` is gone. Major 24 ended a `mojito.loans` with the interior
 its slot held the loans at (`mojito.loans <[…], Absent>`), where 25 writes the
-loans alone (`mojito.loans <[…]>`).
+loans alone (`mojito.loans <[…]>`). Minor 25.1 adds a linear trait's
+`linearTypeErrorMsg` and its declaring module (`mojito.trait_decl <"M">`).
 A reader refuses a module without the attribute
 ("not an artifact"), another major, or a newer minor. A module without the
 attribute is plain dialect text, the form `mojito emit-dialect` and `mojito

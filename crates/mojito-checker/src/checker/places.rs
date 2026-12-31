@@ -110,35 +110,22 @@ impl Checker<'_> {
     /// Record the conventions `site`, a call that records no contract,
     /// binds its arguments by: each bound slot's effective convention, and
     /// a gathering collector's for each element it gathers
-    /// ([`mojito_checked::checked::CheckedCallee::conventions`]), with what each bound
-    /// slot's declaration says of it (`declared`), and the defaults it
-    /// abandons ([`Self::record_abandoned_defaults`]).
+    /// ([`mojito_checked::checked::CheckedCallee::conventions`]), with whether each
+    /// bound slot is passed by address (`by_address`).
     pub(super) fn record_call_conventions(
         &self,
         site: &SourceSpan,
         slots: &[ArgSlot],
         conventions: &[Option<ArgConvention>],
-        declared: &DeclaredSlots,
+        by_address: &[bool],
         gathered: Gathered<'_>,
     ) {
-        self.record_at(site.clone()).call_conventions =
-            Some(argument_conventions(slots, conventions, declared, gathered));
-        self.record_abandoned_defaults(site, slots, conventions, &declared.bound);
-    }
-
-    /// What a signature's declaration says of each of its parameters, by
-    /// its declared `conventions` and parameter types (`declared`, else
-    /// `bound`), and the type the call binds it at (`bound`).
-    pub(super) fn declared_slots(
-        &self,
-        conventions: &[Option<ArgConvention>],
-        declared: &[AstType],
-        bound: &[AstType],
-    ) -> DeclaredSlots {
-        DeclaredSlots {
-            by_address: self.declared_by_address_slots(conventions, declared, bound),
-            bound: bound.to_vec(),
-        }
+        self.record_at(site.clone()).call_conventions = Some(argument_conventions(
+            slots,
+            conventions,
+            by_address,
+            gathered,
+        ));
     }
 
     /// Bind each nominal subscript passed to a `mut` parameter of `func` as
@@ -373,38 +360,6 @@ impl Checker<'_> {
                 .borrow_mut()
                 .insert(expr.source_span(), linear);
         }
-    }
-
-    /// Record the call at `span` as abandoning a default it evaluates: an
-    /// omitted argument whose parameter does not own it (`effective`, not
-    /// `var` or `deinit`) and whose bound type (`bound`) the enclosing body
-    /// cannot destroy. Upstream binds the default as the caller's
-    /// temporary, which a borrowing parameter leaves for the caller to
-    /// destroy once the call returns.
-    pub(super) fn record_abandoned_defaults(
-        &self,
-        span: &SourceSpan,
-        slots: &[ArgSlot],
-        effective: &[Option<ArgConvention>],
-        bound: &[AstType],
-    ) {
-        let verdict = slots
-            .iter()
-            .zip(bound)
-            .enumerate()
-            .filter(|(index, (slot, _))| {
-                matches!(slot, ArgSlot::Default)
-                    && !matches!(
-                        effective.get(*index).copied().flatten(),
-                        Some(ArgConvention::Var | ArgConvention::Deinit)
-                    )
-            })
-            .find_map(|(_, (_, ty))| self.destruction_verdict(*ty));
-        let mut abandoned = self.abandoned_defaults.borrow_mut();
-        match verdict {
-            Some(linear) => abandoned.insert(span.clone(), linear),
-            None => abandoned.remove(span),
-        };
     }
 
     /// Record the verdict of the binding introduced at `span` with type
@@ -701,15 +656,6 @@ impl<'a> Gathered<'a> {
     }
 }
 
-/// What each parameter's declaration says of the argument bound to it
-/// ([`Checker::declared_slots`]).
-pub(super) struct DeclaredSlots {
-    /// See [`mojito_checked::checked::CheckedArgumentConvention::by_address`].
-    pub(super) by_address: Vec<bool>,
-    /// Each slot's parameter type, solved at the call.
-    pub(super) bound: Vec<AstType>,
-}
-
 pub(super) fn is_place_expr(e: &Expr) -> bool {
     matches!(
         e.kind,
@@ -837,7 +783,7 @@ pub(super) fn read_temporary_arguments(
 pub(super) fn argument_conventions(
     slots: &[ArgSlot],
     conventions: &[Option<ArgConvention>],
-    declared: &DeclaredSlots,
+    by_address: &[bool],
     gathered: Gathered<'_>,
 ) -> Vec<mojito_checked::checked::CheckedArgumentConvention> {
     use mojito_checked::checked::{CheckedArgumentConvention, CheckedCallArgumentSource};
@@ -854,7 +800,7 @@ pub(super) fn argument_conventions(
             Some(CheckedArgumentConvention {
                 source,
                 convention: conventions.get(index).copied().flatten(),
-                by_address: declared.by_address.get(index).copied().unwrap_or(false),
+                by_address: by_address.get(index).copied().unwrap_or(false),
             })
         })
         .chain(

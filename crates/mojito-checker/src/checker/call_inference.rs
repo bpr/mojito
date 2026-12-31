@@ -1688,7 +1688,7 @@ impl Checker<'_> {
             span,
             &slots,
             &effective_conventions,
-            &self.declared_slots(conventions, &addressed, &bound),
+            &self.declared_by_address_slots(conventions, &addressed, &bound),
             Gathered::of_convention(variadic_convention, &overflow),
         );
         self.record_argument_borrows(
@@ -1986,7 +1986,7 @@ impl Checker<'_> {
         let aliasing =
             ExclusivityCallee::of_function(site, names, slot_types, &references, accesses, gathers);
         self.check_free_call_aliasing(&aliasing, &effective_conventions, &slots, args, kwargs)?;
-        let facts = self.declared_slots(conventions, &params, &bound);
+        let facts = self.declared_by_address_slots(conventions, &params, &bound);
         let gathered = Gathered::of_convention(variadic_convention, &overflow);
         self.record_call_conventions(span, &slots, &effective_conventions, &facts, gathered);
         self.record_argument_borrows(&slots, &effective_conventions, gathered, args, kwargs, None);

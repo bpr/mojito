@@ -525,7 +525,7 @@ struct Dict[
     # Consuming teardown: `clear_with` under a consumed receiver.
     def deinit_with[F: def(var Self.K, var Self.V)](
         deinit self, deinit_func: F, /
-    ):
+    ) where conforms_to(Self.S, Deinitable):
         while len(self.entries) > 0:
             var entry = self.entries.pop(0)
             entry^.reap_with(deinit_func)
