@@ -1341,7 +1341,7 @@ package's checked syntax.
 | W7.22e | R3789 (landed 2026-12-30) | A type, struct, or reflection expression is a variant. Landed as 14 classes, each with a verifier. A type's member is W7.22o. What was found is below. | Seven of the eight variants are gone. | W7.22m |
 | W7.22o | R3808 (landed 2026-12-30) | A type's member is a variant, which names no trait. Landed as `GetWitnessAttr`, with the trait. What was found is below. | `TypeMember` is gone, and one class serves ops and parameters. | W7.22e |
 | W7.22f | R3790 (landed 2026-12-30) | An origin is a payload, where upstream has `lit` classes. Landed as ten `lit` classes and four `mojito` ones, each with a verifier. What was found is below. | `OriginKey` and `OriginPayload` are gone. | W7.22o |
-| W7.22g | R3791 | A constant's children are nested values. | No `PayloadValue` holds another. | W7.22f |
+| W7.22g | R3791 (landed 2026-12-30) | A constant's children are nested values. Landed as constant attributes, each with its own type, and a verifier that refuses any other child. What was found is below. | No `PayloadValue` holds another. | W7.22f |
 | W7.22h | R3792 | A scalar constant is a variant of `PayloadValue`. | The variants are gone. | W7.22g |
 | W7.22i | R3793 | A literal, string, or target constant is a variant. | The variants are gone. | W7.22h |
 | W7.22j | R3794 | An aggregate constant is a variant. | The variants are gone. | W7.22i, R3074 (an aggregate is typed as its struct) |
@@ -3158,6 +3158,21 @@ package's checked syntax.
     `StringLiteral` (R3833), and a union keeps members upstream's absorbs (R3835).
   - `check` over 3,934 files and `run` over 854 print what they did.
   - The artifact is version 24.0 and the package format is 404.
+- What R3791 (W7.22g) found, on 2026-12-30:
+  - Seven places held a value: `Struct`, `Tuple`, `List`, `PopArray`, `Variant`, a
+    frozen pointer's slot, and `StoreToMem`. Each now holds a `ParamKey`.
+  - A held value had no type of its own, so `value::nested` types it by its value
+    (`type_of`), where upstream keeps the type it was given. The two differ for a type
+    in a list bound by a trait, for a generic struct's value, and for a lane of a
+    folded struct. R3074 types them.
+  - The replacer still rebuilds a held constant from its value, and never folds it as a
+    parameter (`Replacing::nested`). R3795 makes it one walk.
+  - No constructor held anything but a constant, and the verifier found no site to fix.
+  - `run` over 3,890 fixtures prints what it did. The artifacts of 16 differ only in how
+    a held constant is spelled, and each runs from its artifact.
+  - `check` and `run` take the time they did, within the noise. An artifact's text grows
+    by 5 to 15 percent, and the `std` package by 1.6 KB.
+  - The artifact is version 27.0 and the package format is 409.
 - What R3588 (W8.1) found, on 2026-12-30:
   - No inferred effect is needed. Each loan a call installs is in the
     destination's type already, or it is wrong, so W8.2 deletes the replay and

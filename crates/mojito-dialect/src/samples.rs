@@ -110,6 +110,13 @@ pub fn held(ctx: &Context, value: PayloadValue) -> ParamKey {
     value::constant_of(ctx, value).expect("a constant names no parameter")
 }
 
+/// The constants an aggregate of `values` holds, one of an open type among them.
+pub fn nested(ctx: &Context, values: impl IntoIterator<Item = PayloadValue>) -> Vec<ParamKey> {
+    (values.into_iter())
+        .map(|value| value::nested(ctx, value).expect("a value has a type"))
+        .collect()
+}
+
 /// The `Int` constant `value`.
 pub fn int(ctx: &Context, value: i64) -> ParamKey {
     held(ctx, PayloadValue::Int(value))

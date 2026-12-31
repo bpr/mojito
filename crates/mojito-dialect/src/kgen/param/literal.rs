@@ -379,7 +379,7 @@ fn compared(
     let Some((left, right)) = exact(lhs).zip(exact(rhs)) else {
         return Ok(None);
     };
-    let holds = compare(op, &left, &right)?;
+    let holds = compare(ctx, op, &left, &right)?;
     constant_of(ctx, PayloadValue::Bool(holds)).map(Some)
 }
 

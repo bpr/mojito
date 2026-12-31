@@ -400,7 +400,11 @@ fn exact_term(spelling: &str) -> Term {
 }
 
 fn value_term(ctx: &Context, value: &PayloadValue) -> Term {
-    let values = |values: &[PayloadValue]| list(values, |value| value_term(ctx, value));
+    let nested = |key: ParamKey| {
+        key.value(ctx)
+            .map_or_else(|| param(key), |value| value_term(ctx, value))
+    };
+    let values = |values: &[ParamKey]| list(values, |value| nested(*value));
     match value {
         PayloadValue::Int(value) => integer((*value).into(), 0),
         PayloadValue::UInt(value) => integer((*value).into(), 1),
@@ -432,7 +436,7 @@ fn value_term(ctx: &Context, value: &PayloadValue) -> Term {
             [
                 text(name),
                 list(fields, |field| {
-                    parts([text(&field.name), value_term(ctx, &field.value)])
+                    parts([text(&field.name), nested(field.value)])
                 }),
             ],
         ),
@@ -448,7 +452,7 @@ fn value_term(ctx: &Context, value: &PayloadValue) -> Term {
                     PayloadMemory::Dangling => None,
                     PayloadMemory::Slots(cells) => Some(list(cells, |cell| {
                         optional(match cell {
-                            PayloadCell::Written(value) => Some(value_term(ctx, value)),
+                            PayloadCell::Written(value) => Some(nested(*value)),
                             PayloadCell::Empty => None,
                         })
                     })),
@@ -456,11 +460,7 @@ fn value_term(ctx: &Context, value: &PayloadValue) -> Term {
                 number(*offset),
             ],
         ),
-        PayloadValue::StoreToMem(referent) => Term::Parts(
-            std::iter::once(number(15))
-                .chain(referent.iter().map(|value| value_term(ctx, value)))
-                .collect(),
-        ),
+        PayloadValue::StoreToMem(referent) => form(15, [nested(*referent)]),
         PayloadValue::Type(handle) => form(16, [ty(*handle)]),
         PayloadValue::Trait(traits) => form(17, [names(traits)]),
         PayloadValue::KgenString(value) => form(18, [text(value)]),

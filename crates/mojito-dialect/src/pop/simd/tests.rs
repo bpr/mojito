@@ -8,7 +8,7 @@ use crate::effects::tests::case_declares;
 use crate::kgen::param::value::PayloadValue;
 use crate::mojito::IndexType;
 use crate::registered_context;
-use crate::samples::held;
+use crate::samples::{held, nested};
 
 /// Each op declares its effects, and none is kept when nothing
 /// reads it.
@@ -28,7 +28,7 @@ fn a_known_mask_is_its_lanes() {
     let ctx = &registered_context();
     let lanes = PayloadValue::PopArray {
         element: IndexType::get(ctx).into(),
-        elements: vec![PayloadValue::Index(3), PayloadValue::Index(1)],
+        elements: nested(ctx, [3, 1].map(PayloadValue::Index)),
     };
     let known = known_mask(ctx, &[3, 1]);
     assert_eq!(known, held(ctx, lanes));

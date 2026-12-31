@@ -41,9 +41,10 @@ use pliron::value::{DefiningEntity, Value};
 
 use mojito_common::token::{SourceSpan, Span};
 
-use crate::kgen::param::value::PayloadValue;
+use crate::kgen::param::value::{PayloadValue, constant};
 use crate::kgen::pog::OptionalNumber;
-use crate::mojito::{SpanAttr, UniquedLocAttr};
+use crate::kgen::types::StringType;
+use crate::mojito::{IndexType, SpanAttr, UniquedLocAttr};
 
 /// The file a site in a compile-time application reports, upstream's
 /// answer in a parameter context, beside its zero line and column.
@@ -83,11 +84,13 @@ impl SourcePoint {
     }
 
     /// The `(line, column, file)` constant a `kgen.source_loc` folds to.
-    pub fn payload(self) -> PayloadValue {
+    pub fn payload(self, ctx: &Context) -> PayloadValue {
+        let index = |value| constant(ctx, IndexType::get(ctx).into(), PayloadValue::Index(value));
+        let file = PayloadValue::KgenString(self.file);
         PayloadValue::Tuple(vec![
-            PayloadValue::Index(self.line),
-            PayloadValue::Index(self.column),
-            PayloadValue::KgenString(self.file),
+            index(self.line),
+            index(self.column),
+            constant(ctx, StringType::get(ctx).into(), file),
         ])
     }
 }

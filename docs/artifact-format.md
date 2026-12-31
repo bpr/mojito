@@ -1,4 +1,4 @@
-# Mojito Artifact Format, Version 26.0
+# Mojito Artifact Format, Version 27.0
 
 This document is the normative description of a Mojito artifact: what
 `mojito emit-mir` writes, and what `mojito exec` runs and `mojito opt`
@@ -15,7 +15,7 @@ own line:
 
 ```text
 builtin.module @main
-  [mojito_artifact_version: mojito.artifact_version <25, 1>]
+  [mojito_artifact_version: mojito.artifact_version <27, 0>]
 {
   ^block1v1():
     lit.trait_decl ...
@@ -103,7 +103,10 @@ loans alone (`mojito.loans <[…]>`). Minor 25.1 adds a linear trait's
 `linearTypeErrorMsg` and its declaring module (`mojito.trait_decl <"M">`). Major
 25 listed in a `mojito.struct_decl` the fields whose own types must be explicitly
 destroyed, which 26 leaves out, and 26 marks the `lit.try` around a `for` loop's
-`__next__` (`mojito_loop_step`).
+`__next__` (`mojito_loop_step`). Major 26 wrote a value that an aggregate holds
+bare (`Constant(Tuple[Bool(true)])`), where 27 writes it as a constant with its own
+type (`Constant(Tuple[mojito.param <lit.struct <"Bool" []> | Constant(Bool(true))>])`),
+and it wrote a stored reference as `StoreToMem[…]`, where 27 writes `StoreToMem(…)`.
 A reader refuses a module without the attribute
 ("not an artifact"), another major, or a newer minor. A module without the
 attribute is plain dialect text, the form `mojito emit-dialect` and `mojito

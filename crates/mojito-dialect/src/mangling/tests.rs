@@ -97,7 +97,7 @@ fn parameters_are_named() {
         };
         let member = PayloadTyArg::Ty(ParamType::get(ctx, body).into());
         let list = sample.node.value(ctx).map(|value| {
-            let list = PayloadValue::Tuple(vec![value.clone()]);
+            let list = PayloadValue::Tuple(samples::nested(ctx, [value.clone()]));
             let node = PayloadNode::Constant(list);
             PayloadTyArg::Val(samples::stored(ctx, sample.node.ty(ctx), node))
         });

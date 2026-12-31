@@ -1017,7 +1017,8 @@ it an interface over a class per kind
    - An origin is a class of its own kind (R3790, §Origin attributes).
    - Every other kind, a constant, is a `PayloadNode` variant in one
      class, `mojito.param`, whose documentation names the class it stands for.
-     R3791 to R3795 give each its own.
+     What an aggregate holds is a constant attribute of its own (R3791).
+     R3792 to R3795 give each kind its class.
    - `CloneIntoContext`, `StableHash`, `Printable`, and `Parsable` are
      Pliron derives; nothing is hand-cloned as A1's `clone_param` was.
 2. **Identity is finer than `ParamExpr` equality.** A struct value's

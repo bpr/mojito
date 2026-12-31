@@ -1320,7 +1320,7 @@ fn trivial_value_and_pack_clauses_are_decided() {
     let mut bindings = specializer.base_bindings();
     let ctx = &program.ctx;
     let elements = [int(ctx), over(ctx, "Tracked", &[])];
-    let elements = PayloadValue::Tuple(elements.map(PayloadValue::Type).to_vec());
+    let elements = PayloadValue::Tuple(elements.map(|ty| nested_type(ctx, ty)).to_vec());
     bindings
         .values
         .insert(pack.clone(), held_value(ctx, elements));
@@ -1828,7 +1828,7 @@ fn a_struct_pack_binds_element_by_element_or_whole() {
     let generic = generic.expect("`Row` declares its pack");
     let pack = DeclaredParams::new(ctx, &generic).params()[0].reference();
     let elements = vec![int(ctx), bool(ctx), float64(ctx)];
-    let expected = PayloadValue::Tuple(elements.iter().copied().map(PayloadValue::Type).collect());
+    let expected = PayloadValue::Tuple((elements.iter()).map(|ty| nested_type(ctx, *ty)).collect());
     let whole_pack = RuntimePackType::get(ctx, elements.clone()).into();
     let elementwise = elements.into_iter().map(PayloadTyArg::Ty).collect();
     let whole = vec![constant(ctx, expected.clone())];
@@ -1899,8 +1899,10 @@ def main():
         .iter()
         .find_map(|(constant, value)| match constant {
             PayloadValue::Tuple(elements)
-                if matches!(elements.as_slice(),
-                    [PayloadValue::Int(1), PayloadValue::Str(text)] if text == "a") =>
+                if let [first, second] = elements.as_slice()
+                    && let ctx = &specialized.ctx
+                    && matches!(first.value(ctx), Some(PayloadValue::Int(1)))
+                    && matches!(second.value(ctx), Some(PayloadValue::Str(text)) if text == "a") =>
             {
                 Some(*value)
             }

@@ -37,7 +37,8 @@ use mojito_dialect::kgen::param::type_value::{
     ReflectionQuery, as_type, open_type, resolve, type_member, type_shape,
 };
 use mojito_dialect::kgen::param::value::{
-    PayloadValueField, constant, constant_of, float_literal, int_literal, is_symbolic, origin_value,
+    PayloadValueField, constant, constant_of, float_literal, int_literal, is_symbolic, nested,
+    origin_value,
 };
 use mojito_dialect::kgen::param::{
     PayloadBinder, PayloadNode, PayloadPackPredicate, PayloadSlot, operator, proposition, scalar,
@@ -96,7 +97,7 @@ pub(super) fn type_parameter_handle(
 /// a body reads it: a closed parameter argument, a string, an untyped
 /// MLIR attribute, or a target attribute.
 pub(super) fn is_module_constant_attribute(ctx: &Context, value: &PayloadValue) -> bool {
-    value.is_closed_data()
+    value.is_closed_data(ctx)
         || matches!(
             value,
             PayloadValue::Str(_) | PayloadValue::MlirAttr(_) | PayloadValue::KgenTarget(_)
@@ -1647,15 +1648,16 @@ impl Checker<'_> {
                 .ok_or_else(|| {
                     TypeError::InvariantViolation("an enum's storage is not a variant".to_string())
                 })?;
+            let storage = PayloadValue::Variant {
+                alternatives,
+                index,
+                payload: Vec::new(),
+            };
             Ok(PayloadValue::Struct {
                 name: enum_name.to_string(),
                 fields: vec![PayloadValueField {
                     name: "__enum_storage".to_string(),
-                    value: PayloadValue::Variant {
-                        alternatives,
-                        index,
-                        payload: Vec::new(),
-                    },
+                    value: nested(self.ctx, storage).map_err(param_error)?,
                 }],
             })
         })
@@ -4465,11 +4467,12 @@ impl Checker<'_> {
                         ),
                     })?;
                 let (_, value) = spelled.remove(at);
-                self.lit_struct_field(value, *field_ty, &format!("field '{field}' of '{name}'"))
-                    .map(|value| PayloadValueField {
-                        name: field.clone(),
-                        value,
-                    })
+                let at = format!("field '{field}' of '{name}'");
+                let value = self.lit_struct_field(value, *field_ty, &at)?;
+                Ok(PayloadValueField {
+                    name: field.clone(),
+                    value: nested(self.ctx, value).map_err(param_error)?,
+                })
             })
             .collect::<Result<Vec<_>, TypeError>>()?;
         self.ct_param(PayloadValue::Struct {

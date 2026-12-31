@@ -1069,7 +1069,7 @@ impl<'a> ParameterCollector<'a> {
         match value {
             PayloadValue::Type(ty) => self.ty(*ty),
             PayloadValue::Tuple(values) | PayloadValue::List(values) => {
-                values.iter().try_for_each(|value| self.value(value))
+                (values.iter()).try_for_each(|value| self.value_argument(*value, None))
             }
             PayloadValue::FuncSymbol { symbol, arguments } => {
                 self.function_symbol(symbol, arguments)

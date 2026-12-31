@@ -2355,7 +2355,14 @@ A closed compile-time value is a `PayloadValue`
 (`mojito_dialect::kgen::param::value`), the value of a constant's typed
 attribute: an integer, a `Bool`, a string, a tuple, a list, a type, or a thin
 function's symbol (`PayloadValue::FuncSymbol`, upstream's `#kgen.func.symbol`,
-part of the identity of a type that holds it), among others.
+part of the identity of a type that holds it), among others. What an aggregate
+holds (a `Struct`'s field, an element of a `Tuple`, `List`, `PopArray`, or
+`Variant`, a frozen pointer's slot, and a `StoreToMem`'s referent) is a
+`ParamKey`, a constant attribute of its own with a type of its own, as each
+element of upstream's aggregates is a typed attribute. `value::nested` makes one
+from a value and types it by that value (`type_of`). A replacement of parameters
+rebuilds a held constant from its value, and the constant's verifier refuses one
+that holds what is no constant.
 
 A binder's own declaration reference (`ParamDeclRefAttr`,
 `DeclaredParam::deferred`) is its read inside its declaration, the node the
@@ -3874,7 +3881,7 @@ freezes its allocation recursively; an absent slot remains uninitialized,
 separate from a dangling pointer. Dead allocations and cycles reject
 explicitly. Each pointer freezes independently, so allocation aliasing is
 not preserved (R522). A `PayloadValue::StoreToMem` is a frozen reference into
-compile-time memory, upstream's `#lit.store_to_mem`: the value it reads,
+compile-time memory, upstream's `#lit.store_to_mem`: the constant it reads,
 which thaw stores in fresh compile-time memory. Its run-time form is the
 materializer's: compile-time memory holding the referent, never freed
 (Pliron's private `mjcomptime_<n>` global).

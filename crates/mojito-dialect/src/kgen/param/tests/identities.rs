@@ -427,12 +427,12 @@ fn an_operator_folds_when_its_parameter_is_bound() {
 fn a_literal_beside_an_open_dtype_converts_when_it_closes() {
     let ctx = &registered_context();
     let dtype = param(ctx, 0, "dt", named_types::dtype(ctx));
-    let one = held(ctx, domain::length_constant(1));
+    let one = held(ctx, domain::length_constant(ctx, 1));
     let args = [dtype, one].map(PayloadTyArg::Val).to_vec();
     let x = param(ctx, 1, "x", applied(ctx, LangItem::Simd.linked(), args));
     let three = held(ctx, PayloadValue::IntLiteral("3".to_string()));
     let equal = infix(ctx, InfixOp::Eq, x, three);
-    let closed = held(ctx, domain::dtype_constant(Dtype::Int32));
+    let closed = held(ctx, domain::dtype_constant(ctx, Dtype::Int32));
     for (value, answer) in [(3, true), (4, false)] {
         let lane = lanes(ctx, Dtype::Int32, vec![PayloadLane::Int(Wide(value))]);
         let mut bound = ParameterEvaluator::new();

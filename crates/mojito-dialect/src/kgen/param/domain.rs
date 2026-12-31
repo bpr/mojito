@@ -17,7 +17,7 @@ use mojito_symbol::symbol::{is_stdlib_string_struct, struct_template};
 
 use super::ParamKey;
 use super::error::ParamError;
-use super::value::{PayloadValue, PayloadValueField};
+use super::value::{PayloadValue, PayloadValueField, constant};
 use crate::display::{ParameterType, laneless_simd_message, source};
 use crate::kgen::types::{
     DTypeType, FuncType, GeneratorType, ParamListType, ParamType, ParamTypeBody, SimdDtypeSlot,
@@ -27,6 +27,7 @@ use crate::kgen::utils::mentions;
 use crate::library_names::{ADDRESS_SPACE_VALUE_FIELD, MLIR_VALUE_FIELD};
 use crate::lit::types::{MetaType, StructType, TraitType};
 use crate::mojito::{IndexType, MetaListType, MetaTupleType};
+use crate::named_types;
 use crate::pop::types::{FloatLiteralType, IntLiteralType};
 use crate::types::{PayloadDtype, PayloadTyArg, dyn_cast, isa};
 
@@ -220,11 +221,11 @@ pub fn vector(ctx: &Context, ty: TypeHandle) -> Option<SimdType> {
         return None;
     };
     let width = match length.value(ctx) {
-        Some(length) => SimdWidthSlot::Known(length_value(length)?),
+        Some(length) => SimdWidthSlot::Known(length_value(ctx, length)?),
         None => SimdWidthSlot::Expr(*length),
     };
     let dtype = match dtype.value(ctx) {
-        Some(value) => SimdDtypeSlot::Known(crate::types::PayloadDtype(dtype_value(value)?)),
+        Some(value) => SimdDtypeSlot::Known(crate::types::PayloadDtype(dtype_value(ctx, value)?)),
         None if is_struct(ctx, dtype.ty(ctx), LangItem::DType) => SimdDtypeSlot::Expr(*dtype),
         None => return None,
     };
@@ -254,13 +255,13 @@ pub fn known_dtype(ctx: &Context, vector: &SimdType) -> Option<Dtype> {
     match &vector.dtype {
         SimdDtypeSlot::Known(dtype) => Some(dtype.0),
         SimdDtypeSlot::Address => None,
-        SimdDtypeSlot::Expr(key) => key.value(ctx).and_then(dtype_value),
+        SimdDtypeSlot::Expr(key) => key.value(ctx).and_then(|value| dtype_value(ctx, value)),
     }
 }
 
 /// The dtype a closed `DType` value is.
-pub fn dtype_value(value: &PayloadValue) -> Option<Dtype> {
-    match struct_field(value, LangItem::DType)? {
+pub fn dtype_value(ctx: &Context, value: &PayloadValue) -> Option<Dtype> {
+    match struct_field(ctx, value, LangItem::DType)? {
         PayloadValue::Dtype(dtype) => Some(dtype.0),
         _ => None,
     }
@@ -268,11 +269,12 @@ pub fn dtype_value(value: &PayloadValue) -> Option<Dtype> {
 
 /// The `DType` value `dtype` is, whose one field is upstream's
 /// `#kgen.dtype.constant`.
-pub fn dtype_constant(dtype: Dtype) -> PayloadValue {
+pub fn dtype_constant(ctx: &Context, dtype: Dtype) -> PayloadValue {
+    let field = PayloadValue::Dtype(PayloadDtype(dtype));
     struct_of(
         LangItem::DType,
         MLIR_VALUE_FIELD,
-        PayloadValue::Dtype(PayloadDtype(dtype)),
+        constant(ctx, DTypeType::get(ctx).into(), field),
     )
 }
 
@@ -496,38 +498,40 @@ pub fn is_string(ctx: &Context, ty: TypeHandle) -> bool {
 pub fn known_width(ctx: &Context, vector: &SimdType) -> Option<i64> {
     match &vector.width {
         SimdWidthSlot::Known(width) => Some(*width),
-        SimdWidthSlot::Expr(key) => key.value(ctx).and_then(length_value),
+        SimdWidthSlot::Expr(key) => key.value(ctx).and_then(|value| length_value(ctx, value)),
     }
 }
 
 /// The lane count a closed `SIMDLength` value is.
-pub fn length_value(value: &PayloadValue) -> Option<i64> {
-    match struct_field(value, LangItem::SimdLength)? {
+pub fn length_value(ctx: &Context, value: &PayloadValue) -> Option<i64> {
+    match struct_field(ctx, value, LangItem::SimdLength)? {
         PayloadValue::Index(lanes) => Some(*lanes),
         _ => None,
     }
 }
 
 /// The closed `SIMDLength` value of `lanes` lanes.
-pub fn length_constant(lanes: i64) -> PayloadValue {
+pub fn length_constant(ctx: &Context, lanes: i64) -> PayloadValue {
+    let index = IndexType::get(ctx).into();
     struct_of(
         LangItem::SimdLength,
         MLIR_VALUE_FIELD,
-        PayloadValue::Index(lanes),
+        constant(ctx, index, PayloadValue::Index(lanes)),
     )
 }
 
 /// The closed `AddressSpace(space)`, over its one `SIMDLength` field.
-pub fn address_space_constant(space: u32) -> PayloadValue {
+pub fn address_space_constant(ctx: &Context, space: u32) -> PayloadValue {
+    let length = named_types::simd_length(ctx);
     struct_of(
         LangItem::AddressSpace,
         ADDRESS_SPACE_VALUE_FIELD,
-        length_constant(space.into()),
+        constant(ctx, length, length_constant(ctx, space.into())),
     )
 }
 
 /// The `item` struct value whose one field, `field`, is `value`.
-fn struct_of(item: LangItem, field: &str, value: PayloadValue) -> PayloadValue {
+fn struct_of(item: LangItem, field: &str, value: ParamKey) -> PayloadValue {
     PayloadValue::Struct {
         name: item.linked().to_string(),
         fields: vec![PayloadValueField {
@@ -538,10 +542,14 @@ fn struct_of(item: LangItem, field: &str, value: PayloadValue) -> PayloadValue {
 }
 
 /// The value of the one field of a closed `item` struct value.
-fn struct_field(value: &PayloadValue, item: LangItem) -> Option<&PayloadValue> {
+fn struct_field<'c>(
+    ctx: &'c Context,
+    value: &PayloadValue,
+    item: LangItem,
+) -> Option<&'c PayloadValue> {
     match value {
         PayloadValue::Struct { name, fields } if name == item.linked() => match fields.as_slice() {
-            [field] => Some(&field.value),
+            [field] => field.value.value(ctx),
             _ => None,
         },
         _ => None,

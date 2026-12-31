@@ -2906,6 +2906,7 @@ impl Checker<'_> {
         self_ty: AstType,
     ) -> Option<AstType> {
         let ctx = self.ctx;
+        let held = |key: &ParamKey, at| self.constant_value_ty(key.value(ctx)?, at);
         match value {
             // A closed raw parameter list holds its elements as a tuple.
             PayloadValue::Tuple(values)
@@ -2915,7 +2916,7 @@ impl Checker<'_> {
                 let element = AstType(element);
                 let types = values
                     .iter()
-                    .map(|value| self.constant_value_ty(value, element))
+                    .map(|value| held(value, element))
                     .collect::<Option<Vec<_>>>()?;
                 let first = types.first().copied().unwrap_or(element);
                 types
@@ -2939,7 +2940,7 @@ impl Checker<'_> {
             PayloadValue::Struct { name, .. } => Some(AstType(application(ctx, name, Vec::new()))),
             PayloadValue::Tuple(values) => values
                 .iter()
-                .map(|value| self.constant_value_ty(value, self_ty).map(|ty| ty.0))
+                .map(|value| held(value, self_ty).map(|ty| ty.0))
                 .collect::<Option<Vec<_>>>()
                 .map(|elements| {
                     let storage = self_ty.isa::<LiteralStructType>(ctx)
@@ -2954,7 +2955,7 @@ impl Checker<'_> {
             PayloadValue::List(values) => {
                 let types = values
                     .iter()
-                    .map(|value| self.constant_value_ty(value, self_ty))
+                    .map(|value| held(value, self_ty))
                     .collect::<Option<Vec<_>>>()?;
                 let (first, rest) = types.split_first()?;
                 rest.iter()

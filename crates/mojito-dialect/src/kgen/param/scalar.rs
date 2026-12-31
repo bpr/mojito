@@ -74,7 +74,7 @@ pub fn fold_infix(
         _ => {}
     }
     if matches!(op, Eq | Ne | Lt | Gt | Le | Ge) {
-        return compare(op, left, right).map(Bool);
+        return compare(ctx, op, left, right).map(Bool);
     }
     let exact_float = |value: FloatLiteral| PayloadValue::FloatLiteral(value.to_string());
     let machine = |value: f64| Float(value.to_bits());
@@ -388,8 +388,13 @@ pub fn host_scalar(dtype: Dtype, lane: &CtLane) -> Option<PayloadValue> {
 /// Compare two constants numerically, by their exact values across the
 /// number forms, and two `DType`s for equality. A NaN or an infinity has no
 /// exact value and compares as `pop.cmp`'s predicates do.
-pub fn compare(op: InfixOp, left: &PayloadValue, right: &PayloadValue) -> Result<bool, ParamError> {
-    if let (Some(left), Some(right)) = (dtype_value(left), dtype_value(right)) {
+pub fn compare(
+    ctx: &Context,
+    op: InfixOp,
+    left: &PayloadValue,
+    right: &PayloadValue,
+) -> Result<bool, ParamError> {
+    if let (Some(left), Some(right)) = (dtype_value(ctx, left), dtype_value(ctx, right)) {
         return match op {
             InfixOp::Eq => Ok(left == right),
             InfixOp::Ne => Ok(left != right),

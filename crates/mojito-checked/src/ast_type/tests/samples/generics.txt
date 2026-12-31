@@ -1,7 +1,7 @@
 # Generic functions over parameters of one owner or another, spelled,
 # defaulted, and constrained one way or another.
 
-!Int = lit.struct <"SIMD" [Val(mojito.param <lit.struct <"DType" []> | Constant(Struct<"DType" ["_mlir_value": Dtype(int)]>)>), Val(mojito.param <lit.struct <"SIMDLength" []> | Constant(Struct<"SIMDLength" ["_mlir_value": Index(1)]>)>)]>
+!Int = lit.struct <"SIMD" [Val(mojito.param <lit.struct <"DType" []> | Constant(Struct<"DType" ["_mlir_value": mojito.param <kgen.dtype  | Constant(Dtype(int))>]>)>), Val(mojito.param <lit.struct <"SIMDLength" []> | Constant(Struct<"SIMDLength" ["_mlir_value": mojito.param <mojito.index  | Constant(Index(1))>]>)>)]>
 !T = kgen.param <Binder<<"f", 0, "T"> ["Copyable"]; ; >>
 !GT = kgen.param <Binder<<"g", 0, "T"> ["Copyable"]; ; >>
 

@@ -189,7 +189,7 @@ pub fn fold(ctx: &Context, op: Ptr<Operation>, adaptor: &FoldAdaptor<'_>) -> Opt
 pub fn defining_constant(ctx: &Context, value: Value) -> Option<ParamKey> {
     let constant = defined_by::<ParamConstantOp>(ctx, value)?.constant(ctx)?;
     let attr = constant.folded(ctx)?;
-    attr.value(ctx)?.is_folded().then_some(attr)
+    attr.value(ctx)?.is_folded(ctx).then_some(attr)
 }
 
 /// The `T` defining `value`, if one does.
@@ -212,13 +212,14 @@ pub fn materialize_constant(
     let ty = constant.value.ty(ctx);
     let elements = tuple_elements(ctx, ty);
     let parts = match constant.closed(ctx) {
-        Some(PayloadValue::Tuple(values)) if values.len() == elements.len() => Some(
-            elements
-                .iter()
-                .zip(values)
-                .map(|(element, value)| ParamKey::constant(ctx, *element, value.clone()))
-                .collect::<Vec<_>>(),
-        ),
+        Some(PayloadValue::Tuple(values)) if values.len() == elements.len() => elements
+            .iter()
+            .zip(values)
+            .map(|(element, value)| {
+                let value = value.value(ctx)?.clone();
+                Some(ParamKey::constant(ctx, *element, value))
+            })
+            .collect::<Option<Vec<_>>>(),
         _ => None,
     };
     if let Some(parts) = parts {

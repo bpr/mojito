@@ -31,7 +31,7 @@ use super::param::boolean::truth;
 use super::param::domain::{is_trait, value_type};
 use super::param::list::{self, array_size};
 use super::param::type_value::{as_type, resolve};
-use super::param::value::{PayloadCell, PayloadMemory, PayloadValue, PayloadValueField};
+use super::param::value::{PayloadCell, PayloadMemory, PayloadValue, PayloadValueField, nested};
 use super::param::{ParamKey, PayloadBinder, PayloadNode, generator};
 use super::parameter_evaluation_context::Evaluation;
 use super::pog::{
@@ -225,13 +225,13 @@ impl<'a, R: ParameterReplacer + ?Sized> Replacing<'a, R> {
         Ok(match value {
             PayloadValue::Tuple(values) => PayloadValue::Tuple(self.values(values)?),
             PayloadValue::List(values) => PayloadValue::List(self.values(values)?),
-            PayloadValue::StoreToMem(values) => PayloadValue::StoreToMem(self.values(values)?),
+            PayloadValue::StoreToMem(value) => PayloadValue::StoreToMem(self.nested(*value)?),
             PayloadValue::Struct { name, fields } => PayloadValue::Struct {
                 name: name.clone(),
                 fields: self.each_of(fields, |walk, field| {
                     Ok(PayloadValueField {
                         name: field.name.clone(),
-                        value: walk.value(&field.value)?,
+                        value: walk.nested(field.value)?,
                     })
                 })?,
             },
@@ -250,7 +250,7 @@ impl<'a, R: ParameterReplacer + ?Sized> Replacing<'a, R> {
             } => PayloadValue::Pointer {
                 memory: PayloadMemory::Slots(self.each_of(cells, |walk, cell| {
                     Ok(match cell {
-                        PayloadCell::Written(value) => PayloadCell::Written(walk.value(value)?),
+                        PayloadCell::Written(value) => PayloadCell::Written(walk.nested(*value)?),
                         PayloadCell::Empty => PayloadCell::Empty,
                     })
                 })?),
@@ -886,8 +886,22 @@ impl<'a, R: ParameterReplacer + ?Sized> Replacing<'a, R> {
         self.each(types, Self::ty)
     }
 
-    fn values(&mut self, values: &[PayloadValue]) -> Result<Vec<PayloadValue>, ParamError> {
-        self.each_of(values, Self::value)
+    fn values(&mut self, values: &[ParamKey]) -> Result<Vec<ParamKey>, ParamError> {
+        self.each(values, Self::nested)
+    }
+
+    /// The constant `key` an aggregate, a variant, or frozen memory holds, its
+    /// value replaced. It stays a constant, which [`Self::param`] answers for a
+    /// type with the type's own expression.
+    fn nested(&mut self, key: ParamKey) -> Result<ParamKey, ParamError> {
+        let Some(value) = key.value(self.ctx) else {
+            return self.param(key);
+        };
+        let replaced = self.value(value)?;
+        if replaced == *value {
+            return Ok(key);
+        }
+        nested(self.ctx, replaced)
     }
 
     fn ty_args(&mut self, args: &[PayloadTyArg]) -> Result<Vec<PayloadTyArg>, ParamError> {

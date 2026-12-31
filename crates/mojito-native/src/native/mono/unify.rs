@@ -334,7 +334,9 @@ pub(super) fn bind_pack(
         .iter()
         .map(|element| default_literal(ctx, *element))
         .collect();
-    let list = elements.iter().copied().map(PayloadValue::Type).collect();
+    let list = (elements.iter())
+        .map(|element| nested_type(ctx, *element))
+        .collect();
     if let Some(list) = elaborated_constant(ctx, PayloadValue::Tuple(list)) {
         bindings.values.insert(binder.clone(), list);
     }

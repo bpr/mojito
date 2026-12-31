@@ -18,7 +18,7 @@ use super::super::{
 };
 use super::{
     ParamListConcatAttr, ParamListContainsAttr, ParamListGetAttr, ParamListIndexOfAttr,
-    ParamListSatisfiesAttr, ParamListSizeAttr, ParamListTabulateAttr,
+    ParamListSatisfiesAttr, ParamListSizeAttr, ParamListTabulateAttr, nested,
 };
 use crate::display::source;
 use crate::interp::StoreToMemAttr;
@@ -294,7 +294,7 @@ fn values(ctx: &Context) -> Vec<ParamKey> {
         held(ctx, PayloadValue::Type(named_types::bool(ctx))),
         held(
             ctx,
-            PayloadValue::Tuple(vec![PayloadValue::Int(1), PayloadValue::Int(2)]),
+            PayloadValue::Tuple(nested(ctx, [1, 2].map(PayloadValue::Int))),
         ),
         held(ctx, types_value(ctx)),
     ]);
@@ -302,10 +302,8 @@ fn values(ctx: &Context) -> Vec<ParamKey> {
 }
 
 fn types_value(ctx: &Context) -> PayloadValue {
-    PayloadValue::Tuple(vec![
-        PayloadValue::Type(named_types::int(ctx)),
-        PayloadValue::Type(named_types::bool(ctx)),
-    ])
+    let types = [named_types::int(ctx), named_types::bool(ctx)];
+    PayloadValue::Tuple(nested(ctx, types.map(PayloadValue::Type)))
 }
 
 const RING: [ParamOp; 10] = [
@@ -463,7 +461,7 @@ fn comparisons_and_reductions() {
     let types = [named_types::int(ctx), plain(ctx, "Box")];
     let types = types.map(|ty| held(ctx, PayloadValue::Type(ty)));
     table.operators("a type", &COMPARISONS, &types);
-    let dtypes = [Dtype::Int, Dtype::Float32].map(|it| held(ctx, domain::dtype_constant(it)));
+    let dtypes = [Dtype::Int, Dtype::Float32].map(|it| held(ctx, domain::dtype_constant(ctx, it)));
     table.operators("DType", &COMPARISONS, &dtypes);
     for (at, ty) in vectors(ctx).into_iter().enumerate() {
         let title = format!("{} and its storage", source(ctx, ty));
@@ -565,8 +563,8 @@ fn constant_folds() {
         [float32(&[2.5, 1.0]), float32(&[2.5, f64::NAN])],
         [mask.clone(), mask],
         [
-            domain::dtype_constant(Dtype::Int),
-            domain::dtype_constant(Dtype::Float32),
+            domain::dtype_constant(ctx, Dtype::Int),
+            domain::dtype_constant(ctx, Dtype::Float32),
         ],
         [PayloadValue::Int(1), PayloadValue::Str("a".into())],
         [PayloadValue::None, PayloadValue::None],
@@ -734,10 +732,10 @@ fn byte(value: u8) -> PayloadValue {
     lanes(Dtype::UInt8, vec![PayloadLane::Int(Wide(value.into()))])
 }
 
-fn frozen(name: &str, fields: Vec<(&str, PayloadValue)>) -> PayloadValue {
+fn frozen(ctx: &Context, name: &str, fields: Vec<(&str, PayloadValue)>) -> PayloadValue {
     let fields = fields.into_iter().map(|(name, value)| PayloadValueField {
         name: name.to_string(),
-        value,
+        value: held(ctx, value),
     });
     PayloadValue::Struct {
         name: name.to_string(),
@@ -752,22 +750,22 @@ fn pointer(cells: Vec<PayloadCell>, offset: i64) -> PayloadValue {
     }
 }
 
-/// A view of `length` of the bytes `held`, from `offset`.
-fn view(held: &[u8], offset: i64, length: i64) -> PayloadValue {
-    let cells = held.iter().map(|it| PayloadCell::Written(byte(*it)));
+/// A view of `length` of the `bytes`, from `offset`.
+fn view(ctx: &Context, bytes: &[u8], offset: i64, length: i64) -> PayloadValue {
+    let cells = (bytes.iter()).map(|it| PayloadCell::Written(held(ctx, byte(*it))));
     let fields = vec![
         ("_data", pointer(cells.collect(), offset)),
         ("_len", PayloadValue::Int(length)),
     ];
-    frozen("View", fields)
+    frozen(ctx, "View", fields)
 }
 
 /// A frozen `List` whose storage is `cells`, `length` of them initialized.
-fn frozen_list(cells: Vec<PayloadCell>, length: i64) -> PayloadValue {
-    let thin = frozen("ThinAllocation", vec![("_ptr", pointer(cells, 0))]);
-    let storage = frozen("Allocation", vec![("_alloc", thin)]);
+fn frozen_list(ctx: &Context, cells: Vec<PayloadCell>, length: i64) -> PayloadValue {
+    let thin = frozen(ctx, "ThinAllocation", vec![("_ptr", pointer(cells, 0))]);
+    let storage = frozen(ctx, "Allocation", vec![("_alloc", thin)]);
     let fields = vec![("_storage", storage), ("_len", PayloadValue::Int(length))];
-    frozen(LangItem::List.linked(), fields)
+    frozen(ctx, LangItem::List.linked(), fields)
 }
 
 #[test]
@@ -791,18 +789,22 @@ fn strings_dtypes_targets_and_memory() {
     }
     table.section("data_to_str");
     let views = [
-        view(b"abc", 1, 2),
-        view(b"abc", 2, 2),
-        view(b"abc", -1, 1),
-        view(&[0xff], 0, 1),
-        PayloadValue::Tuple(vec![view(b"abc", 0, 1), view("é".as_bytes(), 0, 2)]),
+        view(ctx, b"abc", 1, 2),
+        view(ctx, b"abc", 2, 2),
+        view(ctx, b"abc", -1, 1),
+        view(ctx, &[0xff], 0, 1),
+        PayloadValue::Tuple(nested(
+            ctx,
+            [view(ctx, b"abc", 0, 1), view(ctx, "é".as_bytes(), 0, 2)],
+        )),
         PayloadValue::List(Vec::new()),
     ];
     for data in views {
         table.operator(ParamOp::DataToStr, &[texts[0], held(ctx, data)]);
     }
-    let prefix = held(ctx, view(b"llvm.", 0, 5));
-    let views = PayloadValue::Tuple(vec![view(b"xctpop", 1, 5), view(b".i8", 0, 3)]);
+    let prefix = held(ctx, view(ctx, b"llvm.", 0, 5));
+    let views = [view(ctx, b"xctpop", 1, 5), view(ctx, b".i8", 0, 3)];
+    let views = PayloadValue::Tuple(nested(ctx, views));
     table.operator(ParamOp::DataToStr, &[prefix, held(ctx, views)]);
     table.section("dtypes");
     let dtype = param(ctx, 1, "dt", DTypeType::get(ctx).into());
@@ -858,11 +860,11 @@ fn strings_dtypes_targets_and_memory() {
     for operand in [n, int(ctx, 5), dtype] {
         table.class(("store_to_mem", StoreToMemAttr::get), operand);
     }
-    let kept = held(ctx, PayloadValue::StoreToMem(vec![PayloadValue::Int(5)]));
+    let kept = held(ctx, PayloadValue::StoreToMem(int(ctx, 5)));
     for operand in [reference, stored, kept, n] {
         table.operator(ParamOp::LoadFromMem, &[operand]);
         let what = format!("referent({})", source(ctx, operand));
-        table.line(&what, &memory::referent(ctx, operand));
+        table.line(&what, &Ok(memory::referent(ctx, operand)));
     }
     table.assert(&expect_file!["folds/strings_dtypes_targets_and_memory.txt"]);
 }
@@ -908,7 +910,7 @@ fn casts_and_rebinds() {
     }
     table.section("variadic_to_array");
     let ints = param(ctx, 4, "vs", list_type(ctx, named_types::int(ctx)));
-    let known = PayloadValue::Tuple(vec![PayloadValue::Int(4), PayloadValue::Int(5)]);
+    let known = PayloadValue::Tuple(vec![int(ctx, 4), int(ctx, 5)]);
     for list in [ints, held(ctx, known), any, n] {
         let to_array = |element, list| VariadicToArrayAttr::get(ctx, list, element);
         table.conversion(("variadic_to_array", to_array), named_types::int(ctx), list);
@@ -948,7 +950,7 @@ fn propositions_and_queries() {
     let mut table = Table::new(ctx);
     table.section("identity");
     let values = values(ctx);
-    let dtype = domain::dtype_constant(Dtype::Int);
+    let dtype = domain::dtype_constant(ctx, Dtype::Int);
     let typed = value::constant(ctx, DTypeType::get(ctx).into(), dtype.clone());
     let named = held(ctx, dtype);
     let renamed = param(ctx, 0, "m", named_types::int(ctx));
@@ -1052,7 +1054,7 @@ fn kinds(ctx: &Context) -> [TypeHandle; 4] {
 fn lists(ctx: &Context) -> Vec<ParamKey> {
     let int_type = named_types::int(ctx);
     let any = TypeType::get(ctx).into();
-    let tuple = |values: Vec<PayloadValue>| held(ctx, PayloadValue::Tuple(values));
+    let tuple = |values: Vec<PayloadValue>| held(ctx, PayloadValue::Tuple(nested(ctx, values)));
     let types = param(ctx, 9, "Ts", list_type(ctx, any));
     let copied = param(ctx, 10, "Cs", list_type(ctx, traits(ctx, &["Copyable"])));
     let ints = param(ctx, 11, "vs", list_type(ctx, int_type));
@@ -1074,10 +1076,7 @@ fn lists(ctx: &Context) -> Vec<ParamKey> {
         held(ctx, types_value(ctx)),
         tuple(vec![literal(1), literal(2)]),
         tuple(vec![literal(1), float_literal("5/2")]),
-        held(
-            ctx,
-            PayloadValue::List(vec![PayloadValue::Int(1), PayloadValue::Int(2)]),
-        ),
+        held(ctx, PayloadValue::List(vec![int(ctx, 1), int(ctx, 2)])),
         tabulate(n, twice),
         tabulate(int(ctx, 3), twice),
         tabulate(n, boxes),
@@ -1102,7 +1101,7 @@ fn elements_and_selections() {
         held(ctx, PayloadValue::Index(1)),
         held(ctx, literal(1)),
         held(ctx, PayloadValue::Bool(true)),
-        held(ctx, domain::length_constant(1)),
+        held(ctx, domain::length_constant(ctx, 1)),
         n,
         tabulate_index(ctx),
         width,
@@ -1219,7 +1218,7 @@ fn list_operations() {
 fn struct_values_and_generators() {
     let ctx = &registered_context();
     let mut table = Table::new(ctx);
-    let pair = held(ctx, frozen("P", vec![("v", PayloadValue::Int(1))]));
+    let pair = held(ctx, frozen(ctx, "P", vec![("v", PayloadValue::Int(1))]));
     let mut bases = values(ctx);
     bases.extend([int(ctx, 3), held(ctx, PayloadValue::Bool(true)), pair]);
     let of_int = storage(ctx, Dtype::Int, 1);
@@ -1257,16 +1256,16 @@ fn struct_values_and_generators() {
         table.line("generator", &made);
     }
     table.section("collections");
-    let written = |value| PayloadCell::Written(PayloadValue::Int(value));
+    let written = |value| PayloadCell::Written(int(ctx, value));
     let array = PayloadValue::PopArray {
         element: named_types::int(ctx),
-        elements: vec![PayloadValue::Int(4), PayloadValue::Int(5)],
+        elements: vec![int(ctx, 4), int(ctx, 5)],
     };
     for value in [
-        frozen_list(vec![written(1), PayloadCell::Empty], 1),
-        frozen_list(vec![written(1), PayloadCell::Empty], 2),
-        frozen_list(Vec::new(), 0),
-        frozen(LangItem::Array.linked(), vec![("_array", array)]),
+        frozen_list(ctx, vec![written(1), PayloadCell::Empty], 1),
+        frozen_list(ctx, vec![written(1), PayloadCell::Empty], 2),
+        frozen_list(ctx, Vec::new(), 0),
+        frozen(ctx, LangItem::Array.linked(), vec![("_array", array)]),
     ] {
         let value = held(ctx, value);
         let what = format!("length of {}", source(ctx, value));

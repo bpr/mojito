@@ -2948,7 +2948,7 @@ fn classify_global_constant(ctx: &Context, op: Ptr<Operation>) -> Site {
 /// instance it names.
 fn names_function(ctx: &Context, k: &Constant) -> bool {
     k.closed(ctx)
-        .is_some_and(|value| !value.func_symbols().is_empty())
+        .is_some_and(|value| !value.func_symbols(ctx).is_empty())
 }
 
 /// The ops selecting a variant's alternative by an `index` closed as a

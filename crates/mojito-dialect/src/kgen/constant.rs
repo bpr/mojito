@@ -712,7 +712,7 @@ impl SourceLocOp {
 #[op_interface_impl]
 impl FoldInterface for SourceLocOp {
     fn fold(&self, ctx: &Context, _adaptor: &FoldAdaptor<'_>) -> Option<FoldResult> {
-        let point = self.reached(ctx)?.payload();
+        let point = self.reached(ctx)?.payload(ctx);
         Some(FoldResult::constant(ctx, point, self.get_result(ctx)))
     }
 }
@@ -782,7 +782,7 @@ pub fn resolve_source_loc(
     place: &mut dyn FnMut(&Context, Ptr<Operation>),
 ) -> Result<Value> {
     let (point, ty) = (op.reported(ctx), op.result_type(ctx));
-    let point = ParamKey::constant(ctx, ty, point.payload());
+    let point = ParamKey::constant(ctx, ty, point.payload(ctx));
     materialize_constant(ctx, point.into(), place)
 }
 

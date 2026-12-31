@@ -221,7 +221,7 @@ fn reflected(ctx: &Context, ty: TypeHandle, value: PayloadValue) -> ParamKey {
             PayloadValue::Type(field) => return type_shape(ctx, *field, ty),
             PayloadValue::Tuple(fields) => {
                 let fields: Option<Vec<_>> = (fields.iter())
-                    .map(|field| match field {
+                    .map(|field| match field.value(ctx)? {
                         PayloadValue::Type(field) => Some(*field),
                         _ => None,
                     })

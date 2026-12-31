@@ -1971,7 +1971,7 @@ impl Checker<'_> {
             return self.address_space_arg(&ParamArg::Value((**object).clone()));
         }
         self.constant(self.slot_value(&operand)?)
-            .and_then(length_value)
+            .and_then(|value| length_value(self.ctx, value))
             .and_then(|space| u32::try_from(space).ok())
             .map(PayloadAddressSpace::Known)
             .ok_or_else(not_index)
@@ -2703,8 +2703,8 @@ impl Checker<'_> {
         let substitution = SolvedTypes::of_instance(self.ctx, &params, &applied.args);
         let elements = values
             .iter()
-            .map(|value| match value {
-                PayloadValue::Type(ty) => {
+            .map(|value| match value.value(self.ctx) {
+                Some(PayloadValue::Type(ty)) => {
                     let ty = substitution.rebound_type(self.ctx, AstType(*ty));
                     Ok(self.resolve_assoc_ty(ty))
                 }
@@ -3503,7 +3503,7 @@ impl Checker<'_> {
                     // A type list (`Ts.values`), a closed raw list of
                     // values, or a KGEN string has no run-time form.
                     let closed_value_list = matches!(self.constant(value), Some(PayloadValue::Tuple(elements))
-                        if !elements.iter().any(|element| matches!(element, PayloadValue::Type(_))));
+                        if !elements.iter().any(|element| matches!(element.value(self.ctx), Some(PayloadValue::Type(_)))));
                     let attribute = argument.is_compile_time_only(self.ctx)
                         || (closed_value_list && listed.is_some());
                     let bound = |value| BoundArgument { value, attribute };
@@ -4871,7 +4871,7 @@ impl Checker<'_> {
     pub(super) fn simd_length_parameter(&self, width: &SimdWidthSlot) -> Option<ParamKey> {
         match width {
             SimdWidthSlot::Expr(length) => Some(*length),
-            SimdWidthSlot::Known(count) => self.ct_param(length_constant(*count)).ok(),
+            SimdWidthSlot::Known(count) => self.ct_param(length_constant(self.ctx, *count)).ok(),
         }
     }
 

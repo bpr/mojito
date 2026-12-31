@@ -174,7 +174,7 @@ impl TypeNameSpeller<'_> {
     /// `Bool` or a `DType` bare, a struct value its fields (`{3 :
     /// SIMD[DType.int, 1], True}`), and a one-field struct its field alone.
     fn value(&self, value: &PayloadValue) -> String {
-        if let Some(dtype) = dtype_value(value) {
+        if let Some(dtype) = dtype_value(self.ctx, value) {
             return self.dtype(&Member(dtype).to_string());
         }
         match value {
@@ -198,16 +198,22 @@ impl TypeNameSpeller<'_> {
             }
             PayloadValue::Type(ty) => self.name(*ty),
             PayloadValue::Struct { fields, .. } => match fields.as_slice() {
-                [field] => self.value(&field.value),
+                [field] => self.held(field.value),
                 fields => {
-                    let fields: Vec<_> = fields
-                        .iter()
-                        .map(|field| self.value(&field.value))
-                        .collect();
+                    let fields: Vec<_> =
+                        fields.iter().map(|field| self.held(field.value)).collect();
                     format!("{{{}}}", fields.join(", "))
                 }
             },
             other => source(self.ctx, other).to_string(),
+        }
+    }
+
+    /// The value a struct's field holds.
+    fn held(&self, key: ParamKey) -> String {
+        match key.value(self.ctx) {
+            Some(value) => self.value(value),
+            None => source(self.ctx, key).to_string(),
         }
     }
 

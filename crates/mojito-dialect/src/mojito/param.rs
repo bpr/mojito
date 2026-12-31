@@ -42,12 +42,13 @@ use crate::kgen::param::type_value::{ReflectionQuery, TypeNameForm, type_shape};
 use crate::kgen::param::value::{PayloadValue, constant, type_of};
 use crate::kgen::param::{
     ParamKey, ParamPayload, PayloadNode, PayloadPackPredicate, generator, proposition,
+    spelled_param,
 };
 use crate::kgen::types::StringType;
 use crate::named_types;
 
 /// `mojito.param`: an expression whose kind is a [`PayloadNode`] variant.
-#[pliron_attr(name = "mojito.param", format = "$0", verifier = "succ")]
+#[pliron_attr(name = "mojito.param", format = "$0")]
 #[derive(
     Hash, PartialEq, Eq, Debug, Clone, Copy, CloneIntoContext, CloneAttributeIntoContext, StableHash,
 )]
@@ -62,6 +63,27 @@ impl ParamNodeAttr {
     /// The kind of expression it is, with its parts.
     pub fn node<'c>(&self, ctx: &'c Context) -> &'c PayloadNode {
         &self.0.get(ctx).node
+    }
+}
+
+/// Each value an aggregate, a variant, or frozen memory holds is a constant.
+///
+/// Upstream's aggregates hold any typed attribute, and one of them asks its own
+/// whether it is closed. A constant here is closed whatever it holds.
+impl Verify for ParamNodeAttr {
+    fn verify(&self, ctx: &Context) -> pliron::result::Result<()> {
+        let PayloadNode::Constant(value) = self.node(ctx);
+        match value
+            .held()
+            .into_iter()
+            .find(|held| held.value(ctx).is_none())
+        {
+            Some(open) => input_err_noloc!(
+                "a constant holds `{}`, which is no constant",
+                spelled_param(ctx, open)
+            ),
+            None => Ok(()),
+        }
     }
 }
 

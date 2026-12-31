@@ -30,7 +30,7 @@ use crate::kgen::param::domain::{
 use crate::kgen::param::generator::{contract_identity, declared_type, is_closed};
 use crate::kgen::param::list::known_types;
 use crate::kgen::param::type_value::open_type;
-use crate::kgen::param::value::PayloadValue;
+use crate::kgen::param::value::{PayloadValue, constant, nested_type};
 use crate::kgen::param::{ParamKey, PayloadBinder};
 use crate::kgen::parameter_evaluator::{ParameterEvaluator, parameter_references};
 use crate::kgen::parameter_replacer::{ParameterReplacer, Replaced, Replacing, ScopedBinder};
@@ -170,7 +170,7 @@ impl HandleForm<'_> {
         let open = || open_type(ctx, key).map(PayloadValue::Type);
         let listed = || {
             let types = known_types(ctx, key, None)?;
-            let types = types.into_iter().map(PayloadValue::Type);
+            let types = types.into_iter().map(|ty| nested_type(ctx, ty));
             Some(PayloadValue::Tuple(types.collect()))
         };
         let known = (key.value(ctx).cloned()).or_else(open).or_else(listed);
@@ -454,7 +454,10 @@ fn erased_value(ctx: &Context, value: &PayloadValue) -> PayloadValue {
         PayloadValue::Tuple(elements) => PayloadValue::Tuple(
             elements
                 .iter()
-                .map(|element| erased_value(ctx, element))
+                .map(|element| match element.value(ctx) {
+                    Some(value) => constant(ctx, element.ty(ctx), erased_value(ctx, value)),
+                    None => *element,
+                })
                 .collect(),
         ),
         value => value.clone(),

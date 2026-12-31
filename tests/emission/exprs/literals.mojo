@@ -77,7 +77,7 @@ def constructions():
 # CHECK-NOT: [] [callee: kgen.func_symbol <"__module$std$string$String.
 # CHECK: kgen.call ({{.*}}) [] [callee: kgen.func_symbol <"__module$std$string$String.__init__$ov$StringLiteral$V$value$data", [Val(mojito.param <{{.*}}KgenString("answer="))>)]
 # CHECK-NOT: [] [callee: kgen.func_symbol <"__module$std$string$String.
-# CHECK: kgen.call ({{.*}}) [] [callee: kgen.func_symbol <"__module$std$format$tstring$__make_tstring", [{{.*}}Val(mojito.param <{{.*}} | Constant(Tuple[Type(lit.struct <"__module$std$string$String" []>), Type(lit.struct <"SIMD" [{{.*}}Dtype(int)
+# CHECK: kgen.call ({{.*}}) [] [callee: kgen.func_symbol <"__module$std$format$tstring$__make_tstring", [{{.*}}Val(mojito.param <{{.*}} | Constant(Tuple[mojito.param <kgen.type  | Constant(Type(lit.struct <"__module$std$string$String" []>))>, mojito.param <kgen.type  | Constant(Type(lit.struct <"SIMD" [{{.*}}Dtype(int)
 # CHECK-NOT: [] [callee: kgen.func_symbol <"__module$std$string$String.
 def template_string():
     var value: Int = 42

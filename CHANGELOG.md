@@ -14,6 +14,14 @@ to evolve under the `0.x` compatibility rules.
   (R3287). No behavior changes yet. The three slices R751 asked for are R3593
   to R3595.
 
+- What a compile-time aggregate holds is a typed constant of its own (R3791), as
+  each element of upstream's aggregates is a typed attribute. No program changes.
+  In the library, `PayloadValue`'s `Struct`, `Tuple`, `List`, `PopArray`, `Variant`,
+  and `StoreToMem`, and a frozen pointer's cells, hold `ParamKey`s, which
+  `ParamKey::value` reads in their `Context`. `Binding::value` in the facade is
+  therefore whole only for a scalar, and `Binding::text` shows any value. The
+  artifact format is 27.0 and the package format 409.
+
 - A value that must be explicitly destroyed and is overwritten is found by
   `check-lifetimes` too (R3844), where the checker reported it at the store. The
   message is the pin's, "value abandoned without being explicitly destroyed", and

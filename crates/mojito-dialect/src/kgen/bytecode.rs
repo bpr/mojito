@@ -176,7 +176,7 @@ bytecode! {
         13 Struct { name, fields },
         14 Variant { alternatives, index, payload },
         15 Pointer { memory, offset },
-        16 StoreToMem(elements),
+        16 StoreToMem(value),
         17 Type(ty),
         18 Trait(names),
         19 KgenString(text),

@@ -26,7 +26,7 @@ use super::param_op::ParamOp;
 use super::scalar::integer_value;
 use super::struct_value::{apply, field, int_of_index, struct_value};
 use super::type_value::{as_type, resolve, type_expr, type_shape};
-use super::value::{PayloadValue, constant, constant_of};
+use super::value::{PayloadValue, constant, constant_of, nested_key, nested_type};
 use super::{ParamKey, order, spelled_param};
 use crate::kgen::parameter_evaluation_context::Evaluation;
 use crate::kgen::parameter_evaluator::{ParameterEvaluator, raised};
@@ -81,7 +81,7 @@ impl ParamListSizeAttr {
             })?;
             constant_of(ctx, PayloadValue::Int(count))
         };
-        if let Some(elements) = list.value(ctx).and_then(PayloadValue::iteration_elements) {
+        if let Some(elements) = held_elements(ctx, list) {
             return count(elements.len());
         }
         if let Some(open) = list.dyn_cast::<ParamListAttr>(ctx) {
@@ -131,8 +131,7 @@ impl ParamListGetAttr {
         }
         let own = dyn_cast::<ParamListType>(ctx, list.ty(ctx)).map(|list| list.0);
         let declared = own.filter(|own| is_trait(ctx, *own)).or(declared);
-        let constant = list.value(ctx);
-        if let Some(types) = constant.and_then(held_types) {
+        if let Some(types) = list.value(ctx).and_then(|value| held_types(ctx, value)) {
             let kind = declared.unwrap_or_else(|| TypeType::get(ctx).into());
             return select(ctx, &types, index, kind);
         }
@@ -142,11 +141,10 @@ impl ParamListGetAttr {
                 "parameter list index {position} is out of range for {count} element(s)"
             ))
         };
-        if let Some(values) = constant.and_then(PayloadValue::iteration_elements)
+        if let Some(values) = held_elements(ctx, list)
             && let Some(position) = &position
         {
             let value = *at(&values, position).ok_or_else(|| outside(position, &values.len()))?;
-            let value = constant_of(ctx, value.clone())?;
             // A list of functions holds their symbols, each a value of the
             // list's function type.
             return Ok(match own.filter(|own| is_function(ctx, *own)) {
@@ -258,7 +256,7 @@ impl ParamListTabulateAttr {
         let constants = elements(ctx, list, context)?.and_then(|elements| {
             elements
                 .iter()
-                .map(|element| element.value(ctx).cloned())
+                .map(|element| nested_key(ctx, *element))
                 .collect::<Option<Vec<_>>>()
         });
         constants.map_or(Ok(list), |values| {
@@ -286,7 +284,7 @@ impl ParamListConcatAttr {
                 }
                 let previous = flat.last().and_then(|list| list.value(ctx));
                 let joined = if let Some(PayloadValue::Tuple(previous)) = previous {
-                    let merged = previous.iter().chain(values).cloned().collect();
+                    let merged = previous.iter().chain(values).copied().collect();
                     flat.pop();
                     constant_of(ctx, PayloadValue::Tuple(merged))?
                 } else {
@@ -343,10 +341,8 @@ impl VariadicToArrayAttr {
         element: TypeHandle,
     ) -> Result<ParamKey, ParamError> {
         if !is_parametric(ctx, element)
-            && let Some(value) = variadic.value(ctx)
-            && let Some(elements) = value.iteration_elements()
+            && let Some(elements) = held_elements(ctx, variadic)
         {
-            let elements = elements.into_iter().cloned().collect();
             return constant_of(ctx, PayloadValue::PopArray { element, elements });
         }
         let size = CastToBuiltinAttr::get(ctx, ParamListSizeAttr::get(ctx, variadic)?)?;
@@ -475,12 +471,8 @@ pub fn elements(
     list: ParamKey,
     context: Evaluation<'_>,
 ) -> Result<Option<Vec<ParamKey>>, ParamError> {
-    if let Some(values) = list.value(ctx).and_then(PayloadValue::iteration_elements) {
-        return values
-            .into_iter()
-            .map(|value| constant_of(ctx, value.clone()))
-            .collect::<Result<_, _>>()
-            .map(Some);
+    if let Some(values) = held_elements(ctx, list) {
+        return Ok(Some(values));
     }
     if let Some(open) = list.dyn_cast::<ParamListAttr>(ctx) {
         return Ok(Some(open.values.clone()));
@@ -520,7 +512,7 @@ pub fn known_types(
     context: Evaluation<'_>,
 ) -> Option<Vec<TypeHandle>> {
     if let Some(value) = list.value(ctx) {
-        return held_types(value);
+        return held_types(ctx, value);
     }
     if !is_type_list(ctx, list.ty(ctx)) {
         return None;
@@ -536,7 +528,7 @@ pub fn known_types(
 /// [`ParamListAttr`] of types. `None` for any other list.
 pub fn listed(ctx: &Context, list: ParamKey) -> Option<Vec<TypeHandle>> {
     if let Some(value) = list.value(ctx) {
-        return held_types(value);
+        return held_types(ctx, value);
     }
     let open = list.dyn_cast::<ParamListAttr>(ctx)?;
     is_type_list(ctx, open.ty).then(|| open.values.iter().map(|ty| resolve(ctx, *ty)).collect())
@@ -561,7 +553,7 @@ pub fn type_list_at(ctx: &Context, elements: &[TypeHandle], kind: TypeHandle) ->
     if !elements.iter().any(|ty| is_parametric(ctx, *ty)) {
         let plain = TypeType::get(ctx).into();
         let ty = MetaTupleType::get(ctx, vec![plain; elements.len()]).into();
-        let types = elements.iter().copied().map(PayloadValue::Type).collect();
+        let types = (elements.iter()).map(|ty| nested_type(ctx, *ty)).collect();
         return constant(ctx, ty, PayloadValue::Tuple(types));
     }
     let shapes = (elements.iter())
@@ -651,9 +643,15 @@ fn known(ctx: &Context, key: ParamKey) -> Option<IntLiteral> {
     key.value(ctx).and_then(integer_value)
 }
 
-/// The values `keys` are, when each is a constant.
-fn constants(ctx: &Context, keys: &[ParamKey]) -> Option<Vec<PayloadValue>> {
-    keys.iter().map(|key| key.value(ctx).cloned()).collect()
+/// The values `keys` are, as a constant list holds them, when each is a
+/// constant.
+fn constants(ctx: &Context, keys: &[ParamKey]) -> Option<Vec<ParamKey>> {
+    keys.iter().map(|key| nested_key(ctx, *key)).collect()
+}
+
+/// The elements of a constant `list`, as it holds them.
+fn held_elements(ctx: &Context, list: ParamKey) -> Option<Vec<ParamKey>> {
+    list.value(ctx)?.iteration_elements(ctx)
 }
 
 /// The item at `position`, `None` outside `items`.
@@ -679,13 +677,13 @@ fn one_type(ctx: &Context, types: &[TypeHandle]) -> Option<TypeHandle> {
 }
 
 /// The types a constant list holds, when it holds nothing else.
-pub(crate) fn held_types(value: &PayloadValue) -> Option<Vec<TypeHandle>> {
+pub(crate) fn held_types(ctx: &Context, value: &PayloadValue) -> Option<Vec<TypeHandle>> {
     let PayloadValue::Tuple(values) = value else {
         return None;
     };
     values
         .iter()
-        .map(|value| match value {
+        .map(|value| match value.value(ctx)? {
             PayloadValue::Type(ty) => Some(*ty),
             _ => None,
         })

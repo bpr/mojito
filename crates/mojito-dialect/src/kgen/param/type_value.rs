@@ -16,11 +16,12 @@ use super::type_attrs::{
     StructFieldIndexByNameAttr, StructFieldNamesAttr, StructFieldTypeByNameAttr,
     StructFieldTypesAttr, TypeParamAttr,
 };
-use super::value::{PayloadValue, constant};
+use super::value::{PayloadValue, constant, nested_type};
 use crate::kgen::types::{ParamListType, ParamType, ParamTypeBody, StringType, TypeType};
 use crate::kgen::utils::is_parametric;
 use crate::lit::types::{StructType, TraitType};
 use crate::mojito::param::UnqualifiedTypeNameAttr;
+use crate::named_types;
 use crate::types::dyn_cast;
 
 /// What a reflection asks of a type, which its class holds
@@ -256,15 +257,15 @@ pub fn reflection_value(
         ReflectionQuery::FieldNames => PayloadValue::Tuple(
             fields
                 .iter()
-                .map(|(name, _)| PayloadValue::Str(name.clone()))
+                .map(|(name, _)| {
+                    let ty = named_types::string_literal_of(ctx, name.clone());
+                    constant(ctx, ty, PayloadValue::Str(name.clone()))
+                })
                 .collect(),
         ),
-        ReflectionQuery::FieldTypes => PayloadValue::Tuple(
-            fields
-                .iter()
-                .map(|(_, ty)| PayloadValue::Type(*ty))
-                .collect(),
-        ),
+        ReflectionQuery::FieldTypes => {
+            PayloadValue::Tuple(fields.iter().map(|(_, ty)| nested_type(ctx, *ty)).collect())
+        }
         ReflectionQuery::FieldIndex(name) => PayloadValue::Int(position(name)? as i64),
         ReflectionQuery::FieldNamed(name) => PayloadValue::Type(fields[position(name)?].1),
         ReflectionQuery::FieldCount | ReflectionQuery::IsStruct | ReflectionQuery::TypeName(_) => {

@@ -1085,7 +1085,7 @@ impl Loader<'_> {
         loaded: &LoadedFunction,
     ) -> Result<Op, String> {
         Ok(Op::Materialize {
-            image: Box::new(self.materialized(&point.payload(), dest)?),
+            image: Box::new(self.materialized(&point.payload(self.ctx), dest)?),
             dest: self.slot(dest, loaded)?,
         })
     }

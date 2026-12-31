@@ -30,7 +30,7 @@ use crate::kgen::param::scalar::{
     converted_lanes, fold_infix, fold_invert, fold_neg, host_scalar, lanes_constant,
     unary_constant, vector,
 };
-use crate::kgen::param::value::{PayloadValue, PayloadValueField};
+use crate::kgen::param::value::{PayloadValue, PayloadValueField, nested};
 use crate::kgen::types::{FuncType, GeneratorType};
 use crate::library_names::MLIR_VALUE_FIELD;
 use crate::lit::type_decl_info::TypeDeclInfo;
@@ -354,7 +354,7 @@ pub fn struct_create(
         .map(|((name, _), operand)| {
             Some(PayloadValueField {
                 name: name.clone(),
-                value: operand.value(ctx)?.clone(),
+                value: nested(ctx, operand.value(ctx)?.clone()).ok()?,
             })
         })
         .collect::<Option<Vec<_>>>()?;
@@ -383,7 +383,7 @@ pub fn field_get(
         };
         vector(Dtype::Bool, &[CtLane::Bool(*value)])
     } else if bits_value(ctx, dest, info) {
-        base.value(ctx)?.field(field)?.clone()
+        base.value(ctx)?.field(field)?.value(ctx)?.clone()
     } else {
         return None;
     };
@@ -407,7 +407,7 @@ pub fn array_get(
         return None;
     };
     let element = elements.get(usize::try_from(index).ok()?)?;
-    held_value(ctx, element.clone(), dest)
+    held_value(ctx, element.value(ctx)?.clone(), dest)
 }
 
 /// The constant an array of the type `dest` created of constant `elements` is,
@@ -427,7 +427,7 @@ pub fn array_create(
         element,
         elements: elements
             .iter()
-            .map(|operand| operand.value(ctx).cloned())
+            .map(|operand| nested(ctx, operand.value(ctx)?.clone()).ok())
             .collect::<Option<_>>()?,
     };
     held_value(ctx, value, dest)

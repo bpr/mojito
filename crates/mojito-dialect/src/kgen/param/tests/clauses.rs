@@ -18,7 +18,7 @@ fn values(list: PayloadOperand) -> PayloadOperand {
 
 fn types(ctx: &Context) -> PayloadValue {
     let types = [named_types::int(ctx), named_types::bool(ctx)];
-    PayloadValue::Tuple(types.map(PayloadValue::Type).to_vec())
+    PayloadValue::Tuple(nested(ctx, types.map(PayloadValue::Type)))
 }
 
 /// The operands a clause names: a binder, a value, a type, an expression, and

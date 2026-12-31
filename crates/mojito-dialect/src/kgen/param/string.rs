@@ -13,10 +13,10 @@ use super::operator::node;
 use super::param_op::ParamOp;
 use super::scalar::{unsupported, vector};
 use super::value::{
-    PayloadCell, PayloadLane, PayloadMemory, PayloadValue, constant_of, spelled_value,
+    PayloadCell, PayloadLane, PayloadMemory, PayloadValue, constant, constant_of, spelled_value,
     typed_constant,
 };
-use crate::display::KGEN_STRING_TYPE_SPELLING;
+use crate::display::{KGEN_STRING_TYPE_SPELLING, source};
 use crate::kgen::types::StringType;
 use crate::lit::application::{scalar, static_pointer};
 use crate::pop::attrs::{StringConcatAttr, StringSizeAttr};
@@ -72,7 +72,7 @@ pub fn data_to_str(ctx: &Context, left: ParamKey, right: ParamKey) -> Result<Par
 pub fn string_address(ctx: &Context, string: ParamKey) -> Result<ParamKey, ParamError> {
     let ty = static_pointer(ctx, scalar(ctx, Dtype::UInt8));
     match string.value(ctx) {
-        Some(value) => typed_constant(ctx, static_bytes(string_text(value, "address")?), ty),
+        Some(value) => typed_constant(ctx, static_bytes(ctx, string_text(value, "address")?), ty),
         None => Ok(node(ctx, ty, ParamOp::StringAddress, vec![string])),
     }
 }
@@ -92,6 +92,8 @@ pub fn fold_data_to_str(
     };
     let mut bytes = view_bytes(ctx, string)?;
     for view in rest {
+        let view = (view.value(ctx))
+            .ok_or_else(|| ParamError::NotConstant(source(ctx, *view).to_string()))?;
         bytes.extend(view_bytes(ctx, view)?);
     }
     String::from_utf8(bytes)
@@ -110,10 +112,11 @@ fn string_text<'v>(value: &'v PayloadValue, read: &str) -> Result<&'v str, Param
 
 /// The pointer to the bytes of `text` and their nul terminator, frozen as
 /// the memory a literal's static bytes are.
-fn static_bytes(text: &str) -> PayloadValue {
+fn static_bytes(ctx: &Context, text: &str) -> PayloadValue {
+    let ty = scalar(ctx, Dtype::UInt8);
     let cell = |byte: u8| {
         let lane = CtLane::Int(i128::from(byte));
-        PayloadCell::Written(vector(Dtype::UInt8, &[lane]))
+        PayloadCell::Written(constant(ctx, ty, vector(Dtype::UInt8, &[lane])))
     };
     PayloadValue::Pointer {
         memory: PayloadMemory::Slots(text.bytes().chain([0]).map(cell).collect()),
@@ -142,7 +145,7 @@ fn view_bytes(ctx: &Context, view: &PayloadValue) -> Result<Vec<u8>, ParamError>
         ))
     };
     let mut leaves = Vec::new();
-    flatten_fields(view, &mut leaves);
+    flatten_fields(ctx, view, &mut leaves);
     let [
         PayloadValue::Pointer {
             memory: PayloadMemory::Slots(memory),
@@ -158,13 +161,13 @@ fn view_bytes(ctx: &Context, view: &PayloadValue) -> Result<Vec<u8>, ParamError>
     start
         .checked_add(length)
         .and_then(|end| memory.get(start..end))
-        .and_then(|cells| cells.iter().map(byte).collect())
+        .and_then(|cells| cells.iter().map(|cell| byte(ctx, cell)).collect())
         .ok_or_else(malformed)
 }
 
 /// The byte a written `UInt8` slot holds.
-fn byte(cell: &PayloadCell) -> Option<u8> {
-    match cell.written()? {
+fn byte(ctx: &Context, cell: &PayloadCell) -> Option<u8> {
+    match cell.written()?.value(ctx)? {
         PayloadValue::Simd { dtype, lanes } if dtype.0 == Dtype::UInt8 => match lanes.as_slice() {
             [PayloadLane::Int(byte)] => u8::try_from(byte.0).ok(),
             _ => None,
@@ -175,11 +178,18 @@ fn byte(cell: &PayloadCell) -> Option<u8> {
 
 /// The leaves of a frozen struct value, its nested fields in declaration
 /// order.
-fn flatten_fields<'a>(value: &'a PayloadValue, leaves: &mut Vec<&'a PayloadValue>) {
+fn flatten_fields<'a>(
+    ctx: &'a Context,
+    value: &'a PayloadValue,
+    leaves: &mut Vec<&'a PayloadValue>,
+) {
     match value {
         PayloadValue::Struct { fields, .. } => {
             for field in fields {
-                flatten_fields(&field.value, leaves);
+                match field.value.value(ctx) {
+                    Some(value) => flatten_fields(ctx, value, leaves),
+                    None => leaves.push(value),
+                }
             }
         }
         _ => leaves.push(value),

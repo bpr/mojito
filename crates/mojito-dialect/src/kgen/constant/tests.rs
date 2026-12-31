@@ -32,7 +32,7 @@ use crate::named_types;
 use crate::print::tests::verifier_case;
 use crate::registered_context;
 use crate::rewriter::nested_ops;
-use crate::samples::{applied, held, plain};
+use crate::samples::{applied, held, nested, plain};
 use crate::types::{PayloadDtype, PayloadTyArg};
 use crate::value::Const;
 
@@ -57,7 +57,7 @@ fn the_form_gap_rides_only_where_the_value_reads_otherwise() {
     let string = StringType::get(ctx).into();
     let subject = type_expr(ctx, int_type);
     let names = ["x", "y"].map(|name| PayloadValue::Str(name.to_string()));
-    let names = held(ctx, PayloadValue::Tuple(names.to_vec()));
+    let names = held(ctx, PayloadValue::Tuple(nested(ctx, names)));
     let query = reflect(ctx, subject, &ReflectionQuery::FieldNames);
     let count = reflect(ctx, subject, &ReflectionQuery::FieldCount);
     let nan = f64::from_bits(0x7ff8_0000_0000_0001);
@@ -179,9 +179,9 @@ fn a_location_reports_the_site_its_count_names() {
         .unwrap();
         let made = made
             .iter()
-            .map(|constant| constant.closed(&ctx).unwrap().clone())
-            .collect();
-        assert_eq!(PayloadValue::Tuple(made), expected.payload());
+            .map(|constant| constant.closed(&ctx).unwrap().clone());
+        let made = nested(&ctx, made);
+        assert_eq!(PayloadValue::Tuple(made), expected.payload(&ctx));
     }
 }
 

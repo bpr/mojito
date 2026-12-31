@@ -283,7 +283,7 @@ impl Checker<'_> {
             return Err(not_indices());
         }
         let lanes = (self.constant(built))
-            .map(|value| value.mask_lanes().ok_or_else(not_indices))
+            .map(|value| value.mask_lanes(self.ctx).ok_or_else(not_indices))
             .transpose()?;
         let mask = lanes
             .as_deref()

@@ -405,7 +405,9 @@ fn param_mentions(ctx: &Context, key: ParamKey, holds: &dyn Fn(TypeHandle) -> bo
 fn value_mentions(ctx: &Context, value: &PayloadValue, holds: &dyn Fn(TypeHandle) -> bool) -> bool {
     match value {
         PayloadValue::Type(ty) => mentions(ctx, *ty, holds),
-        PayloadValue::Tuple(values) => values.iter().any(|value| value_mentions(ctx, value, holds)),
+        PayloadValue::Tuple(values) => {
+            (values.iter()).any(|value| param_mentions(ctx, *value, holds))
+        }
         _ => false,
     }
 }

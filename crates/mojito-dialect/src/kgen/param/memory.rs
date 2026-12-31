@@ -9,7 +9,7 @@ use super::domain::{holds_value, spelled, value_type};
 use super::error::ParamError;
 use super::operator::node;
 use super::param_op::ParamOp;
-use super::value::{PayloadValue, constant_of};
+use super::value::{PayloadValue, constant_of, nested};
 use crate::interp::StoreToMemAttr;
 use crate::lit::origin::static_at;
 use crate::lit::types::RefType;
@@ -25,7 +25,10 @@ impl StoreToMemAttr {
     /// A `value` that is a type or a compile-time aggregate.
     pub fn get(ctx: &Context, value: ParamKey) -> Result<ParamKey, ParamError> {
         if let Some(referent) = value.value(ctx) {
-            return constant_of(ctx, PayloadValue::StoreToMem(vec![referent.clone()]));
+            return constant_of(
+                ctx,
+                PayloadValue::StoreToMem(nested(ctx, referent.clone())?),
+            );
         }
         if !holds_value(ctx, value.ty(ctx)) {
             return Err(ParamError::TypeMismatch {
@@ -44,10 +47,8 @@ impl StoreToMemAttr {
 /// by the reference's referent.
 pub fn load_from_mem(ctx: &Context, operand: ParamKey) -> Result<ParamKey, ParamError> {
     let op = ParamOp::LoadFromMem;
-    if let Some(PayloadValue::StoreToMem(referent)) = operand.value(ctx)
-        && let [referent] = referent.as_slice()
-    {
-        return constant_of(ctx, referent.clone());
+    if let Some(PayloadValue::StoreToMem(referent)) = operand.value(ctx) {
+        return Ok(*referent);
     }
     if let Some(stored) = operand.dyn_cast::<StoreToMemAttr>(ctx) {
         return Ok(stored.value);
@@ -66,13 +67,11 @@ pub fn load_from_mem(ctx: &Context, operand: ParamKey) -> Result<ParamKey, Param
 /// The value the compile-time reference `key` holds: the operand of a
 /// `store_to_mem`, the constant a frozen reference stores, and any other
 /// parameter itself.
-pub fn referent(ctx: &Context, key: ParamKey) -> Result<ParamKey, ParamError> {
-    if let Some(PayloadValue::StoreToMem(stored)) = key.value(ctx)
-        && let [stored] = stored.as_slice()
-    {
-        return constant_of(ctx, stored.clone());
+pub fn referent(ctx: &Context, key: ParamKey) -> ParamKey {
+    if let Some(PayloadValue::StoreToMem(stored)) = key.value(ctx) {
+        return *stored;
     }
-    Ok((key.dyn_cast::<StoreToMemAttr>(ctx)).map_or(key, |stored| stored.value))
+    (key.dyn_cast::<StoreToMemAttr>(ctx)).map_or(key, |stored| stored.value)
 }
 
 /// The immutable reference to a `referent` in static memory.

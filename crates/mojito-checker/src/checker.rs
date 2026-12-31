@@ -1167,7 +1167,7 @@ impl<'c> Checker<'c> {
 
     /// The `DType` value of the known `dtype`.
     fn dtype_key(&self, dtype: Dtype) -> Result<ParamKey, TypeError> {
-        self.ct_param(dtype_constant(dtype))
+        self.ct_param(dtype_constant(self.ctx, dtype))
     }
 
     /// The origins of `instance`, an instance of a struct, when there is one,

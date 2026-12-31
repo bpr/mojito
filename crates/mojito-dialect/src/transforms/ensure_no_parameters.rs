@@ -32,8 +32,8 @@ use crate::hlcf::interfaces::op_name;
 use crate::kgen::constant::{Constant, ConstantAttr, constant_bool};
 use crate::kgen::ops::{FuncOp, Signature};
 use crate::kgen::param::domain::spelled_type;
-use crate::kgen::param::spelled_param;
 use crate::kgen::param::value::{PayloadValue, is_symbolic, spelled_value};
+use crate::kgen::param::{ParamKey, spelled_param};
 use crate::kgen::pog::{ConstraintPayload, DeclExtra};
 use crate::kgen::types::{FuncType, GeneratorType, ParamListType, TypeType};
 use crate::kgen::utils::{
@@ -267,7 +267,7 @@ fn attribute_part(ctx: &Context, part: &HeldPart) -> Held {
 /// Hold a constant: it is no parameter, and no generic function's instance
 /// the elaborator left unnamed.
 fn closed_constant(ctx: &Context, constant: &Constant) -> Held {
-    let unnamed = |value: &PayloadValue| matches!(value, PayloadValue::FuncSymbol { arguments, .. } if !arguments.is_empty());
+    let unnamed = |item: &ParamKey| matches!(item.value(ctx), Some(PayloadValue::FuncSymbol { arguments, .. }) if !arguments.is_empty());
     if matches!(constant.function(ctx), Some((_, true))) {
         return Err(PARAMETERIZED.to_string());
     }

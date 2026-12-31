@@ -1421,7 +1421,7 @@ fn values_compatible(ctx: &Context, found: &PayloadValue, expected: &PayloadValu
         (PayloadValue::Tuple(found), PayloadValue::Tuple(expected))
         | (PayloadValue::List(found), PayloadValue::List(expected)) => {
             every_pair(found, expected, |found, expected| {
-                values_compatible(ctx, found, expected)
+                arguments_compatible(ctx, *found, *expected)
             })
         }
         _ => same_value(ctx, found, expected),
@@ -1591,7 +1591,10 @@ mod tests {
     fn an_unbound_origin_within_a_packs_element_is_nested() {
         assert!(nests(|ctx| {
             let element = PayloadValue::Type(immutable(ctx, unbound(ctx)));
-            PayloadTyArg::Val(held(ctx, PayloadValue::Tuple(vec![element])))
+            PayloadTyArg::Val(held(
+                ctx,
+                PayloadValue::Tuple(crate::samples::nested(ctx, [element])),
+            ))
         }));
     }
 

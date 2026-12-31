@@ -431,7 +431,7 @@ impl Specializer<'_> {
             elements(ctx, closed, None)
                 .ok()??
                 .into_iter()
-                .map(evaluated)
+                .map(|element| nested(ctx, evaluated(element)?).ok())
                 .collect::<Option<Vec<_>>>()
                 .map(PayloadValue::Tuple)
         })?;

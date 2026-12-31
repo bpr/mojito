@@ -47,7 +47,8 @@ use crate::pop::attrs::{
 };
 use crate::registered_context;
 use crate::samples::{
-    self, applied, binder, function, held, infix, int, list, plain, read, type_param, type_read,
+    self, applied, binder, function, held, infix, int, list, nested, plain, read, type_param,
+    type_read,
 };
 use crate::types::PayloadTyArg;
 
@@ -427,13 +428,14 @@ fn integer_operators_are_canonical() {
 /// A `DType` and a `SIMDLength` read back from the constants they are.
 #[test]
 fn a_dtype_and_a_length_read_back() {
+    let ctx = &registered_context();
     for dtype in [Dtype::Int, Dtype::Float32, Dtype::Bool] {
-        let built = domain::dtype_constant(dtype);
-        assert_eq!(domain::dtype_value(&built), Some(dtype));
+        let built = domain::dtype_constant(ctx, dtype);
+        assert_eq!(domain::dtype_value(ctx, &built), Some(dtype));
     }
     for lanes in [1, 8] {
-        let built = domain::length_constant(lanes);
-        assert_eq!(domain::length_value(&built), Some(lanes));
+        let built = domain::length_constant(ctx, lanes);
+        assert_eq!(domain::length_value(ctx, &built), Some(lanes));
     }
 }
 

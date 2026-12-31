@@ -21,8 +21,8 @@ use crate::lit::types::MetaType;
 use crate::named_types;
 use crate::registered_context;
 use crate::samples::{
-    self, binder, function, list, list_type, origin_argument, own_origin, traits, type_param,
-    type_read,
+    self, binder, function, list, list_type, nested, origin_argument, own_origin, traits,
+    type_param, type_read,
 };
 use crate::types::PayloadDtype;
 
@@ -59,19 +59,28 @@ fn arguments(ctx: &Context) -> Vec<PayloadTyArg> {
         PayloadValue::Trait(vec!["Writable".to_string()]),
         PayloadValue::Type(int),
         PayloadValue::RemovedArg,
-        PayloadValue::Tuple(vec![PayloadValue::Int(1), PayloadValue::Bool(false)]),
-        PayloadValue::Tuple(vec![PayloadValue::Type(int), PayloadValue::Type(bool)]),
-        PayloadValue::Tuple(vec![text(), PayloadValue::Int(1)]),
-        PayloadValue::List(vec![text()]),
+        PayloadValue::Tuple(nested(
+            ctx,
+            [PayloadValue::Int(1), PayloadValue::Bool(false)],
+        )),
+        PayloadValue::Tuple(nested(
+            ctx,
+            [PayloadValue::Type(int), PayloadValue::Type(bool)],
+        )),
+        PayloadValue::Tuple(nested(ctx, [text(), PayloadValue::Int(1)])),
+        PayloadValue::List(nested(ctx, [text()])),
         PayloadValue::Struct {
             name: "P".to_string(),
             fields: vec![PayloadValueField {
                 name: "x".to_string(),
-                value: text(),
+                value: samples::held(ctx, text()),
             }],
         },
         PayloadValue::Pointer {
-            memory: PayloadMemory::Slots(vec![PayloadCell::Empty, PayloadCell::Written(text())]),
+            memory: PayloadMemory::Slots(vec![
+                PayloadCell::Empty,
+                PayloadCell::Written(samples::held(ctx, text())),
+            ]),
             offset: 0,
         },
         PayloadValue::FuncSymbol {

@@ -1,8 +1,8 @@
 # Types on which each query answers yes at least once and no at least once.
 
-!Int = lit.struct <"SIMD" [Val(mojito.param <lit.struct <"DType" []> | Constant(Struct<"DType" ["_mlir_value": Dtype(int)]>)>), Val(mojito.param <lit.struct <"SIMDLength" []> | Constant(Struct<"SIMDLength" ["_mlir_value": Index(1)]>)>)]>
-!UInt = lit.struct <"SIMD" [Val(mojito.param <lit.struct <"DType" []> | Constant(Struct<"DType" ["_mlir_value": Dtype(uint)]>)>), Val(mojito.param <lit.struct <"SIMDLength" []> | Constant(Struct<"SIMDLength" ["_mlir_value": Index(1)]>)>)]>
-!Float64 = lit.struct <"SIMD" [Val(mojito.param <lit.struct <"DType" []> | Constant(Struct<"DType" ["_mlir_value": Dtype(float64)]>)>), Val(mojito.param <lit.struct <"SIMDLength" []> | Constant(Struct<"SIMDLength" ["_mlir_value": Index(1)]>)>)]>
+!Int = lit.struct <"SIMD" [Val(mojito.param <lit.struct <"DType" []> | Constant(Struct<"DType" ["_mlir_value": mojito.param <kgen.dtype  | Constant(Dtype(int))>]>)>), Val(mojito.param <lit.struct <"SIMDLength" []> | Constant(Struct<"SIMDLength" ["_mlir_value": mojito.param <mojito.index  | Constant(Index(1))>]>)>)]>
+!UInt = lit.struct <"SIMD" [Val(mojito.param <lit.struct <"DType" []> | Constant(Struct<"DType" ["_mlir_value": mojito.param <kgen.dtype  | Constant(Dtype(uint))>]>)>), Val(mojito.param <lit.struct <"SIMDLength" []> | Constant(Struct<"SIMDLength" ["_mlir_value": mojito.param <mojito.index  | Constant(Index(1))>]>)>)]>
+!Float64 = lit.struct <"SIMD" [Val(mojito.param <lit.struct <"DType" []> | Constant(Struct<"DType" ["_mlir_value": mojito.param <kgen.dtype  | Constant(Dtype(float64))>]>)>), Val(mojito.param <lit.struct <"SIMDLength" []> | Constant(Struct<"SIMDLength" ["_mlir_value": mojito.param <mojito.index  | Constant(Index(1))>]>)>)]>
 !Bool = lit.struct <"Bool" []>
 !Error = lit.struct <"Error" []>
 !Literal = lit.struct <"IntLiteral" [Val(mojito.param <pop.int_literal  | Constant(PopIntLiteral("7"))>)]>
@@ -23,9 +23,9 @@ lit.struct <"DType" []> // DType
 lit.struct <"SIMDLength" []> // SIMDLength
 lit.struct <"AddressSpace" []> // AddressSpace
 lit.struct <"__module$std$string$String" []> // String
-lit.struct <"SIMD" [Val(mojito.param <lit.struct <"DType" []> | Constant(Struct<"DType" ["_mlir_value": Dtype(bool)]>)>), Val(mojito.param <lit.struct <"SIMDLength" []> | Constant(Struct<"SIMDLength" ["_mlir_value": Index(1)]>)>)]> // SIMD[DType.bool, 1]
-lit.struct <"SIMD" [Val(mojito.param <lit.struct <"DType" []> | Constant(Struct<"DType" ["_mlir_value": Dtype(float32)]>)>), Val(mojito.param <lit.struct <"SIMDLength" []> | Constant(Struct<"SIMDLength" ["_mlir_value": Index(4)]>)>)]> // SIMD[DType.float32, 4]
-lit.struct <"SIMD" [Val(kgen.param_decl_ref <"f", 2, "dt"> : lit.struct <"DType" []>), Val(mojito.param <lit.struct <"SIMDLength" []> | Constant(Struct<"SIMDLength" ["_mlir_value": Index(1)]>)>)]> // Scalar[dt]
+lit.struct <"SIMD" [Val(mojito.param <lit.struct <"DType" []> | Constant(Struct<"DType" ["_mlir_value": mojito.param <kgen.dtype  | Constant(Dtype(bool))>]>)>), Val(mojito.param <lit.struct <"SIMDLength" []> | Constant(Struct<"SIMDLength" ["_mlir_value": mojito.param <mojito.index  | Constant(Index(1))>]>)>)]> // SIMD[DType.bool, 1]
+lit.struct <"SIMD" [Val(mojito.param <lit.struct <"DType" []> | Constant(Struct<"DType" ["_mlir_value": mojito.param <kgen.dtype  | Constant(Dtype(float32))>]>)>), Val(mojito.param <lit.struct <"SIMDLength" []> | Constant(Struct<"SIMDLength" ["_mlir_value": mojito.param <mojito.index  | Constant(Index(4))>]>)>)]> // SIMD[DType.float32, 4]
+lit.struct <"SIMD" [Val(kgen.param_decl_ref <"f", 2, "dt"> : lit.struct <"DType" []>), Val(mojito.param <lit.struct <"SIMDLength" []> | Constant(Struct<"SIMDLength" ["_mlir_value": mojito.param <mojito.index  | Constant(Index(1))>]>)>)]> // Scalar[dt]
 kgen.simd <Known(1), Known(int)> // __mlir_type.`!kgen.scalar<index>`
 lit.struct <"StringLiteral" [Val(mojito.param <kgen.string  | Constant(KgenString("text"))>)]> // StringLiteral["text"]
 !Literal // IntLiteral[7]
@@ -40,7 +40,7 @@ lit.struct <"OwnedPointer" [Ty(!Int)]> // OwnedPointer[Int]
 lit.struct <"Tuple" [Ty(!Int), Ty(!Bool)]> // Tuple[Int, Bool]
 lit.struct <"Array" [Ty(!Bool), Val(mojito.param <!Int | Constant(Int(3))>)]> // Array[Bool, 3]
 lit.struct <"Array" [Ty(!Bool), Val(kgen.param_decl_ref <"f", 1, "n"> : !Int)]> // Array[Bool, n]
-lit.struct <"Pointer" [Val(mojito.param <!Bool | Constant(Bool(false))>), Ty(!Int), Origin<lit.origin_field <lit.static_origin  : lit.origin <Known(false)>, "__constants__"> : lit.origin <Known(false)>>, Val(mojito.param <lit.struct <"AddressSpace" []> | Constant(Struct<"AddressSpace" ["_value": Struct<"SIMDLength" ["_mlir_value": Index(0)]>]>)>)]> // Pointer[Int, ImmStaticOrigin]
+lit.struct <"Pointer" [Val(mojito.param <!Bool | Constant(Bool(false))>), Ty(!Int), Origin<lit.origin_field <lit.static_origin  : lit.origin <Known(false)>, "__constants__"> : lit.origin <Known(false)>>, Val(mojito.param <lit.struct <"AddressSpace" []> | Constant(Struct<"AddressSpace" ["_value": mojito.param <lit.struct <"SIMDLength" []> | Constant(Struct<"SIMDLength" ["_mlir_value": mojito.param <mojito.index  | Constant(Index(0))>]>)>]>)>)]> // Pointer[Int, ImmStaticOrigin]
 kgen.pointer <!Bool, Known(0)> // __mlir_type.`!kgen.pointer<Bool>`
 lit.ref <!Int, lit.origin_field <lit.static_origin  : lit.origin <Known(false)>, "__constants__"> : lit.origin <Known(false)>, Known(0)> // ref[ImmStaticOrigin] Int
 lit.struct <"Holder" [Origin<lit.origin_field <lit.static_origin  : lit.origin <Known(false)>, "__constants__"> : lit.origin <Known(false)>>]> // Holder

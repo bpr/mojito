@@ -81,7 +81,7 @@ fn asked(ctx: &mut Context) -> Vec<ParamKey> {
             keys.push(quotient);
         }
     }
-    let list = PayloadValue::Tuple(vec![PayloadValue::Int(1), PayloadValue::Int(2)]);
+    let list = PayloadValue::Tuple(vec![int(ctx, 1), int(ctx, 2)]);
     let list = held(ctx, list);
     let length = ParamListSizeAttr::get(ctx, list).expect("a length");
     keys.push(infix(ctx, InfixOp::Add, length, n));
@@ -117,7 +117,8 @@ fn reflections_are_answered() {
                 ReflectionQuery::IsStruct => Some(PayloadValue::Bool(true)),
                 ReflectionQuery::FieldCount => Some(PayloadValue::Int(2)),
                 ReflectionQuery::FieldTypes => {
-                    Some(PayloadValue::Tuple(types.map(PayloadValue::Type).to_vec()))
+                    let types = types.map(PayloadValue::Type);
+                    Some(PayloadValue::Tuple(nested(ctx, types)))
                 }
                 _ => None,
             })
@@ -150,7 +151,7 @@ fn a_reflection_over_a_parameter_is_open() {
         )
         .expect("answers")
     };
-    let fields = PayloadValue::Tuple([closed, open].map(PayloadValue::Type).to_vec());
+    let fields = PayloadValue::Tuple(nested(ctx, [closed, open].map(PayloadValue::Type)));
     assert_eq!(
         ask(ReflectionQuery::FieldTypes, fields),
         list::type_list(ctx, &[closed, open])
@@ -160,7 +161,7 @@ fn a_reflection_over_a_parameter_is_open() {
         ask(named, PayloadValue::Type(open)),
         type_value::type_expr(ctx, open)
     );
-    let names = PayloadValue::Tuple(vec![PayloadValue::Str("x".to_string())]);
+    let names = PayloadValue::Tuple(nested(ctx, [PayloadValue::Str("x".to_string())]));
     let names = ask(ReflectionQuery::FieldNames, names);
     assert_eq!(names.ty(ctx), list_type(ctx, StringType::get(ctx).into()));
 }

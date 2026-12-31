@@ -1,5 +1,5 @@
 use mojito::dialect::kgen::param::lane::CtLane;
-use mojito::dialect::kgen::param::value::{PayloadLane, PayloadValue, PayloadValueField};
+use mojito::dialect::kgen::param::value::{PayloadLane, PayloadValue};
 use mojito::dialect::registered_context;
 use mojito::dialect::types::PayloadDtype;
 use mojito::{Binding, Compiler, CompilerError, RuntimeError, TypeError, check_program, parse};
@@ -1593,18 +1593,7 @@ fn field_write_mutates_in_place() {
     let e = run(&format!(
         "{EPT}var p: Point = Point(1, 2)\np.x = 10\np.y = p.x + 5\n"
     ));
-    assert_eq!(
-        binding(&e, "p"),
-        PayloadValue::Struct {
-            name: "Point".to_string(),
-            fields: [("x", 10), ("y", 15)]
-                .map(|(name, value)| PayloadValueField {
-                    name: name.to_string(),
-                    value: PayloadValue::Int(value),
-                })
-                .to_vec(),
-        }
-    );
+    assert_eq!(shown(&e, "p"), "Point(10, 15)");
 }
 
 #[test]
@@ -1613,16 +1602,8 @@ fn field_write_is_independent_across_copies() {
     let e = run(&format!(
         "{EPT}var p: Point = Point(1, 2)\nvar q: Point = p.copy()\nq.x = 100\n"
     ));
-    let px = match binding(&e, "p") {
-        PayloadValue::Struct { fields, .. } => fields[0].value.clone(),
-        _ => panic!(),
-    };
-    let qx = match binding(&e, "q") {
-        PayloadValue::Struct { fields, .. } => fields[0].value.clone(),
-        _ => panic!(),
-    };
-    assert_eq!(px, PayloadValue::Int(1));
-    assert_eq!(qx, PayloadValue::Int(100));
+    assert_eq!(shown(&e, "p"), "Point(1, 2)");
+    assert_eq!(shown(&e, "q"), "Point(100, 2)");
 }
 
 #[test]
@@ -1660,11 +1641,8 @@ fn list_method_through_a_field() {
     assert_eq!(binding(&e, "n"), PayloadValue::Int(3));
     assert_eq!(binding(&e, "first"), PayloadValue::Int(9));
     assert_eq!(binding(&e, "last"), PayloadValue::Int(3));
-    let items = match binding(&e, "b") {
-        PayloadValue::Struct { fields, .. } => fields[0].value.clone(),
-        _ => panic!(),
-    };
-    assert_nominal(&items, "List");
+    let bag = shown(&e, "b");
+    assert!(bag.starts_with("Bag(") && bag.contains("List"), "{bag}");
 }
 
 // --- Augmented assignment ---
@@ -1684,11 +1662,7 @@ fn augmented_assignment_on_field_and_mut_self_with_explicit_list_writeback() {
     let e = run(
         "@fieldwise_init\nstruct Counter:\n    var n: Int\n\n    def bump(mut self, k: Int):\n        self.n += k\n\nvar c: Counter = Counter(0)\nc.n += 100\nc.bump(5)\nvar xs: List[Int] = [1, 2, 3]\nvar middle = xs[1]\nmiddle += 10\nxs[1] = middle\nvar observed = xs[1]\n",
     );
-    let n = match binding(&e, "c") {
-        PayloadValue::Struct { fields, .. } => fields[0].value.clone(),
-        _ => panic!(),
-    };
-    assert_eq!(n, PayloadValue::Int(105));
+    assert_eq!(shown(&e, "c"), "Counter(105)");
     assert_nominal(&binding(&e, "xs"), "List");
     assert_eq!(binding(&e, "observed"), PayloadValue::Int(12));
 }
@@ -1736,11 +1710,8 @@ fn simd_lane_write_through_a_struct_field() {
     let e = run(
         "@fieldwise_init\nstruct V:\n    var data: SIMD[DType.int32, 4]\n\nvar s: V = V(SIMD[DType.int32, 4](5, 6, 7, 8))\ns.data[3] = 99\n",
     );
-    let data = match binding(&e, "s") {
-        PayloadValue::Struct { fields, .. } => fields[0].value.clone(),
-        _ => panic!(),
-    };
-    assert_eq!(lane(&data, 3), 99);
+    let text = &find(&e, "s").text;
+    assert_eq!(text, "V([5, 6, 7, 99] : SIMD[DType.int32, 4])");
 }
 
 #[test]
@@ -2005,10 +1976,7 @@ fn tuple_element_coercion_at_runtime() {
     // `(1, 2)` into `Tuple[Float64, Float64]` materializes each element to Float64.
     let e = run_compiled("var t: Tuple[Float64, Float64] = (1, 2)\n");
     // A nominal `Tuple` freezes as its elements.
-    assert_eq!(
-        binding(&e, "t"),
-        PayloadValue::Tuple(vec![float(1.0), float(2.0)])
-    );
+    assert_eq!(shown(&e, "t"), "(1.0, 2.0)");
 }
 
 #[test]

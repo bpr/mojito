@@ -21,7 +21,7 @@ use mojito_dialect::kgen::param::domain::{
 };
 use mojito_dialect::kgen::param::list::known_types;
 use mojito_dialect::kgen::param::type_value::as_type;
-use mojito_dialect::kgen::param::value::{constant_of, spelled_value};
+use mojito_dialect::kgen::param::value::{constant_of, nested_key, spelled_value};
 use mojito_dialect::kgen::parameter_evaluator::parameter_references;
 use mojito_dialect::kgen::pog::{
     ArgDefaultKey, ArgDefaultPayload, ConstraintPayload, DeclExtra, PogDefault,
@@ -1178,7 +1178,7 @@ impl<'a> Specializer<'a> {
             let run = called.len() - runtime;
             let collected = called
                 .drain(start..start + run)
-                .filter_map(|value| value.value(ctx).cloned())
+                .filter_map(|value| nested_key(ctx, value))
                 .collect();
             let collected = constant_of(ctx, PayloadValue::Tuple(collected))
                 .map_err(|error| self.error(Some(template), error.to_string()))?;
@@ -1304,7 +1304,7 @@ impl<'a> Specializer<'a> {
                     || called
                         .iter()
                         .filter_map(|value| value.value(ctx))
-                        .all(|value| value.all_structs(&|name| fragment.declares_struct(name)))
+                        .all(|value| value.all_structs(ctx, &|name| fragment.declares_struct(name)))
             }) {
             Rc::clone(fragment)
         } else {
@@ -2373,16 +2373,16 @@ impl<'a> Specializer<'a> {
         &mut self,
         ctx: &Context,
         owner: &str,
-        value: &mut PayloadValue,
-    ) -> Result<(), MonoError> {
-        value.visit_func_symbols_mut(&mut |target, arguments| {
-            if !arguments.is_empty() || self.is_nested(ctx, target)? {
-                *target = self.function_value_instance(ctx, owner, target, arguments, None)?;
-                arguments.clear();
-            } else if let Some(instance) = self.enqueue_function_value(ctx, target)? {
-                *target = instance;
-            }
-            Ok(())
+        value: &PayloadValue,
+    ) -> Result<PayloadValue, MonoError> {
+        value.map_func_symbols(ctx, &mut |target, arguments| {
+            let named = if !arguments.is_empty() || self.is_nested(ctx, target)? {
+                self.function_value_instance(ctx, owner, target, arguments, None)?
+            } else {
+                self.enqueue_function_value(ctx, target)?
+                    .unwrap_or_else(|| target.to_string())
+            };
+            Ok((named, Vec::new()))
         })
     }
 

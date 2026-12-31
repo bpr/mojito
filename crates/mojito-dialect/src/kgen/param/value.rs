@@ -2,9 +2,10 @@
 //! value, each documented with the upstream attribute it stands for.
 //!
 //! A value is held inline rather than uniqued: the constant node holding it
-//! is itself uniqued, so equal constants already share one key. Recursion
-//! goes through `Vec`, as Pliron prints no `Box`; a form that holds
-//! one value or none spells it as a `Vec` of that length.
+//! is itself uniqued, so equal constants already share one key. A value an
+//! aggregate, a variant, or frozen memory holds is a constant of its own, as
+//! upstream's aggregates hold typed attributes. [`nested`] makes each, typed by
+//! its value, so two aggregates of equal values are one value.
 
 use core::fmt;
 
@@ -63,10 +64,10 @@ pub enum PayloadValue {
     Str(String),
     /// A compile-time tuple.
     #[format("`[` vec($0, CharSpace(`,`)) `]`")]
-    Tuple(Vec<Self>),
+    Tuple(Vec<ParamKey>),
     /// A compile-time list.
     #[format("`[` vec($0, CharSpace(`,`)) `]`")]
-    List(Vec<Self>),
+    List(Vec<ParamKey>),
     /// `#kgen.dtype.constant`.
     Dtype(PayloadDtype),
     /// A `SIMD` constant: `#pop.simd` over its lanes.
@@ -89,14 +90,13 @@ pub enum PayloadValue {
     Variant {
         alternatives: Vec<TypeHandle>,
         index: u64,
-        payload: Vec<Self>,
+        payload: Vec<ParamKey>,
     },
     /// Frozen compile-time memory and a pointer's element offset into it.
     #[format("`<` $memory `, ` $offset `>`")]
     Pointer { memory: PayloadMemory, offset: i64 },
-    /// `#interp.store_to_mem`: the referent, exactly one element.
-    #[format("`[` vec($0, CharSpace(`,`)) `]`")]
-    StoreToMem(Vec<Self>),
+    /// `#interp.store_to_mem`: the referent.
+    StoreToMem(ParamKey),
     /// `#kgen.type`.
     Type(TypeHandle),
     /// A trait or a `&` composition of traits (`!lit.trait`).
@@ -116,7 +116,7 @@ pub enum PayloadValue {
     #[format("`<` $element ` [` vec($elements, CharSpace(`,`)) `]>`")]
     PopArray {
         element: TypeHandle,
-        elements: Vec<Self>,
+        elements: Vec<ParamKey>,
     },
     /// `#kgen.gen<body> : !kgen.generator<…>`: the parameters live in the
     /// generator type, as upstream's do. The type is built over the
@@ -138,20 +138,20 @@ impl PayloadValue {
     /// The elements a compile-time collection read sees, in order: a list's
     /// elements, a pack's, and those a frozen bundled collection holds.
     /// `None` for any other value.
-    pub fn iteration_elements(&self) -> Option<Vec<&Self>> {
+    pub fn iteration_elements(&self, ctx: &Context) -> Option<Vec<ParamKey>> {
         match self {
-            Self::Tuple(values) | Self::List(values) => Some(values.iter().collect()),
-            _ => self.frozen_elements(),
+            Self::Tuple(values) | Self::List(values) => Some(values.clone()),
+            _ => self.frozen_elements(ctx),
         }
     }
 
     /// The field `wanted` of a frozen struct instance.
-    pub fn field(&self, wanted: &str) -> Option<&Self> {
+    pub fn field(&self, wanted: &str) -> Option<ParamKey> {
         match self {
             Self::Struct { fields, .. } => fields
                 .iter()
                 .find(|field| field.name == wanted)
-                .map(|field| &field.value),
+                .map(|field| field.value),
             _ => None,
         }
     }
@@ -189,115 +189,176 @@ impl PayloadValue {
     /// Whether this is a constant an op's fold reads: a built-in scalar or
     /// literal, a vector, or a struct or `!pop.array` constant of scalars and
     /// vectors.
-    pub fn is_folded(&self) -> bool {
+    pub fn is_folded(&self, ctx: &Context) -> bool {
         match self {
             Self::IntLiteral(_) | Self::FloatLiteral(_) => true,
             Self::Index(_) => false,
-            value => value.is_folded_part(),
+            value => value.is_folded_part(ctx),
         }
     }
 
     /// Whether an aggregate a fold reads may hold this value.
-    fn is_folded_part(&self) -> bool {
+    fn is_folded_part(&self, ctx: &Context) -> bool {
+        let folded = |key: &ParamKey| {
+            key.value(ctx)
+                .is_some_and(|value| value.is_folded_part(ctx))
+        };
         match self {
             Self::Int(_) | Self::UInt(_) | Self::Index(_) | Self::Float(_) | Self::Bool(_) => true,
             Self::Simd { lanes, .. } => !lanes.is_empty(),
-            Self::Struct { fields, .. } => fields.iter().all(|field| field.value.is_folded_part()),
-            Self::PopArray { elements, .. } => elements.iter().all(Self::is_folded_part),
+            Self::Struct { fields, .. } => fields.iter().all(|field| folded(&field.value)),
+            Self::PopArray { elements, .. } => elements.iter().all(folded),
             _ => false,
         }
     }
 
-    /// Visit each function symbol this value holds: itself, or a leaf of an
-    /// aggregate, a variant's payload, or frozen memory.
+    /// The value with each function symbol it holds, itself or a leaf of an
+    /// aggregate, a variant's payload, or frozen memory, and the arguments its
+    /// bracket bound replaced by what `named` answers.
     ///
     /// # Errors
     ///
-    /// The first error `visit` raises.
-    pub fn visit_func_symbols_mut<E>(
-        &mut self,
-        visit: &mut impl FnMut(&mut String, &mut Vec<PayloadTyArg>) -> std::result::Result<(), E>,
-    ) -> std::result::Result<(), E> {
-        match self {
-            Self::FuncSymbol { symbol, arguments } => visit(symbol, arguments),
-            Self::Struct { fields, .. } => fields
-                .iter_mut()
-                .try_for_each(|field| field.value.visit_func_symbols_mut(visit)),
-            Self::Tuple(values)
-            | Self::List(values)
-            | Self::PopArray {
-                elements: values, ..
+    /// The first error `named` raises.
+    pub fn map_func_symbols<E>(
+        &self,
+        ctx: &Context,
+        named: &mut impl FnMut(
+            &str,
+            &[PayloadTyArg],
+        ) -> std::result::Result<(String, Vec<PayloadTyArg>), E>,
+    ) -> std::result::Result<Self, E> {
+        let mut child = |key: &ParamKey| match key.value(ctx) {
+            Some(value) => Ok(constant(
+                ctx,
+                key.ty(ctx),
+                value.map_func_symbols(ctx, &mut *named)?,
+            )),
+            None => Ok(*key),
+        };
+        Ok(match self {
+            Self::FuncSymbol { symbol, arguments } => {
+                let (symbol, arguments) = named(symbol, arguments)?;
+                Self::FuncSymbol { symbol, arguments }
             }
-            | Self::Variant {
-                payload: values, ..
-            }
-            | Self::StoreToMem(values) => values
-                .iter_mut()
-                .try_for_each(|value| value.visit_func_symbols_mut(visit)),
+            Self::Struct { name, fields } => Self::Struct {
+                name: name.clone(),
+                fields: fields
+                    .iter()
+                    .map(|field| {
+                        Ok(PayloadValueField {
+                            name: field.name.clone(),
+                            value: child(&field.value)?,
+                        })
+                    })
+                    .collect::<std::result::Result<_, E>>()?,
+            },
+            Self::Tuple(values) => Self::Tuple(
+                values
+                    .iter()
+                    .map(child)
+                    .collect::<std::result::Result<_, E>>()?,
+            ),
+            Self::List(values) => Self::List(
+                values
+                    .iter()
+                    .map(child)
+                    .collect::<std::result::Result<_, E>>()?,
+            ),
+            Self::PopArray { element, elements } => Self::PopArray {
+                element: *element,
+                elements: elements
+                    .iter()
+                    .map(child)
+                    .collect::<std::result::Result<_, E>>()?,
+            },
+            Self::Variant {
+                alternatives,
+                index,
+                payload,
+            } => Self::Variant {
+                alternatives: alternatives.clone(),
+                index: *index,
+                payload: payload
+                    .iter()
+                    .map(child)
+                    .collect::<std::result::Result<_, E>>()?,
+            },
+            Self::StoreToMem(value) => Self::StoreToMem(child(value)?),
             Self::Pointer {
                 memory: PayloadMemory::Slots(cells),
-                ..
-            } => cells.iter_mut().try_for_each(|cell| match cell {
-                PayloadCell::Written(value) => value.visit_func_symbols_mut(visit),
-                PayloadCell::Empty => Ok(()),
-            }),
-            _ => Ok(()),
-        }
+                offset,
+            } => Self::Pointer {
+                memory: PayloadMemory::Slots(
+                    cells
+                        .iter()
+                        .map(|cell| match cell {
+                            PayloadCell::Written(value) => child(value).map(PayloadCell::Written),
+                            PayloadCell::Empty => Ok(PayloadCell::Empty),
+                        })
+                        .collect::<std::result::Result<_, E>>()?,
+                ),
+                offset: *offset,
+            },
+            _ => self.clone(),
+        })
     }
 
     /// The function symbols this value holds, in the order
-    /// [`Self::visit_func_symbols_mut`] visits them.
-    pub fn func_symbols(&self) -> Vec<&str> {
+    /// [`Self::map_func_symbols`] visits them.
+    pub fn func_symbols<'a>(&'a self, ctx: &'a Context) -> Vec<&'a str> {
         match self {
             Self::FuncSymbol { symbol, .. } => vec![symbol],
             _ => self
                 .held()
                 .into_iter()
-                .flat_map(Self::func_symbols)
+                .filter_map(|key| key.value(ctx))
+                .flat_map(|value| value.func_symbols(ctx))
                 .collect(),
         }
     }
 
     /// Whether `declared` holds of every struct instance this value names,
     /// itself or below it.
-    pub fn all_structs(&self, declared: &impl Fn(&str) -> bool) -> bool {
+    pub fn all_structs(&self, ctx: &Context, declared: &impl Fn(&str) -> bool) -> bool {
         let named = match self {
             Self::Struct { name, .. } => declared(name),
             _ => true,
         };
         named
-            && self
-                .held()
-                .into_iter()
-                .all(|value| value.all_structs(declared))
+            && self.held().into_iter().all(|key| {
+                key.value(ctx)
+                    .is_some_and(|value| value.all_structs(ctx, declared))
+            })
     }
 
     /// The lanes of the closed `pop.simd_shuffle` mask this value is: a
     /// `#pop.array` of `index` elements, each a single-field struct lowered to
     /// its field down to an `index` (an `Array[SIMDLength, n]`'s storage), as
     /// the pin lowers a struct attribute before its verifier reads the mask. `None` when an element lowers to no `index`.
-    pub fn mask_lanes(&self) -> Option<Vec<usize>> {
-        fn lane(element: &PayloadValue) -> Option<usize> {
-            match element {
+    pub fn mask_lanes(&self, ctx: &Context) -> Option<Vec<usize>> {
+        fn lane(ctx: &Context, element: ParamKey) -> Option<usize> {
+            match element.value(ctx)? {
                 PayloadValue::Index(lane) => usize::try_from(*lane).ok(),
                 PayloadValue::Struct { fields, .. } => match fields.as_slice() {
-                    [field] => lane(&field.value),
+                    [field] => lane(ctx, field.value),
                     _ => None,
                 },
                 _ => None,
             }
         }
         match self {
-            Self::PopArray { elements, .. } => elements.iter().map(lane).collect(),
+            Self::PopArray { elements, .. } => {
+                elements.iter().map(|element| lane(ctx, *element)).collect()
+            }
             _ => None,
         }
     }
 
     /// The values directly below this one: an aggregate's elements, a
     /// variant's payload, or the written cells of frozen memory.
-    fn held(&self) -> Vec<&Self> {
+    pub(crate) fn held(&self) -> Vec<ParamKey> {
         match self {
-            Self::Struct { fields, .. } => fields.iter().map(|field| &field.value).collect(),
+            Self::Struct { fields, .. } => fields.iter().map(|field| field.value).collect(),
             Self::Tuple(values)
             | Self::List(values)
             | Self::PopArray {
@@ -305,12 +366,9 @@ impl PayloadValue {
             }
             | Self::Variant {
                 payload: values, ..
-            }
-            | Self::StoreToMem(values) => values.iter().collect(),
-            Self::Pointer {
-                memory: PayloadMemory::Slots(cells),
-                ..
-            } => cells.iter().filter_map(PayloadCell::written).collect(),
+            } => values.clone(),
+            Self::StoreToMem(value) => vec![*value],
+            Self::Pointer { memory, .. } => memory.written().collect(),
             _ => Vec::new(),
         }
     }
@@ -318,24 +376,26 @@ impl PayloadValue {
     /// The elements of a frozen `Array`, `List`, `Set`, or `Dict` (its
     /// entries' keys), in insertion order; `None` for one whose storage is
     /// not fully initialized.
-    fn frozen_elements(&self) -> Option<Vec<&Self>> {
+    fn frozen_elements(&self, ctx: &Context) -> Option<Vec<ParamKey>> {
         let Self::Struct { name, .. } = self else {
             return None;
         };
         let is = |item: LangItem| is_nominal_instance(name, item.linked());
         if is(LangItem::Array) {
-            match self.field("_array")? {
-                Self::PopArray { elements, .. } => Some(elements.iter().collect()),
+            match self.field("_array")?.value(ctx)? {
+                Self::PopArray { elements, .. } => Some(elements.clone()),
                 _ => None,
             }
         } else if is(LangItem::List) {
-            let Self::Int(len) = self.field("_len")? else {
+            let Self::Int(len) = self.field("_len")?.value(ctx)? else {
                 return None;
             };
             if *len == 0 {
                 return Some(Vec::new());
             }
-            let pointer = self.field("_storage")?.field("_alloc")?.field("_ptr")?;
+            let pointer = ["_storage", "_alloc", "_ptr"]
+                .into_iter()
+                .try_fold(self, |value, name| value.field(name)?.value(ctx))?;
             let Self::Pointer {
                 memory: PayloadMemory::Slots(cells),
                 offset,
@@ -351,12 +411,12 @@ impl PayloadValue {
                 .map(PayloadCell::written)
                 .collect()
         } else if is(LangItem::Set) {
-            self.field("items")?.frozen_elements()
+            self.field("items")?.value(ctx)?.frozen_elements(ctx)
         } else if is(LangItem::Dict) {
-            let entries = self.field("entries")?.frozen_elements()?;
+            let entries = self.field("entries")?.value(ctx)?.frozen_elements(ctx)?;
             entries
                 .into_iter()
-                .map(|entry| entry.field("key"))
+                .map(|entry| entry.value(ctx)?.field("key"))
                 .collect()
         } else {
             None
@@ -369,7 +429,7 @@ impl PayloadValue {
 #[derive(Hash, PartialEq, Eq, Debug, Clone, CloneIntoContext, StableHash)]
 pub struct PayloadValueField {
     pub name: String,
-    pub value: PayloadValue,
+    pub value: ParamKey,
 }
 
 /// One SIMD lane ([`CtLane`]).
@@ -448,7 +508,7 @@ pub enum PayloadMemory {
 
 impl PayloadMemory {
     /// The value of each slot that holds one, in order.
-    pub fn written(&self) -> impl Iterator<Item = &PayloadValue> {
+    pub fn written(&self) -> impl Iterator<Item = ParamKey> {
         let cells = match self {
             Self::Dangling => &[][..],
             Self::Slots(cells) => cells,
@@ -461,15 +521,15 @@ impl PayloadMemory {
 #[format]
 #[derive(Hash, PartialEq, Eq, Debug, Clone, CloneIntoContext, StableHash)]
 pub enum PayloadCell {
-    Written(PayloadValue),
+    Written(ParamKey),
     Empty,
 }
 
 impl PayloadCell {
     /// The value the slot holds.
-    pub const fn written(&self) -> Option<&PayloadValue> {
+    pub const fn written(&self) -> Option<ParamKey> {
         match self {
-            Self::Written(value) => Some(value),
+            Self::Written(value) => Some(*value),
             Self::Empty => None,
         }
     }
@@ -516,12 +576,7 @@ impl PayloadTarget {
 
 /// The type of `value`, read off it. A frozen struct is typed by its name alone.
 pub fn type_of(ctx: &Context, value: &PayloadValue) -> Result<TypeHandle> {
-    let types = |values: &[PayloadValue]| {
-        values
-            .iter()
-            .map(|value| type_of(ctx, value))
-            .collect::<Result<Vec<_>>>()
-    };
+    let types = |values: &[ParamKey]| values.iter().map(|value| value.ty(ctx)).collect();
     Ok(match value {
         PayloadValue::Int(_) => named_types::int(ctx),
         PayloadValue::UInt(_) => named_types::uint(ctx),
@@ -532,8 +587,8 @@ pub fn type_of(ctx: &Context, value: &PayloadValue) -> Result<TypeHandle> {
         PayloadValue::Str(text) => named_types::string_literal_of(ctx, text.clone()),
         PayloadValue::Bool(_) => named_types::bool(ctx),
         PayloadValue::None => NoneType::get(ctx).into(),
-        PayloadValue::Tuple(values) => MetaTupleType::get(ctx, types(values)?).into(),
-        PayloadValue::List(values) => MetaListType::get(ctx, types(values)?).into(),
+        PayloadValue::Tuple(values) => MetaTupleType::get(ctx, types(values)).into(),
+        PayloadValue::List(values) => MetaListType::get(ctx, types(values)).into(),
         PayloadValue::Dtype(_) => DTypeType::get(ctx).into(),
         PayloadValue::Simd { dtype, lanes } => simd(ctx, dtype.0, lanes.len() as i64),
         PayloadValue::Struct { name, .. } => StructType::get(ctx, name.clone(), Vec::new()).into(),
@@ -620,42 +675,46 @@ pub fn constant_of(
     if is_symbolic(ctx, &value, false) {
         return Err(ParamError::NotConstant(spelled_value(ctx, &value)));
     }
+    nested(ctx, value)
+}
+
+/// The constant an aggregate, a variant, or frozen memory holds for `value`,
+/// typed by [`type_of`].
+pub fn nested(ctx: &Context, value: PayloadValue) -> std::result::Result<ParamKey, ParamError> {
     let ty = type_of(ctx, &value).map_err(|error| ParamError::Unsupported(error.to_string()))?;
     Ok(constant(ctx, ty, value))
+}
+
+/// The constant `key` as an aggregate holds it ([`nested`]). `None` for a key
+/// that is no constant.
+pub fn nested_key(ctx: &Context, key: ParamKey) -> Option<ParamKey> {
+    nested(ctx, key.value(ctx)?.clone()).ok()
+}
+
+/// The type `ty` as a list of types holds it ([`nested`]), closed or not.
+pub fn nested_type(ctx: &Context, ty: TypeHandle) -> ParamKey {
+    constant(ctx, TypeType::get(ctx).into(), PayloadValue::Type(ty))
 }
 
 /// Whether `value` names a parameter; of an elaborated value when `keyed`
 /// ([`is_elaborated_parametric`](crate::kgen::utils::is_elaborated_parametric)).
 pub fn is_symbolic(ctx: &Context, value: &PayloadValue, keyed: bool) -> bool {
-    let any = |values: &[PayloadValue]| values.iter().any(|value| is_symbolic(ctx, value, keyed));
-    match value {
-        PayloadValue::Pointer { memory, .. } => match memory {
-            PayloadMemory::Dangling => false,
-            PayloadMemory::Slots(cells) => cells.iter().any(|cell| match cell {
-                PayloadCell::Written(value) => is_symbolic(ctx, value, keyed),
-                PayloadCell::Empty => false,
-            }),
-        },
-        PayloadValue::StoreToMem(values)
-        | PayloadValue::Tuple(values)
-        | PayloadValue::List(values) => any(values),
-        PayloadValue::Struct { fields, .. } => fields
-            .iter()
-            .any(|field| is_symbolic(ctx, &field.value, keyed)),
+    let symbolic = |key: ParamKey| {
+        key.value(ctx)
+            .is_none_or(|value| is_symbolic(ctx, value, keyed))
+    };
+    let own = match value {
         PayloadValue::Type(ty) => parametric_in(ctx, *ty, keyed),
-        PayloadValue::PopArray { element, elements } => {
-            parametric_in(ctx, *element, keyed) || any(elements)
+        PayloadValue::PopArray { element, .. } => parametric_in(ctx, *element, keyed),
+        PayloadValue::Variant { alternatives, .. } => {
+            alternatives.iter().any(|ty| parametric_in(ctx, *ty, keyed))
         }
-        PayloadValue::Variant {
-            alternatives,
-            payload,
-            ..
-        } => alternatives.iter().any(|ty| parametric_in(ctx, *ty, keyed)) || any(payload),
         PayloadValue::FuncSymbol { arguments, .. } => arguments
             .iter()
             .any(|argument| is_parametric_argument(ctx, argument, keyed)),
         _ => false,
-    }
+    };
+    own || value.held().into_iter().any(symbolic)
 }
 
 /// `value` as a diagnostic spells it.

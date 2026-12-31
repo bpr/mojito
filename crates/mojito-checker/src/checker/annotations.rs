@@ -126,7 +126,9 @@ impl Checker<'_> {
             return Some(dtype);
         }
         if self.lookup_tparam(name).is_none()
-            && let Some(dtype) = self.module_value(name).and_then(dtype_value)
+            && let Some(dtype) = self
+                .module_value(name)
+                .and_then(|value| dtype_value(self.ctx, value))
         {
             return self.dtype_key(dtype).ok();
         }
@@ -166,7 +168,7 @@ impl Checker<'_> {
                 self.value_type(value)
                     .is_some_and(|ty| ty.is_dtype(self.ctx))
             },
-            |value| dtype_value(value).is_some(),
+            |value| dtype_value(self.ctx, value).is_some(),
         )
     }
 

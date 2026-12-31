@@ -16,7 +16,7 @@ use super::operator::{closed_value, domain_name, machine_type, map_polynomial, n
 use super::param_op::ParamOp;
 use super::polynomial::{Polynomial, ZeroTerms};
 use super::value::{
-    PayloadValue, PayloadValueField, constant, constant_of, spelled_value, typed_constant,
+    PayloadValue, PayloadValueField, constant, constant_of, nested, spelled_value, typed_constant,
 };
 use super::{ParamKey, order, spelled_param};
 use crate::kgen::attr_interfaces::OperationAttr;
@@ -80,7 +80,7 @@ pub fn field(
                 .iter()
                 .find(|field| field.name == name)
                 .ok_or_else(|| missing(owner.clone()))
-                .and_then(|field| constant_of(ctx, field.value.clone()));
+                .map(|field| field.value);
         }
         Some(value) => {
             return Err(ParamError::TypeMismatch {
@@ -252,7 +252,7 @@ pub fn frozen(ctx: &Context, key: ParamKey) -> Option<PayloadValue> {
                 .or_else(|| frozen(ctx, field.value))?;
             Some(PayloadValueField {
                 name: field.name.clone(),
-                value,
+                value: nested(ctx, value).ok()?,
             })
         })
         .collect::<Option<_>>()?;

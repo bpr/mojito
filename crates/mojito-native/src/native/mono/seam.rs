@@ -623,12 +623,12 @@ impl Specializer<'_> {
         iteration: &Bindings,
     ) -> Result<Closed<NamedValue<Constant>>, MonoError> {
         self.closing(|this| {
-            let Some(mut value) = k.closed(ctx).cloned() else {
+            let Some(value) = k.closed(ctx) else {
                 return Ok(this.named_value(k.clone(), Vec::new(), None));
             };
             let typed = |value| ParamKey::constant(ctx, k.value.ty(ctx), value);
             if let (Some((_, instance)), PayloadValue::FuncSymbol { symbol, arguments }) =
-                (k.function(ctx), &value)
+                (k.function(ctx), value)
             {
                 let mut target = if instance {
                     let site = (symbol.as_str(), arguments.as_slice());
@@ -648,8 +648,8 @@ impl Specializer<'_> {
                 });
                 return Ok(this.named_value(named.into(), vec![symbol], Some(callable)));
             }
-            this.name_value_symbols(ctx, owner, &mut value)?;
-            let symbols = value.func_symbols().into_iter().map(str::to_string);
+            let value = this.name_value_symbols(ctx, owner, value)?;
+            let symbols = value.func_symbols(ctx).into_iter().map(str::to_string);
             let symbols = symbols.collect();
             let named = Constant {
                 value: ConstantAttr::Param(typed(value)),
@@ -923,7 +923,7 @@ impl Specializer<'_> {
             Closed::Value(None) => return Ok(Closed::Value(None)),
             Closed::Blocked(blocker) => return Ok(Closed::Blocked(blocker)),
         };
-        gather::mask_lanes(&mask)
+        gather::mask_lanes(ctx, &mask)
             .map(|lanes| Closed::Value(Some(lanes)))
             .map_err(|message| self.instantiation_failure(template, message))
     }
@@ -952,12 +952,16 @@ impl Specializer<'_> {
         else {
             return Ok(None);
         };
-        if !names
+        let names: Option<Vec<_>> = names
             .iter()
-            .all(|name| matches!(name, PayloadValue::Str(_)))
-        {
+            .map(|name| {
+                name.value(ctx)
+                    .filter(|name| matches!(name, PayloadValue::Str(_)))
+            })
+            .collect();
+        let Some(names) = names else {
             return Ok(None);
-        }
+        };
         let array = LangItem::Array.linked();
         let mut initializer = None;
         for candidate in self.functions.declared(format!("{array}.__init__")) {

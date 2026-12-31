@@ -32,7 +32,7 @@ use crate::pop::enums::{
 };
 use crate::reflected_names::unqualified_type_name;
 use crate::registered_context;
-use crate::samples::{self, applied, binder, held, int, length_of, origin, plain, read};
+use crate::samples::{self, applied, binder, held, int, length_of, nested, origin, plain, read};
 use crate::types::PayloadDtype;
 
 fn text(ctx: &Context, key: ParamKey) -> String {
@@ -118,8 +118,8 @@ fn held_constants_show_their_source() {
         let Some(value) = sample.node.value(ctx) else {
             continue;
         };
-        let list = PayloadValue::Tuple(vec![value.clone()]);
-        let nested = PayloadValue::StoreToMem(vec![list]);
+        let list = PayloadValue::Tuple(nested(ctx, [value.clone()]));
+        let nested = PayloadValue::StoreToMem(nested(ctx, [list])[0]);
         let nested = constant(ctx, kgen::TypeType::get(ctx).into(), nested);
         let argument = PayloadTyArg::Val(sample.node);
         let [argument, nested] = [argument, PayloadTyArg::Val(nested)]
@@ -422,7 +422,7 @@ fn a_vector_and_a_pack_show_their_arguments() {
         }
     }
     let types = [int_type, named_types::bool(ctx)].map(PayloadValue::Type);
-    let list = PayloadTyArg::Val(held(ctx, PayloadValue::Tuple(types.to_vec())));
+    let list = PayloadTyArg::Val(held(ctx, PayloadValue::Tuple(nested(ctx, types))));
     let visible = || PayloadTyArg::Val(type_list(ctx));
     let third = held(ctx, PayloadValue::PopFloatLiteral("1/3".to_string()));
     let float_literal = LangItem::FloatLiteral.linked();

@@ -17,6 +17,7 @@ use mojito_common::literal::{FloatLiteral, IntLiteral};
 use mojito_common::token::Span;
 
 use crate::display::source;
+use crate::kgen::param::ParamKey;
 use crate::kgen::param::domain::{dtype_value, known, vector};
 use crate::kgen::param::lane::CtLane;
 use crate::kgen::param::value::{PayloadLane, PayloadValue, float_literal, int_literal};
@@ -112,10 +113,11 @@ pub fn type_call_head(
 /// spelling: frozen memory, which a backend writes, a type, a trait, a
 /// function, or a collection holding one.
 pub fn value_expr(ctx: &Context, value: &PayloadValue, span: Span) -> Option<Expr> {
-    let each = |values: &[PayloadValue]| {
+    let held = |key: ParamKey| value_expr(ctx, key.value(ctx)?, span);
+    let each = |values: &[ParamKey]| {
         values
             .iter()
-            .map(|value| value_expr(ctx, value, span))
+            .map(|value| held(*value))
             .collect::<Option<Vec<_>>>()
     };
     let expr = |kind: ExprKind| Expr::new(kind, span);
@@ -169,7 +171,7 @@ pub fn value_expr(ctx: &Context, value: &PayloadValue, span: Span) -> Option<Exp
             if isa::<IndexType>(ctx, *element)
                 && elements
                     .iter()
-                    .all(|value| matches!(value, PayloadValue::Index(_))) =>
+                    .all(|value| matches!(value.value(ctx), Some(PayloadValue::Index(_)))) =>
         {
             let count = elements.len();
             attribute(&format!(
@@ -192,14 +194,14 @@ pub fn value_expr(ctx: &Context, value: &PayloadValue, span: Span) -> Option<Exp
             let slots = [dtype_expr(dtype.0, span), width].map(ParamArg::Value);
             call(LangItem::Simd.name(), slots.into(), lanes)
         }
-        PayloadValue::Struct { .. } if let Some(dtype) = dtype_value(value) => {
+        PayloadValue::Struct { .. } if let Some(dtype) = dtype_value(ctx, value) => {
             dtype_expr(dtype, span)
         }
         // The fieldwise construction.
         PayloadValue::Struct { name, fields } => {
             let fields = fields
                 .iter()
-                .map(|field| value_expr(ctx, &field.value, span))
+                .map(|field| held(field.value))
                 .collect::<Option<Vec<_>>>()?;
             call(name, Vec::new(), fields)
         }
@@ -239,6 +241,7 @@ mod tests {
     use crate::kgen::param::domain::dtype_constant;
     use crate::kgen::param::value::{PayloadValueField, constant};
     use crate::lit::application::simd;
+    use crate::samples::{held, nested};
     use crate::{named_types, registered_context};
 
     const SPAN: Span = (0, 0);
@@ -307,7 +310,7 @@ mod tests {
         let text = Expr::new(ExprKind::Str("ab".to_string()), SPAN);
         for (value, expected) in [
             (PayloadValue::Int(-2), int(-2)),
-            (dtype_constant(Dtype::Float32), float32()),
+            (dtype_constant(ctx, Dtype::Float32), float32()),
             (
                 PayloadValue::KgenString("ab".to_string()),
                 member(text.clone(), "value"),
@@ -322,7 +325,7 @@ mod tests {
             (
                 PayloadValue::PopArray {
                     element: IndexType::get(ctx).into(),
-                    elements: vec![PayloadValue::Index(1), PayloadValue::Index(2)],
+                    elements: nested(ctx, [1, 2].map(PayloadValue::Index)),
                 },
                 member(
                     named("__mlir_attr", SPAN),
@@ -334,7 +337,7 @@ mod tests {
                     name: "Point".to_string(),
                     fields: vec![PayloadValueField {
                         name: "x".to_string(),
-                        value: PayloadValue::Str("ab".to_string()),
+                        value: held(ctx, PayloadValue::Str("ab".to_string())),
                     }],
                 },
                 Expr::new(
@@ -352,6 +355,6 @@ mod tests {
         }
         let ty = PayloadValue::Type(named_types::int(ctx));
         assert_eq!(spelled(&ty), None);
-        assert_eq!(spelled(&PayloadValue::Tuple(vec![ty])), None);
+        assert_eq!(spelled(&PayloadValue::Tuple(nested(ctx, [ty]))), None);
     }
 }

@@ -64,7 +64,7 @@ fn reference(ctx: &Context, origin: ParamKey, slot: OriginMutSlot) -> TypeHandle
 
 fn types_value(ctx: &Context) -> PayloadValue {
     let types = [named_types::int(ctx), named_types::bool(ctx)];
-    PayloadValue::Tuple(types.map(PayloadValue::Type).to_vec())
+    PayloadValue::Tuple(nested(ctx, types.map(PayloadValue::Type)))
 }
 
 #[test]
@@ -98,7 +98,7 @@ fn samples_are_replaced() {
     let ctx = &ctx;
     let int_type = named_types::int(ctx);
     let any: TypeHandle = TypeType::get(ctx).into();
-    let ints = PayloadValue::Tuple(vec![PayloadValue::Int(1), PayloadValue::Int(2)]);
+    let ints = PayloadValue::Tuple(vec![int(ctx, 1), int(ctx, 2)]);
     let closed = bound(&[
         (("f", 0), int(ctx, 1)),
         (("f", 1), int(ctx, 3)),
@@ -223,12 +223,12 @@ fn a_bound_value_is_typed_by_its_parameter() {
         PayloadValue::Bool(true),
         PayloadValue::Str("a".to_string()),
         PayloadValue::KgenString("a".to_string()),
-        domain::dtype_constant(Dtype::Int8),
-        domain::length_constant(4),
+        domain::dtype_constant(ctx, Dtype::Int8),
+        domain::length_constant(ctx, 4),
         lane,
         types_value(ctx),
-        PayloadValue::Tuple(vec![literal("1"), literal("2")]),
-        PayloadValue::List(vec![PayloadValue::Int(1)]),
+        PayloadValue::Tuple(nested(ctx, [literal("1"), literal("2")])),
+        PayloadValue::List(vec![int(ctx, 1)]),
         PayloadValue::Type(int_type),
         PayloadValue::Trait(vec!["Copyable".to_string()]),
         PayloadValue::FuncSymbol {
@@ -444,7 +444,7 @@ fn only_a_taken_arm_is_replaced() {
     let ctx = &registered_context();
     let n = param(ctx, "g", 66, "n", named_types::int(ctx));
     let b = param(ctx, "g", 67, "b", named_types::bool(ctx));
-    let flags = PayloadValue::Tuple([true, false].map(PayloadValue::Bool).to_vec());
+    let flags = PayloadValue::Tuple(nested(ctx, [true, false].map(PayloadValue::Bool)));
     let element = ParamListGetAttr::get(ctx, held(ctx, flags), n, None, None).expect("an element");
     let within = infix(ctx, InfixOp::Lt, n, int(ctx, 2));
     let past = infix(ctx, InfixOp::Ge, n, int(ctx, 2));

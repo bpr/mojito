@@ -530,8 +530,9 @@ pub struct Execution {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Binding {
     pub name: String,
-    /// The constant. A type or a parameter it names is of the run's own
-    /// context, which does not outlive the run, so only `text` reads one.
+    /// The constant. A type or a parameter it names, and a value it holds, is
+    /// of the run's own context, which does not outlive the run, so only `text`
+    /// reads one.
     pub value: PayloadValue,
     /// The constant as a diagnostic spells it.
     pub text: String,

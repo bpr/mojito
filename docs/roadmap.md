@@ -1494,17 +1494,6 @@ has an attribute class for each. The track takes the kinds a family at a time.
 - An entry that adds or removes a class raises the artifact's and the package's
   version, since both spell each class by its name.
 
-- [ ] **R3791 A constant's children are nested values, not parameter
-  expressions**
-
-  Slice W7.22g of `docs/pliron-backend-pivot-plan.md`.
-  - A `PayloadValue::Struct`, `Tuple`, `List`, `PopArray`, or `Variant` holds
-    `PayloadValue`s, where upstream's aggregates hold typed attributes.
-  - Hold `ParamKey`s. No class changes.
-  - Done when no `PayloadValue` holds another and no program's output changes.
-  - Depends on nothing.
-  - Model: Opus, Planned.
-
 - [ ] **R3792 A scalar constant is one variant of `PayloadValue`**
 
   Slice W7.22h of `docs/pliron-backend-pivot-plan.md`.
@@ -1513,7 +1502,7 @@ has an attribute class for each. The track takes the kinds a family at a time.
   - A builtin attribute takes the interface, as upstream's
     `injectAttrInterfaces` gives it.
   - Done when the variants are gone and no program's output changes.
-  - Depends on R3791 (W7.22g).
+  - Depends on nothing.
   - Model: Opus, Planned.
 
 - [ ] **R3793 A literal, string, or target constant is one variant of
@@ -1532,6 +1521,8 @@ has an attribute class for each. The track takes the kinds a family at a time.
   - Probe: `Struct`, `Tuple`, `List`, `PopArray`, and `Variant`.
   - Probe: a `Tuple` that is a constant parameter list is `ParamListAttr`, which
     holds a list only when an element of it is no constant (R3786).
+  - Probe: `ParamNodeAttr`'s verifier refuses a constant that holds what is no
+    constant. Each class takes that rule over for its own children.
   - Done when the variants are gone and no program's output changes.
   - Depends on R3793 (W7.22i), R3074 (an aggregate is typed as its struct).
   - Model: Opus, Planned.
@@ -1549,6 +1540,8 @@ has an attribute class for each. The track takes the kinds a family at a time.
   - The order of a commutative operator's operands is Mojito's own numbering of
     the classes (`ParameterAttr::rank`). Adopt upstream's
     `ParameterAttr::compare` (`KGENAttrInterfaces.cpp`).
+  - Probe: `ParameterReplacer` rebuilds a held constant through its value
+    (`Replacing::nested`), where upstream replaces any attribute one way.
   - Done when `PayloadValue`, `PayloadNode`, `ParamPayload`, and `ParamNodeAttr`
     are gone and no program's output changes.
   - Depends on R3794 (W7.22j), R3073 (each such constant carries its type).
@@ -16155,6 +16148,8 @@ follow-ups the landed producer stages filed come last.
     where the pin runs it. The function bound to `f` has no generator type
     for the bracket to bind. `comptime g = f[Int]` stops alike, and
     `f[Int](1)` runs.
+  - Probe: a pointer, stored reference, or function symbol that an aggregate
+    holds is a constant of its own, typed `mojito.infer` too.
   - Depends on nothing.
   - Model: Opus, Not Planned.
 
@@ -16176,6 +16171,10 @@ follow-ups the landed producer stages filed come last.
   - Probe: `mojito.comptime_list`, a compile-time list's shape while it
     materializes, is the same gap. No elaborated body of the corpus and
     no std package register holds one.
+  - Probe: a constant that an aggregate holds is typed by its own value
+    (`value::nested`), where upstream keeps the type it was given. A type in a
+    list bound by a trait is typed `kgen.type`, a generic struct's value by its
+    bare name, and a lane of a folded struct as its `SIMD`, not its `!kgen.simd`.
   - Depends on nothing.
   - Model: Opus, Not Planned.
 

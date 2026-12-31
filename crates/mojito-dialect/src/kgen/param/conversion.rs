@@ -18,7 +18,8 @@ use super::error::ParamError;
 use super::lane::CtLane;
 use super::scalar::{cast_lanes, host_scalar, vector as lanes_of};
 use super::value::{
-    PayloadValue, constant, constant_of, is_symbolic, spelled_value, type_of, typed_constant,
+    PayloadValue, constant, constant_of, is_symbolic, nested, spelled_value, type_of,
+    typed_constant,
 };
 use super::{ParamKey, order};
 use crate::kgen::types::{
@@ -42,7 +43,9 @@ pub fn constant_as(
     // `Float64`'s as the host scalar.
     let symbols = dyn_cast::<ParamListType>(ctx, ty).is_some_and(|list| is_function(ctx, list.0))
         && matches!(value, PayloadValue::Tuple(values)
-            if values.iter().all(|value| matches!(value, PayloadValue::FuncSymbol { .. })));
+        if values.iter().all(|value| {
+            matches!(value.value(ctx), Some(PayloadValue::FuncSymbol { .. }))
+        }));
     if symbols {
         return Ok(constant(ctx, ty, value.clone()));
     }
@@ -99,19 +102,22 @@ pub fn materialized(ctx: &Context, value: &PayloadValue, ty: TypeHandle) -> Opti
     use PayloadValue as Value;
     let vector = vector(ctx, ty).and_then(|vector| known(ctx, &vector));
     let literal = literal_slot(ctx, ty).map(|(kind, _)| kind);
-    let each = |values: &[Value], element: TypeHandle| {
+    let held = |value: ParamKey, ty: TypeHandle| {
+        nested(ctx, materialized(ctx, value.value(ctx)?, ty)?).ok()
+    };
+    let each = |values: &[ParamKey], element: TypeHandle| {
         values
             .iter()
-            .map(|value| materialized(ctx, value, element))
+            .map(|value| held(*value, element))
             .collect::<Option<Vec<_>>>()
     };
-    let paired = |values: &[Value], types: &[TypeHandle]| {
+    let paired = |values: &[ParamKey], types: &[TypeHandle]| {
         (values.len() == types.len())
             .then(|| {
                 values
                     .iter()
                     .zip(types)
-                    .map(|(value, ty)| materialized(ctx, value, *ty))
+                    .map(|(value, ty)| held(*value, *ty))
                     .collect::<Option<Vec<_>>>()
             })
             .flatten()
@@ -171,10 +177,10 @@ pub fn materialized(ctx: &Context, value: &PayloadValue, ty: TypeHandle) -> Opti
         Value::Generator { .. } => isa::<GeneratorType>(ctx, ty) && !is_function(ctx, ty),
         Value::FuncSymbol { .. } => is_function(ctx, ty),
         Value::Tuple(values) => {
-            let held = dyn_cast::<LiteralStructType>(ctx, ty)
+            let types = dyn_cast::<LiteralStructType>(ctx, ty)
                 .map(|held| held.0.clone())
                 .or_else(|| arguments_of(ctx, ty, LangItem::Tuple));
-            return match held {
+            return match types {
                 Some(types) => paired(values, &types),
                 None => each(values, dyn_cast::<ParamListType>(ctx, ty)?.0),
             }

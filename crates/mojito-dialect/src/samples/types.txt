@@ -1,6 +1,6 @@
 # Types of every kind, each slot both known and symbolic where it has both.
 
-!Int = lit.struct <"SIMD" [Val(mojito.param <lit.struct <"DType" []> | Constant(Struct<"DType" ["_mlir_value": Dtype(int)]>)>), Val(mojito.param <lit.struct <"SIMDLength" []> | Constant(Struct<"SIMDLength" ["_mlir_value": Index(1)]>)>)]>
+!Int = lit.struct <"SIMD" [Val(mojito.param <lit.struct <"DType" []> | Constant(Struct<"DType" ["_mlir_value": mojito.param <kgen.dtype  | Constant(Dtype(int))>]>)>), Val(mojito.param <lit.struct <"SIMDLength" []> | Constant(Struct<"SIMDLength" ["_mlir_value": mojito.param <mojito.index  | Constant(Index(1))>]>)>)]>
 !Bool = lit.struct <"Bool" []>
 !T = kgen.param <Binder<<"g", 0, "T"> ["Copyable", "Movable"]; ; >>
 
@@ -13,7 +13,7 @@ kgen.generator <[], kgen.func <builtin.function <(!Int) -> (!Int)>, <[Unspelled]
 kgen.param <Binder<<"g", 1, "F"> ["Copyable", "Movable"]; kgen.func <builtin.function <(!Int) -> (!Int)>, <[Unspelled], <false, false>, <0, Default>>, <[<"x", PosOrKw, NotVararg, Absent>] {}>>; <"g", 2, "Tr">>> // F
 kgen.param <Assoc<!T, "Element" []>> // T.Element
 kgen.param <Assoc<!T, "IteratorType" [Val(kgen.param_decl_ref <"f", 3, "mut"> : !Bool), Origin<mojito.self_origin  : lit.origin <Expr(kgen.param_decl_ref <"f", 3, "mut"> : !Bool)>>]>> // T.IteratorType[mut, origin_of(self)]
-kgen.param <Expr(kgen.param_list_get <mojito.param <mojito.meta_tuple <(kgen.type , kgen.type )> | Constant(Tuple[Type(!Int), Type(!Bool)])>, kgen.param_decl_ref <"f", 0, "n"> : !Int> : kgen.type )> // type_sequence[Int, Bool][n]
+kgen.param <Expr(kgen.param_list_get <mojito.param <mojito.meta_tuple <(kgen.type , kgen.type )> | Constant(Tuple[mojito.param <kgen.type  | Constant(Type(!Int))>, mojito.param <kgen.type  | Constant(Type(!Bool))>])>, kgen.param_decl_ref <"f", 0, "n"> : !Int> : kgen.type )> // type_sequence[Int, Bool][n]
 kgen.param <SelfType> // Self
 !Int // Int
 lit.struct <"P" [Ty(!T), Val(kgen.param_decl_ref <"f", 0, "n"> : !Int), Origin<lit.origin_field <lit.static_origin  : lit.origin <Known(false)>, "__constants__"> : lit.origin <Known(false)>>, Origin<lit.origin_set [lit.origin_field <lit.static_origin  : lit.origin <Known(false)>, "__constants__"> : lit.origin <Known(false)>] : lit.origin_set >]> // P[T, n]

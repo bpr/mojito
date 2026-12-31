@@ -30,7 +30,7 @@ use mojito_dialect::kgen::param::struct_value::{apply, struct_value};
 use mojito_dialect::kgen::param::target::{KgenTarget, current_target};
 use mojito_dialect::kgen::param::type_attrs::{BindParamsAttr, GetWitnessAttr};
 use mojito_dialect::kgen::param::type_value::{as_type, open_type, reflection_of, resolve};
-use mojito_dialect::kgen::param::value::{PayloadTarget, constant_of, typed_constant};
+use mojito_dialect::kgen::param::value::{PayloadTarget, constant_of, nested_key, typed_constant};
 use mojito_dialect::kgen::param::{self, PayloadBinder, list, operator, proposition};
 use mojito_dialect::kgen::parameter_evaluator::ParameterEvaluator;
 use mojito_dialect::kgen::pog::{ArgDefaultPayload, DeclExtra, PogDefault};
@@ -2706,7 +2706,9 @@ impl Checker<'_> {
         };
         let natural = self.aggregate_type(value)?;
         let element = |index: usize, ty: AstType| {
-            let element = &elements[index];
+            let Some(element) = elements[index].value(self.ctx) else {
+                return Ok(None);
+            };
             self.aggregate_application(element, ty).map_or_else(
                 || Ok(self.applied_closed(element, ty)),
                 |applied| applied.map(Some),
@@ -3548,7 +3550,8 @@ impl Checker<'_> {
     /// elements' types, or the `Array` of a list's, each literal at its
     /// default materialization, as the display it was given types.
     fn aggregate_type(&self, value: &PayloadValue) -> Option<AstType> {
-        let element = |value: &PayloadValue| {
+        let element = |value: &ParamKey| {
+            let value = value.value(self.ctx)?;
             self.aggregate_type(value).or_else(|| {
                 self.constant_value_ty(value, AstType::none(self.ctx))
                     .map(|ty| ty.default_literal(self.ctx))
@@ -3711,9 +3714,7 @@ impl Checker<'_> {
         for (slot, argument) in arguments.iter().enumerate() {
             let id = super::annotations::builtin_body_binder(&function.owner, slot, "").id;
             // A `ref` slot's body reads the referent its reference holds.
-            let Ok(argument) = referent(self.ctx, *argument) else {
-                return BuiltinFold::Unbound;
-            };
+            let argument = referent(self.ctx, *argument);
             bindings.set_decl_binding(&id.owner, id.slot as u64, argument);
         }
         let applied = instance.and_then(|instance| instance.dyn_cast::<StructType>(self.ctx));
@@ -3938,7 +3939,7 @@ impl Checker<'_> {
                             .iter()
                             .map(|value| {
                                 let value = self.applied_value(value.as_key()?, element)?;
-                                self.constant(value).cloned()
+                                nested_key(self.ctx, value)
                             })
                             .collect::<Option<Vec<_>>>()?;
                         constant_of(self.ctx, PayloadValue::Tuple(values)).ok()?
@@ -6970,9 +6971,9 @@ fn constraint_is_closed(ctx: &Context, constraint: ConstraintKey) -> bool {
 fn value_is_closed(ctx: &Context, value: &PayloadValue) -> bool {
     match value {
         PayloadValue::Type(ty) => !AstType(*ty).is_symbolic(ctx),
-        PayloadValue::Tuple(elements) => {
-            (elements.iter()).all(|element| value_is_closed(ctx, element))
-        }
+        PayloadValue::Tuple(elements) => elements.iter().all(|element| {
+            (element.value(ctx)).is_some_and(|element| value_is_closed(ctx, element))
+        }),
         _ => true,
     }
 }
@@ -7641,13 +7642,17 @@ fn index_array_attribute(
             _ => return None,
         }
     };
+    let index: TypeHandle = IndexType::get(ctx).into();
     let elements = body.strip_prefix("#pop.array<")?.strip_suffix('>')?.trim();
     let indices = if elements.is_empty() {
         Vec::new()
     } else {
         elements
             .split(',')
-            .map(|element| element.trim().parse().ok().map(PayloadValue::Index))
+            .map(|element| {
+                let element = PayloadValue::Index(element.trim().parse().ok()?);
+                Some(ParamKey::constant(ctx, index, element))
+            })
             .collect::<Option<Vec<_>>>()?
     };
     if u64::try_from(indices.len()).ok() != Some(size) {
@@ -7661,7 +7666,7 @@ fn index_array_attribute(
         }));
     }
     let value = PayloadValue::PopArray {
-        element: IndexType::get(ctx).into(),
+        element: index,
         elements: indices,
     };
     Some(Ok((value, ty)))

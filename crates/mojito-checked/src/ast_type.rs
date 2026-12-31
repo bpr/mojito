@@ -559,7 +559,7 @@ impl AstType {
             .find(|family| names(&applied.symbol, family))?;
         match applied.args.as_slice() {
             [PayloadTyArg::Val(dtype)] => {
-                domain::dtype_value(dtype.value(ctx)?).map(|dtype| (family, dtype))
+                domain::dtype_value(ctx, dtype.value(ctx)?).map(|dtype| (family, dtype))
             }
             _ => None,
         }

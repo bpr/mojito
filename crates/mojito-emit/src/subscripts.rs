@@ -753,7 +753,7 @@ fn index_parameter(
     match argument {
         Some(key) => match key.value(ctx) {
             None => IndexParameter::Solved(Some(key)),
-            Some(value) if value.is_parameter_attribute() && !literal_index => {
+            Some(value) if value.is_parameter_attribute(ctx) && !literal_index => {
                 IndexParameter::Solved((!is_symbolic(ctx, value, false)).then_some(key))
             }
             Some(_) => IndexParameter::Rebuilt,

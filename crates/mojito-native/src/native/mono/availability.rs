@@ -540,5 +540,5 @@ fn compared(ctx: &Context, op: InfixOp, left: &PayloadTyArg, right: &PayloadTyAr
         return Some(false);
     };
     let (left, right) = (*left, *right);
-    scalar::compare(op, left.value(ctx)?, right.value(ctx)?).ok()
+    scalar::compare(ctx, op, left.value(ctx)?, right.value(ctx)?).ok()
 }

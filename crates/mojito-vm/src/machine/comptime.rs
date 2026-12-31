@@ -24,11 +24,12 @@ use mojito_ast::ast::{ArgConvention, Dtype};
 use mojito_ast::lang_items::LangItem;
 use mojito_dialect::call_bindings::entry_value;
 use mojito_dialect::display::source;
+use mojito_dialect::kgen::param::ParamKey;
 use mojito_dialect::kgen::param::domain::{is_function, is_string, is_struct, literal_slot};
 use mojito_dialect::kgen::param::lane::CtLane;
 use mojito_dialect::kgen::param::order::same_type;
 use mojito_dialect::kgen::param::value::{
-    PayloadCell, PayloadLane, PayloadMemory, PayloadValue, PayloadValueField,
+    PayloadCell, PayloadLane, PayloadMemory, PayloadValue, PayloadValueField, nested,
 };
 use mojito_dialect::kgen::types::{DTypeType, NoneType, StringType, VariantType};
 use mojito_dialect::layout::{DeclaredFields, LayoutCx, StructFieldIndex};
@@ -314,7 +315,7 @@ impl VmBackend {
                 return Ok(Bound::Bytes(self.realize(&image(arg, ty)?, loaded)?));
             }
             (Binding::Address, PayloadValue::StoreToMem(referent))
-                if let [referent] = referent.as_slice() =>
+                if let Some(referent) = referent.value(ctx) =>
             {
                 let held = dyn_cast::<RefType>(ctx, ty).map(|reference| reference.referent);
                 (referent, held.unwrap_or(ty))
@@ -445,6 +446,18 @@ impl Freezer<'_> {
         self.structure(bytes, init, name)
     }
 
+    /// [`Self::freeze`], as the constant an aggregate, a variant, or frozen
+    /// memory holds.
+    fn nested(
+        &mut self,
+        bytes: &[u8],
+        init: &[bool],
+        ty: TypeHandle,
+    ) -> Result<ParamKey, RuntimeError> {
+        let value = self.freeze(bytes, init, ty)?;
+        nested(self.values.ctx, value).map_err(unsupported)
+    }
+
     /// The text of the `!kgen.string` whose descriptor `bytes` hold.
     fn string(&self, bytes: &[u8]) -> Result<PayloadValue, RuntimeError> {
         let (data, len) = (word(&bytes[..8]), word(&bytes[8..16]));
@@ -503,7 +516,7 @@ impl Freezer<'_> {
         } else {
             let size = self.size(alternative)?;
             let at = layout.payload_offset as usize;
-            vec![self.freeze(&bytes[at..at + size], &init[at..at + size], alternative)?]
+            vec![self.nested(&bytes[at..at + size], &init[at..at + size], alternative)?]
         };
         Ok(PayloadValue::Variant {
             alternatives,
@@ -524,7 +537,7 @@ impl Freezer<'_> {
         let elements = (0..count)
             .map(|index| {
                 let at = index * stride;
-                self.freeze(&bytes[at..at + stride], &init[at..at + stride], element)
+                self.nested(&bytes[at..at + stride], &init[at..at + stride], element)
             })
             .collect::<Result<_, _>>()?;
         Ok(PayloadValue::PopArray { element, elements })
@@ -567,14 +580,14 @@ impl Freezer<'_> {
         bytes: &[u8],
         init: &[bool],
         types: &[TypeHandle],
-    ) -> Result<Vec<PayloadValue>, RuntimeError> {
+    ) -> Result<Vec<ParamKey>, RuntimeError> {
         let offsets = self.offsets(types)?;
         types
             .iter()
             .zip(offsets)
             .map(|(ty, at)| {
                 let size = self.size(*ty)?;
-                self.freeze(&bytes[at..at + size], &init[at..at + size], *ty)
+                self.nested(&bytes[at..at + size], &init[at..at + size], *ty)
             })
             .collect()
     }
@@ -591,8 +604,8 @@ impl Freezer<'_> {
         }
         let size = self.size(ty)?;
         let held = self.engine.memory.read_held(address, size)?;
-        let referent = self.freeze(&held.bytes, &held.init, ty)?;
-        Ok(PayloadValue::StoreToMem(vec![referent]))
+        let referent = self.nested(&held.bytes, &held.init, ty)?;
+        Ok(PayloadValue::StoreToMem(referent))
     }
 
     /// The frozen pointer to `element`s at `address`: its allocation's
@@ -673,7 +686,7 @@ impl Freezer<'_> {
             .map(|index| {
                 let range = index * stride..(index + 1) * stride;
                 if held.init[range.clone()].iter().any(|init| *init) {
-                    self.freeze(&held.bytes[range.clone()], &held.init[range], element)
+                    self.nested(&held.bytes[range.clone()], &held.init[range], element)
                         .map(PayloadCell::Written)
                 } else {
                     Ok(PayloadCell::Empty)

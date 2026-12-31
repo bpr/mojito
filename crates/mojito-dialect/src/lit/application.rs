@@ -170,7 +170,7 @@ pub fn address_space_key(ctx: &Context, space: &PayloadAddressSpace) -> ParamKey
     match space {
         PayloadAddressSpace::Known(known) => {
             let ty = named_types::address_space(ctx);
-            constant(ctx, ty, address_space_constant(*known))
+            constant(ctx, ty, address_space_constant(ctx, *known))
         }
         PayloadAddressSpace::Expr(space) => *space,
     }
@@ -184,7 +184,7 @@ pub fn dtype_slot(ctx: &Context, dtype: ParamKey) -> Result<SimdDtypeSlot, Param
         found,
     };
     match dtype.value(ctx) {
-        Some(value) => dtype_of_value(value)
+        Some(value) => dtype_of_value(ctx, value)
             .map(|dtype| SimdDtypeSlot::Known(PayloadDtype(dtype)))
             .ok_or_else(|| mismatch(spelled_value(ctx, value))),
         None => Ok(SimdDtypeSlot::Expr(dtype)),
@@ -338,12 +338,16 @@ fn pointer_at(
 
 /// The `DType` value `dtype` is.
 fn known_dtype(ctx: &Context, dtype: Dtype) -> ParamKey {
-    constant(ctx, named_types::dtype(ctx), dtype_constant(dtype))
+    constant(ctx, named_types::dtype(ctx), dtype_constant(ctx, dtype))
 }
 
 /// The `SIMDLength` value of `lanes` lanes.
 fn known_length(ctx: &Context, lanes: i64) -> ParamKey {
-    constant(ctx, named_types::simd_length(ctx), length_constant(lanes))
+    constant(
+        ctx,
+        named_types::simd_length(ctx),
+        length_constant(ctx, lanes),
+    )
 }
 
 #[cfg(test)]

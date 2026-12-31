@@ -1649,7 +1649,7 @@ impl Checker<'_> {
         if !arguments
             .iter()
             .filter_map(|argument| argument.as_constant(self.ctx))
-            .any(|value| dtype_value(value).is_some())
+            .any(|value| dtype_value(self.ctx, value).is_some())
         {
             return;
         }
@@ -1661,10 +1661,10 @@ impl Checker<'_> {
                     mojito_ast::ast::ParamArg::Named { .. } => continue,
                 },
             };
-            if self
-                .fold_ct_expr(expression)
-                .is_ok_and(|value| self.constant(value).and_then(dtype_value).is_some())
-            {
+            if self.fold_ct_expr(expression).is_ok_and(|value| {
+                self.constant(value)
+                    .is_some_and(|value| dtype_value(self.ctx, value).is_some())
+            }) {
                 // Its value was solved already; inference only records how
                 // it lowers.
                 let _ = self.infer(expression);
