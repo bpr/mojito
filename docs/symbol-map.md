@@ -1480,7 +1480,7 @@ annotation site—must be returned as diagnostics, never encoded with `expect`,
   `lit.trait`. A list of types is typed by its trait too: a type pack's
   declaration and `Checker::type_pack_reference` (`constraints.rs`), from a use
   of it, type its list alike, `domain::is_type_list` asks for any list of types,
-  and `list::list_at` types an open list of plain types by the slot it binds.
+  and `list::list_at` types a list of plain types by the slot it binds.
   `Checker::param_list_argument_error` (`type_resolution.rs`) words a raw-list
   argument a closed slot rejects. `denoted_typed_type` / `typed_denotation`
   keep it for `resolve_param_arg`, which judges such an argument by
@@ -1799,9 +1799,7 @@ annotation site—must be returned as diagnostics, never encoded with `expect`,
   (`ast_type::TableParam`). A tuple or list display is its
   literal constructor's application (`display_application`,
   `checker/comptime_validation.rs`, at its contextual type or its natural one,
-  then the slot's `@implicit` conversion; `aggregate_application` rebuilds a
-  module display constant's raw list the same way), both through
-  `literal_application`, which selects the literal constructor
+  then the slot's `@implicit` conversion) through `literal_application`, which selects the literal constructor
   (`literal_constructor`, `collector_constructor`) and binds a refined literal
   initializer's own parameters (`Array`'s `__literal_size__`) where its `out
   self` meets the display's type (`Checker::refined_self_binding`,
@@ -2433,9 +2431,10 @@ program to `kgen.generator` ops. `src/emission.rs` is the driver's side of it
   `kgen::param::operator::closed_value` is the constant a closed operator is.
   The other nodes have constructors of their own.
   `kgen::param::list::{select, list_at, elements, known_types, listed,
-  selection, type_list, value_list, rebound_list}` and the `get` of each list
+  selection, type_list, type_list_at, type_list_like, value_list, rebound_list}` and the `get` of each list
   class (`kgen/param/list.rs`, `mojito/param.rs`) build a parameter list and
-  what reads one, `{lane_count, length_of_lanes, array_size}` a vector's length and an
+  what reads one, `ParamListAttr::{constant, of_types}` a constant list, whose
+  elements all have the list's type (`mojito/param.rs` verifies it), `{lane_count, length_of_lanes, array_size}` a vector's length and an
   array's size,
   `kgen::param::proposition::{identical, conforms, trivial}` the propositions,
   `kgen::param::type_value::{type_shape, reflect, type_member}` a type and what

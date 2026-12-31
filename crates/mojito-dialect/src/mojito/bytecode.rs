@@ -12,10 +12,10 @@ use super::param::{
 };
 use super::string::StringAttr;
 use super::{
-    ComptimeListType, Conditions, FnDeclAttr, IndexType, InferType, MetaListType, MetaTupleType,
-    OptionalName, PayloadAssociatedParameter, PayloadAssociatedType, PayloadAssociatedValue,
-    PayloadDestructor, PayloadMember, PayloadProvidedDefault, RuntimePackType, StructDeclAttr,
-    TraitDeclAttr, TraitFnAttr, VariadicPackType,
+    Conditions, FnDeclAttr, IndexType, InferType, OptionalName, PayloadAssociatedParameter,
+    PayloadAssociatedType, PayloadAssociatedValue, PayloadDestructor, PayloadMember,
+    PayloadProvidedDefault, RuntimePackType, StructDeclAttr, TraitDeclAttr, TraitFnAttr,
+    VariadicPackType,
 };
 use crate::bytecode::{Bytecode, Reader, Writer, bytecode, expressions, types};
 use crate::kgen::param::ParamPayload;
@@ -25,9 +25,6 @@ types! {
     1 IndexType {},
     2 RuntimePackType { 0: elements },
     3 VariadicPackType { 0: element },
-    4 ComptimeListType { 0: element },
-    5 MetaTupleType { 0: elements },
-    6 MetaListType { 0: elements },
 }
 
 expressions! {

@@ -644,10 +644,7 @@ pub fn known_space(ctx: &Context, space: &PayloadAddressSpace) -> Option<u32> {
 /// binds one: the types of a pack still open among them.
 pub(crate) fn is_list_argument(ctx: &Context, argument: &PayloadTyArg) -> bool {
     match argument {
-        PayloadTyArg::Val(key) => match key.value(ctx) {
-            Some(value) => matches!(value, PayloadValue::Tuple(_)),
-            None => isa::<kgen::ParamListType>(ctx, key.ty(ctx)),
-        },
+        PayloadTyArg::Val(key) => isa::<kgen::ParamListType>(ctx, key.ty(ctx)),
         PayloadTyArg::Ty(ty) => is_spread(ctx, *ty) || isa::<mojito::RuntimePackType>(ctx, *ty),
         PayloadTyArg::Origin(_) => false,
     }
@@ -742,8 +739,6 @@ impl Display for Source<'_, TypeHandle> {
             write_applied(f, printer, "$pack", &elements.0)
         } else if let Some(element) = dyn_cast::<mojito::VariadicPackType>(ctx, ty) {
             write!(f, "$variadic[{}]", show(element.0))
-        } else if let Some(element) = dyn_cast::<mojito::ComptimeListType>(ctx, ty) {
-            write!(f, "<comptime-list[{}]>", show(element.0))
         } else if let Some(element) = dyn_cast::<kgen::ParamListType>(ctx, ty) {
             write!(f, "KGENParamList[{}]", show(element.0))
         } else if let Some(traits) = dyn_cast::<lit::TraitType>(ctx, ty) {
@@ -769,19 +764,10 @@ impl Display for Source<'_, ParameterType> {
         let (printer, ParameterType(ty)) = (self.printer, self.part);
         let ctx = printer.ctx;
         let show = |ty: TypeHandle| printer.source(ParameterType(ty));
-        let applied = |f: &mut Formatter<'_>, name: &str, members: &[TypeHandle]| {
-            write!(f, "{name}[")?;
-            write_list(f, members.iter().map(|member| show(*member)))?;
-            f.write_str("]")
-        };
         if isa::<kgen::TypeType>(ctx, ty) {
             f.write_str("Type")
         } else if let Some(list) = dyn_cast::<kgen::ParamListType>(ctx, ty) {
             write!(f, "ParamList[{}]", show(list.0))
-        } else if let Some(members) = dyn_cast::<mojito::MetaTupleType>(ctx, ty) {
-            applied(f, "ComptimeTuple", &members.0)
-        } else if let Some(members) = dyn_cast::<mojito::MetaListType>(ctx, ty) {
-            applied(f, "ComptimeList", &members.0)
         } else {
             write!(f, "{}", printer.source(ty))
         }
@@ -923,7 +909,6 @@ impl Display for Source<'_, Held> {
         };
         match value {
             PayloadValue::Tuple(values) => delimited(f, "(", values, ")"),
-            PayloadValue::List(values) => delimited(f, "[", values, "]"),
             PayloadValue::PopArray { elements, .. } => delimited(f, "#pop.array<", elements, ">"),
             PayloadValue::StoreToMem(referent) => {
                 write!(f, "store_to_mem({})", printer.source(Held(*referent)))

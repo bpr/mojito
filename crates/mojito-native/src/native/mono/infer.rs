@@ -8,8 +8,7 @@ use mojito_dialect::call_contract::CalleeResults;
 use mojito_dialect::kgen::declared_params::{DeclaredParams, holds_place, is_removed};
 use mojito_dialect::kgen::module::Callee;
 use mojito_dialect::kgen::param::domain::declared_struct;
-use mojito_dialect::kgen::param::list::{elements, known_types};
-use mojito_dialect::kgen::param::value::nested_key;
+use mojito_dialect::kgen::param::list::{elements, known_types, value_list};
 use mojito_dialect::kgen::pog::DeclExtra;
 use mojito_dialect::kgen::types::{ParamListType, ParamType, ParamTypeBody, PointerType};
 use mojito_dialect::kgen::utils::is_elaborated_parametric;
@@ -429,12 +428,13 @@ impl Specializer<'_> {
         let evaluated = |key: ParamKey| evaluator::evaluate(ctx, key, &self.enclosing).ok();
         let value = evaluated(list).or_else(|| {
             let closed = self.closed_value(ctx, list)?;
+            let declared = dyn_cast::<ParamListType>(ctx, closed.ty(ctx))?.0;
             let elements = elements(ctx, closed, None)
                 .ok()??
                 .into_iter()
-                .map(|element| nested_key(ctx, evaluated(element)?))
+                .map(evaluated)
                 .collect::<Option<Vec<_>>>()?;
-            nested(ctx, PayloadValue::Tuple(elements)).ok()
+            value_list(ctx, elements, declared).ok()
         })?;
         elaborated_constant(ctx, value)
     }

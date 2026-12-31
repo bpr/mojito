@@ -50,10 +50,10 @@ fn a_cast_borrows_the_type() {
         panic!("one type argument");
     };
     let bounds = dyn_cast::<lit::types::TraitType>(ctx, *argument).expect("a trait");
-    let nested = mojito::ComptimeListType::get(ctx, outer).into();
+    let nested = mojito::VariadicPackType::get(ctx, outer).into();
     assert_eq!(bounds.0, ["Copyable"]);
     assert_eq!(held.symbol, "P");
-    assert!(isa::<mojito::ComptimeListType>(ctx, nested));
+    assert!(isa::<mojito::VariadicPackType>(ctx, nested));
     assert!(!isa::<lit::types::StructType>(ctx, nested));
     assert!(dyn_cast::<lit::types::TraitType>(ctx, outer).is_none());
 }

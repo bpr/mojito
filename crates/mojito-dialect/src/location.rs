@@ -44,8 +44,8 @@ use mojito_common::token::{SourceSpan, Span};
 use crate::kgen::param::ParamKey;
 use crate::kgen::param::value::{PayloadValue, constant};
 use crate::kgen::pog::OptionalNumber;
-use crate::kgen::types::StringType;
-use crate::mojito::{IndexType, MetaTupleType, SpanAttr, UniquedLocAttr};
+use crate::kgen::types::{StringType, StructType as LiteralStructType};
+use crate::mojito::{IndexType, SpanAttr, UniquedLocAttr};
 
 /// The file a site in a compile-time application reports, upstream's
 /// answer in a parameter context, beside its zero line and column.
@@ -92,7 +92,7 @@ impl SourcePoint {
             ParamKey::index(ctx, self.column),
             ParamKey::kgen_string(ctx, self.file),
         ];
-        let ty = MetaTupleType::get(ctx, vec![index, index, string]).into();
+        let ty = LiteralStructType::get(ctx, vec![index, index, string]).into();
         constant(ctx, ty, PayloadValue::Tuple(values))
     }
 }

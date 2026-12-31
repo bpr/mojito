@@ -34,7 +34,7 @@ builtin.module @main
         lit.alias_decl () [] [paramDecl: kgen.param_decl <<"Bool", 3, "__unsafe_is_trivially_deinitable"> : lit.struct <"Bool" []>>, value: kgen.simd <true : lit.struct <"Bool" []>>]: <() -> ()>;
         lit.alias_decl () [] [paramDecl: kgen.param_decl <<"Bool", 4, "__unsafe_is_trivially_movable"> : lit.struct <"Bool" []>>, value: kgen.simd <true : lit.struct <"Bool" []>>]: <() -> ()>;
         lit.alias_decl () [] [paramDecl: kgen.param_decl <<"Bool", 5, "_enum_is_exhaustive"> : lit.struct <"Bool" []>>, value: kgen.simd <true : lit.struct <"Bool" []>>]: <() -> ()>;
-        lit.alias_decl () [] [paramDecl: kgen.param_decl <<"Bool", 6, "_sum_case_names"> : mojito.meta_tuple <(kgen.string , kgen.string )>>, value: mojito.param <mojito.meta_tuple <(kgen.string , kgen.string )> | Constant(Tuple[mojito.string <"False" : kgen.string >, mojito.string <"True" : kgen.string >])>]: <() -> ()>;
+        lit.alias_decl () [] [paramDecl: kgen.param_decl <<"Bool", 6, "_sum_case_names"> : kgen.param_list <kgen.string >>, value: mojito.param <kgen.param_list <kgen.string > | Constant(Tuple[mojito.string <"False" : kgen.string >, mojito.string <"True" : kgen.string >])>]: <() -> ()>;
         kgen.conformance () [] [traitSymbol: builtin.string "Copyable", constraint: mojito.conditions <[Bool(true)]>]: <() -> ()>
         {
           ^block8v1():

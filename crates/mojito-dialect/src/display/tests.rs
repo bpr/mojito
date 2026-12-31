@@ -423,8 +423,7 @@ fn a_vector_and_a_pack_show_their_arguments() {
             }
         }
     }
-    let types = [int_type, named_types::bool(ctx)].map(PayloadValue::Type);
-    let list = PayloadTyArg::Val(held(ctx, PayloadValue::Tuple(nested(ctx, types))));
+    let list = PayloadTyArg::type_list(ctx, &[int_type, named_types::bool(ctx)]);
     let visible = || PayloadTyArg::Val(type_list(ctx));
     let third = FloatLiteralAttr::get(ctx, FloatLiteral::parse_exact("1/3").expect("a rational"));
     let float_literal = LangItem::FloatLiteral.linked();

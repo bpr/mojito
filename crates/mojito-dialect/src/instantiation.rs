@@ -38,7 +38,7 @@ use crate::kgen::param::boolean::{bool_constant, read_binder};
 use crate::kgen::param::conversion::constant_as;
 use crate::kgen::param::domain::{BoolDomain, LiteralKind, is_function, literal_slot, spelled};
 use crate::kgen::param::error::ParamError;
-use crate::kgen::param::list::{known_types, type_list};
+use crate::kgen::param::list::{known_types, type_list_like};
 use crate::kgen::param::value::{PayloadValue, self_typed};
 use crate::kgen::param::{ParamKey, PayloadBinder, spelled_param};
 use crate::kgen::parameter_evaluator::{ParameterEvaluator, parameter_references, spread_list};
@@ -422,9 +422,10 @@ impl<'d> Instantiation<'d> {
             // that pack.
             (DeclExtra::Type { .. }, argument) if param.is_variadic() => {
                 let (list, forwarded) = match argument {
-                    PayloadTyArg::Val(list) => {
-                        (type_list(ctx, &known_types(ctx, *list, None)?), None)
-                    }
+                    PayloadTyArg::Val(list) => (
+                        type_list_like(ctx, &known_types(ctx, *list, None)?, *list),
+                        None,
+                    ),
                     PayloadTyArg::Ty(pack) => (spread_list(ctx, *pack)?, named_binder(ctx, *pack)),
                     PayloadTyArg::Origin(_) => return None,
                 };
@@ -726,7 +727,7 @@ fn owner_arguments(
             .into_iter()
             .map(|element| default_literal(ctx, element))
             .collect();
-        *first = PayloadTyArg::Val(type_list(ctx, &materialized));
+        *first = PayloadTyArg::Val(type_list_like(ctx, &materialized, *list));
     }
     // The pack's visible parameter is declared over the list it holds, which
     // the struct's own parameter names, so its value is typed by itself.

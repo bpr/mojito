@@ -7,7 +7,7 @@ use mojito_symbol::symbol::TypeKey;
 
 use super::*;
 use crate::kgen::func::{FnEffects, FuncSignature};
-use crate::kgen::param::PayloadNode;
+use crate::kgen::param::attrs::ParamListAttr;
 use crate::kgen::param::binder::ParamRef;
 use crate::kgen::param::constants::DeferredAttr;
 use crate::kgen::param::struct_value::apply;
@@ -96,10 +96,8 @@ fn parameters_are_named() {
             args: vec![PayloadTyArg::Val(sample.node)],
         };
         let member = PayloadTyArg::Ty(ParamType::get(ctx, body).into());
-        let list = nested_key(ctx, sample.node).map(|value| {
-            let node = PayloadNode::Constant(PayloadValue::Tuple(vec![value]));
-            PayloadTyArg::Val(samples::stored(ctx, sample.node.ty(ctx), node))
-        });
+        let list = nested_key(ctx, sample.node)
+            .map(|value| PayloadTyArg::Val(ParamListAttr::constant(ctx, &[value], value.ty(ctx))));
         for argument in [PayloadTyArg::Val(sample.node), member]
             .into_iter()
             .chain(list)

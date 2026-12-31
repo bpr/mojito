@@ -14,8 +14,8 @@ ParamList[Type]: int None, bool None, type false, vector false, literal false
 ParamList[Int]: int None, bool None, type false, vector false, literal false
 Type: int None, bool None, type true, vector false, literal false
 Type: int None, bool None, type true, vector false, literal false
-ComptimeTuple[Int, Int]: int None, bool None, type false, vector false, literal false
-ComptimeTuple[Type, Type]: int None, bool None, type false, vector false, literal false
+Tuple[Int, Int]: int None, bool None, type false, vector false, literal false
+ParamList[Type]: int None, bool None, type false, vector false, literal false
 UInt: int Some(UInt), bool None, type false, vector true, literal false
 SIMD[DType.float32, 4]: int None, bool None, type false, vector true, literal false
 Scalar[dt]: int None, bool None, type false, vector true, literal false
@@ -39,12 +39,12 @@ L shares a kind with L
 IntLiteral[2] shares a kind with IntLiteral[2]
 FloatLiteral[2.5] shares a kind with FloatLiteral[2.5]
 StringLiteral["a"] shares a kind with StringLiteral["a"]
-KGENParamList[__TypeOfAllTypes] shares a kind with KGENParamList[__TypeOfAllTypes]
+KGENParamList[__TypeOfAllTypes] shares a kind with KGENParamList[__TypeOfAllTypes]; KGENParamList[__TypeOfAllTypes]
 KGENParamList[Int] shares a kind with KGENParamList[Int]
 __TypeOfAllTypes shares a kind with __TypeOfAllTypes; __TypeOfAllTypes; __TypeOfAllTypes; Copyable
 __TypeOfAllTypes shares a kind with __TypeOfAllTypes; __TypeOfAllTypes; __TypeOfAllTypes; Copyable
-mojito.meta_tuple <(lit.struct <"SIMD" [Val(mojito.param <lit.struct <"DType" []> | Constant(Struct<"DType" ["_mlir_value": kgen.dtype_constant <int>]>)>), Val(mojito.param <lit.struct <"SIMDLength" []> | Constant(Struct<"SIMDLength" ["_mlir_value": mojito.integer <1: index>]>)>)]>, lit.struct <"SIMD" [Val(mojito.param <lit.struct <"DType" []> | Constant(Struct<"DType" ["_mlir_value": kgen.dtype_constant <int>]>)>), Val(mojito.param <lit.struct <"SIMDLength" []> | Constant(Struct<"SIMDLength" ["_mlir_value": mojito.integer <1: index>]>)>)]>)> shares a kind with mojito.meta_tuple <(lit.struct <"SIMD" [Val(mojito.param <lit.struct <"DType" []> | Constant(Struct<"DType" ["_mlir_value": kgen.dtype_constant <int>]>)>), Val(mojito.param <lit.struct <"SIMDLength" []> | Constant(Struct<"SIMDLength" ["_mlir_value": mojito.integer <1: index>]>)>)]>, lit.struct <"SIMD" [Val(mojito.param <lit.struct <"DType" []> | Constant(Struct<"DType" ["_mlir_value": kgen.dtype_constant <int>]>)>), Val(mojito.param <lit.struct <"SIMDLength" []> | Constant(Struct<"SIMDLength" ["_mlir_value": mojito.integer <1: index>]>)>)]>)>
-mojito.meta_tuple <(kgen.type , kgen.type )> shares a kind with mojito.meta_tuple <(kgen.type , kgen.type )>
+Tuple[Int, Int] shares a kind with Tuple[Int, Int]
+KGENParamList[__TypeOfAllTypes] shares a kind with KGENParamList[__TypeOfAllTypes]; KGENParamList[__TypeOfAllTypes]
 UInt shares a kind with UInt; UInt
 SIMD[DType.float32, 4] shares a kind with SIMD[DType.float32, 4]; SIMD[DType.float32, 4]
 Scalar[dt] shares a kind with Scalar[dt]

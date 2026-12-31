@@ -66,8 +66,8 @@ use crate::kgen::ops::{GeneratorOp, Signature};
 use crate::kgen::param::attrs::{ParamIndexRefAttr, ParamListTabulateAttr, UnknownAttr};
 use crate::kgen::param::binder::{COMPTIME_FOR_OWNER, ParamId};
 use crate::kgen::param::domain::{
-    holds_value, is_list_of, is_trait_metatype, is_type, is_type_list, is_unresolved_struct,
-    same_kind, spelled, vector,
+    holds_value, is_trait_metatype, is_type, is_type_list, is_unresolved_struct, same_kind,
+    spelled, vector,
 };
 use crate::kgen::param::order::same_type;
 use crate::kgen::param::type_attrs::GetWitnessAttr;
@@ -1066,7 +1066,7 @@ impl<'a> ParameterCollector<'a> {
     fn value(&mut self, value: ParamKey) -> Held {
         match value.value(self.ctx) {
             Some(PayloadValue::Type(ty)) => self.ty(*ty),
-            Some(PayloadValue::Tuple(values) | PayloadValue::List(values)) => {
+            Some(PayloadValue::Tuple(values)) => {
                 (values.iter()).try_for_each(|value| self.value_argument(*value, None))
             }
             Some(PayloadValue::FuncSymbol { symbol, arguments }) => {
@@ -1110,7 +1110,6 @@ impl<'a> ParameterCollector<'a> {
         let fits = |expected: &TypeHandle| {
             same_kind(ctx, ty, *expected)
                 || (is_trait_metatype(ctx, ty) && is_trait_metatype(ctx, *expected))
-                || is_list_of(ctx, ty, *expected)
         };
         if !accepted.iter().any(fits) {
             return Err(format!(

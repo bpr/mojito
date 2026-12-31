@@ -21,8 +21,8 @@ use pliron::utils::table::HMap;
 use super::param::boolean::{cond, truth};
 use super::param::conversion::{bool_at, constant_as};
 use super::param::domain::{
-    holds_value, is_function, is_list_of, is_type, is_unresolved_struct, literal_slot, same_kind,
-    spelled, typed_by_binder,
+    holds_value, is_function, is_type, is_unresolved_struct, literal_slot, same_kind, spelled,
+    typed_by_binder,
 };
 use super::param::generator::generator_converts;
 use super::param::list::{elements, list_at};
@@ -33,6 +33,7 @@ use super::param::{ParamKey, PayloadBinder, order, spelled_param};
 use super::parameter_evaluation_context::{CallEvaluation, Evaluation, refolded};
 use super::parameter_replacer::{ParameterReplacer, Replaced, Replacing, ScopedBinder};
 use super::types::{GeneratorType, ParamListType, ParamType, ParamTypeBody, TypeType};
+use super::utils::is_parametric;
 use crate::conformance::trait_set;
 use crate::kgen::param::attrs::{ParamDeclRefAttr, ParamIndexRefAttr};
 use crate::kgen::param::binder::{ParamId, signature_depth, signature_owner};
@@ -720,7 +721,16 @@ fn typed(
     };
     let found = value.ty(ctx);
     if converts(ctx, found, declared) {
-        return Ok(value);
+        // A list is one of the declared trait's types, or of the declared
+        // instance's values.
+        let list = value.is_constant(ctx)
+            && isa::<ParamListType>(ctx, declared)
+            && !is_parametric(ctx, declared);
+        return Ok(if list {
+            value.retyped(ctx, declared)
+        } else {
+            value
+        });
     }
     Err(ParamError::TypeMismatch {
         operation: format!("binding of '{}'", spelled_param(ctx, key)),
@@ -737,7 +747,6 @@ fn converts(ctx: &Context, found: TypeHandle, declared: TypeHandle) -> bool {
         |ty| dyn_cast::<MetaType>(ctx, ty).is_some_and(|meta| isa::<TraitType>(ctx, meta.0));
     same_kind(ctx, found, declared)
         || is_unresolved_struct(ctx, found, declared)
-        || is_list_of(ctx, found, declared)
         || trait_metatype(found) && trait_metatype(declared)
         || generator_converts(ctx, found, declared)
 }

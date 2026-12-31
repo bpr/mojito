@@ -19,8 +19,8 @@ use mojito_common::literal::IntLiteral;
 
 use super::attrs::ParamOperatorAttr;
 use super::domain::{
-    IntDomain, held_vector, int_domain, is_list_of, is_numeric_literal, is_scalar, is_type_list,
-    spelled, storage, value_type,
+    IntDomain, held_vector, int_domain, is_numeric_literal, is_scalar, is_type_list, spelled,
+    storage, value_type,
 };
 use super::error::ParamError;
 use super::literal::literal_at;
@@ -548,17 +548,17 @@ fn floor_division(
 }
 
 /// `kgen.rebind` of `operand` to the type `ty`: the operand once it is a value
-/// of that type, as upstream's `simplifyRebind` folds it, and otherwise the
-/// node at that type. A closed mismatch stays a node too, for the instance
+/// of that type, as upstream's `simplifyRebind` folds it, a closed list of
+/// types retyped element by element, as its `UpcastAttr` folds one, and
+/// otherwise the node at that type. A closed mismatch stays a node too, for the instance
 /// closing it to judge.
 fn rebind(ctx: &Context, operand: ParamKey, ty: TypeHandle) -> ParamKey {
     let ty = value_type(ctx, ty);
-    // A closed list of types is a list of any trait's types.
-    let retyped_list = || {
-        operand.is_constant(ctx) && is_type_list(ctx, ty) && is_list_of(ctx, operand.ty(ctx), ty)
-    };
-    if order::same_type(ctx, operand.ty(ctx), ty) || retyped_list() {
+    if order::same_type(ctx, operand.ty(ctx), ty) {
         return operand;
+    }
+    if operand.is_constant(ctx) && is_type_list(ctx, ty) && is_type_list(ctx, operand.ty(ctx)) {
+        return operand.retyped(ctx, ty);
     }
     node(ctx, ty, ParamOp::Rebind, vec![operand])
 }

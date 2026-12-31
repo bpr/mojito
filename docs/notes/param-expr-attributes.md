@@ -416,7 +416,7 @@ re-homing, not a redesign. R3046 landed its attribute half in
 | `uniquer::Unique::new` | `Uniqued::new(ctx, payload)` on import, which saves the node as it is. |
 | raw construction | `ParamContext::decode`, the exporter's raw builder, as upstream's generated parser has one beside the canonicalizing builder; an exported operator must be a fixed point of `kgen::param::operator::rebuild`. |
 | `Ty` inside a payload | A `TypeHandle`: the type's upstream-named Pliron type (`crates/mojito-dialect/src/types.rs`), a callable's `kgen.func` or `kgen.generator` among them. |
-| `MetaTy` | `TypedAttrInterface::get_type`: `kgen.type`, `kgen.param_list`, a value domain's own type, or a `mojito` gap type for an aggregate (R3074), from `MetaTy::value`'s one canonical spelling. |
+| `MetaTy` | `TypedAttrInterface::get_type`: `kgen.type`, `kgen.param_list`, or a value domain's own type (R3074), from `MetaTy::value`'s one canonical spelling. |
 | `DependentType::Parameter` | The equivalent of `!kgen.param<expr>`, folded away when it becomes a type constant. |
 | `ParamConstraint` | A constraint attribute plus separate location/message metadata: `ConstraintKey`, whose algebra is `kgen::constraint` (R3776). |
 | ordering | `kgen::param::order`, the one walk of `param_expr::order` over keys and type handles. A fold asks its `same` whether two keys are one parameter, since a key is finer. |

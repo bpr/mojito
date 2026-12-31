@@ -234,10 +234,10 @@ W$mono$V$28$22q$5c$22$5c$5c$5cn$5c0$c3$a9$5cu$7b301$7d$22$29
 W$mono$V$281$2c$20false$29
 W$mono$TAssoc$Int$Element$V$281$2c$20false$29
 W$mono$V$28$281$2c$20false$29$29
-# [1, 2]
-W$mono$V$5b1$2c$202$5d
-W$mono$TAssoc$Int$Element$V$5b1$2c$202$5d
-W$mono$V$28$5b1$2c$202$5d$29
+# (1, 2)
+W$mono$V$281$2c$202$29
+W$mono$TAssoc$Int$Element$V$281$2c$202$29
+W$mono$V$28$281$2c$202$29$29
 # #kgen.dtype.constant<ui1> : !kgen.dtype
 W$mono$V$23kgen$2edtype$2econstant$3cui1$3e$20$3a$20$21kgen$2edtype
 W$mono$TAssoc$Int$Element$V$23kgen$2edtype$2econstant$3cui1$3e$20$3a$20$21kgen$2edtype
@@ -270,10 +270,10 @@ W$mono$V$28ptr$28$2d1$2c$20$5b1$2c$20$5f$5d$29$29
 W$mono$Vptr$280$2c$20dangling$29
 W$mono$TAssoc$Int$Element$Vptr$280$2c$20dangling$29
 W$mono$V$28ptr$280$2c$20dangling$29$29
-# [5]
-W$mono$Vstore$5fto$5fmem$28$5b5$5d$29
-W$mono$TAssoc$Int$Element$Vstore$5fto$5fmem$28$5b5$5d$29
-W$mono$V$28store$5fto$5fmem$28$5b5$5d$29$29
+# (5)
+W$mono$Vstore$5fto$5fmem$28$285$29$29
+W$mono$TAssoc$Int$Element$Vstore$5fto$5fmem$28$285$29$29
+W$mono$V$28store$5fto$5fmem$28$285$29$29$29
 # Int
 W$mono$VInt
 W$mono$TAssoc$Int$Element$VInt

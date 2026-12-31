@@ -9,8 +9,8 @@ Integer: True
 Simd: True
 None: None
 Constant: "q\"\\\n\0é\u{301}"
+Constant: (1, 2)
 Constant: (1, false)
-Constant: [1, 2]
 DTypeConstant: #kgen.dtype.constant<ui1> : !kgen.dtype
 Simd: [0.5, 1.0] : SIMD[DType.float32, 2]
 Integer: [7] : SIMD[DType.uint8, 1]
@@ -21,7 +21,7 @@ Constant: variant[0]
 Constant: variant[1](true)
 Constant: ptr(0, dangling)
 Constant: ptr(-1, [1, _])
-Constant: [5]
+Constant: (5)
 Constant: __mlir_type.i1
 Constant: __mlir_type.ui8
 Constant: __mlir_type.`!kgen.deferred`
@@ -78,7 +78,6 @@ Constant: P[T, n]
 Constant: Int
 Constant: Int
 Constant: Copyable
-Constant: <comptime-list[Int]>
 Constant: __mlir_type.index
 Constant: _
 Constant: $pack[Int, Bool]
@@ -174,6 +173,6 @@ Origin: ImmStaticOrigin.unsafe_mut_cast[m]()
 Origin: *[0,2]
 Origin: *[1,0]
 ParamList: (n, 1)
-Unsolved: _
 Unsolved: ?
+Unsolved: _
 Unsolved: ?

@@ -3,8 +3,9 @@
 #[allow(clippy::wildcard_imports, reason = "page of one split module")]
 use super::*;
 use mojito_dialect::kgen::constant::Constant;
+use mojito_dialect::kgen::param::attrs::ParamListAttr;
 use mojito_dialect::kgen::param::string::fold_data_to_str;
-use mojito_dialect::kgen::param::value::{nested, spelled_constant};
+use mojito_dialect::kgen::param::value::spelled_constant;
 
 impl Specializer<'_> {
     /// The text of a failed assertion's `message` at the instance, as upstream
@@ -46,6 +47,6 @@ fn message_text(ctx: &Context, value: ParamKey) -> Option<String> {
     if let Some(text) = value.as_text(ctx) {
         return Some(text.to_string());
     }
-    let rest = nested(ctx, PayloadValue::List(Vec::new())).ok()?;
+    let rest = ParamListAttr::constant(ctx, &[], value.ty(ctx));
     fold_data_to_str(ctx, value, rest).ok()
 }

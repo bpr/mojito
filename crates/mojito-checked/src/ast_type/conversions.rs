@@ -23,7 +23,6 @@ use mojito_dialect::lit::origin::{self, is_untracked};
 use mojito_dialect::lit::signature::PayloadEnvironment;
 use mojito_dialect::lit::types::{OriginSetType, RefPackType, RefType, StructType};
 use mojito_dialect::mangling;
-use mojito_dialect::mojito::ComptimeListType;
 use mojito_dialect::mojito::param::HoleAttr;
 use mojito_dialect::type_facts::{environment_coerces, same_space};
 use mojito_dialect::types::{PayloadDtype, PayloadTyArg, isa};
@@ -98,9 +97,6 @@ impl AstType {
                 names.collect::<Vec<_>>()
             };
             return named(&from) == named(&expected) && self.generator_converts(ctx, to);
-        }
-        if let Some((from, to)) = self.pair::<ComptimeListType>(ctx, to) {
-            return Self(from.0).coerces(ctx, Self(to.0));
         }
         if let Some((from, to)) = self.pair::<LiteralStructType>(ctx, to) {
             return elements_coerce(ctx, &from.0, &to.0);

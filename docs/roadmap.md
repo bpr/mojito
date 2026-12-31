@@ -30,7 +30,7 @@ landing, filing, or moving an entry edits that entry alone. The **Model:**
 bullet is an estimate, not a sort key. An entry marked *(standing)* is
 guidance kept in view, never scheduled.
 
-Next free ID: **R3856**.
+Next free ID: **R3857**.
 
 ## Ordered Work
 
@@ -1497,9 +1497,11 @@ has an attribute class for each. The track takes the kinds a family at a time.
 - [ ] **R3794 An aggregate constant is one variant of `PayloadValue`**
 
   Slice W7.22j of `docs/pliron-backend-pivot-plan.md`.
-  - Probe: `Struct`, `Tuple`, `List`, `PopArray`, and `Variant`.
-  - Probe: a `Tuple` that is a constant parameter list is `ParamListAttr`, which
-    holds a list only when an element of it is no constant (R3786).
+  - Probe: `Struct`, `Tuple`, `PopArray`, and `Variant`.
+  - Probe: a `Tuple` is a constant parameter list or the storage of a
+    `!kgen.struct`, and its type says which (R3074). The first is upstream's
+    `ParamListAttr`, which here holds a list only when an element of it is no
+    constant (R3786), and the second its `StructAttr`.
   - Probe: `ParamNodeAttr`'s verifier refuses a constant that holds what is no
     constant. Each class takes that rule over for its own children.
   - Probe: an `Int` or a `Bool` constant is lanes typed as the library's struct,
@@ -1509,12 +1511,16 @@ has an attribute class for each. The track takes the kinds a family at a time.
   - Probe: a `String` constant is its text at the type `String`
     (`mojito.string <"x" : String>`), where upstream has a `#lit.struct` of the
     `String`'s fields.
+  - Probe: a value inside a struct, an array, or a variant is typed by itself
+    (`value::nested`), where upstream keeps the type it was given. A generic
+    struct's value is typed by the struct's bare name, and a lane of a folded
+    struct as its `SIMD`, not its `!kgen.simd`.
   - Probe: an `IntLiteral`, a `FloatLiteral`, or a `StringLiteral` constant is a
     `Struct` of no field, and every reader of `Struct` asks
     `ParamKey::as_literal` first. The type holds the number or the text, as
     upstream's does.
   - Done when the variants are gone and no program's output changes.
-  - Depends on R3793 (W7.22i), R3074 (an aggregate is typed as its struct).
+  - Depends on R3793 (W7.22i), R3074 (a list has one element type).
   - Model: Opus, Planned.
 
 - [ ] **R3795 A type, function, or memory constant is one variant of
@@ -10056,7 +10062,7 @@ Track: `divergences`.
   `Copyable`, or `Movable` binder for any `L`, `String` and `List[Int]`
   items or an open `AnyType` pack included. Mojito proves each only where
   every item does.
-  - Cause: `MetaTupleType` is both the pin's `!kgen.struct` and the
+  - Cause: `kgen::types::StructType` is both the pin's `!kgen.struct` and the
     compiler-private `__RuntimeTuple` storage, whose copy Mojito derives
     from its items. `mojito_dialect::conformance::leaf_conforms` (the
     lifecycle arm) and `modeled_declares` (the register-passable arms) ask
@@ -16234,30 +16240,27 @@ follow-ups the landed producer stages filed come last.
   - Depends on nothing.
   - Model: Opus, Not Planned.
 
-- [ ] **R3074 A compile-time tuple or list is typed one meta-type per
-  element, not as its library struct**
+- [ ] **R3856 A list of types among a struct's arguments is typed by
+  `kgen.type`, not by its parameter's trait**
 
-  Upstream types a compile-time aggregate as its struct (`Tuple[*Ts]`,
-  `List[T]`), but `MetaTupleType` and the list's type keep one meta-type per
-  element, so their constant attributes are typed by the gap types
-  `mojito.meta_tuple` and `mojito.meta_list`
-  (`crates/mojito-dialect/src/mojito.rs`).
-  - Probe: `comptime xs = [1, 2]` is a list of two distinct
-    `IntLiteral` types, where upstream's value is a `List[Int]`.
-  - Probe: `ParamListConcatAttr::get` joins a constant list, typed by a
-    `MetaTupleType`, with a typed one, and two lists of types bound by
-    different traits. Upstream asks that the joined lists have one type.
-  - Probe: a `MetaTupleType` element may be `Type`, where `Tuple[*Ts]`
-    holds values only.
-  - Probe: `mojito.comptime_list`, a compile-time list's shape while it
-    materializes, is the same gap. No elaborated body of the corpus and
-    no std package register holds one.
-  - Probe: a constant that an aggregate holds is typed by its own value
-    (`value::nested`), where upstream keeps the type it was given. A type in a
-    list bound by a trait is typed `kgen.type`, a generic struct's value by its
-    bare name, and a lane of a folded struct as its `SIMD`, not its `!kgen.simd`.
+  Upstream types each argument by the parameter it binds, so the elements of a
+  `Tuple[Int, Bool]` are a `!kgen.param_list<Movable>`. Mojito types that list
+  `!kgen.param_list<!kgen.type>`, and by its trait only as a function's
+  argument.
+  - Cause: an application is built in several places, and none converts a
+    closed list to the type its struct declares. They are the checker's
+    `applied`, the replacer's `struct_type`, the elaborator's `closing.rs`,
+    and `variadic_list::pack_over`.
+  - A struct type is compared by its arguments, so one place that converts
+    splits one type into two. Tried in `pack_over` and `closing.rs` alone,
+    `Pair[(Int, Bool)]` no longer matched itself (`simd_shuffle.mojo`,
+    `pack_struct_pair.mojo`).
+  - Lever: convert in the one constructor, `lit::application::application`,
+    which needs the struct's declared parameters. Then `list::type_list` has
+    no caller that knows a trait.
+  - Found while landing R3074 (2026-12-31).
   - Depends on nothing.
-  - Model: Opus, Not Planned.
+  - Model: Opus, Planned.
 
 - [ ] **R3079 MIR's conditions are `Bool` values, not upstream's
   `!kgen.scalar<bool>`**

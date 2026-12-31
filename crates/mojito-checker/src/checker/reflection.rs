@@ -17,7 +17,6 @@ use mojito_dialect::kgen::param::ParamKey;
 use mojito_dialect::kgen::param::attrs::ParamListGetAttr;
 use mojito_dialect::kgen::param::error::ParamError;
 use mojito_dialect::kgen::param::list::{known_types, select};
-use mojito_dialect::kgen::param::struct_value::field as struct_field;
 use mojito_dialect::kgen::param::type_value::{
     ReflectionQuery, TypeNameForm, as_type, reflect, reflection_of, reflection_value,
 };
@@ -26,7 +25,6 @@ use mojito_dialect::kgen::param::value::{
 };
 use mojito_dialect::kgen::parameter_replacer::Replaced;
 use mojito_dialect::kgen::types::StringType;
-use mojito_dialect::library_names::LITERAL_VALUE_MEMBER;
 use mojito_dialect::lit::origin::static_at;
 use mojito_dialect::lit::types::{StructType, TraitType};
 use mojito_dialect::reflected_names::reflected_type_name;
@@ -788,10 +786,7 @@ impl Checker<'_> {
         list: ParamKey,
         index: ParamKey,
     ) -> Result<ParamKey, TypeError> {
-        let string = StringType::get(self.ctx).into();
-        let name = ParamListGetAttr::get(self.ctx, list, index, None, None)
-            .and_then(|element| struct_field(self.ctx, element, LITERAL_VALUE_MEMBER, string))
-            .map_err(param_error)?;
+        let name = ParamListGetAttr::get(self.ctx, list, index, None, None).map_err(param_error)?;
         self.static_string_of(name)
     }
 

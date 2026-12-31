@@ -105,7 +105,6 @@ pub enum KeyNode<F: KeyForm> {
 /// A type constructor whose key is its name and its element types.
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub enum TypeConstructor {
-    ComptimeList,
     ParamList,
     AnyStruct,
     Tuple,
@@ -316,7 +315,6 @@ pub(crate) fn hex_digest(bytes: &[u8]) -> String {
 impl TypeConstructor {
     const fn key(self) -> &'static str {
         match self {
-            Self::ComptimeList => "__ComptimeList",
             Self::ParamList => "__ParamList",
             Self::AnyStruct => "__AnyStruct",
             Self::Tuple => LangItem::Tuple.name(),

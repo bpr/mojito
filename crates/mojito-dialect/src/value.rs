@@ -12,7 +12,7 @@ use crate::kgen::param::ParamKey;
 use crate::kgen::param::domain::holds_value;
 use crate::kgen::param::value::{PayloadValue, nested, nested_key};
 use crate::kgen::types::StructType;
-use crate::mojito::{ComptimeListType, RuntimePackType, VariadicPackType};
+use crate::mojito::{RuntimePackType, VariadicPackType};
 use crate::type_facts::tuple_elements;
 use crate::types::{PayloadTyArg, isa};
 
@@ -32,7 +32,6 @@ pub enum IntrinsicSubscript {
     TupleStorage,
     /// Compiler-private homogeneous `*args` storage.
     VariadicStorage,
-    ComptimeList,
 }
 
 impl IntrinsicSubscript {
@@ -47,10 +46,8 @@ impl IntrinsicSubscript {
             || tuple_elements(ctx, ty).is_some();
         if storage {
             Some(Self::TupleStorage)
-        } else if isa::<VariadicPackType>(ctx, ty) {
-            Some(Self::VariadicStorage)
         } else {
-            isa::<ComptimeListType>(ctx, ty).then_some(Self::ComptimeList)
+            isa::<VariadicPackType>(ctx, ty).then_some(Self::VariadicStorage)
         }
     }
 }

@@ -687,11 +687,6 @@ pub const TYPE_CAPABILITIES: &[(&str, CapabilityStatus, &str)] = &[
         "width-1 scalar aliases; multi-lane values compute as LLVM fixed vectors (arithmetic, masked shifts, floor div/mod, comparisons, select, casts, to_bits, shuffle, extract, llvm.vector.reduce.and/or reductions) over lane-aligned aggregate storage with Bool lanes packed as bits; lane writes and formatting go lane-wise",
     ),
     (
-        "comptime_list",
-        CapabilityStatus::Unsupported,
-        "CTFE bridge; no runtime values",
-    ),
-    (
         "tuple",
         CapabilityStatus::Partial,
         "concrete element layouts only",

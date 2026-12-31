@@ -167,7 +167,6 @@ const NODES: usize = 65;
 const fn form_name(value: &PayloadValue) -> &'static str {
     match value {
         PayloadValue::Tuple(_) => "Tuple",
-        PayloadValue::List(_) => "List",
         PayloadValue::Struct { .. } => "Struct",
         PayloadValue::Variant { .. } => "Variant",
         PayloadValue::Pointer { .. } => "Pointer",
@@ -181,7 +180,7 @@ const fn form_name(value: &PayloadValue) -> &'static str {
     }
 }
 
-const FORMS: usize = 12;
+const FORMS: usize = 11;
 
 fn stable_hash(ctx: &Context, attr: &AttrObj) -> u64 {
     let mut state = FxHasher::default();

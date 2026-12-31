@@ -2152,7 +2152,7 @@ bound where a trait's list is declared is typed by that slot
 argument, and where a type argument's list is rebuilt; a raw-list argument whose
 closed slot trait it does not meet is upstream's "parameter 'p' has
 'KGENParamList[A]' type". Storage over an unbound
-pack is a list that spreads it (`MetaTupleType`, `VariantType`, or a
+pack is a list that spreads it (`!kgen.struct`, `VariantType`, or a
 `Tuple[...]` application whose one argument is the starred `ParamType`,
 `variadic_list::pack_spread`); a spread beside other arguments is rejected. A
 `TypeList` proposition over the pack is a `Bool` no instantiation has fixed,
@@ -4233,9 +4233,10 @@ bindings.
 
 Public collection types, including heterogeneous `Tuple[*Ts]`, cross the
 checked boundary as `StructType` with their concrete type arguments.
-`ComptimeListType` exists only while materializing `PayloadValue::List`;
-`MetaTupleType` is the compiler-private heterogeneous pack carrier and
-is never the type of a public tuple expression. `VariantType` is
+A compile-time parameter list is a `!kgen.param_list<T>`, whose elements all have the
+type `T`: the verifier refuses any other, and so do `ParamListAttr` and
+`ParamListConcatAttr`. `!kgen.struct` (`kgen::types::StructType`) is the
+compiler-private heterogeneous pack carrier and is never the type of a public tuple expression. `VariantType` is
 the compiler-private tagged-union storage of the bundled
 `__VariantStorage[*Ts]` field behind `std.utils.Variant` (gated on
 `bundled_stdlib_declaration`, never the type of a public expression); it
@@ -5479,7 +5480,7 @@ lays that collector out as a C struct of its elements, as the native backend doe
 homogeneous `*args: Tuple[...]` instead remains a nominal `List` whose repeated
 element type is the public nominal `Tuple`. This supports heterogeneous calls
 and pack length queries without confusing a public tuple with the private
-`MetaTupleType` carrier. Specialization infers literal
+`!kgen.struct` carrier. Specialization infers literal
 and directly constructed call-argument types, binds the pack's type tuple into
 the compile-time environment, and unrolls `args.__len__()`-driven loops.
 The check tests every inferred element against every declared pack bound at
@@ -5617,8 +5618,7 @@ protocol, with the iterator's source loans re-established on each binding. The
 remaining collection-specific checker rules (the interior-`element` attachment
 and the mapping snapshots) stay narrow until generic-bound origin derivation
 lands with mapping invalidation. The only method-free collection behavior in
-the VM is the explicitly CTFE-only `ComptimeList` bridge; the separate
-method-free tuple-shaped path is compiler-private runtime-pack storage, not a
+the VM is the tuple-shaped path of compiler-private runtime-pack storage, not a
 public collection.
 
 The public `Tuple` is an ordinary struct generator. `std/builtin/tuple.mojo`
@@ -6048,7 +6048,7 @@ final storage type.
 
 Dynamic `Index(Reg)` projections conservatively overlap every index. A
 `ConstIndex` is emitted only for an exact nonnegative literal selecting an
-element of compiler-private heterogeneous `MetaTupleType` storage. This gives
+element of compiler-private heterogeneous `!kgen.struct` storage. This gives
 each pack element a distinct ownership path without changing nominal collection
 subscript dispatch. A store to such an element is a store to that path: an
 `out self` initializer builds the storage one element at a time
@@ -10394,8 +10394,7 @@ check is skipped.
 
 An intrinsic's signature is checked on the result type LLVM translation sees,
 `TypeDeclInfo::translated_type` (R1547): a struct `register_field` answers is
-its field, as `LowerKGENToLLVM` unwraps it, and a `MetaTupleType` (upstream's
-`!kgen.struct<…>`, which the check resolves to tuple storage) is LLVM's literal
+its field, as `LowerKGENToLLVM` unwraps it, and a `!kgen.struct<…>` (which the check resolves to tuple storage) is LLVM's literal
 struct, never unwrapped. The elaborator asks it of an instance's template,
 since the instance struct is declared only once its body is discovered; the VM
 and Pliron ask the program's declarations. `kgen.struct.extract` lowers to

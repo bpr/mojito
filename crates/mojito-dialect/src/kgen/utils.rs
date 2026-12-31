@@ -27,7 +27,7 @@ use crate::kgen::param::attrs::ParamIndexRefAttr;
 use crate::kgen::param::binder::{signature_depth, signature_owner};
 use crate::lit::origin::{OriginMutCastAttr, union_operands};
 use crate::lit::types::{self as lit, MetaType, OriginMutSlot, OriginType, RefPackType, RefType};
-use crate::mojito::{ComptimeListType, InferType, RuntimePackType, VariadicPackType};
+use crate::mojito::{InferType, RuntimePackType, VariadicPackType};
 use crate::pop::memory::pointer_struct;
 use crate::pop::types::{ArraySizeSlot, ArrayType};
 use crate::types::{PayloadAddressSpace, PayloadTyArg, dyn_cast, isa};
@@ -170,14 +170,13 @@ pub fn positional_elements(ctx: &Context, ty: TypeHandle) -> Option<Vec<TypeHand
 }
 
 /// The types of the values a value of the unnamed aggregate `ty` holds: its
-/// [`positional_elements`], or an array's or a list's one element type.
+/// [`positional_elements`], or an array's or a collector's one element type.
 /// `None` for any other type.
 pub fn elements(ctx: &Context, ty: TypeHandle) -> Option<Vec<TypeHandle>> {
     positional_elements(ctx, ty).or_else(|| {
         let element = dyn_cast::<ArrayType>(ctx, ty)
             .map(|held| held.element)
-            .or_else(|| Some(dyn_cast::<VariadicPackType>(ctx, ty)?.0))
-            .or_else(|| Some(dyn_cast::<ComptimeListType>(ctx, ty)?.0))?;
+            .or_else(|| Some(dyn_cast::<VariadicPackType>(ctx, ty)?.0))?;
         Some(vec![element])
     })
 }
@@ -264,8 +263,6 @@ impl Parts {
             types(&held.0)
         } else if let Some(held) = dyn_cast::<VariantType>(ctx, ty) {
             types(&held.0)
-        } else if let Some(held) = dyn_cast::<ComptimeListType>(ctx, ty) {
-            types(&[held.0])
         } else if let Some(held) = dyn_cast::<VariadicPackType>(ctx, ty) {
             types(&[held.0])
         } else if let Some(held) = dyn_cast::<ParamListType>(ctx, ty) {

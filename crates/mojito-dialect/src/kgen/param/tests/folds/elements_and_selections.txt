@@ -130,7 +130,7 @@
 [0] at Movable = vs[0] : Int
 [0] at Int = vs[0] : Int
 
-# () : ComptimeTuple[]
+# () : ParamList[Int]
 [-1] = error: dependent type index -1 is negative
 [0] = error: dependent type index 0 is out of range for 0 element(s)
 [1] = error: dependent type index 1 is out of range for 0 element(s)
@@ -148,7 +148,7 @@
 [0] at Movable = error: dependent type index 0 is out of range for 0 element(s)
 [0] at Int = error: dependent type index 0 is out of range for 0 element(s)
 
-# (10, 20, 30) : ComptimeTuple[Int, Int, Int]
+# (10, 20, 30) : ParamList[Int]
 [-1] = error: parameter list index -1 is out of range for 3 element(s)
 [0] = 10 : Int
 [1] = 20 : Int
@@ -166,7 +166,7 @@
 [0] at Movable = 10 : Int
 [0] at Int = 10 : Int
 
-# (Int, Bool) : ComptimeTuple[Type, Type]
+# (Int, Bool) : ParamList[Type]
 [-1] = error: dependent type index -1 is negative
 [0] = Int : Type
 [1] = Bool : Type
@@ -184,59 +184,23 @@
 [0] at Movable = Int : Movable
 [0] at Int = Int : Int
 
-# (1, 2) : ComptimeTuple[IntLiteral[1], IntLiteral[2]]
+# (1, 1) : ParamList[IntLiteral[1]]
 [-1] = error: parameter list index -1 is out of range for 2 element(s)
 [0] = 1 : IntLiteral[1]
-[1] = 2 : IntLiteral[2]
+[1] = 1 : IntLiteral[1]
 [13] = error: parameter list index 13 is out of range for 2 element(s)
-[1u] = 2 : IntLiteral[2]
-[1] = 2 : IntLiteral[2]
-[1] = 2 : IntLiteral[2]
+[1u] = 1 : IntLiteral[1]
+[1] = 1 : IntLiteral[1]
+[1] = 1 : IntLiteral[1]
 [True] = error: parameter expression 'parameter list element' expects an Int parameter list index, found Bool
-[SIMDLength(1)] = 2 : IntLiteral[2]
-[n] = (1, 2)[n] : Int
-[$0.0] = (1, 2)[$0.0] : Int
-[w] = (1, 2)[w] : Int
+[SIMDLength(1)] = 1 : IntLiteral[1]
+[n] = (1, 1)[n] : IntLiteral[1]
+[$0.0] = (1, 1)[$0.0] : IntLiteral[1]
+[w] = (1, 1)[w] : IntLiteral[1]
 [0] at __TypeOfAllTypes = 1 : IntLiteral[1]
 [0] at Copyable = 1 : IntLiteral[1]
 [0] at Movable = 1 : IntLiteral[1]
 [0] at Int = 1 : IntLiteral[1]
-
-# (1, 5/2) : ComptimeTuple[IntLiteral[1], FloatLiteral[2.5]]
-[-1] = error: parameter list index -1 is out of range for 2 element(s)
-[0] = 1 : IntLiteral[1]
-[1] = 5/2 : FloatLiteral[2.5]
-[13] = error: parameter list index 13 is out of range for 2 element(s)
-[1u] = 5/2 : FloatLiteral[2.5]
-[1] = 5/2 : FloatLiteral[2.5]
-[1] = 5/2 : FloatLiteral[2.5]
-[True] = error: parameter expression 'parameter list element' expects a parameter list, found ComptimeTuple[IntLiteral[1], FloatLiteral[2.5]]
-[SIMDLength(1)] = 5/2 : FloatLiteral[2.5]
-[n] = error: parameter expression 'parameter list element' expects a parameter list, found ComptimeTuple[IntLiteral[1], FloatLiteral[2.5]]
-[$0.0] = error: parameter expression 'parameter list element' expects a parameter list, found ComptimeTuple[IntLiteral[1], FloatLiteral[2.5]]
-[w] = error: parameter expression 'parameter list element' expects a parameter list, found ComptimeTuple[IntLiteral[1], FloatLiteral[2.5]]
-[0] at __TypeOfAllTypes = 1 : IntLiteral[1]
-[0] at Copyable = 1 : IntLiteral[1]
-[0] at Movable = 1 : IntLiteral[1]
-[0] at Int = 1 : IntLiteral[1]
-
-# [1, 2] : ComptimeList[Int, Int]
-[-1] = error: parameter list index -1 is out of range for 2 element(s)
-[0] = 1 : Int
-[1] = 2 : Int
-[13] = error: parameter list index 13 is out of range for 2 element(s)
-[1u] = 2 : Int
-[1] = 2 : Int
-[1] = 2 : Int
-[True] = error: parameter expression 'parameter list element' expects an Int parameter list index, found Bool
-[SIMDLength(1)] = 2 : Int
-[n] = [1, 2][n] : Int
-[$0.0] = [1, 2][$0.0] : Int
-[w] = [1, 2][w] : Int
-[0] at __TypeOfAllTypes = 1 : Int
-[0] at Copyable = 1 : Int
-[0] at Movable = 1 : Int
-[0] at Int = 1 : Int
 
 # param_list.tabulate(n, [idx] 2 * $0.0) : ParamList[Int]
 [-1] = -2 : Int
@@ -256,7 +220,7 @@
 [0] at Movable = 0 : Int
 [0] at Int = 0 : Int
 
-# (0, 2, 4) : ComptimeTuple[Int, Int, Int]
+# (0, 2, 4) : ParamList[Int]
 [-1] = error: parameter list index -1 is out of range for 3 element(s)
 [0] = 0 : Int
 [1] = 2 : Int

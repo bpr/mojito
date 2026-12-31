@@ -14,6 +14,17 @@ to evolve under the `0.x` compatibility rules.
   (R3287). No behavior changes yet. The three slices R751 asked for are R3593
   to R3595.
 
+- A compile-time parameter list has one element type (R3074), as upstream's
+  `!kgen.param_list<T>` does, where a list of values was typed with one type for each
+  element. A constant list or tuple whose elements are not of its type is refused by the
+  verifier, and so is a join of two lists of different types. The names
+  `reflect[T].field_names()` gives are `!kgen.string`s. No program's output changes.
+
+  In the library, `MetaTupleType`, `MetaListType`, `ComptimeListType`, and
+  `PayloadValue::List` are gone. `kgen::param::list::value_list` takes the type the
+  pack's declaration gives an element, and `ParamListAttr::{constant, of_types}` build a
+  constant list. The artifact format is 32.0 and the package format is 414.
+
 - A literal's number, a string, a dtype, `None`, a compilation target, and an untyped
   MLIR attribute are each a constant attribute of a class of their own (R3793), under
   upstream's names: `pop.int_literal`, `pop.float_literal`, `kgen.dtype_constant`,

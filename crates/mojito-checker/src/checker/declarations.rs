@@ -15,6 +15,8 @@ use mojito_dialect::kgen::param::boolean::{cond, read_binder, truth};
 use mojito_dialect::kgen::param::conversion::constant_as;
 use mojito_dialect::kgen::param::domain::holds_value;
 use mojito_dialect::kgen::param::generator::bind_params;
+use mojito_dialect::kgen::param::operator::get_typed;
+use mojito_dialect::kgen::param::param_op::ParamOp;
 use mojito_dialect::kgen::param::type_attrs::BindParamsAttr;
 use mojito_dialect::kgen::param::type_value::resolve;
 use mojito_dialect::kgen::param::value::{constant, nested, spelled_constant};
@@ -27,6 +29,7 @@ use mojito_dialect::kgen::pog::{
 use mojito_dialect::kgen::types::{
     DeferredType, FuncType, NoneType, ParamListType, ParamType, ParamTypeBody,
 };
+use mojito_dialect::kgen::utils::is_parametric;
 use mojito_dialect::lit::origin::{
     SelfOriginAttr, binder_projection, mut_cast, named_parameter, root_and_path, untracked,
 };
@@ -6662,7 +6665,7 @@ impl Checker<'_> {
         patterns: &[AstType],
         actuals: &[AstType],
     ) -> Result<HashMap<ParamId, AstType>, TypeError> {
-        let mut grouped: Vec<(ParamId, Vec<AstType>)> = Vec::new();
+        let mut grouped: Vec<(ParamId, AstType, Vec<AstType>)> = Vec::new();
         for (&pattern, &actual) in patterns.iter().zip(actuals) {
             let Some((binder, _)) = self
                 .pattern_binder(pattern)
@@ -6670,37 +6673,48 @@ impl Checker<'_> {
             else {
                 continue;
             };
-            match grouped.iter_mut().find(|(id, _)| *id == binder.id) {
-                Some((_, operands)) => operands.push(actual),
-                None => grouped.push((binder.id, vec![actual])),
+            match grouped.iter_mut().find(|(id, ..)| *id == binder.id) {
+                Some((.., operands)) => operands.push(actual),
+                None => grouped.push((binder.id, pattern, vec![actual])),
             }
         }
         let mut concatenated = HashMap::new();
-        for (id, operands) in grouped {
+        for (id, pattern, operands) in grouped {
             let unpacked = |actual: AstType| {
                 actual.is_pack_spread(self.ctx) && !self.binds_pack_itself(actual, &id)
             };
             if operands.len() < 2 || !operands.iter().any(|actual| unpacked(*actual)) {
                 continue;
             }
-            let mut segments = Vec::new();
-            let mut run = Vec::new();
-            for actual in operands {
-                if !unpacked(actual) {
-                    run.push(self.materialize_pack_element(actual).0);
-                    continue;
-                }
-                if !run.is_empty() {
-                    let types = std::mem::take(&mut run);
-                    segments.push(list::type_list(self.ctx, &types));
-                }
-                segments.extend(self.pack_list_reference(actual));
-            }
-            if !run.is_empty() {
-                segments.push(list::type_list(self.ctx, &run));
-            }
-            let list = ParamListConcatAttr::get(self.ctx, &segments)
-                .map_err(|error| TypeError::Unsupported(error.to_string()))?;
+            // Every segment is a list of the callee's own trait's types, or of
+            // the first forwarded pack's where a parameter of the callee names
+            // that trait.
+            let forwarded = || {
+                (operands.iter().filter(|actual| unpacked(**actual)))
+                    .find_map(|actual| self.pack_list_reference(*actual))
+            };
+            let Some(ty) = (self
+                .pack_list_reference(pattern)
+                .map(|list| list.ty(self.ctx)))
+            .filter(|ty| !is_parametric(self.ctx, *ty))
+            .or_else(|| forwarded().map(|list| list.ty(self.ctx))) else {
+                continue;
+            };
+            let segments = operands
+                .chunk_by(|left, right| !unpacked(*left) && !unpacked(*right))
+                .filter_map(|run| match run {
+                    [actual] if unpacked(*actual) => self.pack_list_reference(*actual),
+                    run => {
+                        let types: Vec<_> = (run.iter())
+                            .map(|actual| self.materialize_pack_element(*actual).0)
+                            .collect();
+                        Some(list::type_list(self.ctx, &types))
+                    }
+                })
+                .map(|segment| get_typed(self.ctx, ParamOp::Rebind, &[segment], ty))
+                .collect::<Result<Vec<_>, _>>()
+                .map_err(param_error)?;
+            let list = ParamListConcatAttr::get(self.ctx, &segments).map_err(param_error)?;
             let spread = ParamTypeBody::Expr(list);
             concatenated.insert(id, AstType(ParamType::get(self.ctx, spread).into()));
         }
@@ -7440,7 +7454,8 @@ impl Checker<'_> {
                     );
                     continue;
                 }
-                let list = PayloadTyArg::value_list(self.ctx, &values).map_err(param_error)?;
+                let list = PayloadTyArg::value_list(self.ctx, &values, element.input)
+                    .map_err(param_error)?;
                 bind_pack(
                     self.ctx,
                     (params, declared),

@@ -9,6 +9,7 @@ use mojito_dialect::instantiation::{default_literal, materialize_nested_literals
 use mojito_dialect::kgen::declared_params::{
     DeclaredParam, DeclaredParams, is_removed, type_arguments,
 };
+use mojito_dialect::kgen::param::attrs::ParamListAttr;
 use mojito_dialect::kgen::param::conversion::bool_at;
 use mojito_dialect::kgen::param::domain::int_literal_slot;
 use mojito_dialect::kgen::param::list::{elements, known_types, type_list};
@@ -18,7 +19,7 @@ use mojito_dialect::kgen::parameter_replacer::is_pack_value;
 use mojito_dialect::kgen::pog::{
     CallableDefaultKey, CallableDefaultPayload, DeclExtra, PogDefault,
 };
-use mojito_dialect::kgen::types::GeneratorType;
+use mojito_dialect::kgen::types::{GeneratorType, TypeType};
 use mojito_dialect::kgen::utils::is_elaborated_parametric;
 use mojito_dialect::lit::application::application;
 use mojito_dialect::mangling::instance_symbol;
@@ -326,11 +327,10 @@ pub(super) fn bind_pack(
         .iter()
         .map(|element| default_literal(ctx, *element))
         .collect();
-    let list = (elements.iter())
-        .map(|element| nested_type(ctx, *element))
-        .collect();
-    let list = nested(ctx, PayloadValue::Tuple(list)).ok();
-    if let Some(list) = list.and_then(|list| elaborated_constant(ctx, list)) {
+    if let Some(list) = elaborated_constant(
+        ctx,
+        ParamListAttr::of_types(ctx, &elements, TypeType::get(ctx).into()),
+    ) {
         bindings.values.insert(binder.clone(), list);
     }
     bindings

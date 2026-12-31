@@ -168,7 +168,6 @@ bytecode! {
     enum PayloadSlot { 0 Bound(value), 1 Unbound }
     enum PayloadValue {
         9 Tuple(elements),
-        10 List(elements),
         13 Struct { name, fields },
         14 Variant { alternatives, index, payload },
         15 Pointer { memory, offset },

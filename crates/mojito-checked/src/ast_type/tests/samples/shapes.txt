@@ -12,31 +12,26 @@ kgen.param <Assoc<!Int, "Iter" [Origin<mojito.local_origin <1> : lit.origin <Kno
 kgen.param <Assoc<!Int, "Iter" [Origin<lit.origin_field <mojito.local_origin <1> : lit.origin <Known(false)>, "a"> : lit.origin <Known(false)>>]>> // Int.Iter[origin_of(#1.a)]
 kgen.param <Assoc<!Bool, "Iter" [Origin<mojito.local_origin <1> : lit.origin <Known(false)>>]>> // Bool.Iter[origin_of(#1)]
 lit.struct <"List" [Ty(!Int)]> // List[Int]
-mojito.comptime_list <!Int> // <comptime-list[Int]>
 kgen.struct <(!Int)> // Tuple[Int]
 kgen.struct <(!Int, !Bool)> // Tuple[Int, Bool]
 kgen.variant <!Int, !Bool> // Variant[Int, Bool]
 kgen.pointer <!Int, Known(0)> // __mlir_type.`!kgen.pointer<Int>`
 lit.struct <"List" [Ty(!Bool)]> // List[Bool]
-mojito.comptime_list <!Bool> // <comptime-list[Bool]>
 kgen.struct <(!Bool)> // Tuple[Bool]
 kgen.struct <(!Bool, !Bool)> // Tuple[Bool, Bool]
 kgen.variant <!Bool, !Bool> // Variant[Bool, Bool]
 kgen.pointer <!Bool, Known(0)> // __mlir_type.`!kgen.pointer<Bool>`
 lit.struct <"List" [Ty(!Literal)]> // List[IntLiteral[7]]
-mojito.comptime_list <!Literal> // <comptime-list[IntLiteral[7]]>
 kgen.struct <(!Literal)> // Tuple[IntLiteral[7]]
 kgen.struct <(!Literal, !Bool)> // Tuple[IntLiteral[7], Bool]
 kgen.variant <!Literal, !Bool> // Variant[IntLiteral[7], Bool]
 kgen.pointer <!Literal, Known(0)> // __mlir_type.`!kgen.pointer<IntLiteral[7]>`
 lit.struct <"List" [Ty(lit.struct <"Pointer" [Val(kgen.simd <false : !Bool>), Ty(!Int), Origin<mojito.local_origin <1> : lit.origin <Known(false)>>, Val(mojito.param <lit.struct <"AddressSpace" []> | Constant(Struct<"AddressSpace" ["_value": mojito.param <lit.struct <"SIMDLength" []> | Constant(Struct<"SIMDLength" ["_mlir_value": mojito.integer <0: index>]>)>]>)>)]>)]> // List[Pointer[Int, ImmOrigin(origin@1)]]
-mojito.comptime_list <lit.struct <"Pointer" [Val(kgen.simd <false : !Bool>), Ty(!Int), Origin<mojito.local_origin <1> : lit.origin <Known(false)>>, Val(mojito.param <lit.struct <"AddressSpace" []> | Constant(Struct<"AddressSpace" ["_value": mojito.param <lit.struct <"SIMDLength" []> | Constant(Struct<"SIMDLength" ["_mlir_value": mojito.integer <0: index>]>)>]>)>)]>> // <comptime-list[Pointer[Int, ImmOrigin(origin@1)]]>
 kgen.struct <(lit.struct <"Pointer" [Val(kgen.simd <false : !Bool>), Ty(!Int), Origin<mojito.local_origin <1> : lit.origin <Known(false)>>, Val(mojito.param <lit.struct <"AddressSpace" []> | Constant(Struct<"AddressSpace" ["_value": mojito.param <lit.struct <"SIMDLength" []> | Constant(Struct<"SIMDLength" ["_mlir_value": mojito.integer <0: index>]>)>]>)>)]>)> // Tuple[Pointer[Int, ImmOrigin(origin@1)]]
 kgen.struct <(lit.struct <"Pointer" [Val(kgen.simd <false : !Bool>), Ty(!Int), Origin<mojito.local_origin <1> : lit.origin <Known(false)>>, Val(mojito.param <lit.struct <"AddressSpace" []> | Constant(Struct<"AddressSpace" ["_value": mojito.param <lit.struct <"SIMDLength" []> | Constant(Struct<"SIMDLength" ["_mlir_value": mojito.integer <0: index>]>)>]>)>)]>, !Bool)> // Tuple[Pointer[Int, ImmOrigin(origin@1)], Bool]
 kgen.variant <lit.struct <"Pointer" [Val(kgen.simd <false : !Bool>), Ty(!Int), Origin<mojito.local_origin <1> : lit.origin <Known(false)>>, Val(mojito.param <lit.struct <"AddressSpace" []> | Constant(Struct<"AddressSpace" ["_value": mojito.param <lit.struct <"SIMDLength" []> | Constant(Struct<"SIMDLength" ["_mlir_value": mojito.integer <0: index>]>)>]>)>)]>, !Bool> // Variant[Pointer[Int, ImmOrigin(origin@1)], Bool]
 kgen.pointer <lit.struct <"Pointer" [Val(kgen.simd <false : !Bool>), Ty(!Int), Origin<mojito.local_origin <1> : lit.origin <Known(false)>>, Val(mojito.param <lit.struct <"AddressSpace" []> | Constant(Struct<"AddressSpace" ["_value": mojito.param <lit.struct <"SIMDLength" []> | Constant(Struct<"SIMDLength" ["_mlir_value": mojito.integer <0: index>]>)>]>)>)]>, Known(0)> // __mlir_type.`!kgen.pointer<Pointer[Int, ImmOrigin(origin@1)]>`
 lit.struct <"List" [Ty(lit.struct <"Pointer" [Val(kgen.simd <false : !Bool>), Ty(!Int), Origin<lit.origin_field <mojito.local_origin <1> : lit.origin <Known(false)>, "a"> : lit.origin <Known(false)>>, Val(mojito.param <lit.struct <"AddressSpace" []> | Constant(Struct<"AddressSpace" ["_value": mojito.param <lit.struct <"SIMDLength" []> | Constant(Struct<"SIMDLength" ["_mlir_value": mojito.integer <0: index>]>)>]>)>)]>)]> // List[Pointer[Int, ImmOrigin(origin@1)]]
-mojito.comptime_list <lit.struct <"Pointer" [Val(kgen.simd <false : !Bool>), Ty(!Int), Origin<lit.origin_field <mojito.local_origin <1> : lit.origin <Known(false)>, "a"> : lit.origin <Known(false)>>, Val(mojito.param <lit.struct <"AddressSpace" []> | Constant(Struct<"AddressSpace" ["_value": mojito.param <lit.struct <"SIMDLength" []> | Constant(Struct<"SIMDLength" ["_mlir_value": mojito.integer <0: index>]>)>]>)>)]>> // <comptime-list[Pointer[Int, ImmOrigin(origin@1)]]>
 kgen.struct <(lit.struct <"Pointer" [Val(kgen.simd <false : !Bool>), Ty(!Int), Origin<lit.origin_field <mojito.local_origin <1> : lit.origin <Known(false)>, "a"> : lit.origin <Known(false)>>, Val(mojito.param <lit.struct <"AddressSpace" []> | Constant(Struct<"AddressSpace" ["_value": mojito.param <lit.struct <"SIMDLength" []> | Constant(Struct<"SIMDLength" ["_mlir_value": mojito.integer <0: index>]>)>]>)>)]>)> // Tuple[Pointer[Int, ImmOrigin(origin@1)]]
 kgen.struct <(lit.struct <"Pointer" [Val(kgen.simd <false : !Bool>), Ty(!Int), Origin<lit.origin_field <mojito.local_origin <1> : lit.origin <Known(false)>, "a"> : lit.origin <Known(false)>>, Val(mojito.param <lit.struct <"AddressSpace" []> | Constant(Struct<"AddressSpace" ["_value": mojito.param <lit.struct <"SIMDLength" []> | Constant(Struct<"SIMDLength" ["_mlir_value": mojito.integer <0: index>]>)>]>)>)]>, !Bool)> // Tuple[Pointer[Int, ImmOrigin(origin@1)], Bool]
 kgen.variant <lit.struct <"Pointer" [Val(kgen.simd <false : !Bool>), Ty(!Int), Origin<lit.origin_field <mojito.local_origin <1> : lit.origin <Known(false)>, "a"> : lit.origin <Known(false)>>, Val(mojito.param <lit.struct <"AddressSpace" []> | Constant(Struct<"AddressSpace" ["_value": mojito.param <lit.struct <"SIMDLength" []> | Constant(Struct<"SIMDLength" ["_mlir_value": mojito.integer <0: index>]>)>]>)>)]>, !Bool> // Variant[Pointer[Int, ImmOrigin(origin@1)], Bool]

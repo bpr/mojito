@@ -24,7 +24,7 @@ use mojito_dialect::kgen::param::boolean::bool_constant;
 use mojito_dialect::kgen::param::conversion::bool_at;
 use mojito_dialect::kgen::param::domain::{BoolDomain, declared_struct, is_struct, literal_slot};
 use mojito_dialect::kgen::param::error::ParamError;
-use mojito_dialect::kgen::param::list::{elements, known_types, type_list};
+use mojito_dialect::kgen::param::list::{elements, known_types, type_list, type_list_like};
 use mojito_dialect::kgen::param::type_value::{open_type, resolve};
 use mojito_dialect::kgen::param::value::{constant_of, self_typed};
 use mojito_dialect::kgen::param::{ParamKey, PayloadNode};
@@ -627,7 +627,7 @@ impl<'b> InstanceTypes<'b> {
                 .into_iter()
                 .map(|ty| walk.ty(ty).map(|ty| default_literal(ctx, ty)))
                 .collect::<Result<Vec<_>, _>>()?;
-            return Ok(PayloadTyArg::Val(type_list(ctx, &types)));
+            return Ok(PayloadTyArg::Val(type_list_like(ctx, &types, key)));
         }
         let closed = match key.node(ctx) {
             None if let Some(ty) = open_type(ctx, key) => {
@@ -766,7 +766,7 @@ impl ParameterReplacer for InstanceTypes<'_> {
                     .into_iter()
                     .map(|ty| walk.ty(ty))
                     .collect::<Result<Vec<_>, _>>()?;
-                type_list(ctx, &types)
+                type_list_like(ctx, &types, slot)
             }
             None => slot,
         }))

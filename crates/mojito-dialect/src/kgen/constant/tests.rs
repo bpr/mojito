@@ -19,6 +19,7 @@ use super::{
 use crate::effects::{Effects, op_effects};
 use crate::kgen::call::tests::first;
 use crate::kgen::param::ParamKey;
+use crate::kgen::param::attrs::ParamListAttr;
 use crate::kgen::param::constants::DTypeConstantAttr;
 use crate::kgen::param::type_value::{ReflectionQuery, reflect, type_expr};
 use crate::kgen::param::value::{PayloadValue, nested_key};
@@ -56,8 +57,8 @@ fn the_form_gap_rides_only_where_the_value_reads_otherwise() {
     let index = IndexType::get(ctx).into();
     let string = StringType::get(ctx).into();
     let subject = type_expr(ctx, int_type);
-    let names = ["x", "y"].map(|name| ParamKey::string_literal(ctx, name));
-    let names = held(ctx, PayloadValue::Tuple(names.to_vec()));
+    let names = ["x", "y"].map(|name| ParamKey::kgen_string(ctx, name));
+    let names = ParamListAttr::constant(ctx, &names, string);
     let query = reflect(ctx, subject, &ReflectionQuery::FieldNames);
     let count = reflect(ctx, subject, &ReflectionQuery::FieldCount);
     let nan = f64::from_bits(0x7ff8_0000_0000_0001);

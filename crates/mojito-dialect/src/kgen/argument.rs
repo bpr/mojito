@@ -79,15 +79,18 @@ impl PayloadTyArg {
         Self::Val(list::type_list(ctx, elements))
     }
 
-    /// A value pack's list of the arguments its elements bound
-    /// ([`list::value_list`]).
-    ///
+    /// A value pack's list of the arguments its elements bound, each declared
+    /// of the type `declared` ([`list::value_list`]).
     ///
     /// # Errors
     ///
     /// An element that is an origin, or a placeholder beside an expression,
     /// which no list attribute holds, and elements that differ in type.
-    pub fn value_list(ctx: &Context, elements: &[Self]) -> Result<Self, ParamError> {
+    pub fn value_list(
+        ctx: &Context,
+        elements: &[Self],
+        declared: TypeHandle,
+    ) -> Result<Self, ParamError> {
         let unlisted = |element: &str| ParamError::Unsupported(format!("a pack lists {element}"));
         let keys = elements
             .iter()
@@ -101,7 +104,7 @@ impl PayloadTyArg {
         if !closed && keys.iter().any(|key| holds_place(ctx, *key)) {
             return Err(unlisted("a value nothing is known of"));
         }
-        list::value_list(ctx, keys).map(Self::Val)
+        list::value_list(ctx, keys, declared).map(Self::Val)
     }
 
     /// The argument of an `Origin[mut=mutability]` parameter, `origin`.
@@ -190,11 +193,6 @@ impl PayloadTyArg {
     /// them as a value argument holds it ([`Self::value`]).
     pub fn value_list_elements(&self, ctx: &Context) -> Option<Vec<Self>> {
         let list = self.as_key().filter(|_| self.is_parameter_list(ctx))?;
-        if let Some(PayloadValue::Tuple(values)) = list.value(ctx) {
-            return (values.iter())
-                .map(|value| Self::constant(ctx, *value).ok())
-                .collect();
-        }
         let elements = list::elements(ctx, list, None).ok().flatten()?;
         let argument = |element: ParamKey| {
             if is_type(ctx, element.ty(ctx)) {
@@ -221,10 +219,8 @@ impl PayloadTyArg {
 
     /// Whether this value argument is a list of values or types, closed or not.
     pub fn is_parameter_list(&self, ctx: &Context) -> bool {
-        self.as_key().is_some_and(|key| match key.value(ctx) {
-            Some(value) => matches!(value, PayloadValue::Tuple(_)),
-            None => isa::<ParamListType>(ctx, key.ty(ctx)),
-        })
+        self.as_key()
+            .is_some_and(|key| isa::<ParamListType>(ctx, key.ty(ctx)))
     }
 
     /// Whether this value argument is a trait, or an expression whose value is
@@ -363,7 +359,7 @@ fn is_compile_time_only(ctx: &Context, key: ParamKey) -> bool {
         };
         return match value {
             PayloadValue::Trait(_) | PayloadValue::Generator { .. } => true,
-            PayloadValue::List(values) | PayloadValue::Tuple(values) => values.iter().any(only),
+            PayloadValue::Tuple(values) => values.iter().any(only),
             _ => false,
         };
     }

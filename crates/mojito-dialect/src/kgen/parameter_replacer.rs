@@ -44,7 +44,7 @@ use super::types::{
     self as kgen, FuncType, GeneratorType, ParamListType, ParamType, ParamTypeBody, SimdDtypeSlot,
     SimdWidthSlot, TypeType,
 };
-use crate::kgen::param::attrs::{ParamDeclRefAttr, UnknownAttr};
+use crate::kgen::param::attrs::{ParamDeclRefAttr, ParamListAttr, UnknownAttr};
 use crate::kgen::param::binder::{ParamRef, signature_depth, signature_owner};
 use crate::kgen::param::error::ParamError;
 use crate::library_names::binds_pack_elementwise;
@@ -52,9 +52,7 @@ use crate::lit::application::{address_space_slot, application, dtype_slot, width
 use crate::lit::origin::{binder_origin, cast_to};
 use crate::lit::signature::{FnOriginMetadata, PayloadCapture, PayloadEnvironment};
 use crate::lit::types::{self as lit, MetaType, OriginMutSlot, OriginType, StructType, TraitType};
-use crate::mojito::{
-    ComptimeListType, MetaListType, MetaTupleType, RuntimePackType, VariadicPackType,
-};
+use crate::mojito::{RuntimePackType, VariadicPackType};
 use crate::pop::types::{ArraySizeSlot, ArrayType};
 use crate::types::{PayloadAddressSpace, PayloadTyArg, dyn_cast, is_dataless, isa};
 
@@ -237,6 +235,13 @@ impl<'a, R: ParameterReplacer + ?Sized> Replacing<'a, R> {
         if replaced == *value {
             return Ok(key);
         }
+        if let (PayloadValue::Tuple(values), Some(list)) = (
+            &replaced,
+            dyn_cast::<ParamListType>(self.ctx, key.ty(self.ctx)),
+        ) {
+            let element = self.declared(list.0)?;
+            return Ok(ParamListAttr::constant(self.ctx, values, element));
+        }
         nested(self.ctx, replaced)
     }
 
@@ -282,12 +287,6 @@ impl<'a, R: ParameterReplacer + ?Sized> Replacing<'a, R> {
         let ctx = self.ctx;
         if let Some(list) = dyn_cast::<ParamListType>(ctx, ty) {
             return Ok(ParamListType::get(ctx, self.declared(list.0)?).into());
-        }
-        if let Some(held) = dyn_cast::<MetaTupleType>(ctx, ty) {
-            return Ok(MetaTupleType::get(ctx, self.each(&held.0, Self::declared)?).into());
-        }
-        if let Some(held) = dyn_cast::<MetaListType>(ctx, ty) {
-            return Ok(MetaListType::get(ctx, self.each(&held.0, Self::declared)?).into());
         }
         let replaced = self.ty(ty)?;
         Ok(match is_trait(ctx, ty) {
@@ -397,9 +396,6 @@ impl<'a, R: ParameterReplacer + ?Sized> Replacing<'a, R> {
                 },
             );
         }
-        if let Some(held) = dyn_cast::<ComptimeListType>(ctx, ty) {
-            return Ok(ComptimeListType::get(ctx, self.ty(held.0)?).into());
-        }
         if let Some(held) = dyn_cast::<ParamListType>(ctx, ty) {
             return Ok(ParamListType::get(ctx, self.ty(held.0)?).into());
         }
@@ -422,9 +418,6 @@ impl<'a, R: ParameterReplacer + ?Sized> Replacing<'a, R> {
         }
         if let Some(held) = dyn_cast::<GeneratorType>(ctx, ty) {
             return self.generator_type(ty, &held);
-        }
-        if [isa::<MetaTupleType>(ctx, ty), isa::<MetaListType>(ctx, ty)].contains(&true) {
-            return self.declared(ty);
         }
         Err(self.unlisted(ty))
     }
@@ -832,7 +825,6 @@ impl<'a, R: ParameterReplacer + ?Sized> Replacing<'a, R> {
     fn value_parts(&mut self, value: &PayloadValue) -> Result<PayloadValue, ParamError> {
         Ok(match value {
             PayloadValue::Tuple(values) => PayloadValue::Tuple(self.values(values)?),
-            PayloadValue::List(values) => PayloadValue::List(self.values(values)?),
             PayloadValue::StoreToMem(value) => PayloadValue::StoreToMem(self.constant(*value)?),
             PayloadValue::Struct { name, fields } => PayloadValue::Struct {
                 name: name.clone(),

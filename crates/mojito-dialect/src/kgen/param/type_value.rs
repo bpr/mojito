@@ -7,7 +7,7 @@ use pliron::context::Context;
 use pliron::r#type::TypeHandle;
 
 use super::ParamKey;
-use super::attrs::ParamListSizeAttr;
+use super::attrs::{ParamListAttr, ParamListSizeAttr};
 use super::boolean::bool_constant;
 use super::domain::{BoolDomain, spelled_type};
 use super::error::ReflectError;
@@ -20,7 +20,6 @@ use super::value::{PayloadValue, constant, nested_type};
 use crate::kgen::types::{ParamListType, ParamType, ParamTypeBody, StringType, TypeType};
 use crate::kgen::utils::is_parametric;
 use crate::lit::types::{StructType, TraitType};
-use crate::mojito::MetaTupleType;
 use crate::mojito::param::UnqualifiedTypeNameAttr;
 use crate::types::dyn_cast;
 
@@ -250,20 +249,16 @@ pub fn reflection_value(
                 field: wanted.to_string(),
             })
     };
-    let list = |values: Vec<ParamKey>| {
-        let types = values.iter().map(|value| value.ty(ctx)).collect();
-        let ty = MetaTupleType::get(ctx, types).into();
-        constant(ctx, ty, PayloadValue::Tuple(values))
-    };
     Ok(match query {
-        ReflectionQuery::FieldNames => list(
-            fields
-                .iter()
-                .map(|(name, _)| ParamKey::string_literal(ctx, name))
-                .collect(),
-        ),
+        ReflectionQuery::FieldNames => {
+            let names: Vec<_> = (fields.iter())
+                .map(|(name, _)| ParamKey::kgen_string(ctx, name))
+                .collect();
+            ParamListAttr::constant(ctx, &names, StringType::get(ctx).into())
+        }
         ReflectionQuery::FieldTypes => {
-            list(fields.iter().map(|(_, ty)| nested_type(ctx, *ty)).collect())
+            let types: Vec<_> = fields.iter().map(|(_, ty)| *ty).collect();
+            ParamListAttr::of_types(ctx, &types, TypeType::get(ctx).into())
         }
         ReflectionQuery::FieldIndex(name) => ParamKey::int(ctx, position(name)? as i64),
         ReflectionQuery::FieldNamed(name) => nested_type(ctx, fields[position(name)?].1),

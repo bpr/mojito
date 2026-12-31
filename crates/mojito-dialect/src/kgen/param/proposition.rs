@@ -9,7 +9,7 @@ use pliron::context::Context;
 
 use super::attrs::ParamIdenticalAttr;
 use super::boolean::bool_constant;
-use super::domain::{BoolDomain, is_list, is_type, lists_types, spelled};
+use super::domain::{BoolDomain, is_list, is_type, is_type_list, spelled};
 use super::error::ParamError;
 use super::list::known_types;
 use super::param_op::ParamOp;
@@ -80,7 +80,7 @@ pub fn conforms_to(
     let ty = subject.ty(ctx);
     let known = is_list(ctx, ty).then(|| known_types(ctx, subject, context));
     let Some(types) = known.flatten() else {
-        if !lists_types(ctx, ty) {
+        if !is_type_list(ctx, ty) {
             require_type(ctx, "conforms_to", subject)?;
         }
         return Ok(test(subject));

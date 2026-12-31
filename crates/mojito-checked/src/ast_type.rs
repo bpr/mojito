@@ -39,9 +39,7 @@ use mojito_dialect::lit::type_decl_info;
 use mojito_dialect::lit::types::{
     MetaType, OriginSetType, RefPackType, RefType, StructType, TraitType,
 };
-use mojito_dialect::mojito::{
-    ComptimeListType, IndexType, InferType, RuntimePackType, VariadicPackType,
-};
+use mojito_dialect::mojito::{IndexType, InferType, RuntimePackType, VariadicPackType};
 use mojito_dialect::pop::memory;
 use mojito_dialect::pop::types::{ArraySizeSlot, ArrayType, FloatLiteralType, IntLiteralType};
 use mojito_dialect::reflected_names::unqualified_type_name;
@@ -998,18 +996,13 @@ impl AstType {
             .map(|storage| storage.0.iter().copied().map(Self).collect())
     }
 
-    /// The parts of storage that holds several values, of a compile-time list,
-    /// or of the element types a collector is bound to. `None` for any other
-    /// type.
+    /// The parts of storage that holds several values, or of the element types
+    /// a collector is bound to. `None` for any other type.
     #[must_use]
     pub fn held_parts(self, ctx: &Context) -> Option<Vec<Self>> {
         self.storage_elements(ctx)
             .or_else(|| self.variant_alternatives(ctx))
             .or_else(|| self.runtime_pack_elements(ctx))
-            .or_else(|| {
-                self.dyn_cast::<ComptimeListType>(ctx)
-                    .map(|list| vec![Self(list.0)])
-            })
     }
 }
 

@@ -23,8 +23,8 @@ use mojito_ast::lang_items::LangItem;
 use super::builtin_cast::is_convertible;
 use super::comparison::mask_type;
 use super::domain::{
-    BoolDomain, bool_domain, is_list, is_list_among, is_numeric_literal, is_type, known_dtype,
-    same_kind, spelled, storage,
+    BoolDomain, bool_domain, is_list, is_numeric_literal, is_type, known_dtype, same_kind, spelled,
+    storage,
 };
 use super::error::ParamError;
 use super::generator::is_closed;
@@ -785,7 +785,7 @@ impl Verify for ParamListAttr {
         };
         for (position, value) in self.values.iter().enumerate() {
             let ty = value.ty(ctx);
-            if !(same_type(ctx, ty, list.0) || is_list_among(ctx, ty, list.0)) {
+            if !same_type(ctx, ty, list.0) {
                 return input_err_noloc!(
                     "element {position} of a parameter list has type `{}`, not `{}`",
                     spelled(ctx, ty),
@@ -977,7 +977,6 @@ impl Verify for ParamListGetAttr {
                 spelled(ctx, list)
             );
         }
-        // A constant list's type is the tuple of its elements' types.
         if let Some(list) = dyn_cast::<ParamListType>(ctx, list)
             && !same_type(ctx, self.ty, list.0)
         {

@@ -38,7 +38,7 @@ use crate::kgen::utils::{elements, positional_elements};
 use crate::lit::structs::StructDeclOp;
 use crate::lit::type_decl_info::has_no_destructor;
 use crate::lit::types::RefType;
-use crate::mojito::{ComptimeListType, VariadicPackType};
+use crate::mojito::VariadicPackType;
 use crate::parameter_rules::Removals;
 use crate::pop::memory::holds_reference;
 use crate::types::{PayloadTyArg, dyn_cast, isa};
@@ -483,7 +483,6 @@ impl<'d, 'a> StructReads<'d, 'a> {
                 .collect();
         }
         let items = positional_elements(ctx, ty)
-            .or_else(|| Some(vec![dyn_cast::<ComptimeListType>(ctx, ty)?.0]))
             .or_else(|| Some(vec![dyn_cast::<VariadicPackType>(ctx, ty)?.0]));
         if let Some(items) = items {
             return items

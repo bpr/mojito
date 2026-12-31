@@ -21,7 +21,7 @@ use crate::kgen::param::binder::{ParamId, ParamRef};
 use crate::kgen::param::error::ParamError;
 use crate::kgen::param::param_op::ParamOp;
 use crate::kgen::param::value::{self, PayloadValue};
-use crate::kgen::param::{ParamKey, PayloadBinder, PayloadNode, operator, struct_value};
+use crate::kgen::param::{ParamKey, PayloadBinder, operator, struct_value};
 use crate::kgen::param_list::{ParamList, Parameter};
 use crate::kgen::pog::{DeclExtra, PogDefault, VariadicKind};
 use crate::kgen::types::{
@@ -33,7 +33,6 @@ use crate::lit::attrs::PayloadField;
 use crate::lit::origin::{binder_origin, mut_cast, unbound_origin};
 use crate::lit::signature::{FnOriginMetadata, PayloadEnvironment};
 use crate::lit::types::{OriginMutSlot, OriginType, RefType, StructType, TraitType};
-use crate::mojito::param::ParamNodeAttr;
 use crate::named_types;
 use crate::types::{PayloadAddressSpace, PayloadDtype, PayloadTyArg};
 
@@ -322,11 +321,6 @@ pub fn reference(
     space: PayloadAddressSpace,
 ) -> TypeHandle {
     RefType::get(ctx, referent, mut_cast(ctx, origin, slot), space).into()
-}
-
-/// The parameter `node` of the type `ty` as it is stored, folded or not.
-pub fn stored(ctx: &Context, ty: TypeHandle, node: PayloadNode) -> ParamKey {
-    ParamNodeAttr::get(ctx, ty, node)
 }
 
 /// The `SIMDLength` the `Int` `count` converts to, the call of its

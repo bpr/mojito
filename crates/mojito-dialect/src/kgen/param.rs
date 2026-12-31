@@ -296,9 +296,8 @@ impl ParamDeclAttr {
 #[derive(Hash, PartialEq, Eq, Debug, Clone, CloneIntoContext, StableHash)]
 pub struct ParamPayload {
     /// The node's meta-type: `kgen.type` for a
-    /// type, `kgen.param_list` for a parameter list, a value domain's own
-    /// type, and a `mojito` gap type for a compile-time aggregate
-    /// ([`crate::mojito::MetaTupleType`] and its siblings).
+    /// type, `kgen.param_list` for a parameter list, and a value domain's own
+    /// type.
     pub ty: TypeHandle,
     pub node: PayloadNode,
 }

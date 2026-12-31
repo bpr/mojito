@@ -17,15 +17,17 @@ use super::attrs::{
     ParamListSizeAttr, ParamListTabulateAttr,
 };
 use super::domain::{
-    IntDomain, LiteralKind, holds_value, int_domain, is_function, is_list_of, is_simd_length,
-    is_trait, is_type, is_type_list, literal_slot, spelled,
+    IntDomain, int_domain, is_function, is_simd_length, is_trait, is_type, is_type_list,
+    is_unresolved_struct, spelled,
 };
 use super::error::ParamError;
 use super::operator::{closed_value, get};
 use super::param_op::ParamOp;
 use super::struct_value::{apply, field, int_of_index, struct_value};
 use super::type_value::{as_type, resolve, type_expr, type_shape};
-use super::value::{PayloadValue, constant, constant_of, nested_key, nested_type};
+use super::value::{
+    PayloadValue, constant, constant_of, is_symbolic, nested_type, spelled_constant,
+};
 use super::{ParamKey, order, spelled_param};
 use crate::kgen::parameter_evaluation_context::Evaluation;
 use crate::kgen::parameter_evaluator::{ParameterEvaluator, raised};
@@ -33,7 +35,7 @@ use crate::kgen::types::{ParamListType, PointerType, TypeType};
 use crate::kgen::utils::is_parametric;
 use crate::library_names::MLIR_VALUE_FIELD;
 use crate::lit::attrs::PayloadField;
-use crate::mojito::{IndexType, MetaListType, MetaTupleType};
+use crate::mojito::IndexType;
 use crate::named_types;
 use crate::pop::attrs::VariadicToArrayAttr;
 use crate::pop::types::{ArraySizeSlot, ArrayType};
@@ -51,10 +53,32 @@ impl ParamListAttr {
         values: Vec<ParamKey>,
         element: TypeHandle,
     ) -> Result<ParamKey, ParamError> {
-        if let Some(values) = constants(ctx, &values) {
-            return constant_of(ctx, PayloadValue::Tuple(values));
+        if !values.iter().all(|value| value.is_constant(ctx)) {
+            return Ok(Self::open(ctx, values, element));
         }
-        Ok(Self::open(ctx, values, element))
+        let list = Self::constant(ctx, &values, element);
+        if is_symbolic(ctx, list, false) {
+            return Err(ParamError::NotConstant(spelled_constant(ctx, list)));
+        }
+        Ok(list)
+    }
+
+    /// The constant list of the constants `values`, each of the type `element`,
+    /// one that names a parameter among them.
+    pub fn constant(ctx: &Context, values: &[ParamKey], element: TypeHandle) -> ParamKey {
+        let values = values
+            .iter()
+            .map(|value| element_at(ctx, *value, element))
+            .collect();
+        let ty = ParamListType::get(ctx, element).into();
+        constant(ctx, ty, PayloadValue::Tuple(values))
+    }
+
+    /// The constant list of the types `types`, closed or not, each a value of
+    /// the type `kind`.
+    pub fn of_types(ctx: &Context, types: &[TypeHandle], kind: TypeHandle) -> ParamKey {
+        let types: Vec<_> = types.iter().map(|ty| nested_type(ctx, *ty)).collect();
+        Self::constant(ctx, &types, kind)
     }
 
     /// The list of `values`, of which one at least is no constant.
@@ -144,12 +168,7 @@ impl ParamListGetAttr {
             && let Some(position) = &position
         {
             let value = *at(&values, position).ok_or_else(|| outside(position, &values.len()))?;
-            // A list of functions holds their symbols, each a value of the
-            // list's function type.
-            return Ok(match own.filter(|own| is_function(ctx, *own)) {
-                Some(function) => value.retyped(ctx, function),
-                None => value,
-            });
+            return Ok(value);
         }
         if let Some(rebound) = rebound_list(ctx, list) {
             return Self::get(ctx, rebound, index, declared, context);
@@ -213,7 +232,11 @@ impl ParamListGetAttr {
         let ty = declared
             .filter(|declared| is_type(ctx, *declared) && is_type(ctx, element))
             .unwrap_or(element);
-        let param_list = list;
+        let param_list = if list.is_constant(ctx) {
+            list.retyped(ctx, ParamListType::get(ctx, ty).into())
+        } else {
+            list
+        };
         Ok(ParamKey::new(
             ctx,
             Self {
@@ -253,15 +276,12 @@ impl ParamListTabulateAttr {
             return Ok(list);
         }
         let list = tabulation(ctx, count, element);
-        let constants = elements(ctx, list, context)?.and_then(|elements| {
-            elements
-                .iter()
-                .map(|element| nested_key(ctx, *element))
-                .collect::<Option<Vec<_>>>()
-        });
-        constants.map_or(Ok(list), |values| {
-            constant_of(ctx, PayloadValue::Tuple(values))
-        })
+        match elements(ctx, list, context)? {
+            Some(values) if values.iter().all(|value| value.is_constant(ctx)) => {
+                ParamListAttr::get(ctx, values, element.ty(ctx))
+            }
+            _ => Ok(list),
+        }
     }
 }
 
@@ -270,7 +290,13 @@ impl ParamListConcatAttr {
     ///
     /// Nested concatenations flatten, empty constants drop, and adjacent
     /// constants merge, so one list or none is that list or the empty constant.
+    ///
+    /// # Errors
+    ///
+    /// An operand that is no list, and lists of two types.
     pub fn get(ctx: &Context, lists: &[ParamKey]) -> Result<ParamKey, ParamError> {
+        let ty = joined_type(ctx, lists)?;
+        let element = ty.0;
         let mut flat: Vec<ParamKey> = Vec::new();
         let mut pending: Vec<ParamKey> = lists.iter().rev().copied().collect();
         while let Some(list) = pending.pop() {
@@ -284,37 +310,21 @@ impl ParamListConcatAttr {
                 }
                 let previous = flat.last().and_then(|list| list.value(ctx));
                 let joined = if let Some(PayloadValue::Tuple(previous)) = previous {
-                    let merged = previous.iter().chain(values).copied().collect();
+                    let merged: Vec<_> = previous.iter().chain(values).copied().collect();
                     flat.pop();
-                    constant_of(ctx, PayloadValue::Tuple(merged))?
+                    ParamListAttr::constant(ctx, &merged, element)
                 } else {
                     list
                 };
                 flat.push(joined);
                 continue;
             }
-            if !isa::<ParamListType>(ctx, list.ty(ctx)) {
-                return Err(ParamError::TypeMismatch {
-                    operation: "parameter list concatenation".to_string(),
-                    expected: "a parameter list".to_string(),
-                    found: spelled(ctx, list.ty(ctx)),
-                });
-            }
             flat.push(list);
         }
         if flat.len() < 2 {
-            return flat
-                .pop()
-                .map_or_else(|| constant_of(ctx, PayloadValue::Tuple(Vec::new())), Ok);
+            let none = || ParamListAttr::constant(ctx, &[], element);
+            return Ok(flat.pop().unwrap_or_else(none));
         }
-        let element = flat
-            .iter()
-            .map(|list| list.ty(ctx))
-            .find_map(|ty| match dyn_cast::<ParamListType>(ctx, ty) {
-                Some(list) => Some(list.0),
-                None => dyn_cast::<MetaTupleType>(ctx, ty)?.0.first().copied(),
-            })
-            .unwrap_or_else(|| TypeType::get(ctx).into());
         let ty = ParamListType::get(ctx, element).into();
         let param_lists = ParamListAttr::open(ctx, flat, ty);
         Ok(ParamKey::new(ctx, Self { param_lists, ty }))
@@ -390,14 +400,13 @@ pub fn select(
 
 /// `list` bound where a list of the type `declared` is expected.
 ///
-/// An open list of plain types at a list of a trait's types is typed by that
-/// trait, as upstream types an attribute by the slot it binds. Any other list
-/// is itself.
+/// A list of plain types at a list of a trait's types is typed by that trait,
+/// as upstream types an attribute by the slot it binds. Any other list is
+/// itself.
 pub fn list_at(ctx: &Context, list: ParamKey, declared: TypeHandle) -> ParamKey {
-    let element = |ty| dyn_cast::<ParamListType>(ctx, ty).map(|list| list.0);
-    let plain = element(list.ty(ctx)).is_some_and(|element| isa::<TypeType>(ctx, element));
-    let Some(kind) =
-        element(declared).filter(|kind| plain && is_trait(ctx, *kind) && !list.is_constant(ctx))
+    let plain =
+        element_type(ctx, list.ty(ctx)).is_some_and(|element| isa::<TypeType>(ctx, element));
+    let Some(kind) = element_type(ctx, declared).filter(|kind| plain && is_trait(ctx, *kind))
     else {
         return list;
     };
@@ -511,11 +520,11 @@ pub fn known_types(
     list: ParamKey,
     context: Evaluation<'_>,
 ) -> Option<Vec<TypeHandle>> {
-    if list.is_constant(ctx) {
-        return held_types(ctx, list);
-    }
     if !is_type_list(ctx, list.ty(ctx)) {
         return None;
+    }
+    if list.is_constant(ctx) {
+        return held_types(ctx, list);
     }
     elements(ctx, list, context)
         .ok()??
@@ -547,14 +556,10 @@ pub fn type_list(ctx: &Context, elements: &[TypeHandle]) -> ParamKey {
 }
 
 /// The parameter list of the types `elements`, each a parameter of the type
-/// `kind`: the constant once each is closed, whose elements are of
-/// `!kgen.type`.
+/// `kind`: the constant once each is closed.
 pub fn type_list_at(ctx: &Context, elements: &[TypeHandle], kind: TypeHandle) -> ParamKey {
     if !elements.iter().any(|ty| is_parametric(ctx, *ty)) {
-        let plain = TypeType::get(ctx).into();
-        let ty = MetaTupleType::get(ctx, vec![plain; elements.len()]).into();
-        let types = (elements.iter()).map(|ty| nested_type(ctx, *ty)).collect();
-        return constant(ctx, ty, PayloadValue::Tuple(types));
+        return ParamListAttr::of_types(ctx, elements, kind);
     }
     let shapes = (elements.iter())
         .map(|ty| type_shape(ctx, *ty, kind))
@@ -562,24 +567,38 @@ pub fn type_list_at(ctx: &Context, elements: &[TypeHandle], kind: TypeHandle) ->
     ParamListAttr::open(ctx, shapes, kind)
 }
 
-/// The parameter list of a value pack's `elements`: the constant when each is
-/// one, [`type_list`]'s list when each is a type, and otherwise the list of
-/// their one type.
+/// The parameter list of the types `elements`, each a parameter of the type
+/// the elements of the list of types `list` are.
+pub fn type_list_like(ctx: &Context, elements: &[TypeHandle], list: ParamKey) -> ParamKey {
+    let kind = element_type(ctx, list.ty(ctx)).unwrap_or_else(|| TypeType::get(ctx).into());
+    type_list_at(ctx, elements, kind)
+}
+
+/// The parameter list of a pack's `elements`, whose declaration gives each the
+/// type `declared`: [`type_list`]'s list when each is a type, and otherwise the
+/// list of their one type.
 ///
 /// # Errors
 ///
-/// Elements that differ in type, one of which is no constant.
-pub fn value_list(ctx: &Context, elements: Vec<ParamKey>) -> Result<ParamKey, ParamError> {
-    if let Some(values) = constants(ctx, &elements) {
-        return constant_of(ctx, PayloadValue::Tuple(values));
-    }
+/// Elements that differ in type.
+pub fn value_list(
+    ctx: &Context,
+    elements: Vec<ParamKey>,
+    declared: TypeHandle,
+) -> Result<ParamKey, ParamError> {
+    let elements: Vec<_> = (elements.into_iter())
+        .map(|element| element_at(ctx, element, declared))
+        .collect();
     let types: Vec<TypeHandle> = elements.iter().map(|key| key.ty(ctx)).collect();
-    if types.iter().all(|ty| is_type(ctx, *ty)) {
+    if is_type(ctx, declared) && types.iter().all(|ty| is_type(ctx, *ty)) {
         let denoted: Vec<_> = elements.iter().map(|key| resolve(ctx, *key)).collect();
         return Ok(type_list(ctx, &denoted));
     }
+    if types.is_empty() {
+        return ParamListAttr::get(ctx, elements, declared);
+    }
     if let Some(element) = one_type(ctx, &types) {
-        return Ok(ParamListAttr::open(ctx, elements, element));
+        return ParamListAttr::get(ctx, elements, element);
     }
     let types: Vec<_> = types.iter().map(|ty| spelled(ctx, *ty)).collect();
     Err(ParamError::Unsupported(format!(
@@ -595,9 +614,7 @@ pub fn rebound_list(ctx: &Context, list: ParamKey) -> Option<ParamKey> {
         return None;
     };
     let ty = operand.ty(ctx);
-    (is_type_list(ctx, list.ty(ctx))
-        && (is_type_list(ctx, ty) || is_list_of(ctx, ty, list.ty(ctx))))
-    .then_some(*operand)
+    (is_type_list(ctx, list.ty(ctx)) && is_type_list(ctx, ty)).then_some(*operand)
 }
 
 /// The lane count a `SIMDLength` is, the `Int` of its one `index` field.
@@ -637,10 +654,44 @@ pub fn array_size(ctx: &Context, size: ParamKey) -> Result<ArraySizeSlot, ParamE
     }
 }
 
-/// The values `keys` are, as a constant list holds them, when each is a
-/// constant.
-fn constants(ctx: &Context, keys: &[ParamKey]) -> Option<Vec<ParamKey>> {
-    keys.iter().map(|key| nested_key(ctx, *key)).collect()
+/// The constant `value` as an element of a list of the type `element`: a type
+/// is one of the list's trait, a function's symbol a value of its function type,
+/// and a struct named by its template alone the list's instance of it. Any other
+/// value is itself.
+fn element_at(ctx: &Context, value: ParamKey, element: TypeHandle) -> ParamKey {
+    let retypes = match value.value(ctx) {
+        Some(PayloadValue::Type(_)) => is_type(ctx, element),
+        Some(PayloadValue::FuncSymbol { .. }) => is_function(ctx, element),
+        Some(PayloadValue::Struct { .. }) => {
+            value.as_literal(ctx).is_none() && is_unresolved_struct(ctx, value.ty(ctx), element)
+        }
+        _ => false,
+    };
+    if retypes {
+        value.retyped(ctx, element)
+    } else {
+        value
+    }
+}
+
+/// The one type `lists` have.
+fn joined_type(ctx: &Context, lists: &[ParamKey]) -> Result<ParamListType, ParamError> {
+    let Some(first) = lists.first().map(|list| list.ty(ctx)) else {
+        return Ok(ParamListType(TypeType::get(ctx).into()));
+    };
+    let mismatch = |expected, found| ParamError::TypeMismatch {
+        operation: "parameter list concatenation".to_string(),
+        expected,
+        found: spelled(ctx, found),
+    };
+    let ty = dyn_cast::<ParamListType>(ctx, first)
+        .ok_or_else(|| mismatch("a parameter list".to_string(), first))?;
+    (lists.iter().map(|list| list.ty(ctx)))
+        .find(|found| !order::same_type(ctx, first, *found))
+        .map_or_else(
+            || Ok(ty.clone()),
+            |found| Err(mismatch(spelled(ctx, first), found)),
+        )
 }
 
 /// The elements of a constant `list`, as it holds them.
@@ -752,33 +803,9 @@ fn typed_element(ctx: &Context, selected: ParamKey, declared: Option<TypeHandle>
     selected
 }
 
-/// The type of the elements of a list of the type `ty`, when they have one.
-/// Literals of one family that differ in value have its default type, as
-/// upstream's `coerceTypesToEachOther` merges them.
+/// The type of the elements of a list of the type `ty`.
 fn element_type(ctx: &Context, ty: TypeHandle) -> Option<TypeHandle> {
-    if let Some(list) = dyn_cast::<ParamListType>(ctx, ty) {
-        return Some(list.0);
-    }
-    let members = match dyn_cast::<MetaTupleType>(ctx, ty) {
-        Some(members) => members.0.clone(),
-        None => dyn_cast::<MetaListType>(ctx, ty)?.0.clone(),
-    };
-    let family = |ty: TypeHandle| match literal_slot(ctx, ty)?.0 {
-        LiteralKind::Int => Some(named_types::int(ctx)),
-        LiteralKind::Float => Some(named_types::float64(ctx)),
-        LiteralKind::String => None,
-    };
-    let first = *members.first()?;
-    if !holds_value(ctx, first) {
-        return None;
-    }
-    one_type(ctx, &members).or_else(|| {
-        let merged = family(first)?;
-        members
-            .iter()
-            .all(|member| family(*member) == Some(merged))
-            .then_some(merged)
-    })
+    dyn_cast::<ParamListType>(ctx, ty).map(|list| list.0)
 }
 
 /// The lists `list` concatenates, when it is a concatenation of known lists.

@@ -205,7 +205,6 @@ pub fn value_expr(ctx: &Context, key: ParamKey, span: Span) -> Option<Expr> {
     }
     Some(match key.value(ctx)? {
         PayloadValue::Tuple(values) => expr(ExprKind::TupleLit(each(values)?)),
-        PayloadValue::List(values) => expr(ExprKind::ListLit(each(values)?)),
         // An array of any element but `index` is frozen data.
         PayloadValue::PopArray { element, elements }
             if isa::<IndexType>(ctx, *element)

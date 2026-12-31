@@ -954,10 +954,10 @@ impl Specializer<'_> {
         let Some(PayloadValue::Tuple(names)) = value.value(ctx) else {
             return Ok(None);
         };
-        let is_name = |name: &ParamKey| name.as_string(ctx).is_some();
-        if !names.iter().all(is_name) {
+        let names: Option<Vec<_>> = names.iter().map(|name| name.as_text(ctx)).collect();
+        let Some(names) = names else {
             return Ok(None);
-        }
+        };
         let array = LangItem::Array.linked();
         let mut initializer = None;
         for candidate in self.functions.declared(format!("{array}.__init__")) {
@@ -983,7 +983,9 @@ impl Specializer<'_> {
                     element,
                     elements: names
                         .iter()
-                        .map(|name| Constant::reading(ctx, *name, element))
+                        .map(|name| {
+                            Constant::reading(ctx, ParamKey::string_literal(ctx, *name), element)
+                        })
                         .collect::<Option<_>>()?,
                     initializer,
                     arguments: vec![

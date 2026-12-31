@@ -15,8 +15,7 @@ use pliron::result::Result;
 use pliron::r#type::TypeHandle;
 
 use super::domain::{
-    BoolDomain, bool_domain, is_trait_metatype, is_type, is_type_list, lists_types, spelled,
-    spelled_type,
+    BoolDomain, bool_domain, is_trait_metatype, is_type, is_type_list, spelled, spelled_type,
 };
 use super::error::ParamError;
 use super::generator::{self, bind_params};
@@ -262,7 +261,7 @@ impl TypeConformsToTraitAttr {
 impl Verify for TypeConformsToTraitAttr {
     fn verify(&self, ctx: &Context) -> Result<()> {
         let ty = self.type_value.ty(ctx);
-        if !(is_type(ctx, ty) || lists_types(ctx, ty)) {
+        if !(is_type(ctx, ty) || is_type_list(ctx, ty)) {
             return input_err_noloc!(
                 "a value of type `{}` is asked to conform to a trait, not a type",
                 spelled(ctx, ty)

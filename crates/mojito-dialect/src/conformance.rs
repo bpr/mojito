@@ -28,10 +28,10 @@ use crate::kgen::utils::{function, positional_elements};
 use crate::lit::signature::PayloadEnvironment;
 use crate::lit::type_decl_info::{is_machine_scalar, is_string_literal};
 use crate::lit::types::{MetaType, RefPackType, RefType, TraitType};
-use crate::mojito::{ComptimeListType, InferType, RuntimePackType, VariadicPackType};
+use crate::mojito::{InferType, RuntimePackType, VariadicPackType};
 use crate::pop::memory::holds_reference;
 use crate::pop::types::{FloatLiteralType, IntLiteralType};
-use crate::types::{dyn_cast, isa};
+use crate::types::isa;
 
 /// Mojo's built-in traits the compiler knows by name. A program may also
 /// declare a trait of one of these names; its declaration then decides.
@@ -288,12 +288,7 @@ pub fn leaf_conforms(
         // An MLIR array is bit-copied and never destroys its elements, so it
         // holds every lifecycle trait whatever its element.
         "Copyable" | "ImplicitlyCopyable" | "Movable" | "Deinitable" => {
-            if let Some(item) = dyn_cast::<ComptimeListType>(ctx, ty).map(|list| list.0) {
-                element(item, trait_name)
-            } else {
-                every(positional_elements(ctx, ty), trait_name, element)
-                    .unwrap_or(Conformance::Proven)
-            }
+            every(positional_elements(ctx, ty), trait_name, element).unwrap_or(Conformance::Proven)
         }
         // `AnyType`, and the layout markers that stay shallow.
         _ => Conformance::Proven,
@@ -345,9 +340,7 @@ pub fn modeled_declares(
             is_trivially_register_passable(ctx, ty)
         }
         Some(LangItem::Sized) => {
-            elements().is_some() && !is_variant
-                || isa::<VariadicPackType>(ctx, ty)
-                || isa::<ComptimeListType>(ctx, ty)
+            elements().is_some() && !is_variant || isa::<VariadicPackType>(ctx, ty)
         }
         _ => false,
     };
@@ -444,7 +437,7 @@ mod tests {
         DTypeType, DeferredType, NoneType, ParamListType, ParamType, ParamTypeBody, StringType,
         TargetType, TypeType, VariantType,
     };
-    use crate::mojito::{ComptimeListType, IndexType, InferType, RuntimePackType};
+    use crate::mojito::{IndexType, InferType, RuntimePackType};
     use crate::named_types;
     use crate::pop::types::{FloatLiteralType, IntLiteralType};
     use crate::samples::{literal, storage};
@@ -521,10 +514,9 @@ mod tests {
                 ] {
                     assert_eq!(conforms(leaf), Some(Conformance::Proven));
                 }
-                let list = ComptimeListType::get(&ctx, named_types::int(&ctx)).into();
                 let shallow = *name == "AnyType";
                 let expected = if shallow { Conformance::Proven } else { answer };
-                for ty in aggregates(&ctx).into_iter().chain([list]) {
+                for ty in aggregates(&ctx) {
                     assert_eq!(
                         conforms(ty),
                         Some(expected),

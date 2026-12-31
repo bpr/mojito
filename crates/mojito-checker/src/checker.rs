@@ -69,7 +69,7 @@ use mojito_dialect::lit::signature::{AccessContract, PayloadCapture};
 use mojito_dialect::lit::types::{OriginMutSlot, OriginType, RefType, StructType};
 use mojito_dialect::mangling::{contract_target, inflated_function_name};
 use mojito_dialect::mojito::{
-    ComptimeListType, PayloadAssociatedParameter, PayloadAssociatedType, PayloadAssociatedValue,
+    PayloadAssociatedParameter, PayloadAssociatedType, PayloadAssociatedValue,
 };
 use mojito_dialect::named_types::ScalarKind;
 use mojito_dialect::type_facts::casts_to_scalar;
@@ -2962,23 +2962,6 @@ impl<'c> Checker<'c> {
                 temporary.mutable = true;
             }
             return Ok(());
-        }
-
-        let list = |ty: AstType| {
-            ty.dyn_cast::<ComptimeListType>(self.ctx)
-                .map(|list| AstType(list.0))
-        };
-        if let (Some(actual), Some(expected)) = (list(from), list(to)) {
-            let values = match &expression.kind {
-                ExprKind::ListLit(values) => Some(values.as_slice()),
-                ExprKind::Call { name, args, .. } if name == LangItem::List.linked() => {
-                    Some(args.as_slice())
-                }
-                _ => None,
-            };
-            for value in values.into_iter().flatten() {
-                self.record_literal_materializations(value, actual, expected)?;
-            }
         }
         Ok(())
     }

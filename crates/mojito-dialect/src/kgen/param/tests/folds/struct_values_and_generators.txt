@@ -174,21 +174,21 @@ L(_mlir_value) = init[Bool]() : L
 L(v) = init[Bool]() : L
 generator = __gen[y: Int] Bool : __generator_type[y: Int] AnyType
 
-# (1, 2) : ComptimeTuple[Int, Int]
+# (1, 2) : Tuple[Int, Int]
 _mlir_value = error: parameter expression 'field `_mlir_value`' expects a struct value, found (1, 2)
 v = error: parameter expression 'field `v`' expects a struct value, found (1, 2)
-Int(_mlir_value) = (1, 2) : ComptimeTuple[Int, Int]
+Int(_mlir_value) = (1, 2) : Tuple[Int, Int]
 Int(v) = init((1, 2)) : Int
 Bool(_mlir_value) = init((1, 2)) : Bool
 Bool(v) = init((1, 2)) : Bool
 L(_mlir_value) = init((1, 2)) : L
 L(v) = init((1, 2)) : L
-generator = __gen[y: Int] (1, 2) : __generator_type[y: Int] AnyType
+generator = __gen[y: Int] (1, 2) : __generator_type[y: Int] Tuple[Int, Int]
 
-# (Int, Bool) : ComptimeTuple[Type, Type]
+# (Int, Bool) : ParamList[Type]
 _mlir_value = error: parameter expression 'field `_mlir_value`' expects a struct value, found (Int, Bool)
 v = error: parameter expression 'field `v`' expects a struct value, found (Int, Bool)
-Int(_mlir_value) = (Int, Bool) : ComptimeTuple[Type, Type]
+Int(_mlir_value) = (Int, Bool) : ParamList[Type]
 Int(v) = init((Int, Bool)) : Int
 Bool(_mlir_value) = init((Int, Bool)) : Bool
 Bool(v) = init((Int, Bool)) : Bool

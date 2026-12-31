@@ -88,7 +88,7 @@ pub fn fold_data_to_str(
     string: ParamKey,
     rest: ParamKey,
 ) -> Result<String, ParamError> {
-    let Some(PayloadValue::Tuple(rest) | PayloadValue::List(rest)) = rest.value(ctx) else {
+    let Some(PayloadValue::Tuple(rest)) = rest.value(ctx) else {
         return Err(unsupported("'data_to_str' expects a list of string views"));
     };
     let mut bytes = view_bytes(ctx, string)?;

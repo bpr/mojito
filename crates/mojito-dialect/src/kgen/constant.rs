@@ -61,11 +61,11 @@ use crate::hlcf::ops::{is_bool_scalar, is_condition, new_op};
 use crate::interp::UninitMemAttr;
 use crate::lit::types::StructType;
 use crate::location::SourcePoint;
+use crate::mojito::IndexType;
 use crate::mojito::constant::{
     ATTR_KEY_MOJITO_CONST_FORM, ATTR_KEY_MOJITO_INLINE_COUNT_FORM, ATTR_KEY_MOJITO_INLINED_FRAMES,
     ATTR_KEY_MOJITO_SOURCE_SITES, ConstFormAttr, PayloadConstForm, SourceSitesAttr,
 };
-use crate::mojito::{IndexType, MetaTupleType};
 use crate::pop::memory::holds_reference;
 use crate::type_facts::has_no_llvm_type;
 use crate::types::{PayloadTyArg, dyn_cast, isa};
@@ -809,6 +809,12 @@ pub fn bool_scalar(ctx: &Context) -> TypeHandle {
     SimdType::scalar(ctx, Dtype::Bool)
 }
 
+/// Whether `meta` is a compile-time string list: a reflected
+/// `field_names()`'s `!kgen.param_list<!kgen.string>`.
+pub fn is_string_list(ctx: &Context, meta: TypeHandle) -> bool {
+    dyn_cast::<ParamListType>(ctx, meta).is_some_and(|list| isa::<StringType>(ctx, list.0))
+}
+
 /// Set `constant` on `op` under `value_key`, its form gap, if any, under
 /// `form_key`.
 pub(crate) fn set_constant(
@@ -867,21 +873,6 @@ fn closed_form(ctx: &Context, key: ParamKey) -> bool {
         || key.as_dtype(ctx).is_some()
         || key.is_none(ctx)
         || matches!(key.value(ctx), Some(PayloadValue::FuncSymbol { .. }))
-}
-
-/// Whether `meta` is a compile-time string list: a reflected
-/// `field_names()`'s `!kgen.param_list<!kgen.string>`, or its closed
-/// answer, a tuple of `StringLiteral`s or `!kgen.string`s.
-fn is_string_list(ctx: &Context, meta: TypeHandle) -> bool {
-    let is_string = |element: &TypeHandle| {
-        isa::<StringType>(ctx, *element)
-            || dyn_cast::<StructType>(ctx, *element)
-                .is_some_and(|literal| literal.symbol == LangItem::StringLiteral.linked())
-    };
-    if let Some(list) = dyn_cast::<ParamListType>(ctx, meta) {
-        return isa::<StringType>(ctx, list.0);
-    }
-    dyn_cast::<MetaTupleType>(ctx, meta).is_some_and(|tuple| tuple.0.iter().all(is_string))
 }
 
 /// Whether `ty` is an `Array[T, n]` application.

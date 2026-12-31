@@ -52,12 +52,7 @@ fn arguments(ctx: &Context) -> Vec<PayloadTyArg> {
         PayloadValue::Type(int),
         PayloadValue::RemovedArg,
         PayloadValue::Tuple(vec![ParamKey::int(ctx, 1), ParamKey::boolean(ctx, false)]),
-        PayloadValue::Tuple(nested(
-            ctx,
-            [PayloadValue::Type(int), PayloadValue::Type(bool)],
-        )),
         PayloadValue::Tuple(vec![text, ParamKey::int(ctx, 1)]),
-        PayloadValue::List(vec![text]),
         PayloadValue::Struct {
             name: "P".to_string(),
             fields: vec![PayloadValueField {
@@ -93,13 +88,16 @@ fn arguments(ctx: &Context) -> Vec<PayloadTyArg> {
         read(ctx, "vs", list_type(ctx, int)),
         type_shape(ctx, parameter(ctx), any),
         type_list(ctx, &[int, parameter(ctx)]),
-        value_list(ctx, vec![n, ParamKey::int(ctx, 1)]).expect("a list"),
+        value_list(ctx, vec![n, ParamKey::int(ctx, 1)], int).expect("a list"),
         UnknownAttr::get(ctx, bool),
     ];
     let scalars = [
         ParamKey::int(ctx, 4),
         ParamKey::boolean(ctx, true),
         ParamKey::vector(ctx, Dtype::Bool, &[CtLane::Bool(true)]),
+        type_list(ctx, &[int, bool]),
+        value_list(ctx, vec![ParamKey::int(ctx, 1), ParamKey::int(ctx, 2)], int).expect("a list"),
+        value_list(ctx, vec![text], text.ty(ctx)).expect("a list"),
     ];
     let closed = closed.map(|value| {
         let placed = constant_of(ctx, value.clone());
@@ -162,7 +160,10 @@ fn an_argument_answers_what_it_is() {
         for value in &values {
             writeln!(text, "  value {}", source(ctx, value)).expect("writes");
         }
-        let list = PayloadTyArg::value_list(ctx, &values);
+        let list_type = argument.as_key().map(|list| list.ty(ctx));
+        let element = (list_type.and_then(|ty| dyn_cast::<ParamListType>(ctx, ty)))
+            .expect("a list has a list's type");
+        let list = PayloadTyArg::value_list(ctx, &values, element.0);
         let again = list.ok().and_then(|list| list.value_list_elements(ctx));
         assert_eq!(again, Some(values));
     }

@@ -18,8 +18,8 @@ use super::super::{
     memory, operator, proposition, scalar, struct_value, target, type_value, value,
 };
 use super::{
-    ParamListConcatAttr, ParamListContainsAttr, ParamListGetAttr, ParamListIndexOfAttr,
-    ParamListSatisfiesAttr, ParamListSizeAttr, ParamListTabulateAttr, nested,
+    ParamListAttr, ParamListConcatAttr, ParamListContainsAttr, ParamListGetAttr,
+    ParamListIndexOfAttr, ParamListSatisfiesAttr, ParamListSizeAttr, ParamListTabulateAttr, nested,
 };
 use crate::display::source;
 use crate::interp::StoreToMemAttr;
@@ -300,14 +300,13 @@ fn values(ctx: &Context) -> Vec<ParamKey> {
             ctx,
             PayloadValue::Tuple([1, 2].map(|value| int(ctx, value)).to_vec()),
         ),
-        held(ctx, types_value(ctx)),
+        int_and_bool(ctx),
     ]);
     values
 }
 
-fn types_value(ctx: &Context) -> PayloadValue {
-    let types = [named_types::int(ctx), named_types::bool(ctx)];
-    PayloadValue::Tuple(nested(ctx, types.map(PayloadValue::Type)))
+fn int_and_bool(ctx: &Context) -> ParamKey {
+    list::type_list(ctx, &[named_types::int(ctx), named_types::bool(ctx)])
 }
 
 const RING: [ParamOp; 10] = [
@@ -802,19 +801,18 @@ fn strings_dtypes_targets_and_memory() {
         view(ctx, b"abc", 2, 2),
         view(ctx, b"abc", -1, 1),
         view(ctx, &[0xff], 0, 1),
-        PayloadValue::Tuple(nested(
-            ctx,
-            [view(ctx, b"abc", 0, 1), view(ctx, "é".as_bytes(), 0, 2)],
-        )),
-        PayloadValue::List(Vec::new()),
-    ];
-    for data in views {
-        table.operator(ParamOp::DataToStr, &[texts[0], held(ctx, data)]);
+    ]
+    .map(|view| held(ctx, view));
+    let none = ParamListAttr::constant(ctx, &[], views[0].ty(ctx));
+    let two = [view(ctx, b"abc", 0, 1), view(ctx, "é".as_bytes(), 0, 2)];
+    let two = listed(ctx, nested(ctx, two));
+    for data in views.into_iter().chain([two, none]) {
+        table.operator(ParamOp::DataToStr, &[texts[0], data]);
     }
     let prefix = held(ctx, view(ctx, b"llvm.", 0, 5));
     let views = [view(ctx, b"xctpop", 1, 5), view(ctx, b".i8", 0, 3)];
-    let views = PayloadValue::Tuple(nested(ctx, views));
-    table.operator(ParamOp::DataToStr, &[prefix, held(ctx, views)]);
+    let views = listed(ctx, nested(ctx, views));
+    table.operator(ParamOp::DataToStr, &[prefix, views]);
     table.section("dtypes");
     let dtype = param(ctx, 1, "dt", DTypeType::get(ctx).into());
     let code = param(ctx, 2, "code", named_types::ui8(ctx));
@@ -913,7 +911,7 @@ fn casts_and_rebinds() {
         (named_types::uint(ctx), int(ctx, 3)),
         (types, copied),
         (copyable, any),
-        (types, held(ctx, types_value(ctx))),
+        (types, int_and_bool(ctx)),
     ] {
         table.typed_operator(ParamOp::Rebind, value, ty);
     }
@@ -1058,11 +1056,16 @@ fn kinds(ctx: &Context) -> [TypeHandle; 4] {
     ]
 }
 
+/// The constant list of `values`, each of the type of the first.
+fn listed(ctx: &Context, values: Vec<ParamKey>) -> ParamKey {
+    let element = values[0].ty(ctx);
+    ParamListAttr::get(ctx, values, element).expect("a list of constants")
+}
+
 /// Lists of every form.
 fn lists(ctx: &Context) -> Vec<ParamKey> {
     let int_type = named_types::int(ctx);
     let any = TypeType::get(ctx).into();
-    let tuple = |values| held(ctx, PayloadValue::Tuple(values));
     let types = param(ctx, 9, "Ts", list_type(ctx, any));
     let copied = param(ctx, 10, "Cs", list_type(ctx, traits(ctx, &["Copyable"])));
     let ints = param(ctx, 11, "vs", list_type(ctx, int_type));
@@ -1074,26 +1077,21 @@ fn lists(ctx: &Context) -> Vec<ParamKey> {
     let boxes = shape(ctx, applied(ctx, "Box", boxed));
     let tabulate =
         |count, element| ParamListTabulateAttr::get(ctx, count, element, None).expect("a list");
-    let known = held(
-        ctx,
-        PayloadValue::Tuple([10, 20, 30].map(|value| int(ctx, value)).to_vec()),
-    );
+    let known = listed(ctx, [10, 20, 30].map(|value| int(ctx, value)).to_vec());
     vec![
         types,
         copied,
         ints,
-        tuple(Vec::new()),
+        ParamListAttr::get(ctx, Vec::new(), int_type).expect("the empty list"),
         known,
-        held(ctx, types_value(ctx)),
-        tuple(vec![literal(ctx, 1), literal(ctx, 2)]),
-        tuple(vec![literal(ctx, 1), float_literal(ctx, "5/2")]),
-        held(ctx, PayloadValue::List(vec![int(ctx, 1), int(ctx, 2)])),
+        int_and_bool(ctx),
+        listed(ctx, vec![literal(ctx, 1), literal(ctx, 1)]),
         tabulate(n, twice),
         tabulate(int(ctx, 3), twice),
         tabulate(n, boxes),
         ParamListConcatAttr::get(ctx, &[known, ints]).expect("joins"),
         list::type_list(ctx, &shapes(ctx)),
-        list::value_list(ctx, vec![n, int(ctx, 1)]).expect("a list"),
+        list::value_list(ctx, vec![n, int(ctx, 1)], int_type).expect("a list"),
     ]
 }
 
@@ -1217,7 +1215,10 @@ fn list_operations() {
     for left in &values(ctx) {
         for right in [int(ctx, 1), element] {
             let what = format!("{}, {}", source(ctx, *left), source(ctx, right));
-            table.line(&what, &list::value_list(ctx, vec![*left, right]));
+            table.line(
+                &what,
+                &list::value_list(ctx, vec![*left, right], left.ty(ctx)),
+            );
         }
     }
     table.assert(&expect_file!["folds/list_operations.txt"]);

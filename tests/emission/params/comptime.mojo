@@ -133,7 +133,7 @@ struct Pair:
 # The names of a struct's fields are a list of `!kgen.string`, the type the
 # query has over a parameter, and no tuple of the literals' own types.
 # CHECK-LABEL: kgen.generator {{.*}}mojito_symbol: builtin.string "field_names"
-# CHECK: kgen.param_constant {{.*}}Constant(Tuple[mojito.param <{{.*}}mojito.string <"x" : kgen.string >)]> | Constant(Struct<"StringLiteral" []>)>, mojito.param <{{.*}}mojito.string <"y" : kgen.string >)]> | Constant(Struct<"StringLiteral" []>)>])>, mojito_const_form: mojito.const_form <NameList(kgen.param_list <kgen.string >)>]
+# CHECK: kgen.param_constant {{.*}}Constant(Tuple[mojito.string <"x" : kgen.string >, mojito.string <"y" : kgen.string >])>, mojito_const_form: mojito.const_form <NameList(kgen.param_list <kgen.string >)>]
 def field_names():
     var names = materialize[reflect[Pair].field_names()]()
     print(len(names))

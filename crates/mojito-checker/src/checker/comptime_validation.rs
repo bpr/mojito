@@ -15,7 +15,9 @@ use mojito_dialect::declaration::{FunctionDeclaration, FunctionTypes};
 use mojito_dialect::interp::StoreToMemAttr;
 use mojito_dialect::kgen::constraint::map_operands;
 use mojito_dialect::kgen::declared_params::{is_spread, named_in, type_arguments};
-use mojito_dialect::kgen::param::attrs::{ParamDeclRefAttr, ParamListGetAttr, ParamListSizeAttr};
+use mojito_dialect::kgen::param::attrs::{
+    ParamDeclRefAttr, ParamListAttr, ParamListGetAttr, ParamListSizeAttr,
+};
 use mojito_dialect::kgen::param::boolean::{self, bool_constant, read_binder, reads_binder, truth};
 use mojito_dialect::kgen::param::constants::{DTypeConstantAttr, DeferredAttr, TargetParamAttr};
 use mojito_dialect::kgen::param::conversion::{constant_as, materialized};
@@ -30,9 +32,7 @@ use mojito_dialect::kgen::param::struct_value::{apply, struct_value};
 use mojito_dialect::kgen::param::target::{KgenTarget, current_target};
 use mojito_dialect::kgen::param::type_attrs::{BindParamsAttr, GetWitnessAttr};
 use mojito_dialect::kgen::param::type_value::{as_type, open_type, reflection_of, resolve};
-use mojito_dialect::kgen::param::value::{
-    constant_of, float_literal, int_literal, nested_key, self_typed,
-};
+use mojito_dialect::kgen::param::value::{float_literal, int_literal, self_typed};
 use mojito_dialect::kgen::param::{self, PayloadBinder, list, operator, proposition};
 use mojito_dialect::kgen::parameter_evaluator::ParameterEvaluator;
 use mojito_dialect::kgen::pog::{ArgDefaultPayload, DeclExtra, PogDefault};
@@ -2680,33 +2680,6 @@ impl Checker<'_> {
         Some(self.converted_display(applied, natural, target))
     }
 
-    /// A closed raw tuple or list value (a closed tuple constant's folded
-    /// attribute) as the application of its literal constructor at its
-    /// natural type, as
-    /// the display it was given denotes it ([`Self::display_application`]),
-    /// converted to `target`. `None` for any other value.
-    pub(super) fn aggregate_application(
-        &self,
-        value: ParamKey,
-        target: AstType,
-    ) -> Option<Result<ParamKey, TypeError>> {
-        let (list, elements) = match value.value(self.ctx)? {
-            PayloadValue::Tuple(elements) => (false, elements),
-            PayloadValue::List(elements) => (true, elements),
-            _ => return None,
-        };
-        let natural = self.aggregate_type(value)?;
-        let element = |index: usize, ty: AstType| {
-            let element = elements[index];
-            self.aggregate_application(element, ty).map_or_else(
-                || Ok(self.applied_closed(element, ty)),
-                |applied| applied.map(Some),
-            )
-        };
-        let applied = self.literal_application(list, elements.len(), natural, element);
-        Some(self.converted_display(applied, natural, Some(target)))
-    }
-
     /// The compile-time value `expr`, compiled to `compiled`, converted to
     /// the struct type `ty` it is declared with through the struct's
     /// `@implicit` constructor, as a bracket argument is
@@ -3534,34 +3507,6 @@ impl Checker<'_> {
         }
     }
 
-    /// The natural type of a closed raw tuple or list value: a tuple of its
-    /// elements' types, or the `Array` of a list's, each literal at its
-    /// default materialization, as the display it was given types.
-    fn aggregate_type(&self, value: ParamKey) -> Option<AstType> {
-        let element = |value: &ParamKey| {
-            self.aggregate_type(*value).or_else(|| {
-                self.constant_value_ty(*value, AstType::none(self.ctx))
-                    .map(|ty| ty.default_literal(self.ctx))
-            })
-        };
-        match value.value(self.ctx)? {
-            PayloadValue::Tuple(elements) => elements
-                .iter()
-                .map(element)
-                .collect::<Option<Vec<_>>>()
-                .map(|elements| AstType::tuple_of(self.ctx, elements)),
-            PayloadValue::List(elements) => {
-                let length = ParamKey::int(self.ctx, elements.len() as i64);
-                let arguments = vec![
-                    PayloadTyArg::Ty(element(elements.first()?)?.0),
-                    PayloadTyArg::Val(length),
-                ];
-                Some(self.applied(LangItem::Array.linked(), arguments))
-            }
-            _ => None,
-        }
-    }
-
     /// The value of the builtin application `function(args)` a `where`
     /// clause recorded before the callee's body folded
     /// ([`Self::fold_builtin_bodies`]), as upstream's
@@ -3925,11 +3870,11 @@ impl Checker<'_> {
                         let values = values
                             .iter()
                             .map(|value| {
-                                let value = self.applied_value(value.as_key()?, element)?;
-                                nested_key(self.ctx, value)
+                                self.applied_value(value.as_key()?, element)
+                                    .filter(|value| value.is_constant(self.ctx))
                             })
                             .collect::<Option<Vec<_>>>()?;
-                        constant_of(self.ctx, PayloadValue::Tuple(values)).ok()?
+                        ParamListAttr::get(self.ctx, values, element.0).ok()?
                     }
                     // A caller's pack forwarded whole (`[*mask]`) is that
                     // pack's list, which the binding checked against the

@@ -27,15 +27,17 @@ use super::lane::CtLane;
 use super::simd::SIMDAttr;
 use super::{ParamKey, PayloadNode, domain, generator, spelled_param};
 use crate::display::{Held, source};
-use crate::kgen::types::{DTypeType, StringType, TypeType, VariantType};
+use crate::kgen::types::{
+    DTypeType, ParamListType, StringType, StructType as LiteralStructType, TypeType, VariantType,
+};
 use crate::kgen::utils::{is_parametric, is_parametric_argument, parametric_in};
 use crate::lit::application::simd;
 use crate::lit::origin::cast_to;
 use crate::lit::types::{MetaType, StructType, TraitType};
+use crate::mojito::InferType;
 use crate::mojito::integer::IntegerAttr;
 use crate::mojito::param::ParamNodeAttr;
 use crate::mojito::string::StringAttr;
-use crate::mojito::{InferType, MetaListType, MetaTupleType};
 use crate::named_types;
 use crate::pop::types::{ArraySizeSlot, ArrayType};
 use crate::types::{PayloadTyArg, dyn_cast, isa};
@@ -44,12 +46,10 @@ use crate::types::{PayloadTyArg, dyn_cast, isa};
 #[format]
 #[derive(Hash, PartialEq, Eq, Debug, Clone, CloneIntoContext, StableHash)]
 pub enum PayloadValue {
-    /// A compile-time tuple.
+    /// The elements of a constant list, at a `!kgen.param_list`, or the fields
+    /// of a `!kgen.struct`.
     #[format("`[` vec($0, CharSpace(`,`)) `]`")]
     Tuple(Vec<ParamKey>),
-    /// A compile-time list.
-    #[format("`[` vec($0, CharSpace(`,`)) `]`")]
-    List(Vec<ParamKey>),
     /// A frozen struct instance: `#kgen.struct` over its fields.
     ///
     /// An `IntLiteral`, a `FloatLiteral`, and a `StringLiteral` are one of no
@@ -107,7 +107,7 @@ impl PayloadValue {
     /// `None` for any other value.
     pub fn iteration_elements(&self, ctx: &Context) -> Option<Vec<ParamKey>> {
         match self {
-            Self::Tuple(values) | Self::List(values) => Some(values.clone()),
+            Self::Tuple(values) => Some(values.clone()),
             _ => self.frozen_elements(ctx),
         }
     }
@@ -129,7 +129,6 @@ impl PayloadValue {
         match self {
             Self::Struct { fields, .. } => fields.iter().map(|field| field.value).collect(),
             Self::Tuple(values)
-            | Self::List(values)
             | Self::PopArray {
                 elements: values, ..
             }
@@ -498,9 +497,6 @@ impl ParamKey {
             PayloadValue::Tuple(values) => PayloadValue::Tuple(
                 (values.iter().map(child)).collect::<std::result::Result<_, E>>()?,
             ),
-            PayloadValue::List(values) => PayloadValue::List(
-                (values.iter().map(child)).collect::<std::result::Result<_, E>>()?,
-            ),
             PayloadValue::PopArray { element, elements } => PayloadValue::PopArray {
                 element: *element,
                 elements: (elements.iter().map(child)).collect::<std::result::Result<_, E>>()?,
@@ -566,7 +562,8 @@ impl ParamKey {
     /// expression, and for a value [`type_of`] types.
     pub(super) fn owned(self, ctx: &Context) -> Option<Self> {
         if self.value(ctx).is_some() {
-            return self.as_literal(ctx).is_some().then_some(self);
+            let typed = isa::<ParamListType>(ctx, self.ty(ctx)) || self.as_literal(ctx).is_some();
+            return typed.then_some(self);
         }
         self.is_constant(ctx).then(|| {
             self.owned_lanes(ctx)
@@ -643,8 +640,7 @@ impl PayloadCell {
 pub fn type_of(ctx: &Context, value: &PayloadValue) -> Result<TypeHandle> {
     let types = |values: &[ParamKey]| values.iter().map(|value| value.ty(ctx)).collect();
     Ok(match value {
-        PayloadValue::Tuple(values) => MetaTupleType::get(ctx, types(values)).into(),
-        PayloadValue::List(values) => MetaListType::get(ctx, types(values)).into(),
+        PayloadValue::Tuple(values) => LiteralStructType::get(ctx, types(values)).into(),
         PayloadValue::Struct { name, .. } => StructType::get(ctx, name.clone(), Vec::new()).into(),
         PayloadValue::Variant { alternatives, .. } => {
             VariantType::get(ctx, alternatives.clone()).into()
@@ -707,7 +703,7 @@ pub fn elaborated_argument(ctx: &Context, key: ParamKey) -> Option<ParamKey> {
     let Some(value) = key.value(ctx) else {
         return Some(key);
     };
-    if matches!(value, PayloadValue::Type(_)) || types_parametric(ctx, key.ty(ctx)) {
+    if matches!(value, PayloadValue::Type(_)) || is_parametric(ctx, key.ty(ctx)) {
         return elaborated_constant(ctx, key);
     }
     (!is_symbolic(ctx, key, true)).then_some(key)
@@ -854,19 +850,6 @@ pub fn typed_constant(
         return Ok(value.retyped(ctx, ty));
     }
     self_typed(ctx, value)
-}
-
-/// Whether the type `ty` of a parameter is parametric, a type a compile-time
-/// aggregate's holds among them.
-fn types_parametric(ctx: &Context, ty: TypeHandle) -> bool {
-    let any = |held: &[TypeHandle]| held.iter().any(|ty| types_parametric(ctx, *ty));
-    if let Some(held) = dyn_cast::<MetaTupleType>(ctx, ty) {
-        any(&held.0)
-    } else if let Some(held) = dyn_cast::<MetaListType>(ctx, ty) {
-        any(&held.0)
-    } else {
-        is_parametric(ctx, ty)
-    }
 }
 
 /// The struct of no field a literal of the library struct `item` is, of its type

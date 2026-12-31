@@ -282,10 +282,10 @@ member = Bool.K : Int
 denotes Bool
 
 # (1, 2)
-conforms = error: parameter expression 'conforms_to' expects a type, found ComptimeTuple[Int, Int]
-Movable = error: parameter expression 'IsTrivially*' expects a type, found ComptimeTuple[Int, Int]
-Copyable = error: parameter expression 'IsTrivially*' expects a type, found ComptimeTuple[Int, Int]
-Deinitable = error: parameter expression 'IsTrivially*' expects a type, found ComptimeTuple[Int, Int]
+conforms = error: parameter expression 'conforms_to' expects a type, found Tuple[Int, Int]
+Movable = error: parameter expression 'IsTrivially*' expects a type, found Tuple[Int, Int]
+Copyable = error: parameter expression 'IsTrivially*' expects a type, found Tuple[Int, Int]
+Deinitable = error: parameter expression 'IsTrivially*' expects a type, found Tuple[Int, Int]
 IsStruct = reflect[(1, 2)].is_struct() : Bool
 FieldCount = reflect[(1, 2)].field_count() : Int
 FieldNames = reflect[(1, 2)].field_names() : ParamList[__mlir_type.`!kgen.string`]
@@ -300,9 +300,9 @@ denotes (1, 2)
 
 # (Int, Bool)
 conforms = conforms_to(Bool, Copyable) and conforms_to(Int, Copyable) : Bool
-Movable = error: parameter expression 'IsTrivially*' expects a type, found ComptimeTuple[Type, Type]
-Copyable = error: parameter expression 'IsTrivially*' expects a type, found ComptimeTuple[Type, Type]
-Deinitable = error: parameter expression 'IsTrivially*' expects a type, found ComptimeTuple[Type, Type]
+Movable = error: parameter expression 'IsTrivially*' expects a type, found ParamList[Type]
+Copyable = error: parameter expression 'IsTrivially*' expects a type, found ParamList[Type]
+Deinitable = error: parameter expression 'IsTrivially*' expects a type, found ParamList[Type]
 IsStruct = reflect[(Int, Bool)].is_struct() : Bool
 FieldCount = reflect[(Int, Bool)].field_count() : Int
 FieldNames = reflect[(Int, Bool)].field_names() : ParamList[__mlir_type.`!kgen.string`]

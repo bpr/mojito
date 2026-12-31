@@ -150,42 +150,6 @@ pub struct RuntimePackType(pub Vec<TypeHandle>);
 #[derive(Hash, PartialEq, Eq, Debug, Clone, CloneIntoContext, CloneTypeIntoContext, StableHash)]
 pub struct VariadicPackType(pub TypeHandle);
 
-/// `mojito.comptime_list<T>`: a compile-time list's shape while it
-/// materializes. Upstream's compile-time list is the `List` struct.
-#[pliron_type(
-    name = "mojito.comptime_list",
-    format = "`<` $0 `>`",
-    generate_get = true,
-    verifier = "succ"
-)]
-#[derive(Hash, PartialEq, Eq, Debug, Clone, CloneIntoContext, CloneTypeIntoContext, StableHash)]
-pub struct ComptimeListType(pub TypeHandle);
-
-/// `mojito.meta_tuple<(…)>`: one meta-type per element.
-///
-/// It types a compile-time tuple or a parameter list whose elements differ
-/// in meta-type. Upstream types a compile-time tuple as the `Tuple`
-/// struct, and has no list of mixed meta-types.
-#[pliron_type(
-    name = "mojito.meta_tuple",
-    format = "`<(` vec($0, CharSpace(`,`)) `)>`",
-    generate_get = true,
-    verifier = "succ"
-)]
-#[derive(Hash, PartialEq, Eq, Debug, Clone, CloneIntoContext, CloneTypeIntoContext, StableHash)]
-pub struct MetaTupleType(pub Vec<TypeHandle>);
-
-/// `mojito.meta_list<[…]>`: a compile-time list typed one meta-type
-/// per element. Upstream types it as `List[T]`.
-#[pliron_type(
-    name = "mojito.meta_list",
-    format = "`<[` vec($0, CharSpace(`,`)) `]>`",
-    generate_get = true,
-    verifier = "succ"
-)]
-#[derive(Hash, PartialEq, Eq, Debug, Clone, CloneIntoContext, CloneTypeIntoContext, StableHash)]
-pub struct MetaListType(pub Vec<TypeHandle>);
-
 /// `mojito.span<start, end, origin>`: a span's offsets and origin.
 ///
 /// It holds the byte offsets and the variable the span originates in, the

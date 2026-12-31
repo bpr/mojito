@@ -83,12 +83,12 @@ f(n, n + 1)
   closed: f(1, 2) : Int
   open: f(j, j + 1) : Int
 param_list.tabulate(n, [idx] $0.0)
-  closed: (0) : ComptimeTuple[Int]
+  closed: (0) : ParamList[Int]
   open: param_list.tabulate(j, [idx] $0.0) : ParamList[Int]
 param_list.concat(vs, vs)
-  closed: (1, 2, 1, 2) : ComptimeTuple[Int, Int, Int, Int]
+  closed: (1, 2, 1, 2) : ParamList[Int]
 (n, 1)
-  closed: (1, 1) : ComptimeTuple[Int, Int]
+  closed: (1, 1) : ParamList[Int]
   open: (j, 1) : ParamList[Int]
 G[n, _]
   closed: error: parameter expression 'parameter binding' expects a generator, found Int
@@ -138,7 +138,7 @@ True
 None
 "q\"\\\n\0é\u{301}"
 (1, false)
-[1, 2]
+(1, 2)
 #kgen.dtype.constant<ui1> : !kgen.dtype
 [-170141183460469231731687303715884105728, -1] : SIMD[DType.int128, 2]
 [0.5, 1.0] : SIMD[DType.float32, 2]
@@ -147,7 +147,7 @@ variant[1](true)
 variant[0]
 ptr(-1, [1, _])
 ptr(0, dangling)
-[5]
+(5)
 Int
 Copyable & Movable
 "Some"

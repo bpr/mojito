@@ -1348,7 +1348,7 @@ package's checked syntax.
 | W7.22q | R3848 (landed 2026-12-31) | An `index`, `i1`, or `ui8` constant is a variant. Landed as Pliron's `IntegerAttr` at `i1` and `ui8`, and as the stand-in `mojito.integer` at `index`. What was found is below. | `Index` is gone. | W7.22s |
 | W7.22r | R3849 (landed 2026-12-31) | A lane constant is one of five variants. Landed as `SIMDAttr`, with upstream's verifier. What was found is below. | The five are gone. | W7.22q |
 | W7.22i | R3793 (landed 2026-12-31) | A literal, string, or target constant is a variant. Landed as seven classes, and a library literal as the fieldless struct it is upstream. What was found is below. | The variants are gone. | W7.22r |
-| W7.22j | R3794 | An aggregate constant is a variant. | The variants are gone. | W7.22i, R3074 (an aggregate is typed as its struct) |
+| W7.22j | R3794 | An aggregate constant is a variant. | The variants are gone. | W7.22i, R3074 (landed 2026-12-31: a list has one element type) |
 | W7.22k | R3795 | A type, function, or memory constant is a variant. | `PayloadValue`, `PayloadNode`, and `ParamNodeAttr` are gone, and operands sort by upstream's `compare`. | W7.22j, R3073 (each such constant carries its type) |
 
 #### W8: a body is final when its check ends
@@ -3168,7 +3168,7 @@ package's checked syntax.
   - A held value had no type of its own, so `value::nested` types it by its value
     (`type_of`), where upstream keeps the type it was given. The two differ for a type
     in a list bound by a trait, for a generic struct's value, and for a lane of a
-    folded struct. R3074 types them.
+    folded struct. R3074 types a list's elements, and R3794 the rest.
   - The replacer still rebuilds a held constant from its value, and never folds it as a
     parameter (`Replacing::nested`). R3795 makes it one walk.
   - No constructor held anything but a constant, and the verifier found no site to fix.
@@ -3219,7 +3219,7 @@ package's checked syntax.
     trait constant is named by its declared type, and a specialization (`tw[4]`) solves
     the result type of the function type it binds.
   - `Checker::constant_value_ty` still types a tuple and a list by a rule of its own,
-    since each lists a type per element (R3074). It still looks up a function symbol
+    since each listed a type per element, which R3074 ended. It still looks up a function symbol
     with no signature (R3073).
   - A match that took "no value" for an expression now asks `is_constant` first in the
     checker, which R3848 needs.
@@ -3283,6 +3283,24 @@ package's checked syntax.
     Rust tests print what they did, and `emit-mir` over 250 differs only in how these
     constants are spelled.
   - The artifact is version 31.0 and the package format is 413.
+- What R3074 (before W7.22j) found, on 2026-12-31:
+  - Upstream has no attribute typed as a compile-time tuple or list of the library.
+    What Mojito typed one type per element is a `ParamListAttr`, whose type is one
+    `!kgen.param_list<T>`, or the storage of a `!kgen.struct<(…)>`. `[1, 2]` was an
+    `Array[Int, 2]` already.
+  - The verifier's rule was put in place first: each element of a constant list has
+    the list's type, and each field of a constant storage its field's. A join asks one
+    type of its lists, as `ParamListConcatAttr::getChecked` does.
+  - The names of a struct's fields were `StringLiteral`s, each of a type of its own.
+    They are `!kgen.string`s, the type the query has over a parameter.
+  - A call that forwards packs of two traits retypes each to the callee's list
+    (`Checker::concatenated_packs`), by the `rebind` upstream's `UpcastAttr` is.
+  - A pack among a struct's arguments keeps `!kgen.param_list<!kgen.type>`. Every
+    builder of a struct application must convert it at once (R3856).
+  - `own` over the corpus, `run` over 600 fixtures, and `run` over the 2,883 programs
+    in the Rust tests print what they did, and
+    `emit-mir` over 125 differs only in these types.
+  - The artifact is version 32.0 and the package format is 414.
 - What R3588 (W8.1) found, on 2026-12-30:
   - No inferred effect is needed. Each loan a call installs is in the
     destination's type already, or it is wrong, so W8.2 deletes the replay and

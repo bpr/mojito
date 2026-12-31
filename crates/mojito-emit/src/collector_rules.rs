@@ -414,7 +414,7 @@ mod tests {
     use super::{Bound, CollectedOperands, Concatenation, Segment, kept_order};
     use mojito_dialect::kgen::param::attrs::{ParamDeclRefAttr, ParamListConcatAttr};
     use mojito_dialect::kgen::param::binder::{ParamId, ParamRef};
-    use mojito_dialect::kgen::param::list::type_list;
+    use mojito_dialect::kgen::param::list::type_list_at;
     use mojito_dialect::kgen::param::{ParamKey, PayloadBinder};
     use mojito_dialect::kgen::types::{ParamListType, ParamType, ParamTypeBody};
     use mojito_dialect::lit::types::TraitType;
@@ -500,15 +500,18 @@ mod tests {
         (ParamType::get(ctx, element).into(), bindings)
     }
 
+    fn any_type(ctx: &Context) -> TypeHandle {
+        TraitType::get(ctx, vec!["AnyType".to_string()]).into()
+    }
+
     fn open_pack(ctx: &Context, owner: &str) -> ParamKey {
-        let any = TraitType::get(ctx, vec!["AnyType".to_string()]).into();
-        let list = ParamListType::get(ctx, any).into();
+        let list = ParamListType::get(ctx, any_type(ctx)).into();
         ParamDeclRefAttr::get(ctx, binder(owner, "Us"), list)
     }
 
     fn known(ctx: &Context, types: &[fn(&Context) -> TypeHandle]) -> ParamKey {
         let types: Vec<TypeHandle> = types.iter().map(|ty| ty(ctx)).collect();
-        type_list(ctx, &types)
+        type_list_at(ctx, &types, any_type(ctx))
     }
 
     #[test]

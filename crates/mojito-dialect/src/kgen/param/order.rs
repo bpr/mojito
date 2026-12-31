@@ -30,9 +30,7 @@ use crate::lit::origin::{
 };
 use crate::lit::signature::PayloadEnvironment;
 use crate::lit::{origin::PayloadSeg, types as lit};
-use crate::mojito::{
-    ComptimeListType, MetaListType, MetaTupleType, RuntimePackType, VariadicPackType,
-};
+use crate::mojito::{RuntimePackType, VariadicPackType};
 use crate::pop::memory::pointer_struct;
 use crate::pop::types as pop;
 use crate::types::{PayloadAddressSpace, PayloadTyArg, dyn_cast};
@@ -420,7 +418,6 @@ pub(crate) fn value_term(ctx: &Context, value: &PayloadValue) -> Term {
     let values = |values: &[ParamKey]| list(values, |value| nested(*value));
     match value {
         PayloadValue::Tuple(held) => form(6, [values(held)]),
-        PayloadValue::List(held) => form(7, [values(held)]),
         PayloadValue::Struct { name, fields } => form(
             12,
             [
@@ -551,12 +548,6 @@ fn type_term(ctx: &Context, handle: TypeHandle, templates: bool) -> Term {
         typed(name, [types(&held.0)])
     } else if let Some(held) = dyn_cast::<VariadicPackType>(ctx, handle) {
         typed(name, [ty(held.0)])
-    } else if let Some(held) = dyn_cast::<ComptimeListType>(ctx, handle) {
-        typed(name, [ty(held.0)])
-    } else if let Some(held) = dyn_cast::<MetaTupleType>(ctx, handle) {
-        typed(name, [types(&held.0)])
-    } else if let Some(held) = dyn_cast::<MetaListType>(ctx, handle) {
-        typed(name, [types(&held.0)])
     } else if let Some(held) = dyn_cast::<IntegerType>(ctx, handle) {
         typed(name, [number(held.width())])
     } else if let Some(func) = dyn_cast::<kgen::FuncType>(ctx, handle) {

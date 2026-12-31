@@ -8,7 +8,7 @@ use pliron::builtin::types::FP64Type;
 use super::super::lane::CtLane;
 use super::*;
 use crate::kgen::param::ParamKey;
-use crate::kgen::param::attrs::{ParamIndexRefAttr, UnknownAttr};
+use crate::kgen::param::attrs::{ParamIndexRefAttr, ParamListAttr, UnknownAttr};
 use crate::kgen::param::binder::{CONTRACT_BINDER_OWNER, ParamId, signature_owner};
 use crate::kgen::param::domain::BoolDomain;
 use crate::kgen::parameter_evaluator::{ParameterEvaluator, parameter_references};
@@ -62,9 +62,8 @@ fn reference(ctx: &Context, origin: ParamKey, slot: OriginMutSlot) -> TypeHandle
     samples::reference(ctx, named_types::int(ctx), origin, slot, space)
 }
 
-fn types_value(ctx: &Context) -> PayloadValue {
-    let types = [named_types::int(ctx), named_types::bool(ctx)];
-    PayloadValue::Tuple(nested(ctx, types.map(PayloadValue::Type)))
+fn int_and_bool(ctx: &Context) -> ParamKey {
+    list::type_list(ctx, &[named_types::int(ctx), named_types::bool(ctx)])
 }
 
 #[test]
@@ -98,13 +97,13 @@ fn samples_are_replaced() {
     let ctx = &ctx;
     let int_type = named_types::int(ctx);
     let any: TypeHandle = TypeType::get(ctx).into();
-    let ints = PayloadValue::Tuple(vec![int(ctx, 1), int(ctx, 2)]);
+    let ints = ParamListAttr::constant(ctx, &[int(ctx, 1), int(ctx, 2)], int_type);
     let closed = bound(&[
         (("f", 0), int(ctx, 1)),
         (("f", 1), int(ctx, 3)),
         (("f", 2), shape(ctx, named_types::bool(ctx))),
-        (("f", 3), held(ctx, types_value(ctx))),
-        (("f", 4), held(ctx, ints)),
+        (("f", 3), int_and_bool(ctx)),
+        (("f", 4), ints),
         (("f", 5), param(ctx, "v", 5, "w", plain(ctx, "L"))),
         (("g", 0), int(ctx, 7)),
     ]);
@@ -224,9 +223,9 @@ fn a_bound_value_is_typed_by_its_parameter() {
         domain::dtype_constant(ctx, Dtype::Int8),
         domain::length_constant(ctx, 4),
         lane,
-        held(ctx, types_value(ctx)),
+        int_and_bool(ctx),
         held(ctx, PayloadValue::Tuple(vec![literal(1), literal(2)])),
-        held(ctx, PayloadValue::List(vec![int(ctx, 1)])),
+        list::value_list(ctx, vec![int(ctx, 1)], int_type).expect("a list"),
         held(ctx, PayloadValue::Type(int_type)),
         held(ctx, traits),
         held(ctx, symbol),
@@ -436,12 +435,9 @@ fn only_a_taken_arm_is_replaced() {
     let ctx = &registered_context();
     let n = param(ctx, "g", 66, "n", named_types::int(ctx));
     let b = param(ctx, "g", 67, "b", named_types::bool(ctx));
-    let flags = PayloadValue::Tuple(
-        [true, false]
-            .map(|value| ParamKey::boolean(ctx, value))
-            .to_vec(),
-    );
-    let element = ParamListGetAttr::get(ctx, held(ctx, flags), n, None, None).expect("an element");
+    let flags = [true, false].map(|value| ParamKey::boolean(ctx, value));
+    let flags = ParamListAttr::constant(ctx, &flags, named_types::bool(ctx));
+    let element = ParamListGetAttr::get(ctx, flags, n, None, None).expect("an element");
     let within = infix(ctx, InfixOp::Lt, n, int(ctx, 2));
     let past = infix(ctx, InfixOp::Ge, n, int(ctx, 2));
     let cond = |operands: [ParamKey; 3]| {
@@ -606,7 +602,8 @@ fn an_outer_parameter_a_declaration_names_is_replaced() {
 }
 
 /// A constant that names nothing bound is itself, at the type it was given, and
-/// one that does is typed by its new value alone.
+/// one that does is typed by its new value alone, but for a list, which keeps
+/// the type of its elements.
 #[test]
 fn a_constant_is_retyped_only_where_its_value_changes() {
     let ctx = &registered_context();
@@ -620,6 +617,10 @@ fn a_constant_is_retyped_only_where_its_value_changes() {
     let closed = held(ctx, listed(int_type));
     assert_ne!(closed, kept);
     assert_eq!(bound.rebound_constant(ctx, open), Ok(closed));
+    let copyable = traits(ctx, &["Copyable"]);
+    let listed = |ty| ParamListAttr::of_types(ctx, &[ty], copyable);
+    let open = listed(type_read(ctx, &binder("f", 0, "T"), &[]));
+    assert_eq!(bound.rebound_constant(ctx, open), Ok(listed(int_type)));
 }
 
 /// A pack bound to another pack, as `f[*Us]()` binds it, is that pack's
@@ -646,7 +647,7 @@ fn a_forwarded_pack_is_the_spread_of_the_pack_it_is_bound_to() {
         assert_eq!(bound.rebound_type(ctx, open), Ok(forwarded));
         assert_eq!(bound.rebound_type(ctx, pack(open)), Ok(pack(forwarded)));
     }
-    let bound = bound(&[(("f", 0), held(ctx, types_value(ctx)))]);
+    let bound = bound(&[(("f", 0), int_and_bool(ctx))]);
     let open = type_read(ctx, &binder("f", 0, "*Ts"), &["Writable"]);
     let types = vec![named_types::int(ctx), named_types::bool(ctx)];
     let spread = RuntimePackType::get(ctx, types).into();

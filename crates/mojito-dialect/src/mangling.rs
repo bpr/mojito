@@ -21,7 +21,7 @@ use crate::call_contract::value_types;
 use crate::display::{PrinterContext, known_space, source};
 use crate::kgen::declared_params::DeclaredParams;
 use crate::kgen::func::PayloadConvention;
-use crate::kgen::param::attrs::ParamDeclRefAttr;
+use crate::kgen::param::attrs::{ParamDeclRefAttr, ParamListAttr};
 use crate::kgen::param::binder::CONTRACT_BINDER_OWNER;
 use crate::kgen::param::boolean::read_binder;
 use crate::kgen::param::domain::{
@@ -30,7 +30,7 @@ use crate::kgen::param::domain::{
 use crate::kgen::param::generator::{contract_identity, declared_type, is_closed};
 use crate::kgen::param::list::known_types;
 use crate::kgen::param::type_value::open_type;
-use crate::kgen::param::value::{PayloadValue, constant, nested, nested_type, spelled_constant};
+use crate::kgen::param::value::{PayloadValue, constant, nested_type, spelled_constant};
 use crate::kgen::param::{ParamKey, PayloadBinder};
 use crate::kgen::parameter_evaluator::{ParameterEvaluator, parameter_references};
 use crate::kgen::parameter_replacer::{ParameterReplacer, Replaced, Replacing, ScopedBinder};
@@ -38,7 +38,7 @@ use crate::kgen::pog::{DeclExtra, OptionalType, PassingKind, VariadicKind};
 use crate::kgen::types::{self as kgen, FuncType, GeneratorType, ParamType, ParamTypeBody};
 use crate::kgen::utils::function;
 use crate::lit::types::{self as lit, MetaType, RefPackType, RefType, TraitType};
-use crate::mojito::{ComptimeListType, RuntimePackType, VariadicPackType};
+use crate::mojito::{RuntimePackType, VariadicPackType};
 use crate::pop::memory::{holds_reference, pointer_struct};
 use crate::type_facts::{erase_origin_arguments, erase_origins};
 use crate::types::{PayloadAddressSpace, PayloadTyArg, dyn_cast, isa};
@@ -168,8 +168,11 @@ impl HandleForm<'_> {
         let open = || open_type(ctx, key).map(|ty| nested_type(ctx, ty));
         let listed = || {
             let types = known_types(ctx, key, None)?;
-            let types = types.into_iter().map(|ty| nested_type(ctx, ty));
-            nested(ctx, PayloadValue::Tuple(types.collect())).ok()
+            Some(ParamListAttr::of_types(
+                ctx,
+                &types,
+                kgen::TypeType::get(ctx).into(),
+            ))
         };
         let known = (key.is_constant(ctx).then_some(key))
             .or_else(open)
@@ -265,8 +268,6 @@ impl KeyForm for HandleForm<'_> {
             self.parameter(ty, &parameter.0)
         } else if let Some(vector) = storage(ctx, ty) {
             KeyNode::Storage(source(ctx, &vector).to_string())
-        } else if let Some(element) = dyn_cast::<ComptimeListType>(ctx, ty) {
-            one(Constructor::ComptimeList, element.0)
         } else if let Some(element) = dyn_cast::<kgen::ParamListType>(ctx, ty) {
             one(Constructor::ParamList, element.0)
         } else if let Some(element) = dyn_cast::<VariadicPackType>(ctx, ty) {

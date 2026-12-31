@@ -38,9 +38,8 @@ use crate::display::{
 use crate::kgen::param::ParamKey;
 use crate::kgen::param::attrs::verify_one_type;
 use crate::kgen::param::binary::{BinaryOperation, binary_operations};
-use crate::kgen::param::domain::{held_vector, is_list, is_list_among};
+use crate::kgen::param::domain::{held_vector, is_list, same_kind};
 use crate::kgen::param::error::ParamError;
-use crate::kgen::param::order::same_type;
 use crate::kgen::param::param_op::{CALL_PRECEDENCE, OperationPlace};
 use crate::kgen::param::unary::{UnaryOperation, unary_operations, verify_operand, verify_result};
 use crate::kgen::types::{DTypeType, ParamListType, SimdType, StringType};
@@ -693,11 +692,10 @@ impl Verify for VariadicToArrayAttr {
             "a parameter list's",
             is_list(ctx, list),
         )?;
-        let holds = self.element(ctx).is_some_and(|element| {
-            is_list_among(ctx, list, ParamListType::get(ctx, element).into())
-                || dyn_cast::<ParamListType>(ctx, list)
-                    .is_some_and(|list| same_type(ctx, list.0, element))
-        });
+        let holds = self
+            .element(ctx)
+            .zip(dyn_cast::<ParamListType>(ctx, list))
+            .is_some_and(|(element, list)| same_kind(ctx, list.0, element));
         verify_result(
             ctx,
             operation,

@@ -14,6 +14,7 @@ use mojito_ast::ast::{ParamArg, multi_subscript_param_args, subscript_param_args
 use mojito_ast::call::Unbound;
 use mojito_ast::lang_items::LangItem;
 use mojito_dialect::conformance::Conformance;
+use mojito_dialect::kgen::constant::is_string_list;
 use mojito_dialect::kgen::constraint::{condition_and_message, conforms, map_operands};
 use mojito_dialect::kgen::declared_params::lone_pack_arguments;
 use mojito_dialect::kgen::param::attrs::{
@@ -96,11 +97,12 @@ pub(super) fn type_parameter_handle(
 }
 
 /// Whether a module constant folded to `value` is that attribute wherever
-/// a body reads it: a closed parameter argument, a string, an untyped
-/// MLIR attribute, or a target attribute.
+/// a body reads it: a closed parameter argument, a string or a list of
+/// KGEN strings, an untyped MLIR attribute, or a target attribute.
 pub(super) fn is_module_constant_attribute(ctx: &Context, key: ParamKey) -> bool {
     key.is_closed_data(ctx)
         || key.as_string(ctx).is_some()
+        || (key.is_constant(ctx) && is_string_list(ctx, key.ty(ctx)))
         || key.isa::<DeferredAttr>(ctx)
         || key.isa::<TargetParamAttr>(ctx)
         || (matches!(key.value(ctx), Some(PayloadValue::FuncSymbol { .. }))
@@ -5672,14 +5674,7 @@ impl Checker<'_> {
                     .collect::<Result<Vec<_>, _>>()?
                     .into_iter()
                     .unzip();
-                let element = match elements.split_first() {
-                    Some((first, rest))
-                        if (rest.iter()).all(|element| same_type(self.ctx, *element, *first)) =>
-                    {
-                        *first
-                    }
-                    _ => plain,
-                };
+                let element = elements.first().copied().unwrap_or(plain);
                 derived(ParamListConcatAttr::get(self.ctx, &lists), element)
             }
             ExprKind::Member { object, field } if matches!(&object.kind, ExprKind::Identifier(name) if name == "Self") => {

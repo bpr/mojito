@@ -32,8 +32,8 @@ use mojito_dialect::kgen::param::value::{is_symbolic, nested};
 use mojito_dialect::kgen::param::{PayloadBinder, order};
 use mojito_dialect::kgen::pog::DeclExtra;
 use mojito_dialect::kgen::types::{
-    DeferredType, FuncType, GeneratorType, NeverType, NoneType, ParamListType, ParamType,
-    ParamTypeBody, StringType, StructType as LiteralStructType, TargetType, VariantType,
+    DeferredType, FuncType, GeneratorType, NeverType, NoneType, ParamType, ParamTypeBody,
+    StringType, StructType as LiteralStructType, TargetType, VariantType,
 };
 use mojito_dialect::kgen::utils::positional_elements;
 use mojito_dialect::lit::application::application;
@@ -41,7 +41,7 @@ use mojito_dialect::lit::origin::untracked;
 use mojito_dialect::lit::types::{RefType, StructType};
 use mojito_dialect::mangling::requirement_target;
 use mojito_dialect::mojito::param::TypeIsTrivialAttr;
-use mojito_dialect::mojito::{ComptimeListType, InferType, RuntimePackType, VariadicPackType};
+use mojito_dialect::mojito::{InferType, RuntimePackType, VariadicPackType};
 use mojito_dialect::pop::types::{FloatLiteralType, IntLiteralType};
 use mojito_dialect::type_facts::replace_abstract_self;
 use mojito_dialect::types::PayloadTyArg;
@@ -2580,9 +2580,6 @@ impl Checker<'_> {
     fn is_copyable_under_assumption(&self, ty: AstType, assumption: Option<ConstraintKey>) -> bool {
         let ctx = self.ctx;
         let copies = |ty: TypeHandle| self.is_copyable_under_assumption(AstType(ty), assumption);
-        if let Some(element) = ty.dyn_cast::<ComptimeListType>(ctx).map(|list| list.0) {
-            return copies(element);
-        }
         if let Some(elements) = positional_elements(ctx, ty.0) {
             return elements.into_iter().all(copies);
         }
@@ -2897,33 +2894,15 @@ impl Checker<'_> {
             .or_else(|| self.type_pack_list_ty(value))
     }
 
-    /// The type of the constant `value`, its own but for an aggregate, whose
-    /// type lists a type per element, and a function symbol with no signature,
-    /// which the position's type `self_ty` tells.
+    /// The type of the constant `value`, its own but for a function symbol with
+    /// no signature, which the position's type `self_ty` tells.
     pub(super) fn constant_value_ty(&self, value: ParamKey, self_ty: AstType) -> Option<AstType> {
         let ctx = self.ctx;
         let ty = AstType(value.ty(ctx));
-        let held = |key: &ParamKey, at| self.constant_value_ty(*key, at);
         let Some(held_value) = value.value(ctx) else {
             return value.is_constant(ctx).then_some(ty);
         };
         match held_value {
-            // A closed raw parameter list holds its elements as a tuple.
-            PayloadValue::Tuple(values)
-                if let Some(element) =
-                    self_ty.dyn_cast::<ParamListType>(ctx).map(|list| list.0) =>
-            {
-                let element = AstType(element);
-                let types = values
-                    .iter()
-                    .map(|value| held(value, element))
-                    .collect::<Option<Vec<_>>>()?;
-                let first = types.first().copied().unwrap_or(element);
-                types
-                    .iter()
-                    .all(|ty| ty.is_equal_canon(ctx, first))
-                    .then(|| AstType(ParamListType::get(ctx, first.0).into()))
-            }
             PayloadValue::FuncSymbol { .. } if ty.isa::<FuncType>(ctx) => Some(ty),
             // A symbol typed by no signature: a bare one has the type
             // of the module function or static it names, so a slot's open
@@ -2936,33 +2915,6 @@ impl Checker<'_> {
                 .flatten()
                 .filter(|ty| ty.isa::<FuncType>(ctx))
                 .or_else(|| self_ty.callable(ctx).map(|_| self_ty)),
-            PayloadValue::Tuple(values) => values
-                .iter()
-                .map(|value| held(value, self_ty).map(|ty| ty.0))
-                .collect::<Option<Vec<_>>>()
-                .map(|elements| {
-                    let storage = self_ty.isa::<LiteralStructType>(ctx)
-                        || self_ty.isa::<RuntimePackType>(ctx);
-                    AstType(if storage {
-                        LiteralStructType::get(ctx, elements).into()
-                    } else {
-                        let elements = elements.into_iter().map(PayloadTyArg::Ty).collect();
-                        application(ctx, LangItem::Tuple.linked(), elements)
-                    })
-                }),
-            PayloadValue::List(values) => {
-                let types = values
-                    .iter()
-                    .map(|value| held(value, self_ty))
-                    .collect::<Option<Vec<_>>>()?;
-                let (first, rest) = types.split_first()?;
-                rest.iter()
-                    .all(|ty| self.converts_by_origins(*ty, *first))
-                    .then(|| {
-                        let element = PayloadTyArg::Ty(first.0);
-                        AstType(application(ctx, LangItem::List.linked(), vec![element]))
-                    })
-            }
             // A residual is typed by [`Self::param_expr_ty`].
             PayloadValue::Pointer { .. }
             | PayloadValue::StoreToMem(_)
@@ -3954,9 +3906,6 @@ impl Checker<'_> {
         };
         if !base_holds {
             return false;
-        }
-        if let Some(element) = ty.dyn_cast::<ComptimeListType>(ctx).map(|list| list.0) {
-            return self.trivial_lifecycle(kind, AstType(element), visiting);
         }
         if let Some(elements) = positional_elements(ctx, ty.0) {
             return elements

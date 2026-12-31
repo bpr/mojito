@@ -14,7 +14,7 @@ use mojito_dialect::kgen::types::{
 };
 use mojito_dialect::lit::application::application;
 use mojito_dialect::lit::types::{RefPackType, RefType, StructType};
-use mojito_dialect::mojito::{ComptimeListType, RuntimePackType, VariadicPackType};
+use mojito_dialect::mojito::{RuntimePackType, VariadicPackType};
 use mojito_dialect::pliron::r#type::Type;
 use mojito_dialect::pop::memory::pointer_layout;
 use mojito_dialect::pop::types::ArrayType;
@@ -55,9 +55,6 @@ pub(super) fn ty_equal_modulo_origins(ctx: &Context, a: TypeHandle, b: TypeHandl
     }
     if let Some((a, b)) = both::<FuncType>(ctx, a, b) {
         return same_signature(ctx, &a, &b);
-    }
-    if let Some((a, b)) = both::<ComptimeListType>(ctx, a, b) {
-        return same(a.0, b.0);
     }
     if let Some((a, b)) = both::<ParamListType>(ctx, a, b) {
         return same(a.0, b.0);

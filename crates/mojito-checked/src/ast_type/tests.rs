@@ -268,8 +268,6 @@ fn a_type_answers_the_parts_it_holds() {
     for held in [storage, variant, pack] {
         assert_eq!(handles(held.held_parts(ctx)), both);
     }
-    let list = AstType(ComptimeListType::get(ctx, int.0).into());
-    assert_eq!(handles(list.held_parts(ctx)), Some(vec![int.0]));
     assert_eq!(handles(int.held_parts(ctx)), None);
 
     let origin = static_at(ctx, false);

@@ -27,7 +27,7 @@ use crate::kgen::types::{
 use crate::kgen::utils::mentions;
 use crate::library_names::{ADDRESS_SPACE_VALUE_FIELD, MLIR_VALUE_FIELD};
 use crate::lit::types::{MetaType, StructType, TraitType};
-use crate::mojito::{IndexType, MetaListType, MetaTupleType};
+use crate::mojito::IndexType;
 use crate::pop::types::{FloatLiteralType, IntLiteralType};
 use crate::types::{PayloadDtype, PayloadTyArg, dyn_cast, isa};
 
@@ -292,18 +292,13 @@ pub fn is_type(ctx: &Context, ty: TypeHandle) -> bool {
     isa::<TypeType>(ctx, ty) || is_trait(ctx, ty)
 }
 
-/// Whether a value of the type `ty` is no type and no compile-time
-/// aggregate.
+/// Whether a value of the type `ty` is no type and no parameter list.
 pub fn holds_value(ctx: &Context, ty: TypeHandle) -> bool {
-    !(is_type(ctx, ty)
-        || isa::<ParamListType>(ctx, ty)
-        || isa::<MetaTupleType>(ctx, ty)
-        || isa::<MetaListType>(ctx, ty))
+    !(is_type(ctx, ty) || isa::<ParamListType>(ctx, ty))
 }
 
 /// The type a declaration spells for a value of the type `ty`. `None` for a
-/// type, a compile-time tuple or list, and a list of `!kgen.type`s, whose types
-/// no source spells.
+/// type, and a list of `!kgen.type`s, whose types no source spells.
 pub fn spellable_type(ctx: &Context, ty: TypeHandle) -> Option<TypeHandle> {
     let spelled = match dyn_cast::<ParamListType>(ctx, ty) {
         Some(list) => is_trait(ctx, list.0) || spellable_type(ctx, list.0).is_some(),
@@ -317,44 +312,19 @@ pub fn is_type_list(ctx: &Context, ty: TypeHandle) -> bool {
     dyn_cast::<ParamListType>(ctx, ty).is_some_and(|list| is_type(ctx, list.0))
 }
 
-/// Whether `ty` is a parameter list's: a list of one element type, or the
-/// tuple of its elements' types a constant list has.
+/// Whether `ty` is a parameter list's.
 pub fn is_list(ctx: &Context, ty: TypeHandle) -> bool {
-    isa::<ParamListType>(ctx, ty) || isa::<MetaTupleType>(ctx, ty) || isa::<MetaListType>(ctx, ty)
+    isa::<ParamListType>(ctx, ty)
 }
 
-/// Whether every element of a list of the type `ty` is a type.
-pub fn lists_types(ctx: &Context, ty: TypeHandle) -> bool {
-    is_type_list(ctx, ty)
-        || dyn_cast::<MetaTupleType>(ctx, ty)
-            .is_some_and(|list| list.0.iter().all(|member| is_type(ctx, *member)))
-}
-
-/// Whether a list of the type `ty` stands among lists of the type `declared`:
-/// a constant one by its elements, and a list of types bound by another trait.
-pub fn is_list_among(ctx: &Context, ty: TypeHandle, declared: TypeHandle) -> bool {
-    is_list_of(ctx, ty, declared) || (is_type_list(ctx, declared) && lists_types(ctx, ty))
-}
-
-/// Whether `ty`, an aggregate's, binds to the parameter list type
-/// `declared`: each member has the list's element type, a frozen struct by
-/// its template's name.
-pub fn is_list_of(ctx: &Context, ty: TypeHandle, declared: TypeHandle) -> bool {
-    let (Some(members), Some(list)) = (
-        dyn_cast::<MetaTupleType>(ctx, ty),
-        dyn_cast::<ParamListType>(ctx, declared),
-    ) else {
-        return false;
-    };
-    members
-        .0
-        .iter()
-        .all(|member| same_kind(ctx, *member, list.0) || is_unresolved_struct(ctx, *member, list.0))
-}
-
-/// Whether `found`, a frozen struct's type, names the template `declared`
-/// applies.
+/// Whether `found`, a frozen struct's type or a list's of them, names the
+/// template `declared` applies.
 pub fn is_unresolved_struct(ctx: &Context, found: TypeHandle, declared: TypeHandle) -> bool {
+    if let Some((found, declared)) =
+        dyn_cast::<ParamListType>(ctx, found).zip(dyn_cast::<ParamListType>(ctx, declared))
+    {
+        return is_unresolved_struct(ctx, found.0, declared.0);
+    }
     dyn_cast::<StructType>(ctx, found)
         .zip(dyn_cast::<StructType>(ctx, declared))
         .is_some_and(|(found, declared)| {
@@ -398,23 +368,16 @@ pub fn is_simd_length(ctx: &Context, ty: TypeHandle) -> bool {
 /// Whether a type binder types a value of the type `ty`, at any depth: a bare
 /// `T`, or one inside a callable's signature.
 pub fn typed_by_binder(ctx: &Context, ty: TypeHandle) -> bool {
-    let any = |held: &[TypeHandle]| held.iter().any(|ty| typed_by_binder(ctx, *ty));
     if is_trait(ctx, ty) {
         return false;
     }
     if let Some(list) = dyn_cast::<ParamListType>(ctx, ty) {
         return typed_by_binder(ctx, list.0);
     }
-    if let Some(held) = dyn_cast::<MetaTupleType>(ctx, ty) {
-        any(&held.0)
-    } else if let Some(held) = dyn_cast::<MetaListType>(ctx, ty) {
-        any(&held.0)
-    } else {
-        mentions(ctx, ty, &|held| {
-            dyn_cast::<ParamType>(ctx, held)
-                .is_some_and(|held| matches!(held.0, ParamTypeBody::Binder { .. }))
-        })
-    }
+    mentions(ctx, ty, &|held| {
+        dyn_cast::<ParamType>(ctx, held)
+            .is_some_and(|held| matches!(held.0, ParamTypeBody::Binder { .. }))
+    })
 }
 
 /// The type of a value `ty` types: `!kgen.type` for a trait, whose values
@@ -434,17 +397,12 @@ pub fn same_kind(ctx: &Context, left: TypeHandle, right: TypeHandle) -> bool {
 }
 
 /// `ty` with every trait that types a type value as `!kgen.type`, through
-/// the lists and the compile-time aggregates it holds.
+/// the lists it holds.
 pub fn erased(ctx: &Context, ty: TypeHandle) -> TypeHandle {
-    let each = |held: &[TypeHandle]| held.iter().map(|ty| erased(ctx, *ty)).collect::<Vec<_>>();
     if is_trait(ctx, ty) {
         TypeType::get(ctx).into()
     } else if let Some(list) = dyn_cast::<ParamListType>(ctx, ty) {
         ParamListType::get(ctx, erased(ctx, list.0)).into()
-    } else if let Some(held) = dyn_cast::<MetaTupleType>(ctx, ty) {
-        MetaTupleType::get(ctx, each(&held.0)).into()
-    } else if let Some(held) = dyn_cast::<MetaListType>(ctx, ty) {
-        MetaListType::get(ctx, each(&held.0)).into()
     } else {
         ty
     }

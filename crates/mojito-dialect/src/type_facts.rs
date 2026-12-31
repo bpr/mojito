@@ -58,7 +58,7 @@ use crate::lit::origin::{
 use crate::lit::signature::PayloadEnvironment;
 use crate::lit::types::{self as lit, OriginMutSlot, OriginType, RefPackType, RefType};
 use crate::llvm_intrinsic::{LlvmIntrinsic, SignatureForm, SignatureType};
-use crate::mojito::{ComptimeListType, IndexType, InferType, RuntimePackType, VariadicPackType};
+use crate::mojito::{IndexType, InferType, RuntimePackType, VariadicPackType};
 use crate::pop::memory::{address_element, address_space, pointer_struct};
 use crate::pop::types::{ArraySizeSlot, ArrayType, FloatLiteralType, IntLiteralType};
 use crate::types::{PayloadAddressSpace, PayloadTyArg, dyn_cast, isa};
@@ -608,7 +608,6 @@ pub fn owns_droppable_storage(ctx: &Context, ty: TypeHandle) -> bool {
     isa::<StructType>(ctx, ty)
         || isa::<RuntimePackType>(ctx, ty)
         || isa::<VariantType>(ctx, ty)
-        || isa::<ComptimeListType>(ctx, ty)
         || dyn_cast::<ParamType>(ctx, ty).is_some_and(|param| {
             matches!(
                 param.0,
@@ -701,7 +700,6 @@ pub fn indexed_place_element_types(ctx: &Context, base: TypeHandle) -> Option<Ve
         return Some(elements);
     }
     collected_element(ctx, base)
-        .or_else(|| comptime_element(ctx, base))
         .or_else(|| pointer_struct(ctx, base).map(|pointer| pointer.element))
         .map(|element| vec![element])
         .or_else(|| tuple_elements(ctx, base))
@@ -725,9 +723,6 @@ pub fn storage_element_types(
         IntrinsicSubscript::VariadicStorage => collected_element(ctx, base)
             .map(|element| vec![element])
             .or_else(tuple),
-        IntrinsicSubscript::ComptimeList => {
-            comptime_element(ctx, base).map(|element| vec![element])
-        }
     }
 }
 
@@ -1222,11 +1217,6 @@ fn collected_element(ctx: &Context, ty: TypeHandle) -> Option<TypeHandle> {
     dyn_cast::<VariadicPackType>(ctx, ty).map(|held| held.0)
 }
 
-/// The element type of a compile-time list.
-fn comptime_element(ctx: &Context, ty: TypeHandle) -> Option<TypeHandle> {
-    dyn_cast::<ComptimeListType>(ctx, ty).map(|held| held.0)
-}
-
 /// The types within the unnamed aggregate `ty`: its [`elements`], or the
 /// referents of a `!lit.ref.pack`.
 fn held_types(ctx: &Context, ty: TypeHandle) -> Option<Vec<TypeHandle>> {
@@ -1420,8 +1410,7 @@ fn values_compatible(ctx: &Context, found: ParamKey, expected: ParamKey) -> bool
         (Some(PayloadValue::Type(found)), Some(PayloadValue::Type(expected))) => {
             types_compatible(ctx, *found, *expected)
         }
-        (Some(PayloadValue::Tuple(found)), Some(PayloadValue::Tuple(expected)))
-        | (Some(PayloadValue::List(found)), Some(PayloadValue::List(expected))) => {
+        (Some(PayloadValue::Tuple(found)), Some(PayloadValue::Tuple(expected))) => {
             every_pair(found, expected, |found, expected| {
                 arguments_compatible(ctx, *found, *expected)
             })

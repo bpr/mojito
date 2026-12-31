@@ -44,7 +44,7 @@ rebind[Int](n) = n : Int
 rebind[UInt](3) = rebind[UInt](3) : UInt
 rebind[KGENParamList[__TypeOfAllTypes]](Cs) = rebind[ParamList[Type]](Cs) : ParamList[Type]
 rebind[KGENParamList[Copyable]](Ts) = rebind[ParamList[Copyable]](Ts) : ParamList[Copyable]
-rebind[KGENParamList[__TypeOfAllTypes]]((Int, Bool)) = (Int, Bool) : ComptimeTuple[Type, Type]
+rebind[KGENParamList[__TypeOfAllTypes]]((Int, Bool)) = (Int, Bool) : ParamList[Type]
 
 # variadic_to_array
 variadic_to_array(Int, vs) = Int pop.variadic_to_array vs : !pop.array<TypeList[vs.values]().length.__mlir_index__(), Int>

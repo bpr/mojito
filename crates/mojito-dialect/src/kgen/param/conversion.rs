@@ -9,6 +9,7 @@ use mojito_ast::ast::Dtype;
 use mojito_ast::lang_items::LangItem;
 use mojito_symbol::symbol::{is_nominal_instance, struct_template};
 
+use super::attrs::ParamListAttr;
 use super::boolean::{bool_constant, image, truth};
 use super::domain::{
     LiteralKind, bool_domain, is_function, is_string, is_struct, known, literal_slot, spelled_type,
@@ -26,7 +27,7 @@ use crate::kgen::types::{
     DTypeType, GeneratorType, NoneType, ParamListType, StructType as LiteralStructType,
 };
 use crate::lit::types::{MetaType, StructType, TraitType};
-use crate::mojito::{ComptimeListType, IndexType};
+use crate::mojito::IndexType;
 use crate::pop::types::ArrayType;
 use crate::types::{PayloadTyArg, dyn_cast, isa};
 
@@ -35,13 +36,14 @@ use crate::types::{PayloadTyArg, dyn_cast, isa};
 pub fn constant_as(ctx: &Context, value: ParamKey, ty: TypeHandle) -> Result<ParamKey, ParamError> {
     // A pack of callables' list holds each bound function's symbol, and a
     // `!kgen.simd` its own lanes. A `Bool` converts to its storage below.
-    let symbols = dyn_cast::<ParamListType>(ctx, ty).is_some_and(|list| is_function(ctx, list.0))
-        && matches!(value.value(ctx), Some(PayloadValue::Tuple(values))
-        if values.iter().all(|value| {
-            matches!(value.value(ctx), Some(PayloadValue::FuncSymbol { .. }))
-        }));
-    if symbols {
-        return Ok(value.retyped(ctx, ty));
+    if let Some(list) = dyn_cast::<ParamListType>(ctx, ty)
+        && is_function(ctx, list.0)
+        && let Some(PayloadValue::Tuple(values)) = value.value(ctx)
+        && values
+            .iter()
+            .all(|value| matches!(value.value(ctx), Some(PayloadValue::FuncSymbol { .. })))
+    {
+        return Ok(ParamListAttr::constant(ctx, values, list.0));
     }
     let lanes = match value.as_scalar(ctx) {
         Some(ScalarValue::Index(_)) => None,
@@ -176,21 +178,15 @@ pub fn materialized(ctx: &Context, value: ParamKey, ty: TypeHandle) -> Option<Pa
             let types = dyn_cast::<LiteralStructType>(ctx, ty)
                 .map(|held| held.0.clone())
                 .or_else(|| arguments_of(ctx, ty, LangItem::Tuple));
-            let values = match types {
-                Some(types) => paired(values, &types),
-                None => each(values, dyn_cast::<ParamListType>(ctx, ty)?.0),
+            let Some(types) = types else {
+                let element = dyn_cast::<ParamListType>(ctx, ty)?.0;
+                return Some(ParamListAttr::constant(
+                    ctx,
+                    &each(values, element)?,
+                    element,
+                ));
             };
-            return nested(ctx, Value::Tuple(values?)).ok();
-        }
-        Value::List(values) => {
-            let element = match dyn_cast::<ComptimeListType>(ctx, ty) {
-                Some(list) => list.0,
-                None => match arguments_of(ctx, ty, LangItem::List)?.as_slice() {
-                    [element] => *element,
-                    _ => return None,
-                },
-            };
-            return nested(ctx, Value::List(each(values, element)?)).ok();
+            return nested(ctx, Value::Tuple(paired(values, &types)?)).ok();
         }
         _ => false,
     };

@@ -10,10 +10,11 @@ use mojito_dialect::kgen::decl::undeclared_signature;
 use mojito_dialect::kgen::declared_params::DeclaredParams;
 use mojito_dialect::kgen::module::{Callee, KgenModule, struct_decls};
 use mojito_dialect::kgen::ops::{ExternGeneratorOp, FuncOp, Signature};
-#[allow(clippy::wildcard_imports, reason = "page of one split module")]
 use mojito_dialect::kgen::param::attrs::{ParamDeclRefAttr, UnknownAttr};
 use mojito_dialect::kgen::param::boolean::cond;
 use mojito_dialect::kgen::param::domain::spelled_type;
+#[allow(clippy::wildcard_imports, reason = "page of one split module")]
+use mojito_dialect::kgen::param::list::type_list;
 use mojito_dialect::kgen::param::struct_value::apply;
 use mojito_dialect::kgen::param::value::{PayloadValue, ScalarValue, constant_of};
 use mojito_dialect::kgen::param::{ParamKey, PayloadBinder, PayloadPackPredicate};
@@ -439,11 +440,6 @@ fn names_param(ctx: &Context, ty: TypeHandle, binder: &ParamRef) -> bool {
         .expect("the replacer lists the type")
         .iter()
         .any(|named| *binder.id.owner == *named.owner && binder.id.slot as u64 == named.slot)
-}
-
-/// The attribute a value binder takes of `value`.
-fn held_value(ctx: &Context, value: PayloadValue) -> ParamKey {
-    elaborated_constant(ctx, nested(ctx, value).expect("a typed value")).expect("a closed value")
 }
 
 /// The bindings of the struct `name` applied to `arguments`.
@@ -1320,10 +1316,8 @@ fn trivial_value_and_pack_clauses_are_decided() {
     let mut bindings = specializer.base_bindings();
     let ctx = &program.ctx;
     let elements = [int(ctx), over(ctx, "Tracked", &[])];
-    let elements = PayloadValue::Tuple(elements.map(|ty| nested_type(ctx, ty)).to_vec());
-    bindings
-        .values
-        .insert(pack.clone(), held_value(ctx, elements));
+    let elements = type_list(ctx, &elements);
+    bindings.values.insert(pack.clone(), elements);
     // A type parameter bound to a minted instance is the type its template
     // spelling names.
     let boxed = |name: &str, element| over(ctx, name, &[element]);
@@ -1827,17 +1821,14 @@ fn a_struct_pack_binds_element_by_element_or_whole() {
     let generic = generic.expect("`Row` declares its pack");
     let pack = DeclaredParams::new(ctx, &generic).params()[0].reference();
     let elements = vec![int(ctx), bool(ctx), float64(ctx)];
-    let expected = PayloadValue::Tuple((elements.iter()).map(|ty| nested_type(ctx, *ty)).collect());
+    let expected = type_list(ctx, &elements);
     let whole_pack = RuntimePackType::get(ctx, elements.clone()).into();
     let elementwise = elements.into_iter().map(PayloadTyArg::Ty).collect();
-    let whole = vec![constant(ctx, expected.clone())];
+    let whole = vec![PayloadTyArg::Val(expected)];
     let forwarded = vec![PayloadTyArg::Ty(whole_pack)];
     for arguments in [elementwise, whole, forwarded] {
         let bindings = struct_bindings(ctx, &specializer, "Row", &arguments);
-        assert_eq!(
-            bindings.values.get(&pack).copied(),
-            Some(held_value(ctx, expected.clone()))
-        );
+        assert_eq!(bindings.values.get(&pack).copied(), Some(expected));
         assert_eq!(bindings.types.get(&pack), Some(&whole_pack));
     }
 }

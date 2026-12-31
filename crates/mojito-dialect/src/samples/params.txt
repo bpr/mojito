@@ -14,7 +14,7 @@ mojito.type_is_trivial <Copyable, kgen.param_decl_ref <"f", 2, "T"> : kgen.type 
 kgen.type <lit.struct <"Buf" [Val(kgen.param_expr <add, [kgen.param_decl_ref <"f", 0, "n"> : !Int, kgen.simd <1 : !Int>]> : !Int)]>> : kgen.type  // Buf[n + 1]
 lit.origin_field <lit.static_origin  : lit.origin <Known(false)>, "__constants__"> : lit.origin <Known(false)> // ImmStaticOrigin
 mojito.param <lit.struct <"Origin" [Val(kgen.simd <false : !Bool>), Origin<lit.origin_field <lit.static_origin  : lit.origin <Known(false)>, "__constants__"> : lit.origin <Known(false)>>, Origin<lit.origin_field <lit.static_origin  : lit.origin <Known(false)>, "__constants__"> : lit.origin <Known(false)>>]> | Constant(Struct<"Origin" []>)> // ImmStaticOrigin
-kgen.param_list_get <mojito.param <mojito.meta_tuple <(kgen.type , kgen.type )> | Constant(Tuple[mojito.param <kgen.type  | Constant(Type(!Int))>, mojito.param <kgen.type  | Constant(Type(!Bool))>])>, kgen.param_decl_ref <"f", 0, "n"> : !Int> : kgen.type  // type_sequence[Int, Bool][n]
+kgen.param_list_get <mojito.param <kgen.param_list <kgen.type > | Constant(Tuple[mojito.param <kgen.type  | Constant(Type(!Int))>, mojito.param <kgen.type  | Constant(Type(!Bool))>])>, kgen.param_decl_ref <"f", 0, "n"> : !Int> : kgen.type  // type_sequence[Int, Bool][n]
 kgen.param_list_get <kgen.param_decl_ref <"f", 3, "Ts"> : kgen.param_list <kgen.type >, kgen.param_decl_ref <"f", 0, "n"> : !Int> : kgen.type  // Ts[n]
 lit.struct_extract <kgen.param_decl_ref <"f", 5, "s"> : lit.struct <"L" []>, "v"> : !Int // s.v
 kgen.param_list_size <kgen.struct_field_types <kgen.param_decl_ref <"f", 2, "T"> : kgen.type > : kgen.param_list <kgen.type >> // reflect[T].field_count()
@@ -63,7 +63,7 @@ pop.simd_reduce_or <kgen.param_decl_ref <"f", 12, "mask"> : kgen.simd <Known(4),
 pop.variadic_to_array <kgen.param_decl_ref <"f", 4, "vs"> : kgen.param_list <!Int>> : pop.array <Expr(kgen.cast_to_builtin <lit.struct_extract <kgen.param_list_size <kgen.param_decl_ref <"f", 4, "vs"> : kgen.param_list <!Int>>, "_mlir_value"> : kgen.simd <Known(1), Known(int)>> : mojito.index ), !Int> // Int pop.variadic_to_array vs
 interp.store_to_mem <kgen.param_decl_ref <"f", 0, "n"> : !Int> : lit.ref <!Int, lit.origin_field <lit.static_origin  : lit.origin <Known(false)>, "__constants__"> : lit.origin <Known(false)>, Known(0)> // n
 mojito.hole <Unknown, 0> : !Int // ?unknown0
-kgen.unknown : mojito.meta_tuple <(mojito.meta_list <[!Bool]>, kgen.type )> // ?
+kgen.unknown : kgen.param_list <!Bool> // ?
 kgen.simd <-3 : !Int> // -3
 kgen.simd <18446744073709551615 : lit.struct <"SIMD" [Val(mojito.param <lit.struct <"DType" []> | Constant(Struct<"DType" ["_mlir_value": kgen.dtype_constant <uint>]>)>), Val(mojito.param <lit.struct <"SIMDLength" []> | Constant(Struct<"SIMDLength" ["_mlir_value": mojito.integer <1: index>]>)>)]>> // 18446744073709551615u
 mojito.integer <4: index> // 4
@@ -76,8 +76,8 @@ mojito.param <lit.struct <"FloatLiteral" [Val(pop.float_literal <1|3>)]> | Const
 kgen.simd <true : !Bool> // True
 kgen.none  // None
 mojito.param <lit.struct <"StringLiteral" [Val(mojito.string <"q\"\\\n\0é\u{301}" : kgen.string >)]> | Constant(Struct<"StringLiteral" []>)> // "q\"\\\n\0é\u{301}"
-mojito.param <mojito.meta_tuple <(!Int, !Bool)> | Constant(Tuple[kgen.simd <1 : !Int>, kgen.simd <false : !Bool>])> // (1, false)
-mojito.param <mojito.meta_list <[!Int, !Int]> | Constant(List[kgen.simd <1 : !Int>, kgen.simd <2 : !Int>])> // [1, 2]
+mojito.param <kgen.struct <(!Int, !Bool)> | Constant(Tuple[kgen.simd <1 : !Int>, kgen.simd <false : !Bool>])> // (1, false)
+mojito.param <kgen.param_list <!Int> | Constant(Tuple[kgen.simd <1 : !Int>, kgen.simd <2 : !Int>])> // (1, 2)
 kgen.dtype_constant <_uint1> // #kgen.dtype.constant<ui1> : !kgen.dtype
 kgen.simd <-170141183460469231731687303715884105728, -1 : lit.struct <"SIMD" [Val(mojito.param <lit.struct <"DType" []> | Constant(Struct<"DType" ["_mlir_value": kgen.dtype_constant <int128>]>)>), Val(mojito.param <lit.struct <"SIMDLength" []> | Constant(Struct<"SIMDLength" ["_mlir_value": mojito.integer <2: index>]>)>)]>> // [-170141183460469231731687303715884105728, -1] : SIMD[DType.int128, 2]
 kgen.simd <"0.5", "1.0" : lit.struct <"SIMD" [Val(mojito.param <lit.struct <"DType" []> | Constant(Struct<"DType" ["_mlir_value": kgen.dtype_constant <float32>]>)>), Val(mojito.param <lit.struct <"SIMDLength" []> | Constant(Struct<"SIMDLength" ["_mlir_value": mojito.integer <2: index>]>)>)]>> // [0.5, 1.0] : SIMD[DType.float32, 2]
@@ -86,7 +86,7 @@ mojito.param <kgen.variant <!Int, !Bool> | Constant(Variant<[!Int, !Bool], 1 [kg
 mojito.param <kgen.variant <!Int> | Constant(Variant<[!Int], 0 []>)> // variant[0]
 mojito.param <mojito.infer  | Constant(Pointer<Slots[Written(kgen.simd <1 : !Int>), Empty], -1>)> // ptr(-1, [1, _])
 mojito.param <mojito.infer  | Constant(Pointer<Dangling, 0>)> // ptr(0, dangling)
-mojito.param <mojito.infer  | Constant(StoreToMem(mojito.param <mojito.meta_list <[!Int]> | Constant(List[kgen.simd <5 : !Int>])>))> // [5]
+mojito.param <mojito.infer  | Constant(StoreToMem(mojito.param <kgen.param_list <!Int> | Constant(Tuple[kgen.simd <5 : !Int>])>))> // (5)
 mojito.param <kgen.type  | Constant(Type(!Int))> // Int
 mojito.param <lit.meta <lit.trait <"Copyable", "Movable">> | Constant(Trait["Copyable", "Movable"])> // Copyable & Movable
 mojito.string <"Some" : kgen.string > // "Some"

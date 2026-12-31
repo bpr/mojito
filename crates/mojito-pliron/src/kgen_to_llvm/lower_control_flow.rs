@@ -226,7 +226,7 @@ impl ControlFlowConverter<'_> {
         for region in regions {
             let blocks: Vec<Ptr<BasicBlock>> = region.deref(ctx).iter(ctx).collect();
             for block in blocks {
-                self.convert_arguments(ctx, &loc, block)?;
+                self.convert_origins(ctx, &loc, block)?;
                 let terminator = block.deref(ctx).get_terminator(ctx);
                 if let Some(terminator) = terminator.filter(|op| is_branching(ctx, *op)) {
                     self.lower_terminator(ctx, terminator)?;
@@ -361,7 +361,7 @@ impl ControlFlowConverter<'_> {
 
     /// Retype each argument of `block` to how its value arrives, and bind
     /// its readers to the value it stands for ([`Self::bind`]).
-    fn convert_arguments(
+    fn convert_origins(
         &mut self,
         ctx: &mut Context,
         loc: &Location,

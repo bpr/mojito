@@ -21,7 +21,7 @@ use crate::kgen::types::{ParamType, ParamTypeBody, StructType, VariantType};
 use crate::kgen::utils::function;
 use crate::lit::type_decl_info::{TypeDeclInfo, is_parametric_function};
 use crate::lit::types as lit;
-use crate::mojito::{ComptimeListType, RuntimePackType};
+use crate::mojito::RuntimePackType;
 use crate::move_lattice::{Key, Node, Own};
 use crate::pop::memory::holds_reference;
 use crate::slots::CALL_RESULT_SLOT;
@@ -106,7 +106,6 @@ pub fn may_alias_owned_storage(ctx: &Context, ty: TypeHandle) -> bool {
         || isa::<StructType>(ctx, ty)
         || isa::<RuntimePackType>(ctx, ty)
         || isa::<VariantType>(ctx, ty)
-        || isa::<ComptimeListType>(ctx, ty)
 }
 
 /// Whether a store into the place at `path` of the slot whose state is

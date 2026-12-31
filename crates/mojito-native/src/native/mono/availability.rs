@@ -30,7 +30,6 @@ use mojito_dialect::kgen::pog::{
 use mojito_dialect::kgen::types::GeneratorType;
 use mojito_dialect::kgen::utils::{is_elaborated_parametric, positional_elements};
 use mojito_dialect::lit::types::StructType;
-use mojito_dialect::mojito::ComptimeListType;
 use mojito_dialect::mojito::param::{
     ParamListContainsAttr, ParamListSatisfiesAttr, TypeIsTrivialAttr,
 };
@@ -289,9 +288,6 @@ impl Specializer<'_> {
                     .into_iter()
                     .map(|element| self.trivially(ctx, lifecycle, element, visiting)),
             );
-        }
-        if let Some(element) = dyn_cast::<ComptimeListType>(ctx, ty).map(|list| list.0) {
-            return self.trivially(ctx, lifecycle, element, visiting);
         }
         if is_elaborated_parametric(ctx, ty) {
             return None;

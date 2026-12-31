@@ -82,12 +82,6 @@ W$mono$THolder$P$T$Copyable$Movable$Vn
 __trait_dispatch.__call__$ov$P$T$Copyable$Movable$n$Int$Int
 __trait_dispatch.__call__$ov$Int$P$T$Copyable$Movable$n$Int
 __trait_dispatch.__call__$ov$$kwv$P$T$Copyable$Movable$n$Int
-# <comptime-list[Int]>
-W$mono$T$$ComptimeList$Int
-W$mono$THolder$$$ComptimeList$Int
-__trait_dispatch.__call__$ov$$$ComptimeList$Int$Int
-__trait_dispatch.__call__$ov$Int$$$ComptimeList$Int
-__trait_dispatch.__call__$ov$$kwv$$$ComptimeList$Int
 # KGENParamList[T]
 W$mono$T$$ParamList$T$Copyable$Movable
 W$mono$THolder$$$ParamList$T$Copyable$Movable

@@ -259,7 +259,6 @@ pub struct TupleMakeAttr {
 pub enum PayloadIntrinsic {
     TupleStorage,
     VariadicStorage,
-    ComptimeList,
 }
 
 impl PayloadIntrinsic {
@@ -267,7 +266,6 @@ impl PayloadIntrinsic {
         match intrinsic {
             IntrinsicSubscript::TupleStorage => Self::TupleStorage,
             IntrinsicSubscript::VariadicStorage => Self::VariadicStorage,
-            IntrinsicSubscript::ComptimeList => Self::ComptimeList,
         }
     }
 
@@ -275,7 +273,6 @@ impl PayloadIntrinsic {
         match self {
             Self::TupleStorage => IntrinsicSubscript::TupleStorage,
             Self::VariadicStorage => IntrinsicSubscript::VariadicStorage,
-            Self::ComptimeList => IntrinsicSubscript::ComptimeList,
         }
     }
 }

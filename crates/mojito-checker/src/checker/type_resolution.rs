@@ -17,7 +17,7 @@ use mojito_dialect::kgen::param::attrs::UnknownAttr;
 use mojito_dialect::kgen::param::boolean::{read_binder, reads_binder};
 use mojito_dialect::kgen::param::conversion::{constant_as, materialized};
 use mojito_dialect::kgen::param::domain::{
-    length_constant, length_value, spellable_type, value_type,
+    is_type_list, length_constant, length_value, spellable_type, value_type,
 };
 use mojito_dialect::kgen::param::generator::{
     body_of, generator_constant, generator_converts, signature_of,
@@ -2696,9 +2696,7 @@ impl Checker<'_> {
             .get(struct_name)
             .ok_or_else(|| TypeError::UnknownType(struct_name.to_string()))?;
         let value = info.associated.get(name).ok_or_else(absent)?;
-        let Some(PayloadValue::Tuple(values) | PayloadValue::List(values)) =
-            value.key().value(self.ctx)
-        else {
+        let Some(PayloadValue::Tuple(values)) = value.key().value(self.ctx) else {
             return Err(absent());
         };
         let params = info.params.generator(self.ctx);
@@ -3338,8 +3336,7 @@ impl Checker<'_> {
                     let _lifting = self.lifting_position();
                     // A tuple or list display at a struct slot is the
                     // application of the literal constructor its slot
-                    // selects, and so is a closed tuple constant's folded
-                    // value, at its natural type.
+                    // selects.
                     let applied = |applied: Result<ParamKey, TypeError>| {
                         applied.map_err(|error| match error {
                             TypeError::TypeMismatch {
@@ -3361,16 +3358,6 @@ impl Checker<'_> {
                             return Ok(self.applied_display_argument(applied(display)?));
                         }
                         None => match self.fold_ct_expr(expr) {
-                            Ok(value) if constructed => {
-                                match self.aggregate_application(value, slot) {
-                                    Some(aggregate) => {
-                                        return Ok(
-                                            self.applied_display_argument(applied(aggregate)?)
-                                        );
-                                    }
-                                    None => value,
-                                }
-                            }
                             Ok(value) => value,
                             Err(error) => match self
                                 .lifted_application(expr)
@@ -3503,8 +3490,10 @@ impl Checker<'_> {
                     self.record_literal_materializations(expr, actual, slot)?;
                     // A type list (`Ts.values`), a closed raw list of
                     // values, or a KGEN string has no run-time form.
-                    let closed_value_list = matches!(value.value(self.ctx), Some(PayloadValue::Tuple(elements))
-                        if !elements.iter().any(|element| matches!(element.value(self.ctx), Some(PayloadValue::Type(_)))));
+                    let ty = AstType(value.ty(self.ctx));
+                    let closed_value_list = value.is_constant(self.ctx)
+                        && ty.param_list_element(self.ctx).is_some()
+                        && !is_type_list(self.ctx, ty.0);
                     let attribute = argument.is_compile_time_only(self.ctx)
                         || (closed_value_list && listed.is_some());
                     let bound = |value| BoundArgument { value, attribute };

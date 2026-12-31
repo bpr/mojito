@@ -138,7 +138,7 @@ Each slice is one roadmap entry in the `dialect` track, chained by Depends.
 | Types | R3047 (landed 2026-12-11) | A Pliron type per `TyKind`, named after upstream's (§Types mapping); the callable kinds stayed on an interim carrier. |
 | Callable types | R3065 (landed 2026-12-11) | `kgen.func` and `kgen.generator` with upstream's argument and parameter lists and function metadata (§Callable types); deleted the carrier. |
 | Builtin `index` | R3066 (landed 2026-12-11) | Pliron's `builtin.index` on the owner's branch `builtin-index-type`, and `TyKind::Index` on it. On 2026-12-12 `TyKind::Index` moved to `mojito.index`, so Mojito builds against Pliron 0.20.0 (R3109). |
-| Typed parameter attribute | R3067 (landed 2026-12-11) | A canonical `MetaTy`, `mojito` gap types for its aggregates, and `ParamAttr` as a `TypedAttrInterface`; the untyped constants and the aggregates' upstream structs are filed as R3073 and R3074. |
+| Typed parameter attribute | R3067 (landed 2026-12-11) | A canonical `MetaTy`, `mojito` gap types for its aggregates, and `ParamAttr` as a `TypedAttrInterface`; the untyped constants and the aggregates' upstream structs are filed as R3073 and R3074 (landed 2026-12-31). |
 | Module, functions, declarations | R3048 (landed 2026-12-11) | `kgen.generator`, `kgen.extern_generator`, and `hlcf.return`; function declarations as generator signatures; locations from MIR spans; the closed registry; the importer, exporter, and round-trip driver, green on `benchmarks/compile/empty.mojo` (§Module and functions). |
 | Struct declarations | R3077 (landed 2026-12-11) | `lit.struct_decl`, its `lit.struct_field`s and `lit.alias_decl`s, and its `kgen.conformance` tables of `kgen.witness` entries (§Struct declarations). |
 | Trait declarations | R3078 (landed 2026-12-11) | `lit.trait_decl` and its bodiless `lit.fn` requirements (§Trait declarations). |
@@ -460,8 +460,6 @@ MIR form.
 | `mojito.unrealized_conversion_cast` | MLIR's `builtin.unrealized_conversion_cast` | no MIR form: no import builds one; a lowering pass bridges a value it converted to a user a later pass converts, and `reconcile-unrealized-casts` (`reconcile_unrealized_casts.rs`) removes it. A value has one cast to each type its readers need, where it is defined, and a reader whose lowering needs only the value's LLVM type or scalar has none (R3220), where MLIR's driver casts for each | none: closed if a Pliron release carries a builtin cast ([`pliron-future.md`](../pliron-future.md), item 3) |
 | `mojito.trap_if` (`mojito_trap_category`) | none: upstream's library asserts what the VM traps on, or leaves it undefined | no MIR form: no import builds one; the passes of the lowering to LLVM write each run-time check as one, of a pointer, a zero divisor, a lane index, or a variant's tag, and `lower-control-flow` lowers it to a branch into the function's trap block for its category (R3219) | none: the VM's traps are the lowering's contract |
 | `mojito.runtime_pack`, `mojito.variadic_pack` | a `VariadicPack` of references, a `VariadicList` | `TyKind::RuntimePack` 10 in 8, `TyKind::VariadicPack` 0, built for a collector's storage (`call_defaults.rs`). `std`: 0 registers | R3151 |
-| `mojito.comptime_list` | the `List` struct | `TyKind::ComptimeList`: 0. `std`: 0 registers | R3074 |
-| `mojito.meta_tuple`, `meta_list` | the `Tuple` or `List` struct | a compile-time aggregate's meta-type, one per element (`ParamContext::value_list`) | R3074 |
 | `#mojito.span` | a `FileLineColLoc` | every location: a span's byte offsets and origin variable | R3152 |
 | `#mojito.uniqued_loc` | nothing: MLIR uniques every location | no MIR form: the import for the lowering to LLVM gives each op a fused location that holds a key to the context's one copy (R3216); the round trip builds none | R3223 (a Pliron release) |
 | `mojito_symbol`; a block's fused argument locations | a string `sym_name`; one location per block argument | every generator; every block with arguments | R3158 (a Pliron release) |
@@ -506,14 +504,11 @@ is an upstream op. `binary`, `unary`, `pop`, and `atomic` are one op per
 operator, named after the `pop` op each operator is, but for `unary not`
 and a resolved `binary` (§Scalars).
 
-Four types are gaps too, in the `mojito` dialect (§Types mapping):
+Three types are gaps too, in the `mojito` dialect (§Types mapping):
 `mojito.runtime_pack` (`TyKind::RuntimePack`), `mojito.variadic_pack`
-(`VariadicPack`), `mojito.comptime_list` (`ComptimeList`), and
-`mojito.infer` (`Infer`, the meta-type `MetaTy::of_value` gives a constant
-that does not carry its type, R3073). Two more type the compile-time
-aggregate meta-types (§Parameter attribute): `mojito.meta_tuple` and
-`mojito.meta_list`, one meta-type per element where upstream types the
-`Tuple` or `List` struct (R3074). A compile-time dictionary or set is a
+(`VariadicPack`), and `mojito.infer` (`Infer`, the meta-type `MetaTy::of_value` gives a constant
+that does not carry its type, R3073). A compile-time list is a
+`!kgen.param_list` of one element type, as upstream's is (R3074). A compile-time dictionary or set is a
 frozen struct over its storage, typed as its struct. `mojito.index` stands in for MLIR's builtin `index`
 until a Pliron release carries `builtin.index` (R3109), and `mojito.integer` for
 MLIR's `builtin.integer` at `index` (R3848). Their gap is in
@@ -1041,8 +1036,8 @@ it an interface over a class per kind
    `TypeHandle`. `MetaTy::value` spells each meta-type one way, so each is
    one type: `Type` (a value of `!kgen.type` or of a trait type too) is
    `kgen.type`, `ParamList(m)` (a raw `KGENParamList[T]` value too) is
-   `kgen.param_list`, a value domain is its own type, and the aggregates
-   are `mojito` gap types (R3074). Import refuses a `Value` spelling that
+   `kgen.param_list`, a value domain is its own type, and a pack's
+   storage is a `!kgen.struct` (R3074). Import refuses a `Value` spelling that
    `MetaTy::value` would respell (`MetaTy::is_canonical`); the corpus holds
    none (R3067).
 5. **Export rebuilds raw.** `ParamContext::decode` is upstream's builder
@@ -1092,7 +1087,7 @@ node raw through `Ty::new`, so nothing folds.
 | `I1`, `Ui8` | `builtin.integer` | MLIR's `i1`, `ui8` | Pliron's `IntegerType` |
 | `None`, `Never`, `KgenString`, `KgenDtype`, `KgenDeferred`, `KgenTarget`, `TypeType` | `kgen.none`, `kgen.never`, `kgen.string`, `kgen.dtype`, `kgen.deferred`, `kgen.target`, `kgen.type` | the `KGEN_*Type` of each | none |
 | `PopIntLiteral`, `PopFloatLiteral` | `pop.int_literal`, `pop.float_literal` | `POP_IntLiteralType`, `POP_FloatLiteralType` | none |
-| `RuntimePack`, `VariadicPack`, `ComptimeList`, `Infer` | `mojito.runtime_pack`, `mojito.variadic_pack`, `mojito.comptime_list`, `mojito.infer` | gaps (§Gaps) | elements, element, element, none |
+| `RuntimePack`, `VariadicPack`, `Infer` | `mojito.runtime_pack`, `mojito.variadic_pack`, `mojito.infer` | gaps (§Gaps) | elements, element, none |
 | `Index` | `mojito.index` | MLIR's `index` | none; a gap (§Gaps) until a Pliron release carries `builtin.index` (R3109). Its constant is `mojito.integer` |
 | `Func` | `kgen.func` | `KGEN_FuncType` | values, `FnMetadata`, `PogList` (§Callable types) |
 | `Generator` | `kgen.generator` | `KGEN_GeneratorType` (`KGEN_FuncTypeGeneratorType` over a `kgen.func`) | input types, body, `PogList`, `DeclExtra` per declaration (§Callable types) |
@@ -1723,7 +1718,7 @@ and `tests/dialect_verifier/mojito/{store_to_mem,literal_materialize}_*`:
 | P1 | `kgen.param_constant` | the value is a parameter expression or an `interp.uninitmem` |
 | P2 | `kgen.param_constant` | the value's type is the result's (`verifyParamValueOp`) |
 | P3 | `kgen.param_constant` | a `!kgen.string` value is read at `!kgen.string`, an `index` at `index`, a generator at a `!kgen.generator` |
-| P4 | `kgen.param_constant` | a `NameList` form's meta-type is a compile-time string list (a `!kgen.param_list<!kgen.string>`, or a `mojito.meta_tuple` of `StringLiteral`s or `!kgen.string`s), read at an `Array[T, n]` |
+| P4 | `kgen.param_constant` | a `NameList` form's meta-type is a compile-time string list, a `!kgen.param_list<!kgen.string>`, read at an `Array[T, n]` |
 | C1 | `kgen.is_run_in_comptime_interpreter` | the result is a condition: `!kgen.scalar<bool>`, or `Bool` (R3079) |
 | L1 | `kgen.source_loc` | the `inlineCount` is a parameter expression |
 | L2 | `kgen.source_loc` | the `inlineCount` is an `index`, or an `Int` expression |

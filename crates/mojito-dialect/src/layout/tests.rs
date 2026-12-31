@@ -8,7 +8,7 @@ use crate::kgen::types::{
 use crate::lit::application::{pointer_over, simd, vector};
 use crate::lit::origin::static_at;
 use crate::lit::types::{RefPackType, RefType};
-use crate::mojito::{ComptimeListType, InferType, VariadicPackType};
+use crate::mojito::{InferType, VariadicPackType};
 use crate::named_types;
 use crate::samples::{applied, binder, length_of, literal, plain, read, storage, type_read};
 use crate::types::{PayloadAddressSpace, PayloadDtype, PayloadTyArg};
@@ -300,7 +300,6 @@ fn unrepresentable_types_reject_loudly() {
     let int = named_types::int(ctx);
     for ty in [
         NeverType::get(ctx).into(),
-        ComptimeListType::get(ctx, int).into(),
         VariadicPackType::get(ctx, int).into(),
     ] {
         assert!(
