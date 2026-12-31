@@ -1,7 +1,8 @@
 # Shrinking Mojito: Closing the Code-Size Gap with Modular's Mojo Compiler
 
-*Baseline measured 2026-12-30 (post-W6/W7b, mid-`waist-w7c`) against Modular's
-C/C++ Mojo compiler (`~/src/mojo/repos/modular/Mojo`, measured 2026-12-26).*
+*Baseline measured 2026-12-30 (post-W6/W7c, ahead of `waist-w8`/`w7d`/`w9a`/`w9b`)
+against Modular's C/C++ Mojo compiler (`~/src/mojo/repos/modular/Mojo`, measured
+2026-12-26).*
 
 ---
 
@@ -50,9 +51,9 @@ LLVM, MLIR, and >95k lines of sibling Modular C++ in `Support/`, `Target/`,
 | `crates/mojito-runtime`, `tools/`, `examples/`, `build.rs` | 4 | 2,156 |
 | **Total** | **642** | **435,955** |
 
-### An Empirical Lesson from W6–W7b (2026-12-26 → 2026-12-30)
+### An Empirical Lesson from W6–W7c (2026-12-26 → 2026-12-30)
 
-Between 2026-12-26 and 2026-12-30, Stages W6 and W7a–b of
+Between 2026-12-26 and 2026-12-30, Stages W6 and W7a–c of
 [pliron-backend-pivot-plan.md](pliron-backend-pivot-plan.md) landed and
 **deleted `crates/mojito-types` (36.7k lines) and `crates/mojito-ir` (124
 lines)**, while trimming ~1k lines each from `mojito-native-core`,
@@ -62,96 +63,97 @@ Yet total Rust lines fell by only **4,327 lines** (440,282 → 435,955). Why?
 Because in the same window `crates/mojito-dialect` grew by **+35,920 lines**
 (99,413 → 135,333), and its hand-written Pliron entity count jumped from **165**
 (112 ops, 25 types, 28 attrs) to **239** (115 ops, 34 types, 90 attrs) as
-parameter expressions and origins began splitting into individual
-`#[pliron_attr]` classes (R3789, R3808, R3819, R3824).
+parameter expressions and origins split into individual `#[pliron_attr]` classes
+(R3789, R3790, R3808, R3819, R3824, R3825).
 
-That result shows two things clearly:
+That observation shapes the plan below:
 
 1. **Moving onto Pliron without an ODS generator trades compact Rust enums for
    verbose hand-written dialect classes** — nearly 1-for-1 in line count — and
-   `waist-w7c` (origins) and `waist-w7d` (constants) will add still more
-   attribute classes before finishing.
-2. **Real, durable line-count reduction comes from two places:**
-   - **Tier 1:** Finishing the remaining *stage-eliminating* stages of
-     [pliron-backend-pivot-plan.md](pliron-backend-pivot-plan.md) (W8, W9, W10,
-     W10.12), which delete entire intermediate representations (`mojito-hir`,
-     `mojito-checked`, `mojito-comptime`, `mojito-ast`, and the handoff surface
-     of `mojito-emit`).
-   - **Tier 2:** Five structural levers *beyond* the current pivot plan —
-     generating dialect boilerplate at build time (`pliron-build`), retiring the
-     `mojito` gap dialect, consolidating `mojito-checker`, tightening
-     `mojito-dialect/src/transforms/`, and migrating Rust integration tests to
-     declarative `.mojo`/`.mlir` fixtures.
+   `waist-w7d` (constants as attribute classes) will add still more classes.
+2. **You do not need to wait for Pliron bytecode or W10 to shrink Mojito
+   dramatically.** In fact, the *largest* reductions (dialect code generation,
+   `mojito-checker` consolidation, gap-dialect cleanup, and fixture-based tests)
+   sit completely outside W10 and can land immediately after W9.
 
 ---
 
-## 2. Tier 1: Remaining Savings from the Ongoing Pivot Plan
+## 2. Segmented Plan by Horizon
 
-Per [road-ahead.md](road-ahead.md), the remaining stages are `waist-w7c`,
-`waist-w8`, `waist-w7d`, `waist-w9a`/`b`, and — once a Pliron release carries
-bytecode — `waist-w5`, `waist-w9c`, `waist-w10a`/`b`, and W10.12.
+The plan is segmented around the real dependency boundary in
+[road-ahead.md](road-ahead.md): **Pliron bytecode** (`waist-w5`, R3290), which
+gates `waist-w9c` (from W9.18 onward), `waist-w10a`, `waist-w10b`, and W10.12.
 
-*(Note: `waist-w7c` and `waist-w7d` are expected to be roughly line-neutral or
-slightly additive until a dialect generator lands, because they split unified
-origins and constants into separate `#[pliron_attr]` classes.)*
-
-### 2.1 Stage W8 — Final Bodies When Checking Ends (~3k–5k net lines saved)
-
-- **Deletes:** `crates/mojito-checker/src/explicit_destroy.rs` (**1.6k lines**,
-  replaced by `check-lifetimes` in W8.6–W8.7), body-inferred callee loan/effect
-  replay (W8.1–W8.2), multi-round program checking (W8.3), post-check
-  reference-result settlement (W8.4), post-check conformance collection (W8.5),
-  and spliced-syntax retention (W8.8).
-
-### 2.2 Stage W9 (`waist-w9a`–`w9c`) — Checker Emits Ops Directly (~25k–35k net lines saved)
-
-- **Deletes:**
-  - `crates/mojito-hir` (**2.4k lines**, W9.8) and `tests/hir_test.rs` (0.9k).
-  - `CheckedOp`, `CheckedTables`, all 79 `NodeFacts`, late-fact mutation logic
-    (W9.9–W9.16), `checker/probe.rs`, and the emitter undo log (W9.18).
-  - The handoff translation layer of `crates/mojito-emit` (**31.7k lines**) and
-    much of `tests/emit_test.rs` (**9.2k lines**).
-- **Offset:** Core IR-building logic (~12k–15k lines of `mojito-emit`) moves
-  directly into expression/statement checking (analogous to Modular's
-  `MojoParser/IREmitter.cpp`), while all table-decoding, fact-reconstructing,
-  and duplicate emitter-oracle code disappears.
-
-### 2.3 Stage W10 (`waist-w10a`–`w10b`) — Declarations as Ops (~12k–18k net lines saved)
-
-- **Deletes:**
-  - The remainder of `crates/mojito-checked` (completing deletion of the entire
-    **19.2k-line** crate at W10.11).
-  - `crates/mojito-comptime` (**4.4k lines**, W10.9 — deleting `synth.rs`,
-    unbound-parameter syntax rewrites, and pre-check rewriting) plus most of
-    `tests/comptime_test.rs` (2.1k).
-  - Duplicate checker declaration tables (`StructInfo`, `TraitInfo`,
-    `ConformanceFacts`, `DeclarationTables`, ~3k–5k lines) and the custom
-    package declaration codec (W10.6, replaced by Pliron bytecode in W5).
-
-### 2.4 Stage W10.12 — Parser-Direct-to-Pliron (~8k–12k net lines saved)
-
-- **Deletes:** The persistent statement tree in `crates/mojito-ast` (**7.3k
-  lines**) and statement-AST construction/walking boilerplate across
-  `mojito-parser` (6.3k) and `mojito-checker` (`statements.rs` 5.4k,
-  `declarations.rs` 8.4k), retaining only short-lived expression nodes and
-  declaration handles as `MojoParser` does.
-
-**Tier 1 subtotal:** **~50k–70k net lines removed** from the 2026-12-30
-baseline (436k → **~365k–385k total**, ~290k–310k non-test). Because W6–W7b
-transferred `mojito-types` into `mojito-dialect` rather than compressing it,
-finishing the pivot plan alone will *not* by itself bring Mojito below
-`modular/Mojo` — Tier 2 is essential.
+```text
+Horizon 1 (Now — no Pliron bytecode needed)
+  waist-w8 -> waist-w7d -> waist-w9a -> waist-w9b (+ W9.17)
+        |
+        v
+Horizon 2 (Post-W9 — while waiting on Pliron bytecode / deferring W10)
+  1. pliron-build (ODS generator)               ~20k–35k lines saved
+  2. Rust integration tests -> .mojo/.mlir      ~35k–50k lines saved
+  3. Retire mojito gap dialect & Pliron shims    ~8k–15k lines saved
+  4. Consolidate mojito-checker (body/expr)     ~20k–35k lines saved
+  5. Tighten transforms/ & mono/                 ~5k–10k lines saved
+        |
+        v
+Horizon 3 (Long-Range — once a Pliron release carries bytecode)
+  waist-w5 -> waist-w9c (W9.18–W9.21) -> waist-w10a/b -> W10.12
+                                                ~45k–65k net lines saved
+```
 
 ---
 
-## 3. Tier 2: High-Leverage Reductions Beyond the Pivot Plan
+## 3. Horizon 1: Active Waist Tracks Through W9 (No Bytecode Needed)
 
-### 3.1 Build-Time Dialect Generator (`pliron-build` / ODS) — **~20k–35k lines saved**
+Per [road-ahead.md](road-ahead.md), the tracks runnable today without Pliron
+bytecode are:
 
-`docs/pliron-future.md` (R3198, 2026-12-17) deferred a build-time dialect
-generator when Mojito had ~90 hand-written ops, setting the payoff threshold at
-**~150**. As of 2026-12-30, `crates/mojito-dialect/src/` is well past that
-threshold and still growing:
+1. **`waist-w8`** — Bodies are final when checking ends:
+   - Deletes `crates/mojito-checker/src/explicit_destroy.rs` (**1.6k lines**,
+     folded into `check-lifetimes`), multi-round checking, body-inferred callee
+     loan/effect replay, post-check reference-result settlement, and
+     spliced-syntax retention.
+2. **`waist-w7d`** — Compile-time constants become attribute classes:
+   - Structurally cleaner, but expect it to be **roughly line-neutral or
+     slightly additive** (+1k–3k lines) until `pliron-build` generates attribute
+     boilerplate.
+3. **`waist-w9a`** — Checker emits statements directly:
+   - Deletes `crates/mojito-hir` (**2.4k lines**, W9.8) and `tests/hir_test.rs`
+     (0.9k).
+4. **`waist-w9b`** — Every expression is final when its check ends:
+   - Eliminates all late mutations of the 79 `NodeFacts`.
+5. **Optional endcap before the bytecode gate — `W9.17` (R3612):**
+   - Although `W9.17` lives at the top of `waist-w9c`, its only dependencies are
+     W9.8 and W9.16 (not bytecode). Landing `W9.17` refactors `mojito-emit` onto
+     upstream's value classes (`AnyValue`, `LValue`, `BValue`, `RValue`,
+     `PValue`) so only one walk reads checked nodes — a very clean parking point
+     while waiting on bytecode (`W9.18` is where the R3290 `waist-w5` bytecode
+     dependency begins).
+
+**Expected size impact of Horizon 1:** **~3k–8k net lines removed** (436k →
+~428k–433k). That is normal and expected: Horizon 1 establishes the structural
+preconditions (`mojito-hir` gone, single-pass bodies, final expressions), while
+`mojito-checked` (19.2k) and the bulk of `mojito-emit` (31.7k) must stay until
+`W9.18–W9.21` can stop sealing checked nodes into packages.
+
+---
+
+## 4. Horizon 2: What to Do After W9 (While W10 & Bytecode Are Long-Range)
+
+Once `waist-w9b` (and ideally `W9.17`) lands, Mojito is in an ideal state for
+**high-leverage, zero-throwaway shrinking**. Every item below is independent of
+Pliron bytecode and W10, and the ordering specifically avoids refactoring code
+that W9c or W10 will later delete.
+
+### Priority 1: Build `pliron-build` — Build-Time Dialect Generator (~20k–35k lines saved)
+
+**Why do this first after W9:**
+- [pliron-future.md](pliron-future.md) (R3198, 2026-12-17) deferred a dialect
+  generator when Mojito had ~90 ops, setting break-even at **~150**.
+- As of 2026-12-30, `crates/mojito-dialect/src/` already has **239 hand-written
+  dialect entities** across **135,333 lines** — and `waist-w7d` will push that
+  past **250+**:
 
 | Subtree | Files | Lines | Ops | Types | Attrs |
 | --- | ---: | ---: | ---: | ---: | ---: |
@@ -165,157 +167,166 @@ threshold and still growing:
 | other modules | 11 | 2,820 | 0 | 0 | 0 |
 | **Total** | **296** | **135,333** | **115** | **34** | **90** |
 
-At **239 hand-written dialect entities** (and rising through `waist-w7c` and
-`waist-w7d`), `mojito-dialect` is already larger than Modular's entire
-dialects + `LowerLIT` + `Transforms` C++ combined (~86k lines), because
-Modular's 25.5k lines of `.td` expand into generated C++ at build time.
+- Unlike checker refactors, this has **zero overlap with W9c/W10** — and it
+  actually makes W10 *smaller and faster* when W10 eventually adds declaration
+  ops.
+- Proposing the schema + `build.rs` generator upstream to Pliron (as outlined in
+  [pliron-future.md](pliron-future.md) §Defining the dialects) also keeps your
+  working relationship with Pliron active while bytecode is being developed.
 
-**What to do:**
-- Build the schema + `build.rs` generator (`pliron-build`) designed in
-  [pliron-future.md](pliron-future.md) §Defining the dialects (ideally proposed
-  upstream to Pliron).
-- Generate the mechanical surface repeated across all 239+ entities: struct
-  definitions, runtime `Dialect::register` / `OpId` glue, typed builders,
-  variadic operand-segment accessors, declared operand/result/attribute type
-  verifiers, and canonical assembly format printers/parsers.
-- Keep semantic verifiers, folders, lowering, and lifetime analysis handwritten.
-- **Payoff:** Replaces ~20k–35k lines of repetitive Rust with a few thousand
-  lines of declarative dialect schemas — and prevents `waist-w7c`/`w7d` from
-  inflating `mojito-dialect` further.
+**Scope:** Generate only the mechanical surface repeated across all 250+ ops,
+types, and attributes (struct boilerplate, runtime registration, typed builders,
+variadic operand-segment accessors, declared type constraints, and canonical
+format parsers/printers). Keep semantic verifiers, folders, lowering, and
+lifetime analysis handwritten.
 
-### 3.2 Retire the `mojito` Gap Dialect & Upstream Missing Pliron Primitives — **~8k–15k lines saved**
+### Priority 2: Migrate Rust Integration Tests to `.mojo` / `.mlir` Fixtures (~35k–50k lines saved)
 
-`crates/mojito-dialect/src/mojito/` is now **5,843 lines** (26 ops, 25 attrs),
-and workaround glue for it and for Pliron gaps permeates `transforms/`,
-`mojito-emit`, and `mojito-pliron`:
+**Why do this right after (or alongside) `pliron-build`:**
+- **84,851 lines (19.5%)** of Mojito's Rust are tests (vs. 9,845 lines of C/C++
+  tests in `modular/Mojo`).
+- Migrating inline-source integration tests to declarative `.mojo` / `.mlir`
+  FileCheck fixtures immediately shrinks the Rust codebase, cuts `cargo test`
+  compile/link times, and **reduces the test-churn cost when W9c and W10
+  eventually land**.
 
-- **Pliron-side stand-ins** (tracked in [pliron-future.md](pliron-future.md)
-  §Pliron-side work): `#mojito.uniqued_loc`, `mojito.index` (`builtin.index`),
-  `mojito.unrealized_conversion_cast` + `reconcile_unrealized_casts`,
-  `mojito_symbol` name legalization (arbitrary string `sym_name`), fused
-  per-argument block locations, and Pliron bytecode (unblocking W5/W9c/W10).
-- **Transitional MIR-era payload ops:** `mojito.body`, `mojito.slots`,
-  `mojito.place`, `mojito.destroy`, `mojito.var_declare`, `mojito.ref_make`,
-  `mojito.ref_project`, `mojito.loans_establish`, `mojito.interiors_invalidate`,
-  etc., which exist where MIR semantics have not yet fully converged onto
-  upstream `lit`/`kgen`/`pop` ops.
+**What to migrate — and what to skip:**
+- **Migrate:**
+  - `tests/checker_test.rs` (**12.7k lines**) → `.mojo` diagnostic/check
+    fixtures.
+  - `tests/parser_test.rs` (**6.3k lines**) → `.mojo` parse-ok / parse-error
+    fixtures.
+  - `tests/compiler_test.rs` (**4.9k lines**), `tests/evaluator_test.rs` +
+    `tests/vm_test.rs` (**4.3k**), and `tests/pliron_backend_test.rs` +
+    `tests/dialect_test.rs` (**3.6k**) where they just embed Mojo snippets and
+    assert stdout/errors/IR patterns.
+  - Adopt a standing rule: **all new end-to-end diagnostic, parser, checker,
+    and pass tests go into fixtures, not `.rs` files.**
+- **Do NOT spend time migrating:**
+  - `tests/emit_test.rs` (**9.2k lines**) and `tests/comptime_test.rs`
+    (**2.1k lines**) — W9c and W10.9 will largely retire or reshape both, so
+    leave them as-is until Horizon 3 deletes them.
 
-**What to do:**
-- Prioritize upstreaming the narrow Pliron additions (especially bytecode,
-  uniqued locations, `builtin.index`, `sym_name` strings, and
-  `unrealized_conversion_cast`) and upgrade to the release carrying them plus
-  already-merged pliron#331/#332/#333/#337.
-- Progressively retire each `mojito.*` gap op onto its native `lit`/`kgen`/`pop`
-  counterpart once W8–W10 finish.
+### Priority 3: Consolidate `mojito-checker` — Body & Expression Logic Only (~20k–35k lines saved)
 
-### 3.3 Consolidate and De-Fragment `mojito-checker` (109.5k lines) — **~25k–40k lines saved**
+At **109,531 lines across 89 files**, `crates/mojito-checker` is larger than
+Modular's entire `MojoParser` (`lib/` + `include/` = 84,923 lines). Post-W9b,
+several large subsystems inside `mojito-checker` are ready for major cleanup
+without colliding with W10:
 
-At **109,531 lines across 89 files**, `crates/mojito-checker` alone is 29%
-larger than Modular's entire `MojoParser` (`lib/` + `include/` = 84,923 lines),
-even though `MojoParser` also lexes, parses, and emits MLIR for the full
-language. Major consolidation targets:
+- **Safe and high-value post-W9b:**
+  1. **Collapse `checker/comptime_validation.rs` (8.1k) and
+     `checker/builtin_fold.rs` (1.9k):** Once W7d/W8/W9a/W9b finish, checking is
+     uniformly symbolic over `kgen` attributes and emits `hlcf.comptime.if` /
+     `hlcf.comptime.for` directly. Fold the remaining comptime-validation and
+     builtin-folding logic into normal checking + `kgen::parameter_evaluator`
+     and delete the parallel walkers.
+  2. **De-duplicate `checker/constraints.rs` (8.7k):** Strip constant/parameter
+     folding and comparison logic that duplicates what `mojito-dialect::kgen`
+     now owns (landed in W6–W7).
+  3. **Shrink `checker/origins/` (~8.4k across 5+ files):** After `waist-w7c`
+     (typed origin attribute classes) and `waist-w8` (signature-driven loans, no
+     body-inferred effect replay), remove residual origin bookkeeping that
+     predated typed origin attributes.
+  4. **Unify parallel call/member/subscript/operator paths:** Across ~3,800
+     incremental roadmap fixes, `call_inference.rs` (4.0k), `indexing.rs`
+     (2.3k), `operators.rs` (1.6k), and `initializer_list.rs` (1.7k) grew
+     separate special cases. Consolidating them around one core callable
+     resolution path reduces both line count and future bug surface.
+- **Explicitly defer until Horizon 3 (W10) to avoid throwaway work:**
+  - Do *not* rewrite `StructInfo`, `TraitInfo`, `ConformanceFacts`, or
+    `DeclarationTables` in `checker/declarations.rs` — W10.1–W10.5 replace them
+    with ops.
+  - Do *not* polish `crates/mojito-checked` internals (`emitted/seal.rs`,
+    `NodeFacts`, `CheckedTables`) or `crates/mojito-comptime` (`synth.rs`) —
+    W9c and W10 delete both crates outright.
 
-1. **Collapse `checker/comptime_validation.rs` (8.1k) and
-   `checker/builtin_fold.rs` (1.9k) into normal checking +
-   `kgen::parameter_evaluator`:** `comptime_validation.rs` originated as a
-   validation layer when Mojito checked after AST cloning. Once checking is
-   uniformly symbolic over `kgen` attributes (W7) and emits `hlcf.comptime.if`
-   / `hlcf.comptime.for` directly (W9), a separate validation walker duplicates
-   normal statement/expression checking.
-2. **De-duplicate `checker/constraints.rs` (8.7k) against `mojito-dialect`'s
-   parameter folder/evaluator:** Much of `constraints.rs` duplicates parameter
-   folding, comparison, and evaluation that now live in `mojito-dialect::kgen`.
-3. **Simplify `checker/origins/` (~8.4k across 5+ files):** Completing
-   `waist-w7c` (typed origin attributes) and W8.1–W8.2 (signature-driven loans
-   instead of body-inferred loan propagation) allows origin solving to operate
-   directly on `#lit.origin.*` attributes.
-4. **Unify per-construct special cases:** Rapid incremental evolution across
-   ~3,800 roadmap entries produced parallel code paths across `declarations.rs`
-   (8.4k), `type_resolution.rs` (6.0k), `statements.rs` (5.4k), `checker.rs`
-   (5.3k), `traits.rs` (5.2k), `call_inference.rs` (4.0k), `generics.rs`
-   (3.5k), `inference.rs` (3.0k), `patterns.rs` (2.5k), `indexing.rs` (2.3k),
-   `initializer_list.rs` (1.7k), and `operators.rs` (1.6k). Unifying direct
-   calls, method calls, parameterized methods, operators, subscripts, and
-   constructors onto one shared callable-binding and overload-resolution core
-   can cut 20–30% of checker volume.
+### Priority 4: Retire `mojito` Gap Dialect Ops & Pliron Stand-Ins (~8k–15k lines saved)
 
-### 3.4 Migrate Rust Integration Tests to Declarative `.mojo` / `.mlir` Fixtures — **~40k–55k lines of Rust saved**
+`crates/mojito-dialect/src/mojito/` is **5,843 lines** (26 ops, 25 attrs), with
+adapter glue spread across `transforms/` and `mojito-pliron`. Everything here is
+below the checker and completely independent of W10:
 
-**84,851 lines (19.5%)** of Mojito's Rust code are tests — 8.6× Modular Mojo's
-9,845 lines of C/C++ tests:
+- Upgrade to a Pliron release carrying the already-merged upstream fixes
+  (pliron#331 dialect enumeration, #332 DCE fix, #333/#334 `OpOrderAnalysis` /
+  `BlockOrderAnalysis`, #337 `check_dialect_legality`) and delete Mojito's local
+  stand-ins (`dialect_legality.rs`, source-scraping inventory checks).
+- Upstream and retire the remaining Pliron-side stand-ins listed in
+  [pliron-future.md](pliron-future.md) (`#mojito.uniqued_loc`, `mojito.index`,
+  `mojito.unrealized_conversion_cast`, arbitrary string `sym_name`, per-arg
+  block locations).
+- Replace transitional MIR-shaped `mojito.*` ops (`mojito.body`, `mojito.slots`,
+  `mojito.place`, `mojito.destroy`, `mojito.ref_make`, etc.) with native
+  `lit`/`kgen`/`pop` ops wherever W8–W9b have removed the last MIR-era
+  assumption.
 
-- `tests/checker_test.rs`: 12.7k lines
-- `tests/emit_test.rs`: 9.2k lines (also largely obsoleted by W9)
-- `tests/parser_test.rs`: 6.3k lines
-- `tests/compiler_test.rs`: 4.9k lines
-- `tests/evaluator_test.rs` + `vm_test.rs` + `comptime_test.rs` +
-  `pliron_backend_test.rs` + `dialect_test.rs`: 10.0k lines
-- Crate-internal test files & `#[cfg(test)]` modules: ~27.5k lines
+### Priority 5: Tighten `mojito-dialect/src/transforms/` & `mojito-native/src/native/mono/` (~5k–10k lines saved)
 
-Mojito already has fixture harnesses (`assets/`, `tests/filecheck/`,
-`tests/dialect_passes/`), yet tens of thousands of Rust lines embed inline Mojo
-snippets and hand-write `assert!(err.contains(...))` or IR-shape checks.
+`transforms/` (36.1k lines, 70 files) and `mono/` (19.1k lines) still carry
+artifacts from the W1–W4 MIR-to-dialect port:
 
-**What to do:**
-- Stop adding new end-to-end diagnostic, parser, type-check, emission, and
-  pass tests as Rust functions; put them in `.mojo` / `.mlir` FileCheck
-  fixtures (matching Modular's 1,347 `.mojo` + 328 `.mlir` lit tests).
-- Batch-convert `checker_test.rs`, `parser_test.rs`, `emit_test.rs`, and
-  `compiler_test.rs` into fixture directories driven by a small Rust harness.
-- Keep Rust tests focused on unit tests for internal algorithms (parameter
-  folding, unification, layout, VM instruction semantics) and property/oracle
-  harnesses.
-- **Secondary benefit:** Dramatically faster `cargo test` compilation and
-  linking.
+- Remove MIR-compatibility holdovers (register-number tracking, `FreshSplice`
+  workarounds, and hand-rolled cleanup walks like `forward_view.rs` where
+  Pliron's own `dce`, `mem2reg`, `cfg_simplify`, and pattern-rewrite drivers
+  suffice).
+- Share `irbuild` walkers and `AttrTypeReplacer` utilities between `transforms/`
+  and `mojito-native/src/native/mono/`.
 
-### 3.5 Tighten `mojito-dialect/src/transforms/` (36.1k lines) & Reuse Pliron Passes — **~5k–10k lines saved**
+### A Note on Unblocking Pliron Bytecode
 
-`crates/mojito-dialect/src/transforms/` (70 files, 36.1k lines — including
-`check_lifetimes/` at 10.6k) is larger than Modular's `lib/Transforms` +
-`lib/LowerLIT` combined (~33.6k lines).
+If Pliron bytecode stays the sole blocker on Horizon 3 for a long time, you have
+two strategic options during Horizon 2:
 
-**What to do:**
-- Delete MIR-compatibility holdovers left over from the W1–W4 oracle transition
-  (register-number compatibility, `FreshSplice` workarounds, legacy cleanup
-  walks like `forward_view.rs` where Pliron's own `dce`, `mem2reg`,
-  `cfg_simplify`, `DialectLegality`, and pattern-rewrite drivers suffice).
-- Consolidate duplicate traversal/cloning helpers across `transforms/` and
-  `mojito-native/src/native/mono/` (19.1k lines) onto Pliron's `irbuild`
-  walkers and `AttrTypeReplacer`.
-- *(Longer-term option)*: `mojito-vm` (9.1k lines) currently serves as both
-  full runtime oracle and CTFE engine. If native Pliron/LLVM reaches full
-  parity and becomes the primary runtime, narrowing `mojito-vm` to an IR-level
-  CTFE bytecode interpreter (like Modular's 2.6k-line `lib/Interpreter`) could
-  reclaim another ~3k–5k lines.
+1. **Contribute Pliron bytecode upstream yourself** (matching how
+   `pliron#331`/`#333`/`#337` were handled, on a branch of
+   `~/src/rust/repos/pliron` proposed upstream). Since you only need a clean
+   binary serialization of Pliron's core `Operation`/`Type`/`Attribute` graph
+   (no MLIR backward-compatibility burden), a focused upstream PR is likely much
+   smaller than waiting indefinitely — and avoids inventing a throwaway
+   Mojito-only package codec.
+2. **Keep Horizon 3 cleanly parked until bytecode lands.** Horizon 2 alone
+   already removes **~90k–145k lines** and brings Mojito down to **~285k–340k
+   total lines** (~235k–275k production lines), closing the code-size gap with
+   `modular/Mojo` *without* touching W9c or W10 at all.
 
 ---
 
-## 4. Recommended Sequencing & Projected Size Trajectory
+## 5. Horizon 3: Long-Range — Once Pliron Releases Bytecode
 
-Order matters so work is not thrown away across migrations:
+When a Pliron release ships bytecode, [road-ahead.md](road-ahead.md)'s second
+block unlocks the final wave of crate deletions:
 
-1. **Now (unblocked):** Finish `waist-w7c` → `waist-w8` → `waist-w7d` →
-   `waist-w9a`/`b` per [road-ahead.md](road-ahead.md), and **build
-   `pliron-build`** (already past break-even at 239 entities) before more
-   attribute classes are written by hand.
-2. **In parallel (low risk, immediate build-time win):** Adopt a "fixtures
-   first" rule for new tests and incrementally migrate the largest Rust
-   integration test files (`checker_test.rs`, `parser_test.rs`,
-   `compiler_test.rs`) to `.mojo`/`.mlir` FileCheck fixtures.
-3. **Once Pliron releases bytecode + upstream fixes:** Finish W5 → W9c → W10a/b
-   → W10.12 (deleting `mojito-checked`, `mojito-hir`, `mojito-comptime`,
-   `mojito-ast`, and the handoff half of `mojito-emit`), and delete the
-   Pliron-gap stand-ins in `mojito-dialect/src/mojito/`.
-4. **Post-W10 cleanup:** Consolidate `mojito-checker` (`comptime_validation.rs`,
-   `constraints.rs`, `origins/`, unified call/member resolution) and simplify
-   `mojito-dialect/src/transforms/` onto native Pliron passes.
+1. **`waist-w5`** — Packages hold `lit.package` ops in Pliron bytecode (R3290).
+2. **`waist-w9c` (W9.18–W9.21)** — Checker emits expressions directly, packages
+   stop sealing checked nodes (~20k–30k net lines saved):
+   - Deletes `checker/probe.rs`, emitter undo log, `emitted/seal.rs` (2.3k),
+     `NodeFacts`, `EmittedNodes`, `CheckedTables`, `CheckedOp`, `fact_store.rs`,
+     the handoff half of `mojito-emit`, and `tests/emit_test.rs` (9.2k).
+3. **`waist-w10a` & `waist-w10b`** — Declarations as ops, demand resolution
+   (~12k–18k net lines saved):
+   - Deletes the remainder of `crates/mojito-checked` (19.2k total with W9c),
+     `crates/mojito-comptime` (4.4k) + `tests/comptime_test.rs` (2.1k),
+     duplicate declaration tables (`StructInfo`, `TraitInfo`,
+     `ConformanceFacts`, `DeclarationTables`), and the custom package table
+     codec.
+4. **`W10.12`** — Parser-direct-to-Pliron (~8k–12k net lines saved):
+   - Deletes the persistent statement AST in `crates/mojito-ast` (7.3k) and
+     statement-tree walking boilerplate in `mojito-parser` and `mojito-checker`.
 
-### Projected Trajectory
+*(Optional long-term Horizon 3+ item: if native Pliron/LLVM eventually achieves
+full runtime parity and `mojito-vm` (9.1k) narrows from a full runtime oracle to
+a pure CTFE bytecode interpreter like Modular's 2.6k `lib/Interpreter`, another
+~3k–5k lines can be shed.)*
+
+---
+
+## 6. Projected Size Trajectory
 
 | Milestone | Est. Total Rust | Est. Prod Rust | Est. Rust Tests | vs. Modular Mojo C/C++ (298k total / 288k prod) |
 | --- | ---: | ---: | ---: | --- |
-| **Baseline (2026-12-30, post-W7b)** | **436k** | **351k** | **85k** | +46% total (+72% SLOC) |
-| **After W8–W10 + W10.12** | ~365k–385k | ~290k–310k | ~70k–75k | ~+22–29% total; ~par on prod |
-| **+ `pliron-build` (ODS) & gap-dialect retirement** | ~325k–350k | ~250k–275k | ~70k–75k | ~+9–17% total; **smaller prod** |
-| **+ `mojito-checker` & `transforms/` consolidation** | ~285k–315k | ~210k–240k | ~70k–75k | **Par on total; ~20% smaller prod** |
-| **+ Rust integration tests → `.mojo`/`.mlir` fixtures** | **~235k–265k** | **~210k–240k** | **~25k–35k** | **~11–21% smaller overall** |
+| **Baseline (2026-12-30, post-W7c)** | **436k** | **351k** | **85k** | +46% total (+72% SLOC) |
+| **End of Horizon 1 (`w8`, `w7d`, `w9a`, `w9b`, `W9.17`)** | ~428k–433k | ~344k–349k | ~84k | +44% total (structure ready; big deletions gated on W5) |
+| **Horizon 2.1: + `pliron-build` (ODS)** | ~395k–410k | ~311k–326k | ~84k | +33–38% total |
+| **Horizon 2.2: + Rust tests → `.mojo`/`.mlir` fixtures** | ~350k–370k | ~311k–326k | ~35k–45k | +17–24% total |
+| **Horizon 2.3–2.5: + checker, gap-dialect & transforms cleanup** | **~300k–330k** | **~260k–285k** | **~35k–45k** | **~Par on total & prod — before W9c/W10 even start** |
+| **End of Horizon 3 (`w5`, `w9c`, `w10a/b`, `W10.12`)** | **~240k–275k** | **~215k–240k** | **~25k–35k** | **~8–19% smaller overall than `modular/Mojo`** |
