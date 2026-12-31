@@ -580,13 +580,87 @@ impl Checker<'_> {
         Ok((sig, symbol, all_types))
     }
 
-    /// Type the parameter defaults of requirement `m`, the `index`-th
-    /// method of trait `trait_name`, against its parameter types at the
-    /// trait's method sites, as upstream types a requirement function's
-    /// default attributes: in its trait's scope, `Self` the trait's `_Self`
-    /// as a trait member reads it, the requirement's own binders in scope. Each default's node then holds
-    /// its type and conversion, which a call through the bound leaving the
-    /// slot out materializes.
+    /// Runs `check` with the parameters `declared` of a struct's method or a
+    /// trait's requirement in scope, spelled `type_params`, inside its
+    /// declaration's own.
+    pub(super) fn in_member_params<R>(
+        &mut self,
+        type_params: &[mojito_ast::ast::TypeParam],
+        declared: &TableParams,
+        check: impl FnOnce(&mut Self) -> R,
+    ) -> R {
+        self.push_param_scope(declared);
+        let saved_type_params = self.enclosing_type_params.clone();
+        let saved_params = self.enclosing_params.clone();
+        let saved_struct_count = self
+            .enclosing_struct_type_params
+            .replace(saved_params.len(self.ctx));
+        self.enclosing_type_params
+            .extend(type_params.iter().cloned());
+        self.enclosing_params = self.joined_params(&self.enclosing_params, declared);
+        let checked = check(self);
+        self.enclosing_type_params = saved_type_params;
+        self.enclosing_params = saved_params;
+        self.enclosing_struct_type_params.set(saved_struct_count);
+        self.pop_param_scope();
+        checked
+    }
+
+    /// Check the parameter defaults of the `index`-th method of `declaration`
+    /// (a struct or a trait), against its declared parameters' types `types`,
+    /// where its signature registers, as upstream types a default with its
+    /// signature (`emitDefault`): its own parameters `declared` are in scope,
+    /// but none of its `where` clauses' facts, and no argument. A call
+    /// leaving an argument out then reads its callee's default whatever body
+    /// is checked first, and the facts recorded here wait for the nodes the
+    /// default's root enters. Per regular parameter, the result holds the
+    /// type its default solves its binders to, which its
+    /// [`MethodParamDefault`](mojito_checked::checked::AnnotationSite::MethodParamDefault)
+    /// site records.
+    pub(super) fn check_member_defaults(
+        &mut self,
+        (module, declaration, index): (Option<&String>, &str, usize),
+        (type_params, params): (&[mojito_ast::ast::TypeParam], &[mojito_ast::ast::FnParam]),
+        types: &[AstType],
+        declared: &TableParams,
+    ) -> Result<Vec<Option<AstType>>, TypeError> {
+        super::statements::reject_default_lambdas(params)?;
+        let saved_site = self
+            .method_site
+            .replace((module.cloned(), declaration.to_string()));
+        let checked = self.in_member_params(type_params, declared, |this| {
+            this.check_parameter_defaults(params, types, declared)
+        });
+        self.method_site = saved_site;
+        let solves = checked?;
+        for (param, solved) in solves.iter().enumerate() {
+            if let Some(solved) = solved {
+                self.declaration_types.borrow_mut().insert(
+                    mojito_checked::checked::AnnotationSite::MethodParamDefault {
+                        module: module.cloned(),
+                        declaration: declaration.to_string(),
+                        method: index,
+                        param,
+                    },
+                    *solved,
+                );
+            }
+        }
+        Ok((params.iter().zip(solves))
+            .filter(|(param, _)| {
+                param.kind == mojito_ast::ast::ParamKind::Regular
+                    && !mojito_ast::ast::DeclaredParam::is_named_result(*param)
+            })
+            .map(|(_, solved)| solved)
+            .collect())
+    }
+
+    /// Check the parameter defaults of bodiless requirement `m`, the
+    /// `index`-th method of trait `trait_name`, against its parameter types at
+    /// the trait's method sites ([`Self::check_member_defaults`]): in its
+    /// trait's scope, `Self` the trait's `_Self` as a trait member reads it.
+    /// Each default's node then holds its type and conversion, which a call
+    /// through the bound leaving the slot out materializes.
     pub(super) fn check_requirement_defaults(
         &mut self,
         module: Option<&String>,
@@ -619,34 +693,14 @@ impl Checker<'_> {
             .iter()
             .map(|ty| self.substitute_self(*ty, self_ty))
             .collect();
-        let saved_site = self
-            .method_site
-            .replace((module.cloned(), trait_name.to_string()));
-        self.push_param_scope(&declared);
-        self.enclosing_type_params
-            .extend(m.type_params.iter().cloned());
-        self.enclosing_params = self.joined_params(&self.enclosing_params, &declared);
-        let checked = self
-            .check_parameter_defaults(&m.params, &types, &declared)
-            .map(|solves| {
-                for (param, solved) in solves.iter().enumerate() {
-                    if let Some(solved) = solved {
-                        self.declaration_types.borrow_mut().insert(
-                            mojito_checked::checked::AnnotationSite::MethodParamDefault {
-                                module: module.cloned(),
-                                declaration: trait_name.to_string(),
-                                method: index,
-                                param,
-                            },
-                            *solved,
-                        );
-                    }
-                }
-            });
-        self.pop_param_scope();
-        self.method_site = saved_site;
+        let checked = self.check_member_defaults(
+            (module, trait_name, index),
+            (&m.type_params, &m.params),
+            &types,
+            &declared,
+        );
         self.exit_struct_scope(saved_scope);
-        checked
+        checked.map(drop)
     }
 
     /// Whether requirement `m` of trait `name` shares its name with another
@@ -1660,7 +1714,7 @@ impl Checker<'_> {
     }
 
     /// Types and registers method `m`, the `method_index`-th of struct
-    /// `declaration`, serving the demands its typing records
+    /// `declaration`, its parameter defaults included, serving the demands its typing records
     /// ([`Self::with_demands`]).
     fn register_method_signature(
         &mut self,
@@ -1671,9 +1725,21 @@ impl Checker<'_> {
     ) -> Result<(), TypeError> {
         let name = declaration.name;
         let method_name = lifecycle_method_name(m);
-        let (all_types, sig) = self.with_demands(driver, Some(declaration), |this| {
+        let (all_types, mut sig) = self.with_demands(driver, Some(declaration), |this| {
             this.declared_method_signature(declaration, method_index, m)
         })?;
+        // An item of its own, so a demand a default records types the default
+        // again and not the signature.
+        if m.params.iter().any(|param| param.default.is_some()) {
+            sig.default_solves = self.with_demands(driver, Some(declaration), |this| {
+                this.check_member_defaults(
+                    (declaration.module.as_ref(), name, method_index),
+                    (&m.type_params, &m.params),
+                    &all_types,
+                    &sig.declared,
+                )
+            })?;
+        }
         self.with_demands(driver, Some(declaration), |this| {
             this.record_method_sites(
                 (declaration.module.as_ref(), name, method_index),
@@ -1867,23 +1933,12 @@ impl Checker<'_> {
         let name = declaration.name;
         let method_params = self.classify_param_list(owner, &m.type_params)?;
         // The signature reads an origin binder as a value (`where o.mut`).
-        self.push_param_scope(&method_params);
-        let saved_method_type_params = self.enclosing_type_params.clone();
-        let saved_method_params = self.enclosing_params.clone();
-        let saved_struct_count = self
-            .enclosing_struct_type_params
-            .replace(saved_method_params.len(self.ctx));
-        self.enclosing_type_params.extend(m.type_params.clone());
-        self.enclosing_params = self.joined_params(&self.enclosing_params, &method_params);
         // The method's own `where` clause refines its signature exactly as
         // it refines its body: a conditionally available method may name
         // types its receiver's bare bounds do not admit.
-        let signature = self.compiled_method_signature(name, m, (owner, method_params));
-        self.enclosing_type_params = saved_method_type_params;
-        self.enclosing_params = saved_method_params;
-        self.enclosing_struct_type_params.set(saved_struct_count);
-        self.pop_param_scope();
-        signature
+        self.in_member_params(&m.type_params, &method_params.clone(), |this| {
+            this.compiled_method_signature(name, m, (owner, method_params))
+        })
     }
 
     /// [`Self::method_signature_owned_by`]'s signature, its own binders

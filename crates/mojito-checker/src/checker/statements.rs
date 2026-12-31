@@ -62,13 +62,13 @@ impl Checker<'_> {
         let generated = self.generated_declaration.replace(false);
         let registered = overloads.into_iter().try_for_each(|index| {
             let stmt = &stmts[index];
-            if self.predeclared_functions.contains(&stmt.source_span()) {
+            if self.predeclared_functions.contains_key(&stmt.source_span()) {
                 return Ok(());
             }
             self.with_demands(driver, None, |this| {
                 this.in_def_context(stmt, |this| this.def_signature(stmt, false))
             })
-            .and_then(|signature| self.bind_declared_def(stmt, &signature))
+            .and_then(|signature| self.bind_declared_def(stmt, signature))
         });
         self.generated_declaration.set(generated);
         self.exit_struct_scope(saved);
@@ -378,8 +378,9 @@ impl Checker<'_> {
         self.complete_shell_defaults(stmts, &mut driver, true)?;
         drop(phase);
         let phase = timing::span("declarations.functions");
+        self.declare_module_functions(stmts, &mut driver)?;
+        self.register_trait_members(stmts, &mut driver)?;
         self.settle_pending_declarations(stmts);
-        self.declare_module_functions(stmts);
         drop(phase);
         let phase = timing::span("declarations.conformances");
         let conformances = self.settle_conformances(stmts);
@@ -2730,37 +2731,29 @@ impl Checker<'_> {
 
     /// Declare every module-level `def` of `stmts` before any body is
     /// checked, as the pin resolves file-scope declarations in any order: a
-    /// body calls a function declared below it, and two call each other. A
-    /// signature that does not resolve here is left to its statement, which
-    /// reports it; so is every later overload of its name, keeping an
-    /// overload set's candidates in source order.
-    fn declare_module_functions(&mut self, stmts: &[Stmt]) {
-        let mut deferred = HashSet::new();
-        for stmt in stmts {
-            let StmtKind::Def { name, .. } = &stmt.kind else {
-                continue;
-            };
-            if deferred.contains(name) || self.predeclared_functions.contains(&stmt.source_span()) {
-                continue;
-            }
-            let declared = self
-                .in_def_context(stmt, |this| this.def_signature(stmt, false))
-                .and_then(|signature| self.bind_declared_def(stmt, &signature));
-            if declared.is_err() {
-                deferred.insert(name.clone());
-            }
-        }
+    /// body calls a function declared below it, and two call each other.
+    /// Each registers as a demand for it would
+    /// ([`Self::serve_module_function`]), so a parameter default calls a
+    /// function declared below its own, and a signature that does not resolve
+    /// is the error.
+    fn declare_module_functions(
+        &mut self,
+        stmts: &[Stmt],
+        driver: &mut DemandDriver<'_>,
+    ) -> Result<(), TypeError> {
+        stmts.iter().try_for_each(|stmt| match &stmt.kind {
+            StmtKind::Def { name, .. } => self.serve_module_function(driver, name),
+            _ => Ok(()),
+        })
     }
 
     /// Binds module `def` `stmt` ahead of its statement by its declared
-    /// `signature`, which its statement does not bind again.
-    fn bind_declared_def(
-        &mut self,
-        stmt: &Stmt,
-        signature: &DefSignature,
-    ) -> Result<(), TypeError> {
-        self.bind_def(stmt, false, signature)?;
-        self.predeclared_functions.insert(stmt.source_span());
+    /// `signature`, which its statement takes and neither resolves nor binds
+    /// again.
+    fn bind_declared_def(&mut self, stmt: &Stmt, signature: DefSignature) -> Result<(), TypeError> {
+        self.bind_def(stmt, false, &signature)?;
+        self.predeclared_functions
+            .insert(stmt.source_span(), signature);
         Ok(())
     }
 
@@ -3169,17 +3162,20 @@ impl Checker<'_> {
                 "check_def requires a function declaration".to_string(),
             ));
         };
-        // A predeclared function's signature resolves again here, where the
-        // module constants above the statement have recorded the
-        // conversions their reads take; its binding stays the
-        // predeclaration's, and the body's finalized type replaces it.
-        let predeclared = !lambda
-            && self.function_bases.is_empty()
-            && self.predeclared_functions.remove(&stmt.source_span());
-        let signature = self.def_signature(stmt, lambda)?;
-        if !predeclared {
+        // A predeclared function's signature and binding are its
+        // predeclaration's, and the body's finalized type replaces the
+        // binding. A nested `def`'s or a lambda's signature belongs to the
+        // body that declares it, and resolves here.
+        let predeclared = (!lambda && self.function_bases.is_empty())
+            .then(|| self.predeclared_functions.remove(&stmt.source_span()))
+            .flatten();
+        let signature = if let Some(signature) = predeclared {
+            signature
+        } else {
+            let signature = self.def_signature(stmt, lambda)?;
             self.bind_def(stmt, lambda, &signature)?;
-        }
+            signature
+        };
         if !lambda && !self.function_bases.is_empty() {
             self.record_nested_symbol(stmt);
             self.list_nested_application(stmt);
@@ -4976,7 +4972,7 @@ impl Checker<'_> {
 
 /// A function declaration's resolved signature: what binding its name and
 /// checking its body read.
-struct DefSignature {
+pub(super) struct DefSignature {
     /// The symbol the declaration lowers to: its name, or an overload's
     /// signature-qualified symbol.
     symbol: String,

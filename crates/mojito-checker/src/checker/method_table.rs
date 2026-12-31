@@ -4,10 +4,12 @@
 //! Upstream emits a declaration's signature when a use first needs it,
 //! whatever the source order. Every method a struct of the module declares
 //! is *pending* from the moment its struct's shell registers until its
-//! signatures do, and a lookup that misses a pending name records that name
-//! as demanded, so the declaration item that read it can have that name's
+//! signatures do, and a lookup of a pending name records that name as
+//! demanded, so the declaration item that read it can have that name's
 //! signatures registered first and be typed again
-//! ([`super::demand::DemandDriver`]).
+//! ([`super::demand::DemandDriver`]). A lookup one of its earlier overloads
+//! answers is recorded too: its group is still registering, so the read is
+//! recursive.
 
 use super::MethodSig;
 use std::collections::hash_map::{Entry, Iter, Keys};
@@ -28,11 +30,8 @@ pub(super) struct MethodTable {
 impl MethodTable {
     /// The overloads of `name`, recording a demand when `name` is pending.
     pub(super) fn get(&self, name: &str) -> Option<&Vec<MethodSig>> {
-        let found = self.methods.get(name);
-        if found.is_none() {
-            self.demand(name);
-        }
-        found
+        self.demand(name);
+        self.methods.get(name)
     }
 
     /// Whether `name` has a registered signature, recording a demand when

@@ -489,11 +489,57 @@ impl Checker<'_> {
         Ok(())
     }
 
-    /// Check every default a top-level trait of `stmts` declares as its
-    /// trait's member, once every module declaration is bound, as upstream
-    /// emits a default inside its trait: its body names any function of the
-    /// module, wherever declared. The member's signature is recorded on its
-    /// trait's default, through which only a conformer's wrapper calls it
+    /// Register the signature of every default a top-level trait of `stmts`
+    /// declares as its trait's member ([`Self::register_trait_member`]), and
+    /// check the parameter defaults of every bodiless requirement, before any
+    /// body, each an item that serves the demands it records
+    /// ([`Self::with_demands`]). The traits, every struct's methods, and the
+    /// module's functions have registered, so a default constructs a conformer
+    /// of its own trait.
+    pub(super) fn register_trait_members(
+        &mut self,
+        stmts: &[Stmt],
+        driver: &mut super::demand::DemandDriver<'_>,
+    ) -> Result<(), TypeError> {
+        for stmt in stmts {
+            let StmtKind::Trait { name, methods, .. } = &stmt.kind else {
+                continue;
+            };
+            let module = stmt.module.as_ref();
+            for (index, method) in methods.iter().enumerate() {
+                let Some(member) = member_method(method) else {
+                    if method.params.iter().any(|param| param.default.is_some()) {
+                        self.with_demands(driver, None, |this| {
+                            this.check_requirement_defaults(module, (name, index), method)
+                        })?;
+                    }
+                    continue;
+                };
+                let symbol = self.trait_member_symbol((name, index), method)?;
+                self.with_demands(driver, None, |this| {
+                    let (_, saved) = this.enter_trait_scope(name);
+                    let registered =
+                        this.register_trait_member(module, (name, index), &member, &symbol);
+                    this.exit_struct_scope(saved);
+                    registered
+                })?;
+                self.trait_members.push(TraitMember {
+                    module: stmt.module.clone(),
+                    trait_name: name.clone(),
+                    method_index: index,
+                    lowered_name: symbol,
+                });
+            }
+        }
+        Ok(())
+    }
+
+    /// Check the body of every default a top-level trait of `stmts` declares
+    /// as its trait's member, once every module declaration is bound, as
+    /// upstream emits a default inside its trait: its body names any function
+    /// of the module, wherever declared. Its signature is the one its trait's
+    /// default registered ([`Self::register_trait_members`]), through which
+    /// only a conformer's wrapper calls it
     /// ([`Checker::trait_member_signature`]).
     pub(super) fn check_trait_members(&mut self, stmts: &[Stmt]) -> Result<(), TypeError> {
         for stmt in stmts {
@@ -502,38 +548,10 @@ impl Checker<'_> {
             };
             for (index, method) in methods.iter().enumerate() {
                 let Some(member) = member_method(method) else {
-                    if method.params.iter().any(|param| param.default.is_some()) {
-                        self.check_requirement_defaults(
-                            stmt.module.as_ref(),
-                            (name, index),
-                            method,
-                        )?;
-                        self.settle_lifted_applications();
-                    }
                     continue;
                 };
-                let symbol = self
-                    .traits
-                    .get(self.ctx, name)
-                    .and_then(|info| {
-                        info.defaults
-                            .iter()
-                            .find(|default| default.declared_at == index)
-                    })
-                    .and_then(|default| default.member.clone())
-                    .ok_or_else(|| {
-                        TypeError::InvariantViolation(format!(
-                            "trait '{name}' records no member for default '{}'",
-                            method.name
-                        ))
-                    })?;
-                self.check_trait_member(stmt.module.as_ref(), (name, index), &member, &symbol)?;
-                self.trait_members.push(TraitMember {
-                    module: stmt.module.clone(),
-                    trait_name: name.clone(),
-                    method_index: index,
-                    lowered_name: symbol,
-                });
+                let symbol = self.trait_member_symbol((name, index), method)?;
+                self.check_trait_member(stmt.module.as_ref(), name, &member, &symbol)?;
             }
         }
         Ok(())
@@ -827,63 +845,84 @@ impl Checker<'_> {
         Ok((lowered, sig))
     }
 
-    /// Check default `m` of trait `trait_name`, its `index`-th method, as
-    /// that trait's method named `symbol`: its signature registered at its
-    /// trait's method sites, its receiver `self: _Self`, and its body
-    /// checked in the trait's scope, where `Self` is the trait's `_Self`
-    /// binder ([`TraitDeclaration::self_binder`]).
+    /// The member symbol ([`DefaultShape::member`]) of default `method` of
+    /// trait `trait_name`, its `index`-th method.
+    fn trait_member_symbol(
+        &self,
+        (trait_name, index): (&str, usize),
+        method: &TraitMethod,
+    ) -> Result<String, TypeError> {
+        self.traits
+            .get(self.ctx, trait_name)
+            .and_then(|info| {
+                info.defaults
+                    .iter()
+                    .find(|default| default.declared_at == index)
+            })
+            .and_then(|default| default.member.clone())
+            .ok_or_else(|| {
+                TypeError::InvariantViolation(format!(
+                    "trait '{trait_name}' records no member for default '{}'",
+                    method.name
+                ))
+            })
+    }
+
+    /// Check the body of default `m` of trait `trait_name` as that trait's
+    /// method named `symbol`, over the signature it registered: its receiver
+    /// `self: _Self`, in the trait's scope, where `Self` is the trait's
+    /// `_Self` binder ([`TraitDeclaration::self_binder`]).
     fn check_trait_member(
         &mut self,
         module: Option<&String>,
-        (trait_name, index): (&str, usize),
+        trait_name: &str,
         m: &Method,
         symbol: &str,
     ) -> Result<(), TypeError> {
         let (self_ty, saved) = self.enter_trait_scope(trait_name);
         let checked = self
-            .register_trait_member(module, (trait_name, index), m, (symbol, symbol))
+            .trait_member_signature(symbol)
+            .map(|(_, signature)| signature.clone())
+            .ok_or_else(|| {
+                TypeError::InvariantViolation(format!("trait member '{symbol}' is not registered"))
+            })
             .and_then(|signature| {
                 self.check_member(
                     self_ty,
                     m,
-                    (module, trait_name, index),
+                    (module, trait_name),
                     symbol,
                     &signature,
                     symbol.to_string(),
                 )
-                .map(drop)
             });
         self.exit_struct_scope(saved);
         checked
     }
 
     /// Type default `m` of trait `trait_name`, its `index`-th method, in its
-    /// trait's scope, its own binders owned by `owner` after its trait's
-    /// `_Self`; record it at its trait's method sites and on its trait's
-    /// default as the member `symbol`, and return its signature.
+    /// trait's scope, its own binders owned by `symbol` after its trait's
+    /// `_Self`, its parameter defaults included; record it at its trait's
+    /// method sites and on its trait's default as the member `symbol`.
     fn register_trait_member(
         &mut self,
         module: Option<&String>,
         (trait_name, index): (&str, usize),
         m: &Method,
-        (owner, symbol): (&str, &str),
-    ) -> Result<MethodSig, TypeError> {
-        let method_params = self.classify_param_list(owner, &m.type_params)?;
-        self.push_param_scope(&method_params);
-        let saved_type_params = self.enclosing_type_params.clone();
-        let saved_params = self.enclosing_params.clone();
-        let saved_struct_count = self
-            .enclosing_struct_type_params
-            .replace(saved_params.len(self.ctx));
-        self.enclosing_type_params.extend(m.type_params.clone());
-        self.enclosing_params = self.joined_params(&self.enclosing_params, &method_params);
-        let signature = self.compiled_method_signature(trait_name, m, (owner, method_params));
-        self.enclosing_type_params = saved_type_params;
-        self.enclosing_params = saved_params;
-        self.enclosing_struct_type_params.set(saved_struct_count);
-        self.pop_param_scope();
-        let (all_types, mut sig) = signature?;
+        symbol: &str,
+    ) -> Result<(), TypeError> {
+        let method_params = self.classify_param_list(symbol, &m.type_params)?;
+        let (all_types, mut sig) =
+            self.in_member_params(&m.type_params, &method_params.clone(), |this| {
+                this.compiled_method_signature(trait_name, m, (symbol, method_params))
+            })?;
         sig.overload = mojito_symbol::symbol::overload_qualifier(symbol).map(str::to_string);
+        sig.default_solves = self.check_member_defaults(
+            (module, trait_name, index),
+            (&m.type_params, &m.params),
+            &all_types,
+            &sig.declared,
+        )?;
         self.record_method_sites((module, trait_name, index), &all_types, &sig);
         if symbol != format!("{trait_name}.{}", m.name) {
             self.declaration_symbols.borrow_mut().insert(
@@ -900,9 +939,9 @@ impl Checker<'_> {
                 .iter_mut()
                 .find(|default| default.declared_at == index)
         }) {
-            default.signature = Some(sig.clone());
+            default.signature = Some(sig);
         }
-        Ok(sig)
+        Ok(())
     }
 
     /// `wrapper`'s default as its trait registered it, its member named.

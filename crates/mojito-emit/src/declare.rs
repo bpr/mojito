@@ -1727,16 +1727,16 @@ fn inflated_function_declaration(ctx: &Context, name: &str, signature: AstType) 
 /// defaults, as upstream's wrapper takes its trait function's signature
 /// (`getTraitFunctionSignature`): the member's declaration holds each
 /// default once, for every conformer. An evaluated default is applied to
-/// the wrapper's instantiation of the member, which its forwarding call
-/// records, so the default's function binds its binders from the wrapper's.
+/// the wrapper's instantiation of the member, so the default's function binds
+/// its binders from the wrapper's.
 fn adopt_member_defaults(
     ctx: &Context,
     checked: &CheckedProgram,
     declarations: &mut Declarations,
     invariant_errors: &mut Vec<String>,
 ) {
-    for (index, wrapper) in checked.default_wrappers().iter().enumerate() {
-        match member_defaults(ctx, checked, declarations, wrapper, index) {
+    for wrapper in checked.default_wrappers() {
+        match member_defaults(ctx, declarations, wrapper) {
             Ok((defaults, required)) => {
                 if let Some(declared) = declarations
                     .functions
@@ -1756,15 +1756,14 @@ fn adopt_member_defaults(
 }
 
 /// The defaults and required flags `wrapper` adopts from its member's
-/// declaration, its trait's method over the same parameters. The member's
-/// instantiation is its forwarding call node's callee application, the
-/// call wrapper `index`'s first checked statement makes.
+/// declaration, its trait's method over the same parameters. The wrapper's
+/// parameters are the member's under its own owner, and its forwarding call
+/// passes each on, so the member's instantiation is the wrapper's own
+/// parameters as arguments.
 fn member_defaults(
     ctx: &Context,
-    checked: &CheckedProgram,
     declarations: &Declarations,
     wrapper: &mojito_checked::checked::CheckedDefaultWrapper,
-    index: usize,
 ) -> Result<(Vec<Option<ArgDefaultKey>>, Vec<bool>), String> {
     let own = declarations
         .function(&wrapper.lowered_name)
@@ -1784,23 +1783,12 @@ fn member_defaults(
             own.param_names, member.param_names
         ));
     }
-    let tables = checked.tables();
-    let call = tables
-        .wrapper_roots(index)
-        .first()
-        .and_then(|&root| tables.statement(root))
-        .and_then(|statement| match statement.op {
-            CheckedStmtOp::Return(Some(call)) | CheckedStmtOp::Expr(call) => {
-                tables.expression(call)
-            }
-            _ => None,
-        })
-        .ok_or("its body is not one forwarding call")?;
-    let instantiation = call
-        .op
-        .callee()
-        .and_then(|callee| callee.instantiated_args.as_deref())
-        .unwrap_or_default();
+    let own_types = declarations
+        .function_types(ctx, &wrapper.lowered_name)?
+        .ok_or("its types were not declared")?;
+    let instantiation = ParamList::held(ctx, own_types.param_list)
+        .params(ctx)
+        .own_arguments(ctx);
     // The trait's `_Self` is the wrapper's struct, whose `Self` its
     // receiver is.
     let trait_self = mojito_symbol::symbol::split_method_symbol(&wrapper.member)
@@ -1836,7 +1824,7 @@ fn member_defaults(
                                 .and_then(|position| instantiation.get(position).cloned())
                                 .ok_or_else(|| {
                                     format!(
-                                        "the call binds no argument for `{}` of `{function}`",
+                                        "the wrapper binds no argument for `{}` of `{function}`",
                                         binder.pog.name
                                     )
                                 })

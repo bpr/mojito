@@ -14,6 +14,18 @@ to evolve under the `0.x` compatibility rules.
   (R3287). No behavior changes yet. The three slices R751 asked for are R3593
   to R3595.
 
+- A parameter default is checked with its signature, before any body (R3864), as
+  upstream checks it, where a method's, a trait default's, and a requirement's waited
+  for its body. Results change, each to the pin's:
+  - A default may call a function declared below its own (`def f(x: Int = g())` above
+    `def g()`), which was refused as "Undefined variable 'f'".
+  - A default or a result type that calls its own function or method is refused as "attempt
+    to resolve a recursive reference to declaration 'f'", also when an earlier overload
+    would answer the call.
+  - A method's default no longer reads what the method's `where` clause proves.
+  - A program with an error in a body and one in a later signature or default reports the
+    later one, where the pin reports both.
+
 - The checker borrows the compile's Pliron context mutably (R3865), as building an op
   requires, where it held it shared. `checker::check_program` and
   `check_program_in` take `&mut Context`. `InstalledInterfaces` holds no context, and each

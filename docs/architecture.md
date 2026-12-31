@@ -4023,11 +4023,16 @@ It is responsible for:
   waits for a later declaration pass. A module alias's registration
   error is likewise reported where it registers, and no alias waits for
   the struct types. A lookup that misses a pending
-  name records a `Demand` (`Methods`, `Function`, `Alias`, `Trait`,
+  name, or reads a pending `def` or method group whose earlier overloads
+  answer it, records a `Demand` (`Methods`, `Function`, `Alias`, `Trait`,
   `Shell`), a variable read of a pending module `comptime` included; a registrar's own "already registered?" check and a
   park asking whether a declaration has registered read `registered`,
   which records nothing. A struct's member types (`check_struct_types`),
-  each method signature, each module constant's fold and predeclaration
+  each method signature and then its parameter defaults
+  (`register_method_signature`), each module function's signature, its
+  defaults included (`serve_module_function`), each trait member's, and each
+  bodiless requirement's defaults (`register_trait_members`, once the
+  functions have registered), each module constant's fold and predeclaration
   (`fold_module_constant`, `predeclare_module_constant`), each alias
   registration (`register_alias_demanded`), each struct shell
   (`check_struct_shell_demanded`) and each shell's deferred defaults
@@ -4035,7 +4040,7 @@ It is responsible for:
   (`bind_module_trait_constants`), and each trait check
   (`check_trait_demanded`) are items typed through
   `Checker::with_demands`, which forgets an attempt that recorded a
-  demand, registers the demanded declarations first (a method group in
+  demand, the facts it recorded with it, registers the demanded declarations first (a method group in
   its own struct's scope; a `def`, an alias, a trait, or a struct shell at
   module scope),
   and types the item again, so a struct's `comptime MAX = Self(7)` is
@@ -4048,7 +4053,9 @@ It is responsible for:
   overwrites it. A demand for a declaration whose registration is under
   way that leaves the item untyped is the pin's "attempt to resolve a
   recursive reference to declaration 'W.a'"; a trait refinement cycle
-  reports it at once. A demanded registration that fails is the error, as at
+  reports it at once, and so does a signature or a parameter default that
+  calls its own `def` or method group, even one an earlier overload would
+  answer, since the overloads register together. A demanded registration that fails is the error, as at
   the pin, where a declaration's emission on demand is its only one, and
   a struct's member or fields demanded before its shell registers the
   shell first. A demanded builtin fold that does not fold settles
@@ -4350,8 +4357,8 @@ upstream's wrapper takes them from `getTraitFunctionSignature`: the declaration
 pass's `adopt_member_defaults` (`mojito-emit/src/declare.rs`) copies them onto
 the wrapper's declaration once the package is attached, an evaluated default
 applied to the wrapper's instantiation of the member
-(`ArgDefaultPayload::Evaluate`'s `arguments`, read off its checked forwarding-call op's
-`CheckedCallee::instantiated_args`), so the elaborator binds the member's
+(`ArgDefaultPayload::Evaluate`'s `arguments`, the wrapper's own declared
+parameters, which are the member's under its owner), so the elaborator binds the member's
 default function from the wrapper's binders. Defaults are inherited per
 overload; an explicit struct method suppresses a default it satisfies, and two
 different defaults reaching one conformer are rejected as at the pin. So an
@@ -11230,7 +11237,7 @@ requirement's default, as in current Mojo, even though an instance clone
 reaches the witness nominally: the requirement's declaration carries the
 default attribute, as upstream's requirement function type does, and the call
 materializes it. The check types each bodiless requirement's defaults at its
-trait (`Checker::check_requirement_defaults`), against its parameter types in
+trait, before any body (`Checker::check_requirement_defaults`), against its parameter types in
 its trait's scope, `Self` the trait's `_Self` as a trait member reads it, and
 its own binders in scope, numbered as its signature numbers them, so a conversion (`None` into `Optional[Int]`) is
 recorded at the trait. A trait method declaring a parameter default is a
@@ -11256,7 +11263,15 @@ check solves them in the one solve a call passing the default would bind them
 in (`Checker::solved_default_parameter`), and the signature carries the solved
 type (`CallableOriginSignature::default_solves`, `MethodSig::default_solves`),
 which a call omitting the argument adds to its own solve as an argument of that
-type. The checked declaration records it at
+type. A signature's registration checks its defaults, as upstream's
+`emitDefault` types them with the signature, so a caller's body reads its
+callee's whichever body is checked first: `def_signature` a function's, and
+`Checker::check_member_defaults` a method's, a trait member's, and a
+requirement's, with the declaration's own parameters in scope but no argument
+and no fact of its `where` clause. What the check records of a default waits
+for the default's node, which its statement's root enters. A nested `def`'s
+defaults are checked with its statement, in the body that declares it. The
+checked declaration records the solved type at
 `AnnotationSite::{FunctionParamDefault, MethodParamDefault}`
 (`CheckedSignature::default_param`), the type `emit_defaults` evaluates the
 default at.

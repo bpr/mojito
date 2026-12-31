@@ -626,8 +626,8 @@ impl Checker<'_> {
     }
 
     /// Look up `name`, walking outward through the scope chain (lexical lookup).
-    /// A package module binding resolves below the module scope. Missing a
-    /// module `def` whose signature has not bound yet demands it
+    /// A package module binding resolves below the module scope. Reading a
+    /// module `def` whose overloads have not all bound yet demands it
     /// ([`Self::demand_function`]).
     pub(super) fn lookup(&self, name: &str) -> Option<AstType> {
         self.lookup_value(name)?.ty()
@@ -667,18 +667,14 @@ impl Checker<'_> {
         if self.shadows_module_binding(name) {
             return None;
         }
-        let found = self
-            .scopes
+        self.demand_function(name);
+        self.scopes
             .first()
             .and_then(|module| module.get(name))
             .or_else(|| {
                 self.installed_binding(name)
                     .map(|(_, binding)| &binding.value)
-            });
-        if found.is_none() {
-            self.demand_function(name);
-        }
-        found
+            })
     }
 
     /// Whether a declaration's own compile-time parameter, or a local type

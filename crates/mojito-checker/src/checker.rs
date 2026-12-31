@@ -424,9 +424,10 @@ pub struct Checker<'c> {
     /// statements, which a body before the statement reads; the statement's
     /// own binding replaces the pre-bound one.
     predeclared_constants: HashSet<String>,
-    /// The module functions the declaration pass bound ahead of every body,
-    /// by statement, whose statement does not bind them again.
-    predeclared_functions: HashSet<SourceSpan>,
+    /// The signature of each module function the declaration pass bound
+    /// ahead of every body, by statement, which its statement takes and
+    /// checks the body over.
+    predeclared_functions: HashMap<SourceSpan, statements::DefSignature>,
     /// Each module `def` name's declarations in source order, by
     /// statement: an overloaded one's binder owner is its position here
     /// ([`mojito_symbol::symbol::declaration_owner`]).
@@ -942,7 +943,7 @@ impl<'c> Checker<'c> {
             declared_aliases: HashSet::new(),
             module_trait_constants: HashSet::new(),
             predeclared_constants: HashSet::new(),
-            predeclared_functions: HashSet::new(),
+            predeclared_functions: HashMap::new(),
             module_defs: HashMap::new(),
             pending_functions: HashSet::new(),
             demanded_functions: RefCell::new(std::collections::BTreeSet::new()),
@@ -3365,7 +3366,7 @@ struct MethodSig {
     /// Per regular parameter, the type its default solves the method's own
     /// binders that parameter's type names to, when it solves any
     /// ([`Checker::solved_default_parameter`]): a call leaving the argument
-    /// out solves them from it. The method's check records it.
+    /// out solves them from it. The signature's registration records it.
     default_solves: Vec<Option<AstType>>,
     variadic: Option<AstType>,
     variadic_index: Option<usize>,

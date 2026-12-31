@@ -1193,6 +1193,7 @@ assets/ok/parameter_cond_taken_arm.mojo	-	ineligible	no-scalar-entry-shape
 assets/ok/parameter_default_application_comptime_owner.mojo	-	ineligible	no-scalar-entry-shape
 assets/ok/parameter_default_application_removed_receiver.mojo	-	ineligible	no-scalar-entry-shape
 assets/ok/parameter_default_application_struct_instance.mojo	-	ineligible	no-scalar-entry-shape
+assets/ok/parameter_default_calls_later_function.mojo	-	ineligible	no-scalar-entry-shape
 assets/ok/parameter_default_dtype_application.mojo	-	ineligible	no-scalar-entry-shape
 assets/ok/parameter_default_none_application.mojo	-	ineligible	no-scalar-entry-shape
 assets/ok/parameter_default_none_application_struct.mojo	-	ineligible	no-scalar-entry-shape

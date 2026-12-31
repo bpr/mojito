@@ -667,6 +667,10 @@ struct OriginBinderType {
 
 /// Method/function signature classification and body checking moved from `checker.rs`.
 impl Checker<'_> {
+    /// The signature of `method`, over its parameters' types `all_types` and
+    /// its own binders `declared`. The type each parameter default solves is
+    /// left unset for its registration, which checks the defaults next
+    /// ([`Self::check_member_defaults`]).
     pub(super) fn method_sig(
         &self,
         method: &Method,
@@ -691,14 +695,6 @@ impl Checker<'_> {
             declared: &self.enclosing_params,
             struct_params: self.enclosing_struct_type_params.get(),
         };
-        let default_solves = regular
-            .iter()
-            .map(|(index, p)| {
-                p.default.as_ref().and_then(|default| {
-                    self.signature_default_solve((&p.name, default), all_types[*index], &declared)
-                })
-            })
-            .collect();
         let ret = match &ret {
             Some(referent) if method.ret_reference.is_some() => self.emit_expr_type(referent)?,
             // `$`-mangled generated methods rebind already-checked
@@ -734,7 +730,7 @@ impl Checker<'_> {
                     })
                 })
                 .collect(),
-            default_solves,
+            default_solves: vec![None; regular.len()],
             variadic: collectors.variadic,
             variadic_index: collectors.variadic_index,
             variadic_convention: collectors.variadic_convention,
@@ -2123,92 +2119,48 @@ impl Checker<'_> {
             })?;
         let symbol =
             self.declared_method_symbol(declaration, lifecycle_method_name(m), overload_index)?;
-        let default_solves = self.check_member(
+        self.check_member(
             self_ty,
             m,
-            (module, declaration, method_index),
+            (module, declaration),
             &owner,
             &signature,
             symbol,
-        )?;
-        let default_solves = m
-            .params
-            .iter()
-            .zip(default_solves)
-            .filter(|(p, _)| p.kind == mojito_ast::ast::ParamKind::Regular && !p.is_named_result())
-            .map(|(_, solved)| solved)
-            .collect::<Vec<_>>();
-        if default_solves.iter().any(Option::is_some)
-            && let Some(info) = self.structs.get_mut(declaration)
-        {
-            info.methods
-                .entry(lifecycle_method_name(m).to_string())
-                .and_modify(|methods| {
-                    if let Some(signature) = methods.get_mut(overload_index) {
-                        signature.default_solves = default_solves;
-                    }
-                });
-        }
-        Ok(())
+        )
     }
 
-    /// Check member `m`, the `method_index`-th of declaration `declaration`
-    /// (a struct, or the trait whose default it is), its own binders owned
-    /// by `owner`, under its compiled `availability`, its body lifting under
-    /// `symbol`. Per declared parameter, the
-    /// result holds the type its default solves its own binders to, which
-    /// its [`AnnotationSite::MethodParamDefault`] site records.
+    /// Check member `m` of declaration `declaration` (a struct, or the trait
+    /// whose default it is) over its registered `signature`, its own binders
+    /// owned by `owner`, under its compiled `availability`, its body lifting
+    /// under `symbol`. Its parameter defaults were checked where the
+    /// signature registered ([`Self::check_member_defaults`]).
     pub(super) fn check_member(
         &mut self,
         self_ty: AstType,
         m: &Method,
-        (module, declaration, method_index): (Option<&String>, &str, usize),
+        (module, declaration): (Option<&String>, &str),
         owner: &str,
         signature: &MethodSig,
         symbol: String,
-    ) -> Result<Vec<Option<AstType>>, TypeError> {
+    ) -> Result<(), TypeError> {
         // The body reads every value binder the method declares, an
         // origin's `mut=` binder included.
         let declared = self.classify_param_list(owner, &m.type_params)?;
         let saved_site = self
             .method_site
             .replace((module.cloned(), declaration.to_string()));
-        self.push_param_scope(&declared);
-        let saved = self.enclosing_type_params.clone();
-        let saved_params = self.enclosing_params.clone();
-        let saved_struct_count =
-            (self.enclosing_struct_type_params).replace(self.enclosing_params.len(self.ctx));
-        self.enclosing_type_params.extend(m.type_params.clone());
-        self.enclosing_params = self.joined_params(&self.enclosing_params, &declared);
-        let availability = &signature.availability;
-        let mut assumptions = self.method_where_assumptions(m, availability);
-        assumptions.extend(self.method_propositions(
-            availability,
-            &DeclaredParams::new(self.ctx, &declared.generator(self.ctx)).argument_view(),
-        ));
-        self.push_assumptions(assumptions);
-        let result = (|| {
-            let default_solves = self.check_method_inner(self_ty, m, owner, signature, symbol)?;
-            for (param, solved) in default_solves.iter().enumerate() {
-                if let Some(solved) = solved {
-                    self.declaration_types.borrow_mut().insert(
-                        mojito_checked::checked::AnnotationSite::MethodParamDefault {
-                            module: module.cloned(),
-                            declaration: declaration.to_string(),
-                            method: method_index,
-                            param,
-                        },
-                        *solved,
-                    );
-                }
-            }
-            Ok(default_solves)
-        })();
-        self.pop_assumptions();
-        self.enclosing_type_params = saved;
-        self.enclosing_params = saved_params;
-        self.enclosing_struct_type_params.set(saved_struct_count);
-        self.pop_param_scope();
+        let result = self.in_member_params(&m.type_params, &declared, |this| {
+            let availability = &signature.availability;
+            let mut assumptions = this.method_where_assumptions(m, availability);
+            assumptions.extend(this.method_propositions(
+                availability,
+                &DeclaredParams::new(this.ctx, &declared.generator(this.ctx)).argument_view(),
+            ));
+            this.push_assumptions(assumptions);
+            let result = this.check_method_inner(self_ty, m, owner, signature, symbol);
+            this.pop_assumptions();
+            result
+        });
         self.method_site = saved_site;
         self.settle_lifted_applications();
         result
@@ -2221,7 +2173,7 @@ impl Checker<'_> {
         owner: &str,
         signature: &MethodSig,
         symbol: String,
-    ) -> Result<Vec<Option<AstType>>, TypeError> {
+    ) -> Result<(), TypeError> {
         check_operator_method(&m.name, m.has_self, &m.params)?;
         self.check_decorators(
             DecoratorSite::Method {
@@ -2352,12 +2304,6 @@ impl Checker<'_> {
             }
         })?;
         self.push_scope();
-        let defaults = self
-            .declare_value_parameters(&declared)
-            .and_then(|()| self.check_method_defaults(m, &declared));
-        self.pop_scope();
-        let default_solves = defaults?;
-        self.push_scope();
         let raised = self.declared_error(m.raises, m.raises_type.as_ref())?;
         self.raising_context.push(raised);
         let enclosing = self.lifting_owner.replace(symbol.clone());
@@ -2379,7 +2325,7 @@ impl Checker<'_> {
         self.lifting_owner = enclosing;
         self.raising_context.pop();
         self.pop_scope();
-        result.map(|()| default_solves)
+        result
     }
 
     pub(super) fn bind_and_check_method(
@@ -2905,50 +2851,6 @@ impl Checker<'_> {
             },
         );
         self.record_at(span.clone()).selected_call = Some(Box::new(contract));
-    }
-
-    /// Each method parameter default fits its parameter's type and names no
-    /// runtime binding.
-    /// Check each default of `m`, whose whole declared list is `declared`:
-    /// per declared parameter, the type its default solves the binders its
-    /// type names to.
-    fn check_method_defaults(
-        &self,
-        m: &Method,
-        declared: &TableParams,
-    ) -> Result<Vec<Option<AstType>>, TypeError> {
-        super::statements::reject_default_lambdas(&m.params)?;
-        m.params
-            .iter()
-            .map(|param| {
-                param.default.as_ref().map_or(Ok(None), |default| {
-                    self.check_parameter_default(
-                        (&param.name, default),
-                        self.ty_from_anno(&param.ty)?,
-                        declared,
-                    )
-                })
-            })
-            .collect()
-    }
-
-    /// A method parameter `name`'s default fits its type `expected`, or the
-    /// type it solves the binders of `declared` that type names to, which is
-    /// returned ([`Self::check_default_fits`]), and names no runtime binding.
-    pub(super) fn check_parameter_default(
-        &self,
-        (name, default): (&str, &Expr),
-        expected: AstType,
-        declared: &TableParams,
-    ) -> Result<Option<AstType>, TypeError> {
-        if let Some(name) = self.dynamic_default_reference(default) {
-            return Err(TypeError::DynamicDefault(name));
-        }
-        let found = self.infer_in_context(default, expected, true)?;
-        self.record_default_literal_materialization(default, found, expected)?;
-        self.check_default_fits((name, default), (found, expected), declared, &|| {
-            format!("default value of method parameter '{name}'")
-        })
     }
 
     /// Record the conversion of a numeric-literal default (`= TWO`, `= K + 1`)

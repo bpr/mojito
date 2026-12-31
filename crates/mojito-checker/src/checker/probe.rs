@@ -51,17 +51,22 @@ impl Checker<'_> {
         let probe = self.open_probe();
         let result = check();
         if result.is_ok() {
-            FactMarks::keep(self);
-            LiftMarks::keep(self);
-            NameMarks::keep(self);
+            self.keep_probe();
         } else {
             self.close_probe(probe);
         }
         result
     }
 
+    /// Keep everything recorded since the innermost probe opened.
+    pub(super) fn keep_probe(&self) {
+        FactMarks::keep(self);
+        LiftMarks::keep(self);
+        NameMarks::keep(self);
+    }
+
     /// Every position a probe rolls back to.
-    fn open_probe(&self) -> OpenProbe {
+    pub(super) fn open_probe(&self) -> OpenProbe {
         OpenProbe {
             facts: FactMarks::open(self),
             lifts: LiftMarks::open(self),
@@ -76,7 +81,7 @@ impl Checker<'_> {
     }
 
     /// Undo everything recorded since `probe` opened.
-    fn close_probe(&self, probe: OpenProbe) {
+    pub(super) fn close_probe(&self, probe: OpenProbe) {
         probe.lifts.roll_back(self);
         probe.names.roll_back(self);
         self.undo_facts(probe.facts, &probe.positions);
@@ -123,7 +128,7 @@ impl Checker<'_> {
 
 /// What a probe opened: the stores' positions, by what a query keeps, and
 /// the rest of the checker's.
-struct OpenProbe {
+pub(super) struct OpenProbe {
     facts: FactMarks,
     lifts: LiftMarks,
     names: NameMarks,

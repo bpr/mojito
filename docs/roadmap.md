@@ -30,7 +30,7 @@ landing, filing, or moving an entry edits that entry alone. The **Model:**
 bullet is an estimate, not a sort key. An entry marked *(standing)* is
 guidance kept in view, never scheduled.
 
-Next free ID: **R3871**.
+Next free ID: **R3872**.
 
 ## Ordered Work
 
@@ -1506,27 +1506,6 @@ and the last one hands it over there.
 
 - A slice leaves the emitted module's text unchanged.
 
-- [ ] **R3864 A method's or a requirement's parameter defaults are checked with
-  its body**
-
-  Slice W9.1b of `docs/pliron-backend-pivot-plan.md`. A caller's emission needs
-  its callee's defaults, so upstream checks them with the signature
-  (`emitDefault`, `Signatures.cpp`). Mojito does so for a module function alone.
-  - Check them when the signature registers: `check_method_defaults`, called by
-    `check_method_inner`, and `check_requirement_defaults`, which
-    `check_trait_members` calls after every root.
-  - A default's facts must reach nodes not entered yet. `def_signature` leaves
-    such facts pending until `enter_root`.
-  - The emitter's `member_defaults` reads a wrapper's defaults through its body's
-    forwarding call. Take the member's instantiation from the wrapper's
-    declaration.
-  - A program with an error in a body and one in a later method's default will
-    report the default's first, as one with a module function's does today. The
-    pin reports both.
-  - Done when no body's check checks a parameter default.
-  - Depends on nothing.
-  - Model: Opus, Planned.
-
 - [ ] **R3866 The closures of every body are typed after the last body's check**
 
   Slice W9.1d of `docs/pliron-backend-pivot-plan.md`. `closure_uses.rs` collects
@@ -1552,8 +1531,12 @@ and the last one hands it over there.
     after.
   - A fact written to a sealed node is an error in debug builds. One the corpus
     shows belongs to this entry.
+  - A caller's emission reads its callee's defaults. Every default outside a
+    body is checked before the first body (R3864), but its nodes are allocated
+    when its statement's root is entered. Seal the defaults before the first
+    body.
   - Done when a body's nodes can be read before the next body is checked.
-  - Depends on R3864 (W9.1b), R3866 (W9.1d).
+  - Depends on R3866 (W9.1d).
   - Model: Opus, Planned.
 
 - [ ] **R3868 The check hands no body to the emitter**
@@ -9424,6 +9407,24 @@ Track: `divergences`.
   `elif` call. Its unimplemented changes are R1817–R1830, and its one
   upstream regression is a probe
   (`var_case_rvalue_tuple_literal_sibling.mojo`), not an entry here.
+
+- [ ] **R3871 An implicit conversion reads every initializer of its target, where
+  Mojo reads the `@implicit` ones alone**
+
+  An initializer whose default converts to its own struct is refused as a
+  recursive reference. The pin runs it, since the conversion never reads the
+  overload that declares the default.
+  - Probe: `struct S` with `@implicit def __init__(out self, v: Int)` and
+    `def __init__(out self, a: Int, b: S = 3)` storing `a + b.v`. The pin
+    prints `3` for `S(1, S(v=2)).v`.
+  - Mojito reports "attempt to resolve a recursive reference to declaration
+    'S.__init__'".
+  - An initializer group registers whole (`Checker::serve_method_group`), so a
+    read of any of its overloads is a read of all.
+  - Add an `assets/ok` fixture.
+  - Found while landing R3864 (2026-12-31).
+  - Depends on nothing.
+  - Model: Opus, Not Planned.
 
 - [ ] **R3855 A `comptime` name bound to an origin parameter's `_subtree` is typed
   by a parameter nothing declares**

@@ -16,9 +16,10 @@
 //! attempt, has the demanded declarations registered first, and is typed
 //! again. A demand reaching a declaration
 //! whose registration is under way is the pin's recursive reference, except
-//! a read of a struct's fields while they register.
+//! a read of a struct's fields while they register. A `def` or a method
+//! group registers whole, so a signature or a parameter default that calls an
+//! earlier overload of its own name reads it so too.
 
-use super::probe::LiftMarks;
 use super::{Checker, StructDeclaration};
 use mojito_ast::ast::{Stmt, StmtKind};
 use mojito_common::error::TypeError;
@@ -219,7 +220,8 @@ impl Checker<'_> {
     /// register when it is given, serving every demand it records before
     /// typing it again ([`DemandDriver`]). An item that fails after a
     /// demand reached a registration under way is the pin's recursive
-    /// reference.
+    /// reference, and so is one that reads a `def` or a method group under
+    /// way, whether or not an earlier overload answered it.
     pub(super) fn with_demands<R>(
         &mut self,
         driver: &mut DemandDriver<'_>,
@@ -229,7 +231,7 @@ impl Checker<'_> {
         self.take_demands(driver, current);
         let mut served = HashSet::new();
         loop {
-            let lifts = LiftMarks::open(self);
+            let probe = self.open_probe();
             let attempt = item(self);
             // A read of a struct's fields while they register reads none,
             // which is no recursive reference.
@@ -242,7 +244,13 @@ impl Checker<'_> {
                 })
                 .partition(|demand| driver.in_progress.contains(demand));
             if demanded.is_empty() {
-                LiftMarks::keep(self);
+                self.keep_probe();
+                if let Some(member) = driver.in_progress.iter().find(|member| {
+                    matches!(member, Demand::Function(_) | Demand::Methods { .. })
+                        && recursive.contains(member)
+                }) {
+                    return Err(member.recursive_reference());
+                }
                 return attempt.map_err(|error| {
                     driver
                         .in_progress
@@ -251,7 +259,7 @@ impl Checker<'_> {
                         .map_or(error, Demand::recursive_reference)
                 });
             }
-            lifts.roll_back(self);
+            self.close_probe(probe);
             for demand in demanded {
                 // A serve ends registered, settled, or with the error, so a
                 // demand served once is never recorded again.
@@ -279,8 +287,7 @@ impl Checker<'_> {
         }
     }
 
-    /// Records a demand for module `def` `name` when it is pending: a
-    /// lookup missed it.
+    /// Records a demand for module `def` `name` when it is pending.
     pub(super) fn demand_function(&self, name: &str) {
         if self.pending_functions.contains(name) {
             self.demanded_functions
