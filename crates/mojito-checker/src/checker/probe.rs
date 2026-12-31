@@ -25,6 +25,19 @@ impl Checker<'_> {
         result
     }
 
+    /// Run `check` and keep the facts it recorded when it succeeds;
+    /// when it fails, undo them as [`Self::probe`] does.
+    pub(super) fn attempt<T, E>(&self, check: impl FnOnce() -> Result<T, E>) -> Result<T, E> {
+        let probe = self.open_probe();
+        let result = check();
+        if result.is_ok() {
+            self.keep_probed();
+        } else {
+            self.close_probe(probe);
+        }
+        result
+    }
+
     /// Every position a probe rolls back to.
     fn open_probe(&self) -> OpenProbe {
         OpenProbe {
@@ -88,6 +101,13 @@ macro_rules! define_probe {
                     bound_direct_calls: self.bound_direct_calls.borrow_mut().open_probe(),
                     emitter: self.emitter.borrow_mut().open_probe(),
                 }
+            }
+
+            /// End the innermost probe, keeping what was written in it.
+            fn keep_probed(&self) {
+                $(self.$field.borrow_mut().keep_probed();)*
+                self.bound_direct_calls.borrow_mut().keep_probed();
+                self.emitter.borrow_mut().keep_probed();
             }
 
             fn roll_back_to(&self, marks: ProbeMarks) {

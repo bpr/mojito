@@ -13285,27 +13285,6 @@ deliberately not on this list; they are in [`docs/non-goals.md`](non-goals.md).
   - Depends on nothing.
   - Model: Opus, Not Planned.
 
-- [ ] **R626 A method overload's losing candidates leave their argument
-  facts in the checker's stores**
-
-  Selecting among a method's overloads scores every candidate by inferring
-  its arguments into the shared fact stores, with no probe around it.
-  - `score_method_call` (`method_calls/selection.rs`) is called per
-    candidate from `method_calls/resolution.rs` (two loops),
-    `method_calls/statics.rs`, `method_calls/type_receivers.rs`,
-    `indexing.rs`, and `declarations.rs`.
-  - A loser's facts at an argument stay unless the winner writes the same
-    span: the last candidate scored, not the selected one, may own them.
-  - Upstream's checked IR holds the chosen call's ops alone.
-  - The lever: score each candidate inside `Checker::probe`, as the
-    free-call overload loop does, and re-run the selected one so its facts
-    alone are kept.
-  - First check which of the winner's argument facts are written today only
-    by its scoring, since those must come from the re-run.
-  - Found while landing R612 (2026-10-11).
-  - Depends on nothing.
-  - Model: Opus, Not Planned.
-
 - [ ] **R627 An overload probe leaves the lifting memo and effect
   observations a losing candidate wrote**
 
@@ -13316,6 +13295,9 @@ deliberately not on this list; they are in [`docs/non-goals.md`](non-goals.md).
     lifted still becomes a `$comptime$$N` function.
   - `effect_observations` and `call_through_observations`: a loser's reads
     only make a body re-infer instead of copying its facts.
+  - `spelled_instances` and `spelled_initializer_args` (`checker.rs`): a
+    loser's spelling of a display's construction stays until the selected
+    candidate respells it.
   - The owner-identity cursors advance: a loser's identities go unused,
     which is harmless.
   - The lever: give each a probe mark (truncate, or journal the map), and

@@ -3768,18 +3768,24 @@ for them (`EmittedNodes::roots`, recorded as `check_module_block` enters each
 root statement, and `EmittedNodes::wrapper_bodies`, by the wrapper's position),
 as upstream's module op holds its body ops, and the seal splices each root's
 desugar as it does every body's. Nothing walks the program between its last
-body's check and the seal. An overload candidate — of a free call or of an
-overloaded function value — is checked inside `Checker::probe`
+body's check and the seal. An overload candidate — of a free call, a method
+call, a construction, a slice literal, or an overloaded function value — is
+checked inside `Checker::probe`
 (`checker/probe.rs`): every store journals what a write displaces while a probe
 is open, and closing it restores those values and truncates the log (and the
 emitter's arenas, dropping the nodes the candidate's statements allocated), so
 a losing candidate leaves neither a fact nor a logged key nor a node, and only
 the selected candidate's re-run writes for good. A probe costs what the
-candidate writes, and probes nest. While a construction ranks its `__init__`
-overloads, an expression is typed once (`checker/argument_memo.rs`), as
+candidate writes, and probes nest. A method and an initializer select through
+one driver (`checker/candidates.rs`), which judges only the candidates whose
+parameters the arguments fill by count and name, and keeps a sole one's facts
+when it takes the call (`Checker::attempt`) rather than running it twice.
+Ranking consumes no argument, so a copy that fails is the selected candidate's
+error. While a construction or a method call ranks its overloads, an expression is typed once (`checker/argument_memo.rs`), as
 upstream emits each argument before ranking, so a nest of constructions checks
 in time linear in its depth; a probe forgets the types it typed along with
-their facts. The construction spelled for a display or initializer list is
+their facts, so the arguments whose type no parameter decides are typed before
+the probes open (`Checker::type_shared_arguments`). The construction spelled for a display or initializer list is
 typed per spelling: each candidate spells it at its own parameter under one
 identity, as upstream converts a literal at each candidate's parameter type, so
 its entry is keyed by the callee it names, and a respelling replaces the

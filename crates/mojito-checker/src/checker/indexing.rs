@@ -464,8 +464,10 @@ impl Checker<'_> {
         } else {
             expected
         };
+        // The candidates are only ranked here: the construction spelled for
+        // the literal types its operands at the selected one.
         Ok(self
-            .slice_literal_constructs(target, &operands)?
+            .probe(|| self.slice_literal_constructs(target, &operands))?
             .then_some(target))
     }
 

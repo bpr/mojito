@@ -222,6 +222,7 @@ fn check_to_handoff(
 }
 
 mod argument_memo;
+mod candidates;
 mod declaration_table;
 mod demand;
 mod emit;

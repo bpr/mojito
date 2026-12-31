@@ -2,6 +2,7 @@
 
 #[allow(clippy::wildcard_imports, reason = "page of one split module")]
 use super::*;
+use crate::checker::candidates::Rejection;
 use mojito_ast::lang_items::LangItem;
 
 /// A bracket over a static read through its struct, as
@@ -447,15 +448,14 @@ impl Checker<'_> {
                 )
                 .map(Some);
         }
-        let mut matches = Vec::new();
-        let mut candidate_sigs: Vec<&MethodSig> = Vec::new();
         let mut availability_failure = None;
         // The sole static's failed instantiation is the call's diagnostic,
         // as at the pin.
         let mut rejection = None;
         // Preserve established overload diagnostics: a retained constraint
         // message replaces `NoMatch` only when this is the sole callable shape.
-        let single_candidate = signatures.iter().filter(|sig| !sig.has_self).count() == 1;
+        let candidates: Vec<&MethodSig> = signatures.iter().filter(|sig| !sig.has_self).collect();
+        let single_candidate = candidates.len() == 1;
         // A struct declaring only origin binders binds none from a bare
         // name: a static no argument of which names one fails to infer it.
         let bracket = info
@@ -463,7 +463,7 @@ impl Checker<'_> {
             .declares_origins(self.ctx)
             .then(|| self.struct_bracket(sname, &[]))
             .transpose()?;
-        for sig in signatures.iter().filter(|sig| !sig.has_self) {
+        let judge = |sig: &MethodSig| -> Result<MethodCallResolution, Rejection> {
             if let Some(Err(error)) = bracket.as_ref().map(|bracket| {
                 self.reject_uninferred_struct_origins(
                     sname,
@@ -473,9 +473,9 @@ impl Checker<'_> {
                 )
             }) {
                 if single_candidate {
-                    rejection = Some(error);
+                    rejection = Some(error.clone());
                 }
-                continue;
+                return Err(Rejection::Arguments(error));
             }
             let instantiated = match self.instantiate_method_generics(
                 &format!("{sname}.{method}"),
@@ -491,9 +491,9 @@ impl Checker<'_> {
                 Ok(instantiation) => instantiation,
                 Err(error) => {
                     if single_candidate {
-                        rejection = Some(error);
+                        rejection = Some(error.clone());
                     }
-                    continue;
+                    return Err(Rejection::Arguments(error));
                 }
             };
             let references = instantiated.references(self, sig, None);
@@ -531,90 +531,86 @@ impl Checker<'_> {
                 {
                     availability_failure = Some(failure.reason(self.printer()));
                 }
-                continue;
+                return Err(Rejection::Unmatched);
             }
-            if let Ok(scored) =
-                self.score_method_call(sig, &params, variadic, kw_variadic, args, kwargs)
-            {
-                let expanded = super::super::generics::expand_solved_packs(
-                    self.ctx,
-                    declared_ret,
-                    &sig.declared,
-                    &method_arguments,
-                );
-                let return_type = self.close_method_values(
-                    method_subst.rebound_type(self.ctx, expanded),
-                    &call_values,
-                );
-                let error = sig
-                    .error
-                    .as_ref()
-                    .map(|error| method_subst.rebound_type(self.ctx, *error));
-                let instantiation =
-                    method_instantiation_arguments(self.ctx, sig, &method_arguments);
-                candidate_sigs.push(sig);
-                matches.push(MethodCallResolution {
-                    conversion_score: scored.rank,
-                    simd_erasures: scored.simd_erasures,
-                    slots: scored.slots,
-                    positional_overflow: scored.positional_overflow,
-                    keyword_overflow: scored.keyword_overflow,
-                    variadic_element: variadic,
-                    variadic_convention: sig.variadic_convention,
-                    variadic_name: sig.variadic_name.clone(),
-                    keyword_element: kw_variadic,
-                    conventions: sig.conventions.clone(),
-                    self_convention: sig.self_convention,
-                    return_type,
-                    result_adapter: None,
-                    raises: sig.raises,
-                    error,
-                    mutates_receiver: false,
-                    consumes_receiver: false,
-                    lowered_name: if sig.overload.is_some() {
-                        Some(self.method_symbol(sname, method, sig))
-                    } else if parameterized_syntax {
-                        Some(format!("{sname}.{method}"))
-                    } else {
-                        None
-                    },
-                    references,
-                    param_types: params,
-                    param_decls: sig.declared.clone(),
-                    instantiation,
-                    declared_instantiation,
-                    parameter_names: sig.names.clone(),
-                    view_return_interior: Vec::new(),
-                    view_return: Vec::new(),
-                    declared_return: None,
-                    declared_params: sig.param_tys(self.ctx),
-                    accesses,
-                    bracket_attributes,
-                    refined_bound: None,
+            let scored = self
+                .score_method_call(sig, &params, variadic, kw_variadic, args, kwargs)
+                .map_err(Rejection::Arguments)?;
+            let expanded = super::super::generics::expand_solved_packs(
+                self.ctx,
+                declared_ret,
+                &sig.declared,
+                &method_arguments,
+            );
+            let return_type = self
+                .close_method_values(method_subst.rebound_type(self.ctx, expanded), &call_values);
+            let error = sig
+                .error
+                .as_ref()
+                .map(|error| method_subst.rebound_type(self.ctx, *error));
+            let instantiation = method_instantiation_arguments(self.ctx, sig, &method_arguments);
+            Ok(MethodCallResolution {
+                conversion_score: scored.rank,
+                simd_erasures: scored.simd_erasures,
+                slots: scored.slots,
+                positional_overflow: scored.positional_overflow,
+                keyword_overflow: scored.keyword_overflow,
+                variadic_element: variadic,
+                variadic_convention: sig.variadic_convention,
+                variadic_name: sig.variadic_name.clone(),
+                keyword_element: kw_variadic,
+                conventions: sig.conventions.clone(),
+                self_convention: sig.self_convention,
+                return_type,
+                result_adapter: None,
+                raises: sig.raises,
+                error,
+                mutates_receiver: false,
+                consumes_receiver: false,
+                lowered_name: if sig.overload.is_some() {
+                    Some(self.method_symbol(sname, method, sig))
+                } else if parameterized_syntax {
+                    Some(format!("{sname}.{method}"))
+                } else {
+                    None
+                },
+                references,
+                param_types: params,
+                param_decls: sig.declared.clone(),
+                instantiation,
+                declared_instantiation,
+                parameter_names: sig.names.clone(),
+                view_return_interior: Vec::new(),
+                view_return: Vec::new(),
+                declared_return: None,
+                declared_params: sig.param_tys(self.ctx),
+                accesses,
+                bracket_attributes,
+                refined_bound: None,
+            })
+        };
+        match self.select_candidate(&candidates, (args, kwargs), judge, |matches| {
+            select_method_overload(matches, None)
+        })? {
+            Ok((selected, resolution)) => {
+                return self
+                    .finish_static_call(
+                        span.clone(),
+                        (sname, method),
+                        (resolution, candidates[selected]),
+                        &info.params,
+                        &[],
+                        call,
+                    )
+                    .map(Some);
+            }
+            Err(OverloadSelect::Ambiguous) => {
+                return Err(TypeError::BadCall {
+                    func: format!("{sname}.{method}"),
+                    reason: "ambiguous overloaded call".to_string(),
                 });
             }
-        }
-        if !matches.is_empty() {
-            let selected = select_method_overload_index(&matches, None).map_err(|kind| {
-                TypeError::BadCall {
-                    func: format!("{sname}.{method}"),
-                    reason: match kind {
-                        OverloadSelect::NoMatch => "no overload matches the supplied arguments",
-                        OverloadSelect::Ambiguous => "ambiguous overloaded call",
-                    }
-                    .to_string(),
-                }
-            })?;
-            return self
-                .finish_static_call(
-                    span.clone(),
-                    (sname, method),
-                    (matches.swap_remove(selected), candidate_sigs[selected]),
-                    &info.params,
-                    &[],
-                    call,
-                )
-                .map(Some);
+            Err(OverloadSelect::NoMatch) => {}
         }
         if let Some(message) = availability_failure {
             return Err(TypeError::BadCall {

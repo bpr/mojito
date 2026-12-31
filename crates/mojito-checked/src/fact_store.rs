@@ -3,7 +3,8 @@
 //! Between `open_probe` and `roll_back` every write journals what it
 //! overwrote, and rolling back restores it, so a speculative check (an
 //! overload candidate) leaves no fact behind. Probes nest: a mark is a
-//! position, and rolling back pops only what was written after it. Reads go
+//! position, and rolling back pops only what was written after it. A check
+//! that succeeded keeps its writes instead (`keep_probed`). Reads go
 //! through `Deref` to the inner collection; every writer is a method here,
 //! so nothing escapes the journal.
 
@@ -131,6 +132,15 @@ impl<K: Eq + Hash + Clone, V: Clone> FactMap<K, V> {
         self.probes -= 1;
     }
 
+    /// End the innermost probe, keeping its writes: a probe around it still
+    /// undoes them.
+    pub fn keep_probed(&mut self) {
+        self.probes -= 1;
+        if self.probes == 0 {
+            self.undo.clear();
+        }
+    }
+
     fn journal(&mut self, key: &K) {
         if self.probes > 0 {
             self.undo.push((key.clone(), self.map.get(key).cloned()));
@@ -226,6 +236,15 @@ impl<K: Eq + Hash + Clone> FactSet<K> {
             }
         }
         self.probes -= 1;
+    }
+
+    /// End the innermost probe, keeping its writes: a probe around it still
+    /// undoes them.
+    pub fn keep_probed(&mut self) {
+        self.probes -= 1;
+        if self.probes == 0 {
+            self.undo.clear();
+        }
     }
 
     pub fn into_inner(self) -> HashSet<K> {

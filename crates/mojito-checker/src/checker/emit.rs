@@ -317,6 +317,17 @@ impl Emitter {
         self.probes -= 1;
     }
 
+    /// End the innermost probe, keeping its writes and the nodes it
+    /// allocated: a probe around it still undoes them.
+    pub(super) fn keep_probed(&mut self) {
+        self.pending.keep_probed();
+        self.probes -= 1;
+        if self.probes == 0 {
+            self.undo.clear();
+            self.respellings.clear();
+        }
+    }
+
     /// The emitted nodes, each holding the facts set on it, less any
     /// record a cleared fact left empty. Nothing is pending: every site
     /// types its evaluation-only syntax inside an evaluation, which erases
@@ -665,6 +676,31 @@ mod tests {
         );
         emitter.roll_back(outer);
         assert!(emitter.get(&at).is_none());
+    }
+
+    #[test]
+    fn a_kept_probe_keeps_its_writes_until_the_one_around_it_rolls_back() {
+        let entered = statement();
+        let at = value(&entered).source_span();
+        let written = |emitter: &Emitter| {
+            emitter
+                .get(&at)
+                .is_some_and(|facts| facts.truthiness_condition)
+        };
+        let mut emitter = Emitter::default();
+        let _ = emitter.open_probe();
+        emitter.enter_statement(&entered);
+        emitter.record(at.clone()).truthiness_condition = true;
+        emitter.keep_probed();
+        assert!(written(&emitter));
+
+        let outer = emitter.open_probe();
+        let _ = emitter.open_probe();
+        emitter.record(at.clone()).truthiness_condition = false;
+        emitter.keep_probed();
+        assert!(!written(&emitter));
+        emitter.roll_back(outer);
+        assert!(written(&emitter));
     }
 
     #[test]

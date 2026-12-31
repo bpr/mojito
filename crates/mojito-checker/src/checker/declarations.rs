@@ -1,5 +1,6 @@
 //! Declaration collection, signature construction, and body-checking support.
 
+use super::candidates::Rejection;
 use super::constraints::ct_truth;
 use super::decorators::DecoratorSite;
 use super::origins::CallValues;
@@ -572,6 +573,27 @@ fn constructor_miss(
             func: name.to_string(),
             reason: NO_MATCH.to_string(),
         },
+    }
+}
+
+/// The position among `matches` of the initializer a construction selects.
+fn select_generic_constructor(
+    matches: &[GenericConstructorMatch],
+) -> Result<usize, OverloadSelect> {
+    // The `SIMD`-pattern tie-break of `select_callable_overload`, for
+    // initializers: `Float64(2.5)` selects `__init__(out self, value:
+    // FloatLiteral)` beside `__init__[T: Floatable, //](out self: Float64,
+    // value: T)`.
+    let key = |candidate: &GenericConstructorMatch| (candidate.rank, candidate.simd_erasures);
+    let best = matches
+        .iter()
+        .map(key)
+        .min()
+        .ok_or(OverloadSelect::NoMatch)?;
+    let mut selected = (matches.iter().enumerate()).filter(|(_, candidate)| key(candidate) == best);
+    match (selected.next(), selected.next()) {
+        (Some((index, _)), None) => Ok(index),
+        _ => Err(OverloadSelect::Ambiguous),
     }
 }
 
@@ -3631,6 +3653,7 @@ impl Checker<'_> {
         // parameters are solved by unifying `__init__`'s parameter types against the
         // argument types — exactly as the fieldwise path unifies field types.
         if let Some(sigs) = info.methods.get("__init__") {
+            let candidates: Vec<&MethodSig> = sigs.iter().collect();
             if !info.params.takes_arguments(self.ctx) {
                 // A bracket on a struct without argument binders binds its
                 // origin binders alone; any other argument is the pin's
@@ -3645,7 +3668,6 @@ impl Checker<'_> {
                     &[],
                     &[],
                 )?;
-                let mut matches = Vec::new();
                 // The reason the last candidate failed its origin binding, so a
                 // miss caused by an explicit-origin or pointer-permission
                 // mismatch reports that, not a bare miss.
@@ -3653,13 +3675,13 @@ impl Checker<'_> {
                 // The availability clause of the first candidate the
                 // arguments would have selected, which the miss reports.
                 let mut availability_failure: Option<TypeError> = None;
-                for sig in sigs {
+                let judge = |sig: &MethodSig| -> Result<MethodCallResolution, Rejection> {
                     // A constructor with its own compile-time parameters
                     // (`__init__[T: Movable](out self, var value: T)`)
                     // instantiates them from the arguments like any generic
                     // method; the resolved arguments feed per-call
                     // specialization.
-                    let Ok(MethodInstantiation {
+                    let MethodInstantiation {
                         params,
                         variadic,
                         kw_variadic,
@@ -3671,20 +3693,19 @@ impl Checker<'_> {
                         origin_bindings: own_bindings,
                         bracket_origins,
                         ..
-                    }) = self.instantiate_method_generics(
-                        &format!("{name}.__init__"),
-                        sig,
-                        &sig.param_tys(self.ctx),
-                        sig.variadic,
-                        sig.kw_variadic,
-                        &own_args,
-                        args,
-                        kwargs,
-                        None,
-                    )
-                    else {
-                        continue;
-                    };
+                    } = self
+                        .instantiate_method_generics(
+                            &format!("{name}.__init__"),
+                            sig,
+                            &sig.param_tys(self.ctx),
+                            sig.variadic,
+                            sig.kw_variadic,
+                            &own_args,
+                            args,
+                            kwargs,
+                            None,
+                        )
+                        .map_err(Rejection::Arguments)?;
                     // A `Pointer` parameter over the struct's own origin
                     // binder binds that binder from its argument before
                     // scoring.
@@ -3708,8 +3729,7 @@ impl Checker<'_> {
                             .next()
                             .is_some()
                         {
-                            let Ok(patterns) = sig
-                                .param_tys(self.ctx)
+                            sig.param_tys(self.ctx)
                                 .into_iter()
                                 .map(|declared| {
                                     self.instantiated_ty(
@@ -3719,10 +3739,7 @@ impl Checker<'_> {
                                     )
                                 })
                                 .collect::<Result<Vec<_>, _>>()
-                            else {
-                                continue;
-                            };
-                            patterns
+                                .map_err(Rejection::Arguments)?
                         } else {
                             params.clone()
                         };
@@ -3737,21 +3754,19 @@ impl Checker<'_> {
                         Ok(bound) => bound,
                         Err(failure) => {
                             origin_failure = failure.or_else(|| origin_failure.take());
-                            continue;
+                            return Err(Rejection::Unmatched);
                         }
                     };
                     // The error an initializer generic over it (`raises E`)
                     // raises at this construction.
-                    let Ok(error) = sig
+                    let error = sig
                         .error
                         .as_ref()
                         .map(|error| {
                             self.instantiated_ty(sig, (&method_arguments, &subst, &values), *error)
                         })
                         .transpose()
-                    else {
-                        continue;
-                    };
+                        .map_err(Rejection::Arguments)?;
                     let instantiation =
                         method_instantiation_arguments(self.ctx, sig, &method_arguments);
                     let declared_instantiation = method_declared_arguments(
@@ -3760,80 +3775,78 @@ impl Checker<'_> {
                         &method_arguments,
                         &declared_arguments,
                     );
-                    if let Ok(scored) =
-                        self.score_method_call(sig, &params, variadic, kw_variadic, args, kwargs)
-                    {
-                        if let Some(unavailable) = self.unavailable_constructor(
-                            name,
-                            sig,
-                            declared_instantiation
-                                .as_deref()
-                                .unwrap_or(&method_arguments),
-                            &DeclaredParams::default(),
-                            &[],
-                        ) {
-                            availability_failure.get_or_insert(unavailable);
-                            continue;
-                        }
-                        let return_type = match self.constructed_type(
-                            name,
-                            Vec::new(),
-                            &bracket,
-                            &origin_bindings,
-                        ) {
+                    let scored = self
+                        .score_method_call(sig, &params, variadic, kw_variadic, args, kwargs)
+                        .map_err(Rejection::Arguments)?;
+                    if let Some(unavailable) = self.unavailable_constructor(
+                        name,
+                        sig,
+                        declared_instantiation
+                            .as_deref()
+                            .unwrap_or(&method_arguments),
+                        &DeclaredParams::default(),
+                        &[],
+                    ) {
+                        availability_failure.get_or_insert(unavailable);
+                        return Err(Rejection::Unmatched);
+                    }
+                    let return_type =
+                        match self.constructed_type(name, Vec::new(), &bracket, &origin_bindings) {
                             Ok(constructed) => constructed,
                             Err(failure) => {
                                 origin_failure = Some(failure);
-                                continue;
+                                return Err(Rejection::Unmatched);
                             }
                         };
-                        matches.push(MethodCallResolution {
-                            conversion_score: scored.rank,
-                            simd_erasures: scored.simd_erasures,
-                            slots: scored.slots,
-                            positional_overflow: scored.positional_overflow,
-                            keyword_overflow: scored.keyword_overflow,
-                            variadic_element: variadic,
-                            variadic_convention: sig.variadic_convention,
-                            variadic_name: sig.variadic_name.clone(),
-                            keyword_element: kw_variadic,
-                            conventions: sig.conventions.clone(),
-                            self_convention: sig.self_convention,
-                            return_type,
-                            result_adapter: None,
-                            raises: sig.raises,
-                            error,
-                            mutates_receiver: false,
-                            consumes_receiver: false,
-                            lowered_name: Some(selected_method_symbol(
-                                self.ctx,
-                                name,
-                                "__init__",
-                                sig,
-                                self.self_instance_ty(name),
-                            )),
-                            references: sig.references(self.ctx),
-                            param_types: params,
-                            param_decls: sig.declared.clone(),
-                            instantiation,
-                            declared_instantiation,
-                            parameter_names: sig.names.clone(),
-                            view_return_interior: sig.view_return_interior.clone(),
-                            view_return: Vec::new(),
-                            declared_return: None,
-                            declared_params: sig.param_tys(self.ctx),
-                            accesses: bind_access_contract(self.ctx, &sig.accesses, &|id| {
-                                origin_bindings.bound.origins.get(&id).copied()
-                            }),
-                            bracket_attributes,
-                            refined_bound: None,
-                        });
-                    }
-                }
-                let selected =
-                    select_method_overload("__init__", matches, None).map_err(|kind| {
-                        constructor_miss(name, kind, origin_failure.as_ref(), availability_failure)
+                    Ok(MethodCallResolution {
+                        conversion_score: scored.rank,
+                        simd_erasures: scored.simd_erasures,
+                        slots: scored.slots,
+                        positional_overflow: scored.positional_overflow,
+                        keyword_overflow: scored.keyword_overflow,
+                        variadic_element: variadic,
+                        variadic_convention: sig.variadic_convention,
+                        variadic_name: sig.variadic_name.clone(),
+                        keyword_element: kw_variadic,
+                        conventions: sig.conventions.clone(),
+                        self_convention: sig.self_convention,
+                        return_type,
+                        result_adapter: None,
+                        raises: sig.raises,
+                        error,
+                        mutates_receiver: false,
+                        consumes_receiver: false,
+                        lowered_name: Some(selected_method_symbol(
+                            self.ctx,
+                            name,
+                            "__init__",
+                            sig,
+                            self.self_instance_ty(name),
+                        )),
+                        references: sig.references(self.ctx),
+                        param_types: params,
+                        param_decls: sig.declared.clone(),
+                        instantiation,
+                        declared_instantiation,
+                        parameter_names: sig.names.clone(),
+                        view_return_interior: sig.view_return_interior.clone(),
+                        view_return: Vec::new(),
+                        declared_return: None,
+                        declared_params: sig.param_tys(self.ctx),
+                        accesses: bind_access_contract(self.ctx, &sig.accesses, &|id| {
+                            origin_bindings.bound.origins.get(&id).copied()
+                        }),
+                        bracket_attributes,
+                        refined_bound: None,
+                    })
+                };
+                let selection =
+                    self.select_candidate(&candidates, (args, kwargs), judge, |matches| {
+                        select_method_overload(matches, None)
                     })?;
+                let (_, selected) = selection.map_err(|kind| {
+                    constructor_miss(name, kind, origin_failure.as_ref(), availability_failure)
+                })?;
                 if let Some(target) = &selected.lowered_name {
                     self.record_at(span.clone()).overload_target = Some(target.clone());
                     self.settle_passing(span);
@@ -4189,7 +4202,6 @@ impl Checker<'_> {
             // Map arguments (positional and keyword) to each candidate's
             // parameter slots with the shared structural matcher, then solve
             // the struct's generic parameters from the bound slots.
-            let mut matches = Vec::new();
             // The reason the last candidate failed its origin binding, so a
             // call that matches no constructor because of an explicit-origin
             // or pointer-permission mismatch reports that, not a bare miss.
@@ -4201,8 +4213,8 @@ impl Checker<'_> {
             // The availability clause of the first candidate the arguments
             // would have selected.
             let mut availability_failure: Option<TypeError> = None;
-            for sig in sigs {
-                let Ok(matched) = mojito_ast::call::match_call_slots(
+            let judge = |sig: &MethodSig| -> Result<GenericConstructorMatch, Rejection> {
+                let matched = mojito_ast::call::match_call_slots(
                     &sig.names,
                     &sig.required,
                     sig.positional_only,
@@ -4213,21 +4225,20 @@ impl Checker<'_> {
                         positional: sig.variadic.is_some(),
                         keyword: sig.kw_variadic.is_some(),
                     },
-                ) else {
-                    continue;
-                };
+                )
+                .map_err(|_| Rejection::Unmatched)?;
                 // Keyword collectors (`**kwargs`) are not an explicit-call
                 // surface yet. A positional `*values` collector IS: overflow
                 // arguments bind to the variadic element so they type-check and
                 // feed generic inference (a bare `Bag(1, 2)` solves `T`).
                 if !matched.keyword_overflow.is_empty() {
-                    continue;
+                    return Err(Rejection::Unmatched);
                 }
                 let forwarded = match self.constructor_forwarded_pack(name, sig, args, &matched) {
                     Ok(forwarded) => forwarded,
                     Err(failure) => {
-                        bound_failure = bound_failure.or(failure);
-                        continue;
+                        bound_failure = bound_failure.take().or(failure);
+                        return Err(Rejection::Unmatched);
                     }
                 };
                 let mut bound: Vec<(&Expr, AstType, Option<ArgConvention>)> = Vec::new();
@@ -4294,8 +4305,8 @@ impl Checker<'_> {
                     match self.bound_construction_arguments(name, sig, &bound_slots, solved) {
                         Ok(arg_tys) => arg_tys,
                         Err(error) => {
-                            bound_failure.get_or_insert(error);
-                            continue;
+                            bound_failure.get_or_insert_with(|| error.clone());
+                            return Err(Rejection::Arguments(error));
                         }
                     };
                 let (solve_patterns, solve_actuals) = self.reference_solve_pairs(
@@ -4378,9 +4389,11 @@ impl Checker<'_> {
                     ) if expected == "a type" && found == "a value"
                         || context.starts_with("value parameter '") =>
                     {
-                        return Err(error.clone());
+                        return Err(Rejection::Call(error.clone()));
                     }
-                    Err(error @ TypeError::DynamicParameterValue) => return Err(error.clone()),
+                    Err(error @ TypeError::DynamicParameterValue) => {
+                        return Err(Rejection::Call(error.clone()));
+                    }
                     _ => {}
                 }
                 if let Err(error) = &resolved_use
@@ -4396,419 +4409,391 @@ impl Checker<'_> {
                 {
                     bound_failure = Some(error.clone());
                 }
-                if let Ok(BoundParameters {
+                let BoundParameters {
                     subst,
                     arguments: tyargs,
                     attributes,
                     ..
-                }) = resolved_use
-                {
-                    self.record_declared_attributes(span.clone(), &attributes);
-                    // A refined initializer's own origin binders its
-                    // explicit `T.__init__[ks]` list bound.
-                    let own_origins: Vec<_> = refined_own
-                        .iter()
-                        .flat_map(|own| &own.bracket)
-                        .map(|(id, origin)| (id.clone(), *origin))
-                        .collect();
-                    let pointer_origins = match self.bind_constructor_origins(
-                        name,
-                        "__init__",
-                        &info.params,
-                        sig,
-                        &bound_slots,
-                        &arg_tys[..bound_slots.len()],
-                        bracket.application(&own_origins),
-                    ) {
-                        Ok(bindings) => bindings,
-                        Err(error) => {
-                            origin_failure = Some(error);
-                            continue;
-                        }
-                    };
-                    // The struct's binders only: the constructor's own are
-                    // solved apart, against these. Each origin's `mut=`
-                    // binder takes the mutability its bound origin decides.
-                    let mut values = SolvedValues::of_instance(
-                        self.ctx,
-                        &DeclaredParams::new(self.ctx, &info.params.generator(self.ctx)),
-                        &tyargs,
-                    );
-                    values.extend(self.own_mutability_values(&info.params, &pointer_origins));
-                    let solved_struct = Solutions {
-                        types: struct_binders_only(self.ctx, &subst, sig),
-                        values,
-                        origins: Vec::new(),
-                    };
-                    let own = match refined_own.take().map_or_else(
-                        || {
-                            let own_patterns = patterns
-                                .iter()
-                                .map(|pattern| {
-                                    self.resolve_assoc_ty(
-                                        solved_struct.rebound_type(self.ctx, *pattern),
-                                    )
-                                })
-                                .collect::<Vec<_>>();
-                            let (own_patterns, own_actuals) = self.reference_solve_pairs(
-                                (sig, &info.params),
-                                &bound_slots,
-                                &own_patterns,
-                                &arg_tys,
-                            );
-                            self.solve_constructor_own_params(
-                                name,
-                                sig,
-                                (&own_args, &solved_struct.types),
-                                (
-                                    &bound_names,
-                                    own_patterns
-                                        .into_iter()
-                                        .zip(own_actuals)
-                                        .enumerate()
-                                        .filter(|(index, _)| Some(*index) != forwarded_index)
-                                        .map(|(_, pair)| pair),
-                                ),
-                            )
-                        },
-                        Ok,
-                    ) {
-                        Ok(own) => own,
-                        Err(error) => {
-                            bound_failure.get_or_insert(error);
-                            continue;
-                        }
-                    };
-                    // The error an initializer generic over it (`raises E`)
-                    // raises at this construction, its own binders solved.
-                    let Ok(error) = sig
-                        .error
-                        .as_ref()
-                        .map(|error| {
-                            own.apply(
-                                self,
-                                self.resolve_assoc_ty(solved_struct.rebound_type(
-                                    self.ctx,
-                                    pointer_origins.bind(self.ctx, *error),
-                                )),
-                            )
-                        })
-                        .transpose()
-                    else {
-                        continue;
-                    };
-                    let (mut score, mut simd_erasures) = (0, 0);
-                    let mut ok = true;
-                    let mut expected_tys = Vec::with_capacity(bound.len());
-                    // The k-th argument a `*args: *Self.Ts` collector took
-                    // is expected at the k-th element of the pack it solved;
-                    // a regular slot's pattern expands its spreads of the
-                    // solved pack. A collector over an explicitly bound pack
-                    // (`Bag[Int, String](1)`) must take exactly its elements.
-                    let pack_elements = bound_pack_elements(self.ctx, &info.params, &tyargs);
-                    if !collector_takes_bound_pack(
-                        self.ctx,
-                        sig,
-                        pack_elements.as_ref(),
-                        matched.positional_overflow.len(),
-                    ) {
-                        continue;
-                    }
-                    for (index, pty) in patterns
-                        .iter()
-                        .enumerate()
-                        .filter(|(index, _)| Some(*index) != forwarded_index)
-                    {
-                        // Scored against the solved parameter, as the
-                        // commit below checks it: a display argument is that
-                        // parameter's collection.
-                        let parameter = index
-                            .checked_sub(bound_slots.len())
-                            .filter(|_| pty.is_pack_spread(self.ctx))
-                            .and_then(|position| {
-                                pack_elements
-                                    .as_ref()
-                                    .and_then(|(_, elements)| elements.get(position))
-                            })
-                            .map_or_else(
-                                || {
-                                    let expanded =
-                                        expand_bound_pack(self.ctx, *pty, &info.params, &tyargs);
-                                    own.apply(
-                                        self,
-                                        self.resolve_assoc_ty(solved_struct.rebound_type(
-                                            self.ctx,
-                                            pointer_origins.bind(self.ctx, expanded),
-                                        )),
-                                    )
-                                },
-                                |element| Ok(AstType(*element)),
-                            )?;
-                        let Ok(actual) = self.infer_with_expected(bound[index].0, parameter, false)
-                        else {
-                            ok = false;
-                            break;
-                        };
-                        simd_erasures += usize::from(
-                            pty.type_binder(self.ctx).is_some()
-                                && actual.simd_shape(self.ctx).is_some(),
-                        );
-                        let Some(cost) =
-                            self.construction_argument_cost((actual, bound[index].0), parameter)?
-                        else {
-                            ok = false;
-                            break;
-                        };
-                        score += cost;
-                        expected_tys.push((index, parameter));
-                    }
-                    if ok
-                        && let Some(unavailable) =
-                            self.unavailable_constructor(name, sig, &own.declared, &view, &tyargs)
-                    {
-                        availability_failure.get_or_insert(unavailable);
-                        continue;
-                    }
-                    if ok {
-                        // An initializer's own compile-time parameters rank it
-                        // exactly as a free function's do: at equal conversion
-                        // cost the shorter parameter signature wins, so
-                        // `Int8(Float64(3.9))` selects the `[other_dtype]` cast
-                        // over `[T: Intable, target_dtype]`, and a variadic
-                        // candidate loses to a fixed-arity one. The implicit
-                        // copies a place costs a `var` parameter count here too,
-                        // so `C[Int](s)` ranks as `C(s)` does; this path has no
-                        // trivially-register-passable classification, so the
-                        // binding's variadic tie-breaks stay out of it.
-                        let mut binding = ArgumentBinding::new(None);
-                        for (expression, _, convention) in &bound {
-                            binding.bind(*convention, false, expression);
-                        }
-                        let baked = baked_param_count(self.ctx, &sig.declared);
-                        let rank = overload_rank(score, sig.variadic.is_some(), baked, baked != 0)
-                            + binding.rank();
-                        matches.push(GenericConstructorMatch {
-                            rank,
-                            simd_erasures,
-                            sig: sig.clone(),
-                            tyargs,
-                            own_arguments: own.arguments,
-                            own_declared: own.declared,
-                            error,
-                            expected: expected_tys,
-                            slots: matched.slots,
-                            overflow: matched.positional_overflow,
-                            subst,
-                            pointer_origins,
-                        });
-                    }
-                }
-            }
-            let best = matches.iter().map(|candidate| candidate.rank).min();
-            if let Some(best) = best {
-                let mut best_matches = matches
-                    .into_iter()
-                    .filter(|candidate| candidate.rank == best)
-                    .collect::<Vec<_>>();
-                // The `SIMD`-pattern tie-break of `select_callable_overload`,
-                // for initializers: `Float64(2.5)` selects
-                // `__init__(out self, value: FloatLiteral)` beside
-                // `__init__[T: Floatable, //](out self: Float64, value: T)`.
-                let fewest_erasures = best_matches
+                } = resolved_use.map_err(Rejection::Arguments)?;
+                self.record_declared_attributes(span.clone(), &attributes);
+                // A refined initializer's own origin binders its
+                // explicit `T.__init__[ks]` list bound.
+                let own_origins: Vec<_> = refined_own
                     .iter()
-                    .map(|candidate| candidate.simd_erasures)
-                    .min()
-                    .unwrap_or(0);
-                best_matches.retain(|candidate| candidate.simd_erasures == fewest_erasures);
-                if best_matches.len() != 1 {
-                    return Err(TypeError::BadCall {
-                        func: name.to_string(),
-                        reason: "ambiguous overloaded constructor call".to_string(),
-                    });
-                }
-                let GenericConstructorMatch {
-                    sig,
-                    tyargs,
-                    own_arguments,
-                    own_declared,
-                    error,
-                    expected,
-                    slots,
-                    overflow,
-                    mut subst,
-                    pointer_origins,
-                    ..
-                } = best_matches.remove(0);
-                unify_through_callable_bounds(
-                    self,
-                    &DeclaredParams::new(self.ctx, &sig.declared.generator(self.ctx)),
-                    &mut subst,
-                )?;
-                self.record_variadic_construction(span, name, param_args, &tyargs);
-                // Rebuild the packed bound used during scoring: regular slots in
-                // slot order (skipping defaults), then variadic overflow. The
-                // `expected` indices address into this same layout, and each
-                // entry names its argument as the call spells it.
-                let mut bound: Vec<(&Expr, Option<ArgConvention>, String)> = slots
-                    .iter()
-                    .enumerate()
-                    .filter_map(|(index, slot)| {
-                        let (expression, argument) = match slot {
-                            ArgSlot::Positional(position) => {
-                                (&args[*position], format!("argument {}", position + 1))
-                            }
-                            ArgSlot::Keyword(position) => (
-                                &kwargs[*position].value,
-                                format!("argument '{}'", kwargs[*position].name),
-                            ),
-                            ArgSlot::Default => return None,
-                        };
-                        Some((
-                            expression,
-                            sig.conventions.get(index).copied().flatten(),
-                            argument,
-                        ))
-                    })
+                    .flat_map(|own| &own.bracket)
+                    .map(|(id, origin)| (id.clone(), *origin))
                     .collect();
-                // A forwarded pack was bound whole while scoring, its
-                // ownership checked there.
-                bound.extend(
-                    overflow
-                        .iter()
-                        .map(|position| (&args[*position], position))
-                        .filter(|(argument, _)| self.forwarded_pack(argument).is_none())
-                        .map(|(argument, position)| {
-                            (
-                                argument,
-                                sig.variadic_convention,
-                                format!("argument {}", position + 1),
-                            )
-                        }),
-                );
-                // Each argument's last inference is the contextual one against
-                // its solved parameter, so a display keeps that collection.
-                for &(index, parameter) in &expected {
-                    let Some((expression, convention, argument)) = bound.get(index) else {
-                        continue;
-                    };
-                    let actual = self.infer_with_expected(expression, parameter, true)?;
-                    if self.converts_by_origins(actual, parameter) {
-                        self.record_literal_materializations(expression, actual, parameter)?;
-                    } else if !self.record_implicit_conversion(expression, actual, parameter)? {
-                        return Err(TypeError::TypeMismatch {
-                            expected: self.spelled_type(parameter),
-                            found: actual.display(self.printer()).to_string(),
-                            context: format!("{argument} to '{name}.__init__'"),
-                        });
-                    }
-                    if let Some(ArgConvention::Var | ArgConvention::Deinit) = convention {
-                        self.check_consuming_as(
-                            expression,
-                            actual,
-                            &format!("{argument} to '{name}'"),
-                            super::traits::ConsumeKind::Forward,
-                        )?;
-                    }
-                }
-                // The template overload the source spelled.
-                self.record_at(span.clone()).overload_target = Some(selected_method_symbol(
-                    self.ctx,
+                let pointer_origins = match self.bind_constructor_origins(
                     name,
                     "__init__",
-                    &sig,
-                    self.self_instance_ty(name),
-                ));
-                self.settle_passing(span);
-                self.record_construction_instantiation(
-                    span,
-                    name,
-                    (&info.params, param_args),
-                    &sig.declared,
-                    (
-                        &tyargs
-                            .iter()
-                            .cloned()
-                            .chain(own_arguments)
-                            .collect::<Vec<_>>(),
-                        &own_declared,
-                    ),
-                );
-                // `expected` addresses the packed layout: the non-default
-                // slots in order, then the gathered arguments.
-                let expected_at = |packed: usize| {
-                    expected
-                        .iter()
-                        .find(|(index, _)| *index == packed)
-                        .map(|(_, ty)| *ty)
+                    &info.params,
+                    sig,
+                    &bound_slots,
+                    &arg_tys[..bound_slots.len()],
+                    bracket.application(&own_origins),
+                ) {
+                    Ok(bindings) => bindings,
+                    Err(error) => {
+                        origin_failure = Some(error.clone());
+                        return Err(Rejection::Arguments(error));
+                    }
                 };
-                let mut packed = 0;
-                let bound = slots
+                // The struct's binders only: the constructor's own are
+                // solved apart, against these. Each origin's `mut=`
+                // binder takes the mutability its bound origin decides.
+                let mut values = SolvedValues::of_instance(
+                    self.ctx,
+                    &DeclaredParams::new(self.ctx, &info.params.generator(self.ctx)),
+                    &tyargs,
+                );
+                values.extend(self.own_mutability_values(&info.params, &pointer_origins));
+                let solved_struct = Solutions {
+                    types: struct_binders_only(self.ctx, &subst, sig),
+                    values,
+                    origins: Vec::new(),
+                };
+                let own = match refined_own.take().map_or_else(
+                    || {
+                        let own_patterns = patterns
+                            .iter()
+                            .map(|pattern| {
+                                self.resolve_assoc_ty(
+                                    solved_struct.rebound_type(self.ctx, *pattern),
+                                )
+                            })
+                            .collect::<Vec<_>>();
+                        let (own_patterns, own_actuals) = self.reference_solve_pairs(
+                            (sig, &info.params),
+                            &bound_slots,
+                            &own_patterns,
+                            &arg_tys,
+                        );
+                        self.solve_constructor_own_params(
+                            name,
+                            sig,
+                            (&own_args, &solved_struct.types),
+                            (
+                                &bound_names,
+                                own_patterns
+                                    .into_iter()
+                                    .zip(own_actuals)
+                                    .enumerate()
+                                    .filter(|(index, _)| Some(*index) != forwarded_index)
+                                    .map(|(_, pair)| pair),
+                            ),
+                        )
+                    },
+                    Ok,
+                ) {
+                    Ok(own) => own,
+                    Err(error) => {
+                        bound_failure.get_or_insert_with(|| error.clone());
+                        return Err(Rejection::Arguments(error));
+                    }
+                };
+                // The error an initializer generic over it (`raises E`)
+                // raises at this construction, its own binders solved.
+                let error = sig
+                    .error
+                    .as_ref()
+                    .map(|error| {
+                        own.apply(
+                            self,
+                            self.resolve_assoc_ty(
+                                solved_struct
+                                    .rebound_type(self.ctx, pointer_origins.bind(self.ctx, *error)),
+                            ),
+                        )
+                    })
+                    .transpose()
+                    .map_err(Rejection::Arguments)?;
+                let (mut score, mut simd_erasures) = (0, 0);
+                let mut expected_tys = Vec::with_capacity(bound.len());
+                // The k-th argument a `*args: *Self.Ts` collector took
+                // is expected at the k-th element of the pack it solved;
+                // a regular slot's pattern expands its spreads of the
+                // solved pack. A collector over an explicitly bound pack
+                // (`Bag[Int, String](1)`) must take exactly its elements.
+                let pack_elements = bound_pack_elements(self.ctx, &info.params, &tyargs);
+                if !collector_takes_bound_pack(
+                    self.ctx,
+                    sig,
+                    pack_elements.as_ref(),
+                    matched.positional_overflow.len(),
+                ) {
+                    return Err(Rejection::Unmatched);
+                }
+                for (index, pty) in patterns
                     .iter()
                     .enumerate()
-                    .map(|(index, slot)| {
-                        if matches!(slot, ArgSlot::Default) {
-                            return sig.value_ty(self.ctx, index);
-                        }
-                        packed += 1;
-                        expected_at(packed - 1).unwrap_or_else(|| sig.value_ty(self.ctx, index))
-                    })
-                    .collect();
-                let gathered = overflow
-                    .iter()
-                    .copied()
-                    .filter(|position| self.forwarded_pack(&args[*position]).is_none())
-                    .collect::<Vec<_>>();
-                // A homogeneous collector binds every gathered argument to
-                // the one solved element.
-                let resolve = |element| Ok(expected_at(packed).unwrap_or(element));
-                let constructed =
-                    self.constructed_type(name, tyargs, &bracket, &pointer_origins)?;
-                let exclusivity = ConstructorExclusivity {
-                    callee: self.spelled_type(constructed),
-                    parameter_names: &sig.names,
-                    declared: sig
-                        .param_tys(self.ctx)
-                        .into_iter()
-                        .map(|parameter| pointer_origins.bind(self.ctx, parameter))
-                        .collect(),
-                    bound,
-                    accesses: bind_access_contract(self.ctx, &sig.accesses, &|id| {
-                        pointer_origins.bound.origins.get(&id).copied()
-                    }),
-                    gathered: self.signature_collected_arguments(&sig, &gathered, args, resolve)?,
-                };
-                self.record_constructor_call(
-                    span,
+                    .filter(|(index, _)| Some(*index) != forwarded_index)
+                {
+                    // Scored against the solved parameter, as the
+                    // commit below checks it: a display argument is that
+                    // parameter's collection.
+                    let parameter = index
+                        .checked_sub(bound_slots.len())
+                        .filter(|_| pty.is_pack_spread(self.ctx))
+                        .and_then(|position| {
+                            pack_elements
+                                .as_ref()
+                                .and_then(|(_, elements)| elements.get(position))
+                        })
+                        .map_or_else(
+                            || {
+                                let expanded =
+                                    expand_bound_pack(self.ctx, *pty, &info.params, &tyargs);
+                                own.apply(
+                                    self,
+                                    self.resolve_assoc_ty(solved_struct.rebound_type(
+                                        self.ctx,
+                                        pointer_origins.bind(self.ctx, expanded),
+                                    )),
+                                )
+                            },
+                            |element| Ok(AstType(*element)),
+                        )?;
+                    let actual = self
+                        .infer_with_expected(bound[index].0, parameter, false)
+                        .map_err(Rejection::Arguments)?;
+                    simd_erasures += usize::from(
+                        pty.type_binder(self.ctx).is_some()
+                            && actual.simd_shape(self.ctx).is_some(),
+                    );
+                    let Some(cost) =
+                        self.construction_argument_cost((actual, bound[index].0), parameter)?
+                    else {
+                        return Err(Rejection::Unmatched);
+                    };
+                    score += cost;
+                    expected_tys.push((index, parameter));
+                }
+                if let Some(unavailable) =
+                    self.unavailable_constructor(name, sig, &own.declared, &view, &tyargs)
+                {
+                    availability_failure.get_or_insert(unavailable);
+                    return Err(Rejection::Unmatched);
+                }
+                // An initializer's own compile-time parameters rank it
+                // exactly as a free function's do: at equal conversion
+                // cost the shorter parameter signature wins, so
+                // `Int8(Float64(3.9))` selects the `[other_dtype]` cast
+                // over `[T: Intable, target_dtype]`, and a variadic
+                // candidate loses to a fixed-arity one. The implicit
+                // copies a place costs a `var` parameter count here too,
+                // so `C[Int](s)` ranks as `C(s)` does; this path has no
+                // trivially-register-passable classification, so the
+                // binding's variadic tie-breaks stay out of it.
+                let mut binding = ArgumentBinding::new(None);
+                for (expression, _, convention) in &bound {
+                    binding.bind(*convention, false, expression);
+                }
+                let baked = baked_param_count(self.ctx, &sig.declared);
+                let rank = overload_rank(score, sig.variadic.is_some(), baked, baked != 0)
+                    + binding.rank();
+                Ok(GenericConstructorMatch {
+                    rank,
+                    simd_erasures,
+                    tyargs,
+                    own_arguments: own.arguments,
+                    own_declared: own.declared,
+                    error,
+                    expected: expected_tys,
+                    slots: matched.slots,
+                    overflow: matched.positional_overflow,
+                    subst,
+                    pointer_origins,
+                })
+            };
+            let selection = self.select_candidate(
+                &candidates,
+                (args, kwargs),
+                judge,
+                select_generic_constructor,
+            )?;
+            let (index, selected) = selection.map_err(|kind| {
+                constructor_miss(
                     name,
-                    (
-                        &ConstructorBinding {
-                            error,
-                            ..ConstructorBinding::of_signature(
-                                self.ctx,
-                                &sig,
-                                &slots,
-                                &overflow,
-                                exclusivity,
-                            )
-                        },
-                        Some(ConstructedInstance {
-                            instance: constructed,
-                            own: &sig.declared,
-                            own_declared: &own_declared,
-                            call_slots: None,
-                        }),
-                    ),
-                    args,
-                    kwargs,
-                )?;
-                return Ok(constructed);
+                    kind,
+                    bound_failure.or(origin_failure).as_ref(),
+                    availability_failure,
+                )
+            })?;
+            let sig = candidates[index];
+            let GenericConstructorMatch {
+                tyargs,
+                own_arguments,
+                own_declared,
+                error,
+                expected,
+                slots,
+                overflow,
+                mut subst,
+                pointer_origins,
+                ..
+            } = selected;
+            unify_through_callable_bounds(
+                self,
+                &DeclaredParams::new(self.ctx, &sig.declared.generator(self.ctx)),
+                &mut subst,
+            )?;
+            self.record_variadic_construction(span, name, param_args, &tyargs);
+            // Rebuild the packed bound used during scoring: regular slots in
+            // slot order (skipping defaults), then variadic overflow. The
+            // `expected` indices address into this same layout, and each
+            // entry names its argument as the call spells it.
+            let mut bound: Vec<(&Expr, Option<ArgConvention>, String)> = slots
+                .iter()
+                .enumerate()
+                .filter_map(|(index, slot)| {
+                    let (expression, argument) = match slot {
+                        ArgSlot::Positional(position) => {
+                            (&args[*position], format!("argument {}", position + 1))
+                        }
+                        ArgSlot::Keyword(position) => (
+                            &kwargs[*position].value,
+                            format!("argument '{}'", kwargs[*position].name),
+                        ),
+                        ArgSlot::Default => return None,
+                    };
+                    Some((
+                        expression,
+                        sig.conventions.get(index).copied().flatten(),
+                        argument,
+                    ))
+                })
+                .collect();
+            // A forwarded pack was bound whole while scoring, its
+            // ownership checked there.
+            bound.extend(
+                overflow
+                    .iter()
+                    .map(|position| (&args[*position], position))
+                    .filter(|(argument, _)| self.forwarded_pack(argument).is_none())
+                    .map(|(argument, position)| {
+                        (
+                            argument,
+                            sig.variadic_convention,
+                            format!("argument {}", position + 1),
+                        )
+                    }),
+            );
+            // Each argument's last inference is the contextual one against
+            // its solved parameter, so a display keeps that collection.
+            for &(index, parameter) in &expected {
+                let Some((expression, convention, argument)) = bound.get(index) else {
+                    continue;
+                };
+                let actual = self.infer_with_expected(expression, parameter, true)?;
+                if self.converts_by_origins(actual, parameter) {
+                    self.record_literal_materializations(expression, actual, parameter)?;
+                } else if !self.record_implicit_conversion(expression, actual, parameter)? {
+                    return Err(TypeError::TypeMismatch {
+                        expected: self.spelled_type(parameter),
+                        found: actual.display(self.printer()).to_string(),
+                        context: format!("{argument} to '{name}.__init__'"),
+                    });
+                }
+                if let Some(ArgConvention::Var | ArgConvention::Deinit) = convention {
+                    self.check_consuming_as(
+                        expression,
+                        actual,
+                        &format!("{argument} to '{name}'"),
+                        super::traits::ConsumeKind::Forward,
+                    )?;
+                }
             }
-            return Err(constructor_miss(
+            // The template overload the source spelled.
+            self.record_at(span.clone()).overload_target = Some(selected_method_symbol(
+                self.ctx,
                 name,
-                OverloadSelect::NoMatch,
-                bound_failure.or(origin_failure).as_ref(),
-                availability_failure,
+                "__init__",
+                sig,
+                self.self_instance_ty(name),
             ));
+            self.settle_passing(span);
+            self.record_construction_instantiation(
+                span,
+                name,
+                (&info.params, param_args),
+                &sig.declared,
+                (
+                    &tyargs
+                        .iter()
+                        .cloned()
+                        .chain(own_arguments)
+                        .collect::<Vec<_>>(),
+                    &own_declared,
+                ),
+            );
+            // `expected` addresses the packed layout: the non-default
+            // slots in order, then the gathered arguments.
+            let expected_at = |packed: usize| {
+                expected
+                    .iter()
+                    .find(|(index, _)| *index == packed)
+                    .map(|(_, ty)| *ty)
+            };
+            let mut packed = 0;
+            let bound = slots
+                .iter()
+                .enumerate()
+                .map(|(index, slot)| {
+                    if matches!(slot, ArgSlot::Default) {
+                        return sig.value_ty(self.ctx, index);
+                    }
+                    packed += 1;
+                    expected_at(packed - 1).unwrap_or_else(|| sig.value_ty(self.ctx, index))
+                })
+                .collect();
+            let gathered = overflow
+                .iter()
+                .copied()
+                .filter(|position| self.forwarded_pack(&args[*position]).is_none())
+                .collect::<Vec<_>>();
+            // A homogeneous collector binds every gathered argument to
+            // the one solved element.
+            let resolve = |element| Ok(expected_at(packed).unwrap_or(element));
+            let constructed = self.constructed_type(name, tyargs, &bracket, &pointer_origins)?;
+            let exclusivity = ConstructorExclusivity {
+                callee: self.spelled_type(constructed),
+                parameter_names: &sig.names,
+                declared: sig
+                    .param_tys(self.ctx)
+                    .into_iter()
+                    .map(|parameter| pointer_origins.bind(self.ctx, parameter))
+                    .collect(),
+                bound,
+                accesses: bind_access_contract(self.ctx, &sig.accesses, &|id| {
+                    pointer_origins.bound.origins.get(&id).copied()
+                }),
+                gathered: self.signature_collected_arguments(sig, &gathered, args, resolve)?,
+            };
+            self.record_constructor_call(
+                span,
+                name,
+                (
+                    &ConstructorBinding {
+                        error,
+                        ..ConstructorBinding::of_signature(
+                            self.ctx,
+                            sig,
+                            &slots,
+                            &overflow,
+                            exclusivity,
+                        )
+                    },
+                    Some(ConstructedInstance {
+                        instance: constructed,
+                        own: &sig.declared,
+                        own_declared: &own_declared,
+                        call_slots: None,
+                    }),
+                ),
+                args,
+                kwargs,
+            )?;
+            return Ok(constructed);
         }
         if info.methods.contains_key("__init__") {
             return Err(TypeError::ArityMismatch {
@@ -7592,12 +7577,13 @@ impl OwnParameters {
     }
 }
 
+/// An initializer of a parametric struct a construction may select, with
+/// what the construction solved for it.
 struct GenericConstructorMatch {
     rank: usize,
     /// How many arguments with a lane the candidate binds to a bare type
     /// parameter (`CallableOverloadMatch::simd_erasures`).
     simd_erasures: usize,
-    sig: MethodSig,
     tyargs: Vec<PayloadTyArg>,
     /// The selected `__init__`'s own compile-time parameters.
     own_arguments: Vec<PayloadTyArg>,

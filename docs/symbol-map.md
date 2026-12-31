@@ -753,7 +753,7 @@ annotation site—must be returned as diagnostics, never encoded with `expect`,
   solved at, which `infer_struct_name_call` records as the bare name's instance
   for lowering; `finish_static_call` completes every static, on both the
   parametric and the bare non-parametric path, over the signature
-  `select_method_overload_index` chose, and records its instantiation — binding `ref [Self.o]` slots
+  `select_method_overload` chose, and records its instantiation — binding `ref [Self.o]` slots
   and explicit origins through the constructor's
   `bind_constructor_origins`/`record_constructor_reference_borrows`, retaining
   `mut`/`ref` argument places and solving a reference result's origin over the
@@ -1378,10 +1378,18 @@ annotation site—must be returned as diagnostics, never encoded with `expect`,
 - `checker/probe.rs` owns `Checker::probe`: it opens a `ProbeMark` on every
   fact store `define_probe!` lists, the deletability sets, and the bound
   direct calls, and an `EmitProbe` on the emitter (`ProbeMarks`),
-  runs a speculative check, and rolls every store back. Its callers are
-  `call_inference.rs`'s loop over an overload set and `generics.rs`'s
-  overloaded callable-value branch; each re-runs the selected candidate
-  outside the probe.
+  runs a speculative check, and rolls every store back; `Checker::attempt`
+  keeps what the check wrote when it succeeds. `candidates.rs`,
+  `call_inference.rs`'s loop over an overload set, and `generics.rs`'s
+  overloaded callable-value branch re-run the selected candidate outside the
+  probe, and `indexing.rs`'s `slice_literal_binding` only asks.
+- `checker/candidates.rs` owns `Checker::select_candidate`, which selects a
+  method's or an initializer's overload: a struct's or a bound's method
+  (`method_calls/resolution.rs`), a static (`statics.rs`,
+  `type_receivers.rs`), and a construction (`declarations.rs`'s
+  `infer_construction_ranked`). The site's judge types the call at one
+  candidate and answers a `Rejection` when it does not serve. It also owns
+  `rank_candidate` and `type_shared_arguments`, which the free-call loop uses.
 - `checker/argument_memo.rs` owns `Checker::with_argument_memo`: while a
   construction's `__init__` overloads are ranked
   (`declarations.rs`'s `infer_construction_of`), `Checker::infer` types

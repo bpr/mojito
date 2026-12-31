@@ -3,9 +3,9 @@
 //! over the typed values: without it, every candidate of a construction
 //! re-types the whole argument subtree, and a nest of numeric
 //! constructions (`Int(Int(Int(1)))`) costs the candidates' count raised
-//! to its depth. A free-function overload set probes each candidate,
-//! which forgets the entries typed under it, so its nested calls are typed
-//! before the probes open (`probe_overload_candidates`).
+//! to its depth. An overload set probes each candidate, which forgets the
+//! entries typed under it, so its nested calls are typed before the probes
+//! open ([`Checker::type_shared_arguments`]).
 //! A field projection, a call, and a tuple or list display open the memo
 //! too ([`Checker::infer`]), so the operand each of their consumers asks
 //! for is typed once.
@@ -35,8 +35,9 @@ pub(super) struct ArgumentMemo {
     depth: usize,
     entries: HashMap<MemoKey, Result<AstType, TypeError>>,
     /// The keys in the order they were typed, so a probe forgets the
-    /// entries typed under it along with the facts it undoes.
-    log: Vec<MemoKey>,
+    /// entries typed under it along with the facts it undoes. A key
+    /// forgotten before then leaves its place, which a probe's mark counts.
+    log: Vec<Option<MemoKey>>,
 }
 
 impl Checker<'_> {
@@ -71,7 +72,7 @@ impl Checker<'_> {
         let typed = infer();
         let mut memo = self.argument_memo.borrow_mut();
         if memo.depth > 0 && memo.entries.insert(key.clone(), typed.clone()).is_none() {
-            memo.log.push(key);
+            memo.log.push(Some(key));
         }
         typed
     }
@@ -81,7 +82,11 @@ impl Checker<'_> {
     pub(super) fn forget_memoized(&self, span: &SourceSpan) {
         let mut memo = self.argument_memo.borrow_mut();
         memo.entries.retain(|key, _| key.span != *span);
-        memo.log.retain(|key| key.span != *span);
+        for logged in &mut memo.log {
+            if logged.as_ref().is_some_and(|key| key.span == *span) {
+                *logged = None;
+            }
+        }
     }
 
     /// The memo's position when a probe opens.
@@ -93,8 +98,7 @@ impl Checker<'_> {
     pub(super) fn roll_back_argument_memo(&self, mark: usize) {
         let mut memo = self.argument_memo.borrow_mut();
         if mark < memo.log.len() {
-            let forgotten: Vec<_> = memo.log.drain(mark..).collect();
-            for key in forgotten {
+            for key in memo.log.split_off(mark).into_iter().flatten() {
                 memo.entries.remove(&key);
             }
         }

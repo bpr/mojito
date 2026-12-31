@@ -2,6 +2,7 @@
 
 #[allow(clippy::wildcard_imports, reason = "page of one split module")]
 use super::*;
+use crate::checker::candidates::Rejection;
 use mojito_ast::lang_items::LangItem;
 use mojito_dialect::kgen::param::ParamKey;
 use mojito_dialect::kgen::param::attrs::UnknownAttr;
@@ -315,15 +316,10 @@ impl Checker<'_> {
                 object_type: receiver_spelling(),
                 method: method.to_string(),
             })?;
-        let mut matches = Vec::new();
-        // The signature behind each match (origin binding needs the declared
-        // binders) and its binding of the struct application.
-        let mut candidate_sigs: Vec<&MethodSig> = Vec::new();
-        let mut candidate_struct_args: Vec<BoundParameters> = Vec::new();
-        let mut candidate_instances: Vec<Vec<PayloadTyArg>> = Vec::new();
         let mut availability_failure = None;
-        let single_candidate = signatures.iter().filter(|sig| !sig.has_self).count() == 1;
-        for sig in signatures.iter().filter(|sig| !sig.has_self) {
+        let candidates: Vec<&MethodSig> = signatures.iter().filter(|sig| !sig.has_self).collect();
+        let single_candidate = candidates.len() == 1;
+        let judge = |sig: &MethodSig| -> Result<StaticMatch, Rejection> {
             // Solve the struct's own parameters: explicit receiver arguments
             // bind first, the remainder unifies from the argument types (`H`
             // fills from its declared default). A sole candidate propagates
@@ -343,7 +339,7 @@ impl Checker<'_> {
                 // value in it is the error, before the receiver's
                 // inference, as at the pin.
                 Err(error) if single_candidate => {
-                    return Err(
+                    return Err(Rejection::Call(
                         match self.instantiate_method_generics(
                             &format!("{sname}.{method}"),
                             sig,
@@ -358,9 +354,9 @@ impl Checker<'_> {
                             Err(dynamic @ TypeError::DynamicParameterValue) => dynamic,
                             _ => error,
                         },
-                    );
+                    ));
                 }
-                Err(_) => continue,
+                Err(error) => return Err(Rejection::Arguments(error)),
             };
             let tyargs = &bound.arguments;
             // The explicit application's origin tail binds the struct's
@@ -398,8 +394,8 @@ impl Checker<'_> {
                 None,
             ) {
                 Ok(instantiation) => instantiation,
-                Err(error) if single_candidate => return Err(error),
-                Err(_) => continue,
+                Err(error) if single_candidate => return Err(Rejection::Call(error)),
+                Err(error) => return Err(Rejection::Arguments(error)),
             };
             let references = instantiated.references(self, sig, Some((&info.params, &instance)));
             let solved = self
@@ -457,100 +453,99 @@ impl Checker<'_> {
                 {
                     availability_failure = Some(failure.reason(self.printer()));
                 }
-                continue;
+                return Err(Rejection::Unmatched);
             }
-            if let Ok(scored) =
-                self.score_method_call(sig, &params, variadic, kw_variadic, args, kwargs)
-            {
-                let expanded = super::super::generics::expand_solved_packs(
-                    self.ctx,
-                    declared_ret,
-                    &sig.declared,
-                    &method_arguments,
-                );
-                let return_type = self.close_method_values(
-                    method_subst.rebound_type(self.ctx, expanded),
-                    &call_values,
-                );
-                let error = sig.error.as_ref().map(|error| {
-                    let error = self.substitute_at(*error, info, tyargs);
-                    method_subst.rebound_type(self.ctx, error)
-                });
-                candidate_sigs.push(sig);
-                matches.push(MethodCallResolution {
-                    conversion_score: scored.rank,
-                    simd_erasures: scored.simd_erasures,
-                    slots: scored.slots,
-                    positional_overflow: scored.positional_overflow,
-                    keyword_overflow: scored.keyword_overflow,
-                    variadic_element: variadic,
-                    variadic_convention: sig.variadic_convention,
-                    variadic_name: sig.variadic_name.clone(),
-                    keyword_element: kw_variadic,
-                    conventions: sig.conventions.clone(),
-                    self_convention: sig.self_convention,
-                    return_type,
-                    result_adapter: None,
-                    raises: sig.raises,
-                    error,
-                    mutates_receiver: false,
-                    consumes_receiver: false,
-                    lowered_name: if sig.overload.is_some() {
-                        Some(self.method_symbol(sname, method, sig))
-                    } else if parameterized_syntax {
-                        Some(format!("{sname}.{method}"))
-                    } else {
-                        None
-                    },
-                    references,
-                    param_types: params,
-                    param_decls: sig.declared.clone(),
-                    instantiation,
-                    declared_instantiation,
-                    parameter_names: sig.names.clone(),
-                    view_return_interior: sig.view_return_interior.clone(),
-                    view_return: sig.view_return.clone(),
-                    declared_return: None,
-                    declared_params: sig.param_tys(self.ctx),
-                    accesses,
-                    bracket_attributes,
-                    refined_bound: None,
-                });
-                candidate_instances.push(solved.unwrap_or_else(|| {
-                    let arguments = bound.arguments.iter().cloned();
-                    self.place_struct_bracket(info, arguments, receiver, &bracket)
-                }));
-                candidate_struct_args.push(bound);
-            }
-        }
-        if matches.is_empty()
-            && let Some(message) = availability_failure
-        {
-            return Err(TypeError::BadCall {
-                func: format!("{sname}.{method}"),
-                reason: message,
+            let scored = self
+                .score_method_call(sig, &params, variadic, kw_variadic, args, kwargs)
+                .map_err(Rejection::Arguments)?;
+            let expanded = super::super::generics::expand_solved_packs(
+                self.ctx,
+                declared_ret,
+                &sig.declared,
+                &method_arguments,
+            );
+            let return_type = self
+                .close_method_values(method_subst.rebound_type(self.ctx, expanded), &call_values);
+            let error = sig.error.as_ref().map(|error| {
+                let error = self.substitute_at(*error, info, tyargs);
+                method_subst.rebound_type(self.ctx, error)
             });
-        }
-        let selected =
-            select_method_overload_index(&matches, None).map_err(|kind| TypeError::BadCall {
-                func: format!("{sname}.{method}"),
-                reason: match kind {
-                    OverloadSelect::NoMatch => "no overload matches the supplied arguments",
-                    OverloadSelect::Ambiguous => "ambiguous overloaded call",
-                }
-                .to_string(),
-            })?;
+            let resolution = MethodCallResolution {
+                conversion_score: scored.rank,
+                simd_erasures: scored.simd_erasures,
+                slots: scored.slots,
+                positional_overflow: scored.positional_overflow,
+                keyword_overflow: scored.keyword_overflow,
+                variadic_element: variadic,
+                variadic_convention: sig.variadic_convention,
+                variadic_name: sig.variadic_name.clone(),
+                keyword_element: kw_variadic,
+                conventions: sig.conventions.clone(),
+                self_convention: sig.self_convention,
+                return_type,
+                result_adapter: None,
+                raises: sig.raises,
+                error,
+                mutates_receiver: false,
+                consumes_receiver: false,
+                lowered_name: if sig.overload.is_some() {
+                    Some(self.method_symbol(sname, method, sig))
+                } else if parameterized_syntax {
+                    Some(format!("{sname}.{method}"))
+                } else {
+                    None
+                },
+                references,
+                param_types: params,
+                param_decls: sig.declared.clone(),
+                instantiation,
+                declared_instantiation,
+                parameter_names: sig.names.clone(),
+                view_return_interior: sig.view_return_interior.clone(),
+                view_return: sig.view_return.clone(),
+                declared_return: None,
+                declared_params: sig.param_tys(self.ctx),
+                accesses,
+                bracket_attributes,
+                refined_bound: None,
+            };
+            let instance = solved.unwrap_or_else(|| {
+                let arguments = bound.arguments.iter().cloned();
+                self.place_struct_bracket(info, arguments, receiver, &bracket)
+            });
+            Ok(StaticMatch {
+                resolution,
+                receiver: StaticReceiver {
+                    arguments: instance,
+                    attributes: bound.attributes,
+                },
+            })
+        };
+        let selection = self.select_candidate(&candidates, (args, kwargs), judge, |matches| {
+            select_method_overload(matches.iter().map(|found| &found.resolution), None)
+        })?;
         // The selected static's binding of the struct application is the
         // receiver's one binding, which every record below reads.
-        let bound = candidate_struct_args.swap_remove(selected);
-        let receiver_binding = StaticReceiver {
-            arguments: candidate_instances.swap_remove(selected),
-            attributes: bound.attributes,
-        };
+        let (
+            selected,
+            StaticMatch {
+                resolution,
+                receiver: receiver_binding,
+            },
+        ) = selection.map_err(|kind| TypeError::BadCall {
+            func: format!("{sname}.{method}"),
+            reason: match (kind, availability_failure) {
+                (OverloadSelect::NoMatch, Some(unavailable)) => unavailable,
+                (OverloadSelect::NoMatch, None) => {
+                    "no overload matches the supplied arguments".to_string()
+                }
+                (OverloadSelect::Ambiguous, _) => "ambiguous overloaded call".to_string(),
+            },
+        })?;
         self.finish_static_call(
             span,
             (sname, method),
-            (matches.swap_remove(selected), candidate_sigs[selected]),
+            (resolution, candidates[selected]),
             &info.params,
             &bracket.bound,
             call,
@@ -999,4 +994,11 @@ fn static_slots(
             keyword: sig.kw_variadic.is_some(),
         },
     )
+}
+
+/// A static a call may select: its resolution, and its binding of the
+/// struct application.
+struct StaticMatch {
+    resolution: MethodCallResolution,
+    receiver: StaticReceiver,
 }

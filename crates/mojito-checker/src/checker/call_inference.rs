@@ -307,35 +307,16 @@ impl Checker<'_> {
 
     /// Check every member of a free-function overload set against the
     /// call, each inside a probe: whatever a candidate records is undone,
-    /// and only the selected candidate's re-run leaves facts. The call's
-    /// nested calls and operator expressions, which type alike under every
-    /// candidate, are typed once before the probes open, keeping their
-    /// facts, as upstream emits each argument once and ranks the
-    /// candidates over the typed values; the argument memo hands each
-    /// candidate their types.
+    /// and only the selected candidate's re-run leaves facts. The arguments
+    /// that type alike under every candidate are typed once before the
+    /// probes open ([`Self::type_shared_arguments`]).
     fn probe_overload_candidates(
         &self,
         call: &OverloadCall<'_>,
         candidates: &[AstType],
         origin_signatures: &[CallableOriginSignature],
     ) -> OverloadProbes {
-        for argument in call
-            .args
-            .iter()
-            .chain(call.kwargs.iter().map(|kwarg| &kwarg.value))
-            .filter(|argument| {
-                matches!(
-                    argument.kind,
-                    ExprKind::Call { .. }
-                        | ExprKind::Invoke { .. }
-                        | ExprKind::MethodCall { .. }
-                        | ExprKind::Infix(..)
-                        | ExprKind::Prefix(..)
-                )
-            })
-        {
-            let _ = self.infer(argument);
-        }
+        self.type_shared_arguments(call.args, call.kwargs);
         let mut probes = OverloadProbes {
             matches: Vec::new(),
             availability_failures: Vec::new(),
@@ -343,11 +324,9 @@ impl Checker<'_> {
             argument_failure: None,
         };
         for (index, &candidate) in candidates.iter().enumerate() {
-            let enclosing = self.ranking_overloads.replace(true);
-            let outcome = self.probe(|| {
+            let outcome = self.rank_candidate(|| {
                 self.check_overload_candidate(call, index, candidate, origin_signatures.get(index))
             });
-            self.ranking_overloads.set(enclosing);
             match outcome {
                 CandidateOutcome::Match(found) => probes.matches.push(found),
                 CandidateOutcome::Unavailable(reason) => probes.availability_failures.push(reason),

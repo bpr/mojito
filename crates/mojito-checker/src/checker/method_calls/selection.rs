@@ -316,6 +316,14 @@ impl Checker<'_> {
                         ),
                     });
                 }
+                self.check_consuming(
+                    expression,
+                    actual,
+                    &format!(
+                        "keyword '{}' collected by method '{method}'",
+                        kwargs[position].name
+                    ),
+                )?;
             }
         }
         Ok(())
@@ -666,11 +674,6 @@ impl Checker<'_> {
                         context: "keyword variadic method argument".to_string(),
                     });
                 }
-                self.check_consuming(
-                    expression,
-                    actual,
-                    &format!("keyword '{}' collected by method", kwargs[position].name),
-                )?;
                 score += self.conversions(actual, element);
             }
             if let Some(actual) = forwarded_element

@@ -987,21 +987,12 @@ pub(super) fn owned_arguments(
         .collect()
 }
 
-pub(super) fn select_method_overload(
-    _method: &str,
-    mut matches: Vec<MethodCallResolution>,
-    receiver_transferred: Option<bool>,
-) -> Result<MethodCallResolution, OverloadSelect> {
-    select_method_overload_index(&matches, receiver_transferred)
-        .map(|index| matches.swap_remove(index))
-}
-
-/// The position in `matches` of the candidate [`select_method_overload`]
-/// selects.
-pub(super) fn select_method_overload_index(
-    matches: &[MethodCallResolution],
+/// The position among `matches` of the method overload the call selects.
+pub(super) fn select_method_overload<'a>(
+    matches: impl IntoIterator<Item = &'a MethodCallResolution>,
     receiver_transferred: Option<bool>,
 ) -> Result<usize, OverloadSelect> {
+    let matches: Vec<_> = matches.into_iter().collect();
     let best = matches
         .iter()
         .map(|candidate| candidate.conversion_score)

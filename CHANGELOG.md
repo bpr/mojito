@@ -14,6 +14,20 @@ to evolve under the `0.x` compatibility rules.
   (R3287). No behavior changes yet. The three slices R751 asked for are R3593
   to R3595.
 
+- A losing overload of a method or an initializer leaves nothing behind (R626), as
+  upstream's checked IR holds the chosen call's ops alone. Each candidate is judged
+  inside a probe, as a free function's already was, and the selected one is judged again
+  outside it. This covers a method, a call through a trait bound, a static, a subscript,
+  an operator, a construction, and a slice literal. Two results change, both to the pin's:
+
+  - a losing candidate whose parameter `{1, 2}` would build with a raising constructor no
+    longer adds that error to the enclosing `try`, which made `e` a plain `Error` and
+    refused `e.name`;
+  - an argument the selected overload cannot copy is reported as that copy, where the
+    call reported "no overload matches the supplied arguments".
+
+  The candidates' other checker state is not undone yet (R627).
+
 - A type, a trait, a generator, a function, a pointer, a stored reference, and a removed
   argument are each a constant attribute of a class of their own (R3795), under
   upstream's names: `kgen.type`, `kgen.gen`, `kgen.func_symbol`, `interp.memref`,

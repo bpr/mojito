@@ -9022,6 +9022,21 @@ fn overloaded_function_where_message_surfaces_only_for_one_compatible_candidate(
 }
 
 #[test]
+fn a_selected_method_overload_reports_its_own_failed_copy() {
+    let declared = "struct Box(Copyable):\n    var x: Int\n\n    def __init__(out self, x: Int):\n        self.x = x\n\nstruct M(Copyable):\n    def __init__(out self):\n        pass\n\n    def f(self, var a: List[Box]) -> Int:\n        return 1\n\n    def f[T: AnyType](self, a: T, *rest: Int) -> Int:\n        return 2\n\n    def g(self, var **kw: Box) -> Int:\n        return 1\n\ndef main():\n    var m = M()\n    var b = Box(3)\n";
+    for (call, context) in [
+        ("m.f([b])", "argument 1 to 'List'"),
+        ("m.g(a=b)", "keyword 'a' collected by method 'g'"),
+    ] {
+        let error = err_std(&format!("{declared}    print({call})\n")).to_string();
+        assert!(
+            error.contains("cannot be implicitly copied") && error.contains(context),
+            "{call}: {error}"
+        );
+    }
+}
+
+#[test]
 fn generic_comptime_aliases_expand_in_type_positions() {
     // Direct expansion, alias-of-alias, alias as a generic argument, and a
     // value-parameter alias whose clause validates per application.

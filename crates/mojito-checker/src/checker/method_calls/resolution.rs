@@ -3,6 +3,7 @@
 
 #[allow(clippy::wildcard_imports, reason = "page of one split module")]
 use super::*;
+use crate::checker::candidates::Rejection;
 use mojito_ast::lang_items::LangItem;
 use std::cell::Ref;
 
@@ -261,12 +262,11 @@ impl Checker<'_> {
         })?;
         let overloaded = sigs.len() > 1;
         let has_instance_candidate = sigs.iter().any(|sig| sig.has_self);
-        let mut matches = Vec::new();
-        let mut matched = Vec::new();
-        for sig in sigs
+        let candidates: Vec<&MethodSig> = sigs
             .iter()
             .filter(|sig| sig.has_self || !has_instance_candidate)
-        {
+            .collect();
+        let judge = |sig: &MethodSig| -> Result<MethodCallResolution, Rejection> {
             let at_arguments =
                 |ty: AstType| self.resolve_assoc_ty(self.substitute_at(ty, info, targs));
             let receiver_params: Vec<AstType> = (sig.param_tys(self.ctx).into_iter())
@@ -282,27 +282,17 @@ impl Checker<'_> {
             // `def[index: Int](var element: Self.Ts[index])`) is judged at
             // the receiver's elements.
             let at_receiver = self.method_decls_at_receiver(sig, info, targs);
-            let instantiate = move || {
-                self.instantiate_method_generics(
-                    &format!("{sname}.{method}"),
-                    at_receiver.as_ref().unwrap_or(sig),
-                    &receiver_params,
-                    receiver_variadic,
-                    receiver_kw_variadic,
-                    param_args,
-                    args,
-                    kwargs,
-                    Some((obj_ty, object)),
-                )
-            };
-            // Each overload's instantiation is a probe, which the selected
-            // one repeats, so a candidate's solve (a `ref self`'s borrow of
-            // the receiver) leaves no fact behind.
-            let instantiation = if overloaded {
-                self.probe(&instantiate)
-            } else {
-                instantiate()
-            };
+            let instantiation = self.instantiate_method_generics(
+                &format!("{sname}.{method}"),
+                at_receiver.as_ref().unwrap_or(sig),
+                &receiver_params,
+                receiver_variadic,
+                receiver_kw_variadic,
+                param_args,
+                args,
+                kwargs,
+                Some((obj_ty, object)),
+            );
             let instantiated = match instantiation {
                 Ok(instantiated) => instantiated,
                 // A runtime value where a subscript accessor takes a
@@ -315,7 +305,7 @@ impl Checker<'_> {
                 {
                     availability_failure
                         .get_or_insert_with(|| TypeError::DynamicParameterValue.to_string());
-                    continue;
+                    return Err(Rejection::Unmatched);
                 }
                 Err(failure) => {
                     if !overloaded
@@ -323,7 +313,7 @@ impl Checker<'_> {
                     {
                         availability_failure.get_or_insert(reason);
                     }
-                    continue;
+                    return Err(Rejection::Arguments(failure));
                 }
             };
             let references = instantiated.references(self, sig, Some((&info.params, targs)));
@@ -368,99 +358,90 @@ impl Checker<'_> {
                 {
                     *availability_failure = Some(failure.reason(self.printer()));
                 }
-                continue;
+                return Err(Rejection::Unmatched);
             }
             let close_space = |ty: AstType| {
                 let ty = self.substitute_at(ty, info, targs);
                 let ty = method_subst.rebound_type(self.ctx, ty);
                 self.close_method_values(ty, &call_values)
             };
-            if let Ok(scored) =
-                self.score_method_call(sig, &params, variadic, kw_variadic, args, kwargs)
-            {
-                let expanded = super::super::generics::expand_solved_packs(
-                    self.ctx,
-                    declared_ret,
-                    &sig.declared,
-                    &method_arguments,
-                );
-                let return_type = self.close_method_values(
-                    method_subst.rebound_type(self.ctx, expanded),
-                    &call_values,
-                );
-                let error = sig.error.as_ref().map(|error| {
-                    let error = self.substitute_at(*error, info, targs);
-                    method_subst.rebound_type(self.ctx, error)
-                });
-                matches.push(MethodCallResolution {
-                    conversion_score: scored.rank,
-                    simd_erasures: scored.simd_erasures,
-                    slots: scored.slots,
-                    positional_overflow: scored.positional_overflow,
-                    keyword_overflow: scored.keyword_overflow,
-                    variadic_element: variadic,
-                    variadic_convention: sig.variadic_convention,
-                    variadic_name: sig.variadic_name.clone(),
-                    keyword_element: kw_variadic,
-                    conventions: sig.conventions.clone(),
-                    self_convention: sig.self_convention,
-                    return_type,
-                    result_adapter: None,
-                    raises: sig.raises,
-                    error,
-                    mutates_receiver: matches!(
-                        sig.self_convention,
-                        Some(mojito_ast::ast::ArgConvention::Mut)
-                    ),
-                    consumes_receiver: matches!(
-                        sig.self_convention,
-                        Some(
-                            mojito_ast::ast::ArgConvention::Var
-                                | mojito_ast::ast::ArgConvention::Deinit
-                        )
-                    ),
-                    lowered_name: if let Some(member) = member {
-                        Some(member.to_string())
-                    } else if sig.overload.is_some() {
-                        Some(self.method_symbol(sname, method, sig))
-                    } else if parameterized_syntax {
-                        Some(format!("{sname}.{method}"))
-                    } else {
-                        None
-                    },
-                    references: references.map(&|reference| {
-                        super::super::call_inference::close_address_space(
-                            self.ctx,
-                            reference,
-                            &close_space,
-                        )
-                    }),
-                    instantiation,
-                    declared_instantiation,
-                    parameter_names: sig.names.clone(),
-                    view_return_interior: sig.view_return_interior.clone(),
-                    view_return: sig.view_return.clone(),
-                    declared_return: Some(sig.result_ty(self.ctx)),
-                    declared_params: sig.param_tys(self.ctx),
-                    accesses,
-                    bracket_attributes,
-                    refined_bound: None,
-                    param_types: params,
-                    param_decls: sig.declared.clone(),
-                });
-                matched.push(instantiate);
-            }
-        }
-        let selected = select_method_overload_index(
-            &matches,
-            Some(matches!(object.kind, ExprKind::Transfer(_))),
-        );
-        Ok(selected.map(|index| {
-            if overloaded {
-                let _ = matched.swap_remove(index)();
-            }
-            Some(matches.swap_remove(index))
-        }))
+            let scored = self
+                .score_method_call(sig, &params, variadic, kw_variadic, args, kwargs)
+                .map_err(Rejection::Arguments)?;
+            let expanded = super::super::generics::expand_solved_packs(
+                self.ctx,
+                declared_ret,
+                &sig.declared,
+                &method_arguments,
+            );
+            let return_type = self
+                .close_method_values(method_subst.rebound_type(self.ctx, expanded), &call_values);
+            let error = sig.error.as_ref().map(|error| {
+                let error = self.substitute_at(*error, info, targs);
+                method_subst.rebound_type(self.ctx, error)
+            });
+            Ok(MethodCallResolution {
+                conversion_score: scored.rank,
+                simd_erasures: scored.simd_erasures,
+                slots: scored.slots,
+                positional_overflow: scored.positional_overflow,
+                keyword_overflow: scored.keyword_overflow,
+                variadic_element: variadic,
+                variadic_convention: sig.variadic_convention,
+                variadic_name: sig.variadic_name.clone(),
+                keyword_element: kw_variadic,
+                conventions: sig.conventions.clone(),
+                self_convention: sig.self_convention,
+                return_type,
+                result_adapter: None,
+                raises: sig.raises,
+                error,
+                mutates_receiver: matches!(
+                    sig.self_convention,
+                    Some(mojito_ast::ast::ArgConvention::Mut)
+                ),
+                consumes_receiver: matches!(
+                    sig.self_convention,
+                    Some(
+                        mojito_ast::ast::ArgConvention::Var
+                            | mojito_ast::ast::ArgConvention::Deinit
+                    )
+                ),
+                lowered_name: if let Some(member) = member {
+                    Some(member.to_string())
+                } else if sig.overload.is_some() {
+                    Some(self.method_symbol(sname, method, sig))
+                } else if parameterized_syntax {
+                    Some(format!("{sname}.{method}"))
+                } else {
+                    None
+                },
+                references: references.map(&|reference| {
+                    super::super::call_inference::close_address_space(
+                        self.ctx,
+                        reference,
+                        &close_space,
+                    )
+                }),
+                instantiation,
+                declared_instantiation,
+                parameter_names: sig.names.clone(),
+                view_return_interior: sig.view_return_interior.clone(),
+                view_return: sig.view_return.clone(),
+                declared_return: Some(sig.result_ty(self.ctx)),
+                declared_params: sig.param_tys(self.ctx),
+                accesses,
+                bracket_attributes,
+                refined_bound: None,
+                param_types: params,
+                param_decls: sig.declared.clone(),
+            })
+        };
+        let transferred = Some(matches!(object.kind, ExprKind::Transfer(_)));
+        let selected = self.select_candidate(&candidates, (args, kwargs), judge, |matches| {
+            select_method_overload(matches, transferred)
+        })?;
+        Ok(selected.map(|(_, resolution)| Some(resolution)))
     }
 
     /// A bounded type parameter's (or associated type's) trait requirement,
@@ -498,9 +479,8 @@ impl Checker<'_> {
         let receiver = self.spelled_type(obj_ty);
         let receiver_origin = self.receiver_self_origin(object);
         let single_candidate = signatures.len() == 1;
-        let mut matches = Vec::new();
-        let mut requirements = Vec::new();
-        for sig in signatures {
+        let candidates: Vec<&MethodSig> = signatures.iter().collect();
+        let judge = |sig: &MethodSig| -> Result<MethodCallResolution, Rejection> {
             let at_receiver = |ty: AstType| self.substitute_self_members(ty, obj_ty);
             let receiver_params: Vec<_> = (sig.param_tys(self.ctx).into_iter())
                 .map(at_receiver)
@@ -510,7 +490,7 @@ impl Checker<'_> {
             let receiver_kw_variadic = collector(&sig.kw_variadic);
             let instantiated = match self.instantiate_method_generics(
                 &format!("{receiver}.{method}"),
-                &sig,
+                sig,
                 &receiver_params,
                 receiver_variadic,
                 receiver_kw_variadic,
@@ -522,14 +502,14 @@ impl Checker<'_> {
                 Ok(instantiated) => instantiated,
                 Err(failure) => {
                     if single_candidate
-                        && let Some(reason) = sole_candidate_failure(self.ctx, &sig, &failure)
+                        && let Some(reason) = sole_candidate_failure(self.ctx, sig, &failure)
                     {
                         availability_failure.get_or_insert(reason);
                     }
-                    continue;
+                    return Err(Rejection::Arguments(failure));
                 }
             };
-            let references = instantiated.references(self, &sig, None);
+            let references = instantiated.references(self, sig, None);
             let declared_ret =
                 instantiated.bound_result(self, at_receiver(sig.result_ty(self.ctx)));
             let MethodInstantiation {
@@ -543,11 +523,11 @@ impl Checker<'_> {
                 attributes: bracket_attributes,
                 ..
             } = instantiated;
-            let instantiation = method_instantiation_arguments(self.ctx, &sig, &method_arguments);
+            let instantiation = method_instantiation_arguments(self.ctx, sig, &method_arguments);
             let declared_instantiation =
-                method_declared_arguments(self.ctx, &sig, &method_arguments, &declared_arguments);
+                method_declared_arguments(self.ctx, sig, &method_arguments, &declared_arguments);
             if let Err(failure) = self.method_constraint_result(
-                &sig,
+                sig,
                 declared_instantiation
                     .as_deref()
                     .unwrap_or(&method_arguments),
@@ -557,18 +537,16 @@ impl Checker<'_> {
                 if single_candidate
                     && availability_failure.is_none()
                     && self
-                        .score_method_call(&sig, &params, variadic, kw_variadic, args, kwargs)
+                        .score_method_call(sig, &params, variadic, kw_variadic, args, kwargs)
                         .is_ok()
                 {
                     *availability_failure = Some(failure.reason(self.printer()));
                 }
-                continue;
+                return Err(Rejection::Unmatched);
             }
-            let Ok(scored) =
-                self.score_method_call(&sig, &params, variadic, kw_variadic, args, kwargs)
-            else {
-                continue;
-            };
+            let scored = self
+                .score_method_call(sig, &params, variadic, kw_variadic, args, kwargs)
+                .map_err(Rejection::Arguments)?;
             let return_type = self.close_method_values(
                 method_subst.rebound_type(self.ctx, declared_ret),
                 &call_values,
@@ -595,7 +573,7 @@ impl Checker<'_> {
                     &call_values,
                 )
             });
-            matches.push(MethodCallResolution {
+            Ok(MethodCallResolution {
                 conversion_score: scored.rank,
                 simd_erasures: scored.simd_erasures,
                 slots: scored.slots,
@@ -630,7 +608,7 @@ impl Checker<'_> {
                     self.ctx,
                     "__trait_dispatch",
                     method,
-                    &sig,
+                    sig,
                     None,
                 )),
                 references: references.map(&|reference| {
@@ -652,34 +630,21 @@ impl Checker<'_> {
                 accesses: AccessContract::default(),
                 bracket_attributes,
                 refined_bound: refined_bound.clone(),
-            });
-            requirements.push(sig);
-        }
-        let selected = select_method_overload(
-            method,
-            matches,
-            Some(matches!(object.kind, ExprKind::Transfer(_))),
-        );
-        if let Ok(selected) = &selected
-            && let Some(requirement) = requirements.iter().find(|sig| {
-                selected.lowered_name.as_deref()
-                    == Some(&method_lowered_name(
-                        self.ctx,
-                        "__trait_dispatch",
-                        method,
-                        sig,
-                        None,
-                    ))
             })
-        {
+        };
+        let transferred = Some(matches!(object.kind, ExprKind::Transfer(_)));
+        let selected = self.select_candidate(&candidates, (args, kwargs), judge, |matches| {
+            select_method_overload(matches, transferred)
+        })?;
+        if let Ok((index, selected)) = &selected {
             self.reject_renamed_bound_keywords(
                 &selected.slots,
                 &effective_bounds,
                 method,
-                requirement,
+                candidates[*index],
             )?;
         }
-        Ok(selected.map(Some))
+        Ok(selected.map(|(_, resolution)| Some(resolution)))
     }
 
     /// Reject a call through `bounds` binding by name a parameter of
