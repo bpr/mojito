@@ -26,6 +26,11 @@ to evolve under the `0.x` compatibility rules.
   - A program with an error in a body and one in a later signature or default reports the
     later one, where the pin reports both.
 
+- The closures of a program are lifted one body at a time (R3866), as upstream lifts a
+  closure where its declaration resolves, where the lift rewrote the whole checked
+  program. `closure_uses::ClosureLift` does it before `CheckedProgram::new`, which
+  returns no error now. No program's output changes.
+
 - The checker borrows the compile's Pliron context mutably (R3865), as building an op
   requires, where it held it shared. `checker::check_program` and
   `check_program_in` take `&mut Context`. `InstalledInterfaces` holds no context, and each

@@ -40,20 +40,22 @@ pub struct HandoffStores {
 impl HandoffStores {
     /// The checked program: the emitted nodes, each holding its facts,
     /// with the check's desugars by node, sealed into the checked tables
-    /// and declared, beside the declaration-level tables. An occurrence the
+    /// and declared, each body's closures lifted
+    /// ([`mojito_checked::closure_uses::ClosureLift`]), beside the
+    /// declaration-level tables. An occurrence the
     /// check emitted no node for is an invariant violation, the first such
     /// occurrence named.
     pub(crate) fn into_program(self, ctx: &Context) -> Result<CheckedProgram, TypeError> {
         let mut emitted = self.emitter.into_nodes();
         emitted.desugars = emitted_desugars(&emitted.index, &self.desugars);
-        let sites = DeclarationSites {
+        let mut sites = DeclarationSites {
             checked_types: self.checked_types.into_inner(),
             generic_parameters: self.generic_parameters.into_inner(),
             declaration_effects: self.declaration_effects.into_inner(),
             declaration_symbols: self.declaration_symbols,
         };
         let mut default_wrappers = self.default_wrappers;
-        let tables = mojito_checked::emitted::seal(
+        let mut tables = mojito_checked::emitted::seal(
             ctx,
             &emitted,
             &mut default_wrappers,
@@ -61,8 +63,12 @@ impl HandoffStores {
             &self.conformances,
         )
         .map_err(|unsealed| TypeError::InvariantViolation(unsealed.to_string()))?;
+        super::held(
+            mojito_checked::closure_uses::ClosureLift::new(ctx, &mut tables, &mut sites)
+                .program(&default_wrappers),
+        )?;
         let occurrences = OccurrenceIndex::recorded(&emitted);
-        super::held(CheckedProgram::new(
+        Ok(CheckedProgram::new(
             ctx,
             tables,
             sites,

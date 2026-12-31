@@ -4161,7 +4161,7 @@ fn accepts_inferred_var_of_a_closure() {
     );
 }
 
-/// The uses the check's last step recorded on the storage of each closure
+/// The uses the check recorded on the storage of each closure
 /// `name` declares outside the bundled library, in source order: its
 /// binders' names.
 fn closure_uses(source: &str, name: &str) -> Vec<Vec<String>> {

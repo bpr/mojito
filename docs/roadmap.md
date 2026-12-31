@@ -1506,19 +1506,6 @@ and the last one hands it over there.
 
 - A slice leaves the emitted module's text unchanged.
 
-- [ ] **R3866 The closures of every body are typed after the last body's check**
-
-  Slice W9.1d of `docs/pliron-backend-pivot-plan.md`. `closure_uses.rs` collects
-  what each closure uses, renames it, and types it by its storage.
-  - `collect_unit` works on one unit already. `rename_nested_references` and
-    `type_closures_by_storage` rewrite the whole program. Run all three over one
-    body.
-  - Assert that no other body names a closure by the symbol the check gave it
-    first. No known program does.
-  - Done when `CheckedProgram::new` rewrites nothing.
-  - Depends on nothing.
-  - Model: Opus, Planned.
-
 - [ ] **R3867 Every body is sealed after the last body's check**
 
   Slice W9.1e of `docs/pliron-backend-pivot-plan.md`. `emitted/seal.rs` turns
@@ -1536,7 +1523,11 @@ and the last one hands it over there.
     when its statement's root is entered. Seal the defaults before the first
     body.
   - Done when a body's nodes can be read before the next body is checked.
-  - Depends on R3866 (W9.1d).
+  - Lift a body's closures where its seal ends: `ClosureLift`
+    (`crates/mojito-checked/src/closure_uses.rs`) takes one body already, over
+    the tables and the declaration sites, which are still the checker's then.
+    `ClosureLift::program` goes.
+  - Depends on nothing.
   - Model: Opus, Planned.
 
 - [ ] **R3868 The check hands no body to the emitter**
@@ -1781,7 +1772,7 @@ its consumer converts it.
 
   Slice W9.16 of `docs/pliron-backend-pivot-plan.md`.
   - Facts: `captures`, `closure_storage`, and `comprehension_bindings`. Sites
-    also include `closure_uses.rs`, which R3866 (W9.1d) runs on one body, and
+    also include `closure_uses.rs`, whose `ClosureLift` lifts one body, and
     the emitter's `closure_analysis.rs`.
   - Done when no fact in the program is written late, and the check of R3604
     (W9.9) is an assertion.
@@ -7004,41 +6995,35 @@ Within the track, an entry Mojito runs to a wrong result, or accepts where the p
 - [ ] **R2744 A capture-free nested `def` passed as a function value to a
   compile-time call is no application**
 
-  `g[mk[dbl](4)]()` and `g[ap(dbl, 4)]()`, over a nested `def dbl` in
-  `main`, `def mk[f: def(Int) thin -> Int](x: Int) -> W`, and `def ap(f:
-  def(Int) thin -> Int, x: Int) -> Int`, fail where the pin prints `8` for
-  both. The same calls over a module `def` run.
-  - The binder form applies `mk` to the check-time symbol
-    (`mojito_symbol::symbol::nested_check_name`), which
-    `collect_closure_uses` renames to the lifted function only in a
-    body's MIR, not inside a type argument's parameter expression. The
-    elaborator then stops with "vm backend does not support the built-in
-    or callee '$nested$…'".
-  - The run-time form compiles the argument `dbl` as a local binding
+  `g[ap(dbl, 4)]()`, over a nested `def dbl` in `main` and `def ap(f:
+  def(Int) thin -> Int, x: Int) -> Int`, fails where the pin prints `8`. The
+  same call over a module `def` runs, and so does the binder form
+  `g[mk[dbl](4)]()` over `def mk[f: def(Int) thin -> Int](x: Int) -> W`.
+  - The call compiles the argument `dbl` as a local binding
     (`applied_arguments`' `compiled`), not as its symbol
     (`Checker::nested_callable_symbol`), and fails "cannot use a dynamic
     value in type parameter".
   - Upstream's nested function is a symbol attribute in the parameter
     domain, as a module function is.
-  - Probe: `target/probes/R2696/nestedbinder.mojo` and `nested.mojo`.
+  - Probe: `target/probes/R2696/nested.mojo`.
   - Found while landing R2696 (2026-11-29).
   - Depends on nothing.
   - Model: Opus, Not Planned.
 
 - [ ] **R2171 A compile-time call of a nested `def` the check cannot
-  name ahead of `collect_closure_uses` still applies a lifted thunk**
+  name ahead of its body's lift still applies a lifted thunk**
 
   The check lists a captureless nested `def` for compile-time application
   under the symbol it spells itself (`Checker::list_nested_application`),
   which it can only do where that symbol is decidable while the body is
   checked; elsewhere `first[mk()]()` denotes `$comptime$f$c<k>`, where the
   pin applies the nested function's generator.
-  - Cause: `collect_closure_uses` names a repeated spelling by its ordinal
+  - Cause: `ClosureLift` names a repeated spelling by its ordinal
     among the scope's *live* declarations (`nested_lifted_declaration_name`
     over `live_statements`), and a capture-list body's children under its
     storage method (`closure_method_name`); the check sees neither.
   - Lever: have the check record the nested symbol it applies per
-    declaration, and let `collect_closure_uses` take that name (or reject a
+    declaration, and let `ClosureLift` take that name (or reject a
     mismatch), so the two cannot drift.
   - Probe: `def dup()` declared in both arms of an `if`, each called in a
     `comptime` initializer, emits `$comptime$generic$c1`/`c2` applications.

@@ -29,6 +29,7 @@ use std::sync::Arc;
 
 mod encoding;
 mod rewrite_types;
+pub(crate) use rewrite_types::{Rewrite, RewriteTypes};
 
 /// Stable identity within one checked program. Unlike a source span this remains
 /// unique for synthesized nodes and for multiple semantic nodes at one location.
@@ -3820,8 +3821,8 @@ pub struct CheckedDef {
     pub name: String,
     /// The symbol it lowers to: signature-qualified when a module `def`'s
     /// name is overloaded; a nested `def`'s lifted name under the symbol
-    /// of the body declaring it, which the check's last step gives it
-    /// ([`CheckedProgram::collect_closure_uses`]).
+    /// of the body declaring it, which the lift of that body's closures
+    /// gives it ([`crate::closure_uses::ClosureLift`]).
     pub symbol: String,
     pub signature: CheckedSignature,
     pub params: Vec<CheckedFnParam>,
@@ -4972,8 +4973,8 @@ pub struct CheckedComprehensionBinding {
 #[derive(Debug, Clone, serde::Serialize, serde::Deserialize)]
 pub struct CheckedClosureStorage {
     /// The struct's symbol, `<lifted>$__storage` as upstream's
-    /// `ClosureEmitter` names `fn::__storage`, which the check's last step
-    /// names with its closure ([`CheckedProgram::collect_closure_uses`]).
+    /// `ClosureEmitter` names `fn::__storage`, which the closure's lift
+    /// names with it ([`crate::closure_uses::ClosureLift`]).
     pub name: String,
     pub fields: Vec<CheckedStorageField>,
     /// The captured origin each reference field's origin parameter is
@@ -4998,8 +4999,8 @@ pub struct CheckedClosureStorage {
     /// How it passes, as upstream's `emitClosure` meets its captures'
     /// passabilities, a reference capture contributing its referent's.
     pub passability: StoragePassability,
-    /// The enclosing binders its closure names, which the check's last
-    /// step records ([`CheckedProgram::collect_closure_uses`]). `None`
+    /// The enclosing binders its closure names, which the closure's lift
+    /// records ([`crate::closure_uses::ClosureLift`]). `None`
     /// where it recorded none: a closure whose fields name a binder no
     /// enclosing declaration binds, or one no lowering unit reaches, which
     /// lowering reports as a broken invariant.
@@ -6059,21 +6060,23 @@ impl CheckedProgram {
     /// The module the check sealed: its checked `tables`, already
     /// declared, beside the declaration `sites` they were sealed with, the
     /// `occurrences` lookups, and the `declarations` tables. Its types are
-    /// nodes of `ctx`. Nothing is inferred or composed again.
-    ///
-    /// # Errors
-    ///
-    /// A closure whose uses cannot be collected, which names it.
+    /// nodes of `ctx`. Nothing is inferred, composed, or rewritten: each
+    /// body's closures are lifted already
+    /// ([`crate::closure_uses::ClosureLift`]), which a debug build asserts.
     pub fn new(
         ctx: &Context,
         tables: CheckedTables,
         sites: DeclarationSites,
         occurrences: OccurrenceIndex,
         declarations: DeclarationTables,
-    ) -> Result<Self, String> {
-        let mut program = Self::assembled(tables, sites, occurrences, declarations);
-        program.collect_closure_uses(ctx)?;
-        Ok(program)
+    ) -> Self {
+        let program = Self::assembled(tables, sites, occurrences, declarations);
+        debug_assert_eq!(
+            program.unlifted_names(ctx),
+            [""; 0],
+            "no body names a closure another declares"
+        );
+        program
     }
 
     /// The program of one package unit: its checked `tables` as the
@@ -6158,21 +6161,6 @@ impl CheckedProgram {
 
     pub fn expressions(&self) -> &[CheckedExpr] {
         &self.tables.expressions
-    }
-
-    /// Point the call at node `id` at `target`, the callable its callee
-    /// selects. The check's tables must be unshared.
-    pub(crate) fn retarget_call(&mut self, id: CheckedNodeId, target: &str) {
-        let node = &mut Arc::get_mut(&mut self.tables)
-            .expect("the check's tables are unshared while it retargets a call")
-            .expressions[id.0 as usize];
-        if let Some(selected) = node.op.callee_slot() {
-            selected.get_or_insert_default().retarget(target);
-        }
-    }
-
-    pub(crate) const fn tables_mut(&mut self) -> &mut Arc<CheckedTables> {
-        &mut self.tables
     }
 
     /// The shared expression and statement tables that HIR lowering and the emitter
@@ -6284,6 +6272,55 @@ pub struct DeclarationSites {
     /// names the declaration's op by. A package unit's nodes already hold
     /// theirs, so its sites have none.
     pub declaration_symbols: HashMap<GenericSite, String>,
+}
+
+impl DeclarationSites {
+    /// Rebuild through `rewrite` every type the sites of the `def` whose
+    /// statement node is `statement` hold.
+    pub(crate) fn rewrite_function(&mut self, statement: &CheckedStmt, rewrite: &mut dyn Rewrite) {
+        let CheckedStmtOp::Def(def) = &statement.op else {
+            return;
+        };
+        let (module, declaration, syntax) =
+            (&statement.module, statement.span, statement.syntax_id);
+        let result = AnnotationSite::FunctionReturn {
+            module: module.clone(),
+            declaration,
+            syntax,
+        };
+        let params = (0..def.params.len()).flat_map(|param| {
+            [
+                AnnotationSite::FunctionParam {
+                    module: module.clone(),
+                    declaration,
+                    syntax,
+                    param,
+                },
+                AnnotationSite::FunctionParamDefault {
+                    module: module.clone(),
+                    declaration,
+                    syntax,
+                    param,
+                },
+            ]
+        });
+        if let Some(held) = self.declaration_effects.get_mut(&result) {
+            held.rewrite_types(rewrite);
+        }
+        for site in params.chain([result, AnnotationSite::of_function(statement)]) {
+            if let Some(held) = self.checked_types.get_mut(&site) {
+                held.rewrite_types(rewrite);
+            }
+        }
+        let generic = GenericSite::Function {
+            module: module.clone(),
+            declaration,
+            syntax,
+        };
+        if let Some(held) = self.generic_parameters.get_mut(&generic) {
+            held.rewrite_types(rewrite);
+        }
+    }
 }
 
 /// How a struct member's unit holds the struct it is a member of: as

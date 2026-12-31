@@ -1,15 +1,16 @@
-//! A rewrite of every type the checked program records.
+//! A rewrite of every type a checked node or declaration records.
 //!
 //! Upstream's `liftClosure` replaces each reference to a closure's nested
-//! storage struct throughout the front-end IR with one whole-IR type
-//! replacement (MLIR's `AttrTypeReplacer`). [`RewriteTypes`] is that walk
-//! over the checked tables and the program's own maps: every type, type
-//! argument, compile-time value, binder, and parameter expression they
-//! hold is rebuilt through one [`Rewrite`]. The walks destructure every
-//! field and variant, so a new one must say whether it holds a type.
+//! storage struct in the front-end IR with one type replacement (MLIR's
+//! `AttrTypeReplacer`). [`RewriteTypes`] is that walk over a checked node
+//! and a declaration's facts: every type, type argument, compile-time
+//! value, binder, and parameter expression they hold is rebuilt through one
+//! [`Rewrite`]. The walks destructure every field and variant, so a new one
+//! must say whether it holds a type. [`crate::closure_uses::ClosureLift`]
+//! applies it to the nodes and sites of one body.
 //!
 //! The program's overload and constant tables, its trait declarations, and
-//! its parameterized members are not walked: they hold declared signatures,
+//! its parameterized members have no walk: they hold declared signatures,
 //! whose types are spelled and name no closure's storage.
 
 use super::{
@@ -18,13 +19,12 @@ use super::{
     CheckedClosureStorage, CheckedClosureUses, CheckedCompareLink, CheckedComprehensionBinding,
     CheckedComprehensionClause, CheckedComprehensionUnpack, CheckedConstruction, CheckedDef,
     CheckedDefaultWrapper, CheckedExpr, CheckedField, CheckedIterationBinding, CheckedIteratorCall,
-    CheckedMethod, CheckedOp, CheckedParamArg, CheckedParameter, CheckedProgram,
-    CheckedSequenceTarget, CheckedSignature, CheckedStmt, CheckedStmtOp, CheckedStorageField,
-    CheckedStruct, CheckedSubscriptLValue, CheckedSubscriptStore, CheckedSubscriptWriteBack,
-    CheckedTables, CheckedTarget, CheckedTargetKind, CheckedTruthinessCall,
-    CheckedTupleUnpackElement, ComptimeIteration, ConformanceFacts, ConversionMaterialization,
-    DeclarationEffect, EffectFacts, FunctionReference, ImplicitConstruct, ImplicitOp,
-    IterationProtocol, MlirOpKind, ReflectedFieldStep, VariantOp,
+    CheckedMethod, CheckedOp, CheckedParamArg, CheckedParameter, CheckedSequenceTarget,
+    CheckedSignature, CheckedStmt, CheckedStmtOp, CheckedStorageField, CheckedStruct,
+    CheckedSubscriptLValue, CheckedSubscriptStore, CheckedSubscriptWriteBack, CheckedTarget,
+    CheckedTargetKind, CheckedTruthinessCall, CheckedTupleUnpackElement, ComptimeIteration,
+    ConformanceFacts, ConversionMaterialization, DeclarationEffect, EffectFacts, FunctionReference,
+    ImplicitConstruct, ImplicitOp, IterationProtocol, MlirOpKind, ReflectedFieldStep, VariantOp,
 };
 use crate::ast_type::{AstType, TableParam};
 use mojito_dialect::kgen::memory::GepIndex;
@@ -111,37 +111,6 @@ impl<R: ParameterReplacer + ?Sized> Rewrite for Replacing<'_, R> {
 /// place. A type the rewrite cannot rebuild stays as it was.
 pub trait RewriteTypes {
     fn rewrite_types(&mut self, rewrite: &mut dyn Rewrite);
-}
-
-impl CheckedProgram {
-    /// Rebuild every type the program records through `rewrite`
-    /// ([`RewriteTypes`]). The check's tables must be unshared.
-    pub(crate) fn rewrite_types(&mut self, rewrite: &mut dyn Rewrite) {
-        let Self {
-            warnings: _,
-            checked_types,
-            generic_parameters,
-            tables,
-            explicit_destroy_types: _,
-            struct_destructors: _,
-            provided_defaults: _,
-            struct_modules: _,
-            conformances,
-            declaration_effects,
-            overloads: _,
-            constants: _,
-            default_wrappers,
-            trait_members: _,
-        } = self;
-        checked_types.rewrite_types(rewrite);
-        generic_parameters.rewrite_types(rewrite);
-        std::sync::Arc::get_mut(tables)
-            .expect("the check's tables are unshared while its types are rewritten")
-            .rewrite_types(rewrite);
-        conformances.rewrite_types(rewrite);
-        declaration_effects.rewrite_types(rewrite);
-        default_wrappers.rewrite_types(rewrite);
-    }
 }
 
 impl RewriteTypes for AstType {
@@ -1308,19 +1277,6 @@ impl RewriteTypes for CheckedCapture {
             binds_reference: _,
         } = self;
         ty.rewrite_types(rewrite);
-    }
-}
-
-impl RewriteTypes for CheckedTables {
-    fn rewrite_types(&mut self, rewrite: &mut dyn Rewrite) {
-        let Self {
-            expressions,
-            statements,
-            roots: _,
-            wrapper_roots: _,
-        } = self;
-        expressions.rewrite_types(rewrite);
-        statements.rewrite_types(rewrite);
     }
 }
 

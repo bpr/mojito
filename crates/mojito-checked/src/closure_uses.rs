@@ -6,9 +6,10 @@
 //! storage struct to them, and `liftClosure` declares them as the struct's
 //! own parameters.
 //!
-//! The pass runs as the check's last step, over the checked tables
-//! ([`CheckedProgram::collect_closure_uses`]), and records its outcome on
-//! each storage ([`CheckedClosureStorage::uses`]). It names each nested
+//! [`ClosureLift`] lifts the closures of one body at a time, over the checked
+//! tables and declaration sites before a [`CheckedProgram`] holds them, and
+//! records what it collects on each storage
+//! ([`CheckedClosureStorage::uses`]). It names each nested
 //! declaration and storage struct as it goes ([`CheckedDef::symbol`],
 //! [`CheckedClosureStorage::name`]), under the symbol of the body declaring
 //! it, as upstream's front end names a lifted closure where it lifts it.
@@ -16,14 +17,16 @@
 //! renames each reference the check made to a capture-free nested body
 //! ([`mojito_symbol::symbol::nested_check_name`]) to the lifted symbol
 //! applied to the binders its lowered generator closes over, types each
-//! closure by its storage struct throughout the program, and points each
-//! call through one at the struct's `__call__`.
+//! closure by its storage struct, and points each call through one at the
+//! struct's `__call__`. Only the body declaring a closure names it, so that
+//! body's nodes and its nested `def`s' sites are all it rewrites.
 
 use crate::ast_type::{AstType, TableParams};
 use crate::checked::{
-    CheckedClosureStorage, CheckedClosureUses, CheckedDef, CheckedNodeId, CheckedOp,
-    CheckedParamArg, CheckedProgram, CheckedStmt, CheckedStmtId, CheckedStmtOp, CheckedTables,
-    ComptimeIteration, FunctionReference, GenericSite, WalkResult, Walked,
+    AnnotationSite, CheckedClosureStorage, CheckedClosureUses, CheckedDef, CheckedDefaultWrapper,
+    CheckedNodeId, CheckedOp, CheckedParamArg, CheckedProgram, CheckedStmt, CheckedStmtId,
+    CheckedStmtOp, CheckedTables, ComptimeIteration, DeclarationSites, FunctionReference,
+    GenericSite, Rewrite, RewriteTypes, WalkResult, Walked,
 };
 use crate::unit::LoweringUnit;
 use mojito_ast::call::CompileTimeParam;
@@ -198,52 +201,6 @@ impl CheckedTables {
         }
     }
 
-    /// Each call through a closure one of `storages` types, with the
-    /// `__call__` of its storage: a call naming a binding the closure
-    /// types, invoking an expression it types, or naming the `__call__`
-    /// method of an expression it types, at explicit compile-time
-    /// parameters or not. A binding's type is its statement's, and a
-    /// `def`'s is `function_ty`'s.
-    fn storage_calls(
-        &self,
-        ctx: &Context,
-        storages: &HashMap<String, LiftedStorage>,
-        function_ty: &dyn Fn(&CheckedStmt) -> Option<AstType>,
-    ) -> Vec<(CheckedNodeId, String)> {
-        let bindings: HashMap<OwnerId, AstType> = self
-            .statements
-            .iter()
-            .filter_map(|statement| {
-                let ty = statement.binding_ty.or_else(|| match statement.op {
-                    CheckedStmtOp::Def(_) => function_ty(statement),
-                    _ => None,
-                })?;
-                Some((statement.binding?, ty))
-            })
-            .collect();
-        self.expressions
-            .iter()
-            .filter_map(|node| {
-                let callee = match &node.op {
-                    CheckedOp::Call { .. } => *bindings.get(&node.binding?)?,
-                    CheckedOp::MethodCall { object, method, .. } if method == "__call__" => {
-                        self.expression(*object)?.ty?
-                    }
-                    CheckedOp::Invoke { callee, .. } => {
-                        let called = self.method_receiver(&node.op).unwrap_or(*callee);
-                        self.expression(called)?.ty?
-                    }
-                    _ => return None,
-                };
-                let name = &storages.get(&nested_storage(ctx, callee)?)?.name;
-                Some((
-                    node.id,
-                    mojito_symbol::symbol::qualified_method_symbol(name, "__call__", None),
-                ))
-            })
-            .collect()
-    }
-
     /// Find the declarations of the scope whose statement nodes are `ids`
     /// ([`Self::nested_defs`]) into `out`, and the expressions of its
     /// statements the check lifted to functions of their own into
@@ -332,204 +289,390 @@ impl CheckedTables {
     }
 }
 
-impl CheckedProgram {
-    /// Record on every closure storage of the program the enclosing binders
-    /// its closure names ([`CheckedClosureStorage::uses`]), each lowering
-    /// unit's closures over the binders in scope at its root: a function's
-    /// or trait default's own, a method's or default wrapper's struct's and
-    /// then its own, none at module scope. A closure's scope adds the
-    /// indices of the `comptime for` loops around it, and the parameters of
-    /// each declaration it is nested in.
+/// The lift of the closures of a checked module, one body at a time, as
+/// upstream's `emitClosureInstance` and `ClosureEmitter::emitClosure` lift a
+/// closure where its own declaration resolves.
+///
+/// It reads and rewrites the sealed `tables` and the `sites` they were sealed
+/// with, whose types are nodes of `ctx`.
+pub struct ClosureLift<'a> {
+    ctx: &'a Context,
+    tables: &'a mut CheckedTables,
+    sites: &'a mut DeclarationSites,
+}
+
+impl<'a> ClosureLift<'a> {
+    pub const fn new(
+        ctx: &'a Context,
+        tables: &'a mut CheckedTables,
+        sites: &'a mut DeclarationSites,
+    ) -> Self {
+        Self { ctx, tables, sites }
+    }
+
+    /// Lift the closures of every body of the tables, those of `wrappers`
+    /// and the module initializer's among them.
+    ///
+    /// # Errors
+    ///
+    /// A closure whose uses cannot be collected, which names it.
+    pub fn program(&mut self, wrappers: &[CheckedDefaultWrapper]) -> Result<(), String> {
+        for unit in self.tables.bodies(wrappers) {
+            if let Some(body) = Body::of(self.ctx, self.tables, self.sites, unit) {
+                self.body(&body)?;
+            }
+        }
+        let initializer = Body {
+            statements: self.tables.module_initializer(),
+            defaults: Vec::new(),
+            symbol: mojito_symbol::symbol::MODULE_INITIALIZER.to_string(),
+            scope: BinderScope::new(self.ctx),
+        };
+        self.body(&initializer)
+    }
+
+    /// Lift the closures `body` declares.
     ///
     /// Each nested declaration is named under the symbol of the body
-    /// declaring it ([`CheckedDef::symbol`]): the unit's root, the module
-    /// initializer at module scope, a parameter default's lifted function
-    /// for a lambda in it, the function a compile-time expression is
-    /// lifted to for a lambda in that ([`CheckedTables::lifted_function`]),
-    /// and a storage's method for a body that is one. Each reference the
-    /// check made to a capture-free nested body by its check-time symbol
-    /// becomes the lifted one ([`Self::rename_nested_references`]).
+    /// declaring it ([`CheckedDef::symbol`]): `body`'s own, a parameter
+    /// default's lifted function for a lambda in it, the function a
+    /// compile-time expression is lifted to for a lambda in that
+    /// ([`CheckedTables::lifted_function`]), and a storage's method for a
+    /// body that is one. Each closure storage records the enclosing binders
+    /// its closure names ([`CheckedClosureStorage::uses`]). A closure's scope
+    /// is `body`'s, with the indices of the `comptime for` loops around it
+    /// and the parameters of each declaration it is nested in.
     ///
-    /// The program's types are nodes of `ctx`.
-    pub(crate) fn collect_closure_uses(&mut self, ctx: &Context) -> Result<(), String> {
-        let (found, references) = {
-            let mut collector = Collector {
-                ctx,
-                tables: self.tables(),
-                found: Vec::new(),
-                references: HashMap::new(),
-            };
-            for unit in self.lowering_units(ctx) {
-                self.collect_unit(unit, &mut collector)?;
-            }
-            let toplevel = self.module_initializer();
-            collector.body(
-                &toplevel,
-                mojito_symbol::symbol::MODULE_INITIALIZER,
-                &BinderScope::new(ctx),
-                &HashMap::new(),
-            )?;
-            (collector.found, collector.references)
+    /// Then each reference to a capture-free nested body by its check-time
+    /// symbol becomes the lifted one, each closure's type becomes its storage
+    /// struct applied to its uses, and each call through a closure selects
+    /// that struct's `__call__`. A declaration no lowering reaches keeps its
+    /// check-time symbol, and a closure whose storage names no uses keeps its
+    /// type.
+    fn body(&mut self, body: &Body) -> Result<(), String> {
+        let ctx = self.ctx;
+        let mut collector = Collector {
+            ctx,
+            tables: self.tables,
+            found: Vec::new(),
+            references: HashMap::new(),
         };
-        let tables = std::sync::Arc::get_mut(self.tables_mut())
-            .expect("the check's tables are unshared while it records closure uses");
-        for (id, lifted) in found {
-            tables.set_lifted(id, lifted);
+        collector.declaration(
+            &body.statements,
+            &body.defaults,
+            &body.symbol,
+            &body.scope,
+            &HashMap::new(),
+        )?;
+        let (found, references) = (collector.found, collector.references);
+        if found.is_empty() {
+            return Ok(());
         }
-        self.rename_nested_references(ctx, references);
-        self.type_closures_by_storage(ctx);
+        let nodes = body.nodes(self.tables);
+        let closures: Vec<CheckedStmtId> = found.iter().map(|(id, _)| *id).collect();
+        for (id, lifted) in found {
+            self.tables.set_lifted(id, lifted);
+        }
+        self.rewrite(
+            &nodes,
+            &mut Replacing::new(ctx, &NestedReferences(references)),
+        );
+        let storages = self.storage_types(&closures);
+        if storages.is_empty() {
+            return Ok(());
+        }
+        for (id, target) in self.storage_calls(&nodes, &storages) {
+            let node = &mut self.tables.expressions[id.0 as usize];
+            if let Some(selected) = node.op.callee_slot() {
+                selected.get_or_insert_default().retarget(&target);
+            }
+        }
+        self.rewrite(
+            &nodes,
+            &mut Replacing::new(ctx, &ClosureStorageTypes(&storages)),
+        );
         Ok(())
     }
 
-    /// Rename each function reference naming a nested body by its
-    /// check-time symbol to the reference `references` lifts it to, as
-    /// upstream's `liftClosure` replaces every use of the nested op's
-    /// symbol. A body in code no lowering reaches keeps its check-time
-    /// symbol, as nothing lowers it.
-    fn rename_nested_references(
-        &mut self,
-        ctx: &Context,
-        references: HashMap<String, FunctionReference>,
-    ) {
-        if !references.is_empty() {
-            self.rewrite_types(&mut Replacing::new(ctx, &NestedReferences(references)));
-        }
+    /// The checked type of the `def` at `statement`.
+    fn function_type(&self, statement: &CheckedStmt) -> Option<AstType> {
+        let site = AnnotationSite::of_function(statement);
+        self.sites.checked_types.get(&site).copied()
     }
 
-    /// Type each closure by its storage struct, applied to the binders
-    /// its closure names, and point each call through one at the struct's
-    /// `__call__`, as upstream's `liftClosure` replaces every reference to
-    /// the nested storage struct by the lifted one and a call through a
-    /// value of a struct conforming to a closure trait selects its
-    /// `__call__`. A closure whose storage names no uses keeps its type.
-    fn type_closures_by_storage(&mut self, ctx: &Context) {
-        let storages = self.closure_storage_types(ctx);
-        if storages.is_empty() {
-            return;
-        }
-        let calls = self.tables().storage_calls(ctx, &storages, &|statement| {
-            self.function_type(statement).copied()
-        });
-        for (id, target) in calls {
-            self.retarget_call(id, &target);
-        }
-        self.rewrite_types(&mut Replacing::new(ctx, &ClosureStorageTypes(&storages)));
-    }
-
-    /// The storage struct of each closure whose storage names its uses,
+    /// The storage struct of each of `closures` whose storage names its uses,
     /// by the nested storage struct its checked type names.
-    fn closure_storage_types(&self, ctx: &Context) -> HashMap<String, LiftedStorage> {
-        self.tables()
-            .statements
+    fn storage_types(&self, closures: &[CheckedStmtId]) -> HashMap<String, LiftedStorage> {
+        closures
             .iter()
-            .filter_map(|statement| {
+            .filter_map(|id| {
+                let statement = self.tables.statement(*id)?;
                 let CheckedStmtOp::Def(def) = &statement.op else {
                     return None;
                 };
                 let storage = def.storage.as_ref()?;
                 let uses = storage.uses.as_ref()?;
-                let nested = nested_storage(ctx, *self.function_type(statement)?)?;
+                let nested = nested_storage(self.ctx, self.function_type(statement)?)?;
                 let lifted = LiftedStorage {
                     name: storage.name.clone(),
-                    arguments: own_arguments(ctx, uses.binders),
+                    arguments: own_arguments(self.ctx, uses.binders),
                 };
                 Some((nested, lifted))
             })
             .collect()
     }
 
-    fn collect_unit<'t>(
-        &'t self,
+    /// Each call among `nodes` through a closure one of `storages` types,
+    /// with the `__call__` of its storage: a call naming a binding the closure
+    /// types, invoking an expression it types, or naming the `__call__`
+    /// method of an expression it types, at explicit compile-time parameters
+    /// or not. A binding's type is its statement's, and a `def`'s is its
+    /// function type.
+    fn storage_calls(
+        &self,
+        nodes: &BodyNodes,
+        storages: &HashMap<String, LiftedStorage>,
+    ) -> Vec<(CheckedNodeId, String)> {
+        let (ctx, tables) = (self.ctx, &*self.tables);
+        let bindings: HashMap<OwnerId, AstType> = (nodes.statements.iter())
+            .filter_map(|id| {
+                let statement = tables.statement(*id)?;
+                let ty = statement.binding_ty.or_else(|| match statement.op {
+                    CheckedStmtOp::Def(_) => self.function_type(statement),
+                    _ => None,
+                })?;
+                Some((statement.binding?, ty))
+            })
+            .collect();
+        (nodes.expressions.iter())
+            .filter_map(|id| {
+                let node = tables.expression(*id)?;
+                let callee = match &node.op {
+                    CheckedOp::Call { .. } => *bindings.get(&node.binding?)?,
+                    CheckedOp::MethodCall { object, method, .. } if method == "__call__" => {
+                        tables.expression(*object)?.ty?
+                    }
+                    CheckedOp::Invoke { callee, .. } => {
+                        let called = tables.method_receiver(&node.op).unwrap_or(*callee);
+                        tables.expression(called)?.ty?
+                    }
+                    _ => return None,
+                };
+                let name = &storages.get(&nested_storage(ctx, callee)?)?.name;
+                Some((
+                    node.id,
+                    mojito_symbol::symbol::qualified_method_symbol(name, "__call__", None),
+                ))
+            })
+            .collect()
+    }
+
+    /// Rebuild through `rewrite` every type `nodes` hold, and every type the
+    /// sites of each `def` among them hold.
+    fn rewrite(&mut self, nodes: &BodyNodes, rewrite: &mut dyn Rewrite) {
+        for id in &nodes.expressions {
+            self.tables.expressions[id.0 as usize].rewrite_types(rewrite);
+        }
+        for id in &nodes.statements {
+            let statement = &mut self.tables.statements[id.0 as usize];
+            statement.rewrite_types(rewrite);
+            self.sites.rewrite_function(statement, rewrite);
+        }
+    }
+}
+
+impl CheckedProgram {
+    /// The names the check gave lifted closures before their lift
+    /// ([`mojito_symbol::symbol::nested_closure_storage_name`],
+    /// [`mojito_symbol::symbol::nested_check_name`]) that the program still
+    /// holds. None once each body is lifted, as only the body declaring a
+    /// closure names it. A declaration no lowering reaches is not lifted and
+    /// keeps its name.
+    pub(crate) fn unlifted_names(&self, ctx: &Context) -> Vec<String> {
+        fn read<'t, T: RewriteTypes + Clone + 't>(
+            walk: &mut dyn Rewrite,
+            held: impl IntoIterator<Item = &'t T>,
+        ) {
+            for held in held {
+                held.clone().rewrite_types(walk);
+            }
+        }
+        let met = CheckTimeNames::default();
+        let mut walk = Replacing::new(ctx, &met);
+        read(&mut walk, &self.tables().expressions);
+        read(&mut walk, &self.tables().statements);
+        read(&mut walk, self.checked_types().values());
+        read(&mut walk, self.generic_parameters().values());
+        read(&mut walk, self.declaration_effects().values());
+        read(&mut walk, self.default_wrappers());
+        read(&mut walk, [self.conformances()]);
+        let met = met.0.into_inner();
+        (self.tables().statements.iter())
+            .filter_map(|statement| match &statement.op {
+                CheckedStmtOp::Def(def) => Some((statement.syntax_id, def)),
+                _ => None,
+            })
+            .flat_map(|(syntax, def)| {
+                let storage = def.storage.as_ref();
+                let typed = storage.is_some_and(|storage| storage.uses.is_some());
+                let named = def.symbol != def.name;
+                [
+                    typed.then(|| mojito_symbol::symbol::nested_closure_storage_name(syntax)),
+                    named.then(|| mojito_symbol::symbol::nested_check_name(syntax)),
+                ]
+            })
+            .flatten()
+            .filter(|name| met.contains(name))
+            .collect()
+    }
+}
+
+/// The nodes of one body, in source preorder: its statements' and its
+/// defaults', and those of every declaration nested in them.
+struct BodyNodes {
+    expressions: Vec<CheckedNodeId>,
+    statements: Vec<CheckedStmtId>,
+}
+
+/// One body the check checked, as its lift reads it.
+struct Body {
+    statements: Vec<CheckedStmtId>,
+    /// Its declaration's parameter defaults, by parameter name.
+    defaults: Vec<(String, CheckedNodeId)>,
+    /// The symbol it lowers to, which its nested declarations are named
+    /// under.
+    symbol: String,
+    /// The binders in scope at its root: a function's own, a method's or
+    /// default wrapper's struct's and then its own, a trait default's trait's
+    /// and then its own, none at module scope.
+    scope: BinderScope,
+}
+
+impl Body {
+    /// The body of `unit`; `None` for a member the struct synthesizes, or a
+    /// unit naming no declaration of `tables`.
+    fn of(
+        ctx: &Context,
+        tables: &CheckedTables,
+        sites: &DeclarationSites,
         unit: LoweringUnit<'_>,
-        collector: &mut Collector<'t>,
-    ) -> Result<(), String> {
-        let tables = self.tables();
-        let ctx = collector.ctx;
+    ) -> Option<Self> {
         let outside = BinderScope::new(ctx);
         let in_struct = |module: &Option<String>, declaration: &str| {
-            let list = self.generic_parameters_at(&GenericSite::Struct {
+            let list = sites.generic_parameters.get(&GenericSite::Struct {
                 module: module.clone(),
                 declaration: declaration.to_string(),
             });
-            outside.with(ctx, &TableParams::of_recorded(ctx, list).list(ctx))
+            outside.with(ctx, &TableParams::of_recorded(ctx, list.copied()).list(ctx))
         };
-        match unit {
+        Some(match unit {
             LoweringUnit::Function { root } => {
-                if let Some(def) = tables.def(root) {
-                    collector.declaration(
-                        &def.body,
-                        defaults(&def.params),
-                        &def.symbol,
-                        &outside.with(ctx, &def.signature.param_list(ctx)),
-                        &HashMap::new(),
-                    )?;
+                let def = tables.def(root)?;
+                Self {
+                    statements: def.body.clone(),
+                    defaults: defaults(&def.params),
+                    symbol: def.symbol.clone(),
+                    scope: outside.with(ctx, &def.signature.param_list(ctx)),
                 }
             }
             LoweringUnit::Method { root, member, .. } => {
-                let Some(node) = tables.statement(root) else {
-                    return Ok(());
-                };
+                let node = tables.statement(root)?;
                 let CheckedStmtOp::Struct(declaration) = &node.op else {
-                    return Ok(());
+                    return None;
                 };
-                let Some(method) = declaration.methods.get(member) else {
-                    return Ok(());
-                };
-                collector.declaration(
-                    &method.body,
-                    defaults(&method.params),
-                    &method.symbol,
-                    &in_struct(&node.module, &declaration.name)
+                let method = declaration.methods.get(member)?;
+                Self {
+                    statements: method.body.clone(),
+                    defaults: defaults(&method.params),
+                    symbol: method.symbol.clone(),
+                    scope: in_struct(&node.module, &declaration.name)
                         .with(ctx, &method.signature.param_list(ctx)),
-                    &HashMap::new(),
-                )?;
+                }
             }
             LoweringUnit::TraitMember { root, member, .. } => {
-                let Some(CheckedStmtOp::Trait(declaration)) =
-                    tables.statement(root).map(|node| &node.op)
-                else {
-                    return Ok(());
+                let CheckedStmtOp::Trait(declaration) = &tables.statement(root)?.op else {
+                    return None;
                 };
-                let Some(method) = declaration.methods.get(member) else {
-                    return Ok(());
-                };
-                let body = method
-                    .default
-                    .as_ref()
-                    .map_or(&[][..], |default| &default.body[..]);
-                // A default is its trait's method, enclosed by the trait's
-                // `_Self` binder, as a struct's method is by its struct's
-                // parameters.
-                collector.declaration(
-                    body,
-                    defaults(&method.params),
-                    &method.symbol,
-                    &outside
+                let method = declaration.methods.get(member)?;
+                Self {
+                    statements: (method.default.as_ref())
+                        .map_or_default(|default| default.body.clone()),
+                    defaults: defaults(&method.params),
+                    symbol: method.symbol.clone(),
+                    // A default is its trait's method, enclosed by the
+                    // trait's `_Self` binder, as a struct's method is by its
+                    // struct's parameters.
+                    scope: outside
                         .with(ctx, &TraitDeclaration::self_list(ctx, &declaration.name))
                         .with(ctx, &method.signature.param_list(ctx)),
-                    &HashMap::new(),
-                )?;
+                }
             }
-            LoweringUnit::Wrapper { wrapper, index, .. } => collector.declaration(
-                tables.wrapper_roots(index),
-                Vec::new(),
-                &wrapper.lowered_name,
-                &in_struct(&wrapper.module, &wrapper.declaration)
+            LoweringUnit::Wrapper { wrapper, index, .. } => Self {
+                statements: tables.wrapper_roots(index).to_vec(),
+                defaults: Vec::new(),
+                symbol: wrapper.lowered_name.clone(),
+                scope: in_struct(&wrapper.module, &wrapper.declaration)
                     .with(ctx, &wrapper.signature.param_list(ctx)),
-                &HashMap::new(),
-            )?,
-            LoweringUnit::Constant { root } => collector.body(
-                &[root],
-                mojito_symbol::symbol::MODULE_INITIALIZER,
-                &outside,
-                &HashMap::new(),
-            )?,
+            },
+            LoweringUnit::Constant { root } => Self {
+                statements: vec![root],
+                defaults: Vec::new(),
+                symbol: mojito_symbol::symbol::MODULE_INITIALIZER.to_string(),
+                scope: outside,
+            },
             LoweringUnit::Destructor { .. }
             | LoweringUnit::FieldwiseConstructor { .. }
             | LoweringUnit::CopyConstructor { .. }
-            | LoweringUnit::MoveConstructor { .. } => {}
+            | LoweringUnit::MoveConstructor { .. } => return None,
+        })
+    }
+
+    /// Every node the walk reaches from it.
+    fn nodes(&self, tables: &CheckedTables) -> BodyNodes {
+        let mut nodes = BodyNodes {
+            expressions: Vec::new(),
+            statements: Vec::new(),
+        };
+        let mut visit = |walked: Walked<'_>| {
+            match walked {
+                Walked::Expression(node) => nodes.expressions.push(node.id),
+                Walked::Statement(node) => nodes.statements.push(node.id),
+            }
+            WalkResult::Advance
+        };
+        tables.walk(&self.statements, &mut visit);
+        for (_, default) in &self.defaults {
+            tables.walk_expression(*default, &mut visit);
         }
-        Ok(())
+        nodes
+    }
+}
+
+/// The names the check gave closures before their lift that a walk meets:
+/// nested storage structs' and nested bodies' symbols.
+#[derive(Default)]
+struct CheckTimeNames(RefCell<HashSet<String>>);
+
+impl ParameterReplacer for CheckTimeNames {
+    fn try_replace_type(
+        &self,
+        walk: &mut Replacing<'_, Self>,
+        ty: TypeHandle,
+    ) -> Replaced<TypeHandle> {
+        (self.0.borrow_mut()).extend(nested_storage(walk.context(), AstType(ty)));
+        Ok(None)
+    }
+
+    fn try_replace_symbol(
+        &self,
+        _walk: &mut Replacing<'_, Self>,
+        symbol: &str,
+        _arguments: &[PayloadTyArg],
+    ) -> Replaced<(String, Vec<PayloadTyArg>)> {
+        if mojito_symbol::symbol::is_nested_check_name(symbol) {
+            self.0.borrow_mut().insert(symbol.to_string());
+        }
+        Ok(None)
     }
 }
 
@@ -622,8 +765,8 @@ pub fn value_names(ctx: &Context, types: &[AstType]) -> HashSet<String> {
     names.0.into_inner()
 }
 
-/// What one [`CheckedProgram::collect_closure_uses`] found, by the
-/// statement node of each nested declaration.
+/// What the lift of one body ([`ClosureLift`]) collects, by the statement
+/// node of each nested declaration.
 struct Collector<'t> {
     ctx: &'t Context,
     tables: &'t CheckedTables,
@@ -660,7 +803,7 @@ impl Collector<'_> {
     fn declaration(
         &mut self,
         body: &[CheckedStmtId],
-        defaults: Vec<(&str, CheckedNodeId)>,
+        defaults: &[(String, CheckedNodeId)],
         symbol: &str,
         scope: &BinderScope,
         registry: &HashMap<OwnerId, AstType>,
@@ -672,7 +815,7 @@ impl Collector<'_> {
         for (parameter, default) in defaults {
             let sites = self
                 .tables
-                .lifted_lambda_defs(self.ctx, default)
+                .lifted_lambda_defs(self.ctx, *default)
                 .into_iter()
                 .map(|node| NestedDefSite {
                     node,
@@ -844,7 +987,7 @@ impl Collector<'_> {
             };
             self.declaration(
                 &def.body,
-                defaults(&def.params),
+                &defaults(&def.params),
                 &body,
                 &enclosing.with(self.ctx, &def.signature.param_list(self.ctx)),
                 &registry,
@@ -855,10 +998,10 @@ impl Collector<'_> {
 }
 
 /// The parameter defaults of `params`, by parameter name.
-fn defaults(params: &[crate::checked::CheckedFnParam]) -> Vec<(&str, CheckedNodeId)> {
+fn defaults(params: &[crate::checked::CheckedFnParam]) -> Vec<(String, CheckedNodeId)> {
     params
         .iter()
-        .filter_map(|param| Some((param.name.as_str(), param.default?)))
+        .filter_map(|param| Some((param.name.clone(), param.default?)))
         .collect()
 }
 
@@ -1200,8 +1343,7 @@ impl ParameterReplacer for ValueNames {
     }
 }
 
-/// The rewrite [`CheckedProgram::type_closures_by_storage`] applies at
-/// every type the program records: a closure's nested storage struct
+/// The rewrite a [`ClosureLift`] applies at every type its body records: a closure's nested storage struct
 /// becomes the lifted one, applied to its uses and then to the origins the
 /// occurrence applies the nested one to.
 struct ClosureStorageTypes<'a>(&'a HashMap<String, LiftedStorage>);
@@ -1223,8 +1365,7 @@ impl ParameterReplacer for ClosureStorageTypes<'_> {
     }
 }
 
-/// The rewrite [`CheckedProgram::rename_nested_references`] applies at
-/// every value the program records: a reference to a nested body by its
+/// The rewrite a [`ClosureLift`] applies at every value its body records: a reference to a nested body by its
 /// check-time symbol becomes the lifted reference, applied next to the
 /// arguments a bracket bound to the body's own binders (`inner[5]`), which
 /// follow the enclosing ones.
@@ -1255,5 +1396,98 @@ const fn lifted_application(expression: &crate::checked::CheckedExpr) -> Option<
             ..
         } => Some(value.key()),
         _ => None,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::checked::{CheckedExpr, EffectFacts, StoragePassability, ValueCategory};
+    use mojito_common::token::SyntaxId;
+
+    #[test]
+    fn a_body_naming_anothers_lifted_closure_is_found() {
+        let ctx = &Context::new();
+        let name = mojito_symbol::symbol::nested_closure_storage_name(SyntaxId(7));
+        let uses = CheckedClosureUses {
+            binders: None,
+            parameters: None,
+        };
+        assert_eq!(
+            closure_and_reader(ctx, &name, Some(uses)).unlifted_names(ctx),
+            [name.clone()]
+        );
+        assert!(
+            (closure_and_reader(ctx, &name, None).unlifted_names(ctx)).is_empty(),
+            "a closure that was not lifted keeps its name"
+        );
+    }
+
+    /// A program of a nested `def` whose storage recorded `uses`, and of an
+    /// expression typed by the storage struct `name`.
+    fn closure_and_reader(
+        ctx: &Context,
+        name: &str,
+        uses: Option<CheckedClosureUses>,
+    ) -> CheckedProgram {
+        let storage = CheckedClosureStorage {
+            name: mojito_symbol::symbol::closure_storage_name("outer$inner"),
+            fields: Vec::new(),
+            origin_arguments: Vec::new(),
+            contract: AstType::int(ctx),
+            collector: None,
+            writes: false,
+            copyable: true,
+            passability: StoragePassability::MemoryOnly,
+            uses,
+            parameters_by_address: Vec::new(),
+        };
+        let def = CheckedDef {
+            name: "inner".to_string(),
+            symbol: "outer$inner".to_string(),
+            signature: crate::checked::CheckedSignature::default(),
+            params: Vec::new(),
+            positional_only: None,
+            keyword_only: None,
+            raises: false,
+            where_clauses: Vec::new(),
+            body: Vec::new(),
+            captures: Vec::new(),
+            capture_list: true,
+            storage: Some(storage),
+            inline: mojito_dialect::declaration::InlineLevel::Automatic,
+            unavailable: false,
+        };
+        let mut tables = CheckedTables::default();
+        tables.statements.push(CheckedStmt {
+            id: CheckedStmtId(0),
+            op: CheckedStmtOp::Def(Box::new(def)),
+            span: (0, 1),
+            module: None,
+            syntax_id: SyntaxId(7),
+            binding: None,
+            binding_ty: None,
+        });
+        tables.expressions.push(CheckedExpr {
+            id: CheckedNodeId(0),
+            op: CheckedOp::Bool(true),
+            span: (2, 3),
+            source: None,
+            syntax_id: SyntaxId(8),
+            ty: Some(AstType(application(ctx, name, Vec::new()))),
+            place_ty: None,
+            binding_ty: None,
+            category: ValueCategory::Value,
+            binding: None,
+            effects: EffectFacts::default(),
+            comprehension_bindings: Vec::new(),
+        });
+        CheckedProgram::installed(
+            tables,
+            DeclarationSites::default(),
+            Default::default(),
+            Default::default(),
+            None,
+        )
     }
 }

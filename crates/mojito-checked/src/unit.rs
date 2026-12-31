@@ -224,6 +224,82 @@ impl<'a> MemberOwner<'a> {
     }
 }
 
+impl CheckedTables {
+    /// The unit of every body the check checked, `wrappers`' among them.
+    pub(crate) fn bodies<'w>(
+        &self,
+        wrappers: &'w [CheckedDefaultWrapper],
+    ) -> Vec<LoweringUnit<'w>> {
+        (self.roots().iter())
+            .flat_map(|root| self.statement_bodies(*root, wrappers))
+            .collect()
+    }
+
+    /// The units of the bodies the module's statement `root` declares: a
+    /// `def`'s, a constant's, each of a struct's methods and then its
+    /// `wrappers`, and each trait method's that has a body or a default.
+    fn statement_bodies<'w>(
+        &self,
+        root: CheckedStmtId,
+        wrappers: &'w [CheckedDefaultWrapper],
+    ) -> Vec<LoweringUnit<'w>> {
+        let Some(node) = self.statement(root) else {
+            return Vec::new();
+        };
+        match &node.op {
+            CheckedStmtOp::Def(def) if !def.unavailable => vec![LoweringUnit::Function { root }],
+            CheckedStmtOp::Struct(declaration) => {
+                let methods = (0..declaration.methods.len()).map(|index| LoweringUnit::Method {
+                    index,
+                    root,
+                    member: index,
+                });
+                let inherited = (wrappers.iter().enumerate()).filter(|(_, wrapper)| {
+                    let owner = (&wrapper.declaration, &wrapper.module);
+                    owner == (&declaration.name, &node.module)
+                });
+                let inherited = inherited.map(|(index, wrapper)| LoweringUnit::Wrapper {
+                    root,
+                    wrapper,
+                    index,
+                });
+                methods.chain(inherited).collect()
+            }
+            CheckedStmtOp::Trait(declaration) => (declaration.methods.iter().enumerate())
+                .filter(|(_, method)| {
+                    method.default.is_some()
+                        || method.params.iter().any(|param| param.default.is_some())
+                })
+                .map(|(index, _)| LoweringUnit::TraitMember {
+                    index,
+                    root,
+                    member: index,
+                })
+                .collect(),
+            CheckedStmtOp::Comptime { .. } => vec![LoweringUnit::Constant { root }],
+            _ => Vec::new(),
+        }
+    }
+
+    /// The statement nodes of the module initializer: the top-level
+    /// statements but the declarations.
+    pub fn module_initializer(&self) -> Vec<CheckedStmtId> {
+        (self.roots().iter().copied())
+            .filter(|root| {
+                self.statement(*root).is_some_and(|statement| {
+                    !matches!(
+                        statement.op,
+                        CheckedStmtOp::Def(_)
+                            | CheckedStmtOp::Struct(_)
+                            | CheckedStmtOp::Trait(_)
+                            | CheckedStmtOp::Comptime { .. }
+                    )
+                })
+            })
+            .collect()
+    }
+}
+
 impl CheckedProgram {
     /// What the emission of a body of the program reads.
     pub fn body(&self) -> CheckedBody<'_> {
@@ -326,93 +402,47 @@ impl CheckedProgram {
         let mut units = Vec::new();
         let mut constants = Vec::new();
         for root in self.tables().roots() {
-            let Some(node) = self.tables().statement(*root) else {
-                continue;
-            };
             let root = *root;
-            match &node.op {
-                CheckedStmtOp::Def(def) => {
-                    if !def.unavailable {
-                        units.push(LoweringUnit::Function { root });
-                    }
-                }
-                CheckedStmtOp::Struct(declaration) => {
-                    let name = &declaration.name;
-                    units.extend((0..declaration.methods.len()).map(|index| {
-                        LoweringUnit::Method {
-                            index,
-                            root,
-                            member: index,
-                        }
-                    }));
+            let bodies = self
+                .tables()
+                .statement_bodies(root, self.default_wrappers());
+            match self.tables().statement(root).map(|node| &node.op) {
+                Some(CheckedStmtOp::Comptime { .. }) => constants.extend(bodies),
+                Some(CheckedStmtOp::Struct(declaration)) => {
+                    units.extend(bodies);
+                    let synthesized = [
+                        (
+                            self.synthesizes_fieldwise_constructor(declaration),
+                            LoweringUnit::FieldwiseConstructor { root },
+                        ),
+                        (
+                            self.synthesizes_copy_constructor(ctx, declaration),
+                            LoweringUnit::CopyConstructor { root },
+                        ),
+                        (
+                            self.synthesizes_move_constructor(ctx, declaration),
+                            LoweringUnit::MoveConstructor { root },
+                        ),
+                        (
+                            self.synthesizes_destructor(ctx, declaration),
+                            LoweringUnit::Destructor { root },
+                        ),
+                    ];
                     units.extend(
-                        self.default_wrappers()
-                            .iter()
-                            .enumerate()
-                            .filter(|(_, wrapper)| {
-                                wrapper.declaration == *name && wrapper.module == node.module
-                            })
-                            .map(|(index, wrapper)| LoweringUnit::Wrapper {
-                                root,
-                                wrapper,
-                                index,
-                            }),
+                        (synthesized.into_iter()).filter_map(|(is, unit)| is.then_some(unit)),
                     );
-                    if self.synthesizes_fieldwise_constructor(declaration) {
-                        units.push(LoweringUnit::FieldwiseConstructor { root });
-                    }
-                    if self.synthesizes_copy_constructor(ctx, declaration) {
-                        units.push(LoweringUnit::CopyConstructor { root });
-                    }
-                    if self.synthesizes_move_constructor(ctx, declaration) {
-                        units.push(LoweringUnit::MoveConstructor { root });
-                    }
-                    if self.synthesizes_destructor(ctx, declaration) {
-                        units.push(LoweringUnit::Destructor { root });
-                    }
                 }
-                CheckedStmtOp::Trait(declaration) => units.extend(
-                    declaration
-                        .methods
-                        .iter()
-                        .enumerate()
-                        .filter(|(_, method)| {
-                            method.default.is_some()
-                                || method.params.iter().any(|param| param.default.is_some())
-                        })
-                        .map(|(index, _)| LoweringUnit::TraitMember {
-                            index,
-                            root,
-                            member: index,
-                        }),
-                ),
-                CheckedStmtOp::Comptime { .. } => constants.push(LoweringUnit::Constant { root }),
-                _ => {}
+                _ => units.extend(bodies),
             }
         }
         units.extend(constants);
         units
     }
 
-    /// The statement nodes of the module initializer: the program's
-    /// top-level statements but its declarations.
+    /// The statement nodes of the module initializer
+    /// ([`CheckedTables::module_initializer`]).
     pub fn module_initializer(&self) -> Vec<CheckedStmtId> {
-        self.tables()
-            .roots()
-            .iter()
-            .copied()
-            .filter(|root| {
-                self.tables().statement(*root).is_some_and(|statement| {
-                    !matches!(
-                        statement.op,
-                        CheckedStmtOp::Def(_)
-                            | CheckedStmtOp::Struct(_)
-                            | CheckedStmtOp::Trait(_)
-                            | CheckedStmtOp::Comptime { .. }
-                    )
-                })
-            })
-            .collect()
+        self.tables().module_initializer()
     }
 
     /// Each lowering unit's checked nodes and site facts, in

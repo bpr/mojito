@@ -1373,7 +1373,7 @@ package's checked syntax.
 | W9.1 | R3596 (landed 2026-12-31) | The emitter runs after the whole program is checked. Landed as an emitter that takes one body at a time, in any order. What was found is below, and W9.1b to W9.1f are the rest. | The emitter takes no whole `CheckedProgram`. | W7.22k, W8.8, R626 and R627 (a losing overload candidate leaves nothing behind) |
 | W9.1b | R3864 (landed 2026-12-31) | A method's or a requirement's parameter defaults are checked with its body. Landed with every default outside a body checked where its signature registers. What was found is below. | No body's check checks a parameter default. | W9.1 |
 | W9.1c | R3865 (landed 2026-12-31) | The checker borrows its context as `&Context`. Landed, with every lookup of an installed table taking the context. What was found is below. | `Checker` holds `&mut Context` and no table holds a context. | W9.1 |
-| W9.1d | R3866 | The closures of every body are typed after the last body's check. | `CheckedProgram::new` rewrites nothing. | W9.1 |
+| W9.1d | R3866 (landed 2026-12-31) | The closures of every body are typed after the last body's check. Landed as a lift of one body at a time, over the sealed tables. What was found is below. | `CheckedProgram::new` rewrites nothing. | W9.1 |
 | W9.1e | R3867 | Every body is sealed after the last body's check. | A body's nodes can be read before the next body is checked. | W9.1b, W9.1d |
 | W9.1f | R3868 | The check hands no body to the emitter. | Compiling a source program emits each body before the next is checked. | W9.1c, W9.1e |
 | W9.2 | R3597 | A straight-line statement goes through a region tree before it is emitted. | `mojito-hir` lowers none of them. | W9.1f |
@@ -3616,6 +3616,19 @@ package's checked syntax.
     the first one's own entries, as a build attaches no package.
   - Trial reborrows of the context placed where a body's check ends compile, so
     W9.1f can lend it to the emitter there.
+- What R3866 (W9.1d) found, on 2026-12-31:
+  - A body names its closures in its nodes and in the `FunctionType` site of
+    each `def` nested in it, which the emitter reads. A census of about 7,500
+    programs and the library found a closure's check-time name nowhere else, and
+    never in another body.
+  - The module initializer is a body that is no lowering unit. Its nodes are not
+    one range of numbers, so a lift takes the nodes a walk reaches.
+  - A closure in erased code is never lifted and keeps its check-time name. The
+    assertion of `CheckedProgram::new` refuses the names of lifted ones alone.
+  - The lift reads a struct's parameters and a function's type from the
+    declaration sites. W9.1e lifts while those are still the checker's.
+  - Of 7,473 programs, the 420 that nest a `def` or spell a lambda emit the same
+    module text. Neither build rewrites anything in the others.
 - Not yet known of W6 to W10, and the entry that asks:
   - how many of the 184 `record_at` calls write to a node whose check has
     ended (W9.9).

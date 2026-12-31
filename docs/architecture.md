@@ -298,8 +298,8 @@ call's fact records them as they are.
 A checked fact holds handles too: a node's type, a call's contract, a bracket
 argument (a `PayloadTyArg`), a closure's storage, and a declaration's signature,
 in `NodeFacts`, `CheckedTables`, and `DeclarationSites`. What the check hands on
-is therefore read in the context it ran in, and nowhere else. The last step of the
-check, which rewrites each type naming a closure, does so on handles
+is therefore read in the context it ran in, and nowhere else. The lift of a
+body's closures, which rewrites each type naming one, does so on handles
 (`checked/rewrite_types.rs`), and a package unit writes its types in the
 dialects' own section and reads them into its importer's context
 (`Package::unit`). A declaration's parameter list is its generator's handle
@@ -1230,9 +1230,9 @@ name_nested_callee}`). A bracket binding its own parameters read as a value
   `liftClosure` declares the struct in the front end; the emitter's
   `nested::closure_storage` lowers that declaration under the name the check
   gave it (`CheckedClosureStorage::name`), pointing a sibling's reference field
-  at its lowered storage. The check's last step names every nested declaration
-  (`CheckedDef::symbol`) under the symbol of the body declaring it: the
-  lowering unit's root, the module initializer at module scope, a default's
+  at its lowered storage. The lift of a body's closures names every
+  nested declaration (`CheckedDef::symbol`) under the symbol of the body
+  declaring it: the lowering unit's root, the module initializer at module scope, a default's
   lifted function for a lambda in it, the function a compile-time expression is
   lifted to for a lambda in that (`CheckedTables::lifted_function`), the
   storage's method for a body that is one, and an ordinal for a spelling one
@@ -1240,10 +1240,11 @@ name_nested_callee}`). A bracket binding its own parameters read as a value
   the lifted function (`CheckedTables::lifted_lambda_defs`); its owner's scope
   does not declare it. The struct's parameters are its own, declared for the
   enclosing binders the closure names, in its fields, its signature, or its
-  body, nested declarations included, which the check's last step collects over
+  body, nested declarations included, which the same lift collects over
   the checked tables, as upstream's `usesFromAbove` runs once the body is
-  emitted (`CheckedProgram::collect_closure_uses` in `mojito-checked`'s
-  `closure_uses.rs`, recorded as `CheckedClosureStorage::uses`, a
+  emitted (`ClosureLift` in `mojito-checked`'s `closure_uses.rs`, one body at a
+  time, before the `CheckedProgram` holds the tables; recorded as
+  `CheckedClosureStorage::uses`, a
   `CheckedClosureUses` of the binders, in scope order, and whether the body is
   the storage's method, which it is not when it names an enclosing callable
   binder; an enclosing origin the closure names is one of the struct's
@@ -1300,13 +1301,14 @@ name_nested_callee}`). A bracket binding its own parameters read as a value
   (`symbol::nested_closure_storage_name`), registered as a checker struct that
   conforms to the closure trait (its `callable_conformance`, which a call binds
   against and which the type prints as, through `mojito_dialect::display`)
-  and to `Copyable`/`RegisterPassable` as its captures allow, and the check's
-  last step, as `liftClosure` replaces every reference to the nested struct,
-  replaces every such type the checked program records by the lifted storage
-  struct applied to its uses, then to the origins the occurrence applies, and
-  points each call through one at the witness
-  (`CheckedProgram::type_closures_by_storage`, over the
-  `checked/rewrite_types.rs` walk). The emitter therefore lowers struct-typed
+  and to `Copyable`/`RegisterPassable` as its captures allow, and the lift of
+  the body declaring the closure, as `liftClosure` replaces every reference to
+  the nested struct, replaces every such type that body's nodes and its nested
+  `def`s' sites record by the lifted storage struct applied to its uses, then to
+  the origins the occurrence applies, and points each call through one at the
+  witness (`ClosureLift`, over the `checked/rewrite_types.rs` walk). No other
+  body names the closure, which `CheckedProgram::new` asserts in a debug build
+  (`CheckedProgram::unlifted_names`). The emitter therefore lowers struct-typed
   closure values, reading the declaration's slot as any local
   (`Emitter::named_closure`) and a call's signature from the closure trait the
   check records (`CheckedClosureStorage::contract`). A `F: def(...)` binder is
@@ -3614,14 +3616,15 @@ upstream's parser finishes the module it emitted: the check's
 `HandoffStores` (`Checker::into_handoff`) seals the emitted nodes,
 each holding its facts as one `NodeFacts` record, as an op holds its
 attributes, into the checked tables and declares them
-(`HandoffStores::into_program`, calling `emitted::seal`).
+(`HandoffStores::into_program`, calling `emitted::seal`), then lifts the
+closures of each body in turn (`closure_uses::ClosureLift`).
 `CheckedProgram::new` then takes the sealed tables beside the
 `DeclarationSites` they were sealed with (annotation types, generic
 parameters, declaration effects, declaration symbols), an
 `OccurrenceIndex` (the warnings; every other per-occurrence fact is its
 node's adjustment), and the `DeclarationTables` (the program-level tables); it
-infers and composes nothing. `CheckedProgram` holds no syntax: it is the
-checked nodes, the site facts, and the declaration-level tables. A
+infers, composes, and rewrites nothing. `CheckedProgram` holds no syntax: it is
+the checked nodes, the site facts, and the declaration-level tables. A
 declaration is its statement node, whose op names what it declares and
 which holds the binding it introduces and that binding's type, as
 upstream's symbol is its op; a `def`'s function type is its
@@ -6910,8 +6913,8 @@ applied to the binders in scope where it is declared
 (`Checker::nested_callable_symbol`, recorded when the `def` is bound), as
 upstream's symbol of `outer::inner` applied to `outer`'s parameters. The check
 names the body by a check-time symbol keyed by its declaration
-(`mojito_symbol::symbol::nested_check_name`), and the collection of closure
-uses (`CheckedProgram::collect_closure_uses`), which names every nested body,
+(`mojito_symbol::symbol::nested_check_name`), and the lift of the body
+declaring it (`ClosureLift`), which names every body nested there,
 renames each such reference to the lifted symbol applied to the binders its
 lowered generator closes over, as `liftClosure` replaces every use of the
 nested op's symbol: the enclosing binders for an ordinary body, the storage's

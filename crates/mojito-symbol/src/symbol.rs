@@ -950,7 +950,15 @@ pub fn nested_closure_storage_name(syntax: mojito_common::token::SyntaxId) -> St
 /// the nested op's own symbol until `liftClosure` renames every use.
 /// Unique within one checked program.
 pub fn nested_check_name(syntax: mojito_common::token::SyntaxId) -> String {
-    format!("$nested${}", syntax.0)
+    format!("{NESTED_CHECK_PREFIX}{}", syntax.0)
+}
+
+/// Whether `symbol` is a [`nested_check_name`].
+///
+/// The prefix starts it: a function called `nested` lifts
+/// `$comptime$nested$c0`.
+pub fn is_nested_check_name(symbol: &str) -> bool {
+    symbol.starts_with(NESTED_CHECK_PREFIX)
 }
 
 /// The method of its storage struct a closure's body is.
@@ -1134,6 +1142,9 @@ pub fn is_initializer_symbol(symbol: &str) -> bool {
 /// What precedes the element type of a `**kwargs` collector in a signature
 /// suffix.
 const KEYWORD_COLLECTOR_TAG: &str = "$kwv$";
+
+/// What starts a [`nested_check_name`].
+const NESTED_CHECK_PREFIX: &str = "$nested$";
 
 /// The suffix [`removed_argument_symbol`] spells.
 const REMOVED_ARG_SUFFIX: &str = "$REMOVED$ARG";
@@ -1322,6 +1333,8 @@ mod tests {
         assert_eq!(first, "$nested$7");
         assert_ne!(first, nested_check_name(mojito_common::token::SyntaxId(8)));
         assert!(!is_closure_storage_name(&first));
+        assert!(is_nested_check_name(&first));
+        assert!(!is_nested_check_name("$comptime$nested$c0"));
     }
 
     #[test]
