@@ -1675,14 +1675,11 @@ annotation site—must be returned as diagnostics, never encoded with `expect`,
   (`checker/emit.rs`), which holds the occurrence records on nodes,
   journals the same way (its pending records are a `FactMap`), so
   `checker/probe.rs` can undo what an overload candidate wrote.
-- Whether a value owes explicit destruction is the checker's one `traits.rs`
-  query, `destruction_verdict` (upstream's `getDestructorForType`;
-  `archetype_verdict` for an archetype, whose message `linear_trait_message` picks
-  by `trait_symbol_path`), which answers a `Linear`. Only a store that overwrites a
-  value asks (`places.rs`'s `check_overwritten_referent`, `pointer_ops.rs`'s
-  `check_stored_operand_destroyed`). Every other abandoned value is
-  `check-lifetimes`' to report (`check_lifetimes/abandoned.rs`), off the deaths and
-  faults its destructor insertion finds (`destructors::faults`). A `^` source is judged where
+- Whether a value owes explicit destruction is asked by `check-lifetimes` alone
+  (`TypeDeclInfo::destructor_for_type`, upstream's `getDestructorForType`), which
+  reports every abandoned value (`check_lifetimes/abandoned.rs`), off the deaths and
+  faults its destructor insertion finds (`destructors::faults`), a value a store
+  replaces among them. A `^` source is judged where
   the transfer is inferred by upstream's ordered `emitTransfer` rule
   (`places.rs`'s `transfer_verdict`, returning `mojito-checked`'s
   `TransferVerdict`; its rejections are `TypeError::ParameterTransfer`,

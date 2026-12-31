@@ -1114,6 +1114,7 @@ assets/ok/overloading_literal_default.mojo	-	ineligible	no-scalar-entry-shape
 assets/ok/overloading_owned_parameter.mojo	-	ineligible	no-scalar-entry-shape
 assets/ok/overloading_struct_params.mojo	-	ineligible	no-scalar-entry-shape
 assets/ok/overloading_variadic_constructor.mojo	-	ineligible	no-scalar-entry-shape
+assets/ok/overwritten_referent_proven_deinitable.mojo	-	ineligible	no-scalar-entry-shape
 assets/ok/owned_iteration_iterator_owned_type.mojo	-	ineligible	no-scalar-entry-shape
 assets/ok/owned_operand_destroyed_on_later_raise.mojo	-	ineligible	no-scalar-entry-shape
 assets/ok/owned_overload_beside_view_temporary.mojo	-	ineligible	no-scalar-entry-shape

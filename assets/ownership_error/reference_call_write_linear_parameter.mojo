@@ -1,4 +1,4 @@
-# expect: 'same(...)' abandoned without being explicitly destroyed: unhandled explicitly destroyed type 'AnyType'
+# expect: value abandoned without being explicitly destroyed: unhandled explicitly destroyed type 'AnyType'
 # Writing through a reference-returning call destroys the referent's old value,
 # which a `T` not proven `Deinitable` cannot be implicitly.
 def same[T: Copyable](ref a: T) -> ref[origin_of(a)] T:

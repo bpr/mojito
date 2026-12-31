@@ -174,7 +174,6 @@ impl Checker<'_> {
                     )));
                 }
                 self.check_register_passable_element(op, element)?;
-                self.check_stored_operand_destroyed(operands[0])?;
                 AstType::none(self.ctx)
             }
         };
@@ -248,22 +247,6 @@ impl Checker<'_> {
         Err(TypeError::BadCall {
             func: op.name().to_string(),
             reason,
-        })
-    }
-
-    /// Check that `pop.store`'s operand can be destroyed: the op copies
-    /// the operand's bits and leaves the owned operand behind, which is
-    /// destroyed after the op, so a type the body cannot implicitly destroy
-    /// is abandoned, as upstream reports it.
-    fn check_stored_operand_destroyed(&self, operand: AstType) -> Result<(), TypeError> {
-        let Some(linear) = self.destruction_verdict(operand) else {
-            return Ok(());
-        };
-        let (var, message) = ("(anonymous value)".to_string(), linear.message);
-        Err(if linear.archetype {
-            TypeError::LinearAbandoned { var, message }
-        } else {
-            TypeError::Abandoned { var, message }
         })
     }
 

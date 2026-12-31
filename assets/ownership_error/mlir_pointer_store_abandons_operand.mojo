@@ -6,7 +6,7 @@ def store[T: RegisterPassable](p: MutPointer[T, _], var value: T):
     __mlir_op.`pop.store`[
         isVolatile=False.__mlir_i1__(),
         isNonTemporal=False.__mlir_i1__(),
-    ](value^, p._mlir_value)
+    ](value^, p._get_kgen_pointer())
 
 
 def main():

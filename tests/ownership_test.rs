@@ -963,7 +963,11 @@ fn immutable_ref_arguments_are_shared_reads_at_the_call() {
 /// The value `source` abandons and why.
 fn abandoned(source: &str) -> (String, String) {
     match own_linked(source) {
-        Err(OwnershipError::Abandoned { var, message, .. }) => (var, message),
+        Err(OwnershipError::Abandoned {
+            var: Some(var),
+            message,
+            ..
+        }) => (var, message),
         other => panic!("expected an abandoned value, got {other:?}"),
     }
 }
@@ -1017,7 +1021,7 @@ fn a_value_a_raise_leaves_behind_is_abandoned_at_the_call() {
         panic!("expected an abandoned value");
     };
     assert!(
-        matches!(&error, OwnershipError::Abandoned { var, thrown: true, .. } if var == "(expression temporary)"),
+        matches!(&error, OwnershipError::Abandoned { var: Some(var), thrown: true, .. } if var == "(expression temporary)"),
         "{error:?}"
     );
     let (start, _) = error.span();

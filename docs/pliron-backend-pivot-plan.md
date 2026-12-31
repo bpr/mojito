@@ -1360,6 +1360,7 @@ package's checked syntax.
 | W8.6 | R3593 (landed 2026-12-30) | An `@explicit_destroy` value that is abandoned whole is found by an AST walk. Landed in `check-lifetimes`, which asks each death it places for a destructor. What was found is below. | `explicit_destroy.rs` no longer reports a whole value, and each fixture's diagnostic is unchanged. | W6.17 |
 | W8.7 | R3594 (landed 2026-12-30) | An `@explicit_destroy` value lost on a raise, or in part, is found by an AST walk. Landed in `check-lifetimes`, with upstream's note on a thrown error. What was found is below. | `check-lifetimes` makes every report `explicit_destroy.rs` makes. | W8.6 |
 | W8.8 | R3595 (landed 2026-12-30, with W8.7) | The spliced syntax is kept for the explicit-destruction walk alone. | Nothing walks the program between its last body's check and the handoff. | W8.4, W8.5, W8.7 |
+| W8.9 | R3844 (landed 2026-12-30) | The checker reports a value that must be explicitly destroyed where a store overwrites it. Landed in `check-lifetimes`. What was found is below. | The checker reports no abandoned value. | W8.6 |
 
 #### W9: the check emits
 
@@ -3316,8 +3317,8 @@ package's checked syntax.
   - At the pin a `comptime assert` narrows the type of a value made after it. No
     type narrows here, so the pass reads the asserts ahead of the value's first store.
     What that misses is R3845.
-  - The checker still reports two overwrites itself, through a reference and of a
-    stored operand (R3844).
+  - The checker still reported two overwrites itself, through a reference and of a
+    stored operand. R3844 moved both.
   - Checking 4,541 programs reports the same text as before, except one probe
     whose field the pin refuses too (R408).
 - What R3594 (W8.7) and R3595 (W8.8) found, on 2026-12-30:
@@ -3343,6 +3344,18 @@ package's checked syntax.
     end, and hid a hole behind an abandonment.
   - A struct's record of its fields that must be explicitly destroyed had no other
     reader, and an installed struct's obligation none. Both are gone.
+- What R3844 (W8.9) found, on 2026-12-30:
+  - The checker's report covered a store to a `ref` binding or to a call's result.
+    It missed one to a pointer's pointee, to a subscript's element, and to a
+    captured variable, which the pin refuses too. A discarded
+    `__get_address_as_owned_value(p)` was missed as well.
+  - The pass had placed every one of these deaths already, or the emitter had
+    (`mojito.pointer_destroy`, R3142). It now judges both.
+  - Upstream tracks no value for such storage, so its report names nothing. The
+    type is the reference's at the store, so an assert ahead of the store counts,
+    even one after the reference was made.
+  - Of 7,127 programs, four changed. Three are the entry's fixtures, whose text
+    changed, and the fourth stores to an element the pin refuses to index.
 - Not yet known of W6 to W10, and the entry that asks:
   - how many of the 205 `record_at` calls write to a node whose check has
     ended (W9.9).

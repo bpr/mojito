@@ -1614,9 +1614,6 @@ impl Checker<'_> {
                             }
                         }
                         let target_is_reference = reference.is_some();
-                        if target_is_reference {
-                            self.check_overwritten_referent(name, target)?;
-                        }
                         // Assigning a closure, or an aggregate storing one,
                         // could move it to an outer binding; a thin function
                         // value captures nothing. A parametric function binds
@@ -2626,10 +2623,6 @@ impl Checker<'_> {
         // keep the place's type. A width-1 SIMD target (a lane write, or
         // a scalar-alias field) additionally accepts a splatting literal.
         let target = self.check_place(place)?;
-        if let ExprKind::Call { name, .. } | ExprKind::MethodCall { method: name, .. } = &place.kind
-        {
-            self.check_overwritten_referent(&format!("{name}(...)"), target)?;
-        }
         self.record_place_write_invalidation(&place.source_span(), place);
         let reference = self.place_reference_storage(place);
         // The place's type is the assignment's expected context, so a

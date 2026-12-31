@@ -44,6 +44,7 @@ use mojito_dialect::pop::simd::{
     BitcastOp, CastOp, ExtractElementOp, InsertElementOp, ReduceAndOp, ReduceOrOp, ShuffleOp,
     SimdSelectOp, SplatOp,
 };
+use mojito_dialect::slots::STORE_OPERAND_SLOT;
 use mojito_dialect::type_facts::owns_droppable_storage;
 use mojito_dialect::types::{PayloadAddressSpace, dyn_cast, isa};
 use mojito_dialect::value::Const;
@@ -51,8 +52,6 @@ use mojito_hir::hir::HirExpr;
 
 use crate::emitter::{EmitError, Emitter};
 
-/// The slot holding a `pop.store`'s operand.
-const STORE_SLOT: &str = "$store_r";
 /// The slot holding a temporary operand of a `pop.array` op.
 const ARRAY_SLOT: &str = "$array_r";
 
@@ -419,7 +418,8 @@ impl Emitter<'_> {
             }
             (PointerOp::Store, [value, pointer]) => {
                 let (element, space) = self.pointee(ctx, *pointer)?;
-                let slot = self.temporary_operand_slot(ctx, &operands[0], *value, STORE_SLOT)?;
+                let slot =
+                    self.temporary_operand_slot(ctx, &operands[0], *value, STORE_OPERAND_SLOT)?;
                 let bits = self.slot_bits(ctx, slot, (at.0, element))?;
                 let reference = untracked(ctx, element, true, space);
                 let reference = self.converted_pointer(ctx, *pointer, (at.0, reference))?;

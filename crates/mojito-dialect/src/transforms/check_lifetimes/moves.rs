@@ -522,7 +522,7 @@ impl LifetimeScan<'_> {
 /// The name upstream's `OriginTrackable` gives an owned value.
 fn value_name(ctx: &Context, value: Value) -> &'static str {
     let Some(op) = value.defining_op() else {
-        return "(anonymous value)";
+        return OwnershipError::ANONYMOUS;
     };
     let dynamic = Operation::get_op_dyn(op, ctx);
     if op_cast::<dyn CallOpInterface>(dynamic.as_ref()).is_some() {
@@ -530,7 +530,7 @@ fn value_name(ctx: &Context, value: Value) -> &'static str {
     } else if Operation::is_op::<IfOp>(op, ctx) || Operation::is_op::<ComptimeIfOp>(op, ctx) {
         "(if result)"
     } else {
-        "(anonymous value)"
+        OwnershipError::ANONYMOUS
     }
 }
 

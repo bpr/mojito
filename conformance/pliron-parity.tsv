@@ -1115,6 +1115,7 @@ assets/ok/overloading_literal_default.mojo	main	exe-differential	sanitized
 assets/ok/overloading_owned_parameter.mojo	main	exe-differential	sanitized
 assets/ok/overloading_struct_params.mojo	main	exe-differential	sanitized
 assets/ok/overloading_variadic_constructor.mojo	main	exe-differential	sanitized
+assets/ok/overwritten_referent_proven_deinitable.mojo	main	exe-differential	sanitized
 assets/ok/owned_iteration_iterator_owned_type.mojo	main	exe-differential	sanitized
 assets/ok/owned_operand_destroyed_on_later_raise.mojo	main	exe-differential	sanitized
 assets/ok/owned_overload_beside_view_temporary.mojo	main	exe-differential	sanitized

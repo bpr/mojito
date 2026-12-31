@@ -83,17 +83,6 @@ pub(super) enum RegisterPassability {
     Excluded,
 }
 
-/// Why a value cannot be implicitly destroyed, upstream's
-/// `SpecialMemberInfo::unavailable`.
-pub(super) struct Linear {
-    /// The denying message: an archetype's first linear trait's, or the
-    /// struct's.
-    pub(super) message: String,
-    /// An archetype (a type parameter, an associated projection, an opaque
-    /// pack element): its diagnostic carries upstream's `Deinitable` note.
-    pub(super) archetype: bool,
-}
-
 /// A trait's own defaulted `comptime` requirements, each as the member a
 /// conformer that omits it declares: the requirement's annotation over the
 /// default, as upstream synthesizes the conformer's witness. A parameterized
@@ -4024,37 +4013,6 @@ impl Checker<'_> {
         self.conformance(ty, "Deinitable").is_proven()
     }
 
-    /// Why a value of `ty` the body owns cannot be implicitly destroyed
-    /// here, upstream's `getDestructorForType` answering
-    /// `unavailable(message)`; `None` when it is `Deinitable`. An archetype
-    /// of the body (one of its own type parameters, or an opaque pack
-    /// element) is judged under its refined bound, a struct instance by its
-    /// `Deinitable` condition under the scope's assumptions. The same
-    /// parameter at a concrete call site is the erased-dispatch
-    /// spelling of a solved argument, which owes nothing. An associated
-    /// projection is not asked yet (R1497).
-    pub(super) fn destruction_verdict(&self, ty: AstType) -> Option<Linear> {
-        if let Some(element) = self.opaque_element(ty) {
-            return self.archetype_verdict(element);
-        }
-        if let Some(binder) = ty.type_binder(self.ctx) {
-            return self
-                .is_own_parameter(&binder)
-                .then(|| self.archetype_verdict(ty))
-                .flatten();
-        }
-        let applied = ty.non_pointer_struct(self.ctx)?;
-        if self.is_deinitable(ty) {
-            return None;
-        }
-        let name = applied.symbol.as_str();
-        let info = self.structs.get(name)?;
-        Some(Linear {
-            message: self.linear_struct_message(name, info),
-            archetype: false,
-        })
-    }
-
     /// The message a value of the struct `name` is abandoned with: the one it
     /// declares, else [`ExplicitDestroyObligation::default_message`].
     fn linear_struct_message(&self, name: &str, info: &StructInfo) -> String {
@@ -4065,59 +4023,6 @@ impl Checker<'_> {
                 });
             ExplicitDestroyObligation::default_message(name, conditional)
         })
-    }
-
-    /// [`Self::destruction_verdict`] for an archetype: linear unless its
-    /// refined bound proves `Deinitable`, with the message of its first
-    /// linear trait ([`Self::linear_trait_message`]).
-    fn archetype_verdict(&self, ty: AstType) -> Option<Linear> {
-        if self.is_deinitable(ty) {
-            return None;
-        }
-        Some(Linear {
-            message: self.linear_trait_message(&self.refined_bound(ty).unwrap_or_default()),
-            archetype: true,
-        })
-    }
-
-    /// The message an archetype bounded by `bounds`, none of which conforms
-    /// to `Deinitable`, is abandoned with, upstream's
-    /// `getMessageIfTraitIsLinear` over the composition
-    /// `canonicalizeTraitCompositionSymbols` closes: every trait it names
-    /// with its ancestors and `AnyType`, ordered by symbol path
-    /// ([`Self::trait_symbol_path`]), whose first trait's message it is.
-    pub(super) fn linear_trait_message(&self, bounds: &[String]) -> String {
-        let mut closure: Vec<String> = Vec::new();
-        let mut pending: Vec<String> = bounds
-            .iter()
-            .filter(|bound| *bound != TYPE_OF_ALL_TYPES)
-            .cloned()
-            .collect();
-        if !pending.is_empty() || bounds.is_empty() {
-            pending.push("AnyType".to_string());
-        }
-        while let Some(name) = pending.pop() {
-            if closure.contains(&name) {
-                continue;
-            }
-            match self.traits.get(&name) {
-                Some(info) => pending.extend(info.refines.iter().cloned()),
-                None => pending.extend(
-                    lifecycle_trait_parent(&name)
-                        .into_iter()
-                        .map(str::to_string),
-                ),
-            }
-            closure.push(name);
-        }
-        closure
-            .into_iter()
-            .map(|name| (self.trait_symbol_path(&name), name))
-            .min()
-            .map_or_else(
-                || "type conforms to no traits".to_string(),
-                |(_, name)| TraitDeclaration::linear_message(&name),
-            )
     }
 
     /// The fully qualified symbol path of the trait `name`, upstream's sort
@@ -5007,16 +4912,6 @@ pub(super) fn refines_trait(
         candidate,
         required,
     )
-}
-
-/// The parent upstream's `std.traits` declares for the compiler-known
-/// lifecycle trait `name`.
-fn lifecycle_trait_parent(name: &str) -> Option<&'static str> {
-    match name {
-        "ImplicitlyCopyable" => Some("Copyable"),
-        "Copyable" => Some("Movable"),
-        _ => None,
-    }
 }
 
 /// The symbol path of the trait `name` in the module of the path `module`: the

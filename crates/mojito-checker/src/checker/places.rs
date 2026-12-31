@@ -3,7 +3,6 @@
 #[allow(clippy::wildcard_imports, reason = "page of one split module")]
 use super::*;
 use mojito_checked::checked::TransferVerdict;
-use mojito_dialect::kgen::param::PayloadBinder;
 use mojito_dialect::lit::origin::union;
 use mojito_dialect::type_facts::same_space;
 
@@ -321,26 +320,6 @@ impl Checker<'_> {
             }]);
     }
 
-    /// Reject a write through a reference (`ref r = x; r = v`, or
-    /// `same(x) = v` through a reference-returning call) over a referent the
-    /// body cannot implicitly destroy: the overwritten value is abandoned, as
-    /// upstream. `target` names the written place in the diagnostic.
-    pub(super) fn check_overwritten_referent(
-        &self,
-        target: &str,
-        referent: AstType,
-    ) -> Result<(), TypeError> {
-        let Some(linear) = self.destruction_verdict(referent) else {
-            return Ok(());
-        };
-        let (var, message) = (target.to_string(), linear.message);
-        Err(if linear.archetype {
-            TypeError::LinearAbandoned { var, message }
-        } else {
-            TypeError::Abandoned { var, message }
-        })
-    }
-
     /// How `source^` transfers, by upstream's one ordered rule
     /// (`UnaryOpNode::emitTransfer`): a compile-time binding, or a field
     /// chain off one, is a parameter expression and is rejected; an owned
@@ -449,18 +428,6 @@ impl Checker<'_> {
                         && (self.local_comptime_parameters[0].contains_key(root)
                             || self.installs(interface::Table::ComptimeParameters, root)
                             || self.module_values.contains_key(root))))
-        })
-    }
-
-    /// Whether `binder` is one of the enclosing declarations' own type
-    /// parameters. The same parameter at a concrete call site is the
-    /// erased-dispatch spelling of a solved argument instead.
-    pub(super) fn is_own_parameter(&self, binder: &PayloadBinder) -> bool {
-        self.param_scopes.borrow().types.iter().any(|scope| {
-            scope
-                .values()
-                .filter_map(|declared| declared.type_binder(self.ctx))
-                .any(|own| (&own.owner, own.slot) == (&binder.owner, binder.slot))
         })
     }
 

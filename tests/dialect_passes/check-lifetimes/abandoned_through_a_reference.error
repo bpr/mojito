@@ -1,0 +1,2 @@
+[fused<mojito.span <375, 377, Some(1)>>["abandoned_through_a_reference.mojo": line: 16, column: 9]] Compilation error: invalid input program.
+value abandoned without being explicitly destroyed: close it

@@ -82,11 +82,11 @@ That observation shapes the plan below:
 
 The plan is segmented around the exact boundary in [road-ahead.md](road-ahead.md):
 **Pliron bytecode**, which gates `waist-w5`, `waist-w9c`, `waist-w10a`,
-`waist-w10b`, and W10.12. Mojito is currently on `waist-w8`.
+`waist-w10b`, and W10.12. Mojito is currently on `waist-w7d`.
 
 ```text
 Horizon 1 (Now — `docs/road-ahead.md` pre-bytecode block)
-  waist-w8 (in progress) -> waist-w7d -> waist-w9a -> waist-w9b
+  waist-w8 (landed) -> waist-w7d (next) -> waist-w9a -> waist-w9b
         |
         v
 Horizon 2 (Post-W9b — while waiting on Pliron bytecode for w5/w9c/w10)
@@ -109,7 +109,7 @@ Horizon 3 (Long-Range — `docs/road-ahead.md` post-bytecode block)
 Per [road-ahead.md](road-ahead.md), the tracks runnable before a Pliron release
 carries bytecode are:
 
-1. **`waist-w8`** *(landed but for R3844)* — Bodies are final when checking ends:
+1. **`waist-w8`** *(landed)* — Bodies are final when checking ends:
    - `crates/mojito-checker/src/explicit_destroy.rs` (**1.6k lines**), the
      passes that completed facts after the check, multi-round checking, and the
      body-inferred callee loan/effect replay are gone.

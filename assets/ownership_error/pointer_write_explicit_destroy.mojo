@@ -1,6 +1,6 @@
-# expect: 'r' abandoned without being explicitly destroyed: call close()
-# Writing through a `ref` binding destroys the referent's old value, which an
-# `@explicit_destroy` type forbids.
+# expect: value abandoned without being explicitly destroyed: call close()
+# Assigning a pointer's pointee destroys the value it replaces, which a type
+# that is not `Deinitable` forbids.
 @explicit_destroy("call close()")
 struct Res(Movable, Deinitable where False):
     var v: Int
@@ -14,6 +14,6 @@ struct Res(Movable, Deinitable where False):
 
 def main():
     var a = Res(1)
-    ref r = a
-    r = Res(2)
+    var p = Pointer(to=a)
+    p[] = Res(2)
     a^.close()

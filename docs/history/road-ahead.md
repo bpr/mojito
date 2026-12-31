@@ -2,6 +2,9 @@
 
 Moved here from `docs/road-ahead.md`, newest first.
 
+- **W8** (`waist-w8`): a body is checked once and is then final, and
+  `check-lifetimes` finds every value that must be explicitly destroyed and is
+  not. Landed 2026-12-30.
 - **W7, origins and parameters** (`waist-w7c`): an origin and an expression over
   parameters are attribute classes, as upstream's are. Landed 2026-12-30.
 - **W7, first parts** (`waist-w7a`, `waist-w7b`, `waist-w7b2`): the checker

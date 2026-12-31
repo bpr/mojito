@@ -23,6 +23,10 @@ use crate::call_contract::CalleeSignature;
 /// elision forwards or lends the source's storage instead.
 pub const CALL_RESULT_SLOT: &str = "$call_result_tmp_r";
 
+/// The prefix of the slot holding a `pop.store`'s operand (`$store_r<N>`),
+/// whose bits the op copies and which dies after it.
+pub const STORE_OPERAND_SLOT: &str = "$store_r";
+
 /// The prefix of a call's reference-result slot (`$call_ref_r<N>`).
 ///
 /// The `!lit.ref` a `ref`-returning call yields is stored there, named

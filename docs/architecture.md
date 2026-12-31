@@ -7390,8 +7390,8 @@ half alone, on a package body checked before.
 
 The insertion is where an abandoned value is found, as upstream's
 `emitDestructorCall` finds it (R3593). Once each death is placed, and before
-copy elision, the pass asks of each `mojito.destroy` and `mojito.drop_reg`
-whether the dying type has a destructor
+copy elision, the pass asks of each `mojito.destroy`, `mojito.drop_reg`, and
+`mojito.pointer_destroy` whether the dying type has a destructor
 (`check_lifetimes/abandoned.rs`, `TypeDeclInfo::destructor_for_type`). The
 context of the death proves the type's bounds (`lit::assumptions`): the
 function's `where` clauses, and the condition of each `comptime if` arm around
@@ -7401,9 +7401,14 @@ step ends the loop from there instead, which its `lit.try` says
 (`TryOp::is_loop_step`). Upstream's backward walk reports the later of two values first, so the pass
 asks the last death first, and reports one. A death of a part names the whole
 variable. A death in a region that is only `hlcf.unreachable` is not placed.
+The old value a store replaces through a `ref` binding, a pointer, or a
+reference result is in storage upstream tracks no value of, so its report names
+nothing ("value abandoned"), where a parameter's own names the parameter.
 At the pin a `comptime assert` narrows the type of a value made after it. No
 type narrows here, so the asserts ahead of the op that made the value are read
-instead (R3845). A library body that abandons a value fails the package's build.
+instead (R3845). A replaced value has the type of the reference at the store, so
+there the asserts ahead of the store are read. A library body that abandons a
+value fails the package's build.
 
 ### Persistent local loans
 
@@ -8839,26 +8844,26 @@ the struct's own `Movable where ...` predicate, so a false condition rejects
 checker's consuming positions (`check_consuming_as` distinguishes an ownership
 `Move` from `Deinit` consumption, so destructors and named destructors still
 consume a non-Movable value). Whether a value owes explicit destruction is one
-verdict on its type, the checker's `destruction_verdict`, upstream's
+verdict on its type, `TypeDeclInfo::destructor_for_type`, upstream's
 `getDestructorForType` (`LowerLIT/CheckLifetimes.cpp`): an archetype of the
 body (its own type parameter, an opaque pack element) is linear unless its
 refined bound proves `Deinitable`, with the message of the first trait of the
 bound's ancestor-closed composition in symbol-path order
 (`getMessageIfTraitIsLinear` over `sortAndDeduplicateTraitSymbols`); a struct
 instance is linear unless its `Deinitable` condition holds under the scope's
-assumptions, with the struct's message. `check-lifetimes` reports every abandoned
-value, from the deaths it places and the same verdict read off the ops
-(Stage 6, `TypeDeclInfo::destructor_for_type`). The checker asks for the verdict
-only where a store overwrites a value (R3844).
+assumptions, with the struct's message. `check-lifetimes` alone asks, of each
+death it places or finds (Stage 6), and reports every abandoned value. The
+checker reports none.
 The optional `@explicit_destroy("message")` decorator does not control
 linearity; it supplies the required user-facing diagnostic when an obligation
 is violated and is inert on an implicitly deletable type. Every initialized
 linear value must reach exactly one named `deinit self` method on every exit, a
 raise included. A death placed where a call's error leaves the body carries
 upstream's note "value was not consumed when an error is thrown". A write through
-a reference (`ref r = x; r = v`, `same(x) = v`) is an overwrite the checker
-rejects at the store itself. The ops keep the resulting declaration metadata. No
-intact linear value reaches automatic `mojito.destroy`; the VM therefore does not guess concrete
+a reference (`ref r = x; r = v`, `same(x) = v`, `p[] = v`) destroys the value it
+replaces, so one over a linear value is refused at the store. The ops keep the
+resulting declaration metadata. No intact linear value reaches automatic
+`mojito.destroy`; the VM therefore does not guess concrete
 deletability from an open generic struct name. If any aggregate field has
 already moved, drop glue skips the whole-value `__deinit__` for every struct
 and recursively destroys only its initialized residual fields.

@@ -728,14 +728,10 @@ impl Checker<'_> {
             });
             self.settle_passing(&middle.source_span());
         }
-        if let [(_, middle), _, ..] = rest {
-            let read = self.designates_place(middle) || self.reads_through_reference(middle);
-            if read {
-                self.demand_chain_middle_copy(middle)?;
-            }
-            if read || matches!(middle.kind, ExprKind::Transfer(_)) {
-                self.demand_chain_middle_destroyable(middle)?;
-            }
+        if let [(_, middle), _, ..] = rest
+            && (self.designates_place(middle) || self.reads_through_reference(middle))
+        {
+            self.demand_chain_middle_copy(middle)?;
         }
         self.record_at(span).compare_links = Some(links);
         Ok(AstType::bool(self.ctx))
@@ -1486,15 +1482,6 @@ impl Checker<'_> {
     fn chain_operand_ty(&self, operand: &Expr) -> Result<AstType, TypeError> {
         let ty = self.infer(operand)?;
         Ok(self.capable_type(ty))
-    }
-
-    /// A chain's first middle place or `^` becomes the owned temporary its
-    /// second link reads, which the body must be able to destroy: one whose
-    /// [`Self::destruction_verdict`] denies it is abandoned, as upstream
-    /// rejects it.
-    fn demand_chain_middle_destroyable(&self, operand: &Expr) -> Result<(), TypeError> {
-        let ty = self.infer(operand)?;
-        self.check_overwritten_referent("(expression temporary)", ty)
     }
 
     /// A chain's first middle place is copied into the temporary its

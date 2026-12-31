@@ -1,4 +1,4 @@
-# expect: 'r' abandoned without being explicitly destroyed: unhandled explicitly destroyed type 'AnyType'
+# expect: value abandoned without being explicitly destroyed: unhandled explicitly destroyed type 'AnyType'
 # Writing through a `ref` binding destroys the referent's old value, which a
 # `T` not proven `Deinitable` cannot be implicitly.
 def through_binding[T: Copyable](mut x: T, v: T):

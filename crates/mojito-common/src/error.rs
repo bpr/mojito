@@ -690,19 +690,6 @@ pub enum TypeError {
     NoMatchingFunction {
         name: String,
     },
-    /// An `@explicit_destroy` value was abandoned — left at scope end,
-    /// overwritten, or discarded — without reaching a named destructor.
-    Abandoned {
-        var: String,
-        message: String,
-    },
-    /// A value typed by a type parameter whose bounds do not prove
-    /// `Deinitable` reached the end of its scope without being explicitly
-    /// destroyed (moved on or consumed).
-    LinearAbandoned {
-        var: String,
-        message: String,
-    },
     /// A `ref[<exact origin>]` parameter (`ImmStaticOrigin`,
     /// `ImmUntrackedOrigin`, `MutUntrackedOrigin`) received an actual whose
     /// origin is not that origin. The call site rewrites it into a `BadCall`
@@ -1416,14 +1403,6 @@ impl fmt::Display for TypeError {
             Self::NoMatchingFunction { name } => {
                 write!(f, "no matching function in call to '{name}'")
             }
-            Self::Abandoned { var, message } => write!(
-                f,
-                "'{var}' abandoned without being explicitly destroyed: {message}"
-            ),
-            Self::LinearAbandoned { var, message } => write!(
-                f,
-                "'{var}' abandoned without being explicitly destroyed: {message}\nnote: consider adding trait conformance to Deinitable"
-            ),
             Self::RefOriginMismatch {
                 slot,
                 ty,
@@ -1518,8 +1497,9 @@ pub enum OwnershipError {
     /// A value that must be explicitly destroyed dies: at the end of its
     /// scope, overwritten, or discarded.
     Abandoned {
-        /// The variable, or [`Self::TEMPORARY`].
-        var: String,
+        /// The variable, or how the value no variable holds is named; `None`
+        /// for what a store through a reference overwrites.
+        var: Option<String>,
         /// Why it cannot be implicitly destroyed.
         message: String,
         /// Whether its type is a parameter, which a bound could make
@@ -1579,9 +1559,13 @@ impl fmt::Display for OwnershipError {
                 thrown,
                 ..
             } => {
+                match var {
+                    Some(var) => write!(f, "'{var}'")?,
+                    None => write!(f, "value")?,
+                }
                 write!(
                     f,
-                    "'{var}' abandoned without being explicitly destroyed: {message}"
+                    " abandoned without being explicitly destroyed: {message}"
                 )?;
                 if *thrown {
                     write!(f, "\nnote: value was not consumed when an error is thrown")?;
@@ -1598,6 +1582,10 @@ impl fmt::Display for OwnershipError {
 impl OwnershipError {
     /// How a diagnostic names a value no variable holds.
     pub const TEMPORARY: &str = "(expression temporary)";
+    /// How a diagnostic names an owned value no expression holds.
+    pub const ANONYMOUS: &str = "(anonymous value)";
+    /// How a diagnostic names the value `__get_address_as_owned_value` takes.
+    pub const OWNED_ADDRESS: &str = "(reference value)";
 
     /// The source span (byte range) of the offending use.
     pub const fn span(&self) -> (usize, usize) {

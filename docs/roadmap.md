@@ -30,7 +30,7 @@ landing, filing, or moving an entry edits that entry alone. The **Model:**
 bullet is an estimate, not a sort key. An entry marked *(standing)* is
 guidance kept in view, never scheduled.
 
-Next free ID: **R3846**.
+Next free ID: **R3847**.
 
 ## Ordered Work
 
@@ -1553,42 +1553,6 @@ has an attribute class for each. The track takes the kinds a family at a time.
     are gone and no program's output changes.
   - Depends on R3794 (W7.22j), R3073 (each such constant carries its type).
   - Model: Opus, Planned.
-
-### A Body Is Final When Its Check Ends
-
-Track: `waist-w8`.
-
-Stage W8 of `docs/pliron-backend-pivot-plan.md`. Upstream checks a body once
-and its ops are then final. Mojito checks each body once too, and no pass over
-the whole program completes a body's facts afterward (R3591, R3592) or walks it
-at all (R3594). What is left is a report the checker makes and upstream's
-`CheckLifetimes` does.
-
-- No effect is inferred from a body: a loan is read off a type, as at the pin
-  (R3589, whose findings are in the pivot plan).
-- A program whose verdict changes must change toward the pin's.
-
-- [ ] **R3844 An overwritten value that must be explicitly destroyed is
-  reported by the checker**
-
-  A store through a reference (`ref r = x`, then `r = v`), and one of an
-  operand a pointer operation replaces, destroy the old value. Upstream reports
-  both from `CheckLifetimes`. Mojito's checker does, at the store.
-  - `Checker::check_overwritten_referent` (`checker/places.rs`) has three
-    callers, and `check_stored_operand_destroyed`
-    (`checker/method_calls/pointer_ops.rs`) one.
-  - The pass already places a death at such a store
-    (`check_lifetimes/destructors/stores.rs`), so `check_lifetimes/abandoned.rs`
-    can judge it once the checker stops.
-  - The pin says "value abandoned without being explicitly destroyed", with no
-    name. The checker names the reference.
-  - Probe: `assets/type_error/reference_binding_write_linear_parameter.mojo`,
-    `reference_call_write_linear_parameter.mojo`, and
-    `reference_write_explicit_destroy.mojo`.
-  - Done when both functions are gone and the three fixtures are ownership
-    errors.
-  - Depends on R3593.
-  - Model: Opus, Not Planned.
 
 ### The Check Emits: Bodies And Statements
 
@@ -3202,20 +3166,17 @@ Every catch-up track closes a gap between Mojito and the pinned Mojo. Within the
   Self.Element`, runs in Mojito, where the pin rejects it:
   "'(expression temporary)' abandoned without being explicitly destroyed:
   unhandled explicitly destroyed type 'AnyType'".
-  - `Checker::destruction_verdict` (`checker/traits.rs`) answers a type
-    parameter and an opaque element, not a `ParamType` rooted at one,
-    which upstream's `getDestructorForType` refines and judges as an
-    archetype.
+  - `TypeDeclInfo::destructor_for_type`
+    (`crates/mojito-dialect/src/lit/type_decl_info.rs`) answers a type
+    parameter, not a `ParamType` rooted at one, which upstream's
+    `getDestructorForType` refines and judges as an archetype.
   - Asking it today breaks the bundled `paramfor_*` stubs
     (`std/builtin/_stubs.mojo`), whose `var elem = result.__next__()` is
     `Deinitable` at the pin only through `where
     conforms_to(IteratorType.Element, Movable & Deinitable)`, which needs R792.
   - It also breaks generic borrowed loops while the bundled `Iterable`
     declares an `Element` upstream does not.
-  - The lever: `TypeDeclInfo::destructor_for_type`
-    (`crates/mojito-dialect/src/lit/type_decl_info.rs`), whose `composition`
-    asks nothing of an `Assoc`. `destruction_verdict` needs the same arm until
-    the checker stops reporting overwritten values (R3844).
+  - The lever: its `composition`, which asks nothing of an `Assoc`.
   - Probe: `x.first() > y.first()` in `def bigger[C: Holder](x: C, y: C)`,
     for `comptime Elem: Comparable & ImplicitlyCopyable` in `trait Holder`,
     runs in Mojito, where the pin rejects both operand temporaries
@@ -9997,6 +9958,23 @@ Track: `divergences`.
   - Depends on nothing.
   - Model: Opus, Not Planned.
 
+- [ ] **R3846 A walrus to a `ref` binding is refused**
+
+  `ref r = x`, then `(r := 2)`, writes `x` at the pin, as `r = 2` does. Mojito
+  reports "type mismatch for walrus assignment to 'r': expected ref[...] Int".
+  - The check compares the value with the binding's reference type, where the
+    assignment statement's reads through it (`checker/statements.rs`).
+  - Lever: give the walrus the statement's rule for a reference binding, and
+    `Emitter::write_through_binding` (`mojito-emit/src/stmts.rs`) for the store.
+  - Probe: `print((r := 2) + 1)`, then `print(x)`, over `var x = 1` prints `3`
+    and `2` at the pin.
+  - Probe: over a `String`, `(r := String("b")) == "b"` holds, and `x` is `b`.
+  - Probe: over a type that is not `Deinitable`, the pin says "value abandoned
+    without being explicitly destroyed", which `check-lifetimes` will report.
+  - Found while landing R3844 (2026-12-30).
+  - Depends on nothing.
+  - Model: Opus, Not Planned.
+
 - [ ] **R3133 `conforms_to` over a raw `KGENParamList` answers `True`
   where the pin answers `False`**
 
@@ -13094,6 +13072,9 @@ deliberately not on this list; they are in [`docs/non-goals.md`](non-goals.md).
     but passes a S value"); the pin prints `copy 2 / lt 1 2 / le 2 3 /
     True`.
   - The lone `a < b` over the same `var o` runs as at the pin.
+  - Probe: `a < b^ < c` over a type that is not `Deinitable` names
+    `'(expression temporary)'` abandoned, since `chain_middle` moves `b` into a
+    slot of its own. The pin reads `b` where it lies and names `'b'`.
   - Found while landing R2322 (2026-11-18).
   - Depends on nothing.
   - Model: Opus, Not Planned.

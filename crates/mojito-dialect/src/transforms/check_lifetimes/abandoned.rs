@@ -1,7 +1,8 @@
 //! The values a body abandons, upstream's `emitDestructorCall`
 //! (`CheckLifetimes.cpp`) where a death's type has no destructor.
 //!
-//! Drop elaboration has put a death where each value dies. One of a type that
+//! Drop elaboration has put a death where each value dies, and the emitter one
+//! where a store replaces what a pointer addresses. One of a type that
 //! must be explicitly destroyed, by the clauses and `comptime if` arms around it
 //! ([`Assumptions`]), is the error.
 
@@ -28,9 +29,13 @@ use crate::lit::assumptions::Assumptions;
 use crate::lit::ops::{ErrorReturnOp, TryRaiseOp};
 use crate::lit::ownership::MarkInitializedOp;
 use crate::lit::type_decl_info::{SpecialMemberInfo, TypeDeclInfo};
+use crate::lit::types::RefType;
 use crate::location::own_span;
-use crate::mojito::lifecycle::{DestroyOp, DropRegOp};
+use crate::mojito::lifecycle::{DestroyOp, DropRegOp, PointerDestroyOp};
 use crate::mojito::slot::VarDeclareOp;
+use crate::place::Place;
+use crate::slots::STORE_OPERAND_SLOT;
+use crate::types::isa;
 use mojito_common::error::OwnershipError;
 use mojito_common::token::SourceSpan;
 
@@ -79,6 +84,9 @@ struct Dying {
 enum Holder {
     Slot(VarId),
     Register(Value),
+    /// The storage this reference or pointer addresses, which no slot of the
+    /// body names.
+    Referent(Value),
 }
 
 impl<'a> Deaths<'a> {
@@ -128,10 +136,16 @@ impl<'a> Deaths<'a> {
         let ctx = self.ctx;
         if let Some(destroy) = Operation::get_op::<DestroyOp>(op, ctx) {
             let place = dying_place(ctx, self.slots, destroy)?;
-            return Ok(place.ty.map(|ty| Dying {
-                ty,
-                holder: Holder::Slot(place.root),
-            }));
+            let holder = if self.in_other_storage(&place) {
+                Holder::Referent(destroy.get_operand(ctx))
+            } else {
+                Holder::Slot(place.root)
+            };
+            return Ok(place.ty.map(|ty| Dying { ty, holder }));
+        }
+        if let Some(destroy) = Operation::get_op::<PointerDestroyOp>(op, ctx) {
+            let holder = Holder::Referent(op.deref(ctx).get_operand(0));
+            return Ok(destroy.element(ctx).map(|ty| Dying { ty, holder }));
         }
         Ok(Operation::get_op::<DropRegOp>(op, ctx).map(|drop| {
             let value = drop.get_operand(ctx);
@@ -140,6 +154,16 @@ impl<'a> Deaths<'a> {
                 holder: Holder::Register(value),
             }
         }))
+    }
+
+    /// Whether the value a store through a reference replaces at `place` is one
+    /// upstream tracks no value of: a `ref` binding's or a pointer's referent,
+    /// not a parameter's own.
+    fn in_other_storage(&self, place: &Place) -> bool {
+        place.through.is_some_and(|through| {
+            let mut bindings = self.slots.ref_bindings.iter();
+            through != place.root || bindings.any(|(_, slot)| *slot == through)
+        })
     }
 
     /// The error of a death at `site`, where nothing around it proves that what
@@ -155,7 +179,7 @@ impl<'a> Deaths<'a> {
             Site::Entry(block) => block.deref(ctx).get_head(),
         };
         let mut known = Assumptions::at(ctx, self.function, inside.unwrap_or(self.function))?;
-        let made = self.maker(&dying.holder);
+        let made = self.maker(&dying.holder, inside);
         if let Some(made) = made {
             known.assume_asserted(ctx, self.function, made);
         }
@@ -176,9 +200,11 @@ impl<'a> Deaths<'a> {
     /// The op that makes the value `holder` holds: for a slot, the first that
     /// takes it after its declaration, since a variable declared without a value
     /// has the type its first store gives it. A parameter's caller makes its
-    /// value.
-    fn maker(&mut self, holder: &Holder) -> Option<Ptr<Operation>> {
+    /// value. What a reference addresses has the type the reference has at the
+    /// op `at` it dies at.
+    fn maker(&mut self, holder: &Holder, at: Option<Ptr<Operation>>) -> Option<Ptr<Operation>> {
         let slot = match holder {
+            Holder::Referent(_) => return at,
             Holder::Register(value) => return value.defining_op(),
             Holder::Slot(slot) => *slot,
         };
@@ -201,14 +227,25 @@ impl<'a> Deaths<'a> {
     }
 
     /// The name a diagnostic gives what `holder` holds: its variable, whichever
-    /// part of it dies.
-    fn name(&self, holder: &Holder) -> String {
-        match holder {
-            Holder::Slot(slot) => self.slots.names.get(*slot as usize),
+    /// part of it dies, and none for what a store through a reference replaces.
+    fn name(&self, holder: &Holder) -> Option<String> {
+        let ctx = self.ctx;
+        let variable = match holder {
+            Holder::Slot(slot) => self.slots.names.get(*slot as usize).map(String::as_str),
             Holder::Register(_) => None,
-        }
-        .filter(|name| !name.starts_with('$'))
-        .map_or_else(|| OwnershipError::TEMPORARY.to_string(), Clone::clone)
+            Holder::Referent(value) if isa::<RefType>(ctx, value.get_type(ctx)) => return None,
+            Holder::Referent(_) => Some(OwnershipError::OWNED_ADDRESS),
+        };
+        let name = variable.map_or(OwnershipError::TEMPORARY, |name| {
+            if name.starts_with(STORE_OPERAND_SLOT) {
+                OwnershipError::ANONYMOUS
+            } else if name.starts_with('$') {
+                OwnershipError::TEMPORARY
+            } else {
+                name
+            }
+        });
+        Some(name.to_string())
     }
 
     /// Where a death at `site` of the value `made` makes is reported: at its

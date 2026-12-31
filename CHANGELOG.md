@@ -14,6 +14,19 @@ to evolve under the `0.x` compatibility rules.
   (R3287). No behavior changes yet. The three slices R751 asked for are R3593
   to R3595.
 
+- A value that must be explicitly destroyed and is overwritten is found by
+  `check-lifetimes` too (R3844), where the checker reported it at the store. The
+  message is the pin's, "value abandoned without being explicitly destroyed", and
+  names no variable where the store goes through a reference. Programs change as at
+  the pin:
+  - a store to a pointer's pointee, a subscript's element, or a variable a closure
+    captures is refused too, and so is a discarded `__get_address_as_owned_value(p)`;
+  - of two abandoned values the later one is reported, an overwritten one included.
+  A `comptime assert` ahead of the store still proves the destructor, now also for a
+  store through a `ref` binding. `ownership` reports what `check` did as a type error,
+  so six fixtures moved. The library drops `TypeError::Abandoned` and
+  `TypeError::LinearAbandoned`.
+
 - A value that must be explicitly destroyed and is lost on a raise, or in part, is
   found by `check-lifetimes` too (R3594), so the walk over the syntax is deleted, and
   the syntax kept for it (R3595). No program's verdict changes. The messages now
