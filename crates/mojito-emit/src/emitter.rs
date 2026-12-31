@@ -32,11 +32,11 @@ use pliron::value::{DefiningEntity, Value};
 
 use mojito_ast::ast::{ArgConvention, DeclaredParam, ParamKind};
 use mojito_checked::checked::{
-    CheckedDef, CheckedNodeId, CheckedProgram, CheckedRaiseRoute, CheckedSignature, CheckedStmtId,
-    CheckedStmtOp, CheckedTables,
+    CheckedDef, CheckedNodeId, CheckedRaiseRoute, CheckedSignature, CheckedStmtId, CheckedStmtOp,
+    CheckedTables,
 };
 use mojito_checked::package::ProgramOverloads;
-use mojito_checked::unit::{LoweringUnit, MemberOwner};
+use mojito_checked::unit::{CheckedBody, LoweringUnit, MemberOwner};
 use mojito_common::owner::OwnerId;
 use mojito_common::slot::VarId;
 use mojito_common::token::SourceSpan;
@@ -79,11 +79,11 @@ use crate::thunks::{emit_defaults, emit_thunks};
 use crate::walruses::WalrusYield;
 use crate::write_backs::PendingWriteBack;
 
-/// What a body's ops are emitted from: the checked program, the
+/// What a body's ops are emitted from: what the check says of it, the
 /// program's declarations, those the module's symbols name, and where a
 /// span's start is placed.
 pub struct EmitInput<'a> {
-    pub checked: &'a CheckedProgram,
+    pub checked: CheckedBody<'a>,
     pub declarations: &'a Declarations,
     /// What the module the bodies are emitted beside declares, which answers
     /// a rule over a type.
@@ -174,13 +174,16 @@ pub fn emit_unit(ctx: &mut Context, input: &EmitInput<'_>, unit: LoweringUnit<'_
     functions
 }
 
-/// The module initializer, the program's top-level statements but its
-/// declarations, with the functions lifted from it and the closures it
-/// declares, as [`emit_unit`] orders them.
-pub fn emit_module_initializer(ctx: &mut Context, input: &EmitInput<'_>) -> Vec<Emitted> {
-    let statements = input.checked.module_initializer();
+/// The module initializer, whose statements are `statements`, the program's
+/// top-level ones but its declarations, with the functions lifted from it and
+/// the closures it declares, as [`emit_unit`] orders them.
+pub fn emit_module_initializer(
+    ctx: &mut Context,
+    input: &EmitInput<'_>,
+    statements: &[CheckedStmtId],
+) -> Vec<Emitted> {
     let binders = EnclosingBinders::new(ctx);
-    let scope = match ClosureScope::of_unit(ctx, input.checked, &statements, binders) {
+    let scope = match ClosureScope::of_unit(ctx, input.checked, statements, binders) {
         Ok(scope) => scope,
         Err(message) => {
             return vec![failed(MODULE_INITIALIZER, message)];
@@ -188,7 +191,7 @@ pub fn emit_module_initializer(ctx: &mut Context, input: &EmitInput<'_>) -> Vec<
     };
     let frame = Frame {
         name: MODULE_INITIALIZER.to_string(),
-        cfg: Cfg::build_checked_fn(ctx, input.checked, &[], &statements),
+        cfg: Cfg::build_checked_fn(ctx, input.checked.tables(), &[], statements),
         params: Vec::new(),
         scope,
         error: None,
@@ -245,9 +248,9 @@ pub struct Emitter<'a> {
     /// The binders in scope: the declaration's, then the `comptime for`
     /// indices entered.
     pub binders: EnclosingBinders,
-    /// The program, whose closures the walk emits where their
-    /// declarations stand ([`Self::emit_closure`]).
-    pub program: &'a CheckedProgram,
+    /// What the check says of the body, whose closures the walk emits where
+    /// their declarations stand ([`Self::emit_closure`]).
+    pub checked: CheckedBody<'a>,
     /// The closures in scope and those of the body's own not emitted yet.
     pub scope: ClosureScope,
     /// The functions of each closure the walk emitted, with its place
@@ -1148,7 +1151,7 @@ impl Frame {
                 locate: input.locate,
                 overloads: input.checked.overloads(),
                 binders: scope.binders.clone(),
-                program: input.checked,
+                checked: input.checked,
                 scope,
                 closures: Vec::new(),
                 vars,
@@ -1513,7 +1516,7 @@ impl<P: DeclaredParam> Callable<'_, P> {
             name: symbol.to_string(),
             cfg: Cfg::build_checked_fn_with_captures(
                 ctx,
-                input.checked,
+                input.checked.tables(),
                 &names,
                 shadowed,
                 statements,
@@ -1609,7 +1612,7 @@ fn unit_functions(
             frame.emit(ctx, input)
         }
         UnitFrame::Constant(root) => {
-            let cfg = Cfg::build_checked_fn(ctx, checked, &[], &[root]);
+            let cfg = Cfg::build_checked_fn(ctx, checked.tables(), &[], &[root]);
             match ComptimeThunks::of(ctx, &cfg, MODULE_INITIALIZER, &EnclosingBinders::new(ctx)) {
                 Ok(thunks) => emit_thunks(ctx, input, &thunks, &HashMap::new()),
                 Err(message) => vec![failed(MODULE_INITIALIZER, message)],

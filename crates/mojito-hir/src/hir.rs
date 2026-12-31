@@ -21,9 +21,8 @@
 use mojito_checked::ast_type::{AstType, TableParam};
 use mojito_checked::checked::{
     CaseCluster, CheckedCommand, CheckedComprehensionClause, CheckedCondition, CheckedExpr,
-    CheckedMatchCase, CheckedNodeId, CheckedOp, CheckedPathRead, CheckedProgram, CheckedStmt,
-    CheckedStmtId, CheckedStmtOp, CheckedTables, EmittedArm, GepIndex, ImplicitOp, MatchEmission,
-    ResidualCase,
+    CheckedMatchCase, CheckedNodeId, CheckedOp, CheckedPathRead, CheckedStmt, CheckedStmtId,
+    CheckedStmtOp, CheckedTables, EmittedArm, GepIndex, ImplicitOp, MatchEmission, ResidualCase,
 };
 use mojito_common::owner::OwnerId;
 use mojito_common::slot::{SHADOW_SLOT_TAG, VarId};
@@ -409,28 +408,21 @@ impl Cfg {
     /// variable interner **first**, so `VarId`s `0..params.len()` are the
     /// parameters — the call ABI the emitter and the VM rely on to bind
     /// arguments. The final fall-through block gets an implicit `return None`.
-    /// `ctx` holds the types `checked` was checked in.
+    /// `checked` holds the body's nodes, and `ctx` the types they were checked in.
     pub fn build_checked_fn(
         ctx: &Context,
-        checked: &CheckedProgram,
+        checked: &Arc<CheckedTables>,
         params: &[String],
         body: &[CheckedStmtId],
     ) -> Self {
-        Self::build_fn_with_context(
-            ctx,
-            params,
-            HashSet::new(),
-            body,
-            None,
-            Arc::clone(checked.tables()),
-        )
+        Self::build_fn_with_context(ctx, params, HashSet::new(), body, None, Arc::clone(checked))
     }
 
     /// [`Cfg::build_checked_fn`] for a nested `def` whose immutable captures
     /// a body assignment shadows rather than writes.
     pub fn build_checked_fn_with_captures(
         ctx: &Context,
-        checked: &CheckedProgram,
+        checked: &Arc<CheckedTables>,
         params: &[String],
         shadow_captures: HashSet<String>,
         body: &[CheckedStmtId],
@@ -441,7 +433,7 @@ impl Cfg {
             shadow_captures,
             body,
             None,
-            Arc::clone(checked.tables()),
+            Arc::clone(checked),
         )
     }
 
@@ -449,7 +441,7 @@ impl Cfg {
     /// statements, then `return value`.
     pub fn build_checked_thunk(
         ctx: &Context,
-        checked: &CheckedProgram,
+        checked: &Arc<CheckedTables>,
         params: &[String],
         prologue: &[CheckedStmtId],
         value: CheckedNodeId,
@@ -460,7 +452,7 @@ impl Cfg {
             HashSet::new(),
             prologue,
             Some(value),
-            Arc::clone(checked.tables()),
+            Arc::clone(checked),
         )
     }
 

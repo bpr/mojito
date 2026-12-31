@@ -6,13 +6,14 @@
 //! It walks a body's HIR region tree ([`mojito_hir::hir::Cfg`]) and builds
 //! the `kgen.generator` of it: each slot a `lit.var.decl` or an entry
 //! argument, and each value named `r<N>`, its register.
-//! [`emit_program`] builds a whole program's.
+//! [`ProgramEmitter`] takes a program's bodies one at a time and builds its
+//! module.
 //!
-//! Every symbol is declared before any body is emitted, as upstream's
-//! emitter declares it ([`declare_program`]): the program's structs and
-//! frames, and what each body nests ([`closure_analysis`],
-//! [`comptime_thunks`]), each closure's storage over binders of its own
-//! ([`storage_binders`]).
+//! Every signature is declared before any body is emitted, as upstream's
+//! emitter declares it ([`declare_signatures`]): the program's structs and
+//! frames. What a body nests ([`closure_analysis`], [`comptime_thunks`]) is
+//! declared before that body alone, each closure's storage over binders of its
+//! own ([`storage_binders`]).
 //!
 //! The frame is a lowering unit's ([`emit_unit`]): a top-level
 //! `def`'s, a struct's method's or initializer's, a trait default's, or
@@ -138,6 +139,6 @@ mod variant_ops;
 mod walruses;
 mod write_backs;
 
-pub use declare::{Declared, declare_program};
+pub use declare::{Signatures, declare_signatures};
 pub use emitter::{EmitError, EmitInput, Emitted, emit_module_initializer, emit_unit};
-pub use program::{EmittedProgram, emit_program};
+pub use program::{EmittedProgram, ProgramEmitter};

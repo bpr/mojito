@@ -319,7 +319,7 @@ fn synthesized_frame(
     });
     Frame {
         name: symbol,
-        cfg: Cfg::build_checked_fn(ctx, input.checked, &names, &[]),
+        cfg: Cfg::build_checked_fn(ctx, input.checked.tables(), &names, &[]),
         params: types,
         scope: ClosureScope::synthesized(ctx),
         error: None,

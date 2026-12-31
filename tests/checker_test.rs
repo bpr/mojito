@@ -1,3 +1,5 @@
+mod module_ops;
+
 use mojito::ast_type::AstType;
 use mojito::checked::{CheckedOp, ImplicitOp};
 use mojito::dialect::call_contract::reference_contracts;
@@ -11218,7 +11220,7 @@ fn an_installed_declaration_that_does_not_decode_is_reported_where_named() {
     let mut ctx = registered_context();
     let checked =
         check_program_in(&ctx, &library, None, &mut building).expect("the library checks");
-    let lowered = mojito::emit::declare_program(&mut ctx, &checked, None).declarations;
+    let lowered = module_ops::declared(&mut ctx, &checked);
     let interfaces = building.take_interfaces().expect("the library exports");
     let declarations =
         mojito::dialect::package_declarations::PackageDeclarations::of_records(&ctx, || {
@@ -11275,7 +11277,7 @@ fn overloaded_requirement_package(
     let mut ctx = registered_context();
     let checked = mojito::checker::check_program_in(&ctx, &library, None, &mut building)
         .expect("the library checks");
-    let mut lowered = mojito::emit::declare_program(&mut ctx, &checked, None).declarations;
+    let mut lowered = module_ops::declared(&mut ctx, &checked);
     edit(&mut lowered.traits);
     let interfaces = building.take_interfaces().expect("the library exports");
     mojito::dialect::package_declarations::PackageDeclarations::of_records(&ctx, || {
@@ -11366,7 +11368,7 @@ fn an_installed_module_interface_checks_like_its_statements() {
     let mut ctx = registered_context();
     let checked =
         check_program_in(&ctx, &library, None, &mut building).expect("the library checks");
-    let lowered = mojito::emit::declare_program(&mut ctx, &checked, None).declarations;
+    let lowered = module_ops::declared(&mut ctx, &checked);
     let interfaces = building.take_interfaces().expect("the library exports");
     let declarations =
         mojito::dialect::package_declarations::PackageDeclarations::of_records(&ctx, || {

@@ -5967,6 +5967,18 @@ pub enum AnnotationSite {
     },
 }
 
+impl AnnotationSite {
+    /// The site of the function type of the `def` whose statement node is
+    /// `statement`.
+    pub fn of_function(statement: &CheckedStmt) -> Self {
+        Self::FunctionType {
+            module: statement.module.clone(),
+            declaration: statement.span,
+            syntax: statement.syntax_id,
+        }
+    }
+}
+
 /// Declaration-owned identity for a checked compile-time parameter list.
 /// Runtime reification consumes these already-resolved declarations instead of
 /// reclassifying source bounds in the emitter or the VM.
@@ -6128,11 +6140,7 @@ impl CheckedProgram {
 
     /// The function type of the `def` whose statement node is `statement`.
     pub fn function_type(&self, statement: &CheckedStmt) -> Option<&AstType> {
-        self.checked_type_at(&AnnotationSite::FunctionType {
-            module: statement.module.clone(),
-            declaration: statement.span,
-            syntax: statement.syntax_id,
-        })
+        self.checked_type_at(&AnnotationSite::of_function(statement))
     }
 
     /// The parameter list the declaration at `site` declares, as a

@@ -14,26 +14,31 @@ use crate::dialect::pliron::context::Context;
 use crate::dialect::pliron::operation::Operation;
 use crate::dialect::pliron::printable::Printable;
 use crate::dialect::pliron::result::Result as DialectResult;
-use crate::emit::{EmitInput, EmittedProgram, emit_program, emit_unit};
+use crate::emit::{EmitInput, EmittedProgram, ProgramEmitter, Signatures, emit_unit};
 use crate::timing;
 use mojito_dialect::declarations::Declarations;
 
-/// Emit `checked`, declared by `declarations`, into `ctx`, the context it was
-/// checked in ([`crate::dialect::registered_context`]): its module, each site
-/// of it placed by `locate`.
+/// Emit `checked`, whose signatures are `signatures`, into `ctx`, the context
+/// it was checked in ([`crate::dialect::registered_context`]): its module, a
+/// body at a time, each site of it placed by `locate`.
 ///
 /// # Errors
 ///
-/// Every body that was not emitted, and a declaration that does not import,
-/// each in words.
+/// Every body that was not emitted, and a declaration that was not made or
+/// does not import, each in words.
 pub fn emit_declared_program(
     ctx: &mut Context,
     checked: &CheckedProgram,
-    declarations: &Declarations,
+    signatures: Signatures,
     locate: Locate<'_>,
 ) -> Result<EmittedProgram, Vec<String>> {
     let _emit = timing::span("emit");
-    emit_program(ctx, checked, declarations, locate)
+    let mut emitter = ProgramEmitter::new(ctx, signatures, locate)?;
+    for (position, unit) in checked.lowering_units(ctx).into_iter().enumerate() {
+        emitter.body(ctx, position, checked.body(), unit);
+    }
+    emitter.initializer(ctx, checked.body(), &checked.module_initializer());
+    emitter.finish(ctx)
 }
 
 /// Decode the unit of `package` that places the function at `row` of its
@@ -82,7 +87,7 @@ fn unit_functions(
     let mut errors = Vec::new();
     let emitted = with_package(ctx, declarations, |ctx, types| {
         let input = EmitInput {
-            checked: unit.program(),
+            checked: unit.body(),
             declarations,
             types,
             locate: &crate::locations::package_locate,

@@ -295,7 +295,13 @@ impl LiftedExpression<'_> {
         match ClosureScope::of_expression(ctx, input.checked, expression, binders, callables) {
             Ok(scope) => Frame {
                 name: self.name.to_string(),
-                cfg: Cfg::build_checked_thunk(ctx, input.checked, &[], self.prologue, self.node),
+                cfg: Cfg::build_checked_thunk(
+                    ctx,
+                    input.checked.tables(),
+                    &[],
+                    self.prologue,
+                    self.node,
+                ),
                 params: Vec::new(),
                 scope,
                 error: None,

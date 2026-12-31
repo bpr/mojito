@@ -30,7 +30,7 @@ landing, filing, or moving an entry edits that entry alone. The **Model:**
 bullet is an estimate, not a sort key. An entry marked *(standing)* is
 guidance kept in view, never scheduled.
 
-Next free ID: **R3864**.
+Next free ID: **R3871**.
 
 ## Ordered Work
 
@@ -1494,51 +1494,144 @@ value is an attribute of the class upstream has for its kind since R3795
 - An entry that adds or removes a class raises the artifact's and the package's
   version, since both spell each class by its name.
 
+### The Check Emits: A Body Is Ready When Its Check Ends
+
+Track: `waist-w9-bodies`.
+
+Stage W9 of `docs/pliron-backend-pivot-plan.md`, before its first part. Since
+R3596 (W9.1) the emitter takes a program a body at a time, each as a
+`CheckedBody`, in any order. The check still hands it none until the whole
+program is checked. These entries make a body final when its own check ends,
+and the last one hands it over there.
+
+- A slice leaves the emitted module's text unchanged.
+
+- [ ] **R3864 A method's or a requirement's parameter defaults are checked with
+  its body**
+
+  Slice W9.1b of `docs/pliron-backend-pivot-plan.md`. A caller's emission needs
+  its callee's defaults, so upstream checks them with the signature
+  (`emitDefault`, `Signatures.cpp`). Mojito does so for a module function alone.
+  - Check them when the signature registers: `check_method_defaults`, called by
+    `check_method_inner`, and `check_requirement_defaults`, which
+    `check_trait_members` calls after every root.
+  - A default's facts must reach nodes not entered yet. `def_signature` leaves
+    such facts pending until `enter_root`.
+  - The emitter's `member_defaults` reads a wrapper's defaults through its body's
+    forwarding call. Take the member's instantiation from the wrapper's
+    declaration.
+  - A program with an error in a body and one in a later method's default will
+    report the default's first, as one with a module function's does today. The
+    pin reports both.
+  - Done when no body's check checks a parameter default.
+  - Depends on nothing.
+  - Model: Opus, Planned.
+
+- [ ] **R3865 The checker borrows its context as `&Context`**
+
+  Slice W9.1c of `docs/pliron-backend-pivot-plan.md`. Building an op needs
+  `&mut Context`.
+  - `InstalledInterfaces` and `DeclarationTable` each hold the context to decode
+    a record on lookup, and would alias a mutable one. Have the lookup take it.
+    `Index` cannot, so its uses become `get`.
+  - Then `Checker::ctx` is `&mut Context`, and so is the context of
+    `check_program_in` and the other entry points, whose callers are the driver,
+    `mojito-comptime`, and the tests.
+  - With the field alone changed, the compiler reports 21 errors in
+    `mojito-checker`.
+  - Done when `Checker` holds `&mut Context` and no table holds a context.
+  - Depends on nothing.
+  - Model: Opus, Planned.
+
+- [ ] **R3866 The closures of every body are typed after the last body's check**
+
+  Slice W9.1d of `docs/pliron-backend-pivot-plan.md`. `closure_uses.rs` collects
+  what each closure uses, renames it, and types it by its storage.
+  - `collect_unit` works on one unit already. `rename_nested_references` and
+    `type_closures_by_storage` rewrite the whole program. Run all three over one
+    body.
+  - Assert that no other body names a closure by the symbol the check gave it
+    first. No known program does.
+  - Done when `CheckedProgram::new` rewrites nothing.
+  - Depends on nothing.
+  - Model: Opus, Planned.
+
+- [ ] **R3867 Every body is sealed after the last body's check**
+
+  Slice W9.1e of `docs/pliron-backend-pivot-plan.md`. `emitted/seal.rs` turns
+  what the check recorded into the checked nodes, for the whole program at once.
+  - Keep one `Seal` for the check, and seal a function when its root ends and
+    each method, trait member, and wrapper when its own check ends. A struct's
+    statement is sealed first, holding no method, and each is added to it.
+  - `HandoffStores::into_program` then only assembles.
+  - Node numbers change with the order. Compare a package built before and
+    after.
+  - A fact written to a sealed node is an error in debug builds. One the corpus
+    shows belongs to this entry.
+  - Done when a body's nodes can be read before the next body is checked.
+  - Depends on R3864 (W9.1b), R3866 (W9.1d).
+  - Model: Opus, Planned.
+
+- [ ] **R3868 The check hands no body to the emitter**
+
+  Slice W9.1f of `docs/pliron-backend-pivot-plan.md`. `mojito-checker` gains an
+  edge to `mojito-emit`, as upstream's parser uses its `IREmitter`. The owner
+  approved the edge on 2026-12-25.
+  - `check_module` makes the `ProgramEmitter` once `settle_conformances` has run,
+    and calls `ProgramEmitter::body` where a body's check ends:
+    `check_module_block`, `check_method`, `check_trait_members`, and
+    `check_default_wrappers`. A synthesized member follows its struct, and the
+    module initializer comes last.
+  - A body may read a module constant declared below it
+    (`predeclare_lifted_constant`), so declare what a constant lifts when the
+    constant is bound.
+  - Keep the order of verdicts: a package record that does not decode, then the
+    check's errors, then the emitter's.
+  - The emitter is optional. `mojito check`, `Compiler::check_source`, and a
+    package's build check without one, and the build emits from the assembled
+    program.
+  - Update invariant 3 and the crate list of `AGENTS.md`,
+    `docs/architecture.md`, and `docs/symbol-map.md`.
+  - Done when compiling a source program emits each body before the next is
+    checked.
+  - Depends on R3865 (W9.1c), R3867 (W9.1e).
+  - Model: Opus, Planned.
+
 ### The Check Emits: Bodies And Statements
 
 Track: `waist-w9a`.
 
 Stage W9 of `docs/pliron-backend-pivot-plan.md`, its first part. Upstream's
-parser emits a statement's ops as it checks it. Mojito checks a whole program,
-hands over tables, builds a region tree, and emits from that.
+parser emits a statement's ops as it checks it. Mojito checks a whole body,
+builds a region tree of its nodes, and emits from that.
 
-- The unit handed to the emitter shrinks: a program, then a body, then a
+- The unit handed to the emitter shrinks: a body (`waist-w9-bodies`), then a
   statement, then an expression.
+- Until R3601 (W9.6) lands, a statement inside a loop, a `try`, or a `match` has
+  no op to be emitted into while it is checked. So each kind of statement is
+  first emitted from its checked nodes, without the region tree, at the body's
+  end. R3869 (W9.7b) then moves them all to where their check ends.
 - A package's bodies come from their checked nodes through the same entry
   points until packages hold ops (W5).
 - A slice leaves the emitted module's text unchanged.
-
-- [ ] **R3596 The emitter runs after the whole program is checked**
-
-  Slice W9.1 of `docs/pliron-backend-pivot-plan.md`.
-  - Hand each body to the emitter when its check ends. `mojito-checker` gains
-    an edge to `mojito-emit`, as upstream's parser uses its `IREmitter`.
-  - Building an op needs `&mut Context`. The checker borrows its context as
-    `&Context`, which every type and attribute is made through.
-  - `closure_analysis` reads one body at a time.
-  - Correct the entries of `waist-w9a`, `waist-w9b`, and `waist-w9c`.
-  - Done when `emit_program` takes no whole `CheckedProgram`.
-  - Depends on R3595 (W8.8), R626 and R627 (a losing overload
-    candidate leaves nothing behind).
-  - Model: Opus, Planned.
 
 - [ ] **R3597 A straight-line statement goes through a region tree before it
   is emitted**
 
   Slice W9.2 of `docs/pliron-backend-pivot-plan.md`.
   - Emit an expression statement, a declaration, an assignment, a `return`,
-    and a `raise` from the checked statement when its check ends.
+    and a `raise` from the checked statement, at the body's end.
   - Facts: `statement_binding`, `declared_result`, `declared_leaves`,
     `raised_error`, and `statement_warnings`.
   - Done when `mojito-hir` lowers none of them.
-  - Depends on R3596 (W9.1).
+  - Depends on R3868 (W9.1f).
   - Model: Opus, Planned.
 
 - [ ] **R3598 A loop or an `if` is emitted from a region tree**
 
   Slice W9.3 of `docs/pliron-backend-pivot-plan.md`.
-  - The check opens the op's region, checks the body into it, and closes it,
-    `else` and `break` and `continue` included.
+  - Emit the op and its regions from the checked statement, `else` and `break`
+    and `continue` included.
   - Fact: `iteration_protocol`. A comprehension's clause becomes a `for`
     (R1227).
   - Done when `mojito-hir` lowers no loop and no `if`.
@@ -1562,7 +1655,8 @@ hands over tables, builds a region tree, and emits from that.
 - [ ] **R3600 A `match` is emitted from a planned list of commands**
 
   Slice W9.5 of `docs/pliron-backend-pivot-plan.md`.
-  - Emit each `case`'s test as it is checked, as `ExprPatterns.cpp` does.
+  - Emit each `case`'s test from its checked pattern, as `ExprPatterns.cpp`
+    does.
   - Fact: `match_plan`.
   - Done when `mojito-hir` lowers no `match`.
   - Depends on R3598 (W9.3), R2042 (a pattern's value is one node).
@@ -1582,12 +1676,25 @@ hands over tables, builds a region tree, and emits from that.
 - [ ] **R3602 Nested functions and thunks are built from a region tree**
 
   Slice W9.7 of `docs/pliron-backend-pivot-plan.md`.
-  - Sites: a nested `def`, the module initializer, a default's thunk, and
-    `Cfg::build_checked_thunk`'s callers (`thunks.rs`, `comptime_thunks.rs`,
-    and `defaults.rs`).
+  - Sites: the callers of `Cfg::build_checked_fn` (`emitter.rs`,
+    `storage_members.rs`, and `synthesized.rs`), of
+    `build_checked_fn_with_captures` (`emitter.rs`), and of
+    `build_checked_thunk` (`thunks.rs`).
   - Done when `mojito-emit` calls nothing in `mojito-hir`.
   - Depends on R3601 (W9.6).
   - Model: Opus, Not Planned.
+
+- [ ] **R3869 A body is emitted after its last statement is checked**
+
+  Slice W9.7b of `docs/pliron-backend-pivot-plan.md`.
+  - Emit each statement when its check ends, every kind at once. The check of a
+    compound one opens the op's region, checks the body into it, and closes it.
+  - Two facts are read from the whole body before its first op.
+    `ClosureScope::of_unit` registers every closure of the body, and
+    `NestedInfo::slotted` asks whether a later closure captures this one.
+  - Done when a statement's ops exist before the next statement is checked.
+  - Depends on R3602 (W9.7).
+  - Model: Opus, Planned.
 
 - [ ] **R3603 The region tree has no reader left**
 
@@ -1618,14 +1725,15 @@ its consumer converts it.
 
   Slice W9.9 of `docs/pliron-backend-pivot-plan.md`.
   - Close a node in `Emitter` when its expression's check returns, and have
-    `record_at` (205 call sites) report a write to a closed one.
+    `record_at` (184 call sites) report a write to a closed one. R3867 (W9.1e)
+    closes it at its body's end already.
   - List the writes by fact over the corpus, and correct this track's other
     entries by the list.
   - Then fix the literals, names, and constants: `ty`, `binding`,
     `comptime_value`, `lifted_application`, `comptime_display`,
     `compile_time_load`, `type_operand`, and `failing_assertion`.
   - Done when the list is in the pivot plan and those facts are never late.
-  - Depends on R3596 (W9.1).
+  - Depends on R3867 (W9.1e).
   - Model: Opus, Planned.
 
 - [ ] **R3605 A conversion is recorded on the value it converts**
@@ -1706,7 +1814,8 @@ its consumer converts it.
 
   Slice W9.16 of `docs/pliron-backend-pivot-plan.md`.
   - Facts: `captures`, `closure_storage`, and `comprehension_bindings`. Sites
-    also include `closure_uses.rs` and the emitter's `closure_analysis.rs`.
+    also include `closure_uses.rs`, which R3866 (W9.1d) runs on one body, and
+    the emitter's `closure_analysis.rs`.
   - Done when no fact in the program is written late, and the check of R3604
     (W9.9) is an assertion.
   - Depends on R3609 (W9.14), R3610 (W9.15).
@@ -1729,7 +1838,7 @@ today.
     and returns a value, in upstream's classes (`AnyValue`, `LValue`,
     `BValue`, `RValue`, and `PValue`, `IRValues.h`).
   - Done when only one walk in `mojito-emit` reads a checked node.
-  - Depends on R3603 (W9.8), R3611 (W9.16).
+  - Depends on R3869 (W9.7b), R3603 (W9.8), R3611 (W9.16).
   - Model: Opus, Planned.
 
 - [ ] **R3613 An expression typed only to be evaluated leaves records to
@@ -1757,7 +1866,8 @@ today.
 
   Slice W9.20 of `docs/pliron-backend-pivot-plan.md`.
   - The build's check emits its bodies into the `lit.package` it writes.
-  - Delete `emitted/seal.rs` (2,276 lines), `unit.rs`, and `closure_uses.rs`.
+  - Delete `emitted/seal.rs` (2,310 lines), `unit.rs`, `closure_uses.rs`, and
+    the build's emission apart from its check, which R3868 (W9.1f) keeps.
     R561 and R611 go with the nodes that named a check's owners.
   - Done when a package holds no checked node.
   - Depends on R3614 (W9.19).
@@ -6526,6 +6636,22 @@ Within the track, an entry Mojito runs to a wrong result, or accepts where the p
   - Probe: `assets/type_error/conditional_type_short_circuit_condition.mojo`,
     a `divergence` row.
   - Found at the 2026-12-25 re-pin.
+  - Depends on nothing.
+  - Model: Opus, Not Planned.
+
+- [ ] **R3870 A lambda in a module constant's value stops the check**
+
+  `comptime F = lambda (x: Int) -> Int: x * 3` at module scope fails with
+  "compiler invariant violated: lambda reached inference before scoped
+  checking" (`checker/inference.rs`). A body's lambda has its hidden `def`
+  checked in the body's scope first, and a module constant's has none.
+  - Probe: that constant, then `print(F(3))` in `main`. The pin prints 9.
+  - Probe: `comptime N = (lambda (x: Int) -> Int: x * 3)(4)`, then `print(N)`.
+    The pin prints 12.
+  - Probe: that lambda applied in a parameter default, `def once(x: Int = …)`,
+    then `print(once())`. The pin prints 12. Mojito refuses it as unsupported
+    (`reject_default_lambdas`), for the same lack of a scope.
+  - Found while landing R3596 (2026-12-31).
   - Depends on nothing.
   - Model: Opus, Not Planned.
 

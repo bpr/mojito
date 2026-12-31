@@ -370,8 +370,9 @@ Vec<Stmt>
   -> source validation
   -> comptime elaboration
   -> check
-  -> declarations, every one (mojito_emit::declare::declare_program)
-  -> HIR region tree
+  -> signatures (mojito_emit::declare_signatures)
+  -> each body in turn (mojito_emit::ProgramEmitter::body):
+       what it declares, then its HIR region tree
   -> kgen.generator ops (mojito-emit), one module to the end
   -> lower-semantic-cf (each `finally` copied, dead code erased)
   -> check-lifetimes (ownership, borrow, and liveness, then drop elaboration)
@@ -691,11 +692,12 @@ import (every compilation that links the bundled library):
   modules the link reached to its `Checker` (`Checker::attach_interfaces`),
   copying nothing in, then scans and checks the own statements over them. The checked arena and lowering therefore see
   the program's own statements alone.
-- **Declaration** (`mojito_emit::declare_program`, `declare.rs`) declares the
-  program's structs and frames before any body, as upstream's emitter declares
-  each symbol first, and links the package's declarations
-  (`declarations::link_declarations`). **Lowering** (`emit_program`) lowers the
-  checked statements against them, reads the checker's overload sets
+- **Declaration** (`mojito_emit::declare_signatures`, `declare.rs`) declares
+  the program's structs and frames before any body, as upstream's emitter
+  declares each symbol first, and links the package's declarations
+  (`declarations::link_declarations`). **Lowering** (`ProgramEmitter`) takes
+  the bodies one at a time, declares what each nests, lowers its checked
+  statements against both, reads the checker's overload sets
   (`CheckedProgram::overloads`: a shared `package::ProgramOverloads`, which
   asks the program's own sets and then the reached package declaration owning
   the name, `package::PackageScope`), and closes and verifies the program's own
@@ -5803,14 +5805,20 @@ the emitter (`crates/mojito-emit`) builds the program's `kgen.generator` ops.
 Main entry points:
 
 ```rust
-mojito_emit::emit_program(ctx: &mut Context, input: ..) -> EmittedProgram
-emission::emit_declared_program(ctx, checked: &CheckedProgram, declarations: &Declarations, locate)
-emission::emit_package_unit(ctx: &mut Context, unit: &UnitProgram, declarations: &Declarations)
+mojito_emit::declare_signatures(ctx, checked: &CheckedProgram, package) -> Signatures
+mojito_emit::ProgramEmitter::{new, body, initializer, finish}
+emission::emit_declared_program(ctx, checked: &CheckedProgram, signatures: Signatures, locate) -> EmittedProgram
+emission::emit_package_unit(ctx: &mut Context, package: &Package, row: usize)
 ```
 
-Compilation declares the program first (`declare_program`, crate
-`mojito-emit`) and emits it with `emit_declared_program`, into the context it
-was checked in. A construct the emitter refuses fails the compile by name.
+Compilation declares the program's signatures first (`declare_signatures`,
+crate `mojito-emit`) and emits its bodies with `emit_declared_program`, into
+the context it was checked in. The emitter reads no whole program: a
+`ProgramEmitter` owns the module and is handed one body at a time, as a
+`CheckedBody`, which answers by node, site, or name and lists nothing. It
+declares what that body holds (its nested functions, closure storages, lifted
+functions, and the functions it inflates) right before emitting it. The order
+the bodies come in changes nothing: `finish` places each by its lowering unit. A construct the emitter refuses fails the compile by name.
 VM-backed CTFE fragments pass through the same path.
 
 The emitted `kgen.generator` ops are the pre-elaboration waist of the compiler. HIR
@@ -7160,8 +7168,9 @@ until its continue set stops changing, its break set being the live-out, and a
 copies the emitter put before it. The interior-origin check is part of that
 scan, and the loan check reads the same regions
 (`check_lifetimes/region_walk.rs`). Every analysis after the ownership check,
-the elaborator, and the VM read the same structured body; `emit_program` and
-its importing and per-unit forms are the one lowering entry point.
+the elaborator, and the VM read the same structured body; `emit_unit`, which
+`ProgramEmitter` calls for a program's body and `emit_package_unit` for a
+package's, is the one lowering entry point.
 
 ### Spans
 
@@ -7206,7 +7215,7 @@ check_and_elaborate(ctx: &mut Context, module: ModuleOp, declarations: &Declarat
 `check_ownership(&[Stmt])` is a compatibility wrapper for unchecked callers; it
 rechecks, emits, and drops the module it checked (`check_emitted`). Production compilation
 emits the existing `CheckedProgram` as `kgen.generator` ops keeping their slots
-(`mojito_emit::program::emit_program`), and on each function in turn runs the
+(`mojito_emit::ProgramEmitter`), and on each function in turn runs the
 move/init and persistent-loan analysis and then drop elaboration
 (`pre_elaboration::check_lit_pipeline`, upstream's `buildCheckLITPipeline`, in
 `Compiler::compile_importing`), so a program that compiles, and one `own`

@@ -21,8 +21,9 @@ use mojito_ast::ast::{ArgConvention, DeclaredParam, ParamKind};
 use mojito_ast::call::{effective_keyword_only_index, regular_marker_index};
 use mojito_ast::lang_items::LangItem;
 use mojito_checked::ast_type::AstType;
-use mojito_checked::checked::{CheckedDef, CheckedProgram, CheckedSignature, CheckedStmtId};
+use mojito_checked::checked::{CheckedDef, CheckedSignature, CheckedStmtId};
 use mojito_checked::closure_uses::LoopIndex;
+use mojito_checked::unit::CheckedBody;
 use mojito_common::owner::OwnerId;
 use mojito_dialect::attr_type_replacer::Replacement;
 use mojito_dialect::declaration::{
@@ -74,7 +75,7 @@ pub fn nested_binders(
 /// without.
 pub fn nested_defaults(
     ctx: &Context,
-    checked: &CheckedProgram,
+    checked: CheckedBody<'_>,
     (symbol, node): (&str, &NestedNode),
     binders: &EnclosingBinders,
 ) -> Vec<Option<ParameterDefault>> {
@@ -99,7 +100,7 @@ pub fn nested_defaults(
 /// its compile-time expressions lifts, then each `def` and lambda.
 pub(super) fn declare_body(
     ctx: &Context,
-    (checked, name, statements): (&CheckedProgram, &str, &[CheckedStmtId]),
+    (checked, name, statements): (CheckedBody<'_>, &str, &[CheckedStmtId]),
     binders: &EnclosingBinders,
     declarations: &mut Declarations,
     invariant_errors: &mut Vec<String>,
@@ -127,7 +128,7 @@ pub(super) fn declare_body(
 /// module scope, lifts, which is all a module body has declared.
 pub(super) fn declare_module_thunks(
     ctx: &Context,
-    checked: &CheckedProgram,
+    checked: CheckedBody<'_>,
     statements: &[CheckedStmtId],
     declarations: &mut Declarations,
     invariant_errors: &mut Vec<String>,
@@ -150,7 +151,7 @@ pub(super) fn declare_module_thunks(
 /// the expression declares, which may call the nested `def`s `callables`.
 pub(super) fn declare_thunk(
     ctx: &Context,
-    (checked, thunk): (&CheckedProgram, &LiftedThunk),
+    (checked, thunk): (CheckedBody<'_>, &LiftedThunk),
     callables: &HashMap<OwnerId, NestedInfo>,
     declarations: &mut Declarations,
     invariant_errors: &mut Vec<String>,
@@ -191,7 +192,7 @@ fn regular_parameters(
 /// body of `scope`, lifts. One the check named is its first owner's.
 fn declare_thunks(
     ctx: &Context,
-    (checked, statements): (&CheckedProgram, &[CheckedStmtId]),
+    (checked, statements): (CheckedBody<'_>, &[CheckedStmtId]),
     scope: Scope<'_>,
     declarations: &mut Declarations,
     invariant_errors: &mut Vec<String>,
@@ -227,7 +228,7 @@ fn declare_thunks(
 /// and what the body nests.
 fn declare_nested(
     ctx: &Context,
-    (checked, node): (&CheckedProgram, &NestedNode),
+    (checked, node): (CheckedBody<'_>, &NestedNode),
     scope: Scope<'_>,
     declarations: &mut Declarations,
     invariant_errors: &mut Vec<String>,

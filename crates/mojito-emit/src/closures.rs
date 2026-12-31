@@ -31,8 +31,9 @@ use pliron::r#type::TypeHandle;
 use pliron::value::Value;
 
 use mojito_checked::checked::{
-    CheckedExpr, CheckedNodeId, CheckedOp, CheckedProgram, CheckedStmtId, CheckedStmtOp,
+    CheckedExpr, CheckedNodeId, CheckedOp, CheckedStmtId, CheckedStmtOp,
 };
+use mojito_checked::unit::CheckedBody;
 use mojito_common::owner::OwnerId;
 use mojito_common::token::SourceSpan;
 use mojito_dialect::attr_type_replacer::replace_generator;
@@ -87,7 +88,7 @@ impl ClosureScope {
     /// ([`scope_registry`]).
     pub fn of_unit(
         ctx: &Context,
-        checked: &CheckedProgram,
+        checked: CheckedBody<'_>,
         statements: &[CheckedStmtId],
         binders: EnclosingBinders,
     ) -> Result<Self, String> {
@@ -108,7 +109,7 @@ impl ClosureScope {
     /// As [`Self::of_unit`].
     pub fn of_expression(
         ctx: &Context,
-        checked: &CheckedProgram,
+        checked: CheckedBody<'_>,
         (prologue, node): (&[CheckedStmtId], CheckedNodeId),
         binders: EnclosingBinders,
         callables: &HashMap<OwnerId, NestedInfo>,
@@ -391,10 +392,10 @@ impl Emitter<'_> {
         let Some(info) = self.scope.registry.get(&node.binding).cloned() else {
             return;
         };
-        let def = def_of(self.program, node.node);
+        let def = def_of(self.checked, node.node);
         let binders = nested_binders(ctx, &self.scope.binders, &node, &def.signature);
         let input = EmitInput {
-            checked: self.program,
+            checked: self.checked,
             declarations: self.declarations,
             types: self.types,
             locate: self.locate,
@@ -404,7 +405,7 @@ impl Emitter<'_> {
             .iter()
             .enumerate()
             .map(|(index, parameter)| DefaultSite {
-                checked: self.program,
+                checked: self.checked,
                 owner: &info.mangled,
                 parameter: &parameter.name,
                 default: node.default(index),

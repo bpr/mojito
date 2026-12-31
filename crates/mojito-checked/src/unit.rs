@@ -8,9 +8,9 @@
 
 use crate::ast_type::{AstType, TableParams};
 use crate::checked::{
-    AnnotationSite, CheckedDefaultWrapper, CheckedProgram, CheckedStmtId, CheckedStmtOp,
-    CheckedStruct, CheckedTables, DeclarationEffect, DeclarationSites, GenericSite, StructShell,
-    WalkResult, Walked,
+    AnnotationSite, CheckedDefaultWrapper, CheckedExpr, CheckedNodeId, CheckedProgram, CheckedStmt,
+    CheckedStmtId, CheckedStmtOp, CheckedStruct, CheckedTables, DeclarationEffect,
+    DeclarationSites, GenericSite, StructShell, WalkResult, Walked,
 };
 use crate::package::{ProgramConstants, ProgramOverloads};
 use mojito_common::owner::encoding_packaged_owners;
@@ -36,6 +36,50 @@ pub fn synthesizes_fieldwise_constructor<'m>(
     mut methods: impl Iterator<Item = &'m str>,
 ) -> bool {
     fieldwise_init && !methods.any(|method| method == "__init__")
+}
+
+/// What the emission of one body reads of the check: the tables its nodes
+/// lie in, the types of the declarations those nodes name, and the overload
+/// sets.
+///
+/// Each is answered by a node, a declaration's site, or a name. The
+/// program's units, conformances, and declaration tables are its
+/// [`CheckedProgram`]'s, which gives a body ([`CheckedProgram::body`]).
+#[derive(Debug, Clone, Copy)]
+pub struct CheckedBody<'a> {
+    tables: &'a Arc<CheckedTables>,
+    checked_types: &'a HashMap<AnnotationSite, AstType>,
+    generic_parameters: &'a HashMap<GenericSite, AstType>,
+    overloads: &'a ProgramOverloads,
+}
+
+impl<'a> CheckedBody<'a> {
+    /// The tables the body's nodes lie in, which its region tree shares.
+    pub const fn tables(&self) -> &'a Arc<CheckedTables> {
+        self.tables
+    }
+
+    pub fn expression(&self, id: CheckedNodeId) -> Option<&'a CheckedExpr> {
+        self.tables.expression(id)
+    }
+
+    /// The function type of the `def` whose statement node is `statement`.
+    pub fn function_type(&self, statement: &CheckedStmt) -> Option<AstType> {
+        let site = AnnotationSite::of_function(statement);
+        self.checked_types.get(&site).copied()
+    }
+
+    /// The parameter list the declaration at `site` declares, as a
+    /// declaration table holds one ([`TableParams::handle`]).
+    pub fn generic_parameters_at(&self, site: &GenericSite) -> Option<AstType> {
+        self.generic_parameters.get(site).copied()
+    }
+
+    /// The overload sets of every declaration the check knew, which tell a
+    /// function's name read as a value from an unbound name.
+    pub const fn overloads(&self) -> &'a ProgramOverloads {
+        self.overloads
+    }
 }
 
 /// One lowering unit of a checked program, borrowed from it: the nodes of
@@ -88,35 +132,7 @@ pub enum LoweringUnit<'a> {
     MoveConstructor { root: CheckedStmtId },
 }
 
-impl<'a> LoweringUnit<'a> {
-    /// The struct or trait the unit is a member of: a method's and a
-    /// wrapper's struct, a trait member's trait; `None` for every other
-    /// unit.
-    pub fn owner(&self, checked: &'a CheckedProgram) -> Option<MemberOwner<'a>> {
-        match self {
-            Self::Method { root, .. } | Self::TraitMember { root, .. } => {
-                let node = checked.tables().statement(*root)?;
-                let module = node.module.as_ref();
-                match &node.op {
-                    CheckedStmtOp::Struct(declaration) => Some(MemberOwner::Struct {
-                        module,
-                        name: &declaration.name,
-                    }),
-                    CheckedStmtOp::Trait(declaration) => Some(MemberOwner::Trait {
-                        module,
-                        name: &declaration.name,
-                    }),
-                    _ => None,
-                }
-            }
-            Self::Wrapper { wrapper, .. } => Some(MemberOwner::Struct {
-                module: wrapper.module.as_ref(),
-                name: &wrapper.declaration,
-            }),
-            _ => None,
-        }
-    }
-
+impl LoweringUnit<'_> {
     /// The module and name of the struct the unit is a member of, and its
     /// position among the struct's members, read from its node in
     /// `tables`.
@@ -181,7 +197,7 @@ impl<'a> MemberOwner<'a> {
 
     /// The compile-time parameters enclosing its members: a struct's
     /// declared ones, a trait's `_Self`.
-    pub fn binders(&self, ctx: &Context, checked: &CheckedProgram) -> ParamList {
+    pub fn binders(&self, ctx: &Context, checked: CheckedBody<'_>) -> ParamList {
         match self {
             Self::Trait { name, .. } => TraitDeclaration::self_list(ctx, name),
             Self::Struct { module, name } => {
@@ -209,6 +225,16 @@ impl<'a> MemberOwner<'a> {
 }
 
 impl CheckedProgram {
+    /// What the emission of a body of the program reads.
+    pub fn body(&self) -> CheckedBody<'_> {
+        CheckedBody {
+            tables: self.tables(),
+            checked_types: self.checked_types(),
+            generic_parameters: self.generic_parameters(),
+            overloads: self.overloads(),
+        }
+    }
+
     /// Whether the compiler synthesizes `declaration`'s fieldwise
     /// `__init__`, as upstream's `StructEmitter::synthesizeFieldwiseInit`
     /// declares one for every `@fieldwise_init` struct: one parameter per
@@ -683,8 +709,9 @@ pub struct UnitProgram {
 }
 
 impl UnitProgram {
-    pub const fn program(&self) -> &CheckedProgram {
-        &self.program
+    /// What the unit's emission reads.
+    pub fn body(&self) -> CheckedBody<'_> {
+        self.program.body()
     }
 
     /// The unit, borrowed from its program; `None` when the unit's nodes

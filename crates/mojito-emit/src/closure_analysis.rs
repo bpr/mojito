@@ -26,9 +26,10 @@ use std::hash::BuildHasher;
 
 use mojito_ast::ast::{ArgConvention, CaptureKind};
 use mojito_checked::checked::{
-    CheckedClosureStorage, CheckedDef, CheckedNodeId, CheckedProgram, CheckedStmtId, CheckedStmtOp,
+    CheckedClosureStorage, CheckedDef, CheckedNodeId, CheckedStmtId, CheckedStmtOp,
 };
 use mojito_checked::closure_uses::{LoopIndex, NestedDefSite};
+use mojito_checked::unit::CheckedBody;
 use mojito_common::owner::OwnerId;
 use mojito_common::slot::VarId;
 use mojito_common::token::SourceSpan;
@@ -383,7 +384,7 @@ impl CaptureField {
 /// [`CheckedTables::lifted_lambda_defs`]: mojito_checked::checked::CheckedTables::lifted_lambda_defs
 pub fn analyze_root_children(
     ctx: &Context,
-    checked: &CheckedProgram,
+    checked: CheckedBody<'_>,
     ids: &[CheckedStmtId],
     returned: Option<CheckedNodeId>,
 ) -> Vec<NestedNode> {
@@ -531,7 +532,7 @@ pub fn untracked_reference(ctx: &Context, referent: AstType, mutable: bool) -> A
 }
 
 /// The `def` of the nested declaration at statement node `node`.
-pub fn def_of(checked: &CheckedProgram, node: CheckedStmtId) -> &CheckedDef {
+pub fn def_of(checked: CheckedBody<'_>, node: CheckedStmtId) -> &CheckedDef {
     match checked.tables().statement(node).map(|node| &node.op) {
         Some(CheckedStmtOp::Def(def)) => def,
         _ => unreachable!("nested tree contains only def statements"),
@@ -604,7 +605,7 @@ pub fn storage_parameter(
 }
 
 /// The declaration at `site`, named as the check named it.
-fn analyze_node(ctx: &Context, checked: &CheckedProgram, site: NestedDefSite) -> NestedNode {
+fn analyze_node(ctx: &Context, checked: CheckedBody<'_>, site: NestedDefSite) -> NestedNode {
     let NestedDefSite { node, loops } = site;
     let statement = checked
         .tables()
@@ -620,7 +621,7 @@ fn analyze_node(ctx: &Context, checked: &CheckedProgram, site: NestedDefSite) ->
     let children = analyze_root_children(ctx, checked, &def.body, None);
     let callable_ty = checked
         .function_type(statement)
-        .map(|ty| nested_callable_ty(ctx, *ty));
+        .map(|ty| nested_callable_ty(ctx, ty));
 
     NestedNode {
         node,

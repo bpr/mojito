@@ -368,7 +368,7 @@ above `lit` (R3287, planned 2026-12-24).
       `mojito-dialect` to `mojito-native-core` (W6.24), `mojito-checker` to
       `mojito-dialect` and `pliron` (W7.1), `mojito-checked` to
       `mojito-dialect` (W7.2), `mojito-comptime` to `mojito-dialect` (W7.19),
-      and `mojito-checker` to `mojito-emit` (W9.1).
+      and `mojito-checker` to `mojito-emit` (W9.1f).
 11. **The seam still moves up from the back** in W6 and W7. W6 ends the exports
     before W7 touches the checker. Starting with the checker would leave every
     reader below converting back.
@@ -1370,15 +1370,21 @@ package's checked syntax.
 
 | Slice | Entry | Issue | Stop condition | Depends |
 |---|---|---|---|---|
-| W9.1 | R3596 | The emitter runs after the whole program is checked. | `emit_program` takes no whole `CheckedProgram`. | W7.22k, W8.8, R626 and R627 (a losing overload candidate leaves nothing behind) |
-| W9.2 | R3597 | A straight-line statement goes through a region tree before it is emitted. | `mojito-hir` lowers none of them. | W9.1 |
+| W9.1 | R3596 (landed 2026-12-31) | The emitter runs after the whole program is checked. Landed as an emitter that takes one body at a time, in any order. What was found is below, and W9.1b to W9.1f are the rest. | The emitter takes no whole `CheckedProgram`. | W7.22k, W8.8, R626 and R627 (a losing overload candidate leaves nothing behind) |
+| W9.1b | R3864 | A method's or a requirement's parameter defaults are checked with its body. | No body's check checks a parameter default. | W9.1 |
+| W9.1c | R3865 | The checker borrows its context as `&Context`. | `Checker` holds `&mut Context` and no table holds a context. | W9.1 |
+| W9.1d | R3866 | The closures of every body are typed after the last body's check. | `CheckedProgram::new` rewrites nothing. | W9.1 |
+| W9.1e | R3867 | Every body is sealed after the last body's check. | A body's nodes can be read before the next body is checked. | W9.1b, W9.1d |
+| W9.1f | R3868 | The check hands no body to the emitter. | Compiling a source program emits each body before the next is checked. | W9.1c, W9.1e |
+| W9.2 | R3597 | A straight-line statement goes through a region tree before it is emitted. | `mojito-hir` lowers none of them. | W9.1f |
 | W9.3 | R3598 | A loop or an `if` is emitted from a region tree. | `mojito-hir` lowers no loop and no `if`. | W9.2, R1227 |
 | W9.4 | R3599 | A `try` or a `with` is emitted from a region tree. | `mojito-hir` lowers neither. | W9.3 |
 | W9.5 | R3600 | A `match` is emitted from a planned list of commands. | `mojito-hir` lowers no `match`. | W9.3, R2042 (a pattern's value is one node) |
 | W9.6 | R3601 | Compile-time control flow is emitted from a region tree. | `mojito-hir` lowers no compile-time statement. | W9.4, W9.5 |
 | W9.7 | R3602 | Nested functions and thunks are built from a region tree. | `mojito-emit` calls nothing in `mojito-hir`. | W9.6 |
+| W9.7b | R3869 | A body is emitted after its last statement is checked. | A statement's ops exist before the next statement is checked. | W9.7 |
 | W9.8 | R3603 | The region tree has no reader left. | The crate is gone from the workspace. | W9.7 |
-| W9.9 | R3604 | A checked node takes facts after its check has ended. | The list is in the pivot plan, and the facts of literals, names, and constants are never late. | W9.1 |
+| W9.9 | R3604 | A checked node takes facts after its check has ended. | The list is in the pivot plan, and the facts of literals, names, and constants are never late. | W9.1e |
 | W9.10 | R3605 | A conversion is recorded on the value it converts. | None of them is written late. | W9.9 |
 | W9.11 | R3606 | A place learns from its consumer how it is read. | None of them is written late. | W9.10 |
 | W9.12 | R3607 | A call's operands take facts from the call. | None of them is written late. | W9.11 |
@@ -1386,7 +1392,7 @@ package's checked syntax.
 | W9.14 | R3609 | An operator, a subscript, or a condition is completed after its check. | None of them is written late. | W9.13 |
 | W9.15 | R3610 | A construction or a display is completed by the type it is consumed at. | None of them is written late. | W9.13 |
 | W9.16 | R3611 | A closure's captures are completed after its body. | No fact in the program is written late, and the check of R3604 (W9.9) is an assertion. | W9.14, W9.15 |
-| W9.17 | R3612 | The emitter reads an expression's operands from the checked nodes. | Only one walk in `mojito-emit` reads a checked node. | W9.8, W9.16 |
+| W9.17 | R3612 | The emitter reads an expression's operands from the checked nodes. | Only one walk in `mojito-emit` reads a checked node. | W9.7b, W9.8, W9.16 |
 | W9.18 | R3613 | An expression typed only to be evaluated leaves records to erase. | `probe.rs` and the emitter's undo log are deleted. | W9.17, R3290 (packages hold ops) |
 | W9.19 | R3614 | An expression is emitted when its statement ends. | The check of a source program builds no expression node. | W9.18 |
 | W9.20 | R3615 | A package's build seals checked nodes for its importers. | A package holds no checked node. | W9.19 |
@@ -2134,7 +2140,7 @@ package's checked syntax.
     build before this slice on a busy machine, is no slower.
 - What R3566 (W7.1) found, on 2026-12-27:
   - The checker needs `&Context` alone: a type or an attribute is made through
-    a shared borrow. W9.1 builds ops, which needs `&mut Context`.
+    a shared borrow. W9.1f builds ops, which needs `&mut Context` (W9.1c).
   - Two production paths emitted a program into a second context: `emit_mir`,
     which now elaborates a copy of the module, and the package build, which
     emits the library again in the compile's own. A second read of a
@@ -3548,8 +3554,30 @@ package's checked syntax.
     even one after the reference was made.
   - Of 7,127 programs, four changed. Three are the entry's fixtures, whose text
     changed, and the fourth stores to an element the pin refuses to index.
+- What R3596 (W9.1) found, on 2026-12-31:
+  - The entry held six changes. Handing over a body when its check ends needs
+    that body final, and four things still finish it later: its closures, its
+    sealed nodes, the defaults a caller's emission reads, and the context the
+    checker cannot lend. W9.1b to W9.1f take them one each.
+  - A body's emission reads its nodes' tables, the types of two kinds of
+    declaration site, and the overload sets, which are now a `CheckedBody`.
+    Only the signatures read the program.
+  - The emitter declared what every body nests before the first body. A body's
+    own declarations are now made with it, into the module it is emitted in, so
+    the second module that answered for their types is gone.
+  - The order bodies come in changes nothing. The 2,312 programs that run or
+    trap emit the same text as before, and the same again with the bodies handed
+    over backwards. The library's package is the same, byte for byte, but for
+    the build's hash.
+  - The check's order is not the module's: it takes roots, then trait members,
+    then wrappers. The emitter places a body by its lowering unit, so W9.1f may
+    keep the check's.
+  - A statement inside a loop has no op to be emitted into while the region tree
+    builds that op. W9.2 to W9.6 therefore keep emitting at the body's end, and
+    W9.7b moves every kind of statement at once.
+  - Compile time and memory did not move.
 - Not yet known of W6 to W10, and the entry that asks:
-  - how many of the 205 `record_at` calls write to a node whose check has
+  - how many of the 184 `record_at` calls write to a node whose check has
     ended (W9.9).
 - The slice sizes of W2 to W5 are estimates from line counts. The first entry
   of each stage corrects the stage's other entries against the tree it finds.

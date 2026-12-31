@@ -1989,12 +1989,10 @@ def main():
     print(outer[4](5))
 ",
     );
-    let (mut ctx, module) = compiled
+    let (ctx, module) = compiled
         .module_at(ModuleStage::Lifetimes)
         .expect("the module is not taken");
-    let declared = mojito::emit::declare_program(&mut ctx, compiled.checked(), None);
-    assert_eq!(declared.invariant_errors, Vec::<String>::new());
-    let declarations = declared.declarations;
+    let declarations = compiled.declarations();
     for name in module_ops::names(&ctx, module) {
         assert!(
             name == "__toplevel__" || declarations.function(&name).is_some(),
@@ -8984,7 +8982,7 @@ fn emit_package_unit(package: &Package, row: usize) -> Result<(), String> {
         .map(TypeDeclInfo::new)
         .map_err(|error| error.disp(&ctx).to_string())?;
     let input = EmitInput {
-        checked: unit.program.program(),
+        checked: unit.program.body(),
         declarations: &unit.declarations,
         types: &types,
         locate: &mojito::locations::package_locate,

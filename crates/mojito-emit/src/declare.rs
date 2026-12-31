@@ -1,16 +1,18 @@
-//! A program's declarations, built from its checked program before any
-//! body is emitted, as upstream's emitter declares each function's symbol
-//! and type before it emits a body.
+//! A program's declarations: its signatures before any body is emitted, as
+//! upstream's emitter declares each function's symbol and type before it
+//! emits a body, then what each body declares as that body is emitted.
 //!
-//! [`declare_program`] declares every struct the program spells or a
-//! function type inflates to, every frame a lowering unit lowers to, and
-//! every `$default$` function a frame's parameter default lifts, then what
-//! each body nests ([`nested`]): the functions its compile-time expressions
-//! lift, and its nested `def`s and lambdas, with each closure storage and
-//! its members. It links an imported package's declarations, adopts each
-//! trait default wrapper's member defaults, and records each struct's
-//! lifecycle members. The walk of a body reads every declaration from the
-//! result and makes none.
+//! [`declare_signatures`] declares every struct the program spells, every
+//! frame a lowering unit lowers to, every `$default$` function a frame's
+//! parameter default lifts, what the module's constants lift, and every
+//! struct a function outside a body inflates to. It links an imported
+//! package's declarations, adopts each trait default wrapper's member
+//! defaults, and records each struct's lifecycle members.
+//! [`Signatures::declare_unit`] then declares what one body nests
+//! ([`nested`]): the functions its compile-time expressions lift, and its
+//! nested `def`s and lambdas, with each closure storage and its members, and
+//! the struct of each function it inflates. The walk of a body reads every
+//! declaration from the result and makes none.
 
 use mojito_ast::ast::{ArgConvention, DeclaredParam, ParamKind, PrefixOp};
 use mojito_ast::call::{effective_keyword_only_index, regular_marker_index};
@@ -19,9 +21,9 @@ use mojito_checked::ast_type::{AstType, TableParams};
 use mojito_checked::checked::{
     CheckedDef, CheckedFnParam, CheckedNodeId, CheckedOp, CheckedProgram, CheckedSignature,
     CheckedStmtId, CheckedStmtOp, CheckedStruct, CheckedTables, CheckedTraitMethod,
-    DeclarationEffect, GenericSite, ImplicitOp, SignatureParam,
+    DeclarationEffect, GenericSite, ImplicitOp, SignatureParam, WalkResult, Walked,
 };
-use mojito_checked::unit::{LoweringUnit, MemberOwner};
+use mojito_checked::unit::{CheckedBody, LoweringUnit, MemberOwner};
 use mojito_common::token::SourceSpan;
 use mojito_dialect::declaration::{
     CheckedConst, DeclaredCollector, DeclaredFunction, DeclaredStruct, FunctionDeclaration,
@@ -29,7 +31,6 @@ use mojito_dialect::declaration::{
     StructConformance, StructDeclaration, StructTypes, TraitDeclaration,
 };
 use mojito_dialect::declarations::{Declarations, link_declarations};
-use mojito_dialect::import::GeneratorModule;
 use mojito_dialect::kgen::declared_params::DeclaredParams;
 use mojito_dialect::kgen::param::binder::{ParamId, ParamRef};
 use mojito_dialect::kgen::param_list::{ParamList, Parameter};
@@ -49,8 +50,6 @@ use mojito_dialect::types::PayloadTyArg;
 use mojito_dialect::variadic_list::variadic_collector_type;
 use pliron::context::Context;
 use pliron::input_error_noloc;
-use pliron::op::Op;
-use pliron::operation::Operation;
 use pliron::r#type::TypeHandle;
 use std::collections::{BTreeMap, HashMap, HashSet};
 use std::sync::Arc;
@@ -61,104 +60,291 @@ use nested::{declare_body, declare_module_thunks, declare_thunk};
 
 use crate::binders::EnclosingBinders;
 
-/// A program's declarations, and the violations of the checked-program
-/// contract found building them.
-#[derive(Debug, Clone, Default)]
-pub struct Declared {
-    pub declarations: Declarations,
-    pub invariant_errors: Vec<String>,
+/// A program's declarations as they are made: its signatures, then what each
+/// body declares, in the order the bodies are emitted in, each with its place
+/// among the program's whole ones ([`Self::ordered`]).
+#[derive(Debug)]
+pub struct Signatures {
+    declarations: Declarations,
+    /// The place of each function declared, in the declarations' order.
+    functions: Vec<(BodyPlace, Part)>,
+    /// The place of each struct declared, in the declarations' order.
+    structs: Vec<StructPlace>,
 }
 
-/// Declare `checked` before any of its bodies is lowered, linking the
-/// declarations of the `package` it imports, if any.
+impl Signatures {
+    /// What is declared so far.
+    pub const fn declarations(&self) -> &Declarations {
+        &self.declarations
+    }
+
+    /// The functions declared from `start` on.
+    pub fn functions_from(&mut self, start: usize) -> &mut [DeclaredFunction] {
+        &mut self.declarations.functions[start..]
+    }
+
+    /// Declare what the body of the lowering `unit`, at `place`, nests: the
+    /// struct of each function it inflates, the functions lifted from it, and
+    /// its closures. A unit without a body, a constant or a member the
+    /// compiler synthesizes, declares nothing here.
+    ///
+    /// # Errors
+    ///
+    /// Each violation of the checked-program contract found declaring them.
+    pub fn declare_unit(
+        &mut self,
+        ctx: &Context,
+        place: BodyPlace,
+        checked: CheckedBody<'_>,
+        unit: LoweringUnit<'_>,
+    ) -> Result<Added, Vec<String>> {
+        let frame = UnitFrame::of(unit, checked);
+        let statements = frame.as_ref().map_or(&[][..], UnitFrame::statements);
+        self.declare_nested(ctx, place, (checked, statements), |declarations, errors| {
+            let body = match &frame {
+                Some(UnitFrame::Function(def)) => {
+                    Some((&*def.symbol, function_binders(ctx, &def.signature)))
+                }
+                Some(UnitFrame::Member(owner, member)) => Some((
+                    member.lowered,
+                    member_binders(ctx, checked, *owner, member.signature),
+                )),
+                Some(UnitFrame::Wrapper(owner, member)) => Some((
+                    member.lowered,
+                    member_binders(ctx, checked, *owner, member.signature),
+                )),
+                _ => None,
+            };
+            if let Some((name, binders)) = body {
+                let body = (checked, name, statements);
+                declare_body(ctx, body, &binders, declarations, errors);
+            }
+        })
+    }
+
+    /// Declare what the module initializer, whose statements are
+    /// `statements`, inflates and lifts.
+    ///
+    /// # Errors
+    ///
+    /// As [`Self::declare_unit`].
+    pub fn declare_initializer(
+        &mut self,
+        ctx: &Context,
+        checked: CheckedBody<'_>,
+        statements: &[CheckedStmtId],
+    ) -> Result<Added, Vec<String>> {
+        let body = (checked, statements);
+        self.declare_nested(ctx, BodyPlace::Lifted, body, |declarations, errors| {
+            declare_module_thunks(ctx, checked, statements, declarations, errors);
+        })
+    }
+
+    /// The program's whole declarations, in its order whatever order its
+    /// bodies were declared in: the structs it spells, those its functions
+    /// inflate to by name, and each body's closure storages; and each lowering
+    /// unit's function before those its body declares.
+    pub fn ordered(self) -> Declarations {
+        let Self {
+            declarations,
+            functions,
+            structs,
+        } = self;
+        Declarations {
+            structs: placed(structs, declarations.structs),
+            functions: placed(functions, declarations.functions),
+            ..declarations
+        }
+    }
+
+    /// Declare the struct of each function the body of `statements`, at
+    /// `place`, inflates, then what `declare` does.
+    fn declare_nested(
+        &mut self,
+        ctx: &Context,
+        place: BodyPlace,
+        (checked, statements): (CheckedBody<'_>, &[CheckedStmtId]),
+        declare: impl FnOnce(&mut Declarations, &mut Vec<String>),
+    ) -> Result<Added, Vec<String>> {
+        let added = Added {
+            functions: self.declarations.functions.len(),
+            structs: self.declarations.structs.len(),
+        };
+        let mut errors = Vec::new();
+        self.declare_inflated(ctx, checked.tables(), statements, &HashSet::new());
+        declare(&mut self.declarations, &mut errors);
+        self.place(place, Part::Body);
+        if errors.is_empty() {
+            Ok(added)
+        } else {
+            Err(errors)
+        }
+    }
+
+    /// Declare the struct of each function `statements`, but for those of
+    /// `bodies` under them, inflate, unless it is declared.
+    fn declare_inflated(
+        &mut self,
+        ctx: &Context,
+        tables: &CheckedTables,
+        statements: &[CheckedStmtId],
+        bodies: &HashSet<CheckedStmtId>,
+    ) {
+        for (name, signature) in inflated_functions(ctx, tables, statements, bodies) {
+            let structs = &mut self.declarations.structs;
+            if !structs.iter().any(|held| held.declaration.name == name) {
+                structs.push(inflated_function_declaration(ctx, &name, signature));
+                self.structs.push(StructPlace::Inflated(name));
+            }
+        }
+    }
+
+    /// Place what was declared since the last placement in `part` of the body
+    /// at `place`.
+    fn place(&mut self, place: BodyPlace, part: Part) {
+        let functions = self.declarations.functions.len();
+        self.functions.resize(functions, (place, part));
+        let structs = self.declarations.structs.len();
+        self.structs.resize(structs, StructPlace::Storage(place));
+    }
+}
+
+/// Where in a program's declarations a body's own begin
+/// ([`Signatures::declare_unit`]).
+#[derive(Debug, Clone, Copy)]
+pub struct Added {
+    pub functions: usize,
+    pub structs: usize,
+}
+
+/// A body's place in its program's module, whatever order the bodies are
+/// emitted in: each lowering unit's in unit order, what the module
+/// initializer lifts before the module's constants, and the initializer
+/// last.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+pub enum BodyPlace {
+    /// The lowering unit at this position, no constant.
+    Unit(usize),
+    /// What the module initializer lifts.
+    Lifted,
+    /// The module constant whose lowering unit is at this position.
+    Constant(usize),
+    /// The module initializer's own.
+    Initializer,
+}
+
+impl BodyPlace {
+    /// The place of the lowering `unit` at `position` among the program's.
+    pub const fn of(position: usize, unit: LoweringUnit<'_>) -> Self {
+        match unit {
+            LoweringUnit::Constant { .. } => Self::Constant(position),
+            _ => Self::Unit(position),
+        }
+    }
+}
+
+/// Declare the signatures of `checked` before any of its bodies is emitted,
+/// linking the declarations of the `package` it imports, if any.
 ///
 /// `ctx` holds the types the check recorded, and every type of the program's
 /// own declarations.
-pub fn declare_program(
+///
+/// # Errors
+///
+/// Each violation of the checked-program contract found declaring them.
+pub fn declare_signatures(
     ctx: &mut Context,
     checked: &CheckedProgram,
     package: Option<&Arc<PackageDeclarations>>,
-) -> Declared {
+) -> Result<Signatures, Vec<String>> {
     if let Some(section) = package.and_then(|package| package.section()) {
         section.attach(ctx);
     }
-    let mut invariant_errors = Vec::new();
-    let mut declarations = Declarations {
-        traits: checked.conformances().traits.clone(),
-        ..Declarations::default()
+    let mut errors = Vec::new();
+    let roots = checked.tables().roots();
+    let structs: Vec<DeclaredStruct> = roots
+        .iter()
+        .filter_map(|root| struct_declaration(ctx, checked, *root, &mut errors))
+        .collect();
+    let mut signatures = Signatures {
+        structs: vec![StructPlace::Spelled; structs.len()],
+        functions: Vec::new(),
+        declarations: Declarations {
+            traits: checked.conformances().traits.clone(),
+            structs,
+            ..Declarations::default()
+        },
     };
-    for root in checked.tables().roots() {
-        declarations.structs.extend(struct_declaration(
-            ctx,
-            checked,
-            *root,
-            &mut invariant_errors,
-        ));
-    }
-    declarations
-        .structs
-        .extend(inflated_function_declarations(ctx, checked));
-    declarations.decide_register_passability(ctx);
     let units = checked.lowering_units(ctx);
-    let (units, constants) = units.split_at(
-        units
-            .iter()
-            .position(|unit| matches!(unit, LoweringUnit::Constant { .. }))
-            .unwrap_or(units.len()),
-    );
-    for unit in units {
-        declare_unit(
-            ctx,
-            *unit,
-            checked,
-            &mut declarations,
-            &mut invariant_errors,
-        );
+    let body = checked.body();
+    let bodies: HashSet<CheckedStmtId> = units
+        .iter()
+        .filter_map(|unit| UnitFrame::of(*unit, body))
+        .flat_map(|frame| frame.statements().to_vec())
+        .chain(checked.module_initializer())
+        .collect();
+    signatures.declare_inflated(ctx, body.tables(), roots, &bodies);
+    signatures.declarations.decide_register_passability(ctx);
+    for (position, unit) in units.into_iter().enumerate() {
+        let declarations = &mut signatures.declarations;
+        declare_signature(ctx, unit, checked, declarations, &mut errors);
+        signatures.place(BodyPlace::of(position, unit), Part::Signature);
     }
-    declare_module_thunks(
-        ctx,
-        checked,
-        &checked.module_initializer(),
-        &mut declarations,
-        &mut invariant_errors,
-    );
-    for unit in constants {
-        declare_unit(
-            ctx,
-            *unit,
-            checked,
-            &mut declarations,
-            &mut invariant_errors,
-        );
-    }
+    let declarations = &mut signatures.declarations;
     if let Some(package) = package {
-        link_declarations(&mut declarations, package);
+        link_declarations(declarations, package);
     }
-    adopt_member_defaults(ctx, checked, &mut declarations, &mut invariant_errors);
-    record_lifecycle_members(&mut declarations);
-    if let Err(error) = address_unchecked_arguments(ctx, &mut declarations) {
-        invariant_errors.push(format!("the by-address arguments no check typed: {error}"));
-    }
-    Declared {
-        declarations,
-        invariant_errors,
+    adopt_member_defaults(ctx, checked, declarations, &mut errors);
+    record_lifecycle_members(declarations);
+    if errors.is_empty() {
+        Ok(signatures)
+    } else {
+        Err(errors)
     }
 }
 
-/// Declare the frame the lowering `unit` of `checked` lowers to, then what
-/// its body nests ([`nested`]).
+/// Type the by-address arguments of `functions` no check typed over their
+/// implicit origins, as [`DeclarationEffect::ref_arguments`] types a source
+/// declaration's: a synthesized member's memory-only ones, its receiver's
+/// among them, and a closure method's receiver, a `read` of its storage,
+/// which the implicit origins of the arguments its `def` spells follow.
+///
+/// How a type is passed is asked of the declared types as ops, `types`, which
+/// no signature of `functions` is declared beside yet.
+///
+/// # Errors
+///
+/// A type `types` does not answer for.
+pub fn address_unchecked_arguments(
+    ctx: &Context,
+    types: &TypeDeclInfo,
+    functions: &mut [DeclaredFunction],
+) -> pliron::result::Result<()> {
+    for function in functions {
+        let consumes = function.declaration.receiver_convention == Some(ArgConvention::Deinit);
+        if function.declaration.is_closure_method() && !consumes {
+            address_closure_receiver(ctx, types, function)?;
+        } else if function.declaration.is_synthesized() {
+            address_arguments(ctx, types, function)?;
+        }
+    }
+    Ok(())
+}
+
+/// Declare the frame the lowering `unit` of `checked` lowers to.
 ///
 /// The `$default$` function of each of its parameter defaults that is not
 /// a constant is declared first. A bodiless trait requirement's defaults
 /// are written onto its trait's declaration instead, and a module
 /// constant declares only what its value lifts.
-pub fn declare_unit(
+fn declare_signature(
     ctx: &Context,
     unit: LoweringUnit<'_>,
-    checked: &CheckedProgram,
+    program: &CheckedProgram,
     declarations: &mut Declarations,
     invariant_errors: &mut Vec<String>,
 ) {
+    let checked = program.body();
     match UnitFrame::of(unit, checked) {
         None => {}
         Some(UnitFrame::Constant(root)) => {
@@ -217,7 +403,7 @@ pub fn declare_unit(
             );
             if member == SynthesizedMember::Destroy {
                 declared.types.availability =
-                    destructor_conditions(ctx, checked, &structure.declaration.name);
+                    destructor_conditions(ctx, program, &structure.declaration.name);
             }
             declarations.functions.push(declared);
         }
@@ -249,8 +435,22 @@ pub enum UnitFrame<'a> {
 }
 
 impl<'a> UnitFrame<'a> {
+    /// The statements of its body; none for a frame without one, or whose body
+    /// the compiler synthesizes.
+    pub const fn statements(&self) -> &'a [CheckedStmtId] {
+        match self {
+            Self::Function(def) => def.body.as_slice(),
+            Self::Member(_, member) => member.statements,
+            Self::Wrapper(_, member) => member.statements,
+            Self::Requirement { .. }
+            | Self::Fieldwise(_)
+            | Self::Lifecycle(..)
+            | Self::Constant(_) => &[],
+        }
+    }
+
     /// What `unit` lowers; `None` when its nodes are not of its kind.
-    pub fn of(unit: LoweringUnit<'a>, checked: &'a CheckedProgram) -> Option<Self> {
+    pub fn of(unit: LoweringUnit<'a>, checked: CheckedBody<'a>) -> Option<Self> {
         let statement = |root| checked.tables().statement(root);
         let structure = |root| match &statement(root)?.op {
             CheckedStmtOp::Struct(declaration) => Some(&**declaration),
@@ -532,7 +732,7 @@ impl FieldwiseParameter<'_> {
 /// lacks, and the parameter's checked type `ty`.
 #[derive(Clone, Copy)]
 pub struct DefaultSite<'a> {
-    pub checked: &'a CheckedProgram,
+    pub checked: CheckedBody<'a>,
     pub owner: &'a str,
     pub parameter: &'a str,
     pub default: Option<CheckedNodeId>,
@@ -621,7 +821,7 @@ pub fn function_binders(ctx: &Context, signature: &CheckedSignature) -> Enclosin
 /// then the member's own.
 pub fn member_binders(
     ctx: &Context,
-    checked: &CheckedProgram,
+    checked: CheckedBody<'_>,
     owner: MemberOwner<'_>,
     signature: &CheckedSignature,
 ) -> EnclosingBinders {
@@ -791,6 +991,30 @@ pub fn runtime_variadic_index<P: DeclaredParam>(
     )
 }
 
+/// Which of a body's declarations a function is: its signature's, a default's
+/// lifted function among them, or one its statements nest.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+enum Part {
+    Signature,
+    Body,
+}
+
+/// A struct's place among a program's: those it spells, those its functions
+/// inflate to, by name, then the closure storages of each body.
+#[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord)]
+enum StructPlace {
+    Spelled,
+    Inflated(String),
+    Storage(BodyPlace),
+}
+
+/// `items` in the order of their `places`, those of one place as they stood.
+fn placed<P: Ord, T>(places: Vec<P>, items: Vec<T>) -> Vec<T> {
+    let mut placed: Vec<(P, T)> = places.into_iter().zip(items).collect();
+    placed.sort_by(|(left, _), (right, _)| left.cmp(right));
+    placed.into_iter().map(|(_, item)| item).collect()
+}
+
 /// `ty`, a declaration's checked type for `description`; when the check
 /// recorded none, an invariant error and no type.
 fn checked_or_record(
@@ -820,53 +1044,6 @@ fn own_type(ctx: &Context, name: &str, parameters: TypeHandle) -> TypeHandle {
     let list = ParamList::held(ctx, parameters);
     let arguments = list.params(ctx).own_arguments(ctx);
     StructType::get(ctx, name.to_string(), arguments).into()
-}
-
-/// Type the by-address arguments no check typed over their implicit
-/// origins, as [`DeclarationEffect::ref_arguments`] types a source
-/// declaration's: a synthesized member's memory-only ones, its receiver's
-/// among them, and a closure method's receiver, a `read` of its storage,
-/// which the implicit origins of the arguments its `def` spells follow.
-///
-/// How a type is passed is asked of the declared types as ops
-/// ([`TypeDeclInfo`]), which no signature is declared beside yet.
-fn address_unchecked_arguments(
-    ctx: &mut Context,
-    declarations: &mut Declarations,
-) -> Result<(), String> {
-    let unchecked: Vec<usize> = declarations
-        .functions
-        .iter()
-        .enumerate()
-        .filter(|(_, function)| {
-            let consumes = function.declaration.receiver_convention == Some(ArgConvention::Deinit);
-            function.declaration.is_closure_method() && !consumes
-                || function.declaration.is_synthesized()
-        })
-        .map(|(index, _)| index)
-        .collect();
-    if unchecked.is_empty() {
-        return Ok(());
-    }
-    let message = |error: pliron::result::Error| error.err.to_string();
-    let module = GeneratorModule::declaring_types(ctx, declarations)
-        .map_err(message)?
-        .module();
-    let addressed = TypeDeclInfo::of(ctx, module).and_then(|types| {
-        for index in unchecked {
-            let function = &mut declarations.functions[index];
-            if function.declaration.is_closure_method()
-                && function.declaration.receiver_convention != Some(ArgConvention::Deinit)
-            {
-                address_closure_receiver(ctx, &types, function)?;
-            } else {
-                address_arguments(ctx, &types, function)?;
-            }
-        }
-        Ok(())
-    });
-    Operation::erase(module.get_operation(), ctx);
-    addressed.map_err(message)
 }
 
 /// Type the receiver of the closure method `function`, unless its storage is
@@ -1001,12 +1178,11 @@ fn effect_or_record(
     })
 }
 
-/// Declare the module `def` `def`, its parameter defaults, and what its
-/// body nests.
+/// Declare the module `def` `def` and its parameter defaults.
 fn declare_function(
     ctx: &Context,
     def: &CheckedDef,
-    checked: &CheckedProgram,
+    checked: CheckedBody<'_>,
     declarations: &mut Declarations,
     invariant_errors: &mut Vec<String>,
 ) {
@@ -1018,7 +1194,6 @@ fn declare_function(
         positional_only,
         keyword_only,
         inline,
-        body,
         ..
     } = def;
     let binders = function_binders(ctx, signature);
@@ -1112,20 +1287,13 @@ fn declare_function(
             ..FunctionTypes::positional(ctx, Vec::new(), result)
         },
     });
-    declare_body(
-        ctx,
-        (checked, lowered_name, body),
-        &binders,
-        declarations,
-        invariant_errors,
-    );
 }
 
-/// Declare the member `m` of the struct or trait `owner`, its parameter
-/// defaults, and what its body nests.
+/// Declare the member `m` of the struct or trait `owner` and its parameter
+/// defaults.
 fn declare_member<P: DeclaredParam>(
     ctx: &Context,
-    (checked, owner): (&CheckedProgram, MemberOwner<'_>),
+    (checked, owner): (CheckedBody<'_>, MemberOwner<'_>),
     m: &StructMember<'_, P>,
     declarations: &mut Declarations,
     invariant_errors: &mut Vec<String>,
@@ -1283,13 +1451,6 @@ fn declare_member<P: DeclaredParam>(
             ..FunctionTypes::positional(ctx, Vec::new(), result)
         },
     });
-    declare_body(
-        ctx,
-        (checked, m.lowered, m.statements),
-        &binders,
-        declarations,
-        invariant_errors,
-    );
 }
 
 /// The clauses under which the synthesized destructor of the struct `name`
@@ -1319,7 +1480,7 @@ fn destructor_conditions(
 /// the slot out applies.
 fn declare_requirement_defaults(
     ctx: &Context,
-    (checked, name, index): (&CheckedProgram, &str, usize),
+    (checked, name, index): (CheckedBody<'_>, &str, usize),
     m: &CheckedTraitMethod,
     declarations: &mut Declarations,
     invariant_errors: &mut Vec<String>,
@@ -1477,76 +1638,89 @@ fn struct_declaration(
     Some(DeclaredStruct { declaration, types })
 }
 
-/// The declaration of each type a function inflated to where the program
-/// binds a `def(...)` bound with it ([`ImplicitOp::Inflate`]), as upstream
-/// declares `inflated$<signature>`: one value parameter naming the callee,
-/// which is its `__call__` witness, no field, no member, and trivial
-/// lifecycles. Every signature recorded under one name is equal up to its
-/// own binders (`mojito_dialect::mangling::inflated_function_name`), so any
-/// one of them declares it.
-fn inflated_function_declarations(ctx: &Context, checked: &CheckedProgram) -> Vec<DeclaredStruct> {
-    let signatures: BTreeMap<String, AstType> = checked
-        .expressions()
-        .iter()
-        .filter_map(|expression| match &expression.op {
-            CheckedOp::Implicit {
-                op: ImplicitOp::Inflate { ty, signature },
-                ..
-            } => {
-                let inflated = ty.non_simd_struct(ctx)?;
-                Some((inflated.symbol.clone(), *signature))
+/// The name of the type each function `statements` inflate to where the
+/// program binds a `def(...)` bound with it ([`ImplicitOp::Inflate`]), with
+/// the signature it stands for, sorted by name. The statements of `bodies`
+/// under them are left out. Every signature recorded under one name is equal
+/// up to its own binders (`mojito_dialect::mangling::inflated_function_name`),
+/// so any one of them declares it.
+fn inflated_functions(
+    ctx: &Context,
+    tables: &CheckedTables,
+    statements: &[CheckedStmtId],
+    bodies: &HashSet<CheckedStmtId>,
+) -> BTreeMap<String, AstType> {
+    let mut signatures = BTreeMap::new();
+    tables.walk(statements, &mut |node| {
+        match node {
+            Walked::Statement(statement) if bodies.contains(&statement.id) => {
+                return WalkResult::Skip;
             }
-            _ => None,
-        })
-        .collect();
+            Walked::Expression(expression) => {
+                if let CheckedOp::Implicit {
+                    op: ImplicitOp::Inflate { ty, signature },
+                    ..
+                } = &expression.op
+                    && let Some(inflated) = ty.non_simd_struct(ctx)
+                {
+                    signatures.insert(inflated.symbol.clone(), *signature);
+                }
+            }
+            Walked::Statement(_) => {}
+        }
+        WalkResult::Advance
+    });
+    signatures
+}
+
+/// The declaration of `name`, the type a function of `signature` inflates to,
+/// as upstream declares `inflated$<signature>`: one value parameter naming
+/// the callee, which is its `__call__` witness, no field, no member, and
+/// trivial lifecycles.
+fn inflated_function_declaration(ctx: &Context, name: &str, signature: AstType) -> DeclaredStruct {
     let holds = |trait_name: &str| StructConformance {
         trait_name: trait_name.to_string(),
         conditions: vec![always(ctx)],
     };
-    signatures
+    let callee = ParamRef {
+        id: ParamId::new(name, 0),
+        name: mojito_symbol::symbol::INFLATED_CALLEE.into(),
+    };
+    let mut parameters = ParamList::new(ctx);
+    parameters.declare(Parameter::of_value(&callee, signature.0));
+    let types = StructTypes {
+        param_list: parameters.finish(ctx),
+        conformances: [
+            "Copyable",
+            "ImplicitlyCopyable",
+            "Movable",
+            "Deinitable",
+            "IsTriviallyCopyable",
+            "IsTriviallyMovable",
+            "IsTriviallyDeinitable",
+        ]
         .into_iter()
-        .map(|(name, signature)| {
-            let callee = ParamRef {
-                id: ParamId::new(&name, 0),
-                name: mojito_symbol::symbol::INFLATED_CALLEE.into(),
-            };
-            let mut parameters = ParamList::new(ctx);
-            parameters.declare(Parameter::of_value(&callee, signature.0));
-            let types = StructTypes {
-                param_list: parameters.finish(ctx),
-                conformances: [
-                    "Copyable",
-                    "ImplicitlyCopyable",
-                    "Movable",
-                    "Deinitable",
-                    "IsTriviallyCopyable",
-                    "IsTriviallyMovable",
-                    "IsTriviallyDeinitable",
-                ]
-                .into_iter()
-                .map(holds)
-                .collect(),
-                declared: mojito_symbol::symbol::INFLATED_FUNCTION_CONFORMANCES
-                    .into_iter()
-                    .chain(["Deinitable"])
-                    .map(holds)
-                    .collect(),
-                ..StructTypes::empty(ctx)
-            };
-            let declaration = StructDeclaration {
-                name,
-                module: String::new(),
-                explicit_destructors: HashMap::new(),
-                provided_defaults: Vec::new(),
-                explicit_destroy: None,
-                register_passable: true,
-                transparent_wrapper: false,
-                members: Vec::new(),
-                witness_tables: Vec::new(),
-            };
-            DeclaredStruct { declaration, types }
-        })
-        .collect()
+        .map(holds)
+        .collect(),
+        declared: mojito_symbol::symbol::INFLATED_FUNCTION_CONFORMANCES
+            .into_iter()
+            .chain(["Deinitable"])
+            .map(holds)
+            .collect(),
+        ..StructTypes::empty(ctx)
+    };
+    let declaration = StructDeclaration {
+        name: name.to_string(),
+        module: String::new(),
+        explicit_destructors: HashMap::new(),
+        provided_defaults: Vec::new(),
+        explicit_destroy: None,
+        register_passable: true,
+        transparent_wrapper: false,
+        members: Vec::new(),
+        witness_tables: Vec::new(),
+    };
+    DeclaredStruct { declaration, types }
 }
 
 /// Give each trait default wrapper's declaration its member's parameter
@@ -1713,7 +1887,7 @@ fn record_lifecycle_members(declarations: &mut Declarations) {
 /// ([`ParameterDefault::Evaluated`]).
 fn default_constant(
     ctx: &Context,
-    checked: &CheckedProgram,
+    checked: CheckedBody<'_>,
     default: CheckedNodeId,
 ) -> Option<ArgDefaultKey> {
     let constant = |payload| ArgDefaultKey::new(ctx, payload);

@@ -62,6 +62,7 @@ use pliron::result::Result;
 use pliron::r#type::{TypeHandle, Typed};
 use pliron::value::Value;
 
+use crate::declaration::{DeclaredFunction, DeclaredStruct};
 use crate::declarations::Declarations;
 use crate::mlir::{AtomicOp, CmpPredicate, PopOp};
 use mojito_ast::ast::{InfixOp, PrefixOp};
@@ -144,25 +145,15 @@ impl<'a> GeneratorModule<'a> {
     /// defines each body in its declaration's place ([`Self::define`]), then
     /// places the declarations left ([`Self::place_bodiless`]). A package the
     /// program links is loaded in `ctx`, which the module names.
+    /// [`Self::declare_functions`] and [`Self::declare_more_structs`] add what
+    /// a body declares.
     ///
     /// # Errors
     ///
     /// A declaration that does not import.
     pub fn declaring(ctx: &mut Context, declarations: &Declarations) -> Result<Self> {
-        let mut declaring = Self::declaring_types(ctx, declarations)?;
-        let block = declaring.module.get_body(ctx, 0);
-        let mut declared = HashSet::new();
-        for function in &declarations.functions {
-            let name = &function.declaration.lowered_name;
-            if !declared.insert(name) {
-                continue;
-            }
-            let (signature, extra) = import_declaration(ctx, function)?;
-            // Named apart from the others where the module places it.
-            let name = Legaliser::default().legalise(name);
-            declare_function(ctx, name, &signature, extra)?.insert_at_back(block, ctx);
-        }
-        declaring.symbols = Rc::new(KgenModule::of(ctx, declaring.module)?);
+        let declaring = Self::declaring_types(ctx, declarations)?;
+        declaring.declare_functions(ctx, &declarations.functions)?;
         Ok(declaring)
     }
 
@@ -191,6 +182,77 @@ impl<'a> GeneratorModule<'a> {
             symbols: Rc::new(KgenModule::of(ctx, module)?),
             placement: None,
         })
+    }
+
+    /// Declare each of `structs`, which the module does not hold, until
+    /// [`Self::place_types`] places them all: those a body declares, as
+    /// upstream's emitter adds a closure's storage to the module of the body
+    /// it emits.
+    ///
+    /// # Errors
+    ///
+    /// A declaration that does not import.
+    pub fn declare_more_structs(
+        &self,
+        ctx: &mut Context,
+        structs: &[DeclaredStruct],
+    ) -> Result<()> {
+        let block = self.module.get_body(ctx, 0);
+        for declared in structs {
+            let op = import_struct(ctx, &mut Legaliser::default(), declared)?;
+            op.get_operation().insert_at_back(block, ctx);
+            self.symbols.insert_struct(ctx, op)?;
+        }
+        Ok(())
+    }
+
+    /// Declare each of `functions` the module declares none for as a
+    /// `kgen.extern_generator`, until its body is defined ([`Self::define`])
+    /// or it is placed ([`Self::place_bodiless`]).
+    ///
+    /// # Errors
+    ///
+    /// A declaration that does not import.
+    pub fn declare_functions(
+        &self,
+        ctx: &mut Context,
+        functions: &[DeclaredFunction],
+    ) -> Result<()> {
+        let block = self.module.get_body(ctx, 0);
+        for function in functions {
+            let name = &function.declaration.lowered_name;
+            if self.function(name).is_some() {
+                continue;
+            }
+            let (signature, extra) = import_declaration(ctx, function)?;
+            // Named apart from the others where the module places it.
+            let name = Legaliser::default().legalise(name);
+            let op = declare_function(ctx, name, &signature, extra)?;
+            op.insert_at_back(block, ctx);
+            self.symbols.insert(ctx, op)?;
+        }
+        Ok(())
+    }
+
+    /// Place the trait and struct ops of `declarations`, the program's whole
+    /// ones, at the module's end in their order, before any body is defined,
+    /// their symbols legalized apart from each other.
+    pub fn place_types(&mut self, ctx: &mut Context, declarations: &Declarations) {
+        let traits = declarations.traits.iter().filter_map(|declared| {
+            let name = &declared.declaration.name;
+            Some(self.symbols.lookup_trait(name).ok()??.get_operation())
+        });
+        let structs = declarations.structs.iter().filter_map(|declared| {
+            let structure = self.symbols.lookup_struct(&declared.declaration.name)?;
+            Some(structure.get_operation())
+        });
+        let ops: Vec<Ptr<Operation>> = traits.chain(structs).collect();
+        self.legalizer = Legaliser::default();
+        let block = self.module.get_body(ctx, 0);
+        for op in ops {
+            op.unlink(ctx);
+            place_declaration(ctx, block, &mut self.legalizer, op);
+        }
     }
 
     /// Define the function `name` as the detached generator `op`, at the

@@ -81,14 +81,8 @@ pub fn check_ownership(program: &[ast::Stmt]) -> Result<(), error::OwnershipErro
     let checked = checker::check_program(&ctx, program)
         .map_err(|error| error::OwnershipError::InvalidInput(error.to_string()))?;
     let invalid = |errors: Vec<String>| error::OwnershipError::InvalidInput(errors.join("; "));
-    let emit::Declared {
-        declarations,
-        invariant_errors,
-    } = emit::declare_program(&mut ctx, &checked, None);
-    if !invariant_errors.is_empty() {
-        return Err(invalid(invariant_errors));
-    }
-    let emitted = emission::emit_declared_program(&mut ctx, &checked, &declarations, &|_| None)
+    let signatures = emit::declare_signatures(&mut ctx, &checked, None).map_err(invalid)?;
+    let emitted = emission::emit_declared_program(&mut ctx, &checked, signatures, &|_| None)
         .map_err(invalid)?;
     dialect::transforms::check_lifetimes::check_emitted(&mut ctx, emitted.module)
 }

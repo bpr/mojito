@@ -12,7 +12,7 @@ fn checked_cfg(src: &str) -> Cfg {
     let program = parse(src).expect("parse error");
     let ctx = registered_context();
     let checked = check_program(&ctx, &program).expect("type error");
-    Cfg::build_checked_fn(&ctx, &checked, &[], checked.tables().roots())
+    Cfg::build_checked_fn(&ctx, checked.tables(), &[], checked.tables().roots())
 }
 
 /// Lower one named function body through the checked HIR handoff.
@@ -21,7 +21,7 @@ fn checked_function_cfg(src: &str, function: &str) -> Cfg {
     let ctx = registered_context();
     let checked = check_program(&ctx, &program).expect("type error");
     let (params, body) = function_body(&checked, function);
-    Cfg::build_checked_fn(&ctx, &checked, &params, &body)
+    Cfg::build_checked_fn(&ctx, checked.tables(), &params, &body)
 }
 
 /// [`checked_function_cfg`] with the bundled library linked and elaborated,
@@ -37,7 +37,7 @@ fn linked_function_cfg_in(ctx: &Context, src: &str, function: &str) -> Cfg {
     let program = mojito::elaborate(linked).expect("elaborate");
     let checked = check_program(ctx, &program).expect("type error");
     let (params, body) = function_body(&checked, function);
-    Cfg::build_checked_fn(ctx, &checked, &params, &body)
+    Cfg::build_checked_fn(ctx, checked.tables(), &params, &body)
 }
 
 /// The parameter names and body statement nodes of the checked function
@@ -512,7 +512,7 @@ fn checked_hir_retains_semantic_identity_and_type() {
     let ctx = registered_context();
     let checked = check_program(&ctx, &body).expect("check");
     let main_body = root_def_body(&checked, 2);
-    let cfg = Cfg::build_checked_fn(&ctx, &checked, &[], &main_body);
+    let cfg = Cfg::build_checked_fn(&ctx, checked.tables(), &[], &main_body);
     let expression = cfg
         .g
         .node_weights()
@@ -560,7 +560,7 @@ fn checked_hir_places_use_owner_identity_and_typed_projections() {
     let ctx = registered_context();
     let checked = check_program(&ctx, &program).expect("check");
     let body = root_def_body(&checked, 1);
-    let cfg = Cfg::build_checked_fn(&ctx, &checked, &["cell".to_string()], &body);
+    let cfg = Cfg::build_checked_fn(&ctx, checked.tables(), &["cell".to_string()], &body);
     let expression = cfg
         .g
         .node_weights()
@@ -587,7 +587,7 @@ fn checked_hir_retains_distinct_comprehension_binding_owners() {
     let ctx = registered_context();
     let checked = check_program(&ctx, &program).expect("check");
     let (_, body) = function_body(&checked, "main");
-    let cfg = Cfg::build_checked_fn(&ctx, &checked, &[], &body);
+    let cfg = Cfg::build_checked_fn(&ctx, checked.tables(), &[], &body);
     let expression = cfg
         .g
         .node_weights()
@@ -622,7 +622,7 @@ fn comprehension_targets_are_declared_apart_from_parameters() {
     let checked = check_program(&ctx, &program).expect("check");
     let (_, body) = function_body(&checked, "f");
     let params = ["a".to_string(), "l".to_string()];
-    let cfg = Cfg::build_checked_fn(&ctx, &checked, &params, &body);
+    let cfg = Cfg::build_checked_fn(&ctx, checked.tables(), &params, &body);
     let mut read = cfg
         .slots
         .iter()
@@ -648,7 +648,7 @@ fn checked_hir_carries_nested_declaration_and_call_binding_identity() {
     let ctx = registered_context();
     let checked = check_program(&ctx, &program).expect("check");
     let body = root_def_body(&checked, 0);
-    let cfg = Cfg::build_checked_fn(&ctx, &checked, &[], &body);
+    let cfg = Cfg::build_checked_fn(&ctx, checked.tables(), &[], &body);
 
     let declarations: Vec<_> = cfg
         .g
@@ -826,7 +826,7 @@ def outer[n: Int]():
         .expect("the program's module");
     let cfg = |function| {
         let (params, body) = function_body(checked, function);
-        Cfg::build_checked_fn(&ctx, checked, &params, &body)
+        Cfg::build_checked_fn(&ctx, checked.tables(), &params, &body)
     };
     let f = cfg("f");
     assert!(lifted_applications_reached(&f.checked, &f.body, WalkResult::Advance) > 0);

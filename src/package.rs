@@ -41,6 +41,7 @@ use crate::dialect::pliron::operation::{Operation, verify_operation};
 use crate::dialect::pliron::printable::Printable;
 use crate::dialect::transforms::pre_elaboration::{finish_package_body, lower_package_body};
 use crate::emission::{emit_declared_program, emit_package_unit};
+use crate::emit::declare_signatures;
 use crate::lang_items::{LangItem, LangMethod};
 use crate::locations::package_locate;
 use crate::module::{
@@ -483,12 +484,8 @@ fn library_bodies(
     ctx: &mut Context,
     compiled: &crate::compiler::CompiledProgram,
 ) -> Result<BTreeMap<String, GeneratorOp>, Vec<String>> {
-    let emitted = emit_declared_program(
-        ctx,
-        compiled.checked(),
-        compiled.declarations(),
-        &package_locate,
-    )?;
+    let signatures = declare_signatures(ctx, compiled.checked(), None)?;
+    let emitted = emit_declared_program(ctx, compiled.checked(), signatures, &package_locate)?;
     let module: ModuleOp = emitted.module;
     verify_operation(module.get_operation(), ctx)
         .and_then(|()| verify_symbol_uses(ctx, module))

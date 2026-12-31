@@ -8,7 +8,7 @@ use crate::dialect::kgen::module::{KgenModule, elaboration_roots};
 use crate::dialect::lowering_detail::PlacementFor;
 use crate::dialect::transforms::finish::ConcretePipeline;
 use crate::dialect::transforms::verify_parameters;
-use crate::emit::{Declared, EmittedProgram, declare_program};
+use crate::emit::{EmittedProgram, Signatures, declare_signatures};
 use crate::error::{OwnershipError, ParseError, TypeError};
 use crate::module::{
     LinkOptions, LinkedProgram, ModuleError, inject_prelude, inject_prelude_with_package,
@@ -83,10 +83,10 @@ impl CompiledProgram {
         self.checked.warnings()
     }
 
-    /// The program's declarations: built from the checked program before
-    /// any body ([`crate::emit::declare_program`]), what the emitter lifts as
-    /// it emits (nested `def`s, closure storages, compile-time expression
-    /// functions) among them, and linked with an imported package's. Their
+    /// The program's declarations: its signatures, built from the checked
+    /// program before any body ([`crate::emit::declare_signatures`]), and what
+    /// each body declares (nested `def`s, closure storages, compile-time
+    /// expression functions), linked with an imported package's. Their
     /// types are nodes of the context the program was checked in, which
     /// [`Self::module_at`] gives.
     pub const fn declarations(&self) -> &Declarations {
@@ -924,13 +924,16 @@ impl Compiler {
             package,
             ..
         } = self.check_importing(linked, package, context)?;
-        let declarations = declare_importing(&mut ctx, &checked, package.as_deref())?;
+        let signatures = declare_importing(&mut ctx, &checked, package.as_deref())?;
         let (
             module,
             EmittedProgram {
-                functions, units, ..
+                declarations,
+                functions,
+                units,
+                ..
             },
-        ) = emit_and_check(ctx, &checked, &declarations, &sources)?;
+        ) = emit_and_check(ctx, &checked, signatures, &sources)?;
         timing::count("emitted_functions", functions.len() as u64);
         if let Some(package) = &package {
             let shared: Vec<String> = functions
@@ -1239,9 +1242,9 @@ fn import_checked(front: FrontEnd, sources: &SourceTexts) -> Result<ImportedSour
         package,
         ..
     } = front;
-    let declarations = declare_importing(&mut ctx, &checked, package.as_deref())?;
+    let signatures = declare_importing(&mut ctx, &checked, package.as_deref())?;
     let EmittedProgram { module, .. } =
-        crate::emission::emit_declared_program(&mut ctx, &checked, &declarations, &|span| {
+        crate::emission::emit_declared_program(&mut ctx, &checked, signatures, &|span| {
             sources.locate(span)
         })
         .map_err(CompilerError::Verify)?;
@@ -1258,7 +1261,7 @@ fn import_checked(front: FrontEnd, sources: &SourceTexts) -> Result<ImportedSour
     })
 }
 
-/// The declarations of `checked`, linked with `package`'s when it imports
+/// The signatures of `checked`, linked with `package`'s when it imports
 /// one.
 ///
 /// # Errors
@@ -1268,20 +1271,13 @@ fn declare_importing(
     ctx: &mut Context,
     checked: &CheckedProgram,
     package: Option<&ImportedPackage>,
-) -> Result<Declarations, CompilerError> {
+) -> Result<Signatures, CompilerError> {
     let _declare = timing::span("declare");
-    let Declared {
-        declarations,
-        invariant_errors,
-    } = declare_program(ctx, checked, package.map(|package| &package.declarations));
-    if invariant_errors.is_empty() {
-        Ok(declarations)
-    } else {
-        Err(CompilerError::Verify(invariant_errors))
-    }
+    declare_signatures(ctx, checked, package.map(|package| &package.declarations))
+        .map_err(CompilerError::Verify)
 }
 
-/// The module of `checked`, declared by `declarations`, emitted into `ctx`,
+/// The module of `checked`, whose signatures are `signatures`, emitted into `ctx`,
 /// the context it was checked in, with its sites placed against `sources`, its
 /// ownership checked, and its destructors inserted
 /// ([`crate::dialect::transforms::pre_elaboration::check_lit_pipeline`]),
@@ -1295,14 +1291,13 @@ fn declare_importing(
 fn emit_and_check(
     mut ctx: Context,
     checked: &CheckedProgram,
-    declarations: &Declarations,
+    signatures: Signatures,
     sources: &SourceTexts,
 ) -> Result<(ProgramModule, EmittedProgram), CompilerError> {
-    let emitted =
-        crate::emission::emit_declared_program(&mut ctx, checked, declarations, &|span| {
-            sources.locate(span)
-        })
-        .map_err(CompilerError::Verify)?;
+    let emitted = crate::emission::emit_declared_program(&mut ctx, checked, signatures, &|span| {
+        sources.locate(span)
+    })
+    .map_err(CompilerError::Verify)?;
     let module = emitted.module;
     debug_verified_parameters(&ctx, module)
         .map_err(|finding| CompilerError::Verify(vec![finding]))?;

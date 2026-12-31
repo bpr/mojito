@@ -14,6 +14,12 @@ to evolve under the `0.x` compatibility rules.
   (R3287). No behavior changes yet. The three slices R751 asked for are R3593
   to R3595.
 
+- The emitter takes a program one body at a time (R3596), where it read the whole
+  checked program. Each body's own declarations are made when it is emitted, as
+  upstream's parser declares a closure where it stands, and the bodies may come in any
+  order. `mojito_emit::ProgramEmitter` and `declare_signatures` replace `emit_program`
+  and `declare_program`. No program's output changes.
+
 - A losing overload leaves none of the checker's other state behind either (R627): the
   functions it lifted, the constructions it spelled, the builtin calls it folded, and the
   raise it would add to a compile-time initializer. A compile-time call one of whose

@@ -355,7 +355,7 @@ impl FunctionTable {
 /// The default declares nothing.
 #[derive(Default)]
 pub struct KgenModule {
-    structs: HashMap<String, StructDeclOp>,
+    structs: FrozenMap<String, StructDeclOp>,
     traits: HashMap<String, TraitDeclOp>,
     functions: Arc<FunctionTable>,
     package: Option<LoadedPackage>,
@@ -369,7 +369,10 @@ impl KgenModule {
     /// A declaration without its symbol, more than one linked package, or a
     /// linked package the context has not loaded.
     pub fn of(ctx: &Context, module: ModuleOp) -> Result<Self> {
-        let structs = struct_decls(ctx, module)?.into_iter().collect();
+        let structs = FrozenMap::new();
+        for (name, structure) in struct_decls(ctx, module)? {
+            structs.get_copy_or_insert(name, structure);
+        }
         let traits = trait_decls(ctx, module)?.into_iter().collect();
         let functions = FunctionTable::default();
         for op in module.get_body(ctx, 0).deref(ctx).iter(ctx) {
@@ -430,14 +433,27 @@ impl KgenModule {
         self.functions.insert(ctx, op)
     }
 
+    /// Answer the struct `structure` too, by the symbol it carries, unless a
+    /// struct of the module already answers it: one a body declares, as the
+    /// module takes it.
+    ///
+    /// # Errors
+    ///
+    /// A `lit.struct_decl` without its symbol.
+    pub fn insert_struct(&self, ctx: &Context, structure: StructDeclOp) -> Result<()> {
+        let name = struct_symbol(ctx, structure)?;
+        self.structs.get_copy_or_insert(name, structure);
+        Ok(())
+    }
+
     /// The declaration of the struct `name`: the module's own, else its
     /// package's.
     ///
     /// A package struct whose record does not decode is a miss, noted in the
     /// view the package was read through.
     pub fn lookup_struct(&self, name: &str) -> Option<StructDeclOp> {
-        if let Some(own) = self.structs.get(name) {
-            return Some(*own);
+        if let Some(own) = self.structs.get_copy(name) {
+            return Some(own);
         }
         let package = self.package.as_ref()?;
         let found = package.ops.structs.get(name).copied();
@@ -795,10 +811,7 @@ pub fn struct_decls(ctx: &Context, module: ModuleOp) -> Result<Vec<(String, Stru
         .deref(ctx)
         .iter(ctx)
         .filter_map(|op| Operation::get_op::<StructDeclOp>(op, ctx))
-        .map(|structure| match structure.symbol(ctx) {
-            Some(name) => Ok((name, structure)),
-            None => input_err!(structure.loc(ctx), "a `lit.struct_decl` carries its symbol"),
-        })
+        .map(|structure| Ok((struct_symbol(ctx, structure)?, structure)))
         .collect()
 }
 
@@ -913,6 +926,18 @@ fn link_dependencies(ctx: &Context, module: ModuleOp) -> Vec<String> {
         .attributes
         .get::<LinkDependenciesAttr>(&ATTR_KEY_DEPENDENCIES)
         .map_or_default(|LinkDependenciesAttr(dependencies)| dependencies.clone())
+}
+
+/// The symbol `structure` carries.
+///
+/// # Errors
+///
+/// A `lit.struct_decl` without its symbol.
+fn struct_symbol(ctx: &Context, structure: StructDeclOp) -> Result<String> {
+    structure.symbol(ctx).map_or_else(
+        || input_err!(structure.loc(ctx), "a `lit.struct_decl` carries its symbol"),
+        Ok,
+    )
 }
 
 /// The packages the context has loaded, by name.

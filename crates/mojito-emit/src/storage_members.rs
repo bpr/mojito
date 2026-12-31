@@ -114,7 +114,7 @@ impl StorageReceiver<'_> {
             .and_then(|effect| effect.error);
         Ok(Frame {
             name,
-            cfg: Cfg::build_checked_fn(ctx, input.checked, &names, &[]),
+            cfg: Cfg::build_checked_fn(ctx, input.checked.tables(), &names, &[]),
             params: arguments.iter().map(|(ty, _)| *ty).collect(),
             scope: ClosureScope::synthesized(ctx),
             error: method
