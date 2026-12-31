@@ -11,6 +11,7 @@
 
 use mojito_dialect::kgen::param::attrs::ParamListGetAttr;
 use mojito_dialect::kgen::param::list::listed;
+use mojito_dialect::kgen::param::value::{LiteralValue, ScalarValue};
 use std::cell::Ref;
 
 use mojito_ast::ast::Dtype;
@@ -23,7 +24,6 @@ use mojito_dialect::kgen::param::binder::ParamId;
 use mojito_dialect::kgen::param::domain::{self, LiteralKind, is_struct};
 use mojito_dialect::kgen::param::param_op::ParamOp;
 use mojito_dialect::kgen::param::type_value::resolve;
-use mojito_dialect::kgen::param::value::{self, PayloadValue, ScalarValue};
 use mojito_dialect::kgen::param::{ParamKey, PayloadBinder, order};
 use mojito_dialect::kgen::parameter_evaluator::parameter_references;
 use mojito_dialect::kgen::parameter_replacer::spreads_pack;
@@ -246,11 +246,10 @@ impl AstType {
     /// literal's, and for an expression.
     #[must_use]
     pub fn of_literal_value(ctx: &Context, value: ParamKey) -> Option<Self> {
-        Some(Self(match value.value(ctx)? {
-            PayloadValue::IntLiteral(digits) => named_types::int_literal_of(ctx, digits.clone()),
-            PayloadValue::FloatLiteral(text) => named_types::float_literal_of(ctx, text.clone()),
-            _ => return None,
-        }))
+        match value.as_literal(ctx)? {
+            LiteralValue::Int(_) | LiteralValue::Float(_) => Some(Self(value.ty(ctx))),
+            LiteralValue::String(_) => None,
+        }
     }
 
     /// The storage of a tuple of the element types `elements`.
@@ -303,7 +302,7 @@ impl AstType {
     /// The type of the float literal `value`.
     #[must_use]
     pub fn float_literal_of(ctx: &Context, value: &FloatLiteral) -> Self {
-        Self(named_types::float_literal_of(ctx, value.to_string()))
+        Self(named_types::float_literal(ctx, value))
     }
 
     /// The type of the string literal whose text is `slot`, a
@@ -316,7 +315,7 @@ impl AstType {
     /// The type of the string literal `text`.
     #[must_use]
     pub fn string_literal_of(ctx: &Context, text: &str) -> Self {
-        Self(named_types::string_literal_of(ctx, text.to_string()))
+        Self(named_types::string_literal(ctx, text))
     }
 
     /// The builtin `index`.
@@ -737,20 +736,14 @@ impl AstType {
     #[must_use]
     pub fn int_literal_value(self, ctx: &Context) -> Option<IntLiteral> {
         let slot = self.literal_slot(ctx, LiteralKind::Int)?;
-        match slot.value(ctx)? {
-            PayloadValue::PopIntLiteral(digits) => value::int_literal(digits).ok(),
-            _ => None,
-        }
+        slot.as_pop_int(ctx).cloned()
     }
 
     /// The value of a float literal whose type carries it.
     #[must_use]
     pub fn float_literal_value(self, ctx: &Context) -> Option<FloatLiteral> {
         let slot = self.literal_slot(ctx, LiteralKind::Float)?;
-        match slot.value(ctx)? {
-            PayloadValue::PopFloatLiteral(text) => value::float_literal(text).ok(),
-            _ => None,
-        }
+        slot.as_pop_float(ctx).cloned()
     }
 
     /// The type with each literal type in it the runtime type that literal

@@ -6,9 +6,9 @@
 # An argument's slot has the parameter's type, and an annotated variable's has
 # the annotation's: the literal is stored as a `Float64`.
 # CHECK-LABEL: kgen.generator {{.*}}mojito_symbol: builtin.string "widen"
-# CHECK-SAME: functionType: builtin.type builtin.function <(lit.ref <lit.struct <"SIMD" [{{.*}}Dtype(uint)
-# CHECK: [[Y:[a-z0-9_]+]] = lit.var_decl () [] [mojito_var: mojito.var <"y", {{.*}}lit.ref <lit.struct <"SIMD" [{{.*}}Dtype(float64)
-# CHECK: [[THREE:[a-z0-9_]+]] = kgen.struct_create ({{.*}}) {{.*}}-> (lit.struct <"SIMD" [{{.*}}Dtype(float64)
+# CHECK-SAME: functionType: builtin.type builtin.function <(lit.ref <lit.struct <"SIMD" [{{.*}}kgen.dtype_constant <uint>
+# CHECK: [[Y:[a-z0-9_]+]] = lit.var_decl () [] [mojito_var: mojito.var <"y", {{.*}}lit.ref <lit.struct <"SIMD" [{{.*}}kgen.dtype_constant <float64>
+# CHECK: [[THREE:[a-z0-9_]+]] = kgen.struct_create ({{.*}}) {{.*}}-> (lit.struct <"SIMD" [{{.*}}kgen.dtype_constant <float64>
 # CHECK-NEXT: lit.ref_store ([[THREE]], [[Y]])
 def widen(x: UInt):
     var y: Float64 = 3
@@ -59,7 +59,7 @@ def generic_value_binder[T: Copyable & ImplicitlyCopyable, v: T]() -> T:
 # CHECK-LABEL: kgen.generator {{.*}}mojito_symbol: builtin.string "uninitialized"
 # CHECK: [[A:[a-z0-9_]+]] = lit.var_decl () [] [mojito_var: mojito.var <"a", {{.*}}lit.ref <lit.struct <"SIMD"
 # CHECK: mojito.var_declare ([[A]])
-# CHECK-NEXT: kgen.param_constant {{.*}}IntLiteral("1")
+# CHECK-NEXT: kgen.param_constant {{.*}}pop.int_literal <1>
 # CHECK-NEXT: mojito.literal_materialize
 # CHECK-NEXT: [[ONE:[a-z0-9_]+]] = kgen.struct_create
 # CHECK-NEXT: mojito.interiors_invalidate ([[A]])

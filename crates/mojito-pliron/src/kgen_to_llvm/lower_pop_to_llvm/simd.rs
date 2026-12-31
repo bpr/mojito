@@ -55,7 +55,6 @@ use mojito_dialect::display::source;
 use mojito_dialect::hlcf::ops::IfOp;
 use mojito_dialect::kgen::constant::Constant;
 use mojito_dialect::kgen::param::domain::is_struct;
-use mojito_dialect::kgen::param::value::PayloadValue;
 use mojito_dialect::kgen::types::{SimdWidthSlot, StructType};
 use mojito_dialect::layout::lane_layout;
 use mojito_dialect::llvm_intrinsic::{LlvmIntrinsic, OverloadSlot};
@@ -742,10 +741,7 @@ fn intrinsic_shape(ctx: &Context, ty: TypeHandle) -> Option<(Dtype, u32)> {
 /// The LLVM intrinsic the closed constant `name` names, when it is one in
 /// the table.
 fn closed_intrinsic(ctx: &Context, name: &Constant) -> Option<LlvmIntrinsic> {
-    match name.closed(ctx)?.value(ctx)? {
-        PayloadValue::KgenString(name) => LlvmIntrinsic::parse(name),
-        _ => None,
-    }
+    LlvmIntrinsic::parse(name.closed(ctx)?.as_kgen_string(ctx)?)
 }
 
 /// The LLVM type of an intrinsic's operand or result of `shape`: a vector

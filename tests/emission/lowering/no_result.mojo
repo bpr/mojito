@@ -11,9 +11,9 @@ from std.memory.alloc import unsafe_alloc
 # CONCRETE-NOT: = pop.fence
 # CONCRETE: {{^ *}}pop.fence () [] [ordering: pop.atomic_ordering <SeqCst>
 # CONCRETE-NOT: = pop.fence
-# CONCRETE-NOT: = pop.external_call ({{.*}}KgenString("mjrt_free")
-# CONCRETE: {{^ *}}pop.external_call ({{.*}}KgenString("mjrt_free")
-# CONCRETE-NOT: = pop.external_call ({{.*}}KgenString("mjrt_free")
+# CONCRETE-NOT: = pop.external_call ({{.*}}mojito.string <"mjrt_free"
+# CONCRETE: {{^ *}}pop.external_call ({{.*}}mojito.string <"mjrt_free"
+# CONCRETE-NOT: = pop.external_call ({{.*}}mojito.string <"mjrt_free"
 def main():
     fence()
     var p: Pointer[Int, MutUntrackedOrigin] = unsafe_alloc[Int](2)

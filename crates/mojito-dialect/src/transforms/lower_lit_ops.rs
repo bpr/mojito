@@ -59,7 +59,7 @@ use crate::kgen::constant::{ParamConstantOp, bool_scalar};
 use crate::kgen::module::KgenModule;
 use crate::kgen::ops::{FuncOp, GeneratorOp};
 use crate::kgen::param::ParamKey;
-use crate::kgen::param::value::{PayloadValue, ScalarValue};
+use crate::kgen::param::value::ScalarValue;
 use crate::library_names::MLIR_VALUE_FIELD;
 use crate::lit::ownership::{MarkDestroyedOp, MarkInitializedOp, OwnershipUseOp};
 use crate::lit::pack::{RefPackConcatOp, RefPackCreateOp};
@@ -75,7 +75,6 @@ use crate::mojito::loan::{InteriorsInvalidateOp, LoansEstablishOp};
 use crate::mojito::memory::PointerConvertOp;
 use crate::mojito::scalar::ScalarTruthOp;
 use crate::mojito::slot::is_place_step;
-use crate::named_types;
 use crate::pop::memory::LoadOp;
 use crate::rewriter::{PatternRewriter, nested_ops, operands, results};
 use crate::scalar_truth::{TruthLowering, truth_lowering, zero_literal};
@@ -347,7 +346,7 @@ pub(crate) fn lower_consumes(
                 call
             }
             (DestroyLowering::Nothing, _) => {
-                let none = ParamKey::constant(ctx, result.get_type(ctx), PayloadValue::None);
+                let none = ParamKey::none(ctx).retyped(ctx, result.get_type(ctx));
                 rewriter.replace_by_constant(ctx, site, none)?;
                 count += 1;
                 continue;
@@ -414,10 +413,7 @@ fn lower_truth_tests(
         let (literal, zero) = if let Some(zero) = zero {
             (None, constant(ctx, zero.retyped(ctx, storage)))
         } else {
-            let literal = zero_literal();
-            let literal_type = named_types::int_literal(ctx, &literal);
-            let literal = PayloadValue::IntLiteral(literal.to_string());
-            let literal = constant(ctx, ParamKey::constant(ctx, literal_type, literal));
+            let literal = constant(ctx, ParamKey::int_literal(ctx, &zero_literal()));
             let value = literal.deref(ctx).get_result(0);
             let zero = LiteralMaterializeOp::new(ctx, value, storage).get_operation();
             (Some(literal), zero)

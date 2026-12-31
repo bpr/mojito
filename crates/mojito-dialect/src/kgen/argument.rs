@@ -10,13 +10,14 @@ use pliron::r#type::TypeHandle;
 
 use super::param::boolean::read_binder;
 use super::param::domain::{holds_value, is_trait_metatype, is_type, is_type_list, vector};
-use super::param::value::{PayloadValue, ScalarValue, constant, nested, self_typed};
+use super::param::value::{PayloadValue, ScalarValue, constant, nested_key};
 use super::param::{ParamKey, PayloadBinder, list, spelled_param, type_value};
-use super::types::{DeferredType, FuncType, GeneratorType, ParamListType, TargetType, TypeType};
+use super::types::{
+    DeferredType, FuncType, GeneratorType, ParamListType, StringType, TargetType, TypeType,
+};
 use super::utils::{is_parametric_argument, mentions};
 use crate::kgen::declared_params::holds_place;
 use crate::kgen::param::error::ParamError;
-use crate::kgen::types::StringType;
 use crate::lit::origin::{cast_to, mut_cast};
 use crate::lit::types::{MetaType, OriginMutSlot, TraitType};
 use crate::pop::types::{FloatLiteralType, IntLiteralType};
@@ -48,9 +49,9 @@ impl PayloadTyArg {
     pub fn constant(ctx: &Context, key: ParamKey) -> Result<Self, ParamError> {
         match key.value(ctx) {
             Some(PayloadValue::Type(ty)) => Ok(Self::type_value(ctx, *ty)),
-            Some(value) => nested(ctx, value.clone()).map(Self::Val),
-            None if key.is_constant(ctx) => self_typed(ctx, key).map(Self::Val),
-            None => Err(ParamError::NotConstant(spelled_param(ctx, key))),
+            _ => nested_key(ctx, key)
+                .map(Self::Val)
+                .ok_or_else(|| ParamError::NotConstant(spelled_param(ctx, key))),
         }
     }
 
@@ -247,10 +248,7 @@ impl PayloadTyArg {
     /// holds: a trait, a list of types, a `!kgen.string`, a literal's
     /// attribute, or a generator that yields no function.
     pub fn is_compile_time_only(&self, ctx: &Context) -> bool {
-        self.as_key().is_some_and(|key| match key.value(ctx) {
-            Some(value) => value.is_compile_time_only(ctx),
-            None => is_compile_time_only(ctx, key),
-        })
+        (self.as_key()).is_some_and(|key| is_compile_time_only(ctx, key))
     }
 
     /// Whether this value argument has no run-time form at its call, which
@@ -259,7 +257,12 @@ impl PayloadTyArg {
     /// [compile-time only](Self::is_compile_time_only).
     pub fn is_parameter_attribute(&self, ctx: &Context) -> bool {
         self.as_key().is_some_and(|key| match key.value(ctx) {
-            Some(value) => value.is_parameter_attribute(ctx),
+            Some(PayloadValue::FuncSymbol { .. }) => true,
+            Some(_) => {
+                key.as_string(ctx).is_some()
+                    || is_compile_time_only(ctx, key)
+                    || key.is_closed_data(ctx)
+            }
             None if key.is_constant(ctx) => true,
             None => isa::<FuncType>(ctx, key.ty(ctx)) || is_compile_time_only(ctx, key),
         })
@@ -272,95 +275,76 @@ impl PayloadTyArg {
     }
 }
 
-impl PayloadValue {
-    /// [`PayloadTyArg::is_compile_time_only`] of a constant.
-    pub fn is_compile_time_only(&self, ctx: &Context) -> bool {
-        match self {
-            Self::Trait(_)
-            | Self::KgenString(_)
-            | Self::PopIntLiteral(_)
-            | Self::PopFloatLiteral(_)
-            | Self::MlirAttr(_)
-            | Self::KgenTarget(_)
-            | Self::Generator { .. } => true,
-            Self::List(values) | Self::Tuple(values) => values.iter().any(|value| {
-                !value.is_constant(ctx)
-                    || value.value(ctx).is_some_and(|value| {
-                        matches!(value, Self::Type(_)) || value.is_compile_time_only(ctx)
-                    })
-            }),
-            _ => false,
+impl ParamKey {
+    /// Whether this constant is data held whole: a scalar, a vector, or an
+    /// aggregate of those, a struct or a tuple holding strings among them. A
+    /// string alone is not, since it owns a buffer.
+    pub fn is_closed_data(self, ctx: &Context) -> bool {
+        let aggregate = matches!(
+            self.value(ctx),
+            Some(PayloadValue::Struct { .. } | PayloadValue::Tuple(_))
+        );
+        self.is_closed_leaf(ctx) || aggregate && self.owns_string_buffer(ctx)
+    }
+
+    /// Whether this constant is a scalar, a vector, frozen memory, a bare
+    /// function's symbol, or an aggregate of those. An expression is none.
+    fn is_closed_leaf(self, ctx: &Context) -> bool {
+        if self.as_string(ctx).is_some() {
+            return false;
         }
-    }
-
-    /// [`PayloadTyArg::is_parameter_attribute`] of a constant.
-    pub fn is_parameter_attribute(&self, ctx: &Context) -> bool {
-        matches!(self, Self::Str(_) | Self::FuncSymbol { .. })
-            || self.is_compile_time_only(ctx)
-            || self.is_closed_data(ctx)
-    }
-
-    /// Whether this value is data a constant holds whole: a scalar, a vector,
-    /// or an aggregate of those, a struct or a tuple holding strings among
-    /// them. A string alone is not, since it owns a buffer.
-    pub fn is_closed_data(&self, ctx: &Context) -> bool {
-        self.is_closed_leaf(ctx)
-            || matches!(self, Self::Struct { .. } | Self::Tuple(_)) && self.owns_string_buffer(ctx)
-    }
-
-    /// Whether this value is a scalar, a vector, frozen memory, a bare
-    /// function's symbol, or an aggregate of those.
-    fn is_closed_leaf(&self, ctx: &Context) -> bool {
-        let closed = |key: ParamKey| holds(ctx, key, Self::is_closed_leaf);
-        match self {
-            Self::IntLiteral(_) | Self::FloatLiteral(_) | Self::None | Self::Dtype(_) => true,
-            Self::FuncSymbol { arguments, .. } => arguments.is_empty(),
-            Self::Variant { payload, .. } => payload.iter().copied().all(closed),
-            Self::Pointer { memory, .. } => {
-                (memory.written()).all(|slot| holds(ctx, slot, Self::is_frozen_memory_slot))
+        let closed = |key: Self| key.is_closed_leaf(ctx);
+        let Some(value) = self.value(ctx) else {
+            return self.is_constant(ctx) && !is_compile_time_only(ctx, self);
+        };
+        match value {
+            PayloadValue::FuncSymbol { arguments, .. } => arguments.is_empty(),
+            PayloadValue::Variant { payload, .. } => payload.iter().copied().all(closed),
+            PayloadValue::Pointer { memory, .. } => {
+                (memory.written()).all(|slot| slot.is_frozen_memory_slot(ctx))
             }
-            Self::Struct { fields, .. } => fields.iter().all(|field| closed(field.value)),
-            Self::Tuple(elements) | Self::PopArray { elements, .. } => {
+            PayloadValue::Struct { fields, .. } => fields.iter().all(|field| closed(field.value)),
+            PayloadValue::Tuple(elements) | PayloadValue::PopArray { elements, .. } => {
                 elements.iter().copied().all(closed)
             }
             _ => false,
         }
     }
 
-    /// Whether this value is a struct, a tuple, or a `#pop.array` whose leaves
-    /// are closed or strings, at least one a string.
-    fn owns_string_buffer(&self, ctx: &Context) -> bool {
-        let leaves = match self {
-            Self::Struct { fields, .. } => fields.iter().map(|field| field.value).collect(),
-            Self::Tuple(elements) | Self::PopArray { elements, .. } => elements.clone(),
+    /// Whether this constant is a struct, a tuple, or a `#pop.array` whose
+    /// leaves are closed or strings, at least one a string.
+    fn owns_string_buffer(self, ctx: &Context) -> bool {
+        let leaves: Vec<_> = match self.value(ctx) {
+            Some(PayloadValue::Struct { fields, .. }) => {
+                fields.iter().map(|field| field.value).collect()
+            }
+            Some(PayloadValue::Tuple(elements) | PayloadValue::PopArray { elements, .. }) => {
+                elements.clone()
+            }
             _ => return false,
         };
-        let owns = |key: &ParamKey| {
-            key.value(ctx)
-                .is_some_and(|value| matches!(value, Self::Str(_)) || value.owns_string_buffer(ctx))
-        };
-        (leaves.iter()).all(|key| owns(key) || holds(ctx, *key, Self::is_closed_leaf))
+        let owns = |key: &Self| key.as_string(ctx).is_some() || key.owns_string_buffer(ctx);
+        leaves
+            .iter()
+            .all(|key| owns(key) || key.is_closed_leaf(ctx))
             && leaves.iter().any(owns)
     }
 
-    /// Whether a written slot of frozen memory holds this value: a closed leaf,
-    /// a string, or a struct or a tuple of such slots.
-    fn is_frozen_memory_slot(&self, ctx: &Context) -> bool {
-        let slot = |key: ParamKey| holds(ctx, key, Self::is_frozen_memory_slot);
-        match self {
-            Self::Str(_) => true,
-            Self::Struct { fields, .. } => fields.iter().all(|field| slot(field.value)),
-            Self::Tuple(elements) => elements.iter().copied().all(slot),
+    /// Whether a written slot of frozen memory holds this constant: a closed
+    /// leaf, a string, or a struct or a tuple of such slots.
+    fn is_frozen_memory_slot(self, ctx: &Context) -> bool {
+        if self.as_string(ctx).is_some() {
+            return true;
+        }
+        let slot = |key: Self| key.is_frozen_memory_slot(ctx);
+        match self.value(ctx) {
+            Some(PayloadValue::Struct { fields, .. }) => {
+                fields.iter().all(|field| slot(field.value))
+            }
+            Some(PayloadValue::Tuple(elements)) => elements.iter().copied().all(slot),
             _ => self.is_closed_leaf(ctx),
         }
     }
-}
-
-/// Whether the constant `key` is an integer attribute, a leaf that is closed,
-/// or a value `rule` holds of. An expression is neither.
-fn holds(ctx: &Context, key: ParamKey, rule: fn(&PayloadValue, &Context) -> bool) -> bool {
-    key.value(ctx)
-        .map_or_else(|| key.is_constant(ctx), |value| rule(value, ctx))
 }
 
 fn is_metatype_valued(ctx: &Context, key: ParamKey) -> bool {
@@ -368,8 +352,21 @@ fn is_metatype_valued(ctx: &Context, key: ParamKey) -> bool {
     is_trait_metatype(ctx, ty) || is_type_list(ctx, ty)
 }
 
-/// [`PayloadTyArg::is_compile_time_only`] of an expression.
+/// [`PayloadTyArg::is_compile_time_only`] of a parameter: what a list or a
+/// tuple holds, and what the type of any other says.
 fn is_compile_time_only(ctx: &Context, key: ParamKey) -> bool {
+    if let Some(value) = key.value(ctx) {
+        let only = |key: &ParamKey| {
+            !key.is_constant(ctx)
+                || matches!(key.value(ctx), Some(PayloadValue::Type(_)))
+                || is_compile_time_only(ctx, *key)
+        };
+        return match value {
+            PayloadValue::Trait(_) | PayloadValue::Generator { .. } => true,
+            PayloadValue::List(values) | PayloadValue::Tuple(values) => values.iter().any(only),
+            _ => false,
+        };
+    }
     let ty = key.ty(ctx);
     let only = |ty| {
         isa::<StringType>(ctx, ty)

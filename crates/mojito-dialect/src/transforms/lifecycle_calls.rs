@@ -50,7 +50,7 @@ use crate::kgen::constant::ParamConstantOp;
 use crate::kgen::module::KgenModule;
 use crate::kgen::param::ParamKey;
 use crate::kgen::param::order::same_lowered;
-use crate::kgen::param::value::{PayloadValue, ScalarValue};
+use crate::kgen::param::value::ScalarValue;
 use crate::kgen::pog::{OptionalNumber, OptionalType};
 use crate::kgen::types::{NoneType, PointerType};
 use crate::kgen::utils::is_parametric;
@@ -288,7 +288,7 @@ pub fn lower_destroy(
                 drop
             });
             let mut made = Vec::new();
-            let none = ParamKey::constant(ctx, result.get_type(ctx), PayloadValue::None);
+            let none = ParamKey::none(ctx).retyped(ctx, result.get_type(ctx));
             materialize_constant(ctx, none.into(), &mut |_, op| {
                 made.push(op);
             })?;

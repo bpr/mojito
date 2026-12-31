@@ -1,13 +1,13 @@
 # Vectors, associated types, and aggregates whose parts convert or do not.
 
-!Int = lit.struct <"SIMD" [Val(mojito.param <lit.struct <"DType" []> | Constant(Struct<"DType" ["_mlir_value": mojito.param <kgen.dtype  | Constant(Dtype(int))>]>)>), Val(mojito.param <lit.struct <"SIMDLength" []> | Constant(Struct<"SIMDLength" ["_mlir_value": mojito.integer <1: index>]>)>)]>
+!Int = lit.struct <"SIMD" [Val(mojito.param <lit.struct <"DType" []> | Constant(Struct<"DType" ["_mlir_value": kgen.dtype_constant <int>]>)>), Val(mojito.param <lit.struct <"SIMDLength" []> | Constant(Struct<"SIMDLength" ["_mlir_value": mojito.integer <1: index>]>)>)]>
 !Bool = lit.struct <"Bool" []>
-!Literal = lit.struct <"IntLiteral" [Val(mojito.param <pop.int_literal  | Constant(PopIntLiteral("7"))>)]>
+!Literal = lit.struct <"IntLiteral" [Val(pop.int_literal <7>)]>
 
-lit.struct <"SIMD" [Val(mojito.param <lit.struct <"DType" []> | Constant(Struct<"DType" ["_mlir_value": mojito.param <kgen.dtype  | Constant(Dtype(float32))>]>)>), Val(mojito.hole <Unbound, 1> : lit.struct <"SIMDLength" []>)]> // SIMD[DType.float32, ?unbound1]
-lit.struct <"SIMD" [Val(mojito.param <lit.struct <"DType" []> | Constant(Struct<"DType" ["_mlir_value": mojito.param <kgen.dtype  | Constant(Dtype(float32))>]>)>), Val(mojito.param <lit.struct <"SIMDLength" []> | Constant(Struct<"SIMDLength" ["_mlir_value": mojito.integer <1: index>]>)>)]> // Float32
-lit.struct <"SIMD" [Val(mojito.param <lit.struct <"DType" []> | Constant(Struct<"DType" ["_mlir_value": mojito.param <kgen.dtype  | Constant(Dtype(bool))>]>)>), Val(mojito.param <lit.struct <"SIMDLength" []> | Constant(Struct<"SIMDLength" ["_mlir_value": mojito.integer <4: index>]>)>)]> // SIMD[DType.bool, 4]
-lit.struct <"SIMD" [Val(mojito.param <lit.struct <"DType" []> | Constant(Struct<"DType" ["_mlir_value": mojito.param <kgen.dtype  | Constant(Dtype(int))>]>)>), Val(mojito.param <lit.struct <"SIMDLength" []> | Constant(Struct<"SIMDLength" ["_mlir_value": mojito.integer <4: index>]>)>)]> // SIMD[DType.int, 4]
+lit.struct <"SIMD" [Val(mojito.param <lit.struct <"DType" []> | Constant(Struct<"DType" ["_mlir_value": kgen.dtype_constant <float32>]>)>), Val(mojito.hole <Unbound, 1> : lit.struct <"SIMDLength" []>)]> // SIMD[DType.float32, ?unbound1]
+lit.struct <"SIMD" [Val(mojito.param <lit.struct <"DType" []> | Constant(Struct<"DType" ["_mlir_value": kgen.dtype_constant <float32>]>)>), Val(mojito.param <lit.struct <"SIMDLength" []> | Constant(Struct<"SIMDLength" ["_mlir_value": mojito.integer <1: index>]>)>)]> // Float32
+lit.struct <"SIMD" [Val(mojito.param <lit.struct <"DType" []> | Constant(Struct<"DType" ["_mlir_value": kgen.dtype_constant <bool>]>)>), Val(mojito.param <lit.struct <"SIMDLength" []> | Constant(Struct<"SIMDLength" ["_mlir_value": mojito.integer <4: index>]>)>)]> // SIMD[DType.bool, 4]
+lit.struct <"SIMD" [Val(mojito.param <lit.struct <"DType" []> | Constant(Struct<"DType" ["_mlir_value": kgen.dtype_constant <int>]>)>), Val(mojito.param <lit.struct <"SIMDLength" []> | Constant(Struct<"SIMDLength" ["_mlir_value": mojito.integer <4: index>]>)>)]> // SIMD[DType.int, 4]
 kgen.param <Assoc<!Int, "Iter" [Origin<mojito.local_origin <1> : lit.origin <Known(false)>>]>> // Int.Iter[origin_of(#1)]
 kgen.param <Assoc<!Int, "Iter" [Origin<lit.origin_field <mojito.local_origin <1> : lit.origin <Known(false)>, "a"> : lit.origin <Known(false)>>]>> // Int.Iter[origin_of(#1.a)]
 kgen.param <Assoc<!Bool, "Iter" [Origin<mojito.local_origin <1> : lit.origin <Known(false)>>]>> // Bool.Iter[origin_of(#1)]

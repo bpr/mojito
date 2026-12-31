@@ -12,8 +12,9 @@ use super::enums::{
     FloatLiteralBinKind, FloatLiteralCmpPred, FloatLiteralSpecialValues, IntLiteralBinKind,
     IntLiteralCmpPred,
 };
+use super::literal::{FloatLiteralAttr, IPInt, IPRational, IntLiteralAttr};
 use super::types::{ArraySizeSlot, ArrayType, FloatLiteralType, IntLiteralType};
-use crate::bytecode::{bytecode, expressions, types};
+use crate::bytecode::{Bytecode, Reader, Writer, bytecode, expressions, types};
 
 types! {
     0 ArrayType { size: size, element: element },
@@ -41,6 +42,8 @@ expressions! {
     0x90 FloatToIntLiteralAttr { input },
     0x91 SIMDNegAttr { operand },
     0x92 SIMDSubAttr { lhs, rhs },
+    0x93 IntLiteralAttr { value },
+    0x94 FloatLiteralAttr { value },
 }
 
 bytecode! {
@@ -62,4 +65,24 @@ bytecode! {
     enum IntLiteralCmpPred { 0 Eq, 1 Ne, 2 Lt, 3 Le, 4 Gt, 5 Ge }
     enum FloatLiteralBinKind { 0 Add, 1 Sub, 2 Mul, 3 TrueDiv, 4 FloorDiv }
     enum FloatLiteralCmpPred { 0 Eq, 1 Ne, 2 Lt, 3 Le, 4 Gt, 5 Ge }
+}
+
+impl Bytecode for IPInt {
+    fn write(&self, writer: &mut Writer<'_>) -> Result<(), String> {
+        writer.derived(&self.0)
+    }
+
+    fn read(reader: &mut Reader<'_>) -> Result<Self, String> {
+        reader.derived().map(Self)
+    }
+}
+
+impl Bytecode for IPRational {
+    fn write(&self, writer: &mut Writer<'_>) -> Result<(), String> {
+        writer.derived(&self.0)
+    }
+
+    fn read(reader: &mut Reader<'_>) -> Result<Self, String> {
+        reader.derived().map(Self)
+    }
 }

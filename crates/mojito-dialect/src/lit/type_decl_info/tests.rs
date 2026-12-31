@@ -398,11 +398,7 @@ fn a_type_that_names_no_struct_is_judged_by_its_shape() {
         (NoneType::get(ctx).into(), true, trivial),
         (int, false, trivial),
         (named_types::bool(ctx), false, memory),
-        (
-            named_types::string_literal_of(ctx, "text".to_string()),
-            false,
-            borrowed,
-        ),
+        (named_types::string_literal(ctx, "text"), false, borrowed),
         (NeverType::get(ctx).into(), true, memory),
         (StringType::get(ctx).into(), true, borrowed),
         (DTypeType::get(ctx).into(), true, trivial),

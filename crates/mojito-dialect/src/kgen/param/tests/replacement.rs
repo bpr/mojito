@@ -136,10 +136,7 @@ fn samples_are_replaced() {
     }
     let of_types = bound(&[
         (("f", 0), int(ctx, 1)),
-        (
-            ("f", 1),
-            held(ctx, PayloadValue::Dtype(PayloadDtype(Dtype::Int8))),
-        ),
+        (("f", 1), DTypeConstantAttr::get(ctx, Dtype::Int8)),
         (("f", 2), ParamKey::index(ctx, 4)),
         (("f", 3), ParamKey::boolean(ctx, true)),
         (("g", 0), shape(ctx, int_type)),
@@ -192,7 +189,7 @@ fn a_bound_value_is_typed_by_its_parameter() {
         named_types::float64(ctx),
         named_types::bool(ctx),
         simd(ctx, Dtype::Float32, 4),
-        named_types::int_literal_of(ctx, "3".to_string()),
+        named_types::int_literal(ctx, &3_i64.into()),
         named_types::dtype(ctx),
         named_types::simd_length(ctx),
         StringType::get(ctx).into(),
@@ -209,38 +206,35 @@ fn a_bound_value_is_typed_by_its_parameter() {
         function(ctx, &[int_type], int_type),
         VariantType::get(ctx, vec![int_type]).into(),
     ];
-    let half = PayloadValue::FloatLiteral("5/2".to_string());
-    let literal = |value: &str| PayloadValue::IntLiteral(value.to_string());
+    let literal = |value: i64| ParamKey::int_literal(ctx, &value.into());
     let lane = ParamKey::vector(ctx, Dtype::Float32, &vec![CtLane::Float(1f64.to_bits()); 4]);
-    let constant = |key: ParamKey| key.value(ctx).expect("a constant").clone();
+    let symbol = PayloadValue::FuncSymbol {
+        symbol: "twice".to_string(),
+        arguments: Vec::new(),
+    };
+    let traits = PayloadValue::Trait(vec!["Copyable".to_string()]);
     let values = [
-        literal("3"),
-        literal("-1"),
-        half,
-        PayloadValue::Str("a".to_string()),
-        PayloadValue::KgenString("a".to_string()),
-        constant(domain::dtype_constant(ctx, Dtype::Int8)),
-        constant(domain::length_constant(ctx, 4)),
-        types_value(ctx),
-        PayloadValue::Tuple(nested(ctx, [literal("1"), literal("2")])),
-        PayloadValue::List(vec![int(ctx, 1)]),
-        PayloadValue::Type(int_type),
-        PayloadValue::Trait(vec!["Copyable".to_string()]),
-        PayloadValue::FuncSymbol {
-            symbol: "twice".to_string(),
-            arguments: Vec::new(),
-        },
-        PayloadValue::None,
-    ];
-    let mut values: Vec<_> = values.into_iter().map(|value| held(ctx, value)).collect();
-    values.insert(0, int(ctx, 3));
-    values.insert(4, ParamKey::boolean(ctx, true));
-    values.insert(9, lane);
-    values.extend([
+        int(ctx, 3),
+        literal(3),
+        literal(-1),
+        ParamKey::float_literal(ctx, &FloatLiteral::from(2.5)),
+        ParamKey::boolean(ctx, true),
+        ParamKey::string_literal(ctx, "a"),
+        ParamKey::kgen_string(ctx, "a"),
+        domain::dtype_constant(ctx, Dtype::Int8),
+        domain::length_constant(ctx, 4),
+        lane,
+        held(ctx, types_value(ctx)),
+        held(ctx, PayloadValue::Tuple(vec![literal(1), literal(2)])),
+        held(ctx, PayloadValue::List(vec![int(ctx, 1)])),
+        held(ctx, PayloadValue::Type(int_type)),
+        held(ctx, traits),
+        held(ctx, symbol),
+        ParamKey::none(ctx),
         param(ctx, "v", 0, "n", int_type),
         param(ctx, "v", 1, "T", any),
         param(ctx, "v", 2, "Ts", list_type(ctx, any)),
-    ]);
+    ];
     let mut text = String::new();
     for ty in types {
         writeln!(text, "# {}", source(ctx, ty)).expect("writes");

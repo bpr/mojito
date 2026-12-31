@@ -10,6 +10,7 @@ use super::param::{
     HoleAttr, ParamListContainsAttr, ParamListIndexOfAttr, ParamListSatisfiesAttr, ParamNodeAttr,
     PayloadHole, TypeIsTrivialAttr, UnqualifiedTypeNameAttr,
 };
+use super::string::StringAttr;
 use super::{
     ComptimeListType, Conditions, FnDeclAttr, IndexType, InferType, MetaListType, MetaTupleType,
     OptionalName, PayloadAssociatedParameter, PayloadAssociatedType, PayloadAssociatedValue,
@@ -42,6 +43,7 @@ expressions! {
     0x89 OriginOfAttr { binder, ty },
     0x8a AnyIndexOriginAttr { base, ty },
     0x8b IntegerAttr { value },
+    0x8c StringAttr { value, ty },
 }
 
 bytecode! {

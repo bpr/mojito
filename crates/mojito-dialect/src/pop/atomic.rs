@@ -47,7 +47,6 @@ use crate::effects::{Effects, MemoryEffectsInterface, side_effects};
 use crate::hlcf::interfaces::op_name;
 use crate::hlcf::ops::new_op;
 use crate::kgen::constant::{Constant, ConstantAttr, constant_of, set_constant};
-use crate::kgen::param::value::PayloadValue;
 use crate::kgen::types::{
     DeferredType, SimdDtypeSlot, SimdType, SimdWidthSlot, StringType, StructType as KgenStructType,
 };
@@ -199,8 +198,8 @@ impl Ordering {
     /// is its attribute, any other constant its value attribute, typed
     /// `!kgen.deferred` as an untyped `__mlir_attr` is.
     pub fn of(ctx: &Context, constant: &Constant) -> Self {
-        let closed = constant.closed(ctx).and_then(|key| key.value(ctx));
-        if let Some(PayloadValue::MlirAttr(attribute)) = closed
+        let closed = constant.closed(ctx);
+        if let Some(attribute) = closed.and_then(|key| key.as_deferred(ctx))
             && let Some(ordering) = AtomicOrdering::parse(attribute)
         {
             return Self::Known(ordering);

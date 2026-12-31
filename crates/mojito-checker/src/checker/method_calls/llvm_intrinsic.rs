@@ -103,10 +103,10 @@ impl Checker<'_> {
                 )));
             }
         };
-        if let Some(known) = intrinsic.value(self.ctx).and_then(|name| match name {
-            PayloadValue::KgenString(name) => LlvmIntrinsic::parse(name),
-            _ => None,
-        }) && spread.is_none()
+        if let Some(known) = intrinsic
+            .as_kgen_string(self.ctx)
+            .and_then(LlvmIntrinsic::parse)
+            && spread.is_none()
             && result.non_pointer_struct(self.ctx).is_none()
             && std::iter::once(&result)
                 .chain(&operands)
@@ -199,14 +199,14 @@ impl Checker<'_> {
         if !self.is_value_of::<StringType>(built) {
             return Err(rejected());
         }
-        match built.value(self.ctx) {
-            Some(PayloadValue::KgenString(name)) if LlvmIntrinsic::parse(name).is_none() => {
+        match built.as_kgen_string(self.ctx) {
+            Some(name) if LlvmIntrinsic::parse(name).is_none() => {
                 Err(TypeError::Unsupported(format!(
                     "the LLVM intrinsic '{name}' is outside the subset: Mojito computes {}",
                     LlvmIntrinsic::admitted_names()
                 )))
             }
-            Some(PayloadValue::KgenString(_)) => Ok(built),
+            Some(_) => Ok(built),
             _ if built.is_constant(self.ctx) => Err(rejected()),
             _ => Ok(built),
         }

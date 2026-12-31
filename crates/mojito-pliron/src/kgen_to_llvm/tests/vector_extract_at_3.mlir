@@ -5,7 +5,7 @@ builtin.module @main
     {
       ^block2v1(r0_v0: kgen.simd <Known(8), Known(int32)>):
         r1_v1 = kgen.param_constant () [] [value: kgen.simd <3 : kgen.simd <Known(1), Known(int64)>>]: <() -> (kgen.simd <Known(1), Known(int64)>)>;
-        r2_v2 = pop.call_llvm_intrinsic (r0_v0, r1_v1) [] [intrin: mojito.param <kgen.string  | Constant(KgenString("llvm.vector.extract"))>, hasSideEffects: builtin.integer <0: i1>]: <(kgen.simd <Known(8), Known(int32)>, kgen.simd <Known(1), Known(int64)>) -> (kgen.simd <Known(4), Known(int32)>)>;
+        r2_v2 = pop.call_llvm_intrinsic (r0_v0, r1_v1) [] [intrin: mojito.string <"llvm.vector.extract" : kgen.string >, hasSideEffects: builtin.integer <0: i1>]: <(kgen.simd <Known(8), Known(int32)>, kgen.simd <Known(1), Known(int64)>) -> (kgen.simd <Known(4), Known(int32)>)>;
         hlcf.return r2_v2
     }
 }

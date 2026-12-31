@@ -13,7 +13,7 @@ use mojito_dialect::kgen::param::conversion::bool_at;
 use mojito_dialect::kgen::param::domain::int_literal_slot;
 use mojito_dialect::kgen::param::list::{elements, known_types, type_list};
 use mojito_dialect::kgen::param::type_value::as_type;
-use mojito_dialect::kgen::param::value::{ScalarValue, int_literal};
+use mojito_dialect::kgen::param::value::{LiteralValue, ScalarValue};
 use mojito_dialect::kgen::parameter_replacer::is_pack_value;
 use mojito_dialect::kgen::pog::{
     CallableDefaultKey, CallableDefaultPayload, DeclExtra, PogDefault,
@@ -142,13 +142,11 @@ pub(super) fn apply_defaults(
                 // A literal default binds at its declared type, as a supplied
                 // argument's constant register reads.
                 let closed = closed_argument(ctx, *default, bindings)?;
-                let narrowed = match closed.value(ctx) {
-                    Some(PayloadValue::IntLiteral(digits))
+                let narrowed = match closed.as_literal(ctx) {
+                    Some(LiteralValue::Int(value))
                         if int_literal_slot(ctx, param.input).is_none() =>
                     {
-                        int_literal(digits)
-                            .ok()
-                            .and_then(|literal| literal.to_i64())
+                        value.to_i64()
                     }
                     _ => None,
                 };

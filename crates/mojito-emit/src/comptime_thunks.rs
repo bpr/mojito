@@ -12,7 +12,6 @@
 use mojito_checked::ast_type::{AstType, TableParam};
 use mojito_dialect::kgen::param::domain::holds_value;
 use mojito_dialect::kgen::param::operator::{self, infix};
-use mojito_dialect::kgen::param::value::{PayloadValue, constant_of};
 use mojito_dialect::kgen::param::{ParamKey, list};
 use mojito_dialect::kgen::param_list::ParamList;
 use mojito_dialect::kgen::pog::DeclExtra;
@@ -564,9 +563,7 @@ impl ComptimeThunks {
         }
         let operand = |id| self.operand(ctx, cfg, id, binders);
         match &node.op {
-            CheckedOp::Int(value) => {
-                constant_of(ctx, PayloadValue::IntLiteral(value.to_string())).ok()
-            }
+            CheckedOp::Int(value) => Some(ParamKey::int_literal(ctx, value)),
             // A binder, or a local `comptime` binding of an expression over
             // them, which a lifted function's binders carry.
             CheckedOp::Identifier(name, _) => binders

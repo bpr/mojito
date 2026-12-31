@@ -16,7 +16,7 @@ use super::operator::{closed_value, domain_name, machine_type, map_polynomial, n
 use super::param_op::ParamOp;
 use super::polynomial::{Polynomial, ZeroTerms};
 use super::value::{
-    PayloadValue, PayloadValueField, ScalarValue, constant, constant_of, nested, nested_key,
+    PayloadValue, PayloadValueField, ScalarValue, constant, literal_of_type, nested, nested_key,
     self_typed, spelled_constant, typed_constant,
 };
 use super::{ParamKey, order, spelled_param};
@@ -126,14 +126,10 @@ pub fn struct_value(ctx: &Context, fields: &[PayloadField], spelling: ParamKey) 
         .or_else(|| {
             // A field-less value of a literal whose slot is known is that
             // literal: its type carries everything its value holds.
-            let (_, slot) = literal_slot(ctx, ty).filter(|_| fields.is_empty())?;
-            let literal = match slot.value(ctx)? {
-                PayloadValue::KgenString(text) => PayloadValue::Str(text.clone()),
-                PayloadValue::PopIntLiteral(digits) => PayloadValue::IntLiteral(digits.clone()),
-                PayloadValue::PopFloatLiteral(text) => PayloadValue::FloatLiteral(text.clone()),
-                _ => return None,
-            };
-            constant_of(ctx, literal).ok()
+            fields
+                .is_empty()
+                .then(|| literal_of_type(ctx, ty))
+                .flatten()
         })
         .unwrap_or_else(|| construction(ctx, fields.to_vec(), spelling))
 }

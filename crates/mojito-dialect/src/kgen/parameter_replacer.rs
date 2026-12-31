@@ -15,7 +15,6 @@
 //! declarations hide the bindings of the binders they redeclare.
 
 use crate::kgen::attr_interfaces::SubElementReplacer;
-use crate::kgen::param::value::nested_key;
 use pliron::builtin::type_interfaces::FunctionTypeInterface;
 use pliron::builtin::types::{FunctionType, IntegerType};
 use pliron::context::Context;
@@ -32,7 +31,9 @@ use super::param::boolean::truth;
 use super::param::domain::{is_trait, value_type};
 use super::param::list::{self, array_size};
 use super::param::type_value::{as_type, resolve};
-use super::param::value::{PayloadCell, PayloadMemory, PayloadValue, PayloadValueField, nested};
+use super::param::value::{
+    PayloadCell, PayloadMemory, PayloadValue, PayloadValueField, nested, nested_key,
+};
 use super::param::{ParamKey, PayloadBinder, PayloadNode, generator};
 use super::parameter_evaluation_context::Evaluation;
 use super::pog::{
@@ -883,19 +884,9 @@ impl<'a, R: ParameterReplacer + ?Sized> Replacing<'a, R> {
                 let (symbol, arguments) = self.symbol(symbol, arguments)?;
                 PayloadValue::FuncSymbol { symbol, arguments }
             }
-            PayloadValue::IntLiteral(_)
-            | PayloadValue::FloatLiteral(_)
-            | PayloadValue::None
-            | PayloadValue::Str(_)
-            | PayloadValue::Dtype(_)
-            | PayloadValue::Pointer { .. }
-            | PayloadValue::Trait(_)
-            | PayloadValue::KgenString(_)
-            | PayloadValue::PopIntLiteral(_)
-            | PayloadValue::PopFloatLiteral(_)
-            | PayloadValue::MlirAttr(_)
-            | PayloadValue::KgenTarget(_)
-            | PayloadValue::RemovedArg => value.clone(),
+            PayloadValue::Pointer { .. } | PayloadValue::Trait(_) | PayloadValue::RemovedArg => {
+                value.clone()
+            }
         })
     }
 

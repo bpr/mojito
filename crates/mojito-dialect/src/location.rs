@@ -90,7 +90,7 @@ impl SourcePoint {
         let values = vec![
             ParamKey::index(ctx, self.line),
             ParamKey::index(ctx, self.column),
-            constant(ctx, string, PayloadValue::KgenString(self.file)),
+            ParamKey::kgen_string(ctx, self.file),
         ];
         let ty = MetaTupleType::get(ctx, vec![index, index, string]).into();
         constant(ctx, ty, PayloadValue::Tuple(values))

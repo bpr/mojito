@@ -1359,7 +1359,7 @@ mod native_abi_cross_checks {
     use mojito::dialect::lit::type_decl_info::is_string_literal;
     use mojito::dialect::lit::types::{RefType, StructType};
     use mojito::dialect::materialize::lane_shape;
-    use mojito::dialect::named_types::{bool, float64, int, string_literal_of, uint};
+    use mojito::dialect::named_types::{bool, float64, int, string_literal, uint};
     use mojito::dialect::pliron::context::Context;
     use mojito::dialect::pliron::printable::Printable;
     use mojito::dialect::pliron::r#type::TypeHandle;
@@ -1565,7 +1565,7 @@ def main() raises:
             .module_at(ModuleStage::Concrete)
             .expect("elaborates");
         let (int, uint, bool, float64) = (int(&ctx), uint(&ctx), bool(&ctx), float64(&ctx));
-        let text = string_literal_of(&ctx, "s".to_string());
+        let text = string_literal(&ctx, "s");
         let named = |name| application(&ctx, name, Vec::new());
         let vector = |dtype, lanes| simd(&ctx, dtype, lanes);
         let mut structs: HashMap<String, Vec<TypeHandle>> = HashMap::new();

@@ -197,10 +197,7 @@ impl Checker<'_> {
         failure_ordering: Option<ParamKey>,
         syncscope: Option<ParamKey>,
     ) -> Result<(), TypeError> {
-        let closed = |value: ParamKey| match value.value(self.ctx) {
-            Some(PayloadValue::MlirAttr(attribute)) => AtomicOrdering::parse(attribute),
-            _ => None,
-        };
+        let closed = |value: ParamKey| AtomicOrdering::parse(value.as_deferred(self.ctx)?);
         let failure = failure_ordering.map(closed);
         if let Some(success) = closed(ordering)
             && !matches!(failure, Some(None))
@@ -248,15 +245,11 @@ impl Checker<'_> {
         if !self.is_value_of::<DeferredType>(built) {
             return Err(rejected());
         }
-        match built.value(self.ctx) {
-            Some(PayloadValue::MlirAttr(closed)) if AtomicOrdering::parse(closed).is_none() => {
-                Err(TypeError::BadCall {
-                    func: name.to_string(),
-                    reason: format!(
-                        "Invalid attribute `{attribute}` in property conversion: {closed}"
-                    ),
-                })
-            }
+        match built.as_deferred(self.ctx) {
+            Some(closed) if AtomicOrdering::parse(closed).is_none() => Err(TypeError::BadCall {
+                func: name.to_string(),
+                reason: format!("Invalid attribute `{attribute}` in property conversion: {closed}"),
+            }),
             _ => Ok(built),
         }
     }

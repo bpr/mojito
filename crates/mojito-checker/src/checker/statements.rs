@@ -15,7 +15,7 @@ use mojito_common::timing;
 use mojito_dialect::kgen::param::PayloadBinder;
 use mojito_dialect::kgen::param::domain::is_type;
 use mojito_dialect::kgen::param::type_attrs::{BindParamsAttr, GetWitnessAttr};
-use mojito_dialect::kgen::param::value::int_literal;
+use mojito_dialect::kgen::param::value::LiteralValue;
 use mojito_dialect::kgen::types::{DeferredType, FuncType, GeneratorType, NoneType};
 use mojito_dialect::lit::origin::{
     PayloadIndex, PayloadSeg, mut_cast, place_owner, place_parts, reprojected, static_mutability,
@@ -3657,8 +3657,8 @@ impl Checker<'_> {
             return self.program_constants.own(name).cloned();
         }
         let built = self.compile_dependent_ct_expr(value).ok()?;
-        match built.value(self.ctx)? {
-            PayloadValue::IntLiteral(literal) => int_literal(literal).ok(),
+        match built.as_literal(self.ctx)? {
+            LiteralValue::Int(value) => Some(value.clone()),
             _ => None,
         }
     }

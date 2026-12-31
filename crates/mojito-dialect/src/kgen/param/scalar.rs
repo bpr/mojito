@@ -19,7 +19,7 @@ use super::domain::dtype_value;
 use super::error::ParamError;
 use super::lane::{CtLane, lane_compare};
 use super::param_op::ParamOp;
-use super::value::{PayloadValue, ScalarValue, constant_of, float_literal, int_literal};
+use super::value::{LiteralValue, PayloadValue, ScalarValue};
 use super::{ParamKey, order};
 use crate::display::{KGEN_DEFERRED_TYPE_SPELLING, KGEN_STRING_TYPE_SPELLING};
 use crate::mlir::{SimdReduction, cast_lane, unary_lane};
@@ -58,7 +58,7 @@ pub fn fold_infix(
     if matches!(op, Eq | Ne | Lt | Gt | Le | Ge) {
         return compare(ctx, op, left, right).map(|holds| ParamKey::boolean(ctx, holds));
     }
-    let (Some(left), Some(right)) = (Number::of(ctx, left)?, Number::of(ctx, right)?) else {
+    let (Some(left), Some(right)) = (Number::of(ctx, left), Number::of(ctx, right)) else {
         return Err(unsupported("unsupported compile-time operands"));
     };
     fold_numbers(ctx, op, &left, &right)
@@ -75,13 +75,13 @@ pub fn fold_neg(ctx: &Context, value: ParamKey) -> Result<ParamKey, ParamError> 
             .map(|lanes| ParamKey::vector(ctx, dtype, &lanes))
             .ok_or_else(|| unsupported("unary '-' expects numeric or bool SIMD lanes"));
     }
-    match Number::of(ctx, value)? {
+    match Number::of(ctx, value) {
         Some(Number::Int(value)) => Ok(ParamKey::int(ctx, value.wrapping_neg())),
         Some(Number::Float(value)) => neg_lane(Dtype::Float64, &CtLane::Float(value.to_bits()))
             .map(|lane| ParamKey::vector(ctx, Dtype::Float64, &[lane]))
             .ok_or_else(|| unsupported("unary '-' expects a comptime numeric value")),
-        Some(Number::IntLiteral(value)) => exact_int(ctx, &value.neg()),
-        Some(Number::FloatLiteral(value)) => exact_float(ctx, &value.neg()),
+        Some(Number::IntLiteral(value)) => Ok(ParamKey::int_literal(ctx, &value.neg())),
+        Some(Number::FloatLiteral(value)) => Ok(ParamKey::float_literal(ctx, &value.neg())),
         _ => Err(unsupported("unary '-' expects a comptime numeric value")),
     }
 }
@@ -89,8 +89,11 @@ pub fn fold_neg(ctx: &Context, value: ParamKey) -> Result<ParamKey, ParamError> 
 /// Fold unary `~` over one constant: an integer's two's-complement inversion,
 /// which an exact literal takes as `-value - 1`, or a `Bool`'s negation.
 pub fn fold_invert(ctx: &Context, value: ParamKey) -> Result<ParamKey, ParamError> {
-    if let Some(Number::IntLiteral(value)) = Number::of(ctx, value)? {
-        return exact_int(ctx, &value.neg().sub(&IntLiteral::from(1_i64)));
+    if let Some(Number::IntLiteral(value)) = Number::of(ctx, value) {
+        return Ok(ParamKey::int_literal(
+            ctx,
+            &value.neg().sub(&IntLiteral::from(1_i64)),
+        ));
     }
     unary_constant(ctx, PrefixOp::Invert, value).ok_or_else(|| {
         unsupported(if value.as_vector(ctx).is_some() {
@@ -262,14 +265,9 @@ pub fn converted_lanes(
     dtype: Dtype,
     width: i64,
 ) -> Option<ParamKey> {
-    let lane = match literal.value(ctx)? {
-        PayloadValue::PopIntLiteral(digits) => {
-            CtLane::of_int_literal(&int_literal(digits).ok()?, dtype)?
-        }
-        PayloadValue::PopFloatLiteral(text) => {
-            CtLane::of_float_literal(&float_literal(text).ok()?, dtype)?
-        }
-        _ => return None,
+    let lane = match literal.as_pop_int(ctx) {
+        Some(value) => CtLane::of_int_literal(value, dtype)?,
+        None => CtLane::of_float_literal(literal.as_pop_float(ctx)?, dtype)?,
     };
     splat_lane(ctx, lane, dtype, width)
 }
@@ -310,7 +308,7 @@ pub fn compare(
             )),
         };
     }
-    let (left, right) = (Number::of(ctx, left)?, Number::of(ctx, right)?);
+    let (left, right) = (Number::of(ctx, left), Number::of(ctx, right));
     let exact = |value: &Option<Number>| value.as_ref().and_then(Number::exact);
     let (Some(exact_left), Some(exact_right)) = (exact(&left), exact(&right)) else {
         let float = |value: Option<Number>| value.and_then(|value| value.float().ok());
@@ -368,23 +366,19 @@ enum Number {
 
 impl Number {
     /// The number the constant `key` is; `None` for a value that is none.
-    ///
-    /// # Errors
-    ///
-    /// A literal whose text spells no number.
-    fn of(ctx: &Context, key: ParamKey) -> Result<Option<Self>, ParamError> {
-        Ok(match key.as_scalar(ctx) {
+    fn of(ctx: &Context, key: ParamKey) -> Option<Self> {
+        match key.as_scalar(ctx) {
             Some(ScalarValue::Int(value)) => Some(Self::Int(value)),
             Some(ScalarValue::UInt(value)) => Some(Self::UInt(value)),
             Some(ScalarValue::Index(value)) => Some(Self::Index(value)),
             Some(ScalarValue::Float(value)) => Some(Self::Float(value)),
             Some(ScalarValue::Bool(_)) => None,
-            None => match key.value(ctx) {
-                Some(PayloadValue::IntLiteral(digits)) => Some(Self::IntLiteral(literal(digits)?)),
-                Some(PayloadValue::FloatLiteral(text)) => Some(Self::FloatLiteral(rational(text)?)),
-                _ => None,
+            None => match key.as_literal(ctx) {
+                Some(LiteralValue::Int(value)) => Some(Self::IntLiteral(value.clone())),
+                Some(LiteralValue::Float(value)) => Some(Self::FloatLiteral(value.clone())),
+                Some(LiteralValue::String(_)) | None => None,
             },
-        })
+        }
     }
 
     /// The exact value, `None` for a NaN and an infinity.
@@ -418,14 +412,23 @@ fn fold_held(
     right: ParamKey,
 ) -> Option<Result<ParamKey, ParamError>> {
     use InfixOp::{Eq, Ne};
-    use PayloadValue::{KgenString, MlirAttr, Str, Type};
+    use PayloadValue::Type;
+    let either = |holds: fn(ParamKey, &Context) -> bool| holds(left, ctx) || holds(right, ctx);
+    if either(|key, ctx| key.as_kgen_string(ctx).is_some()) {
+        return Some(Err(unimplemented_by(KGEN_STRING_TYPE_SPELLING, op)));
+    }
+    if either(|key, ctx| key.as_deferred(ctx).is_some()) {
+        return Some(Err(unimplemented_by(KGEN_DEFERRED_TYPE_SPELLING, op)));
+    }
+    if let (Some(a), Some(b)) = (left.as_string(ctx), right.as_string(ctx)) {
+        return Some(match op {
+            InfixOp::Add => Ok(ParamKey::string_literal(ctx, format!("{a}{b}"))),
+            Eq => Ok(ParamKey::boolean(ctx, a == b)),
+            Ne => Ok(ParamKey::boolean(ctx, a != b)),
+            _ => Err(unsupported("unsupported compile-time String operator")),
+        });
+    }
     Some(match (left.value(ctx)?, right.value(ctx)?) {
-        (KgenString(_), _) | (_, KgenString(_)) => {
-            Err(unimplemented_by(KGEN_STRING_TYPE_SPELLING, op))
-        }
-        (MlirAttr(_), _) | (_, MlirAttr(_)) => {
-            Err(unimplemented_by(KGEN_DEFERRED_TYPE_SPELLING, op))
-        }
         (Type(a), Type(b)) => {
             let equal = order::same_template(ctx, *a, *b);
             match op {
@@ -436,12 +439,6 @@ fn fold_held(
                 )),
             }
         }
-        (Str(a), Str(b)) => match op {
-            InfixOp::Add => constant_of(ctx, Str(format!("{a}{b}"))),
-            Eq => Ok(ParamKey::boolean(ctx, a == b)),
-            Ne => Ok(ParamKey::boolean(ctx, a != b)),
-            _ => Err(unsupported("unsupported compile-time String operator")),
-        },
         _ => return None,
     })
 }
@@ -465,11 +462,11 @@ fn fold_numbers(
         (Index(a), Index(b)) => fold_int(op, *a, *b).map(index),
         (Float(a), Float(b)) => fold_float(op, *a, *b).map(float),
         (Number::IntLiteral(a), Number::IntLiteral(b)) => match fold_int_literal(op, a, b)? {
-            ExactNumber::Int(value) => exact_int(ctx, &value),
-            ExactNumber::Float(value) => exact_float(ctx, &value),
+            ExactNumber::Int(value) => Ok(ParamKey::int_literal(ctx, &value)),
+            ExactNumber::Float(value) => Ok(ParamKey::float_literal(ctx, &value)),
         },
         (Number::FloatLiteral(a), Number::FloatLiteral(b)) => {
-            exact_float(ctx, &fold_float_literal(op, a, b)?)
+            Ok(ParamKey::float_literal(ctx, &fold_float_literal(op, a, b)?))
         }
         (Int(a), Number::IntLiteral(b)) => fold_int(op, *a, machine_int(b)?).map(int),
         (Number::IntLiteral(a), Int(b)) => fold_int(op, machine_int(a)?, *b).map(int),
@@ -477,16 +474,20 @@ fn fold_numbers(
         (Number::IntLiteral(a), UInt(b)) => fold_uint(op, machine_uint(a)?, *b).map(uint),
         (Index(a), Number::IntLiteral(b)) => fold_int(op, *a, machine_int(b)?).map(index),
         (Number::IntLiteral(a), Index(b)) => fold_int(op, machine_int(a)?, *b).map(index),
-        (Number::FloatLiteral(a), Number::IntLiteral(b)) => {
-            exact_float(ctx, &fold_float_literal(op, a, &FloatLiteral::from_int(b))?)
-        }
+        (Number::FloatLiteral(a), Number::IntLiteral(b)) => Ok(ParamKey::float_literal(
+            ctx,
+            &fold_float_literal(op, a, &FloatLiteral::from_int(b))?,
+        )),
         (Number::IntLiteral(a), Number::FloatLiteral(b))
             if matches!(
                 op,
                 InfixOp::Add | InfixOp::Sub | InfixOp::Mul | InfixOp::Div
             ) =>
         {
-            exact_float(ctx, &fold_float_literal(op, &FloatLiteral::from_int(a), b)?)
+            Ok(ParamKey::float_literal(
+                ctx,
+                &fold_float_literal(op, &FloatLiteral::from_int(a), b)?,
+            ))
         }
         (Float(a), Number::IntLiteral(_) | Number::FloatLiteral(_)) => {
             fold_float(op, *a, right.float()?).map(float)
@@ -542,7 +543,7 @@ fn splat(ctx: &Context, value: ParamKey, dtype: Dtype, width: usize) -> Option<V
 /// The lane of `dtype` the exact numeric literal `value` converts to, `None`
 /// for any other value.
 fn literal_lane(ctx: &Context, value: ParamKey, dtype: Dtype) -> Option<CtLane> {
-    match Number::of(ctx, value).ok()?? {
+    match Number::of(ctx, value)? {
         Number::IntLiteral(value) => CtLane::of_int_literal(&value, dtype),
         Number::FloatLiteral(value) => CtLane::of_float_literal(&value, dtype),
         _ => None,
@@ -554,24 +555,6 @@ fn unimplemented_by(ty: &str, op: InfixOp) -> ParamError {
         "'{ty}' does not implement the '{}' method",
         op.dunder().unwrap_or("operator")
     ))
-}
-
-fn literal(digits: &str) -> Result<IntLiteral, ParamError> {
-    int_literal(digits).map_err(|error| ParamError::Unsupported(error.to_string()))
-}
-
-fn rational(text: &str) -> Result<FloatLiteral, ParamError> {
-    float_literal(text).map_err(|error| ParamError::Unsupported(error.to_string()))
-}
-
-/// The exact integer literal `value`.
-fn exact_int(ctx: &Context, value: &IntLiteral) -> Result<ParamKey, ParamError> {
-    constant_of(ctx, PayloadValue::IntLiteral(value.to_string()))
-}
-
-/// The exact float literal `value`.
-fn exact_float(ctx: &Context, value: &FloatLiteral) -> Result<ParamKey, ParamError> {
-    constant_of(ctx, PayloadValue::FloatLiteral(value.to_string()))
 }
 
 /// The vector of `width` lanes, each `lane` of `dtype`.

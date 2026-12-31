@@ -8,7 +8,6 @@
 #[allow(clippy::wildcard_imports, reason = "page of one split module")]
 use super::*;
 use mojito_dialect::kgen::constant::Constant;
-use mojito_dialect::kgen::param::value::PayloadValue;
 use mojito_dialect::mlir::{AtomicBinOp, AtomicOrdering};
 use pliron_llvm::attributes::{AtomicOrderingAttr, AtomicRmwKindAttr, SyncScopeAttr};
 
@@ -18,10 +17,7 @@ pub fn sync_scope(ctx: &Context, syncscope: Option<&Constant>) -> Option<SyncSco
     let Some(syncscope) = syncscope else {
         return Some(SyncScopeAttr::System);
     };
-    let PayloadValue::KgenString(scope) = syncscope.closed(ctx)?.value(ctx)? else {
-        return None;
-    };
-    Some(match scope.as_str() {
+    Some(match syncscope.closed(ctx)?.as_kgen_string(ctx)? {
         "" => SyncScopeAttr::System,
         "singlethread" => SyncScopeAttr::SingleThread,
         named => SyncScopeAttr::NamedScope(StringAttr::new(named.to_string())),

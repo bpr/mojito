@@ -15,12 +15,13 @@ use pliron::r#type::TypeHandle;
 use mojito_native_core::kgen_target::TargetField;
 
 use super::ParamKey;
+use super::constants::TargetParamAttr;
 use super::domain::{spelled, spelled_type, value_type};
 use super::error::ParamError;
 use super::operator::node;
 use super::param_op::ParamOp;
 use super::scalar::unsupported;
-use super::value::{PayloadValue, constant_of, typed_constant};
+use super::value::typed_constant;
 use crate::kgen::types::{StringType, TargetType};
 use crate::mojito::IndexType;
 use crate::named_types;
@@ -107,12 +108,10 @@ pub fn target_read(
     if target.is_constant(ctx) && name.is_constant(ctx) {
         return fold_target_read(ctx, op, target, name);
     }
-    let ty: TypeHandle = match (op, name.value(ctx)) {
+    let ty: TypeHandle = match (op, name.as_kgen_string(ctx)) {
         (ParamOp::TargetHasFeature, _) => named_types::bool(ctx),
-        (_, Some(PayloadValue::KgenString(name))) if KgenTarget::is_index_field(name) => {
-            IndexType::get(ctx).into()
-        }
-        (_, Some(PayloadValue::KgenString(_))) => StringType::get(ctx).into(),
+        (_, Some(name)) if KgenTarget::is_index_field(name) => IndexType::get(ctx).into(),
+        (_, Some(_)) => StringType::get(ctx).into(),
         _ => {
             return Err(ParamError::TypeMismatch {
                 operation: op.name().to_string(),
@@ -135,11 +134,9 @@ pub fn get_env(ctx: &Context, name: ParamKey, ty: TypeHandle) -> Result<ParamKey
             found: spelled(ctx, name.ty(ctx)),
         });
     }
-    match name.value(ctx) {
-        Some(PayloadValue::KgenString(name)) => {
-            typed_constant(ctx, fold_get_env(ctx, ty, name)?, ty)
-        }
-        _ => Ok(node(ctx, value_type(ctx, ty), op, vec![name])),
+    match name.as_kgen_string(ctx) {
+        Some(name) => typed_constant(ctx, fold_get_env(ctx, ty, name)?, ty),
+        None => Ok(node(ctx, value_type(ctx, ty), op, vec![name])),
     }
 }
 
@@ -162,20 +159,21 @@ fn fold_target_read(
     target: ParamKey,
     name: ParamKey,
 ) -> Result<ParamKey, ParamError> {
-    let (Some(PayloadValue::KgenTarget(target)), Some(PayloadValue::KgenString(name))) =
-        (target.value(ctx), name.value(ctx))
-    else {
+    let (Some(target), Some(name)) = (
+        target.dyn_cast::<TargetParamAttr>(ctx),
+        name.as_kgen_string(ctx),
+    ) else {
         return Err(unsupported(&format!(
             "'{}' expects a '!kgen.target' and a '!kgen.string' name",
             op.name()
         )));
     };
-    let target = target.target();
+    let target = target.target.target();
     if op == ParamOp::TargetHasFeature {
         return Ok(ParamKey::boolean(ctx, target.has_feature(name)));
     }
     match target.field(name) {
-        Some(TargetField::Text(text)) => constant_of(ctx, PayloadValue::KgenString(text)),
+        Some(TargetField::Text(text)) => Ok(ParamKey::kgen_string(ctx, text)),
         Some(TargetField::Index(value)) => Ok(ParamKey::index(ctx, value)),
         _ => Err(unsupported(&format!(
             "'target_get_field' reads no field '{name}'"
@@ -197,7 +195,7 @@ fn fold_get_env(ctx: &Context, ty: TypeHandle, name: &str) -> Result<ParamKey, P
         ))
     })?;
     if isa::<StringType>(ctx, ty) {
-        constant_of(ctx, PayloadValue::KgenString(value))
+        Ok(ParamKey::kgen_string(ctx, value))
     } else if isa::<IndexType>(ctx, ty) {
         value
             .parse()

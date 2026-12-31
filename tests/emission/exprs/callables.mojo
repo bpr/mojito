@@ -74,7 +74,7 @@ def selected_overload():
 # the constant.
 # CHECK-LABEL: kgen.generator {{.*}}mojito_symbol: builtin.string "contextual_overload"
 # CHECK: [[FUNCTION:[a-z0-9_]+]] = lit.var_decl () [] [mojito_var: mojito.var <"function"
-# CHECK: [[INSTANCE:[a-z0-9_]+]] = kgen.param_constant {{.*}}Constant(FuncSymbol<"choose$ov$Int" [Origin<mojito.local_origin <{{.*}} -> (kgen.func <builtin.function <(lit.ref <lit.struct <"SIMD" {{.*}}Dtype(int){{.*}}, <[Ref], <false, true>
+# CHECK: [[INSTANCE:[a-z0-9_]+]] = kgen.param_constant {{.*}}Constant(FuncSymbol<"choose$ov$Int" [Origin<mojito.local_origin <{{.*}} -> (kgen.func <builtin.function <(lit.ref <lit.struct <"SIMD" {{.*}}kgen.dtype_constant <int>{{.*}}, <[Ref], <false, true>
 # CHECK-NEXT: lit.ref_store ([[INSTANCE]], [[FUNCTION]])
 # CHECK-NEXT: [[CALLEE:[a-z0-9_]+]] = lit.ref_load ([[FUNCTION]])
 # CHECK: kgen.call_indirect ([[CALLEE]], {{[a-z0-9_]+}})
@@ -131,11 +131,11 @@ def bracket_through_a_bound[T: Pick](t: T) -> Int:
 # A call through a `def(...)` bound is a call of the `__call__` it requires,
 # on the value's address. The parameter keeps the bound it is declared with.
 # CHECK-LABEL: kgen.generator {{.*}}mojito_symbol: builtin.string "bounded"
-# CHECK: ^{{.*}}([[CALLBACK:[a-z0-9_]+]]: lit.ref <kgen.param <Binder<<"bounded", 0, "F"> [{{.*}}]; kgen.func <builtin.function <(lit.struct <"SIMD" [{{.*}}Dtype(int){{.*}}) -> (lit.struct <"SIMD" [{{.*}}Dtype(int){{.*}}>, [[VALUE:[a-z0-9_]+]]: lit.ref <
+# CHECK: ^{{.*}}([[CALLBACK:[a-z0-9_]+]]: lit.ref <kgen.param <Binder<<"bounded", 0, "F"> [{{.*}}]; kgen.func <builtin.function <(lit.struct <"SIMD" [{{.*}}kgen.dtype_constant <int>{{.*}}) -> (lit.struct <"SIMD" [{{.*}}kgen.dtype_constant <int>{{.*}}>, [[VALUE:[a-z0-9_]+]]: lit.ref <
 # CHECK-NOT: kgen.call_indirect
 # CHECK: [[SELF:[a-z0-9_]+]] = mojito.ref_make ([[CALLBACK]])
 # CHECK-NEXT: [[ARGUMENT:[a-z0-9_]+]] = lit.ref_load ([[VALUE]])
-# CHECK-NEXT: {{.*}} = mojito.call_method ([[SELF]], [[ARGUMENT]]) [] [mojito_method_call: mojito.method_call <"__call__", Some("__trait_dispatch.__call__$ov$Int"){{.*}} -> (lit.struct <"SIMD" [{{.*}}Dtype(int)
+# CHECK-NEXT: {{.*}} = mojito.call_method ([[SELF]], [[ARGUMENT]]) [] [mojito_method_call: mojito.method_call <"__call__", Some("__trait_dispatch.__call__$ov$Int"){{.*}} -> (lit.struct <"SIMD" [{{.*}}kgen.dtype_constant <int>
 # CHECK-NOT: kgen.call_indirect
 # CHECK-LABEL: kgen.generator {{.*}}mojito_symbol: builtin.string "Choose.__call__$ov$Bool"
 def bounded[F: def(Int) -> Int](callback: F, value: Int) -> Int:
@@ -208,7 +208,7 @@ def called_parameter[callback: def(Int) thin -> Int](value: Int) -> Int:
 # A call through a `def(...)` bound takes the default the bound declares for
 # its parameter, not one an implementation declares.
 # CHECK-LABEL: kgen.generator {{.*}}mojito_symbol: builtin.string "contract_default"
-# CHECK: mojito.call_method ({{.*}}) [] [mojito_method_call: mojito.method_call <"__call__"{{.*}}<[<"n", PosOrKw, NotVararg, Value({{.*}}IntLiteral("2"){{.*}}[Val(kgen.simd <2 : lit.struct <"SIMD" [{{.*}}]>>)]
+# CHECK: mojito.call_method ({{.*}}) [] [mojito_method_call: mojito.method_call <"__call__"{{.*}}<[<"n", PosOrKw, NotVararg, Value({{.*}}pop.int_literal <2>{{.*}}[Val(kgen.simd <2 : lit.struct <"SIMD" [{{.*}}]>>)]
 def contract_default[F: def[n: Int = 2](Int) -> Int](f: F) -> Int:
     return f(40)
 

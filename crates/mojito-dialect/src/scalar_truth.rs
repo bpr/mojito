@@ -25,13 +25,13 @@ use pliron::context::Context;
 use pliron::r#type::TypeHandle;
 
 use mojito_ast::lang_items::LangItem;
-use mojito_common::literal::IntLiteral;
+use mojito_common::literal::{FloatLiteral, IntLiteral};
 
 use crate::kgen::param::ParamKey;
 use crate::kgen::param::domain::{is_struct, literal_slot, storage, vector};
 use crate::kgen::param::scalar::converted_lanes;
-use crate::kgen::param::value::{PayloadValue, constant_of, float_literal, int_literal};
 use crate::kgen::types::{SimdDtypeSlot, SimdType, SimdWidthSlot};
+use crate::pop::literal::IntLiteralAttr;
 
 /// What a scalar's truth test lowers to.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -70,8 +70,7 @@ pub fn truth_lowering(ctx: &Context, operand: TypeHandle) -> Option<TruthLowerin
     }
     let zero = match &dtype {
         SimdDtypeSlot::Known(dtype) => {
-            let zero = PayloadValue::PopIntLiteral(zero_literal().to_string());
-            let zero = constant_of(ctx, zero).ok()?;
+            let zero = IntLiteralAttr::get(ctx, zero_literal());
             Some(converted_lanes(ctx, zero, dtype.0, 1)?)
         }
         SimdDtypeSlot::Expr(_) => None,
@@ -91,9 +90,7 @@ pub fn zero_literal() -> IntLiteral {
 
 /// Whether the numeric literal `value` is not zero.
 fn literal_truth(ctx: &Context, value: ParamKey) -> Option<bool> {
-    match value.value(ctx)? {
-        PayloadValue::PopIntLiteral(text) => Some(!int_literal(text).ok()?.is_zero()),
-        PayloadValue::PopFloatLiteral(text) => Some(!float_literal(text).ok()?.is_zero()),
-        _ => None,
-    }
+    let zero = value.as_pop_int(ctx).map(IntLiteral::is_zero);
+    let zero = zero.or_else(|| value.as_pop_float(ctx).map(FloatLiteral::is_zero))?;
+    Some(!zero)
 }

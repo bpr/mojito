@@ -17,6 +17,10 @@ struct Program<'a> {
 impl Program<'_> {
     fn materialize(&self, value: &PayloadValue, ty: TypeHandle) -> Result<Image, MaterializeError> {
         let key = nested(self.ctx, value.clone()).expect("a value has a type");
+        self.materialize_key(key, ty)
+    }
+
+    fn materialize_key(&self, key: ParamKey, ty: TypeHandle) -> Result<Image, MaterializeError> {
         materialize(self.ctx, self.layout, key, ty)
     }
 }
@@ -86,8 +90,8 @@ fn a_struct_lays_its_fields_out_with_padding_holding_no_value() {
 fn a_kgen_string_is_a_descriptor_over_interned_text() {
     with_cx(&[], |cx| {
         let image = cx
-            .materialize(
-                &PayloadValue::KgenString("abc".into()),
+            .materialize_key(
+                ParamKey::kgen_string(cx.ctx, "abc"),
                 StringType::get(cx.ctx).into(),
             )
             .unwrap();

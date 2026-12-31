@@ -10,7 +10,6 @@
 
 use super::load::{LoadedFunction, Loader, Op, Slot, register};
 use mojito_dialect::kgen::constant::Constant;
-use mojito_dialect::kgen::param::value::PayloadValue;
 use mojito_dialect::kgen::types::StringType;
 use mojito_dialect::materialize::{Image, Relocation, Target, materialize};
 use mojito_dialect::mlir::PopOp;
@@ -74,7 +73,7 @@ impl Loader<'_> {
             .reg_type(string)
             .ok_or_else(|| format!(" `pop.{}` of {}", op.mnemonic(), self.described(string)))?;
         let literal = crate::crossing::literal_value(self.ctx, ty);
-        if let Some(PayloadValue::Str(text)) = literal.and_then(|literal| literal.value(self.ctx)) {
+        if let Some(text) = literal.and_then(|literal| literal.as_string(self.ctx)) {
             return Ok(if op == PopOp::StringSize {
                 Op::Const {
                     dest,

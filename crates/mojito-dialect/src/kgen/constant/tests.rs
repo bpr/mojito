@@ -19,6 +19,7 @@ use super::{
 use crate::effects::{Effects, op_effects};
 use crate::kgen::call::tests::first;
 use crate::kgen::param::ParamKey;
+use crate::kgen::param::constants::DTypeConstantAttr;
 use crate::kgen::param::type_value::{ReflectionQuery, reflect, type_expr};
 use crate::kgen::param::value::{PayloadValue, nested_key};
 use crate::kgen::types::StringType;
@@ -30,8 +31,8 @@ use crate::mojito::constant::{
 };
 use crate::print::tests::verifier_case;
 use crate::rewriter::nested_ops;
-use crate::samples::{applied, held, nested, plain};
-use crate::types::{PayloadDtype, PayloadTyArg};
+use crate::samples::{applied, held, plain};
+use crate::types::PayloadTyArg;
 use crate::value::Const;
 use crate::{named_types, registered_context};
 
@@ -55,8 +56,8 @@ fn the_form_gap_rides_only_where_the_value_reads_otherwise() {
     let index = IndexType::get(ctx).into();
     let string = StringType::get(ctx).into();
     let subject = type_expr(ctx, int_type);
-    let names = ["x", "y"].map(|name| PayloadValue::Str(name.to_string()));
-    let names = held(ctx, PayloadValue::Tuple(nested(ctx, names)));
+    let names = ["x", "y"].map(|name| ParamKey::string_literal(ctx, name));
+    let names = held(ctx, PayloadValue::Tuple(names.to_vec()));
     let query = reflect(ctx, subject, &ReflectionQuery::FieldNames);
     let count = reflect(ctx, subject, &ReflectionQuery::FieldCount);
     let nan = f64::from_bits(0x7ff8_0000_0000_0001);
@@ -65,23 +66,27 @@ fn the_form_gap_rides_only_where_the_value_reads_otherwise() {
         (Const::Float(nan), float64, false),
         (
             Const::IntLiteral(IntLiteral::from(-12_i64)),
-            int_type,
+            named_types::int_literal(ctx, &IntLiteral::from(-12_i64)),
             false,
         ),
-        (Const::FloatLiteral(FloatLiteral::from(2.5)), float64, false),
+        (
+            Const::FloatLiteral(FloatLiteral::from(2.5)),
+            named_types::float_literal(ctx, &FloatLiteral::from(2.5)),
+            false,
+        ),
         (Const::Bool(true), named_types::bool(ctx), false),
-        (Const::Str("text".into()), int_type, false),
+        (
+            Const::Str("text".into()),
+            named_types::string_literal(ctx, "text"),
+            false,
+        ),
         (Const::Function(SymbolRef::new("g")), int_type, false),
         (instance(three(), None), int_type, false),
         (instance(three(), Some(int_type)), int_type, true),
         (instance(Vec::new(), None), int_type, true),
         (Const::None, named_types::none_type(ctx), false),
         (Const::Value(ParamKey::index(ctx, 4)), index, false),
-        (
-            Const::Value(held(ctx, PayloadValue::KgenString("k".into()))),
-            string,
-            false,
-        ),
+        (Const::Value(ParamKey::kgen_string(ctx, "k")), string, false),
         (Const::Param(int(5)), int_type, true),
         (Const::Param(names), string_array(ctx, int(2)), true),
         (Const::Param(query), string_array(ctx, count), true),
@@ -96,15 +101,16 @@ fn the_form_gap_rides_only_where_the_value_reads_otherwise() {
 #[test]
 fn a_value_a_closed_form_spells_keeps_its_form() {
     let ctx = &registered_context();
+    let symbol = PayloadValue::FuncSymbol {
+        symbol: "g".to_string(),
+        arguments: Vec::new(),
+    };
     for value in [
-        PayloadValue::Dtype(PayloadDtype(Dtype::Int8)),
-        PayloadValue::FuncSymbol {
-            symbol: "g".to_string(),
-            arguments: Vec::new(),
-        },
-        PayloadValue::None,
+        DTypeConstantAttr::get(ctx, Dtype::Int8),
+        held(ctx, symbol),
+        ParamKey::none(ctx),
     ] {
-        let k = Const::Value(held(ctx, value));
+        let k = Const::Value(value);
         let constant = Constant::of(ctx, &k, named_types::int(ctx));
         assert_eq!(
             constant.form,

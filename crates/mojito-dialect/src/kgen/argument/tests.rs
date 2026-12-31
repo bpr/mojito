@@ -45,11 +45,9 @@ fn applied_symbol(ctx: &Context) -> ParamKey {
 
 /// Each argument the readers are asked of, closed and open.
 fn arguments(ctx: &Context) -> Vec<PayloadTyArg> {
-    let text = || PayloadValue::Str("s".to_string());
+    let text = ParamKey::string_literal(ctx, "s");
     let (int, bool) = (named_types::int(ctx), named_types::bool(ctx));
     let closed = [
-        text(),
-        PayloadValue::KgenString("s".to_string()),
         PayloadValue::Trait(vec!["Writable".to_string()]),
         PayloadValue::Type(int),
         PayloadValue::RemovedArg,
@@ -58,20 +56,17 @@ fn arguments(ctx: &Context) -> Vec<PayloadTyArg> {
             ctx,
             [PayloadValue::Type(int), PayloadValue::Type(bool)],
         )),
-        PayloadValue::Tuple(vec![samples::held(ctx, text()), ParamKey::int(ctx, 1)]),
-        PayloadValue::List(nested(ctx, [text()])),
+        PayloadValue::Tuple(vec![text, ParamKey::int(ctx, 1)]),
+        PayloadValue::List(vec![text]),
         PayloadValue::Struct {
             name: "P".to_string(),
             fields: vec![PayloadValueField {
                 name: "x".to_string(),
-                value: samples::held(ctx, text()),
+                value: text,
             }],
         },
         PayloadValue::Pointer {
-            memory: PayloadMemory::Slots(vec![
-                PayloadCell::Empty,
-                PayloadCell::Written(samples::held(ctx, text())),
-            ]),
+            memory: PayloadMemory::Slots(vec![PayloadCell::Empty, PayloadCell::Written(text)]),
             offset: 0,
         },
         PayloadValue::FuncSymbol {
@@ -117,6 +112,7 @@ fn arguments(ctx: &Context) -> Vec<PayloadTyArg> {
     );
     (scalars
         .into_iter()
+        .chain([text, ParamKey::kgen_string(ctx, "s")])
         .chain(closed)
         .chain([symbol])
         .chain(open)

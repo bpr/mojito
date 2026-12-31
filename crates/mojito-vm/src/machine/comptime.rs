@@ -25,6 +25,7 @@ use mojito_ast::lang_items::LangItem;
 use mojito_dialect::call_bindings::entry_value;
 use mojito_dialect::display::source;
 use mojito_dialect::kgen::param::ParamKey;
+use mojito_dialect::kgen::param::constants::DTypeConstantAttr;
 use mojito_dialect::kgen::param::domain::{is_function, is_string, is_struct, literal_slot};
 use mojito_dialect::kgen::param::lane::CtLane;
 use mojito_dialect::kgen::param::order::same_type;
@@ -42,7 +43,7 @@ use mojito_dialect::pliron::context::Context;
 use mojito_dialect::pliron::r#type::TypeHandle;
 use mojito_dialect::pop::memory::address_parts;
 use mojito_dialect::pop::types::ArrayType;
-use mojito_dialect::types::{PayloadDtype, dyn_cast, isa};
+use mojito_dialect::types::{dyn_cast, isa};
 use mojito_native_core::target::NativeTarget;
 use std::cell::Cell;
 use std::collections::HashSet;
@@ -385,7 +386,7 @@ impl Freezer<'_> {
             });
         }
         if isa::<NoneType>(ctx, ty) {
-            return self.constant(PayloadValue::None);
+            return Ok(ParamKey::none(ctx));
         }
         if is_struct(ctx, ty, LangItem::Bool) {
             return Ok(ParamKey::boolean(ctx, held(bytes, init)?[0] & 1 == 1));
@@ -403,7 +404,8 @@ impl Freezer<'_> {
                 bytes: bytes.to_vec(),
                 init: init.to_vec(),
             };
-            return self.constant(PayloadValue::Str(self.engine.string_text(&value, 0)?));
+            let text = self.engine.string_text(&value, 0)?;
+            return Ok(ParamKey::string_literal(ctx, text));
         }
         // A `bool` vector holds its lanes packed in its first bytes, one bit
         // each; the rest of its layout holds nothing.
@@ -417,7 +419,7 @@ impl Freezer<'_> {
             let dtype = Dtype::from_code(code).ok_or_else(|| {
                 RuntimeError::TypeError(format!("vm: no dtype has the code {code}"))
             })?;
-            return self.constant(PayloadValue::Dtype(PayloadDtype(dtype)));
+            return Ok(DTypeConstantAttr::get(ctx, dtype));
         }
         if isa::<StringType>(ctx, ty) {
             return self.string(held(bytes, init)?);
@@ -463,9 +465,8 @@ impl Freezer<'_> {
         } else {
             self.engine.memory.read_init(data, len)?
         };
-        self.constant(PayloadValue::KgenString(
-            String::from_utf8_lossy(text).into_owned(),
-        ))
+        let text = String::from_utf8_lossy(text);
+        Ok(ParamKey::kgen_string(self.values.ctx, text))
     }
 
     /// The function whose callable `bytes` hold.

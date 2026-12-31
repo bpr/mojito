@@ -30,7 +30,7 @@ landing, filing, or moving an entry edits that entry alone. The **Model:**
 bullet is an estimate, not a sort key. An entry marked *(standing)* is
 guidance kept in view, never scheduled.
 
-Next free ID: **R3854**.
+Next free ID: **R3856**.
 
 ## Ordered Work
 
@@ -1494,16 +1494,6 @@ has an attribute class for each. The track takes the kinds a family at a time.
 - An entry that adds or removes a class raises the artifact's and the package's
   version, since both spell each class by its name.
 
-- [ ] **R3793 A literal, string, or target constant is one variant of
-  `PayloadValue`**
-
-  Slice W7.22i of `docs/pliron-backend-pivot-plan.md`.
-  - Probe: `IntLiteral`, `FloatLiteral`, `PopIntLiteral`, `PopFloatLiteral`,
-    `Str`, `KgenString`, `Dtype`, `None`, `KgenTarget`, and `MlirAttr`.
-  - Done when the variants are gone and no program's output changes.
-  - Depends on R3849 (W7.22r).
-  - Model: Opus, Planned.
-
 - [ ] **R3794 An aggregate constant is one variant of `PayloadValue`**
 
   Slice W7.22j of `docs/pliron-backend-pivot-plan.md`.
@@ -1516,6 +1506,13 @@ has an attribute class for each. The track takes the kinds a family at a time.
     where upstream wraps the storage's `#kgen.simd` in a `#lit.struct`. A one-lane
     `bool` constant is therefore a `Bool`, a `SIMD`, or storage by its type alone,
     which `ParamKey::as_vector` asks (R3849).
+  - Probe: a `String` constant is its text at the type `String`
+    (`mojito.string <"x" : String>`), where upstream has a `#lit.struct` of the
+    `String`'s fields.
+  - Probe: an `IntLiteral`, a `FloatLiteral`, or a `StringLiteral` constant is a
+    `Struct` of no field, and every reader of `Struct` asks
+    `ParamKey::as_literal` first. The type holds the number or the text, as
+    upstream's does.
   - Done when the variants are gone and no program's output changes.
   - Depends on R3793 (W7.22i), R3074 (an aggregate is typed as its struct).
   - Model: Opus, Planned.
@@ -8258,8 +8255,7 @@ Within the track, an entry Mojito runs to a wrong result, or accepts where the p
   ImplicitlyCopyable & Writable, //, v: T]() -> T` fail with "value
   parameter 'v' typed by 'T' cannot bind a 'String' value yet", where the
   pin solves `T = String` and prints `lit` and `s`.
-  - A compile-time string is a `PayloadValue::Str`, typed `StringLiteral`, so a
-    read of `v` at `T = String` would put a literal in a `String` register.
+  - A compile-time string is a literal, typed `StringLiteral`, so a read of `v` at `T = String` would put a literal in a `String` register.
   - Mono must close the read as the literal followed by the conversion MIR
     already uses for a `[s: String]` read; the checker then accepts the
     `Str` against the `String` struct in one shared rule.
@@ -8631,7 +8627,7 @@ Within the track, an entry Mojito runs to a wrong result, or accepts where the p
   Problem: upstream's `FloatLiteral.nan`, `infinity`, `negative_infinity`,
   and `negative_zero` are not ported, because their attributes
   (`#pop.float_literal<nan>`, `<inf>`, `<neg_inf>`, `<neg_zero>`) have no
-  `PayloadValue::PopFloatLiteral`.
+  `pop::literal::FloatLiteralAttr`.
   - Cause: `mojito_common::literal::FloatLiteral` is an exact rational
     with a negative-zero flag, with no special values.
   - Probe: `print(FloatLiteral.nan.is_nan(),
@@ -8973,6 +8969,10 @@ Within the track, an entry Mojito runs to a wrong result, or accepts where the p
     `f(Span(xs))` prints `std.span.Span[True, {}, SIMD[DType.int, 1], {}]`,
     where the pin prints `std.collections.span.Span[True, {}, SIMD[DType.int,
     1], {}, 0]`.
+  - Probe: `reflect[T["a"]].name()` over `struct T[v: StringLiteral]` prints
+    `T["a", "a"]`, where the pin prints `T[<unprintable>, {}]`: the literal is a
+    struct of no field. Over `struct N[v: IntLiteral]`, `N[3]` prints
+    `N[3, 3 : SIMD[DType.int, 1]]`, where the pin prints `N[<unprintable>, {}]`.
   - Probe: the same `f(xs.unsafe_ptr())` prints `Pointer[Int,
     ImmStaticOrigin]`, where the pin prints
     `std.memory.pointer.Pointer[True, {}, SIMD[DType.int, 1], {}, 0]`:
@@ -9319,9 +9319,9 @@ Within the track, an entry Mojito runs to a wrong result, or accepts where the p
     capacity.
   - Cause: the VM's compile-time freezer (`Freezer::freeze`,
     `crates/mojito-vm/src/machine/comptime.rs`) reads any stdlib String's
-    bytes back as `PayloadValue::Str`, its text.
-  - Cause: the shared materializer (`materialize.rs`, the `PayloadValue::Str`
-    at a String struct arm) and Pliron's constant path (`consts.rs`) then
+    bytes back as a string literal, its text.
+  - Cause: the shared materializer (`materialize.rs`, the arm of a text at a
+    `String`) and Pliron's constant path (`consts.rs`) then
     build the static form over interned bytes.
   - Fix: freeze a String as its fields, an owned buffer as frozen
     compile-time memory, so both backends materialize the form it had.
@@ -9418,6 +9418,38 @@ Track: `divergences`.
   `elif` call. Its unimplemented changes are R1817–R1830, and its one
   upstream regression is a probe
   (`var_case_rvalue_tuple_literal_sibling.mojo`), not an entry here.
+
+- [ ] **R3855 A `comptime` name bound to an origin parameter's `_subtree` is typed
+  by a parameter nothing declares**
+
+  `comptime s = o._subtree` in `def f[o: Origin]()` fails the dialects' verifier:
+  "`lit.var_decl`: invalid use of parameter with no declaration `mut` of
+  `Origin`". The pin runs it.
+  - The declared type of `s` still names `Origin`'s own `mut`, where upstream's
+    names the `mut` that `o` was declared with.
+  - The verifier runs in a debug build. A release build runs the program.
+  - Probe: `comptime s = o._get_owned_interior["a"]` in the same function runs in
+    both builds.
+  - Add an `assets/ok` fixture of the two forms.
+  - Found while landing R3793 (2026-12-31).
+  - Depends on nothing.
+  - Model: Opus, Not Planned.
+
+- [ ] **R3854 A `kgen.deferred` constant holds its attribute's text, where
+  upstream's holds the attribute**
+
+  Upstream parses the attribute where it is written, so a misspelled one is
+  refused there. Here whoever reads the text finds the mistake, and an attribute
+  nothing reads is never checked.
+  - Probe: `#pop.fmf<fast>`, which `comptime_validation::mlir_attribute` checks by
+    its prefix alone.
+  - Probe: `#pop.atomic_ordering<monotonic>`, which has a class already
+    (`pop::atomic`), but is read back from its text (`Ordering::of`).
+  - Probe: `#kgen.cmp_pred<ne>`.
+  - Done when `DeferredAttr` (`kgen/param/constants.rs`) holds an attribute.
+  - Found while landing R3793 (2026-12-31).
+  - Depends on nothing.
+  - Model: Opus, Not Planned.
 
 - [ ] **R3845 A `comptime assert` does not narrow the type of what follows it**
 
@@ -12152,7 +12184,7 @@ Track: `divergences`.
   dtype has the code 200".
   - At run time the VM and Pliron pass the byte through, so the same
     call bound by `var` prints `<<unknown>>`, as at the pin.
-  - Cause: `PayloadValue::Dtype` holds an `ast::Dtype`, so the compile-time
+  - Cause: `DTypeConstantAttr` holds an `ast::Dtype`, so the compile-time
     freezer (`Freezer::freeze`, `crates/mojito-vm/src/machine/comptime.rs`)
     and `fold_dtype_from_ui8` (`param_expr/fold.rs`) must decode the byte
     to a member.

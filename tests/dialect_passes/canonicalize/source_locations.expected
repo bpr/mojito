@@ -11,7 +11,7 @@ builtin.module @main
       ^block3v1():
         v0 = kgen.param_constant () [] [value: mojito.integer <2: index>]: <() -> (mojito.index )>;
         v1 = kgen.param_constant () [] [value: mojito.integer <3: index>]: <() -> (mojito.index )>;
-        v2 = kgen.param_constant () [] [value: mojito.param <kgen.string  | Constant(KgenString("/src/std/debug.mojo"))>]: <() -> (kgen.string )>;
+        v2 = kgen.param_constant () [] [value: mojito.string <"/src/std/debug.mojo" : kgen.string >]: <() -> (kgen.string )>;
         v3 = kgen.struct_create (v0, v1, v2) [] []: <(mojito.index , mojito.index , kgen.string ) -> (kgen.struct <(mojito.index , mojito.index , kgen.string )>)>;
         v4 = kgen.struct_create (v3) [] []: <(kgen.struct <(mojito.index , mojito.index , kgen.string )>) -> (lit.struct <"Tuple" [Ty(mojito.index ), Ty(mojito.index ), Ty(kgen.string )]>)>;
         hlcf.return v4

@@ -43,7 +43,7 @@ use crate::kgen::param::struct_value::{
 };
 use crate::kgen::param::type_attrs::TypeConformsToTraitAttr;
 use crate::kgen::param::value::{
-    PayloadCell, PayloadMemory, PayloadValue, ScalarValue, float_literal,
+    LiteralValue, PayloadCell, PayloadMemory, PayloadValue, ScalarValue,
 };
 use crate::kgen::param::{
     ParamKey, PayloadBinder, PayloadNode, PayloadPackPredicate, PayloadSlot, order,
@@ -906,6 +906,13 @@ impl Display for Source<'_, Held> {
             write_list(f, lanes.into_iter().map(Lane))?;
             return write!(f, "] : SIMD[DType.{}, {width}]", dtype.name());
         }
+        match key.as_literal(ctx) {
+            Some(LiteralValue::Int(value)) => return write!(f, "{value}"),
+            Some(LiteralValue::Float(value)) => return write!(f, "{value}"),
+            Some(LiteralValue::String(value)) => return write!(f, "{value:?}"),
+            None if key.is_none(ctx) => return f.write_str("None"),
+            None => {}
+        }
         let Some(value) = key.value(ctx) else {
             return write!(f, "{}", printer.source(key));
         };
@@ -915,22 +922,11 @@ impl Display for Source<'_, Held> {
             f.write_str(close)
         };
         match value {
-            PayloadValue::IntLiteral(text)
-            | PayloadValue::FloatLiteral(text)
-            | PayloadValue::PopIntLiteral(text)
-            | PayloadValue::PopFloatLiteral(text)
-            | PayloadValue::MlirAttr(text) => f.write_str(text),
-            PayloadValue::None => f.write_str("None"),
-            PayloadValue::Str(text) | PayloadValue::KgenString(text) => write!(f, "{text:?}"),
             PayloadValue::Tuple(values) => delimited(f, "(", values, ")"),
             PayloadValue::List(values) => delimited(f, "[", values, "]"),
             PayloadValue::PopArray { elements, .. } => delimited(f, "#pop.array<", elements, ">"),
             PayloadValue::StoreToMem(referent) => {
                 write!(f, "store_to_mem({})", printer.source(Held(*referent)))
-            }
-            PayloadValue::Dtype(dtype) => {
-                let mnemonic = dtype.0.kgen_mnemonic();
-                write!(f, "#kgen.dtype.constant<{mnemonic}> : !kgen.dtype")
             }
             PayloadValue::Struct { name, fields } => {
                 write!(f, "{name}(")?;
@@ -961,7 +957,6 @@ impl Display for Source<'_, Held> {
             }
             PayloadValue::Type(ty) => write!(f, "{}", printer.source(*ty)),
             PayloadValue::Trait(traits) => f.write_str(&traits.join(" & ")),
-            PayloadValue::KgenTarget(target) => write!(f, "{}", target.target()),
             PayloadValue::Generator { ty, body } => {
                 f.write_str("__gen")?;
                 if let Some(generator) = dyn_cast::<kgen::GeneratorType>(ctx, *ty) {
@@ -1312,8 +1307,7 @@ fn write_struct(
         return write!(f, "{}", printer.source(&vector));
     }
     if let Some((LiteralKind::Float, slot)) = literal_slot(ctx, ty)
-        && let Some(PayloadValue::PopFloatLiteral(text)) = slot.value(ctx)
-        && let Ok(value) = float_literal(text)
+        && let Some(value) = slot.as_pop_float(ctx)
     {
         let name = LangItem::FloatLiteral.name();
         return write!(f, "{name}[{}]", value.pop_attribute_spelling());

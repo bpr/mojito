@@ -16,6 +16,7 @@ use mojito_ast::lang_items::LangItem;
 
 use super::origin::{mut_cast, static_at, storage_of, untracked};
 use super::types::{OriginMutSlot, RefType, StructType};
+use crate::kgen::param::ParamKey;
 use crate::kgen::param::boolean::bool_constant;
 use crate::kgen::param::domain::{
     BoolDomain, address_space_constant, dtype_constant, dtype_value as dtype_of_value,
@@ -25,8 +26,7 @@ use crate::kgen::param::error::ParamError;
 use crate::kgen::param::list::{known_types, lane_count};
 use crate::kgen::param::operator::closed_value;
 use crate::kgen::param::struct_value::field;
-use crate::kgen::param::value::{PayloadValue, constant_of, spelled_constant};
-use crate::kgen::param::{ParamKey, PayloadNode};
+use crate::kgen::param::value::spelled_constant;
 use crate::kgen::parameter_replacer::is_pack_value;
 use crate::kgen::types::{SimdDtypeSlot, SimdWidthSlot};
 use crate::library_names::{ADDRESS_SPACE_VALUE_FIELD, binds_pack_elementwise};
@@ -298,21 +298,16 @@ fn literal_argument(
     let [PayloadTyArg::Val(slot)] = args else {
         return None;
     };
-    let Some(PayloadNode::Constant(value)) = slot.node(ctx) else {
+    let literal = if slot.as_kgen_string(ctx).is_some() {
+        LangItem::StringLiteral
+    } else if slot.as_pop_int(ctx).is_some() {
+        LangItem::IntLiteral
+    } else if slot.as_pop_float(ctx).is_some() {
+        LangItem::FloatLiteral
+    } else {
         return None;
     };
-    let literal = match value {
-        PayloadValue::KgenString(_) => LangItem::StringLiteral,
-        PayloadValue::PopIntLiteral(_) => LangItem::IntLiteral,
-        PayloadValue::PopFloatLiteral(_) => LangItem::FloatLiteral,
-        _ => return None,
-    };
-    if symbol != literal.linked() {
-        return None;
-    }
-    constant_of(ctx, value.clone())
-        .ok()
-        .map(|slot| vec![PayloadTyArg::Val(slot)])
+    (symbol == literal.linked()).then(|| vec![PayloadTyArg::Val(*slot)])
 }
 
 /// The `Pointer` to `element` at `origin`, known to be mutable or not, in

@@ -17,7 +17,7 @@ use crate::kgen::constant::{Constant, ConstantAttr, decided_condition};
 use crate::kgen::param::ParamKey;
 use crate::kgen::param::generator::is_closed;
 use crate::kgen::param::simd::SIMDAttr;
-use crate::kgen::param::value::PayloadValue;
+use crate::kgen::param::value::LiteralValue;
 use crate::kgen::types::PointerType;
 use crate::lit::types::{RefPackType, RefType};
 use crate::pop::types::{ArraySizeSlot, ArrayType};
@@ -121,14 +121,22 @@ pub const NULL_REFERENCE: &str = "null reference";
 /// however many operations materialize it.
 ///
 /// A closed one's is its value and the form it stands for, whatever its
-/// type. An integer attribute's, whose class holds its type, and an
-/// expression's are the attribute.
+/// type: a literal's, which its type holds, is its number or its text. An
+/// integer attribute's, whose class holds its type, and an expression's are the
+/// attribute.
 pub fn constant_key(ctx: &Context, constant: &Constant) -> String {
     let form = constant.form.as_ref();
     let spelled = form.map_or_else(String::new, |form| form.disp(ctx).to_string());
     let closed = constant.closed(ctx);
     if let Some(held) = closed.and_then(|key| key.dyn_cast::<SIMDAttr>(ctx)) {
         return format!("{spelled} {:?}", held.values);
+    }
+    let literal = closed.and_then(|key| {
+        let text = key.as_string(ctx).map(LiteralValue::String);
+        text.or_else(|| key.as_literal(ctx))
+    });
+    if let Some(literal) = literal {
+        return format!("{spelled} {literal:?}");
     }
     let closed = closed.and_then(|key| key.value(ctx));
     match (closed, &constant.value) {
@@ -219,10 +227,9 @@ pub fn open_condition(ctx: &Context, value: ParamKey) -> bool {
 /// Whether an assertion carrying `message` stands for a `pop` operation's
 /// verifier, no operation at the pin ([`is_operand_verification_message`]).
 pub fn verifier_assert(ctx: &Context, message: Option<&Constant>) -> bool {
-    matches!(
-        message.and_then(|message| message.closed(ctx)?.value(ctx)),
-        Some(PayloadValue::Str(message)) if is_operand_verification_message(message)
-    )
+    message
+        .and_then(|message| message.closed(ctx)?.as_string(ctx))
+        .is_some_and(is_operand_verification_message)
 }
 
 /// What a body's exits cost.
@@ -552,12 +559,14 @@ const fn exit_flags(exits: usize, raises: usize) -> usize {
 #[cfg(test)]
 mod tests {
     use mojito_ast::ast::Dtype;
+    use mojito_ast::lang_items::LangItem;
 
     use super::*;
     use crate::kgen::types::SimdType;
     use crate::mojito::IndexType;
     use crate::named_types;
     use crate::registered_context;
+    use crate::samples::plain;
 
     /// A value is one price in a scope, whatever type each constant of it has.
     /// An `index` is another attribute, so another price.
@@ -577,5 +586,21 @@ mod tests {
         assert_ne!(int, index);
         let four = Constant::of_value(ctx, types[0], ParamKey::int(ctx, 4));
         assert_ne!(int, constant_key(ctx, &four));
+    }
+
+    /// A literal is priced by the number or the text its type holds, and a text
+    /// is one price as a `StringLiteral` and as the `String` it materializes to.
+    #[test]
+    fn a_literal_has_its_own_price_key() {
+        let ctx = &registered_context();
+        let price = |key: ParamKey| constant_key(ctx, &Constant::of_value(ctx, key.ty(ctx), key));
+        let int = |value: i64| ParamKey::int_literal(ctx, &value.into());
+        assert_ne!(price(int(3)), price(int(4)));
+        let float = |value: f64| ParamKey::float_literal(ctx, &value.into());
+        assert_ne!(price(float(2.5)), price(float(0.5)));
+        let text = ParamKey::string_literal(ctx, "a");
+        assert_ne!(price(text), price(ParamKey::string_literal(ctx, "b")));
+        let string = plain(ctx, LangItem::String.linked());
+        assert_eq!(price(text), price(text.retyped(ctx, string)));
     }
 }

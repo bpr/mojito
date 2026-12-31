@@ -98,8 +98,8 @@ L(v) = init(p) : L
 generator = __gen[y: Int] p : __generator_type[y: Int] L
 
 # 2 : IntLiteral[2]
-_mlir_value = error: parameter expression 'field `_mlir_value`' expects a struct value, found 2
-v = error: parameter expression 'field `v`' expects a struct value, found 2
+_mlir_value = error: parameter expression 'field `_mlir_value`' expects a field of `IntLiteral`, found _mlir_value
+v = error: parameter expression 'field `v`' expects a field of `IntLiteral`, found v
 Int(_mlir_value) = 2 : IntLiteral[2]
 Int(v) = init(2) : Int
 Bool(_mlir_value) = init(2) : Bool
@@ -109,8 +109,8 @@ L(v) = init(2) : L
 generator = __gen[y: Int] 2 : __generator_type[y: Int] IntLiteral[2]
 
 # 5/2 : FloatLiteral[2.5]
-_mlir_value = error: parameter expression 'field `_mlir_value`' expects a struct value, found 5/2
-v = error: parameter expression 'field `v`' expects a struct value, found 5/2
+_mlir_value = error: parameter expression 'field `_mlir_value`' expects a field of `FloatLiteral`, found _mlir_value
+v = error: parameter expression 'field `v`' expects a field of `FloatLiteral`, found v
 Int(_mlir_value) = 5/2 : FloatLiteral[2.5]
 Int(v) = init(5/2) : Int
 Bool(_mlir_value) = init(5/2) : Bool
@@ -120,8 +120,8 @@ L(v) = init(5/2) : L
 generator = __gen[y: Int] 5/2 : __generator_type[y: Int] FloatLiteral[2.5]
 
 # "a" : StringLiteral["a"]
-_mlir_value = error: parameter expression 'field `_mlir_value`' expects a struct value, found "a"
-v = error: parameter expression 'field `v`' expects a struct value, found "a"
+_mlir_value = error: parameter expression 'field `_mlir_value`' expects a field of `StringLiteral`, found _mlir_value
+v = error: parameter expression 'field `v`' expects a field of `StringLiteral`, found v
 Int(_mlir_value) = "a" : StringLiteral["a"]
 Int(v) = init("a") : Int
 Bool(_mlir_value) = init("a") : Bool

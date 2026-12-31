@@ -13,12 +13,11 @@ use crate::kgen::constant::Constant;
 use crate::kgen::param::PayloadBinder;
 use crate::kgen::param::attrs::ParamDeclRefAttr;
 use crate::kgen::param::binder::{ParamId, ParamRef};
-use crate::kgen::param::value::PayloadValue;
+use crate::kgen::param::constants::DeferredAttr;
 use crate::kgen::types::DeferredType;
 use crate::mlir::AtomicOrdering;
 use crate::print::tests::verifier_case;
 use crate::rewriter::nested_ops;
-use crate::samples::held;
 use crate::transforms::translation_check::atomic_ordering;
 
 /// Each atomic op reads and writes, as an atomic load and store do, so none is
@@ -37,11 +36,8 @@ fn an_ordering_is_its_attribute_or_its_expression() {
     crate::register(&mut ctx).unwrap();
     let deferred = DeferredType::get(&ctx).into();
     let spelled = AtomicOrdering::AcqRel.mnemonic();
-    let closed = PayloadValue::MlirAttr(format!("#pop.atomic_ordering<{spelled}>"));
-    let ordering = Ordering::of(
-        &ctx,
-        &Constant::of_value(&ctx, deferred, held(&ctx, closed)),
-    );
+    let closed = DeferredAttr::get(&ctx, format!("#pop.atomic_ordering<{spelled}>"));
+    let ordering = Ordering::of(&ctx, &Constant::of_value(&ctx, deferred, closed));
     assert_eq!(ordering, Ordering::Known(AtomicOrdering::AcqRel));
     let binder = ParamRef {
         id: ParamId::new("f", 0),

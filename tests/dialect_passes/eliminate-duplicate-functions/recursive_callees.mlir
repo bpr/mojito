@@ -58,7 +58,7 @@ builtin.module @main
       ^block12v1():
         r0_v2 = kgen.call () [] [callee: kgen.func_symbol <"spin", [] : kgen.generator <[], kgen.func <builtin.function <() -> (kgen.simd <Known(1), Known(int)>)>, <[], <false, false>, <0, Default>>, <[] {}>>, <[] {}>, []>>, mojito_call: mojito.call <Absent, Absent, []>]: <() -> (kgen.simd <Known(1), Known(int)>)> !2;
         r1_v3 = kgen.call () [] [callee: kgen.func_symbol <"spin_again", [] : kgen.generator <[], kgen.func <builtin.function <() -> (kgen.simd <Known(1), Known(int)>)>, <[], <false, false>, <0, Default>>, <[] {}>>, <[] {}>, []>>, mojito_call: mojito.call <Absent, Absent, []>]: <() -> (kgen.simd <Known(1), Known(int)>)> !3;
-        r2_v4 = kgen.param_constant () [] [value: mojito.param <kgen.none  | Constant(None)>]: <() -> (kgen.none )> !4;
+        r2_v4 = kgen.param_constant () [] [value: kgen.none ]: <() -> (kgen.none )> !4;
         hlcf.return r2_v4
     }
 }

@@ -11,8 +11,8 @@ from std.ffi import c_size_t, external_call
 # store binds it, and the return reads the slot stored.
 # CHECK-LABEL: kgen.generator {{.*}}mojito_symbol: builtin.string "arithmetic"
 # CHECK: [[X:[a-z0-9_]+]] = lit.var_decl () [] [mojito_var: mojito.var <"x"
-# CHECK-NEXT: [[ONE:[a-z0-9_]+]] = kgen.param_constant {{.*}}IntLiteral("1")
-# CHECK-NEXT: [[TWO:[a-z0-9_]+]] = kgen.param_constant {{.*}}IntLiteral("2")
+# CHECK-NEXT: [[ONE:[a-z0-9_]+]] = kgen.param_constant {{.*}}pop.int_literal <1>
+# CHECK-NEXT: [[TWO:[a-z0-9_]+]] = kgen.param_constant {{.*}}pop.int_literal <2>
 # CHECK-NEXT: [[SUM:[a-z0-9_]+]] = kgen.call ([[ONE]], [[TWO]]) [] [callee: kgen.func_symbol <"IntLiteral.__add__
 # CHECK-NEXT: [[LANE:[a-z0-9_]+]] = mojito.literal_materialize ([[SUM]])
 # CHECK-NEXT: [[INT:[a-z0-9_]+]] = kgen.struct_create ([[LANE]])
@@ -127,7 +127,7 @@ def make() -> String:
 # CHECK-NEXT: lit.ref_store ([[STRING]], [[TMP]])
 # CHECK-NEXT: [[ADDRESS:[a-z0-9_]+]] = mojito.ref_make ([[TMP]])
 # CHECK-NEXT: {{.*}} = kgen.call ([[ADDRESS]]) [] [callee: kgen.func_symbol <"show"
-# CHECK: [[THREE:[a-z0-9_]+]] = kgen.param_constant {{.*}}kgen.simd <3 : {{.*}}Dtype(int)
+# CHECK: [[THREE:[a-z0-9_]+]] = kgen.param_constant {{.*}}kgen.simd <3 : {{.*}}kgen.dtype_constant <int>
 # CHECK-NEXT: {{.*}} = kgen.call ([[THREE]]) [] [callee: kgen.func_symbol <"bump"
 def temporaries():
     print(show(make()))
@@ -693,7 +693,7 @@ def concatenated_pack[*Ts: Writable](n: Int, *args: *Ts) -> Int:
 # CHECK-LABEL: kgen.generator {{.*}}mojito_symbol: builtin.string "external_operand"
 # CHECK: [[VIEW:[a-z0-9_]+]] = lit.var_decl () [] [mojito_var: mojito.var <"view"
 # CHECK: [[LOADED:[a-z0-9_]+]] = lit.ref_load ([[VIEW]])
-# CHECK-NEXT: [[LENGTH:[a-z0-9_]+]] = pop.external_call ([[LOADED]]) {{.*}}KgenString("strlen")
+# CHECK-NEXT: [[LENGTH:[a-z0-9_]+]] = pop.external_call ([[LOADED]]) {{.*}}mojito.string <"strlen"
 def external_operand(var text: String):
     var view = text.as_c_string_span()
     print(external_call["strlen", c_size_t](view))

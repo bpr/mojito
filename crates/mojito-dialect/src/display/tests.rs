@@ -2,6 +2,7 @@ use std::fmt::Write as _;
 
 use expect_test::expect_file;
 use mojito_ast::ast::ref_binder_names;
+use mojito_common::literal::FloatLiteral;
 
 use super::*;
 use crate::interp::StoreToMemAttr;
@@ -30,6 +31,7 @@ use crate::pop::enums::{
     FloatLiteralBinKind, FloatLiteralCmpPred, FloatLiteralSpecialValues, IntLiteralBinKind,
     IntLiteralCmpPred,
 };
+use crate::pop::literal::FloatLiteralAttr;
 use crate::reflected_names::unqualified_type_name;
 use crate::registered_context;
 use crate::samples::{self, applied, binder, held, int, length_of, nested, origin, plain, read};
@@ -424,14 +426,14 @@ fn a_vector_and_a_pack_show_their_arguments() {
     let types = [int_type, named_types::bool(ctx)].map(PayloadValue::Type);
     let list = PayloadTyArg::Val(held(ctx, PayloadValue::Tuple(nested(ctx, types))));
     let visible = || PayloadTyArg::Val(type_list(ctx));
-    let third = held(ctx, PayloadValue::PopFloatLiteral("1/3".to_string()));
+    let third = FloatLiteralAttr::get(ctx, FloatLiteral::parse_exact("1/3").expect("a rational"));
     let float_literal = LangItem::FloatLiteral.linked();
     for ty in [
         applied(ctx, "P", vec![list, visible(), PayloadTyArg::Ty(int_type)]),
         applied(ctx, "P", vec![visible()]),
         applied(ctx, float_literal, vec![PayloadTyArg::Val(third)]),
         plain(ctx, LangItem::String.linked()),
-        named_types::string_literal_of(ctx, "a\"b".to_string()),
+        named_types::string_literal(ctx, "a\"b"),
     ] {
         writeln!(shown, "{}", source(ctx, ty)).expect("writes");
     }

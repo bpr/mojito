@@ -24,6 +24,7 @@ pub mod attrs;
 pub(crate) mod bytecode;
 pub mod call;
 pub mod enums;
+pub mod literal;
 pub mod memory;
 pub mod scalar;
 pub mod simd;

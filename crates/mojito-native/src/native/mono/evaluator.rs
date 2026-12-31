@@ -17,6 +17,7 @@
 use super::*;
 use mojito_ast::lang_items::LangItem;
 use mojito_dialect::kgen::declared_params::{DeclaredParams, reads};
+use mojito_dialect::kgen::param::constants::TargetParamAttr;
 use mojito_dialect::kgen::param::domain::{is_type, literal_slot};
 use mojito_dialect::kgen::param::error::ParamError;
 use mojito_dialect::kgen::param::generator::{generator_constant, is_closed_application};
@@ -30,8 +31,7 @@ use mojito_dialect::kgen::param::type_value::{
     ReflectionQuery, as_type, open_type, reflection_value,
 };
 use mojito_dialect::kgen::param::value::{
-    PayloadTarget, is_symbolic as value_is_symbolic, nested, nested_type, self_typed,
-    spelled_constant,
+    is_symbolic as value_is_symbolic, nested_type, self_typed, spelled_constant,
 };
 use mojito_dialect::kgen::parameter_evaluation_context::{
     ParameterEvaluationContext, QueryEvaluationContext,
@@ -501,8 +501,8 @@ impl InstanceContext<'_> {
     fn target(&self, ctx: &Context, op: ParamOp, operands: &[ParamKey]) -> Option<ParamKey> {
         let oracle = self.bindings.layout.as_deref()?;
         let Some(query) = LayoutQuery::of_operator(op) else {
-            let target = PayloadTarget::import(&oracle.target.kgen_target());
-            return nested(ctx, PayloadValue::KgenTarget(target)).ok();
+            let target = oracle.target.kgen_target();
+            return Some(TargetParamAttr::get(ctx, &target));
         };
         if self.failure.borrow().is_some() {
             return None;
@@ -529,7 +529,7 @@ impl InstanceContext<'_> {
         let [subject, target] = args else {
             return Ok(None);
         };
-        let Some(PayloadValue::KgenTarget(target)) = target.value(ctx) else {
+        let Some(target) = target.dyn_cast::<TargetParamAttr>(ctx) else {
             return Ok(None);
         };
         let Some(ty) = as_type(ctx, *subject) else {
@@ -539,7 +539,7 @@ impl InstanceContext<'_> {
         if is_elaborated_parametric(ctx, ty) {
             return Ok(None);
         }
-        oracle.answer(ctx, query, ty, target).map(Some)
+        oracle.answer(ctx, query, ty, &target.target).map(Some)
     }
 
     /// Judge the `kgen.rebind` `key`, whose operand the evaluation replaced, as

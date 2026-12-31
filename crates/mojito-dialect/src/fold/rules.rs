@@ -31,7 +31,8 @@ use crate::kgen::param::scalar::{
     computed_lanes, converted_lanes, fold_infix, fold_invert, fold_neg, unary_constant,
 };
 use crate::kgen::param::value::{
-    PayloadValue, PayloadValueField, ScalarValue, constant_of, nested_key,
+    LiteralValue, PayloadValue, PayloadValueField, ScalarValue, constant_of, literal_of_type,
+    nested_key,
 };
 use crate::kgen::types::{FuncType, GeneratorType};
 use crate::library_names::MLIR_VALUE_FIELD;
@@ -194,12 +195,10 @@ pub fn literal_materialize(
     literal: &Operand,
     target: TypeHandle,
 ) -> Option<ParamKey> {
-    let literal = match literal.value(ctx)?.value(ctx)? {
-        PayloadValue::IntLiteral(digits) => PayloadValue::PopIntLiteral(digits.clone()),
-        PayloadValue::FloatLiteral(text) => PayloadValue::PopFloatLiteral(text.clone()),
-        _ => return None,
-    };
-    let literal = constant_of(ctx, literal).ok()?;
+    let literal = literal.value(ctx)?;
+    let (_, literal) = literal_slot(ctx, literal.ty(ctx)).filter(|(kind, value)| {
+        *kind != LiteralKind::String && literal.is_constant(ctx) && value.is_constant(ctx)
+    })?;
     let (dtype, width) = known(ctx, &storage(ctx, target)?)?;
     let value = (width > 0).then(|| converted_lanes(ctx, literal, dtype, width));
     held_value(ctx, value.flatten()?, target)
@@ -331,13 +330,7 @@ pub fn struct_create(
     info: &TypeDeclInfo,
 ) -> Option<ParamKey> {
     if fields.is_empty() {
-        let (_, value) = literal_slot(ctx, dest)?;
-        let value = match value.value(ctx)? {
-            PayloadValue::PopIntLiteral(digits) => PayloadValue::IntLiteral(digits.clone()),
-            PayloadValue::PopFloatLiteral(text) => PayloadValue::FloatLiteral(text.clone()),
-            _ => return None,
-        };
-        return held_value(ctx, constant_of(ctx, value).ok()?, dest);
+        return literal_of_type(ctx, dest).filter(|value| is_numeric_literal(ctx, *value));
     }
     if simd_vector(ctx, dest).is_some() {
         return match fields {
@@ -515,14 +508,18 @@ fn holds(ctx: &Context, ty: TypeHandle, value: ParamKey) -> bool {
         let bool = matches!(lanes.as_slice(), [CtLane::Bool(_)]) && is_bool_or_i1(ctx, ty);
         return bool || known_lanes(ctx, ty) == Some((dtype, lanes.len() as i64));
     }
+    let literal = |kind| literal_slot(ctx, ty).is_some_and(|(held, _)| held == kind);
+    match value.as_literal(ctx) {
+        Some(LiteralValue::Int(_)) => return literal(LiteralKind::Int),
+        Some(LiteralValue::Float(_)) => return literal(LiteralKind::Float),
+        Some(LiteralValue::String(_)) => return false,
+        None if value.is_none(ctx) => return false,
+        None => {}
+    }
     let Some(value) = value.value(ctx) else {
         return false;
     };
     match value {
-        PayloadValue::IntLiteral(_) => int_literal_slot(ctx, ty).is_some(),
-        PayloadValue::FloatLiteral(_) => {
-            matches!(literal_slot(ctx, ty), Some((LiteralKind::Float, _)))
-        }
         // An instance's constant names the instance, its type the template.
         PayloadValue::Struct { .. } => declared_struct(ctx, ty).is_some(),
         PayloadValue::PopArray { element, elements } => {
@@ -553,8 +550,8 @@ fn bits_value(ctx: &Context, ty: TypeHandle, info: &TypeDeclInfo) -> bool {
 /// `FloatLiteral`.
 fn is_numeric_literal(ctx: &Context, value: ParamKey) -> bool {
     matches!(
-        value.value(ctx),
-        Some(PayloadValue::IntLiteral(_) | PayloadValue::FloatLiteral(_))
+        value.as_literal(ctx),
+        Some(LiteralValue::Int(_) | LiteralValue::Float(_))
     )
 }
 

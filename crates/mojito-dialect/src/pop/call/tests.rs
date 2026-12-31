@@ -16,12 +16,11 @@ use crate::ffi::CType;
 use crate::kgen::call::tests::first;
 use crate::kgen::constant::Constant;
 use crate::kgen::param::ParamKey;
-use crate::kgen::param::value::PayloadValue;
 use crate::kgen::types::StringType;
 use crate::lit::application::{application, scalar, static_pointer};
 use crate::print::tests::verifier_case;
+use crate::registered_context;
 use crate::rewriter::nested_ops;
-use crate::{registered_context, samples};
 
 /// An external call may do anything; an intrinsic call may only trap under a
 /// closed false flag, and is kept only under another.
@@ -55,7 +54,7 @@ fn an_intrinsic_calls_name_and_flag_are_set_back() {
     let (ctx, module) = verifier_case("pop/call");
     let call = intrinsic_calls(&ctx, module).remove(0);
     let string = StringType::get(&ctx).into();
-    let cttz = samples::held(&ctx, PayloadValue::KgenString("llvm.cttz".to_string()));
+    let cttz = ParamKey::kgen_string(&ctx, "llvm.cttz");
     let name = Constant::of_value(&ctx, string, cttz);
     call.set_intrinsic(&ctx, &name);
     let i1 = IntegerType::get(&ctx, 1, Signedness::Signless).into();

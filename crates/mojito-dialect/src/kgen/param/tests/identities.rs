@@ -10,7 +10,6 @@ use crate::kgen::param::attrs::{CastFromBuiltinAttr, CastToBuiltinAttr, SIMDSpla
 use crate::kgen::param::domain::BoolDomain;
 use crate::kgen::param::param_op::ParamOp;
 use crate::kgen::param::polynomial::MAX_MONOMIALS;
-use crate::kgen::param::value::PayloadValue;
 use crate::kgen::parameter_evaluator::ParameterEvaluator;
 use crate::kgen::types::DTypeType;
 use crate::library_names::MLIR_VALUE_FIELD;
@@ -128,7 +127,7 @@ fn a_dunder_that_is_no_builtin_is_no_operator() {
     let ctx = &registered_context();
     let n = int_param(ctx, 0, "n");
     let index = read(ctx, &binder("f", 1, "i"), IndexType::get(ctx).into());
-    let literal = |value: i64| held(ctx, PayloadValue::IntLiteral(value.to_string()));
+    let literal = |value: i64| ParamKey::int_literal(ctx, &value.into());
     for (op, folded) in [
         (InfixOp::FloorDiv, 3),
         (InfixOp::Mod, 1),
@@ -262,7 +261,7 @@ fn an_ints_storage_is_inverse_to_its_creation() {
     }
     let i = param(ctx, 2, "i", IndexType::get(ctx).into());
     let index = struct_value::int_of_index(ctx, i).expect("an index is an Int");
-    let two = held(ctx, PayloadValue::IntLiteral("2".to_string()));
+    let two = ParamKey::int_literal(ctx, &2_i64.into());
     let cast = CastFromBuiltinAttr::get(ctx, i).expect("a storage");
     assert_eq!(
         read(infix(ctx, InfixOp::Mul, two, index)),
@@ -391,7 +390,7 @@ fn lane_arithmetic_over_storages_is_the_vectors_operator() {
             create(ctx, get(ctx, ParamOp::Mul, &[stored, x]), ty),
             infix(ctx, InfixOp::Mul, infix(ctx, InfixOp::Add, v, w), v)
         );
-        let one = held(ctx, PayloadValue::IntLiteral("1".to_string()));
+        let one = ParamKey::int_literal(ctx, &1_i64.into());
         let ones = vec![CtLane::Int(1); usize::try_from(width).expect("a width")];
         let ones = create(ctx, lanes(ctx, Dtype::Int32, ones), ty);
         assert_eq!(
@@ -430,7 +429,7 @@ fn a_literal_beside_an_open_dtype_converts_when_it_closes() {
     let one = domain::length_constant(ctx, 1);
     let args = [dtype, one].map(PayloadTyArg::Val).to_vec();
     let x = param(ctx, 1, "x", applied(ctx, LangItem::Simd.linked(), args));
-    let three = held(ctx, PayloadValue::IntLiteral("3".to_string()));
+    let three = ParamKey::int_literal(ctx, &3_i64.into());
     let equal = infix(ctx, InfixOp::Eq, x, three);
     let closed = domain::dtype_constant(ctx, Dtype::Int32);
     for (value, answer) in [(3, true), (4, false)] {

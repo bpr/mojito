@@ -25,6 +25,7 @@ use mojito_dialect::kgen::param::generator::{
 use mojito_dialect::kgen::param::struct_value::{apply, scalar_from_storage};
 use mojito_dialect::kgen::param::type_attrs::BindParamsAttr;
 use mojito_dialect::kgen::param::type_value::as_type;
+use mojito_dialect::kgen::param::value::LiteralValue;
 use mojito_dialect::kgen::param::{ParamKey, PayloadBinder, list, order};
 use mojito_dialect::kgen::parameter_evaluator::{folded, parameter_references};
 use mojito_dialect::kgen::parameter_replacer::{ParameterReplacer, Replaced, Replacing};
@@ -4429,10 +4430,10 @@ impl Checker<'_> {
                     Err(mismatch(self.spelled_type(ty)))
                 }
             }
+            _ if let Some(LiteralValue::Int(literal)) = value.as_literal(self.ctx) => Err(
+                mismatch(format!("{}[{literal}]", ScalarKind::IntLiteral.name())),
+            ),
             found => Err(mismatch(match (value.value(self.ctx), found) {
-                (Some(PayloadValue::IntLiteral(literal)), _) => {
-                    format!("{}[{literal}]", ScalarKind::IntLiteral.name())
-                }
                 // A type's value is its metatype.
                 (Some(PayloadValue::Type(ty)), _) => {
                     let ty = AstType(*ty);
@@ -4847,7 +4848,7 @@ impl Checker<'_> {
         let attribute = bracket_attribute(self.ctx, arg, &self.value_argument(value));
         let unfit = || TypeError::BadSimdWidth(self.printer().source(value).to_string());
         let length = match value.value(self.ctx) {
-            Some(PayloadValue::Struct { .. }) => value,
+            Some(PayloadValue::Struct { .. }) if value.as_literal(self.ctx).is_none() => value,
             _ if !value.is_constant(self.ctx) => {
                 if (self.value_type(value)).is_some_and(|ty| ty.is_simd_length(self.ctx)) {
                     value

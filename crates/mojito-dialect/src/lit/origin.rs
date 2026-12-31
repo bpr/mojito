@@ -45,7 +45,7 @@ use crate::kgen::param::boolean::{
 use crate::kgen::param::domain::{BoolDomain, bool_domain};
 use crate::kgen::param::error::ParamError;
 use crate::kgen::param::param_op::ParamOp;
-use crate::kgen::param::value::{PayloadValue, int_literal, spelled_constant};
+use crate::kgen::param::value::{LiteralValue, spelled_constant};
 use crate::kgen::param::{ParamKey, PayloadBinder, order};
 use crate::kgen::parameter_replacer::{ParameterReplacer, Replaced, Replacing};
 use crate::kgen::types::{FuncType, GeneratorType};
@@ -245,10 +245,10 @@ impl PayloadTag {
     ///
     /// A constant that is no string.
     pub fn of(ctx: &Context, tag: ParamKey) -> std::result::Result<Self, ParamError> {
-        match tag.value(ctx) {
-            None => Ok(Self::Expr(tag)),
-            Some(PayloadValue::Str(tag)) => Ok(Self::Known(tag.clone())),
-            Some(_) => Err(operand_mismatch(
+        match tag.as_string(ctx) {
+            Some(tag) => Ok(Self::Known(tag.to_string())),
+            None if !tag.is_constant(ctx) => Ok(Self::Expr(tag)),
+            None => Err(operand_mismatch(
                 ctx,
                 "_get_owned_interior",
                 LangItem::StringLiteral,
@@ -1375,8 +1375,8 @@ fn element_index(ctx: &Context, index: ParamKey) -> Option<i64> {
     if let Some(index) = index.as_index(ctx) {
         return Some(index);
     }
-    match index.value(ctx)? {
-        PayloadValue::IntLiteral(digits) => int_literal(digits).ok()?.to_i64(),
+    match index.as_literal(ctx)? {
+        LiteralValue::Int(value) => value.to_i64(),
         _ => None,
     }
 }

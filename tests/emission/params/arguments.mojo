@@ -81,9 +81,9 @@ def join(a: Int, sep: StringSpan = "--") -> Int:
 # CHECK: kgen.call ({{.*}}) [] [callee: kgen.func_symbol <"StringSpan.__init__$ov$String", [Val(kgen.simd <false : lit.struct <"Bool" []>>), Origin<lit.origin_mutcast <lit.interior_origin <[[S:mojito.local_origin <[0-9]+> : lit.origin <Known\(true\)>]], Known("bytes")> : lit.origin <Known(true)>> : lit.origin <Known(false)>>
 # CHECK-SAME: , Origin<[[S]]>] : kgen.generator
 # CHECK: kgen.call ({{.*}}) [] [callee: kgen.func_symbol <"take", [Val(kgen.simd <false : lit.struct <"Bool" []>>), Origin<lit.origin_mutcast <lit.interior_origin <[[S]], Known("bytes")> : lit.origin <Known(true)>> : lit.origin <Known(false)>>, Origin<lit.origin_mutcast <lit.interior_origin <[[S]], Known("bytes")> : lit.origin <Known(true)>> : lit.origin <Known(false)>>] : kgen.generator
-# CHECK: kgen.call ({{.*}}) [] [callee: kgen.func_symbol <"StringSpan.__init__$ov$StringLiteral$V$value$lit", [Val(kgen.simd <false : lit.struct <"Bool" []>>), Origin<lit.origin_field <lit.static_origin  : lit.origin <Known(false)>, "__constants__"> : lit.origin <Known(false)>>, Origin<lit.origin_field <lit.static_origin  : lit.origin <Known(false)>, "__constants__"> : lit.origin <Known(false)>>, Val(mojito.param <kgen.string {{ *}}| Constant(KgenString("xy"))>)] : kgen.generator
+# CHECK: kgen.call ({{.*}}) [] [callee: kgen.func_symbol <"StringSpan.__init__$ov$StringLiteral$V$value$lit", [Val(kgen.simd <false : lit.struct <"Bool" []>>), Origin<lit.origin_field <lit.static_origin  : lit.origin <Known(false)>, "__constants__"> : lit.origin <Known(false)>>, Origin<lit.origin_field <lit.static_origin  : lit.origin <Known(false)>, "__constants__"> : lit.origin <Known(false)>>, Val(mojito.string <"xy" : kgen.string >)] : kgen.generator
 # CHECK: kgen.call ({{.*}}) [] [callee: kgen.func_symbol <"take", [Val(kgen.simd <false : lit.struct <"Bool" []>>), Origin<lit.origin_field <lit.static_origin  : lit.origin <Known(false)>, "__constants__"> : lit.origin <Known(false)>>, Origin<lit.origin_field <lit.static_origin  : lit.origin <Known(false)>, "__constants__"> : lit.origin <Known(false)>>] : kgen.generator
-# CHECK: kgen.call ({{.*}}) [] [callee: kgen.func_symbol <"StringSpan.__init__$ov$StringLiteral$V$value$lit", [Val(kgen.simd <false : lit.struct <"Bool" []>>), Origin<lit.origin_field <lit.static_origin  : lit.origin <Known(false)>, "__constants__"> : lit.origin <Known(false)>>, Origin<lit.origin_field <lit.static_origin  : lit.origin <Known(false)>, "__constants__"> : lit.origin <Known(false)>>, Val(mojito.param <kgen.string {{ *}}| Constant(KgenString("--"))>)] : kgen.generator
+# CHECK: kgen.call ({{.*}}) [] [callee: kgen.func_symbol <"StringSpan.__init__$ov$StringLiteral$V$value$lit", [Val(kgen.simd <false : lit.struct <"Bool" []>>), Origin<lit.origin_field <lit.static_origin  : lit.origin <Known(false)>, "__constants__"> : lit.origin <Known(false)>>, Origin<lit.origin_field <lit.static_origin  : lit.origin <Known(false)>, "__constants__"> : lit.origin <Known(false)>>, Val(mojito.string <"--" : kgen.string >)] : kgen.generator
 # CHECK: kgen.call ({{.*}}) [] [callee: kgen.func_symbol <"join", [Val(kgen.simd <false : lit.struct <"Bool" []>>), Origin<lit.origin_field <lit.static_origin  : lit.origin <Known(false)>, "__constants__"> : lit.origin <Known(false)>>, Origin<lit.origin_field <lit.static_origin  : lit.origin <Known(false)>, "__constants__"> : lit.origin <Known(false)>>] : kgen.generator
 def conversions():
     var s = String("abc")
@@ -329,7 +329,7 @@ struct Counter:
 
 # A generic method's inferred parameter is applied too.
 # CHECK-LABEL: kgen.generator {{.*}}mojito_symbol: builtin.string "method_parameters"
-# CHECK: kgen.call ({{.*}}) [] [callee: kgen.func_symbol <"Counter.size", [Ty(lit.struct <"SIMD" [{{.*}}Dtype(int){{.*}}]>)] : kgen.generator
+# CHECK: kgen.call ({{.*}}) [] [callee: kgen.func_symbol <"Counter.size", [Ty(lit.struct <"SIMD" [{{.*}}kgen.dtype_constant <int>{{.*}}]>)] : kgen.generator
 def method_parameters():
     var counter = Counter(10)
     print(counter.size(left=1, right=2))

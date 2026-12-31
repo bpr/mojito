@@ -1680,10 +1680,8 @@ impl<'a> Specializer<'a> {
         result: TypeHandle,
         operands: &[TypeHandle],
     ) -> Result<(), MonoError> {
-        let name = match intrinsic.value(ctx) {
-            Some(PayloadValue::KgenString(name)) => name.clone(),
-            _ => spelled_constant(ctx, intrinsic),
-        };
+        let name = intrinsic.as_kgen_string(ctx);
+        let name = name.map_or_else(|| spelled_constant(ctx, intrinsic), str::to_string);
         let Some(called) = LlvmIntrinsic::parse(&name) else {
             return Err(MonoError {
                 kind: MonoErrorKind::Instantiation,

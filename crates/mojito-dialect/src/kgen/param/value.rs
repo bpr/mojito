@@ -7,8 +7,6 @@
 //! upstream's aggregates hold typed attributes. [`nested`] makes each, typed by
 //! its value, so two aggregates of equal values are one value.
 
-use core::fmt;
-
 use pliron::builtin::types::IntegerType;
 use pliron::context::Context;
 use pliron::derive::{CloneIntoContext, StableHash, format};
@@ -20,49 +18,42 @@ use pliron::r#type::TypeHandle;
 use mojito_ast::ast::Dtype;
 use mojito_ast::lang_items::LangItem;
 use mojito_common::literal::{FloatLiteral, IntLiteral};
-use mojito_native_core::kgen_target::KgenTarget;
 use mojito_symbol::symbol::is_nominal_instance;
 
+use super::constants::{DTypeConstantAttr, DeferredAttr, NoneAttr};
+use super::domain::LiteralKind;
 use super::error::ParamError;
 use super::lane::CtLane;
 use super::simd::SIMDAttr;
 use super::{ParamKey, PayloadNode, domain, generator, spelled_param};
 use crate::display::{Held, source};
-use crate::kgen::types::{
-    DTypeType, DeferredType, NoneType, StringType, TargetType, TypeType, VariantType,
-};
+use crate::kgen::types::{DTypeType, StringType, TypeType, VariantType};
 use crate::kgen::utils::{is_parametric, is_parametric_argument, parametric_in};
 use crate::lit::application::simd;
 use crate::lit::origin::cast_to;
 use crate::lit::types::{MetaType, StructType, TraitType};
 use crate::mojito::integer::IntegerAttr;
 use crate::mojito::param::ParamNodeAttr;
+use crate::mojito::string::StringAttr;
 use crate::mojito::{InferType, MetaListType, MetaTupleType};
 use crate::named_types;
-use crate::pop::types::{ArraySizeSlot, ArrayType, FloatLiteralType, IntLiteralType};
-use crate::types::{PayloadDtype, PayloadTyArg, dyn_cast, isa};
+use crate::pop::types::{ArraySizeSlot, ArrayType};
+use crate::types::{PayloadTyArg, dyn_cast, isa};
 
 /// A closed compile-time value.
 #[format]
 #[derive(Hash, PartialEq, Eq, Debug, Clone, CloneIntoContext, StableHash)]
 pub enum PayloadValue {
-    /// An unmaterialized integer literal, in decimal.
-    IntLiteral(String),
-    /// An unmaterialized float literal, in its exact spelling.
-    FloatLiteral(String),
-    /// `#kgen.none`.
-    None,
-    /// A `String` value.
-    Str(String),
     /// A compile-time tuple.
     #[format("`[` vec($0, CharSpace(`,`)) `]`")]
     Tuple(Vec<ParamKey>),
     /// A compile-time list.
     #[format("`[` vec($0, CharSpace(`,`)) `]`")]
     List(Vec<ParamKey>),
-    /// `#kgen.dtype.constant`.
-    Dtype(PayloadDtype),
     /// A frozen struct instance: `#kgen.struct` over its fields.
+    ///
+    /// An `IntLiteral`, a `FloatLiteral`, and a `StringLiteral` are one of no
+    /// field, whose type holds the number or the text ([`literal_of_type`]).
     #[format("`<` $name ` [` vec($fields, CharSpace(`,`)) `]>`")]
     Struct {
         name: String,
@@ -88,16 +79,6 @@ pub enum PayloadValue {
     /// A trait or a `&` composition of traits (`!lit.trait`).
     #[format("`[` vec($0, CharSpace(`,`)) `]`")]
     Trait(Vec<String>),
-    /// `#kgen.string`.
-    KgenString(String),
-    /// `#pop.int_literal`, in decimal.
-    PopIntLiteral(String),
-    /// `#pop.float_literal`, in its exact spelling.
-    PopFloatLiteral(String),
-    /// An untyped MLIR attribute, as its text.
-    MlirAttr(String),
-    /// `#kgen.target`.
-    KgenTarget(PayloadTarget),
     /// `#pop.array`.
     #[format("`<` $element ` [` vec($elements, CharSpace(`,`)) `]>`")]
     PopArray {
@@ -227,6 +208,14 @@ pub enum ScalarValue {
     Bool(bool),
 }
 
+/// The number or the text of a constant literal of the library's.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum LiteralValue<'c> {
+    Int(&'c IntLiteral),
+    Float(&'c FloatLiteral),
+    String(&'c str),
+}
+
 /// The scalar and vector constants: one constructor per kind, each typed by the
 /// library's type of it, and what a fold reads of one, as upstream's folds read
 /// a `SIMDAttr` and an `IntegerAttr`.
@@ -257,38 +246,37 @@ impl ParamKey {
         SIMDAttr::get(ctx, named_types::bool(ctx), Dtype::Bool, &[lane])
     }
 
-    /// The unmaterialized integer literal whose decimal digits are `digits`,
-    /// of the `IntLiteral` it alone types.
-    pub fn int_literal(ctx: &Context, digits: impl fmt::Display) -> Self {
-        let digits = digits.to_string();
-        let ty = named_types::int_literal_of(ctx, digits.clone());
-        constant(ctx, ty, PayloadValue::IntLiteral(digits))
+    /// The unmaterialized integer literal `value`, of the `IntLiteral` it alone
+    /// types.
+    pub fn int_literal(ctx: &Context, value: &IntLiteral) -> Self {
+        literal(
+            ctx,
+            LangItem::IntLiteral,
+            named_types::int_literal(ctx, value),
+        )
     }
 
-    /// The unmaterialized float literal whose exact text is `text`, of the
-    /// `FloatLiteral` it alone types.
-    pub fn float_literal(ctx: &Context, text: impl fmt::Display) -> Self {
-        let text = text.to_string();
-        let ty = named_types::float_literal_of(ctx, text.clone());
-        constant(ctx, ty, PayloadValue::FloatLiteral(text))
+    /// The unmaterialized float literal `value`, of the `FloatLiteral` it alone
+    /// types.
+    pub fn float_literal(ctx: &Context, value: &FloatLiteral) -> Self {
+        let ty = named_types::float_literal(ctx, value);
+        literal(ctx, LangItem::FloatLiteral, ty)
     }
 
     /// The string literal `text`, of the `StringLiteral` it alone types.
     pub fn string_literal(ctx: &Context, text: impl Into<String>) -> Self {
-        let text = text.into();
-        let ty = named_types::string_literal_of(ctx, text.clone());
-        constant(ctx, ty, PayloadValue::Str(text))
+        let ty = named_types::string_literal(ctx, text);
+        literal(ctx, LangItem::StringLiteral, ty)
     }
 
-    /// The KGEN string `text`, upstream's `#kgen.string`.
+    /// The string `text` of the type `!kgen.string`.
     pub fn kgen_string(ctx: &Context, text: impl Into<String>) -> Self {
-        let value = PayloadValue::KgenString(text.into());
-        constant(ctx, StringType::get(ctx).into(), value)
+        StringAttr::get(ctx, StringType::get(ctx).into(), text)
     }
 
     /// Upstream's `#kgen.none`.
     pub fn none(ctx: &Context) -> Self {
-        constant(ctx, NoneType::get(ctx).into(), PayloadValue::None)
+        Self::new(ctx, NoneAttr)
     }
 
     /// The vector of `lanes` of `dtype`.
@@ -362,6 +350,63 @@ impl ParamKey {
         }
     }
 
+    /// The number or the text of a constant `IntLiteral`, `FloatLiteral`, or
+    /// `StringLiteral`, which its type holds.
+    pub fn as_literal(self, ctx: &Context) -> Option<LiteralValue<'_>> {
+        match self.value(ctx)? {
+            PayloadValue::Struct { fields, .. } if fields.is_empty() => {}
+            _ => return None,
+        }
+        let (kind, slot) = domain::literal_slot(ctx, self.ty(ctx))?;
+        match kind {
+            LiteralKind::Int => slot.as_pop_int(ctx).map(LiteralValue::Int),
+            LiteralKind::Float => slot.as_pop_float(ctx).map(LiteralValue::Float),
+            LiteralKind::String => slot.as_kgen_string(ctx).map(LiteralValue::String),
+        }
+    }
+
+    /// The text of a `!kgen.string` constant.
+    pub fn as_kgen_string(self, ctx: &Context) -> Option<&str> {
+        self.dyn_cast::<StringAttr>(ctx)
+            .filter(|held| isa::<StringType>(ctx, held.ty))
+            .map(|held| held.value.as_str())
+    }
+
+    /// The text of a constant `StringLiteral` or `String`.
+    pub fn as_string(self, ctx: &Context) -> Option<&str> {
+        match self.as_literal(ctx) {
+            Some(LiteralValue::String(text)) => Some(text),
+            Some(_) => None,
+            None => self
+                .dyn_cast::<StringAttr>(ctx)
+                .filter(|held| !isa::<StringType>(ctx, held.ty))
+                .map(|held| held.value.as_str()),
+        }
+    }
+
+    /// The text of any string constant.
+    pub fn as_text(self, ctx: &Context) -> Option<&str> {
+        self.as_kgen_string(ctx).or_else(|| self.as_string(ctx))
+    }
+
+    /// Whether the key is `None`, or the library's `NoneType` of it.
+    pub fn is_none(self, ctx: &Context) -> bool {
+        self.isa::<NoneAttr>(ctx)
+            || self.is_constant(ctx) && domain::is_struct(ctx, self.ty(ctx), LangItem::NoneType)
+    }
+
+    /// The dtype a `!kgen.dtype` constant is.
+    pub fn as_dtype(self, ctx: &Context) -> Option<Dtype> {
+        self.dyn_cast::<DTypeConstantAttr>(ctx)
+            .map(|held| held.dtype.0)
+    }
+
+    /// The text of a `!kgen.deferred` constant.
+    pub fn as_deferred(self, ctx: &Context) -> Option<&str> {
+        self.dyn_cast::<DeferredAttr>(ctx)
+            .map(|held| held.attr.as_str())
+    }
+
     /// The integer a constant denotes, an `Int`'s, a `UInt`'s, an `index`'s, or
     /// an exact literal's; a `#pop` literal attribute denotes none.
     pub fn as_integer(self, ctx: &Context) -> Option<IntLiteral> {
@@ -369,8 +414,8 @@ impl ParamKey {
             Some(ScalarValue::Int(value) | ScalarValue::Index(value)) => Some(value.into()),
             Some(ScalarValue::UInt(value)) => Some(value.into()),
             Some(_) => None,
-            None => match self.value(ctx)? {
-                PayloadValue::IntLiteral(digits) => int_literal(digits).ok(),
+            None => match self.as_literal(ctx)? {
+                LiteralValue::Int(value) => Some(value.clone()),
                 _ => None,
             },
         }
@@ -380,9 +425,9 @@ impl ParamKey {
     /// literal, a vector, or a struct or `!pop.array` constant of scalars and
     /// vectors.
     pub fn is_folded(self, ctx: &Context) -> bool {
-        match self.value(ctx) {
-            Some(PayloadValue::IntLiteral(_) | PayloadValue::FloatLiteral(_)) => true,
-            _ if matches!(self.as_scalar(ctx), Some(ScalarValue::Index(_))) => false,
+        match self.as_literal(ctx) {
+            Some(literal) => !matches!(literal, LiteralValue::String(_)),
+            None if matches!(self.as_scalar(ctx), Some(ScalarValue::Index(_))) => false,
             _ => self.is_folded_part(ctx),
         }
     }
@@ -509,10 +554,25 @@ impl ParamKey {
             return self.is_constant(ctx);
         };
         let named = match value {
-            PayloadValue::Struct { name, .. } => declared(name),
+            PayloadValue::Struct { name, .. } => self.as_literal(ctx).is_some() || declared(name),
             _ => true,
         };
         named && (value.held().into_iter()).all(|key| key.all_structs(ctx, declared))
+    }
+
+    /// The constant typed by its value alone, when its class or its type says
+    /// what that is: a lane's or a string's storage is of the library's type, a
+    /// `String` a `StringLiteral`, and any other constant itself. `None` for an
+    /// expression, and for a value [`type_of`] types.
+    pub(super) fn owned(self, ctx: &Context) -> Option<Self> {
+        if self.value(ctx).is_some() {
+            return self.as_literal(ctx).is_some().then_some(self);
+        }
+        self.is_constant(ctx).then(|| {
+            self.owned_lanes(ctx)
+                .or_else(|| Some(Self::string_literal(ctx, self.as_string(ctx)?)))
+                .unwrap_or(self)
+        })
     }
 
     /// Whether an aggregate a fold reads may hold this value.
@@ -522,7 +582,8 @@ impl ParamKey {
         }
         match self.value(ctx) {
             Some(PayloadValue::Struct { fields, .. }) => {
-                fields.iter().all(|field| field.value.is_folded_part(ctx))
+                self.as_literal(ctx).is_none()
+                    && fields.iter().all(|field| field.value.is_folded_part(ctx))
             }
             Some(PayloadValue::PopArray { elements, .. }) => {
                 elements.iter().all(|element| element.is_folded_part(ctx))
@@ -578,56 +639,12 @@ impl PayloadCell {
     }
 }
 
-/// A compilation target's fields ([`KgenTarget`]).
-#[format]
-#[derive(Hash, PartialEq, Eq, Debug, Clone, CloneIntoContext, StableHash)]
-pub struct PayloadTarget {
-    pub triple: String,
-    pub stdlib_plugin: String,
-    pub arch: String,
-    pub features: String,
-    pub data_layout: String,
-    pub index_bit_width: i64,
-    pub simd_bit_width: i64,
-}
-
-impl PayloadTarget {
-    pub fn import(target: &KgenTarget) -> Self {
-        Self {
-            triple: target.triple.clone(),
-            stdlib_plugin: target.stdlib_plugin.clone(),
-            arch: target.arch.clone(),
-            features: target.features.clone(),
-            data_layout: target.data_layout.clone(),
-            index_bit_width: target.index_bit_width,
-            simd_bit_width: target.simd_bit_width,
-        }
-    }
-
-    pub fn target(&self) -> KgenTarget {
-        KgenTarget {
-            triple: self.triple.clone(),
-            stdlib_plugin: self.stdlib_plugin.clone(),
-            arch: self.arch.clone(),
-            features: self.features.clone(),
-            data_layout: self.data_layout.clone(),
-            index_bit_width: self.index_bit_width,
-            simd_bit_width: self.simd_bit_width,
-        }
-    }
-}
-
 /// The type of `value`, read off it. A frozen struct is typed by its name alone.
 pub fn type_of(ctx: &Context, value: &PayloadValue) -> Result<TypeHandle> {
     let types = |values: &[ParamKey]| values.iter().map(|value| value.ty(ctx)).collect();
     Ok(match value {
-        PayloadValue::IntLiteral(digits) => named_types::int_literal_of(ctx, digits.clone()),
-        PayloadValue::FloatLiteral(text) => named_types::float_literal_of(ctx, text.clone()),
-        PayloadValue::Str(text) => named_types::string_literal_of(ctx, text.clone()),
-        PayloadValue::None => NoneType::get(ctx).into(),
         PayloadValue::Tuple(values) => MetaTupleType::get(ctx, types(values)).into(),
         PayloadValue::List(values) => MetaListType::get(ctx, types(values)).into(),
-        PayloadValue::Dtype(_) => DTypeType::get(ctx).into(),
         PayloadValue::Struct { name, .. } => StructType::get(ctx, name.clone(), Vec::new()).into(),
         PayloadValue::Variant { alternatives, .. } => {
             VariantType::get(ctx, alternatives.clone()).into()
@@ -641,11 +658,6 @@ pub fn type_of(ctx: &Context, value: &PayloadValue) -> Result<TypeHandle> {
         PayloadValue::Trait(traits) => {
             MetaType::get(ctx, TraitType::get(ctx, traits.clone()).into()).into()
         }
-        PayloadValue::KgenString(_) => StringType::get(ctx).into(),
-        PayloadValue::PopIntLiteral(_) => IntLiteralType::get(ctx).into(),
-        PayloadValue::PopFloatLiteral(_) => FloatLiteralType::get(ctx).into(),
-        PayloadValue::MlirAttr(_) => DeferredType::get(ctx).into(),
-        PayloadValue::KgenTarget(_) => TargetType::get(ctx).into(),
         PayloadValue::PopArray { element, elements } => {
             let size = ArraySizeSlot::Known(elements.len() as u64);
             ArrayType::get(ctx, size, *element).into()
@@ -727,9 +739,11 @@ pub fn nested(ctx: &Context, value: PayloadValue) -> std::result::Result<ParamKe
 ///
 /// An expression, and a constant that names a parameter.
 pub fn self_typed(ctx: &Context, key: ParamKey) -> std::result::Result<ParamKey, ParamError> {
+    if let Some(owned) = key.owned(ctx) {
+        return Ok(owned);
+    }
     match key.value(ctx) {
         Some(value) => constant_of(ctx, value.clone()),
-        None if key.is_constant(ctx) => Ok(key.owned_lanes(ctx).unwrap_or(key)),
         None => Err(ParamError::NotConstant(spelled_param(ctx, key))),
     }
 }
@@ -737,12 +751,8 @@ pub fn self_typed(ctx: &Context, key: ParamKey) -> std::result::Result<ParamKey,
 /// The constant `key` as an aggregate holds it ([`nested`]). `None` for a key
 /// that is no constant.
 pub fn nested_key(ctx: &Context, key: ParamKey) -> Option<ParamKey> {
-    match key.value(ctx) {
-        Some(value) => nested(ctx, value.clone()).ok(),
-        None => key
-            .is_constant(ctx)
-            .then(|| key.owned_lanes(ctx).unwrap_or(key)),
-    }
+    key.owned(ctx)
+        .or_else(|| nested(ctx, key.value(ctx)?.clone()).ok())
 }
 
 /// The type `ty` as a list of types holds it ([`nested`]), closed or not.
@@ -774,6 +784,19 @@ pub fn is_symbolic(ctx: &Context, key: ParamKey, keyed: bool) -> bool {
 /// The constant `key` as a diagnostic spells its value.
 pub fn spelled_constant(ctx: &Context, key: ParamKey) -> String {
     source(ctx, Held(key)).to_string()
+}
+
+/// The value of a literal of the type `ty`: the struct of no field, whose
+/// number or text its type holds. `None` for any other type, and for one whose
+/// `value` is an expression.
+pub fn literal_of_type(ctx: &Context, ty: TypeHandle) -> Option<ParamKey> {
+    let (kind, slot) = domain::literal_slot(ctx, ty)?;
+    let item = match kind {
+        LiteralKind::Int => LangItem::IntLiteral,
+        LiteralKind::Float => LangItem::FloatLiteral,
+        LiteralKind::String => LangItem::StringLiteral,
+    };
+    slot.is_constant(ctx).then(|| literal(ctx, item, ty))
 }
 
 /// The constant `value` of the type `ty`.
@@ -844,4 +867,12 @@ fn types_parametric(ctx: &Context, ty: TypeHandle) -> bool {
     } else {
         is_parametric(ctx, ty)
     }
+}
+
+/// The struct of no field a literal of the library struct `item` is, of its type
+/// `ty`.
+fn literal(ctx: &Context, item: LangItem, ty: TypeHandle) -> ParamKey {
+    let name = item.linked().to_string();
+    let fields = Vec::new();
+    constant(ctx, ty, PayloadValue::Struct { name, fields })
 }

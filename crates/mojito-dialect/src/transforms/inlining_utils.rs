@@ -116,11 +116,9 @@ use crate::import::{pointer_conversion, register_name};
 use crate::inline_cost::{FreshSplice, is_address};
 use crate::kgen::call::{CallOp, CallOpInterface, RaiseEdgeInterface};
 use crate::kgen::comptime::{ATTR_KEY_MOJITO_SPLICED, ParamAssertOp};
-use crate::kgen::constant::Constant;
-use crate::kgen::constant::SourceLocOp;
+use crate::kgen::constant::{Constant, SourceLocOp};
 use crate::kgen::param::ParamKey;
 use crate::kgen::param::order::same_type;
-use crate::kgen::param::value::PayloadValue;
 use crate::kgen::types::{NoneType, PointerType};
 use crate::lit::ops::{ErrorReturnOp, TryOp, TryRaiseOp};
 use crate::location::{
@@ -684,7 +682,7 @@ impl<'a> Splice<'a> {
                 Returned::None => {
                     let span = at.value_span(ctx, value);
                     let mut made = Vec::new();
-                    let none = ParamKey::constant(ctx, value.get_type(ctx), PayloadValue::None);
+                    let none = ParamKey::none(ctx).retyped(ctx, value.get_type(ctx));
                     let none = materialize_constant(ctx, none.into(), &mut |_, op| made.push(op))?;
                     for op in made {
                         at.place(ctx, op, vec![span.clone()]);

@@ -19,8 +19,10 @@
 //! !kgen.scalar<bool>`, a constant node of that type, and a symbolic one its
 //! expression, typed by its own type (`Bool`, a gap the note lists).
 
+use crate::kgen::param::constants::{DeferredAttr, TargetParamAttr};
 use crate::kgen::param::error::ParamError;
 use crate::named_types;
+use crate::pop::literal::{FloatLiteralAttr, IntLiteralAttr};
 use pliron::builtin::attr_interfaces::TypedAttrInterface;
 use pliron::builtin::attributes::IntegerAttr;
 use pliron::builtin::op_interfaces::{
@@ -49,7 +51,7 @@ use super::conformance::ATTR_KEY_VALUE;
 use super::param::ParamKey;
 use super::param::boolean::truth;
 use super::param::domain::{LiteralKind, is_function, is_string, literal_slot};
-use super::param::value::{PayloadValue, ScalarValue};
+use super::param::value::{LiteralValue, PayloadValue, ScalarValue};
 use super::pog::OptionalType;
 use super::types::{GeneratorType, ParamListType, SimdType, StringType};
 use crate::attr_type_replacer::Replacement;
@@ -114,9 +116,7 @@ impl Constant {
             }
             _ => None,
         };
-        let value = k
-            .closed(ctx)
-            .unwrap_or_else(|| ParamKey::constant(ctx, ty, PayloadValue::None));
+        let value = k.closed(ctx).unwrap_or_else(|| ParamKey::none(ctx));
         Self {
             value: ConstantAttr::Param(value.retyped(ctx, ty)),
             form: form.map(ConstFormAttr),
@@ -242,32 +242,32 @@ impl Constant {
     /// parameter value `key`; `None` for one `ty` reads none of, and for an
     /// expression.
     pub fn reading(ctx: &Context, key: ParamKey, ty: TypeHandle) -> Option<Self> {
-        let Some(value) = key.value(ctx) else {
-            return key.is_constant(ctx).then(|| Self {
-                value: ConstantAttr::Param(key.retyped(ctx, ty)),
-                form: None,
-            });
-        };
         let literal = |kind| literal_slot(ctx, ty).is_some_and(|(held, _)| held == kind);
-        let reads = match value {
-            PayloadValue::None
-            | PayloadValue::Dtype(_)
-            | PayloadValue::FuncSymbol { .. }
-            | PayloadValue::Str(_)
-            | PayloadValue::Struct { .. }
-            | PayloadValue::Tuple(_)
-            | PayloadValue::PopArray { .. } => true,
-            PayloadValue::MlirAttr(_) | PayloadValue::KgenTarget(_) => has_no_llvm_type(ctx, ty),
-            PayloadValue::KgenString(_) => isa::<StringType>(ctx, ty),
-            PayloadValue::IntLiteral(_) => literal(LiteralKind::Int),
-            PayloadValue::FloatLiteral(_) => literal(LiteralKind::Float),
-            PayloadValue::Generator { .. } => {
-                isa::<GeneratorType>(ctx, ty) && !is_function(ctx, ty)
+        let reads = match (key.as_literal(ctx), key.value(ctx)) {
+            (Some(LiteralValue::Int(_)), _) => literal(LiteralKind::Int),
+            (Some(LiteralValue::Float(_)), _) => literal(LiteralKind::Float),
+            (Some(LiteralValue::String(_)), _) => true,
+            (_, None) if key.as_kgen_string(ctx).is_some() => isa::<StringType>(ctx, ty),
+            (_, None) if key.isa::<DeferredAttr>(ctx) || key.isa::<TargetParamAttr>(ctx) => {
+                has_no_llvm_type(ctx, ty)
             }
-            PayloadValue::Pointer { .. } => holds_reference(ctx, ty),
-            _ => false,
+            (_, None) if key.isa::<IntLiteralAttr>(ctx) || key.isa::<FloatLiteralAttr>(ctx) => {
+                false
+            }
+            (_, None) => key.is_constant(ctx),
+            (_, Some(value)) => match value {
+                PayloadValue::FuncSymbol { .. }
+                | PayloadValue::Struct { .. }
+                | PayloadValue::Tuple(_)
+                | PayloadValue::PopArray { .. } => true,
+                PayloadValue::Generator { .. } => {
+                    isa::<GeneratorType>(ctx, ty) && !is_function(ctx, ty)
+                }
+                PayloadValue::Pointer { .. } => holds_reference(ctx, ty),
+                _ => false,
+            },
         };
-        let nominal = matches!(value, PayloadValue::Str(_)) && is_string(ctx, ty);
+        let nominal = key.as_string(ctx).is_some() && is_string(ctx, ty);
         reads.then(|| Self {
             value: ConstantAttr::Param(key.retyped(ctx, ty)),
             form: nominal.then_some(ConstFormAttr(PayloadConstForm::Value)),
@@ -503,19 +503,13 @@ impl Verify for ParamConstantOp {
                 result.disp(ctx)
             );
         }
-        let Some(value) = attr.value(ctx) else {
+        let generator = matches!(attr.value(ctx), Some(PayloadValue::Generator { .. }));
+        if !generator || isa::<GeneratorType>(ctx, result) {
             return Ok(());
-        };
-        let expected = match value {
-            PayloadValue::KgenString(_) if !isa::<StringType>(ctx, result) => "`!kgen.string`",
-            PayloadValue::Generator { .. } if !isa::<GeneratorType>(ctx, result) => {
-                "a `!kgen.generator`"
-            }
-            _ => return Ok(()),
-        };
+        }
         verify_err!(
             self.loc(ctx),
-            "`kgen.param_constant`'s value is read at {expected}, not {}",
+            "`kgen.param_constant`'s value is read at a `!kgen.generator`, not {}",
             result.disp(ctx)
         )
     }
@@ -868,17 +862,11 @@ pub(crate) fn constant_of(
 
 /// Whether a closed form other than `Const::Value` spells the constant `key`.
 fn closed_form(ctx: &Context, key: ParamKey) -> bool {
-    matches!(
-        key.value(ctx),
-        Some(
-            PayloadValue::IntLiteral(_)
-                | PayloadValue::FloatLiteral(_)
-                | PayloadValue::Str(_)
-                | PayloadValue::FuncSymbol { .. }
-                | PayloadValue::Dtype(_)
-                | PayloadValue::None
-        )
-    )
+    key.as_literal(ctx).is_some()
+        || key.as_string(ctx).is_some()
+        || key.as_dtype(ctx).is_some()
+        || key.is_none(ctx)
+        || matches!(key.value(ctx), Some(PayloadValue::FuncSymbol { .. }))
 }
 
 /// Whether `meta` is a compile-time string list: a reflected

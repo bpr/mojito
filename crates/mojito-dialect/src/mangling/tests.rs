@@ -9,8 +9,9 @@ use super::*;
 use crate::kgen::func::{FnEffects, FuncSignature};
 use crate::kgen::param::PayloadNode;
 use crate::kgen::param::binder::ParamRef;
+use crate::kgen::param::constants::DeferredAttr;
 use crate::kgen::param::struct_value::apply;
-use crate::kgen::param::value::{constant, nested_key};
+use crate::kgen::param::value::nested_key;
 use crate::kgen::param_list::Parameter;
 use crate::kgen::types::{SimdDtypeSlot, SimdType, SimdWidthSlot};
 use crate::lit::application::{pointer_over, vector as vector_type};
@@ -121,8 +122,8 @@ fn a_vector_an_address_and_a_text_are_named() {
         plain(ctx, LangItem::String.linked()),
         applied(ctx, "W$mono$TInt", one()),
         applied(ctx, "A-B", one()),
-        named_types::string_literal_of(ctx, "a\nb".to_string()),
-        named_types::string_literal_of(ctx, "(a) b".to_string()),
+        named_types::string_literal(ctx, "a\nb"),
+        named_types::string_literal(ctx, "(a) b"),
         SimdType::get(ctx, SimdWidthSlot::Known(1), SimdDtypeSlot::Address).into(),
     ];
     for dtype in [Dtype::Int, Dtype::Bool, Dtype::Float32, Dtype::UInt] {
@@ -137,7 +138,7 @@ fn a_vector_an_address_and_a_text_are_named() {
         }
     }
     let deciding = PayloadBinder::from_ref(&binder("f", 2, "m"));
-    let text = named_types::string_literal_of(ctx, "x".to_string());
+    let text = named_types::string_literal(ctx, "x");
     for slot in [
         OriginMutSlot::Known(true),
         OriginMutSlot::Known(false),
@@ -172,7 +173,7 @@ fn an_unevaluated_application_is_named_apart_from_a_value_spelled_alike() {
     let three = ParamKey::int(ctx, 3);
     let application = apply(ctx, "h", vec![three], int);
     let text = source(ctx, application).to_string();
-    let alike = constant(ctx, int, PayloadValue::MlirAttr(text.clone()));
+    let alike = DeferredAttr::get(ctx, text.clone());
     assert_eq!(source(ctx, alike).to_string(), text);
     let instance = |key| instance_symbol(ctx, "S", &[PayloadTyArg::Val(key)]);
     assert_ne!(instance(application), instance(alike));

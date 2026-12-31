@@ -368,7 +368,7 @@ pub const DIALECT_OPS: &[DialectOp] = &[
         malformed_tests: &[
             "tests/dialect_verifier/kgen/param_constant_value_is_no_expression",
             "tests/dialect_verifier/kgen/param_constant_result_type",
-            "tests/dialect_verifier/kgen/param_constant_string_result_type",
+            "tests/dialect_verifier/mojito/string_type",
             "tests/dialect_verifier/kgen/param_constant_generator_result_type",
             "tests/dialect_verifier/kgen/param_constant_name_list_of_no_strings",
             "tests/dialect_verifier/kgen/param_constant_simd_count",

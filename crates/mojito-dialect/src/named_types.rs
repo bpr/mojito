@@ -14,14 +14,12 @@ use pliron::r#type::TypeHandle;
 
 use mojito_ast::ast::Dtype;
 use mojito_ast::lang_items::LangItem;
-use mojito_common::literal::IntLiteral;
+use mojito_common::literal::{FloatLiteral, IntLiteral};
 
 use crate::kgen::param::ParamKey;
-use crate::kgen::param::value::{PayloadValue, constant};
-use crate::kgen::types::StringType;
 use crate::lit::application::scalar;
 use crate::lit::types::StructType;
-use crate::pop::types::{FloatLiteralType, IntLiteralType};
+use crate::pop::literal::{FloatLiteralAttr, IntLiteralAttr};
 use crate::types::PayloadTyArg;
 
 /// A scalar kind the compiler builds in: the width-one `SIMD` applications
@@ -139,27 +137,19 @@ pub fn none_type(ctx: &Context) -> TypeHandle {
 
 /// The type of the integer literal `value`, `IntLiteral[value]`.
 pub fn int_literal(ctx: &Context, value: &IntLiteral) -> TypeHandle {
-    int_literal_of(ctx, value.to_string())
-}
-
-/// The type of the integer literal of the decimal `digits`.
-pub fn int_literal_of(ctx: &Context, digits: String) -> TypeHandle {
-    let slot = PayloadValue::PopIntLiteral(digits);
-    let slot = constant(ctx, IntLiteralType::get(ctx).into(), slot);
+    let slot = IntLiteralAttr::get(ctx, value.clone());
     literal(ctx, LangItem::IntLiteral, slot)
 }
 
-/// The type of the float literal of the exact `text`.
-pub fn float_literal_of(ctx: &Context, text: String) -> TypeHandle {
-    let slot = PayloadValue::PopFloatLiteral(text);
-    let slot = constant(ctx, FloatLiteralType::get(ctx).into(), slot);
+/// The type of the float literal `value`.
+pub fn float_literal(ctx: &Context, value: &FloatLiteral) -> TypeHandle {
+    let slot = FloatLiteralAttr::get(ctx, value.clone());
     literal(ctx, LangItem::FloatLiteral, slot)
 }
 
 /// The type of the string literal `text`.
-pub fn string_literal_of(ctx: &Context, text: String) -> TypeHandle {
-    let slot = PayloadValue::KgenString(text);
-    let slot = constant(ctx, StringType::get(ctx).into(), slot);
+pub fn string_literal(ctx: &Context, text: impl Into<String>) -> TypeHandle {
+    let slot = ParamKey::kgen_string(ctx, text);
     literal(ctx, LangItem::StringLiteral, slot)
 }
 
@@ -224,8 +214,8 @@ mod tests {
         }
         for ty in [
             int_literal(ctx, &IntLiteral::from(3_i64)),
-            float_literal_of(ctx, "0.5".to_string()),
-            string_literal_of(ctx, "text".to_string()),
+            float_literal(ctx, &0.5.into()),
+            string_literal(ctx, "text"),
         ] {
             assert!(literal_slot(ctx, ty).is_some());
         }

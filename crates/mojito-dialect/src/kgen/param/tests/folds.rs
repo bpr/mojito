@@ -8,6 +8,7 @@ use std::fmt::Write as _;
 use expect_test::{ExpectFile, expect_file};
 use mojito_ast::ast::{Dtype, InfixOp};
 use mojito_ast::lang_items::LangItem;
+use mojito_common::literal::{FloatLiteral, IntLiteral};
 use pliron::context::Context;
 use pliron::r#type::TypeHandle;
 
@@ -25,6 +26,7 @@ use crate::interp::StoreToMemAttr;
 use crate::kgen::param::attrs::{
     CastFromBuiltinAttr, CastToBuiltinAttr, ParamIndexRefAttr, SIMDSplatAttr,
 };
+use crate::kgen::param::constants::{DTypeConstantAttr, TargetInfo, TargetParamAttr};
 use crate::kgen::param::error::ParamError;
 use crate::kgen::param::lane::CtLane;
 use crate::kgen::param::param_op::ParamOp;
@@ -50,6 +52,7 @@ use crate::pop::enums::{
     FloatLiteralBinKind, FloatLiteralCmpPred, FloatLiteralSpecialValues, IntLiteralBinKind,
     IntLiteralCmpPred,
 };
+use crate::pop::literal::{FloatLiteralAttr, IntLiteralAttr};
 use crate::pop::types::{FloatLiteralType, IntLiteralType};
 use crate::samples::{
     applied, binder, function, held, infix, int, list as declared, list_type, plain, read, shown,
@@ -226,12 +229,20 @@ fn field(ctx: &Context, base: ParamKey, ty: TypeHandle) -> ParamKey {
     struct_value::field(ctx, base, "_mlir_value", ty).expect("a storage read")
 }
 
-fn literal(value: i64) -> PayloadValue {
-    PayloadValue::IntLiteral(value.to_string())
+fn literal(ctx: &Context, value: i64) -> ParamKey {
+    ParamKey::int_literal(ctx, &value.into())
 }
 
-fn float_literal(text: &str) -> PayloadValue {
-    PayloadValue::FloatLiteral(text.to_string())
+fn integer(digits: &str) -> IntLiteral {
+    exact(&format!("{digits}.0")).trunc_to_int()
+}
+
+fn exact(text: &str) -> FloatLiteral {
+    FloatLiteral::parse_exact(text).expect("a rational")
+}
+
+fn float_literal(ctx: &Context, text: &str) -> ParamKey {
+    ParamKey::float_literal(ctx, &exact(text))
 }
 
 fn lanes(ctx: &Context, dtype: Dtype, lanes: &[CtLane]) -> ParamKey {
@@ -242,8 +253,8 @@ fn shape(ctx: &Context, ty: TypeHandle) -> ParamKey {
     type_value::type_shape(ctx, ty, TypeType::get(ctx).into())
 }
 
-fn text(text: &str) -> PayloadValue {
-    PayloadValue::KgenString(text.to_string())
+fn text(ctx: &Context, text: &str) -> ParamKey {
+    ParamKey::kgen_string(ctx, text)
 }
 
 /// A binder, a sum, a quotient with no value, and constants, of `Int`.
@@ -271,9 +282,9 @@ fn mixed(ctx: &Context) -> Vec<ParamKey> {
         param(ctx, 6, "s", StringType::get(ctx).into()),
         param(ctx, 7, "T", TypeType::get(ctx).into()),
         param(ctx, 8, "p", plain(ctx, "L")),
-        held(ctx, literal(2)),
-        held(ctx, float_literal("5/2")),
-        held(ctx, PayloadValue::Str("a".to_string())),
+        literal(ctx, 2),
+        float_literal(ctx, "5/2"),
+        ParamKey::string_literal(ctx, "a"),
     ]
 }
 
@@ -341,10 +352,10 @@ fn integer_operators() {
         vec![PayloadTyArg::Val(slot)],
     );
     let open = param(ctx, 4, "x", open);
-    let big = PayloadValue::IntLiteral("-123456789012345678901234567890".to_string());
-    table.ring("IntLiteral", &[open, held(ctx, literal(2)), held(ctx, big)]);
-    let half = held(ctx, float_literal("5/2"));
-    let zero = held(ctx, float_literal("0.0"));
+    let big = ParamKey::int_literal(ctx, &integer("-123456789012345678901234567890"));
+    table.ring("IntLiteral", &[open, literal(ctx, 2), big]);
+    let half = float_literal(ctx, "5/2");
+    let zero = float_literal(ctx, "0.0");
     table.ring("FloatLiteral", &[half, zero]);
     let raw = param(ctx, 5, "raw", storage(ctx, Dtype::Int, 1));
     let n = field(ctx, ints(ctx)[0], storage(ctx, Dtype::Int, 1));
@@ -449,7 +460,7 @@ fn comparisons_and_reductions() {
     let ctx = &registered_context();
     let mut table = Table::new(ctx);
     table.operators("Int", &COMPARISONS, &ints(ctx));
-    let texts = ["a", "b"].map(|text| held(ctx, PayloadValue::Str(text.to_string())));
+    let texts = ["a", "b"].map(|text| ParamKey::string_literal(ctx, text));
     table.operators("StringLiteral", &COMPARISONS, &texts);
     let types = [named_types::int(ctx), plain(ctx, "Box")];
     let types = types.map(|ty| held(ctx, PayloadValue::Type(ty)));
@@ -535,12 +546,12 @@ fn constant_folds() {
     };
     let uint8 = lanes(ctx, Dtype::UInt8, &[255, 1].map(CtLane::Int));
     let mask = lanes(ctx, Dtype::Bool, &[true, false].map(CtLane::Bool));
-    let literal = |value| held(ctx, literal(value));
-    let float_literal = |text| held(ctx, float_literal(text));
+    let literal = |value| literal(ctx, value);
+    let float_literal = |text| float_literal(ctx, text);
     let float = |value| ParamKey::float64(ctx, value);
     let uint = |value| ParamKey::uint(ctx, value);
     let bool = |value| ParamKey::boolean(ctx, value);
-    let str = |text: &str| held(ctx, PayloadValue::Str(text.into()));
+    let str = |text: &str| ParamKey::string_literal(ctx, text);
     let pairs = [
         [int(ctx, -7), int(ctx, 2)],
         [int(ctx, i64::MIN), int(ctx, -1)],
@@ -560,7 +571,7 @@ fn constant_folds() {
         [mask, mask],
         [Dtype::Int, Dtype::Float32].map(|dtype| domain::dtype_constant(ctx, dtype)),
         [int(ctx, 1), str("a")],
-        [PayloadValue::None, PayloadValue::None].map(|none| held(ctx, none)),
+        [ParamKey::none(ctx); 2],
     ];
     let shown = |fold: Result<ParamKey, ParamError>| match fold {
         Ok(value) => value::spelled_constant(ctx, value),
@@ -628,12 +639,12 @@ fn literal_conversions() {
     types.extend(vectors(ctx));
     let ints = [
         param(ctx, 0, "i", IntLiteralType::get(ctx).into()),
-        held(ctx, PayloadValue::PopIntLiteral("300".to_string())),
-        held(ctx, PayloadValue::PopIntLiteral("0".to_string())),
+        IntLiteralAttr::get(ctx, 300_i64),
+        IntLiteralAttr::get(ctx, 0_i64),
     ];
     let floats = [
         param(ctx, 1, "f", FloatLiteralType::get(ctx).into()),
-        held(ctx, PayloadValue::PopFloatLiteral("5/2".to_string())),
+        FloatLiteralAttr::get(ctx, exact("5/2")),
     ];
     for (name, get, literals) in [
         (
@@ -670,7 +681,7 @@ fn literal_conversions() {
             FloatLiteralIsaAttr::get(ctx, FloatLiteralSpecialValues::Normal, input)
         }),
     ];
-    let zero = held(ctx, PayloadValue::PopFloatLiteral("-0.0".to_string()));
+    let zero = FloatLiteralAttr::get(ctx, exact("-0.0"));
     let operands = [ints[0], ints[1], floats[0], floats[1], zero];
     table.section("literal attributes");
     table.classes(&predicates, &operands);
@@ -682,14 +693,14 @@ fn literal_conversions() {
 fn literal_operators() {
     let ctx = &registered_context();
     let mut table = Table::new(ctx);
-    let constant = |digits: &str| held(ctx, PayloadValue::PopIntLiteral(digits.to_string()));
+    let constant = |digits: &str| IntLiteralAttr::get(ctx, integer(digits));
     let ints = [
         param(ctx, 0, "i", IntLiteralType::get(ctx).into()),
         constant("-7"),
         constant("0"),
         constant("123456789012345678901234567890"),
     ];
-    let constant = |text: &str| held(ctx, PayloadValue::PopFloatLiteral(text.to_string()));
+    let constant = |text: &str| FloatLiteralAttr::get(ctx, exact(text));
     let floats = [
         param(ctx, 1, "f", FloatLiteralType::get(ctx).into()),
         constant("5/2"),
@@ -771,7 +782,7 @@ fn strings_dtypes_targets_and_memory() {
     let ctx = &registered_context();
     let mut table = Table::new(ctx);
     let string = param(ctx, 0, "text", StringType::get(ctx).into());
-    let texts = ["", "é"].map(|it| held(ctx, text(it)));
+    let texts = ["", "é"].map(|it| text(ctx, it));
     let strings = [string, texts[0], texts[1]];
     table.section("a string");
     table.classes(&[("string_size", StringSizeAttr::get)], &strings);
@@ -807,7 +818,7 @@ fn strings_dtypes_targets_and_memory() {
     table.section("dtypes");
     let dtype = param(ctx, 1, "dt", DTypeType::get(ctx).into());
     let code = param(ctx, 2, "code", named_types::ui8(ctx));
-    let float32 = held(ctx, PayloadValue::Dtype(PayloadDtype(Dtype::Float32)));
+    let float32 = DTypeConstantAttr::get(ctx, Dtype::Float32);
     let from_code: Operation = ("dtype_from_ui8", DTypeFromUI8Attr::get);
     for operand in [dtype, float32, code] {
         table.class(("dtype_to_ui8", DTypeToUI8Attr::get), operand);
@@ -818,7 +829,7 @@ fn strings_dtypes_targets_and_memory() {
     table.class(from_code, code);
     table.section("targets");
     let target = param(ctx, 3, "target", TargetType::get(ctx).into());
-    let known = PayloadValue::KgenTarget(value::PayloadTarget {
+    let known = TargetInfo {
         triple: "x86_64-unknown-linux-gnu".to_string(),
         stdlib_plugin: "default".to_string(),
         arch: "x86-64".to_string(),
@@ -826,13 +837,13 @@ fn strings_dtypes_targets_and_memory() {
         data_layout: "e-m:e-i64:64".to_string(),
         index_bit_width: 64,
         simd_bit_width: 256,
-    });
-    for target in [target, held(ctx, known)] {
+    };
+    for target in [target, TargetParamAttr::get(ctx, &known.target())] {
         for name in ["triple", "os", "simd_bit_width", "arch"] {
-            table.operator(ParamOp::TargetGetField, &[target, held(ctx, text(name))]);
+            table.operator(ParamOp::TargetGetField, &[target, text(ctx, name)]);
         }
         for name in ["avx", "sse4a", "neon"] {
-            table.operator(ParamOp::TargetHasFeature, &[target, held(ctx, text(name))]);
+            table.operator(ParamOp::TargetHasFeature, &[target, text(ctx, name)]);
         }
         table.operator(ParamOp::TargetHasFeature, &[target, string]);
     }
@@ -846,7 +857,7 @@ fn strings_dtypes_targets_and_memory() {
             named_types::i1(ctx),
         ] {
             for name in ["DEFINED", "COUNT", "MISSING"] {
-                table.typed_operator(ParamOp::GetEnv, held(ctx, text(name)), ty);
+                table.typed_operator(ParamOp::GetEnv, text(ctx, name), ty);
             }
             table.typed_operator(ParamOp::GetEnv, string, ty);
         }
@@ -1051,7 +1062,7 @@ fn kinds(ctx: &Context) -> [TypeHandle; 4] {
 fn lists(ctx: &Context) -> Vec<ParamKey> {
     let int_type = named_types::int(ctx);
     let any = TypeType::get(ctx).into();
-    let tuple = |values: Vec<PayloadValue>| held(ctx, PayloadValue::Tuple(nested(ctx, values)));
+    let tuple = |values| held(ctx, PayloadValue::Tuple(values));
     let types = param(ctx, 9, "Ts", list_type(ctx, any));
     let copied = param(ctx, 10, "Cs", list_type(ctx, traits(ctx, &["Copyable"])));
     let ints = param(ctx, 11, "vs", list_type(ctx, int_type));
@@ -1074,8 +1085,8 @@ fn lists(ctx: &Context) -> Vec<ParamKey> {
         tuple(Vec::new()),
         known,
         held(ctx, types_value(ctx)),
-        tuple(vec![literal(1), literal(2)]),
-        tuple(vec![literal(1), float_literal("5/2")]),
+        tuple(vec![literal(ctx, 1), literal(ctx, 2)]),
+        tuple(vec![literal(ctx, 1), float_literal(ctx, "5/2")]),
         held(ctx, PayloadValue::List(vec![int(ctx, 1), int(ctx, 2)])),
         tabulate(n, twice),
         tabulate(int(ctx, 3), twice),
@@ -1099,7 +1110,7 @@ fn elements_and_selections() {
         int(ctx, 13),
         ParamKey::uint(ctx, 1),
         ParamKey::index(ctx, 1),
-        held(ctx, literal(1)),
+        literal(ctx, 1),
         ParamKey::boolean(ctx, true),
         domain::length_constant(ctx, 1),
         n,

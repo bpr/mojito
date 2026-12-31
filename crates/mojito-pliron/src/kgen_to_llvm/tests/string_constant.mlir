@@ -4,7 +4,7 @@ builtin.module @main
     kgen.func () [] [builtin_sym_name: builtin.identifier f, mojito_symbol: builtin.string "f", funcTypeGenerator: builtin.type kgen.generator <[], kgen.func <builtin.function <() -> (kgen.none )>, <[], <false, false>, <0, Default>>, <[] {}>>, <[] {}>, []>, inlineLevel: builtin.integer <0: i32>, mojito_declaration: builtin.type kgen.generator <[], kgen.func <builtin.function <() -> (kgen.none )>, <[], <false, false>, <0, Default>>, <[] {}>>, <[] {}>, []>, mojito_body: mojito.body <Absent, [], [], [], []>, mojito_fn_decl: mojito.fn_decl <false, false, Absent, kgen.generator <[], kgen.none , <[] {}>, []>>]: <() -> ()>
     {
       ^block2v1():
-        r0_v0 = kgen.param_constant () [] [value: mojito.param <kgen.string  | Constant(Str("hi"))>]: <() -> (kgen.string )>;
+        r0_v0 = kgen.param_constant () [] [value: mojito.string <"hi" : kgen.string >]: <() -> (kgen.string )>;
         hlcf.return 
     }
 }

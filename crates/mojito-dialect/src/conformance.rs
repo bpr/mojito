@@ -462,7 +462,7 @@ mod tests {
     }
 
     fn text(ctx: &Context) -> TypeHandle {
-        named_types::string_literal_of(ctx, "a".to_string())
+        named_types::string_literal(ctx, "a")
     }
 
     fn own_type(ctx: &Context) -> TypeHandle {

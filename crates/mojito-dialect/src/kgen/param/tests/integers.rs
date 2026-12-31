@@ -27,7 +27,7 @@ fn a_constant_is_of_the_class_of_its_type() {
         assert_eq!(nested_key(ctx, built), Some(built));
         assert_eq!(self_typed(ctx, built), Ok(built));
     }
-    let other = constant(ctx, index, PayloadValue::None);
+    let other = constant(ctx, index, PayloadValue::RemovedArg);
     assert!(other.isa::<ParamNodeAttr>(ctx));
 }
 

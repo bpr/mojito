@@ -20,9 +20,9 @@ def apply[F: def(Int) -> Int](f: F, x: Int) -> Int:
 # CHECK-LABEL: kgen.generator {{.*}}mojito_symbol: builtin.string "outer$cap$__storage.cap$inner"
 # CHECK-LABEL: kgen.generator {{.*}}mojito_symbol: builtin.string "outer$cap$__storage.cap$$lambda$
 # CHECK-LABEL: kgen.generator {{.*}}mojito_symbol: builtin.string "outer$$lambda$
-# CHECK: Constant(IntLiteral("3"))
+# CHECK: pop.int_literal <3>)]> | Constant(Struct<"IntLiteral"
 # CHECK-LABEL: kgen.generator {{.*}}mojito_symbol: builtin.string "outer$$lambda$
-# CHECK-NOT: Constant(IntLiteral("3"))
+# CHECK-NOT: pop.int_literal <3>
 def outer[n: Int](k: Int) -> Int:
     def ten() -> Int:
         return n * 10
@@ -53,10 +53,10 @@ struct Held:
 # A nested `def` stands between the lambdas the text holds before and after it.
 # CHECK-LABEL: kgen.generator {{.*}}mojito_symbol: builtin.string "main"
 # CHECK-LABEL: kgen.generator {{.*}}mojito_symbol: builtin.string "main$$lambda$
-# CHECK: Constant(IntLiteral("5"))
+# CHECK: pop.int_literal <5>)]> | Constant(Struct<"IntLiteral"
 # CHECK-LABEL: kgen.generator {{.*}}mojito_symbol: builtin.string "main$seven"
 # CHECK-LABEL: kgen.generator {{.*}}mojito_symbol: builtin.string "main$$lambda$
-# CHECK: Constant(IntLiteral("3"))
+# CHECK: pop.int_literal <3>)]> | Constant(Struct<"IntLiteral"
 # CHECK-LABEL: kgen.generator {{.*}}mojito_symbol: builtin.string "__toplevel__"
 def main():
     print(g[lambda -> Int: 5]())

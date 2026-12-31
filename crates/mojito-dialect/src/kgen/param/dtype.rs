@@ -7,16 +7,16 @@ use pliron::r#type::TypeHandle;
 use mojito_ast::ast::Dtype;
 
 use super::ParamKey;
+use super::constants::DTypeConstantAttr;
 use super::domain::spelled;
 use super::error::ParamError;
 use super::lane::CtLane;
 use super::scalar::unsupported;
-use super::value::{PayloadValue, constant, typed_constant};
+use super::value::typed_constant;
 use crate::display::{KGEN_DTYPE_TYPE_SPELLING, MLIR_UI8_TYPE_SPELLING};
 use crate::kgen::types::DTypeType;
 use crate::named_types;
 use crate::pop::attrs::{DTypeFromUI8Attr, DTypeToUI8Attr};
-use crate::types::PayloadDtype;
 
 impl DTypeToUI8Attr {
     /// The code of the `!kgen.dtype` `value` once it is constant, the code a
@@ -93,9 +93,9 @@ fn require_type(
 
 /// The code of a closed `!kgen.dtype`, a `ui8`.
 fn code_of(ctx: &Context, dtype: ParamKey) -> Result<ParamKey, ParamError> {
-    match dtype.value(ctx) {
-        Some(PayloadValue::Dtype(dtype)) => {
-            let code = CtLane::Int(i128::from(dtype.0.code()));
+    match dtype.as_dtype(ctx) {
+        Some(dtype) => {
+            let code = CtLane::Int(i128::from(dtype.code()));
             Ok(ParamKey::vector(ctx, Dtype::UInt8, &[code]))
         }
         _ => Err(unsupported(
@@ -110,9 +110,6 @@ fn dtype_of_code(ctx: &Context, code: ParamKey) -> Result<ParamKey, ParamError> 
     let lane = byte_value(ctx, code)
         .ok_or_else(|| unsupported("'pop.dtype.from_ui8' expects a compile-time 'ui8'"))?;
     Dtype::from_code(lane)
-        .map(|dtype| {
-            let dtype = PayloadValue::Dtype(PayloadDtype(dtype));
-            constant(ctx, DTypeType::get(ctx).into(), dtype)
-        })
+        .map(|dtype| DTypeConstantAttr::get(ctx, dtype))
         .ok_or_else(|| unsupported(&format!("DType code {lane} is not supported yet")))
 }

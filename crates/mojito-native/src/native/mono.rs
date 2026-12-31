@@ -14,6 +14,7 @@ use closing::*;
 use equiv::*;
 use evaluator::{PropositionAnswer, Reach, closed_argument, declared_struct_instance};
 use mojito_dialect::kgen::param::binder::{ParamId, ParamRef};
+use mojito_dialect::kgen::param::constants::TargetInfo;
 use mojito_dialect::kgen::param::error::ParamError;
 use mojito_dialect::kgen::param::target::LayoutQuery;
 use mojito_symbol::symbol_ref::SymbolRef;
@@ -40,7 +41,7 @@ use mojito_dialect::kgen::module::KgenModule;
 use mojito_dialect::kgen::param::ParamKey;
 use mojito_dialect::kgen::param::generator::names_no_parameter;
 use mojito_dialect::kgen::param::value::{
-    PayloadTarget, PayloadValue, elaborated_argument, elaborated_constant, nested, nested_type,
+    PayloadValue, elaborated_argument, elaborated_constant, nested, nested_type,
 };
 use mojito_dialect::kgen::parameter_replacer::Replaced;
 use mojito_dialect::layout::{DeclaredFields, LayoutCx, LayoutError, StructFieldIndex};
@@ -585,7 +586,7 @@ impl LayoutOracle {
         ctx: &Context,
         query: LayoutQuery,
         ty: TypeHandle,
-        target: &PayloadTarget,
+        target: &TargetInfo,
     ) -> Result<i64, MonoError> {
         let construct = |detail: String| MonoError {
             kind: MonoErrorKind::Unsupported,

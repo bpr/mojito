@@ -11,7 +11,7 @@ use super::domain::{BoolDomain, IntDomain, bool_domain, int_domain, spelled};
 use super::error::ParamError;
 use super::operator::{domain_name, integer, machine_type, map_polynomial};
 use super::struct_value::extract;
-use super::value::{PayloadValue, int_literal, typed_constant};
+use super::value::{LiteralValue, typed_constant};
 use super::{ParamKey, boolean};
 use crate::kgen::types::SimdType;
 use crate::mojito::IndexType;
@@ -119,11 +119,9 @@ fn cast(ctx: &Context, cast: BuiltinCast, operand: ParamKey) -> Result<ParamKey,
         BuiltinCast::ToBuiltin => (IntDomain::IntStorage, IntDomain::Index),
         BuiltinCast::FromBuiltin => (IntDomain::Index, IntDomain::IntStorage),
     };
-    let operand = match (operand.value(ctx), held) {
-        (Some(PayloadValue::IntLiteral(digits)), _) if from == IntDomain::IntStorage => {
-            let value =
-                int_literal(digits).map_err(|error| ParamError::Unsupported(error.to_string()))?;
-            integer(ctx, from, &value)
+    let operand = match (operand.as_literal(ctx), held) {
+        (Some(LiteralValue::Int(value)), _) if from == IntDomain::IntStorage => {
+            integer(ctx, from, value)
         }
         (_, Some(scalar @ IntDomain::Int)) if from == IntDomain::IntStorage => {
             extract(ctx, scalar, operand)?

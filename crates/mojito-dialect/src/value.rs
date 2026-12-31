@@ -110,10 +110,10 @@ impl Const {
         let value = match self {
             Self::Int(value) => return Some(ParamKey::int(ctx, *value)),
             Self::Float(value) => return Some(ParamKey::float64(ctx, *value)),
-            Self::IntLiteral(value) => PayloadValue::IntLiteral(value.to_string()),
-            Self::FloatLiteral(value) => PayloadValue::FloatLiteral(value.to_string()),
+            Self::IntLiteral(value) => return Some(ParamKey::int_literal(ctx, value)),
+            Self::FloatLiteral(value) => return Some(ParamKey::float_literal(ctx, value)),
             Self::Bool(value) => return Some(ParamKey::boolean(ctx, *value)),
-            Self::Str(value) => PayloadValue::Str(value.clone()),
+            Self::Str(value) => return Some(ParamKey::string_literal(ctx, value)),
             Self::Function(symbol) => PayloadValue::FuncSymbol {
                 symbol: symbol.to_string(),
                 arguments: Vec::new(),
@@ -126,7 +126,7 @@ impl Const {
                 symbol: function.to_string(),
                 arguments: arguments.clone(),
             },
-            Self::None => PayloadValue::None,
+            Self::None => return Some(ParamKey::none(ctx)),
             Self::Value(key) => return Some(*key),
             Self::Param(_) => return None,
         };

@@ -9,15 +9,16 @@ use super::param::attrs::{
     ParamIndexRefAttr, ParamListAttr, ParamListConcatAttr, ParamListGetAttr, ParamListSizeAttr,
     ParamListTabulateAttr, ParamOperatorAttr, SIMDSplatAttr, UnknownAttr,
 };
+use super::param::constants::{
+    DTypeConstantAttr, DeferredAttr, NoneAttr, TargetInfo, TargetParamAttr,
+};
 use super::param::simd::{DTypeValue, PayloadLane, SIMDAttr, Wide};
 use super::param::type_attrs::{
     BindParamsAttr, GetBaseTypeNameAttr, GetTypeNameAttr, GetWitnessAttr, IsStructTypeAttr,
     StructFieldIndexByNameAttr, StructFieldNamesAttr, StructFieldTypeByNameAttr,
     StructFieldTypesAttr, TypeConformsToTraitAttr, TypeParamAttr,
 };
-use super::param::value::{
-    PayloadCell, PayloadMemory, PayloadTarget, PayloadValue, PayloadValueField,
-};
+use super::param::value::{PayloadCell, PayloadMemory, PayloadValue, PayloadValueField};
 use super::param::{PayloadBinder, PayloadNode, PayloadOp, PayloadPackPredicate, PayloadSlot};
 use super::pog::{
     ArgDefaultPayload, BodyConstraint, CallableDefaultPayload, ConstraintOwner, ConstraintPayload,
@@ -84,6 +85,10 @@ expressions! {
     0x99 GetBaseTypeNameAttr { type_value },
     0x9a GetWitnessAttr { type_value, trait_symbol, witness_name, ty },
     0x9b SIMDAttr { values, ty },
+    0x9c NoneAttr {},
+    0x9d DTypeConstantAttr { dtype },
+    0x9e TargetParamAttr { target },
+    0x9f DeferredAttr { attr },
 }
 
 bytecode! {
@@ -162,24 +167,14 @@ bytecode! {
     enum PayloadPackPredicate { 0 Trivial(lifecycle), 1 Alias(name) }
     enum PayloadSlot { 0 Bound(value), 1 Unbound }
     enum PayloadValue {
-        4 IntLiteral(digits),
-        5 FloatLiteral(digits),
-        7 None,
-        8 Str(text),
         9 Tuple(elements),
         10 List(elements),
-        11 Dtype(dtype),
         13 Struct { name, fields },
         14 Variant { alternatives, index, payload },
         15 Pointer { memory, offset },
         16 StoreToMem(value),
         17 Type(ty),
         18 Trait(names),
-        19 KgenString(text),
-        20 PopIntLiteral(digits),
-        21 PopFloatLiteral(digits),
-        22 MlirAttr(text),
-        23 KgenTarget(target),
         24 PopArray { element, elements },
         25 Generator { ty, body },
         26 FuncSymbol { symbol, arguments },
@@ -208,7 +203,7 @@ bytecode! {
     struct BodyConstraint { decl, constraint }
     struct PayloadBinder { owner, slot, name }
     struct PayloadValueField { name, value }
-    struct PayloadTarget {
+    struct TargetInfo {
         triple,
         stdlib_plugin,
         arch,

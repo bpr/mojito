@@ -1549,10 +1549,7 @@ impl Checker<'_> {
                 "cannot match on a parametric enum type".into(),
             ));
         };
-        let spelled = |case: &ParamKey| match case.value(self.ctx) {
-            Some(PayloadValue::KgenString(case) | PayloadValue::Str(case)) => Some(case.clone()),
-            _ => None,
-        };
+        let spelled = |case: &ParamKey| case.as_text(self.ctx).map(str::to_string);
         names
             .iter()
             .position(|case| spelled(case).is_some_and(|case| case == name))

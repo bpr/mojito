@@ -2061,8 +2061,8 @@ bracket argument over the binders (`f[n + 1]()`), which the check compiles
 without inferring its names, rides the call's instantiated arguments as that
 expression, with no register (below). A call of a callable binder by name calls
 through its parameter constant (`EnclosingBinders::callable`), which the
-elaborator closes to the bound function's symbol (`PayloadValue::Str` at the
-function type, read as `Const::Function`); the constant owns nothing, so no
+elaborator closes to the bound function's symbol (`PayloadValue::FuncSymbol`
+at the function type, read as `Const::Function`); the constant owns nothing, so no
 drop ends it. A pack of callables is a value pack: its list binder binds each
 bound function's symbol, typed at the element by `constant_as`, a
 body reads an element through the `ParameterList`'s `__getitem__` like any
@@ -2354,7 +2354,7 @@ body.
 
 A closed compile-time value is a `PayloadValue`
 (`mojito_dialect::kgen::param::value`), the value of a constant's typed
-attribute: a literal, a string, a tuple, a list, a type, or a thin
+attribute: a struct, a tuple, a list, a type, or a thin
 function's symbol (`PayloadValue::FuncSymbol`, upstream's `#kgen.func.symbol`,
 part of the identity of a type that holds it), among others. What hands one
 over hands the attribute, a `ParamKey`, so the value never travels without its
@@ -3885,7 +3885,7 @@ Span-indexed call/conversion maps remain only as public compatibility queries
 and are not part of lowering.
 
 Specialization values include nominal `PayloadValue::Struct` instances (a
-`DType` among them, the struct over its `PayloadValue::Dtype` attribute),
+`DType` among them, the struct over its `DTypeConstantAttr`),
 `PayloadValue::Trait` (a trait bound to a trait-valued parameter,
 which has no run-time form, and which a type binder bounded by that
 parameter, `T: Tr`, is checked against at each use), and `PayloadValue::Pointer

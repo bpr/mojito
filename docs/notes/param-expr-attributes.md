@@ -24,7 +24,7 @@ keep them. The sections spell the types as they were when each was written:
 | `param_expr::fold` | `kgen::param::scalar`, over the arithmetic of `kgen::param::arithmetic` |
 | `ParamBindings`, `ParamContext::{replace, evaluate}` | `kgen::parameter_evaluator::ParameterEvaluator` |
 | `MetaTy` | The attribute's own type, a `TypeHandle` |
-| `CtValue` | `kgen::param::value::PayloadValue`, but for an `i1` or `ui8` (Pliron's `IntegerAttr`), an `index` (`mojito::integer::IntegerAttr`), and any other constant of lanes (`kgen::param::simd::SIMDAttr`) |
+| `CtValue` | `kgen::param::value::PayloadValue`, but for an `i1` or `ui8` (Pliron's `IntegerAttr`), an `index` (`mojito::integer::IntegerAttr`), any other constant of lanes (`kgen::param::simd::SIMDAttr`), a literal, a string, a dtype, `None`, a target, or a deferred attribute (`pop::literal`, `mojito::string`, `kgen::param::constants`) |
 | `Ty`, `TyKind`, `TyArg` | `TypeHandle` over a dialect's type, `PayloadTyArg` |
 | `SimdDtype`, `SimdWidth` | `SimdDtypeSlot`, `SimdWidthSlot` |
 | `GenericConstraint`, `ParamConstraint`, `ConstraintVerdict` | `ConstraintKey`, with `kgen::constraint::Verdict` |

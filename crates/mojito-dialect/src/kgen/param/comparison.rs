@@ -17,7 +17,7 @@ use super::operator::{arithmetic_domain, node, polynomial_node};
 use super::param_op::ParamOp;
 use super::polynomial::{Polynomial, ZeroTerms, is_total};
 use super::struct_value::storage_owner;
-use super::value::{PayloadValue, typed_constant};
+use super::value::typed_constant;
 use super::{ParamKey, operator, order, scalar};
 use crate::kgen::types::{SimdDtypeSlot, SimdType, SimdWidthSlot};
 use crate::mlir::{CmpPredicate, SimdReduction};
@@ -322,9 +322,7 @@ fn is_uniform_mask(ctx: &Context, key: ParamKey, value: bool) -> bool {
     if let Some(splat) = key.dyn_cast::<SIMDSplatAttr>(ctx) {
         return truth(ctx, splat.arg) == Some(value);
     }
-    let converted = key.dyn_cast::<IntLiteralConvertAttr>(ctx);
-    matches!(
-        converted.and_then(|converted| converted.input.value(ctx)),
-        Some(PayloadValue::PopIntLiteral(digits)) if (digits != "0") == value
-    )
+    key.dyn_cast::<IntLiteralConvertAttr>(ctx)
+        .and_then(|converted| converted.input.as_pop_int(ctx))
+        .is_some_and(|literal| literal.is_zero() != value)
 }

@@ -1,4 +1,4 @@
-# Mojito Artifact Format, Version 30.0
+# Mojito Artifact Format, Version 31.0
 
 This document is the normative description of a Mojito artifact: what
 `mojito emit-mir` writes, and what `mojito exec` runs and `mojito opt`
@@ -15,7 +15,7 @@ own line:
 
 ```text
 builtin.module @main
-  [mojito_artifact_version: mojito.artifact_version <30, 0>]
+  [mojito_artifact_version: mojito.artifact_version <31, 0>]
 {
   ^block1v1():
     lit.trait_decl ...
@@ -119,6 +119,13 @@ Major 29 wrote any other lane constant as one of five kinds of `mojito.param`
 (`kgen.simd <true : T>`, `kgen.simd <1, 2 : T>`). A float is quoted, in its shortest
 decimal or as `"inf"`, `"-inf"`, or `"nan"`, or as `"nan(0x7ff8000000000001)"` with
 its bits. Upstream's text writes equal lanes once, and this one writes each.
+Major 30 wrote a literal, a string, a dtype, `None`, a target, and a deferred
+attribute as a `mojito.param` too, where 31 writes `pop.int_literal <3>`,
+`pop.float_literal <5|2>` (or `<neg_zero>`), `mojito.string <"k" : T>`,
+`kgen.dtype_constant <int>`, `kgen.none`, `kgen.target <triple = "…", …>`, and
+`kgen.deferred <"#pop.fmf<fast>">`. A library literal is a struct of no field, and
+its type holds its number or text (`mojito.param <lit.struct <"IntLiteral"
+[Val(pop.int_literal <3>)]> | Constant(Struct<"IntLiteral" []>)>`).
 A reader refuses a module without the attribute
 ("not an artifact"), another major, or a newer minor. A module without the
 attribute is plain dialect text, the form `mojito emit-dialect` and `mojito

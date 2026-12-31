@@ -50,7 +50,6 @@ use mojito_dialect::instantiation::default_literal;
 use mojito_dialect::kgen::comptime::ParamAssertOp;
 use mojito_dialect::kgen::constant::{Constant, condition};
 use mojito_dialect::kgen::param::domain::is_function;
-use mojito_dialect::kgen::param::value::PayloadValue;
 use mojito_dialect::kgen::param::{ParamDeclAttr, ParamKey};
 use mojito_dialect::kgen::pog::OptionalType;
 use mojito_dialect::library_names::MLIR_VALUE_FIELD;
@@ -1609,8 +1608,8 @@ pub fn terminator_op<T: Op>(ctx: &mut Context) -> Ptr<Operation> {
 /// A compile-time assertion's message, a string when the check closed it.
 fn assertion_message(ctx: &Context, message: TableParam) -> Constant {
     let ty = StringType::get(ctx).into();
-    match message.key().value(ctx) {
-        Some(PayloadValue::Str(text)) => Constant::of(ctx, &Const::Str(text.clone()), ty),
+    match message.key().as_string(ctx) {
+        Some(text) => Constant::of(ctx, &Const::Str(text.to_string()), ty),
         _ => Constant::of(ctx, &Const::Param(message.key()), ty),
     }
 }

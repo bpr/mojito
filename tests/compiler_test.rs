@@ -7,7 +7,7 @@ use mojito::dialect::header::body_size;
 use mojito::dialect::kgen::memory::GepIndex;
 use mojito::dialect::kgen::module::struct_decls;
 use mojito::dialect::kgen::param::domain::spelled_type;
-use mojito::dialect::kgen::param::value::PayloadValue;
+use mojito::dialect::kgen::param::value::LiteralValue;
 use mojito::dialect::kgen::types::PointerType;
 use mojito::dialect::kgen::variant::VariantCreateOp;
 use mojito::dialect::mojito::{ATTR_KEY_MOJITO_BODY, BodyAttr};
@@ -104,8 +104,7 @@ fn compiler_driver_runs_the_authoritative_pipeline() {
         .expect("the program's module");
     assert!(program.checked().expressions().iter().any(|expression| {
         matches!(&expression.op, CheckedOp::ParamConstant { value, .. }
-            if matches!(value.key().value(&ctx),
-                Some(PayloadValue::IntLiteral(digits)) if digits == "5"))
+            if value.key().as_literal(&ctx) == Some(LiteralValue::Int(&5_i64.into())))
     }));
 }
 

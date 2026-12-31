@@ -6,7 +6,7 @@
 use std::mem::{align_of, offset_of, size_of};
 
 use mojito::dialect::lit::application::{application, static_pointer};
-use mojito::dialect::named_types::{int, string_literal_of, uint};
+use mojito::dialect::named_types::{int, string_literal, uint};
 use mojito::dialect::pliron::context::Context;
 use mojito::native::layout::{Layout, LayoutCx, StructFieldIndex};
 use mojito::native::rt_abi::{self, CAbiTy};
@@ -267,7 +267,7 @@ fn checked_types_with_specified_runtime_representations_agree() {
     // A `StringLiteral[v]` holds nothing at run time, as upstream's
     // field-less struct does: its text is its type's parameter.
     assert_eq!(
-        cx.layout_of(&ctx, string_literal_of(&ctx, "s".to_string())),
+        cx.layout_of(&ctx, string_literal(&ctx, "s")),
         Ok(Layout::new(0, 1))
     );
     // The nominal String struct ({ptr, Int, Int} fields) is MjString.

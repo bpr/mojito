@@ -136,11 +136,11 @@ fn multi_lane_simd_is_a_contiguous_scalar_aggregate() {
 #[test]
 fn numeric_literals_are_zero_sized() {
     assert_eq!(
-        layout_of(|ctx| named_types::int_literal_of(ctx, "0".to_string())),
+        layout_of(|ctx| named_types::int_literal(ctx, &0_i64.into())),
         Ok(Layout::ZERO)
     );
     assert_eq!(
-        layout_of(|ctx| named_types::float_literal_of(ctx, "0".to_string())),
+        layout_of(|ctx| named_types::float_literal(ctx, &0.0.into())),
         Ok(Layout::ZERO)
     );
 }
@@ -150,7 +150,7 @@ fn descriptor_and_pointer_layouts() {
     // A string literal is upstream's field-less struct; the
     // `!kgen.string` its `value` parameter is keeps the descriptor.
     assert_eq!(
-        layout_of(|ctx| named_types::string_literal_of(ctx, "s".to_string())),
+        layout_of(|ctx| named_types::string_literal(ctx, "s")),
         Ok(Layout::ZERO)
     );
     assert_eq!(
@@ -178,7 +178,7 @@ fn descriptor_and_pointer_layouts() {
     }
     // A reference pack is one address per element, whatever each holds.
     let pack = |ctx: &Context| {
-        let text = named_types::string_literal_of(ctx, "s".to_string());
+        let text = named_types::string_literal(ctx, "s");
         let elements = vec![named_types::bool(ctx), text, named_types::int(ctx)];
         RefPackType::get(ctx, elements, static_at(ctx, false)).into()
     };

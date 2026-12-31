@@ -1023,7 +1023,10 @@ it an interface over a class per kind
      `ui8` constant is Pliron's `builtin.integer`, and an `index` one
      `mojito.integer` (R3848). Any other constant of lanes is `kgen.simd<1, 2 : TYPE>`,
      upstream's `#kgen.simd`, typed by the library's `SIMD` and `Bool` too (R3849).
-     R3793 to R3795 give each other kind its class.
+     A literal, a string, a dtype, `None`, a target, and a deferred attribute have
+     their classes too, such as `pop.int_literal<3>` (R3793), and a library literal
+     is a struct of no field whose type holds its number.
+     R3794 and R3795 give each other kind its class.
    - `CloneIntoContext`, `StableHash`, `Printable`, and `Parsable` are
      Pliron derives; nothing is hand-cloned as A1's `clone_param` was.
 2. **Identity is finer than `ParamExpr` equality.** A struct value's

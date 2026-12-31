@@ -377,12 +377,10 @@ impl Checker<'_> {
         if !self.is_value_of::<DeferredType>(built) {
             return Err(rejected());
         }
-        match built.value(self.ctx) {
-            Some(PayloadValue::MlirAttr(attribute)) if !is_fastmath_attribute(attribute) => {
-                Err(invalid(format!(
-                    "Invalid attribute `fastmathFlags` in property conversion: {attribute}"
-                )))
-            }
+        match built.as_deferred(self.ctx) {
+            Some(attribute) if !is_fastmath_attribute(attribute) => Err(invalid(format!(
+                "Invalid attribute `fastmathFlags` in property conversion: {attribute}"
+            ))),
             _ => Ok(built),
         }
     }

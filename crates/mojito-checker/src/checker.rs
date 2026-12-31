@@ -50,7 +50,9 @@ use mojito_dialect::kgen::param::order::{same, same_argument, same_origin, same_
 use mojito_dialect::kgen::param::param_op::ParamOp;
 use mojito_dialect::kgen::param::struct_value::apply;
 use mojito_dialect::kgen::param::type_value::type_shape;
-use mojito_dialect::kgen::param::value::{PayloadValue, ScalarValue, spelled_constant};
+use mojito_dialect::kgen::param::value::{
+    LiteralValue, PayloadValue, ScalarValue, spelled_constant,
+};
 use mojito_dialect::kgen::param::{ParamKey, PayloadBinder};
 use mojito_dialect::kgen::param_list::{ParamList, Parameter};
 use mojito_dialect::kgen::pog::{
@@ -2990,8 +2992,8 @@ impl<'c> Checker<'c> {
         self.probing_literal.set(probing);
         value.ok().filter(|value| {
             matches!(
-                value.value(self.ctx),
-                Some(PayloadValue::IntLiteral(_) | PayloadValue::FloatLiteral(_))
+                value.as_literal(self.ctx),
+                Some(LiteralValue::Int(_) | LiteralValue::Float(_))
             )
         })
     }
@@ -3004,9 +3006,9 @@ impl<'c> Checker<'c> {
         target.is_sized_vector(self.ctx)
             && target
                 .simd(self.ctx)
-                .is_some_and(|vector| match value.value(self.ctx) {
-                    Some(PayloadValue::IntLiteral(_)) => true,
-                    Some(PayloadValue::FloatLiteral(_)) => {
+                .is_some_and(|vector| match value.as_literal(self.ctx) {
+                    Some(LiteralValue::Int(_)) => true,
+                    Some(LiteralValue::Float(_)) => {
                         known_dtype(self.ctx, &vector).is_none_or(Dtype::is_float)
                     }
                     _ => false,

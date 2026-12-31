@@ -34,7 +34,6 @@ use mojito_dialect::kgen::constant::{
 };
 use mojito_dialect::kgen::memory::{GepIndex, StructGepOp, gep_index};
 use mojito_dialect::kgen::ops::{FuncOp, Signature};
-use mojito_dialect::kgen::param::value::PayloadValue;
 use mojito_dialect::kgen::variant::{VariantCreateOp, VariantGetOp, VariantIsOp};
 use mojito_dialect::layout::{LayoutCx, StructFieldIndex};
 use mojito_dialect::lit::ops::{
@@ -647,8 +646,8 @@ impl Loader<'_> {
         let operands = site.operands.as_slice();
         if let Some(call) = Operation::get_op::<CallLlvmIntrinsicOp>(op, ctx) {
             let intrinsic = carried(call.intrinsic(ctx))?;
-            let name = intrinsic.closed(ctx).and_then(|name| name.value(ctx));
-            let Some(PayloadValue::KgenString(name)) = name else {
+            let name = intrinsic.closed(ctx);
+            let Some(name) = name.and_then(|name| name.as_kgen_string(ctx)) else {
                 return Err(" naming no intrinsic".to_string());
             };
             let dest = match site.results.as_slice() {

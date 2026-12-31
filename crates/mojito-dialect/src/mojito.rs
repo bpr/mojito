@@ -43,6 +43,7 @@ pub mod origin;
 pub mod param;
 pub mod scalar;
 pub mod slot;
+pub mod string;
 pub mod trap;
 pub mod variant;
 

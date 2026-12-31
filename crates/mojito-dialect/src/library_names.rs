@@ -62,6 +62,9 @@ pub fn binds_pack_elementwise(name: &str) -> bool {
 /// literal's KGEN string.
 pub const LITERAL_VALUE_MEMBER: &str = "value";
 
+/// The member of a `NoneType` that holds its `!kgen.none`.
+pub const NONE_VALUE_FIELD: &str = "_value";
+
 /// The storage member of upstream's `SIMD`, `DType`, and `SIMDLength`, whose
 /// type is the MLIR type a `__mlir_type[...]` operand reads.
 pub const MLIR_VALUE_FIELD: &str = "_mlir_value";

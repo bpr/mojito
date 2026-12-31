@@ -21,9 +21,7 @@ use super::error::ParamError;
 use super::scalar::{cast_lanes, compare, converted_lanes, unsupported};
 use super::struct_value::{apply, struct_value};
 use super::type_value::type_shape;
-use super::value::{
-    PayloadValue, constant_of, float_literal, int_literal, spelled_constant, typed_constant,
-};
+use super::value::{LiteralValue, spelled_constant, typed_constant};
 use crate::kgen::types::{SimdType, TypeType};
 use crate::kgen::utils::is_parametric;
 use crate::library_names::MLIR_VALUE_FIELD;
@@ -37,6 +35,7 @@ use crate::pop::enums::{
     FloatLiteralBinKind, FloatLiteralCmpPred, FloatLiteralSpecialValues, IntLiteralBinKind,
     IntLiteralCmpPred,
 };
+use crate::pop::literal::{FloatLiteralAttr, IntLiteralAttr};
 use crate::pop::types::{FloatLiteralType, IntLiteralType};
 
 impl IntLiteralConvertAttr {
@@ -119,10 +118,9 @@ impl FloatLiteralIsaAttr {
     ) -> Result<ParamKey, ParamError> {
         let operation = format!("float_literal_isa_{}", kind.mnemonic());
         require_type(ctx, &operation, input, FloatLiteralType::get(ctx).into())?;
-        let Some(PayloadValue::PopFloatLiteral(text)) = input.value(ctx) else {
+        let Some(value) = input.as_pop_float(ctx) else {
             return Ok(ParamKey::new(ctx, Self { kind, input }));
         };
-        let value = float_of(text)?;
         let holds = match kind {
             FloatLiteralSpecialValues::Nan => false,
             FloatLiteralSpecialValues::NegZero => value.is_negative_zero(),
@@ -142,13 +140,10 @@ impl IntToFloatLiteralAttr {
     pub fn get(ctx: &Context, input: ParamKey) -> Result<ParamKey, ParamError> {
         let literal = IntLiteralType::get(ctx).into();
         require_type(ctx, "int_to_float_literal", input, literal)?;
-        match input.value(ctx) {
-            Some(PayloadValue::PopIntLiteral(digits)) => {
-                let value = FloatLiteral::from_int(&int_of(digits)?);
-                constant_of(ctx, PayloadValue::PopFloatLiteral(value.to_string()))
-            }
-            _ => Ok(ParamKey::new(ctx, Self { input })),
-        }
+        Ok(match input.as_pop_int(ctx) {
+            Some(value) => FloatLiteralAttr::get(ctx, FloatLiteral::from_int(value)),
+            None => ParamKey::new(ctx, Self { input }),
+        })
     }
 }
 
@@ -162,13 +157,10 @@ impl FloatToIntLiteralAttr {
     pub fn get(ctx: &Context, input: ParamKey) -> Result<ParamKey, ParamError> {
         let literal = FloatLiteralType::get(ctx).into();
         require_type(ctx, "float_to_int_literal", input, literal)?;
-        match input.value(ctx) {
-            Some(PayloadValue::PopFloatLiteral(text)) => {
-                let value = float_of(text)?.trunc_to_int();
-                constant_of(ctx, PayloadValue::PopIntLiteral(value.to_string()))
-            }
-            _ => Ok(ParamKey::new(ctx, Self { input })),
-        }
+        Ok(match input.as_pop_float(ctx) {
+            Some(value) => IntLiteralAttr::get(ctx, value.trunc_to_int()),
+            None => ParamKey::new(ctx, Self { input }),
+        })
     }
 }
 
@@ -193,10 +185,7 @@ impl IntLiteralBinAttr {
         let literal = IntLiteralType::get(ctx).into();
         require_type(ctx, oper.mnemonic(), lhs, literal)?;
         require_type(ctx, oper.mnemonic(), rhs, literal)?;
-        if let (Some(PayloadValue::PopIntLiteral(left)), Some(PayloadValue::PopIntLiteral(right))) =
-            (lhs.value(ctx), rhs.value(ctx))
-        {
-            let (left, right) = (int_of(left)?, int_of(right)?);
+        if let (Some(left), Some(right)) = (lhs.as_pop_int(ctx), rhs.as_pop_int(ctx)) {
             let folds_to_zero = match oper {
                 FloorDiv | Mod => right.is_zero(),
                 Lshift | Rshift => right.is_negative(),
@@ -206,10 +195,10 @@ impl IntLiteralBinAttr {
             let folded = if folds_to_zero {
                 Ok(ExactNumber::Int(IntLiteral::from(0_i64)))
             } else {
-                fold_int_literal(oper.infix(), &left, &right)
+                fold_int_literal(oper.infix(), left, right)
             };
             if let Ok(ExactNumber::Int(value)) = folded {
-                return constant_of(ctx, PayloadValue::PopIntLiteral(value.to_string()));
+                return Ok(IntLiteralAttr::get(ctx, value));
             }
         }
         Ok(ParamKey::new(ctx, Self { lhs, rhs, oper }))
@@ -252,13 +241,10 @@ impl FloatLiteralBinAttr {
         let literal = FloatLiteralType::get(ctx).into();
         require_type(ctx, oper.mnemonic(), lhs, literal)?;
         require_type(ctx, oper.mnemonic(), rhs, literal)?;
-        if let (
-            Some(PayloadValue::PopFloatLiteral(left)),
-            Some(PayloadValue::PopFloatLiteral(right)),
-        ) = (lhs.value(ctx), rhs.value(ctx))
-            && let Ok(value) = fold_float_literal(oper.infix(), &float_of(left)?, &float_of(right)?)
+        if let (Some(left), Some(right)) = (lhs.as_pop_float(ctx), rhs.as_pop_float(ctx))
+            && let Ok(value) = fold_float_literal(oper.infix(), left, right)
         {
-            return constant_of(ctx, PayloadValue::PopFloatLiteral(value.to_string()));
+            return Ok(FloatLiteralAttr::get(ctx, value));
         }
         Ok(ParamKey::new(ctx, Self { lhs, rhs, oper }))
     }
@@ -293,27 +279,24 @@ impl FloatLiteralCmpAttr {
 /// to the vector once the type closes.
 pub fn literal_at(ctx: &Context, operand: ParamKey, other: TypeHandle) -> ParamKey {
     let (Some(value), Some(vector), None) = (
-        operand.value(ctx),
+        operand.as_literal(ctx),
         vector(ctx, other),
         int_domain(ctx, other),
     ) else {
         return operand;
     };
-    let (convert, init, slot): (fn(&_, _, _) -> _, _, _) = match value {
-        PayloadValue::IntLiteral(digits) => (
+    let (convert, init, literal): (fn(&_, _, _) -> _, _, _) = match value {
+        LiteralValue::Int(value) => (
             IntLiteralConvertAttr::get,
             LangMethod::SimdFromIntLiteral,
-            PayloadValue::PopIntLiteral(digits.clone()),
+            IntLiteralAttr::get(ctx, value.clone()),
         ),
-        PayloadValue::FloatLiteral(text) => (
+        LiteralValue::Float(value) => (
             FloatLiteralConvertAttr::get,
             LangMethod::SimdFromFloatLiteral,
-            PayloadValue::PopFloatLiteral(text.clone()),
+            FloatLiteralAttr::get(ctx, value.clone()),
         ),
-        _ => return operand,
-    };
-    let Ok(literal) = constant_of(ctx, slot) else {
-        return operand;
+        LiteralValue::String(_) => return operand,
     };
     if let Some((dtype, width)) = known(ctx, &vector) {
         return converted_lanes(ctx, literal, dtype, width)
@@ -372,30 +355,16 @@ fn compared(
 ) -> Result<Option<ParamKey>, ParamError> {
     require_type(ctx, name, lhs, literal)?;
     require_type(ctx, name, rhs, literal)?;
-    let exact = |side: ParamKey| match side.value(ctx)? {
-        PayloadValue::PopIntLiteral(digits) => {
-            constant_of(ctx, PayloadValue::IntLiteral(digits.clone())).ok()
-        }
-        PayloadValue::PopFloatLiteral(text) => {
-            constant_of(ctx, PayloadValue::FloatLiteral(text.clone())).ok()
-        }
-        _ => None,
+    let exact = |side: ParamKey| {
+        let int = || Some(ParamKey::int_literal(ctx, side.as_pop_int(ctx)?));
+        let float = || Some(ParamKey::float_literal(ctx, side.as_pop_float(ctx)?));
+        int().or_else(float)
     };
     let Some((left, right)) = exact(lhs).zip(exact(rhs)) else {
         return Ok(None);
     };
     let holds = compare(ctx, op, left, right)?;
     Ok(Some(ParamKey::boolean(ctx, holds)))
-}
-
-/// The exact integer `digits` spell.
-fn int_of(digits: &str) -> Result<IntLiteral, ParamError> {
-    int_literal(digits).map_err(|error| unsupported(&error.to_string()))
-}
-
-/// The exact rational `text` spells.
-fn float_of(text: &str) -> Result<FloatLiteral, ParamError> {
-    float_literal(text).map_err(|error| unsupported(&error.to_string()))
 }
 
 /// Refuse an operand of `operation` whose type is not `expected`.

@@ -754,7 +754,7 @@ fn index_parameter(
         Some(key) => match key.value(ctx) {
             None if key.is_constant(ctx) && literal_index => IndexParameter::Rebuilt,
             None => IndexParameter::Solved(Some(key)),
-            Some(value) if value.is_parameter_attribute(ctx) && !literal_index => {
+            Some(_) if !literal_index && PayloadTyArg::Val(key).is_parameter_attribute(ctx) => {
                 IndexParameter::Solved((!is_symbolic(ctx, key, false)).then_some(key))
             }
             Some(_) => IndexParameter::Rebuilt,
@@ -769,7 +769,6 @@ mod tests {
     use mojito_dialect::kgen::param::PayloadBinder;
     use mojito_dialect::kgen::param::attrs::ParamDeclRefAttr;
     use mojito_dialect::kgen::param::binder::{ParamId, ParamRef};
-    use mojito_dialect::kgen::param::value::{PayloadValue, nested};
 
     /// A read of the `Int` parameter `i` of the function `f`.
     fn residual(ctx: &Context) -> ParamKey {
@@ -782,9 +781,7 @@ mod tests {
 
     /// The closed string argument `"a"`.
     fn attribute(ctx: &Context) -> PayloadTyArg {
-        PayloadTyArg::Val(
-            nested(ctx, PayloadValue::Str("a".to_string())).expect("a typed constant"),
-        )
+        PayloadTyArg::Val(ParamKey::string_literal(ctx, "a"))
     }
 
     #[test]

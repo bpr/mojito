@@ -30,7 +30,6 @@ use crate::mlir::AtomicOp;
 
 use crate::kgen::constant::ParamConstantOp;
 use crate::kgen::ops::{FuncOp, Signature, body_function_type};
-use crate::kgen::param::value::PayloadValue;
 use crate::pop::atomic::{AtomicCmpxchgOp, AtomicRmwOp, Ordering, ordering};
 use crate::pop::call::CallLlvmIntrinsicOp;
 use crate::type_facts::{integer_constant, is_untranslatable, llvm_index_finding};
@@ -197,9 +196,7 @@ impl Check<'_> {
     fn intrinsic_index(&self, op: Ptr<Operation>) -> Option<String> {
         let ctx = self.ctx;
         let intrinsic = Operation::get_op::<CallLlvmIntrinsicOp>(op, ctx)?.intrinsic(ctx)?;
-        let Some(PayloadValue::KgenString(name)) = intrinsic.closed(ctx)?.value(ctx) else {
-            return None;
-        };
+        let name = intrinsic.closed(ctx)?.as_kgen_string(ctx)?;
         let called = LlvmIntrinsic::parse(name)?;
         let operation = op.deref(ctx);
         let result = operation.results().next().map(|value| value.get_type(ctx));

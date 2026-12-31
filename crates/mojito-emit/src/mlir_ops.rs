@@ -7,6 +7,7 @@
 
 use mojito_checked::ast_type::{AstType, TableParam};
 use mojito_dialect::kgen::param::ParamKey;
+use mojito_dialect::kgen::param::value::LiteralValue;
 use mojito_dialect::place::place_handle_ty;
 use pliron::builtin::types::{IntegerType, Signedness};
 use pliron::context::{Context, Ptr};
@@ -26,7 +27,6 @@ use mojito_dialect::import::{
 use mojito_dialect::kgen::aggregate::{StructExtractOp, StructLoadIndirectOp};
 use mojito_dialect::kgen::constant::{Constant, SourceLocOp};
 use mojito_dialect::kgen::param::domain::is_struct;
-use mojito_dialect::kgen::param::value::PayloadValue;
 use mojito_dialect::kgen::types::{
     DeferredType, NoneType, ParamType, PointerType, SimdType, StringType,
 };
@@ -330,8 +330,8 @@ impl Emitter<'_> {
         let [base] = self.values(ctx, operands)?[..] else {
             return self.refuse("mlir.operands");
         };
-        let literal = match index.key().value(ctx) {
-            Some(PayloadValue::IntLiteral(digits)) => digits.parse().ok(),
+        let literal = match index.key().as_literal(ctx) {
+            Some(LiteralValue::Int(value)) => value.to_i64(),
             _ => None,
         };
         let index = literal.map_or_else(

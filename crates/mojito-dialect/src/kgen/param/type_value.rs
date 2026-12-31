@@ -22,7 +22,6 @@ use crate::kgen::utils::is_parametric;
 use crate::lit::types::{StructType, TraitType};
 use crate::mojito::MetaTupleType;
 use crate::mojito::param::UnqualifiedTypeNameAttr;
-use crate::named_types;
 use crate::types::dyn_cast;
 
 /// What a reflection asks of a type, which its class holds
@@ -140,7 +139,7 @@ pub fn reflect(ctx: &Context, subject: ParamKey, query: &ReflectionQuery) -> Par
         type_value,
         ty: list(TypeType::get(ctx).into()),
     };
-    let named = |name: &str| constant(ctx, string, PayloadValue::KgenString(name.to_string()));
+    let named = |name: &str| ParamKey::kgen_string(ctx, name);
     match query {
         ReflectionQuery::IsStruct => ParamKey::new(ctx, IsStructTypeAttr { type_value }),
         ReflectionQuery::FieldCount => {
@@ -199,10 +198,7 @@ pub fn reflect(ctx: &Context, subject: ParamKey, query: &ReflectionQuery) -> Par
 /// parameter.
 pub fn reflection_of(ctx: &Context, key: ParamKey) -> Option<(ParamKey, ReflectionQuery)> {
     let held = key.0.get(ctx);
-    let text = |name: ParamKey| match name.value(ctx) {
-        Some(PayloadValue::KgenString(text)) => Some(text.clone()),
-        _ => None,
-    };
+    let text = |name: ParamKey| name.as_kgen_string(ctx).map(str::to_string);
     if let Some(held) = held.downcast_ref::<StructFieldTypesAttr>() {
         Some((held.type_value, ReflectionQuery::FieldTypes))
     } else if let Some(held) = held.downcast_ref::<StructFieldNamesAttr>() {
@@ -236,8 +232,7 @@ pub fn reflection_value(
     match query {
         ReflectionQuery::IsStruct => return Ok(ParamKey::boolean(ctx, true)),
         ReflectionQuery::TypeName(form) => {
-            let name = PayloadValue::KgenString(type_name(subject, form));
-            return Ok(constant(ctx, StringType::get(ctx).into(), name));
+            return Ok(ParamKey::kgen_string(ctx, type_name(subject, form)));
         }
         _ => {}
     }
@@ -264,10 +259,7 @@ pub fn reflection_value(
         ReflectionQuery::FieldNames => list(
             fields
                 .iter()
-                .map(|(name, _)| {
-                    let ty = named_types::string_literal_of(ctx, name.clone());
-                    constant(ctx, ty, PayloadValue::Str(name.clone()))
-                })
+                .map(|(name, _)| ParamKey::string_literal(ctx, name))
                 .collect(),
         ),
         ReflectionQuery::FieldTypes => {

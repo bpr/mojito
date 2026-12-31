@@ -35,6 +35,7 @@
 use mojito_checked::ast_type::{AstType, TableParam};
 use mojito_dialect::kgen::param::attrs::ParamListGetAttr;
 use mojito_dialect::kgen::param::simd::SIMDAttr;
+use mojito_dialect::kgen::param::value::{LiteralValue, ScalarValue};
 use mojito_dialect::kgen::types::{StringType, StructType as LiteralStructType};
 use pliron::context::{Context, Ptr};
 use pliron::op::Op;
@@ -56,7 +57,6 @@ use mojito_dialect::kgen::comptime::{ParamAssertOp, RebindOp};
 use mojito_dialect::kgen::constant::{Constant, IsRunInComptimeInterpreterOp, ParamConstantOp};
 use mojito_dialect::kgen::param::domain::{holds_value, is_numeric_literal, storage};
 use mojito_dialect::kgen::param::order::same_type;
-use mojito_dialect::kgen::param::value::{PayloadValue, ScalarValue, float_literal, int_literal};
 use mojito_dialect::kgen::param::{ParamKey, PayloadNode};
 use mojito_dialect::library_names::MLIR_VALUE_FIELD;
 use mojito_dialect::lifecycle_rules::use_constructor_member;
@@ -1046,17 +1046,11 @@ impl<'a> Emitter<'a> {
         let library_scalar = value.isa::<SIMDAttr>(ctx)
             && storage(ctx, value.ty(ctx)).is_none()
             && value.as_vector(ctx).is_none();
-        let constant = match value.value(ctx) {
-            Some(PayloadValue::IntLiteral(digits)) => {
-                Const::IntLiteral(int_literal(digits).map_err(|error| self.failed(&error))?)
-            }
-            Some(PayloadValue::Str(text)) if !AstType(value.ty(ctx)).is_nominal_string(ctx) => {
-                Const::Str(text.clone())
-            }
-            Some(PayloadValue::FloatLiteral(text)) => {
-                Const::FloatLiteral(float_literal(text).map_err(|error| self.failed(&error))?)
-            }
-            _ => match value.as_scalar(ctx).filter(|_| library_scalar) {
+        let constant = match value.as_literal(ctx) {
+            Some(LiteralValue::Int(value)) => Const::IntLiteral(value.clone()),
+            Some(LiteralValue::Float(value)) => Const::FloatLiteral(value.clone()),
+            Some(LiteralValue::String(text)) => Const::Str(text.to_string()),
+            None => match value.as_scalar(ctx).filter(|_| library_scalar) {
                 Some(ScalarValue::Int(value)) => Const::Int(value),
                 Some(ScalarValue::Float(value)) => Const::Float(value),
                 Some(ScalarValue::Bool(value)) => Const::Bool(value),

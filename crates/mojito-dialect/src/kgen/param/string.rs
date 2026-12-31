@@ -32,7 +32,7 @@ impl StringConcatAttr {
     /// A constant that is no `!kgen.string`.
     pub fn get(ctx: &Context, lhs: ParamKey, rhs: ParamKey) -> Result<ParamKey, ParamError> {
         if lhs.is_constant(ctx) && rhs.is_constant(ctx) {
-            constant_of(ctx, PayloadValue::KgenString(fold_concat(ctx, lhs, rhs)?))
+            Ok(ParamKey::kgen_string(ctx, fold_concat(ctx, lhs, rhs)?))
         } else {
             Ok(ParamKey::new(ctx, Self { lhs, rhs }))
         }
@@ -61,7 +61,7 @@ impl StringSizeAttr {
 pub fn data_to_str(ctx: &Context, left: ParamKey, right: ParamKey) -> Result<ParamKey, ParamError> {
     if left.is_constant(ctx) && right.is_constant(ctx) {
         let text = fold_data_to_str(ctx, left, right)?;
-        return constant_of(ctx, PayloadValue::KgenString(text));
+        return Ok(ParamKey::kgen_string(ctx, text));
     }
     let ty = StringType::get(ctx).into();
     Ok(node(ctx, ty, ParamOp::DataToStr, vec![left, right]))
@@ -101,12 +101,11 @@ pub fn fold_data_to_str(
 
 /// The text of the constant `value`, whose `read` is asked.
 fn string_text<'c>(ctx: &'c Context, value: ParamKey, read: &str) -> Result<&'c str, ParamError> {
-    match value.value(ctx) {
-        Some(PayloadValue::KgenString(text)) => Ok(text),
-        _ => Err(unsupported(&format!(
+    value.as_kgen_string(ctx).ok_or_else(|| {
+        unsupported(&format!(
             "'pop.string.{read}' expects a compile-time '{KGEN_STRING_TYPE_SPELLING}'"
-        ))),
-    }
+        ))
+    })
 }
 
 /// The pointer to the bytes of `text` and their nul terminator, frozen as
@@ -121,10 +120,8 @@ fn static_bytes(ctx: &Context, text: &str) -> Result<ParamKey, ParamError> {
 }
 
 fn fold_concat(ctx: &Context, left: ParamKey, right: ParamKey) -> Result<String, ParamError> {
-    match (left.value(ctx), right.value(ctx)) {
-        (Some(PayloadValue::KgenString(left)), Some(PayloadValue::KgenString(right))) => {
-            Ok(format!("{left}{right}"))
-        }
+    match (left.as_kgen_string(ctx), right.as_kgen_string(ctx)) {
+        (Some(left), Some(right)) => Ok(format!("{left}{right}")),
         _ => Err(unsupported(
             "'#pop.string_concat' expects two '!kgen.string' values",
         )),
@@ -176,7 +173,7 @@ fn view_bytes(ctx: &Context, view: ParamKey) -> Result<Vec<u8>, ParamError> {
 /// order.
 fn flatten_fields(ctx: &Context, value: ParamKey, leaves: &mut Vec<ParamKey>) {
     match value.value(ctx) {
-        Some(PayloadValue::Struct { fields, .. }) => {
+        Some(PayloadValue::Struct { fields, .. }) if value.as_literal(ctx).is_none() => {
             for field in fields {
                 flatten_fields(ctx, field.value, leaves);
             }

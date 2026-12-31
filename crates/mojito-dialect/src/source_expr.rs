@@ -17,12 +17,11 @@ use mojito_common::literal::{FloatLiteral, IntLiteral};
 use mojito_common::token::Span;
 
 use crate::kgen::param::ParamKey;
+use crate::kgen::param::constants::{DTypeConstantAttr, DeferredAttr, TargetParamAttr};
 use crate::kgen::param::domain::{dtype_value, known, vector};
 use crate::kgen::param::lane::CtLane;
 use crate::kgen::param::simd::SIMDAttr;
-use crate::kgen::param::value::{
-    PayloadValue, ScalarValue, float_literal, int_literal, spelled_constant,
-};
+use crate::kgen::param::value::{LiteralValue, PayloadValue, ScalarValue, spelled_constant};
 use crate::kgen::types::NoneType;
 use crate::library_names::LITERAL_VALUE_MEMBER;
 use crate::lit::types::StructType;
@@ -177,22 +176,36 @@ pub fn value_expr(ctx: &Context, key: ParamKey, span: Span) -> Option<Expr> {
         let slots = [dtype_expr(held.dtype()?, span), width].map(ParamArg::Value);
         return Some(call(LangItem::Simd.name(), slots.into(), lanes));
     }
+    if let Some(text) = key.as_string(ctx) {
+        return Some(expr(ExprKind::Str(text.to_string())));
+    }
+    match key.as_literal(ctx) {
+        Some(LiteralValue::Int(value)) => return Some(expr(ExprKind::Int(value.clone()))),
+        Some(LiteralValue::Float(value)) => return Some(expr(ExprKind::Float(value.clone()))),
+        _ => {}
+    }
+    if key.is_none(ctx) {
+        return Some(expr(ExprKind::None));
+    }
+    if let Some(text) = key.as_kgen_string(ctx) {
+        return Some(literal(ExprKind::Str(text.to_string())));
+    }
+    if let Some(value) = key.as_pop_int(ctx) {
+        return Some(literal(ExprKind::Int(value.clone())));
+    }
+    if let Some(value) = key.as_pop_float(ctx) {
+        return Some(literal(ExprKind::Float(value.clone())));
+    }
+    if key.isa::<DTypeConstantAttr>(ctx) || key.isa::<DeferredAttr>(ctx) {
+        return Some(attribute(&spelled_constant(ctx, key)));
+    }
+    if key.isa::<TargetParamAttr>(ctx) {
+        let target = spelled_constant(ctx, key);
+        return Some(attribute(&format!("{target} : !kgen.target")));
+    }
     Some(match key.value(ctx)? {
-        PayloadValue::IntLiteral(digits) => expr(ExprKind::Int(int_literal(digits).ok()?)),
-        PayloadValue::FloatLiteral(text) => expr(ExprKind::Float(float_literal(text).ok()?)),
-        PayloadValue::None => expr(ExprKind::None),
-        PayloadValue::Str(text) => expr(ExprKind::Str(text.clone())),
         PayloadValue::Tuple(values) => expr(ExprKind::TupleLit(each(values)?)),
         PayloadValue::List(values) => expr(ExprKind::ListLit(each(values)?)),
-        PayloadValue::KgenString(text) => literal(ExprKind::Str(text.clone())),
-        PayloadValue::PopIntLiteral(digits) => literal(ExprKind::Int(int_literal(digits).ok()?)),
-        PayloadValue::PopFloatLiteral(text) => literal(ExprKind::Float(float_literal(text).ok()?)),
-        PayloadValue::Dtype(_) | PayloadValue::MlirAttr(_) => {
-            attribute(&spelled_constant(ctx, key))
-        }
-        PayloadValue::KgenTarget(_) => {
-            attribute(&format!("{} : !kgen.target", spelled_constant(ctx, key)))
-        }
         // An array of any element but `index` is frozen data.
         PayloadValue::PopArray { element, elements }
             if isa::<IndexType>(ctx, *element)
@@ -251,7 +264,7 @@ mod tests {
     use crate::kgen::param::domain::dtype_constant;
     use crate::kgen::param::value::PayloadValueField;
     use crate::lit::application::simd;
-    use crate::samples::{held, nested};
+    use crate::samples::held;
     use crate::{named_types, registered_context};
 
     const SPAN: Span = (0, 0);
@@ -316,42 +329,46 @@ mod tests {
     #[test]
     fn a_value_is_the_expression_that_has_it() {
         let ctx = &registered_context();
-        let spelled = |value: &PayloadValue| value_expr(ctx, held(ctx, value.clone()), SPAN);
+        let spelled = |value| value_expr(ctx, value, SPAN);
         let text = Expr::new(ExprKind::Str("ab".to_string()), SPAN);
-        let dtype = dtype_constant(ctx, Dtype::Float32);
-        let dtype = dtype.value(ctx).expect("a constant");
-        assert_eq!(value_expr(ctx, ParamKey::int(ctx, -2), SPAN), Some(int(-2)));
         for (value, expected) in [
-            (dtype.clone(), float32()),
+            (ParamKey::int(ctx, -2), int(-2)),
+            (dtype_constant(ctx, Dtype::Float32), float32()),
             (
-                PayloadValue::KgenString("ab".to_string()),
+                ParamKey::kgen_string(ctx, "ab"),
                 member(text.clone(), "value"),
             ),
             (
-                PayloadValue::Dtype(crate::types::PayloadDtype(Dtype::Float32)),
+                DTypeConstantAttr::get(ctx, Dtype::Float32),
                 member(
                     named("__mlir_attr", SPAN),
                     "#kgen.dtype.constant<f32> : !kgen.dtype",
                 ),
             ),
             (
-                PayloadValue::PopArray {
-                    element: IndexType::get(ctx).into(),
-                    elements: [1, 2].map(|value| ParamKey::index(ctx, value)).to_vec(),
-                },
+                held(
+                    ctx,
+                    PayloadValue::PopArray {
+                        element: IndexType::get(ctx).into(),
+                        elements: [1, 2].map(|value| ParamKey::index(ctx, value)).to_vec(),
+                    },
+                ),
                 member(
                     named("__mlir_attr", SPAN),
                     "#pop.array<1, 2> : !pop.array<2, index>",
                 ),
             ),
             (
-                PayloadValue::Struct {
-                    name: "Point".to_string(),
-                    fields: vec![PayloadValueField {
-                        name: "x".to_string(),
-                        value: held(ctx, PayloadValue::Str("ab".to_string())),
-                    }],
-                },
+                held(
+                    ctx,
+                    PayloadValue::Struct {
+                        name: "Point".to_string(),
+                        fields: vec![PayloadValueField {
+                            name: "x".to_string(),
+                            value: ParamKey::string_literal(ctx, "ab"),
+                        }],
+                    },
+                ),
                 Expr::new(
                     ExprKind::Call {
                         name: "Point".to_string(),
@@ -363,10 +380,11 @@ mod tests {
                 ),
             ),
         ] {
-            assert_eq!(spelled(&value), Some(expected));
+            assert_eq!(spelled(value), Some(expected));
         }
         let ty = PayloadValue::Type(named_types::int(ctx));
-        assert_eq!(spelled(&ty), None);
-        assert_eq!(spelled(&PayloadValue::Tuple(nested(ctx, [ty]))), None);
+        let ty = held(ctx, ty);
+        assert_eq!(spelled(ty), None);
+        assert_eq!(spelled(held(ctx, PayloadValue::Tuple(vec![ty]))), None);
     }
 }

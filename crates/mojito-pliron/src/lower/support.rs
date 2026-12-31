@@ -5,7 +5,6 @@
 use super::*;
 use mojito_dialect::kgen::constant::Constant;
 use mojito_dialect::kgen::param::domain::{held_vector, known};
-use mojito_dialect::kgen::param::value::PayloadValue;
 use mojito_dialect::mojito::IndexType;
 
 /// Emit the body of an `invoke` thunk (see [`thunk_function`]):
@@ -199,10 +198,7 @@ pub fn fastmath_attr(ctx: &Context, fastmath: Option<&Constant>) -> FastmathFlag
     use mojito_dialect::mlir::FastMathFlags as Flags;
     use pliron_llvm::attributes::FastmathFlags as Llvm;
     let set = fastmath
-        .and_then(|flags| match flags.closed(ctx)?.value(ctx)? {
-            PayloadValue::MlirAttr(attribute) => Flags::parse(attribute),
-            _ => None,
-        })
+        .and_then(|flags| Flags::parse(flags.closed(ctx)?.as_deferred(ctx)?))
         .unwrap_or_default();
     let llvm = [
         (Flags::NNAN, Llvm::NNAN),

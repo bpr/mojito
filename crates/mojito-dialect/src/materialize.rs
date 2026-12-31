@@ -30,7 +30,8 @@ use crate::kgen::param::domain::{held_vector, is_bool_or_i1, is_function, is_str
 use crate::kgen::param::lane::CtLane;
 use crate::kgen::param::scalar::converted_lane;
 use crate::kgen::param::value::{
-    PayloadCell, PayloadMemory, PayloadValue, PayloadValueField, nested, spelled_constant,
+    PayloadCell, PayloadMemory, PayloadValue, PayloadValueField, nested, nested_key,
+    spelled_constant,
 };
 use crate::kgen::types::{DTypeType, PointerType, StringType, StructType, VariantType};
 use crate::layout::{LayoutCx, LayoutError, lane_layout};
@@ -118,19 +119,29 @@ impl Image {
             return self.write_lanes(ctx, key, ty, (dtype, width), offset);
         }
         let pointer = cx.target.triple.pointer_size();
+        if let Some(dtype) = key.as_dtype(ctx).filter(|_| isa::<DTypeType>(ctx, ty)) {
+            return self.put(offset, &[dtype.code()]);
+        }
+        if let Some(text) = key.as_text(ctx) {
+            let own = is_string(ctx, ty);
+            if own || isa::<StringType>(ctx, ty) {
+                self.relocate(offset, Target::Text(text.as_bytes().to_vec()), 0, cx)?;
+                self.put(offset + pointer, &(text.len() as u64).to_le_bytes())?;
+            }
+            // A static `String` over the interned text: its data, its
+            // length, and a capacity with no flag, as the library's literal
+            // constructor builds one.
+            if own {
+                return self.put(offset + pointer + 8, &0u64.to_le_bytes());
+            }
+            if isa::<StringType>(ctx, ty) {
+                return Ok(());
+            }
+        }
         let Some(value) = key.value(ctx) else {
             return self.write_struct(ctx, cx, key, ty, offset);
         };
         match value {
-            PayloadValue::Dtype(dtype) if isa::<DTypeType>(ctx, ty) => {
-                self.put(offset, &[dtype.0.code()])
-            }
-            PayloadValue::KgenString(text) | PayloadValue::Str(text)
-                if isa::<StringType>(ctx, ty) =>
-            {
-                self.relocate(offset, Target::Text(text.as_bytes().to_vec()), 0, cx)?;
-                self.put(offset + pointer, &(text.len() as u64).to_le_bytes())
-            }
             // A function's symbol is the callable a bare function value is:
             // its code, then a null environment.
             PayloadValue::FuncSymbol { symbol, arguments }
@@ -201,14 +212,6 @@ impl Image {
                 if let Some(array) = dyn_cast::<ArrayType>(ctx, ty) =>
             {
                 self.write_array(ctx, cx, elements, array.element, offset)
-            }
-            // A static `String` over the interned text: its data, its
-            // length, and a capacity with no flag, as the library's literal
-            // constructor builds one.
-            PayloadValue::Str(text) if is_string(ctx, ty) => {
-                self.relocate(offset, Target::Text(text.as_bytes().to_vec()), 0, cx)?;
-                self.put(offset + pointer, &(text.len() as u64).to_le_bytes())?;
-                self.put(offset + pointer + 8, &0u64.to_le_bytes())
             }
             _ => self.write_struct(ctx, cx, key, ty, offset),
         }
@@ -383,6 +386,10 @@ impl Image {
                 .ok_or_else(unsupported)?;
             return self.write_lanes_of(lanes, shape, offset);
         }
+        if let Some(dtype) = key.as_dtype(ctx).filter(|_| width == 1) {
+            let lane = CtLane::Int(i128::from(dtype.code()));
+            return self.write_lanes_of(vec![lane], shape, offset);
+        }
         let Some(value) = key.value(ctx) else {
             let lane = match key.as_index(ctx) {
                 Some(index) => one(ParamKey::int(ctx, index))?,
@@ -398,10 +405,9 @@ impl Image {
             {
                 return self.write_lanes(ctx, *value, ty, shape, offset);
             }
-            PayloadValue::Dtype(code) if width == 1 => {
-                vec![CtLane::Int(i128::from(code.0.code()))]
-            }
-            value => vec![one(held(ctx, value.clone())?)?],
+            _ => vec![one(
+                nested_key(ctx, key).ok_or_else(|| not_constant(ctx, key))?
+            )?],
         };
         self.write_lanes_of(lanes, shape, offset)
     }

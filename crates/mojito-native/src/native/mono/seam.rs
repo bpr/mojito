@@ -954,7 +954,7 @@ impl Specializer<'_> {
         let Some(PayloadValue::Tuple(names)) = value.value(ctx) else {
             return Ok(None);
         };
-        let is_name = |name: &ParamKey| matches!(name.value(ctx), Some(PayloadValue::Str(_)));
+        let is_name = |name: &ParamKey| name.as_string(ctx).is_some();
         if !names.iter().all(is_name) {
             return Ok(None);
         }

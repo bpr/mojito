@@ -1,6 +1,11 @@
 //! A parameter's identity, its text, and its order. What the constructors
 //! fold is recorded in [`folds`].
 
+use crate::kgen::param::constants::{DTypeConstantAttr, DeferredAttr, NoneAttr, TargetParamAttr};
+use crate::kgen::param::value::{LiteralValue, nested_key};
+use crate::kgen::types::StringType;
+use crate::mojito::string::StringAttr;
+use crate::pop::literal::{FloatLiteralAttr, IntLiteralAttr};
 use std::collections::BTreeSet;
 use std::hash::Hasher;
 
@@ -57,10 +62,17 @@ use crate::{mojito, named_types, registered_context};
 type NodeClass = (&'static str, fn(ParamKey, &Context) -> bool);
 
 /// Every class of expression, an application apart from the operators.
-const CLASSES: [NodeClass; 57] = [
+const CLASSES: [NodeClass; 64] = [
     ("Index", ParamKey::isa::<mojito::integer::IntegerAttr>),
     ("Integer", ParamKey::isa::<IntegerAttr>),
     ("Simd", ParamKey::isa::<super::simd::SIMDAttr>),
+    ("None", ParamKey::isa::<NoneAttr>),
+    ("DTypeConstant", ParamKey::isa::<DTypeConstantAttr>),
+    ("TargetParam", ParamKey::isa::<TargetParamAttr>),
+    ("Deferred", ParamKey::isa::<DeferredAttr>),
+    ("IntLiteral", ParamKey::isa::<IntLiteralAttr>),
+    ("FloatLiteral", ParamKey::isa::<FloatLiteralAttr>),
+    ("String", ParamKey::isa::<StringAttr>),
     ("DeclRef", ParamKey::isa::<ParamDeclRefAttr>),
     ("IndexRef", ParamKey::isa::<ParamIndexRefAttr>),
     ("Unsolved", ParamKey::isa::<UnknownAttr>),
@@ -149,29 +161,19 @@ fn node_name(ctx: &Context, key: ParamKey) -> &'static str {
     }
 }
 
-const NODES: usize = 58;
+const NODES: usize = 65;
 
 /// Every [`PayloadValue`] form's name, as [`node_name`] for nodes.
 const fn form_name(value: &PayloadValue) -> &'static str {
     match value {
-        PayloadValue::IntLiteral(_) => "IntLiteral",
-        PayloadValue::FloatLiteral(_) => "FloatLiteral",
-        PayloadValue::None => "None",
-        PayloadValue::Str(_) => "Str",
         PayloadValue::Tuple(_) => "Tuple",
         PayloadValue::List(_) => "List",
-        PayloadValue::Dtype(_) => "Dtype",
         PayloadValue::Struct { .. } => "Struct",
         PayloadValue::Variant { .. } => "Variant",
         PayloadValue::Pointer { .. } => "Pointer",
         PayloadValue::StoreToMem(_) => "StoreToMem",
         PayloadValue::Type(_) => "Type",
         PayloadValue::Trait(_) => "Trait",
-        PayloadValue::KgenString(_) => "KgenString",
-        PayloadValue::PopIntLiteral(_) => "PopIntLiteral",
-        PayloadValue::PopFloatLiteral(_) => "PopFloatLiteral",
-        PayloadValue::MlirAttr(_) => "MlirAttr",
-        PayloadValue::KgenTarget(_) => "KgenTarget",
         PayloadValue::PopArray { .. } => "PopArray",
         PayloadValue::Generator { .. } => "Generator",
         PayloadValue::FuncSymbol { .. } => "FuncSymbol",
@@ -179,7 +181,7 @@ const fn form_name(value: &PayloadValue) -> &'static str {
     }
 }
 
-const FORMS: usize = 22;
+const FORMS: usize = 12;
 
 fn stable_hash(ctx: &Context, attr: &AttrObj) -> u64 {
     let mut state = FxHasher::default();
@@ -233,7 +235,7 @@ fn equal_parameters_share_one_key() {
 fn cross_context_clone_reinterns() {
     let mut source = registered_context();
     let mut target = registered_context();
-    held(&target, PayloadValue::Str("pad".to_string()));
+    ParamKey::string_literal(&target, "pad");
     for sample in samples::params(&mut source) {
         let attr = sample.node.attribute(&source);
         let cloned = attr
@@ -437,33 +439,91 @@ fn a_dtype_and_a_length_read_back() {
     }
 }
 
-/// A literal's, a string's, and `None`'s constructor give the type the value
-/// has alone.
+/// A library literal is the struct of no field at the type that holds its number
+/// or its text, and the readers ask the type.
 #[test]
-fn a_literal_types_itself() {
+fn a_literal_is_read_from_its_type() {
     let ctx = &registered_context();
-    let text = || "text".to_string();
-    for (built, value) in [
+    let seven = IntLiteral::from(-7);
+    let half = FloatLiteral::from(2.5);
+    for (built, ty, literal) in [
         (
-            ParamKey::int_literal(ctx, IntLiteral::from(-7)),
-            PayloadValue::IntLiteral("-7".to_string()),
+            ParamKey::int_literal(ctx, &seven),
+            named_types::int_literal(ctx, &seven),
+            LiteralValue::Int(&seven),
         ),
         (
-            ParamKey::float_literal(ctx, FloatLiteral::from(2.5)),
-            PayloadValue::FloatLiteral("5/2".to_string()),
+            ParamKey::float_literal(ctx, &half),
+            named_types::float_literal(ctx, &half),
+            LiteralValue::Float(&half),
         ),
         (
-            ParamKey::string_literal(ctx, text()),
-            PayloadValue::Str(text()),
+            ParamKey::string_literal(ctx, "text"),
+            named_types::string_literal(ctx, "text"),
+            LiteralValue::String("text"),
         ),
-        (
-            ParamKey::kgen_string(ctx, text()),
-            PayloadValue::KgenString(text()),
-        ),
-        (ParamKey::none(ctx), PayloadValue::None),
     ] {
-        assert_eq!(Ok(built), value::nested(ctx, value));
+        assert_eq!(built.ty(ctx), ty);
+        assert_eq!(built.as_literal(ctx), Some(literal));
+        assert_eq!(value::literal_of_type(ctx, ty), Some(built));
+        assert_eq!(value::self_typed(ctx, built), Ok(built));
+        assert_eq!(nested_key(ctx, built), Some(built));
+        assert_eq!(
+            PayloadTyArg::constant(ctx, built),
+            Ok(PayloadTyArg::Val(built))
+        );
     }
+    let slot = named_types::int_literal(ctx, &seven);
+    let slot = domain::literal_slot(ctx, slot).expect("a literal's type").1;
+    assert_eq!(slot.as_pop_int(ctx), Some(&seven));
+    assert_eq!(slot.as_literal(ctx), None);
+    assert_eq!(value::literal_of_type(ctx, named_types::int(ctx)), None);
+}
+
+/// A text keeps to one class at `String` and at `!kgen.string`, and is its
+/// type's at a `StringLiteral`. Only a `String`'s is a literal's alone.
+#[test]
+fn a_text_moves_between_its_types() {
+    let ctx = &registered_context();
+    let literal = ParamKey::string_literal(ctx, "a");
+    let string = plain(ctx, LangItem::String.linked());
+    let owned = literal.retyped(ctx, string);
+    let storage = literal.retyped(ctx, StringType::get(ctx).into());
+    assert_eq!(storage, ParamKey::kgen_string(ctx, "a"));
+    for (held, as_string, as_kgen) in [
+        (literal, Some("a"), None),
+        (owned, Some("a"), None),
+        (storage, None, Some("a")),
+    ] {
+        assert_eq!(held.as_string(ctx), as_string);
+        assert_eq!(held.as_kgen_string(ctx), as_kgen);
+        assert_eq!(held.as_text(ctx), Some("a"));
+        assert_eq!(held.retyped(ctx, literal.ty(ctx)), literal);
+        assert_eq!(held.retyped(ctx, string), owned);
+    }
+    assert_eq!(value::self_typed(ctx, owned), Ok(literal));
+    assert_eq!(value::self_typed(ctx, storage), Ok(storage));
+}
+
+/// `None` at the library's `NoneType` is the struct of it, and itself at any
+/// other type.
+#[test]
+fn none_is_the_field_of_a_none_type() {
+    let ctx = &registered_context();
+    let none = ParamKey::none(ctx);
+    let ty = named_types::none_type(ctx);
+    let library = none.retyped(ctx, ty);
+    assert_eq!(library.ty(ctx), ty);
+    let Some(PayloadValue::Struct { fields, .. }) = library.value(ctx) else {
+        panic!("a struct");
+    };
+    assert_eq!(
+        fields.iter().map(|field| field.value).collect::<Vec<_>>(),
+        [none]
+    );
+    assert!(none.is_none(ctx) && library.is_none(ctx));
+    assert_eq!(none.retyped(ctx, named_types::int(ctx)), none);
+    assert!(!int(ctx, 0).is_none(ctx));
 }
 
 /// `def[T, n: Int = default where clause](T) thin -> result`, its parameters

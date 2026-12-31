@@ -14,6 +14,21 @@ to evolve under the `0.x` compatibility rules.
   (R3287). No behavior changes yet. The three slices R751 asked for are R3593
   to R3595.
 
+- A literal's number, a string, a dtype, `None`, a compilation target, and an untyped
+  MLIR attribute are each a constant attribute of a class of their own (R3793), under
+  upstream's names: `pop.int_literal`, `pop.float_literal`, `kgen.dtype_constant`,
+  `kgen.none`, `kgen.target`, and `kgen.deferred`. `mojito.string` stands in for MLIR's
+  typed string. An `IntLiteral`, a `FloatLiteral`, or a `StringLiteral` is a struct of
+  no field whose type holds its number or text, as upstream's is. No program's output
+  changes.
+
+  In the library, `PayloadValue` loses `IntLiteral`, `FloatLiteral`, `PopIntLiteral`,
+  `PopFloatLiteral`, `Str`, `KgenString`, `Dtype`, `None`, `KgenTarget`, and `MlirAttr`,
+  and `ParamKey::{as_literal, as_string, as_kgen_string, as_pop_int, as_pop_float,
+  as_dtype, as_deferred, is_none}` read them. `ParamKey::int_literal` and
+  `float_literal` take the number, not its text. The artifact format is 31.0 and the
+  package format is 413.
+
 - An `Int`, `UInt`, `Float64`, `Bool`, or `SIMD` constant is a `kgen.simd` attribute
   (R3849), upstream's `SIMDAttr`, where it was one of five kinds of compile-time value.
   Its verifier refuses a constant whose lanes are not its type's, which two zeros were:

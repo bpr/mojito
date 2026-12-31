@@ -16,7 +16,7 @@ use pliron::r#type::TypeHandle;
 use mojito_common::literal::{FloatLiteral, IntLiteral};
 use mojito_symbol::symbol::struct_template;
 
-use super::value::{PayloadCell, PayloadMemory, PayloadValue, float_literal, int_literal};
+use super::value::{LiteralValue, PayloadCell, PayloadMemory, PayloadValue, int_literal};
 use super::{ParamKey, PayloadBinder, PayloadNode, PayloadPackPredicate};
 use crate::kgen::param::attrs::UnknownAttr;
 use crate::kgen::pog::{
@@ -397,10 +397,6 @@ pub(super) fn digits_term(digits: &str) -> Term {
     int_literal(digits).map_or_else(|_| text(digits), Term::Int)
 }
 
-fn exact_term(spelling: &str) -> Term {
-    float_literal(spelling).map_or_else(|_| text(spelling), Term::Float)
-}
-
 /// What tells the constant `key` from another, its type aside.
 fn held_term(ctx: &Context, key: ParamKey) -> Term {
     let expression = key.expression(ctx);
@@ -410,19 +406,21 @@ fn held_term(ctx: &Context, key: ParamKey) -> Term {
     }
 }
 
+/// What tells a literal of the library's from another constant.
+pub(crate) fn literal_term(value: LiteralValue<'_>) -> Term {
+    match value {
+        LiteralValue::Int(value) => integer(value.clone(), 3),
+        LiteralValue::Float(value) => form(2, [Term::Float(value.clone())]),
+        LiteralValue::String(value) => form(5, [text(value)]),
+    }
+}
+
 pub(crate) fn value_term(ctx: &Context, value: &PayloadValue) -> Term {
     let nested = |key| held_term(ctx, key);
     let values = |values: &[ParamKey]| list(values, |value| nested(*value));
     match value {
-        PayloadValue::IntLiteral(digits) => {
-            parts([number(INTEGER), digits_term(digits), number(3)])
-        }
-        PayloadValue::FloatLiteral(value) => form(2, [exact_term(value)]),
-        PayloadValue::None => form(4, []),
-        PayloadValue::Str(value) => form(5, [text(value)]),
         PayloadValue::Tuple(held) => form(6, [values(held)]),
         PayloadValue::List(held) => form(7, [values(held)]),
-        PayloadValue::Dtype(dtype) => form(10, [number(dtype.0.code())]),
         PayloadValue::Struct { name, fields } => form(
             12,
             [
@@ -455,22 +453,6 @@ pub(crate) fn value_term(ctx: &Context, value: &PayloadValue) -> Term {
         PayloadValue::StoreToMem(referent) => form(15, [nested(*referent)]),
         PayloadValue::Type(handle) => form(16, [ty(*handle)]),
         PayloadValue::Trait(traits) => form(17, [names(traits)]),
-        PayloadValue::KgenString(value) => form(18, [text(value)]),
-        PayloadValue::PopIntLiteral(digits) => form(19, [digits_term(digits)]),
-        PayloadValue::PopFloatLiteral(value) => form(20, [exact_term(value)]),
-        PayloadValue::MlirAttr(value) => form(21, [text(value)]),
-        PayloadValue::KgenTarget(target) => form(
-            22,
-            [
-                text(&target.triple),
-                text(&target.stdlib_plugin),
-                text(&target.arch),
-                text(&target.features),
-                text(&target.data_layout),
-                number(target.index_bit_width),
-                number(target.simd_bit_width),
-            ],
-        ),
         PayloadValue::PopArray { element, elements } => form(23, [ty(*element), values(elements)]),
         PayloadValue::Generator { ty: held, body } => form(24, [param(*body), ty(*held)]),
         PayloadValue::FuncSymbol { symbol, arguments } => {

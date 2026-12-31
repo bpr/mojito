@@ -19,7 +19,6 @@ use mojito_symbol::symbol::struct_template;
 use crate::kgen::module::KgenModule;
 use crate::kgen::param::ParamKey;
 use crate::kgen::param::domain::{is_struct, known, spelled_type, vector};
-use crate::kgen::param::value::{PayloadValue, constant};
 use crate::kgen::types::{NoneType, ParamType};
 use crate::kgen::utils::{function, is_parametric};
 use crate::lit::structs::StructDeclOp;
@@ -137,7 +136,7 @@ fn zero(ctx: &Context, ty: TypeHandle) -> Option<ParamKey> {
         return Some(ParamKey::boolean(ctx, false));
     }
     if isa::<NoneType>(ctx, ty) {
-        return Some(constant(ctx, ty, PayloadValue::None));
+        return Some(ParamKey::none(ctx));
     }
     match known(ctx, &vector(ctx, ty)?)? {
         (Dtype::Int, 1) => Some(ParamKey::int(ctx, 0)),

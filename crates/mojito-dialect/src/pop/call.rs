@@ -40,7 +40,7 @@ use crate::hlcf::ops::new_op;
 use crate::kgen::constant::{Constant, ConstantAttr, constant_of, replace_constant};
 use crate::kgen::param::ParamKey;
 use crate::kgen::param::domain::{int_literal_slot, is_struct, known, spelled_type, vector};
-use crate::kgen::param::value::{PayloadValue, ScalarValue};
+use crate::kgen::param::value::ScalarValue;
 use crate::kgen::types::{NoneType, StringType, StructType};
 use crate::kgen::utils::is_parametric;
 use crate::lit::types as lit;
@@ -85,8 +85,7 @@ impl ExternalCallOp {
         args: Vec<Value>,
         results: Vec<TypeHandle>,
     ) -> Self {
-        let name = PayloadValue::KgenString(symbol.to_string());
-        let func = ParamKey::constant(ctx, StringType::get(ctx).into(), name);
+        let func = ParamKey::kgen_string(ctx, symbol);
         let op: Self = new_op(ctx, results, args, 0);
         let operation = op.get_operation();
         func.hold(
@@ -101,8 +100,8 @@ impl ExternalCallOp {
     pub fn callee(&self, ctx: &Context) -> Result<String> {
         let operation = self.get_operation().deref(ctx);
         let func = ParamKey::held(ctx, &operation.attributes, &ATTR_KEY_FUNC);
-        match func.and_then(|func| func.value(ctx)) {
-            Some(PayloadValue::KgenString(symbol)) => Ok(symbol.clone()),
+        match func.and_then(|func| func.as_kgen_string(ctx)) {
+            Some(symbol) => Ok(symbol.to_string()),
             _ => input_err_noloc!("a `pop.external_call` names its callee by a `!kgen.string`"),
         }
     }

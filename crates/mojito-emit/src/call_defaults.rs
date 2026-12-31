@@ -39,7 +39,6 @@ use mojito_dialect::kgen::types::{GeneratorType, TypeType};
 use mojito_dialect::lit::type_decl_info::TypeDeclInfo;
 use mojito_dialect::lit::types::StructType;
 use mojito_dialect::mojito::slot::referent;
-use mojito_dialect::named_types;
 use mojito_dialect::type_facts::{names_abstract_self, replace_abstract_self};
 use mojito_dialect::types::PayloadTyArg;
 use mojito_dialect::value::Const;
@@ -324,12 +323,12 @@ pub fn passed_bindings(
 /// type for a default that is no literal.
 pub fn literal_type(ctx: &Context, literal: ArgDefaultKey) -> TypeHandle {
     let ty = match literal.get(ctx) {
-        ArgDefaultPayload::Int(digits) => {
-            Some(AstType(named_types::int_literal_of(ctx, digits.clone())))
-        }
-        ArgDefaultPayload::Float(text) => {
-            Some(AstType(named_types::float_literal_of(ctx, text.clone())))
-        }
+        ArgDefaultPayload::Int(digits) => int_literal(digits)
+            .ok()
+            .map(|value| AstType::int_literal_of(ctx, &value)),
+        ArgDefaultPayload::Float(text) => float_literal(text)
+            .ok()
+            .map(|value| AstType::float_literal_of(ctx, &value)),
         ArgDefaultPayload::Bool(_) => Some(AstType::bool(ctx)),
         ArgDefaultPayload::String(text) => Some(AstType::string_literal_of(ctx, text)),
         ArgDefaultPayload::None => Some(AstType::none(ctx)),

@@ -31,9 +31,9 @@ struct Held[T: AnyType]:
 
 # A parameter's type and its converted default are the generator's.
 # CHECK-LABEL: kgen.generator {{.*}}mojito_symbol: builtin.string "f"
-# CHECK-SAME: Dtype(uint){{.*}} -> (kgen.none )>, <[Unspelled]
+# CHECK-SAME: kgen.dtype_constant <uint>{{.*}} -> (kgen.none )>, <[Unspelled]
 # CHECK-SAME: <[<"x", PosOrKw, NotVararg, Argument(Int("3"))>] {}>
-# CHECK-SAME: functionType: builtin.type builtin.function <(lit.ref <lit.struct <"SIMD" [{{.*}}Dtype(uint)
+# CHECK-SAME: functionType: builtin.type builtin.function <(lit.ref <lit.struct <"SIMD" [{{.*}}kgen.dtype_constant <uint>
 def f(x: UInt = 3):
     pass
 
@@ -169,7 +169,7 @@ struct Relay:
 # returns is a reference: the two flags of a function type. A raising one's
 # error slot is its last argument.
 # CHECK-LABEL: kgen.generator {{.*}}mojito_symbol: builtin.string "returns_a_value"
-# CHECK-SAME: builtin.function <() -> (lit.struct <"SIMD" [{{.*}}Dtype(int){{.*}}]>)>, <[], <false, false>,
+# CHECK-SAME: builtin.function <() -> (lit.struct <"SIMD" [{{.*}}kgen.dtype_constant <int>{{.*}}]>)>, <[], <false, false>,
 def returns_a_value() -> Int:
     return 1
 
@@ -188,7 +188,7 @@ def raises_an_error() raises:
 
 
 # CHECK-LABEL: kgen.generator {{.*}}mojito_symbol: builtin.string "Lender.get"
-# CHECK-SAME: kgen.func <builtin.function <(lit.ref <kgen.param <SelfType>, kgen.param_decl_ref <"Lender.get", 1, "$self_is_origin"> : {{.*}}) -> (lit.ref <lit.struct <"SIMD" [{{.*}}Dtype(int){{.*}}]>, lit.origin_field <kgen.param_decl_ref <"Lender.get", 1, "$self_is_origin"> : {{.*}}, "value"> : {{.*}})>, <[Ref], <false, true>,
+# CHECK-SAME: kgen.func <builtin.function <(lit.ref <kgen.param <SelfType>, kgen.param_decl_ref <"Lender.get", 1, "$self_is_origin"> : {{.*}}) -> (lit.ref <lit.struct <"SIMD" [{{.*}}kgen.dtype_constant <int>{{.*}}]>, lit.origin_field <kgen.param_decl_ref <"Lender.get", 1, "$self_is_origin"> : {{.*}}, "value"> : {{.*}})>, <[Ref], <false, true>,
 struct Lender:
     var value: Int
 

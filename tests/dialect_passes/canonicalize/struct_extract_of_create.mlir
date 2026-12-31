@@ -48,8 +48,8 @@ builtin.module @main
         r28_v1 = pop.stack_allocation () [] [count: builtin.integer <1: i64>, markedLifetimes: builtin.unit ]: <() -> (kgen.pointer <kgen.simd <Known(1), Known(int)>, Known(0)>)> !1;
         pop.stack_alloc_lifetime_start (r28_v1) [] []: <(kgen.pointer <kgen.simd <Known(1), Known(int)>, Known(0)>) -> ()>;
         pop.store (r27_v0, r28_v1) [] []: <(kgen.simd <Known(1), Known(int)>, kgen.pointer <kgen.simd <Known(1), Known(int)>, Known(0)>) -> ()>;
-        r1_v2 = kgen.param_constant () [] [value: mojito.param <lit.struct <"IntLiteral" [Val(mojito.param <pop.int_literal  | Constant(PopIntLiteral("3"))>)]> | Constant(IntLiteral("3"))>]: <() -> (lit.struct <"IntLiteral" [Val(mojito.param <pop.int_literal  | Constant(PopIntLiteral("3"))>)]>)> !2;
-        r2_v3 = mojito.literal_materialize (r1_v2) [] []: <(lit.struct <"IntLiteral" [Val(mojito.param <pop.int_literal  | Constant(PopIntLiteral("3"))>)]>) -> (kgen.simd <Known(1), Known(int)>)> !3;
+        r1_v2 = kgen.param_constant () [] [value: mojito.param <lit.struct <"IntLiteral" [Val(pop.int_literal <3>)]> | Constant(Struct<"IntLiteral" []>)>]: <() -> (lit.struct <"IntLiteral" [Val(pop.int_literal <3>)]>)> !2;
+        r2_v3 = mojito.literal_materialize (r1_v2) [] []: <(lit.struct <"IntLiteral" [Val(pop.int_literal <3>)]>) -> (kgen.simd <Known(1), Known(int)>)> !3;
         r0_v4 = pop.load (r28_v1) [] []: <(kgen.pointer <kgen.simd <Known(1), Known(int)>, Known(0)>) -> (kgen.simd <Known(1), Known(int)>)> !4;
         r22_v5, r23_v6 = hlcf.loop () [] [label: builtin.string "inlined_cf_scope"]: <() -> (kgen.simd <Known(1), Known(int)>, kgen.simd <Known(1), Known(int)>)>
         {
@@ -59,11 +59,11 @@ builtin.module @main
         r3_v7 = kgen.struct_create (r22_v5, r23_v6) [] []: <(kgen.simd <Known(1), Known(int)>, kgen.simd <Known(1), Known(int)>) -> (lit.struct <"Q" []>)> !6;
         r20_v8 = mojito.field_get (r3_v7) [] [field: builtin.string "a"]: <(lit.struct <"Q" []>) -> (kgen.simd <Known(1), Known(int)>)> !7;
         r21_v9 = mojito.field_get (r3_v7) [] [field: builtin.string "b"]: <(lit.struct <"Q" []>) -> (kgen.simd <Known(1), Known(int)>)> !8;
-        r5_v10 = kgen.param_constant () [] [value: mojito.param <lit.struct <"IntLiteral" [Val(mojito.param <pop.int_literal  | Constant(PopIntLiteral("1"))>)]> | Constant(IntLiteral("1"))>]: <() -> (lit.struct <"IntLiteral" [Val(mojito.param <pop.int_literal  | Constant(PopIntLiteral("1"))>)]>)> !9;
-        r6_v11 = mojito.literal_materialize (r5_v10) [] []: <(lit.struct <"IntLiteral" [Val(mojito.param <pop.int_literal  | Constant(PopIntLiteral("1"))>)]>) -> (kgen.simd <Known(1), Known(int)>)> !10;
+        r5_v10 = kgen.param_constant () [] [value: mojito.param <lit.struct <"IntLiteral" [Val(pop.int_literal <1>)]> | Constant(Struct<"IntLiteral" []>)>]: <() -> (lit.struct <"IntLiteral" [Val(pop.int_literal <1>)]>)> !9;
+        r6_v11 = mojito.literal_materialize (r5_v10) [] []: <(lit.struct <"IntLiteral" [Val(pop.int_literal <1>)]>) -> (kgen.simd <Known(1), Known(int)>)> !10;
         r7_v12 = pop.add (r21_v9, r6_v11) [] []: <(kgen.simd <Known(1), Known(int)>, kgen.simd <Known(1), Known(int)>) -> (kgen.simd <Known(1), Known(int)>)> !11;
-        r10_v13 = kgen.param_constant () [] [value: mojito.param <lit.struct <"IntLiteral" [Val(mojito.param <pop.int_literal  | Constant(PopIntLiteral("100"))>)]> | Constant(IntLiteral("100"))>]: <() -> (lit.struct <"IntLiteral" [Val(mojito.param <pop.int_literal  | Constant(PopIntLiteral("100"))>)]>)> !12;
-        r11_v14 = mojito.literal_materialize (r10_v13) [] []: <(lit.struct <"IntLiteral" [Val(mojito.param <pop.int_literal  | Constant(PopIntLiteral("100"))>)]>) -> (kgen.simd <Known(1), Known(int)>)> !13;
+        r10_v13 = kgen.param_constant () [] [value: mojito.param <lit.struct <"IntLiteral" [Val(pop.int_literal <100>)]> | Constant(Struct<"IntLiteral" []>)>]: <() -> (lit.struct <"IntLiteral" [Val(pop.int_literal <100>)]>)> !12;
+        r11_v14 = mojito.literal_materialize (r10_v13) [] []: <(lit.struct <"IntLiteral" [Val(pop.int_literal <100>)]>) -> (kgen.simd <Known(1), Known(int)>)> !13;
         r12_v15 = pop.mul (r20_v8, r11_v14) [] []: <(kgen.simd <Known(1), Known(int)>, kgen.simd <Known(1), Known(int)>) -> (kgen.simd <Known(1), Known(int)>)> !14;
         r14_v16 = pop.add (r12_v15, r7_v12) [] []: <(kgen.simd <Known(1), Known(int)>, kgen.simd <Known(1), Known(int)>) -> (kgen.simd <Known(1), Known(int)>)> !15;
         hlcf.return r14_v16

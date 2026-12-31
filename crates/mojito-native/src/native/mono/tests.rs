@@ -36,7 +36,7 @@ use mojito_dialect::lit::types::{
 use mojito_dialect::mojito::RuntimePackType;
 use mojito_dialect::mojito::lifecycle::PointerDestroyOp;
 use mojito_dialect::mojito::slot::{peeled, referent};
-use mojito_dialect::named_types::{bool, float64, int, string_literal_of, uint};
+use mojito_dialect::named_types::{bool, float64, int, string_literal, uint};
 use mojito_dialect::pliron::builtin::ops::ModuleOp;
 use mojito_dialect::pliron::context::Ptr;
 use mojito_dialect::pliron::location::Location;
@@ -276,10 +276,10 @@ impl Program {
             .collect()
     }
 
-    fn holds_constant(&self, name: &str, constant: &PayloadValue) -> bool {
+    fn holds_string(&self, name: &str, text: &str) -> bool {
         self.constants(name)
             .iter()
-            .any(|(known, _)| known.value(&self.ctx) == Some(constant))
+            .any(|(known, _)| known.as_string(&self.ctx) == Some(text))
     }
 
     fn holds_scalar(&self, name: &str, scalar: ScalarValue) -> bool {
@@ -1365,7 +1365,7 @@ fn trivial_value_and_pack_clauses_are_decided() {
     }));
     assert!(decide(ConstraintPayload::Eq(
         PayloadOperand::PackLength(vec![held_pack()]),
-        PayloadOperand::Value(held_value(ctx, PayloadValue::IntLiteral("2".to_string()))),
+        PayloadOperand::Value(ParamKey::int_literal(ctx, &2_i64.into())),
     )));
     // The variadic `Tuple` template answers by its elements.
     let tuple = |element: &str| ConstraintPayload::Trivial {
@@ -1603,15 +1603,14 @@ fn comptime_branch_selection_keeps_the_taken_arm() {
             .compile_source(source, Path::new("mono_test.mojo"))
             .expect("compile the region")
     };
-    let printed = PayloadValue::Str("else".to_string());
     let template = Program::generators(&compiled());
     assert_eq!(template.ops::<ComptimeIfOp>("f").len(), 1);
-    assert!(template.holds_constant("f", &printed));
+    assert!(template.holds_string("f", "else"));
     let specialized = elaborated(&compiled(), "main").expect("specialize the region");
     let instance = specialized.instance("f");
     assert_eq!(specialized.ops::<ComptimeIfOp>(&instance).len(), 0);
     assert!(
-        !specialized.holds_constant(&instance, &printed),
+        !specialized.holds_string(&instance, "else"),
         "the untaken arm is gone"
     );
     assert_eq!(
@@ -1902,7 +1901,7 @@ def main():
                 if let [first, second] = elements.as_slice()
                     && let ctx = &specialized.ctx
                     && first.as_scalar(ctx) == Some(ScalarValue::Int(1))
-                    && matches!(second.value(ctx), Some(PayloadValue::Str(text)) if text == "a") =>
+                    && second.as_string(ctx) == Some("a") =>
             {
                 Some(*value)
             }
@@ -2751,7 +2750,7 @@ fn a_string_literal_tables_its_members_in_its_text_s_instance() {
     let specialized = specialized_main(source);
     let mut instances = HashSet::new();
     for text in ["hi", "a(b", "a)b"] {
-        let ty = string_literal_of(&specialized.ctx, text.to_string());
+        let ty = string_literal(&specialized.ctx, text);
         let name = mojito_dialect::mangling::member_table_name(&specialized.ctx, ty)
             .expect("a known text names one");
         // The field-less receiver is an unused argument, so each call names

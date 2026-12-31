@@ -17,6 +17,7 @@ use mojito_dialect::kgen::constraint::map_operands;
 use mojito_dialect::kgen::declared_params::{is_spread, named_in, type_arguments};
 use mojito_dialect::kgen::param::attrs::{ParamDeclRefAttr, ParamListGetAttr, ParamListSizeAttr};
 use mojito_dialect::kgen::param::boolean::{self, bool_constant, read_binder, reads_binder, truth};
+use mojito_dialect::kgen::param::constants::{DTypeConstantAttr, DeferredAttr, TargetParamAttr};
 use mojito_dialect::kgen::param::conversion::{constant_as, materialized};
 use mojito_dialect::kgen::param::domain::{
     BoolDomain, is_type, is_type_list, spellable_type, spelled, spelled_type, value_type,
@@ -29,7 +30,9 @@ use mojito_dialect::kgen::param::struct_value::{apply, struct_value};
 use mojito_dialect::kgen::param::target::{KgenTarget, current_target};
 use mojito_dialect::kgen::param::type_attrs::{BindParamsAttr, GetWitnessAttr};
 use mojito_dialect::kgen::param::type_value::{as_type, open_type, reflection_of, resolve};
-use mojito_dialect::kgen::param::value::{PayloadTarget, constant_of, nested_key, self_typed};
+use mojito_dialect::kgen::param::value::{
+    constant_of, float_literal, int_literal, nested_key, self_typed,
+};
 use mojito_dialect::kgen::param::{self, PayloadBinder, list, operator, proposition};
 use mojito_dialect::kgen::parameter_evaluator::ParameterEvaluator;
 use mojito_dialect::kgen::pog::{ArgDefaultPayload, DeclExtra, PogDefault};
@@ -1018,7 +1021,7 @@ pub(super) fn raw_list_runtime_read(ctx: &Context, list: TypeHandle) -> TypeErro
 /// The constant the attribute `` __mlir_attr.`text` `` spells, of its type.
 ///
 /// An untyped attribute is upstream's `!kgen.deferred` constant
-/// ([`PayloadValue::MlirAttr`]); a `#pop.fmf<…>` one must spell a fast-math
+/// ([`DeferredAttr`]); a `#pop.fmf<…>` one must spell a fast-math
 /// flag, as the pin's attribute parser rejects any other where it is
 /// written. A typed one, whose type follows a colon outside
 /// the attribute's brackets, is a constant of that type: a
@@ -1028,7 +1031,7 @@ pub(super) fn raw_list_runtime_read(ctx: &Context, list: TypeHandle) -> TypeErro
 /// `` `#pop.array<i, …> : !pop.array<n, index>` `` array of `n` indices,
 /// a typed [`PayloadValue::PopArray`], and a
 /// `` `#kgen.dtype.constant<si64> : !kgen.dtype` `` dtype constant, a
-/// [`PayloadValue::Dtype`]. Any other typed attribute is outside the subset.
+/// [`DTypeConstantAttr`]. Any other typed attribute is outside the subset.
 fn mlir_attribute(ctx: &Context, text: &str) -> Result<ParamKey, TypeError> {
     let mut depth = 0_usize;
     let colon = text.char_indices().find_map(|(at, c)| {
@@ -1050,12 +1053,7 @@ fn mlir_attribute(ctx: &Context, text: &str) -> Result<ParamKey, TypeError> {
                     .to_string(),
             });
         }
-        let value = PayloadValue::MlirAttr(text.to_string());
-        return Ok(ParamKey::constant(
-            ctx,
-            DeferredType::get(ctx).into(),
-            value,
-        ));
+        return Ok(DeferredAttr::get(ctx, text));
     };
     let (body, ty) = (text[..colon].trim(), text[colon + 1..].trim());
     if let Some(array) = index_array_attribute(ctx, body, ty) {
@@ -1894,7 +1892,7 @@ impl Checker<'_> {
                 .map(truth),
             // `Int.__bool__` is `x != 0`.
             _ if integer && let Some(value) = structural() => {
-                let zero = ParamKey::int_literal(self.ctx, "0");
+                let zero = ParamKey::int_literal(self.ctx, &0_i64.into());
                 Some(CompiledCondition {
                     value: operator::infix(self.ctx, InfixOp::Ne, value, zero)
                         .map_err(param_error)?,
@@ -2728,8 +2726,7 @@ impl Checker<'_> {
         let found = self.value_type(compiled)?;
         // A compile-time string is the `String` it materializes to.
         if self.converts_by_origins(found, ty)
-            || ty.is_nominal_string(self.ctx)
-                && matches!(compiled.value(self.ctx), Some(PayloadValue::Str(_)))
+            || ty.is_nominal_string(self.ctx) && compiled.as_string(self.ctx).is_some()
         {
             return None;
         }
@@ -7077,8 +7074,12 @@ impl ListedDefault {
     /// compile-time call applies.
     fn declared(ctx: &Context, default: ArgDefaultKey) -> Option<Self> {
         Some(Self::Declared(match default.get(ctx).unconverted(ctx) {
-            ArgDefaultPayload::Int(digits) => ParamKey::int_literal(ctx, digits),
-            ArgDefaultPayload::Float(text) => ParamKey::float_literal(ctx, text),
+            ArgDefaultPayload::Int(digits) => {
+                ParamKey::int_literal(ctx, &int_literal(digits).ok()?)
+            }
+            ArgDefaultPayload::Float(text) => {
+                ParamKey::float_literal(ctx, &float_literal(text).ok()?)
+            }
             ArgDefaultPayload::Bool(value) => ParamKey::boolean(ctx, *value),
             ArgDefaultPayload::String(value) => ParamKey::string_literal(ctx, value),
             ArgDefaultPayload::None => ParamKey::none(ctx),
@@ -7453,12 +7454,8 @@ fn names_place(ctx: &Context, origin: ParamKey) -> bool {
 /// Whether `value` is a scalar or a string attribute.
 fn is_scalar_attribute(ctx: &Context, value: ParamKey) -> bool {
     value.as_scalar(ctx).is_some()
-        || matches!(
-            value.value(ctx),
-            Some(
-                PayloadValue::IntLiteral(_) | PayloadValue::FloatLiteral(_) | PayloadValue::Str(_)
-            )
-        )
+        || value.as_literal(ctx).is_some()
+        || value.as_string(ctx).is_some()
 }
 
 /// The predicate name a bracket application spells (`IsTriviallyCopyable`
@@ -7673,10 +7670,7 @@ fn dtype_attribute(ctx: &Context, body: &str, ty: &str) -> Option<Result<ParamKe
     }
     Some(
         mojito_ast::ast::Dtype::from_kgen_mnemonic(mnemonic)
-            .map(|dtype| {
-                let value = PayloadValue::Dtype(PayloadDtype(dtype));
-                ParamKey::constant(ctx, DTypeType::get(ctx).into(), value)
-            })
+            .map(|dtype| DTypeConstantAttr::get(ctx, dtype))
             .ok_or_else(|| TypeError::Unsupported(format!("unknown DType mnemonic `{mnemonic}`"))),
     )
 }
@@ -7690,8 +7684,7 @@ fn typed_mlir_attribute(ctx: &Context, body: &str, ty: &str) -> Option<ParamKey>
             .strip_prefix("#kgen.target<")?
             .strip_suffix('>')
             .and_then(KgenTarget::parse)?;
-        let value = PayloadValue::KgenTarget(PayloadTarget::import(&target));
-        return Some(ParamKey::constant(ctx, TargetType::get(ctx).into(), value));
+        return Some(TargetParamAttr::get(ctx, &target));
     }
     let storage = AstType::mlir_named(ctx, ty)?;
     let slots = storage.storage_slots(ctx)?;

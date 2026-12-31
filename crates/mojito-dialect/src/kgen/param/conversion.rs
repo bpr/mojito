@@ -23,12 +23,11 @@ use super::value::{
 };
 use super::{ParamKey, order};
 use crate::kgen::types::{
-    DTypeType, DeferredType, GeneratorType, NoneType, ParamListType, StringType,
-    StructType as LiteralStructType, TargetType,
+    DTypeType, GeneratorType, NoneType, ParamListType, StructType as LiteralStructType,
 };
 use crate::lit::types::{MetaType, StructType, TraitType};
 use crate::mojito::{ComptimeListType, IndexType};
-use crate::pop::types::{ArrayType, FloatLiteralType, IntLiteralType};
+use crate::pop::types::ArrayType;
 use crate::types::{PayloadTyArg, dyn_cast, isa};
 
 /// The constant `value` is where the type `ty` is declared, its literals
@@ -69,7 +68,7 @@ pub fn constant_as(ctx: &Context, value: ParamKey, ty: TypeHandle) -> Result<Par
         || matches!(
             value.value(ctx),
             Some(PayloadValue::Struct { .. } | PayloadValue::Trait(_))
-        );
+        ) && value.as_literal(ctx).is_none();
     let value = self_typed(ctx, value)?;
     Ok(if named {
         value.retyped(ctx, value_type(ctx, ty))
@@ -142,33 +141,31 @@ pub fn materialized(ctx: &Context, value: ParamKey, ty: TypeHandle) -> Option<Pa
             || dtype == Dtype::UInt8 && is_byte(ctx, ty);
         return holds.then(|| ParamKey::vector(ctx, dtype, &lanes));
     }
-    let holds = match value.value(ctx)? {
-        Value::IntLiteral(_) | Value::FloatLiteral(_) => {
-            let own = if matches!(value.value(ctx), Some(Value::IntLiteral(_))) {
-                LiteralKind::Int
-            } else {
-                LiteralKind::Float
-            };
-            if literal != Some(own) {
-                let (dtype, _) = vector.filter(|(_, width)| *width == 1)?;
-                return cast_lanes(ctx, value, dtype, 1);
-            }
-            true
+    if value.as_string(ctx).is_some() {
+        let holds = literal == Some(LiteralKind::String) || is_string(ctx, ty);
+        return holds.then(|| nested_key(ctx, value)).flatten();
+    }
+    if let Some((own, _)) = literal_slot(ctx, value.ty(ctx)).filter(|_| value.is_constant(ctx)) {
+        if literal == Some(own) {
+            return Some(value);
         }
-        Value::None => isa::<NoneType>(ctx, ty) || is_struct(ctx, ty, LangItem::NoneType),
-        Value::Str(_) => literal == Some(LiteralKind::String) || is_string(ctx, ty),
-        Value::Dtype(_) => isa::<DTypeType>(ctx, ty),
+        let (dtype, _) = vector.filter(|(_, width)| *width == 1)?;
+        return cast_lanes(ctx, value, dtype, 1);
+    }
+    if value.is_none(ctx) {
+        let holds = isa::<NoneType>(ctx, ty) || is_struct(ctx, ty, LangItem::NoneType);
+        return holds.then(|| ParamKey::none(ctx));
+    }
+    if value.value(ctx).is_none() && value.is_constant(ctx) {
+        return (value.ty(ctx) == value_type(ctx, ty)).then_some(value);
+    }
+    let holds = match value.value(ctx)? {
         Value::Struct { name, .. } => dyn_cast::<StructType>(ctx, ty)
             .is_some_and(|target| struct_template(name) == struct_template(&target.symbol)),
         Value::Trait(_) => {
             dyn_cast::<MetaType>(ctx, ty).is_some_and(|meta| isa::<TraitType>(ctx, meta.0))
         }
         Value::Type(_) => isa::<TraitType>(ctx, ty),
-        Value::KgenString(_) => isa::<StringType>(ctx, ty),
-        Value::PopIntLiteral(_) => isa::<IntLiteralType>(ctx, ty),
-        Value::PopFloatLiteral(_) => isa::<FloatLiteralType>(ctx, ty),
-        Value::MlirAttr(_) => isa::<DeferredType>(ctx, ty),
-        Value::KgenTarget(_) => isa::<TargetType>(ctx, ty),
         held @ Value::PopArray { .. } => {
             isa::<ArrayType>(ctx, ty)
                 && type_of(ctx, held).is_ok_and(|own| order::same_type(ctx, own, ty))

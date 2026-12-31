@@ -16,6 +16,7 @@ use mojito_common::literal::IntLiteral;
 use mojito_symbol::symbol::{is_stdlib_string_struct, struct_template};
 
 use super::ParamKey;
+use super::constants::DTypeConstantAttr;
 use super::error::ParamError;
 use super::value::{PayloadValue, PayloadValueField, ScalarValue, constant};
 use crate::display::{ParameterType, laneless_simd_message, source};
@@ -174,13 +175,11 @@ pub fn literal_slot(ctx: &Context, ty: TypeHandle) -> Option<(LiteralKind, Param
     ]
     .into_iter()
     .find_map(|(item, kind)| (applied.symbol == item.linked()).then_some(kind))?;
-    let literal = match (kind, slot.value(ctx)) {
-        (LiteralKind::String, Some(value)) => matches!(value, PayloadValue::KgenString(_)),
-        (LiteralKind::Int, Some(value)) => matches!(value, PayloadValue::PopIntLiteral(_)),
-        (LiteralKind::Float, Some(value)) => matches!(value, PayloadValue::PopFloatLiteral(_)),
-        (LiteralKind::String, None) => isa::<StringType>(ctx, slot.ty(ctx)),
-        (LiteralKind::Int, None) => isa::<IntLiteralType>(ctx, slot.ty(ctx)),
-        (LiteralKind::Float, None) => isa::<FloatLiteralType>(ctx, slot.ty(ctx)),
+    let ty = slot.ty(ctx);
+    let literal = match kind {
+        LiteralKind::String => isa::<StringType>(ctx, ty),
+        LiteralKind::Int => isa::<IntLiteralType>(ctx, ty),
+        LiteralKind::Float => isa::<FloatLiteralType>(ctx, ty),
     };
     literal.then_some((kind, *slot))
 }
@@ -263,22 +262,14 @@ pub fn known_dtype(ctx: &Context, vector: &SimdType) -> Option<Dtype> {
 
 /// The dtype a closed `DType` value is.
 pub fn dtype_value(ctx: &Context, value: ParamKey) -> Option<Dtype> {
-    match struct_field(ctx, value, LangItem::DType)?.value(ctx)? {
-        PayloadValue::Dtype(dtype) => Some(dtype.0),
-        _ => None,
-    }
+    struct_field(ctx, value, LangItem::DType)?.as_dtype(ctx)
 }
 
 /// The `DType` value `dtype` is, whose one field is upstream's
 /// `#kgen.dtype.constant`.
 pub fn dtype_constant(ctx: &Context, dtype: Dtype) -> ParamKey {
-    let field = PayloadValue::Dtype(PayloadDtype(dtype));
-    struct_of(
-        ctx,
-        LangItem::DType,
-        MLIR_VALUE_FIELD,
-        constant(ctx, DTypeType::get(ctx).into(), field),
-    )
+    let field = DTypeConstantAttr::get(ctx, dtype);
+    struct_of(ctx, LangItem::DType, MLIR_VALUE_FIELD, field)
 }
 
 /// The dtype of a vector or storage in `ty`, itself or nested, that no lane

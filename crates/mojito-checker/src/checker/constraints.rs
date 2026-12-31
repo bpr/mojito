@@ -5,6 +5,7 @@
 
 use super::scopes::ScopeValue;
 use mojito_dialect::display::Held;
+use mojito_dialect::kgen::param::constants::{DeferredAttr, TargetParamAttr};
 use mojito_dialect::lit::attrs::{LITStructAttr, StructExtractAttr};
 
 #[allow(clippy::wildcard_imports, reason = "page of one split module")]
@@ -37,8 +38,8 @@ use mojito_dialect::kgen::param::type_value::{
     ReflectionQuery, as_type, open_type, resolve, type_member, type_shape,
 };
 use mojito_dialect::kgen::param::value::{
-    PayloadValueField, ScalarValue, constant_of, float_literal, int_literal, is_symbolic, nested,
-    nested_key, origin_value,
+    LiteralValue, PayloadValueField, ScalarValue, constant_of, is_symbolic, nested, nested_key,
+    origin_value,
 };
 use mojito_dialect::kgen::param::{
     PayloadBinder, PayloadNode, PayloadPackPredicate, PayloadSlot, list, operator, proposition,
@@ -98,15 +99,12 @@ pub(super) fn type_parameter_handle(
 /// a body reads it: a closed parameter argument, a string, an untyped
 /// MLIR attribute, or a target attribute.
 pub(super) fn is_module_constant_attribute(ctx: &Context, key: ParamKey) -> bool {
-    let Some(value) = key.value(ctx) else {
-        return key.is_constant(ctx);
-    };
-    value.is_closed_data(ctx)
-        || matches!(
-            value,
-            PayloadValue::Str(_) | PayloadValue::MlirAttr(_) | PayloadValue::KgenTarget(_)
-        )
-        || (matches!(value, PayloadValue::FuncSymbol { .. }) && !is_symbolic(ctx, key, false))
+    key.is_closed_data(ctx)
+        || key.as_string(ctx).is_some()
+        || key.isa::<DeferredAttr>(ctx)
+        || key.isa::<TargetParamAttr>(ctx)
+        || (matches!(key.value(ctx), Some(PayloadValue::FuncSymbol { .. }))
+            && !is_symbolic(ctx, key, false))
 }
 
 /// The truth `Bool(value)` gives a closed compile-time scalar or string:
@@ -120,12 +118,14 @@ pub(super) fn ct_truth(ctx: &Context, value: ParamKey) -> Option<bool> {
             ScalarValue::Float(value) => value != 0.0,
         });
     }
-    Some(match value.value(ctx)? {
-        PayloadValue::IntLiteral(digits) => !int_literal(digits).ok()?.is_zero(),
-        PayloadValue::FloatLiteral(text) => !float_literal(text).ok()?.is_zero(),
-        PayloadValue::Str(value) => !value.is_empty(),
-        _ => return None,
-    })
+    if let Some(text) = value.as_string(ctx) {
+        return Some(!text.is_empty());
+    }
+    match value.as_literal(ctx)? {
+        LiteralValue::Int(value) => Some(!value.is_zero()),
+        LiteralValue::Float(value) => Some(!value.is_zero()),
+        LiteralValue::String(_) => None,
+    }
 }
 
 /// The literal conversion a whitespace-free bracketed attribute spells,
@@ -205,8 +205,8 @@ impl Checker<'_> {
             self.module_values.insert(name.clone(), vector.into());
             return;
         }
-        let literal = match closed.and_then(|closed| closed.value(self.ctx)) {
-            Some(PayloadValue::IntLiteral(digits)) => int_literal(digits).ok(),
+        let literal = match closed.and_then(|closed| closed.as_literal(self.ctx)) {
+            Some(LiteralValue::Int(value)) => Some(value.clone()),
             _ => None,
         };
         if let Some(literal) = literal {
@@ -768,8 +768,7 @@ impl Checker<'_> {
             || target.isa::<ParamListType>(self.ctx)
             || self.converts_by_origins(actual, target)
             || actual.generator_converts(self.ctx, target)
-            || target.is_nominal_string(self.ctx)
-                && matches!(value.value(self.ctx), Some(PayloadValue::Str(_)));
+            || target.is_nominal_string(self.ctx) && value.as_string(self.ctx).is_some();
         if !accepted {
             return Err(TypeError::TypeMismatch {
                 expected: target.display(self.printer()).to_string(),
@@ -782,8 +781,8 @@ impl Checker<'_> {
         // their host form.
         let sized_scalar = !target.is_int(self.ctx) && !target.is_uint(self.ctx);
         let literal = matches!(
-            value.value(self.ctx),
-            Some(PayloadValue::IntLiteral(_) | PayloadValue::FloatLiteral(_))
+            value.as_literal(self.ctx),
+            Some(LiteralValue::Int(_) | LiteralValue::Float(_))
         );
         Ok(target
             .scalar_simd_dtype(self.ctx)
@@ -2638,7 +2637,7 @@ impl Checker<'_> {
                 _ => boolean::not(self.ctx, built).map_err(param_error),
             };
         }
-        let minus_one = ParamKey::int_literal(self.ctx, "-1");
+        let minus_one = ParamKey::int_literal(self.ctx, &(-1_i64).into());
         operator::infix(self.ctx, InfixOp::BitXor, built, minus_one).map_err(param_error)
     }
 
@@ -3927,8 +3926,8 @@ impl Checker<'_> {
                             })?;
                     // The index binds `__getitem_param__[idx: Int]`'s
                     // parameter, so a literal is materialized as `Int`.
-                    let index = match index.value(self.ctx) {
-                        Some(PayloadValue::IntLiteral(_)) => {
+                    let index = match index.as_literal(self.ctx) {
+                        Some(LiteralValue::Int(_)) => {
                             materialized(self.ctx, index, AstType::int(self.ctx).0).unwrap_or(index)
                         }
                         _ => index,
@@ -5206,7 +5205,7 @@ impl Checker<'_> {
                 if let (PayloadOperand::Value(a), PayloadOperand::Value(b)) = (&left, &right)
                     && [a, b]
                         .iter()
-                        .any(|key| matches!(key.value(self.ctx), Some(PayloadValue::KgenString(_))))
+                        .any(|key| key.as_kgen_string(self.ctx).is_some())
                 {
                     scalar::fold_infix(self.ctx, *op, *a, *b).map_err(param_error)?;
                 }

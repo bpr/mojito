@@ -26,7 +26,6 @@ use crate::kgen::constant::{Constant, ParamConstantOp};
 use crate::kgen::declared_params::DeclaredParams;
 use crate::kgen::module::KgenModule;
 use crate::kgen::param::ParamKey;
-use crate::kgen::param::value::PayloadValue;
 use crate::kgen::pog::{OptionalNumber, OptionalType};
 use crate::kgen::types::{GeneratorType, NoneType, PointerType};
 use crate::mojito::call::CallAttr;
@@ -95,7 +94,7 @@ pub fn construct_display(
         .collect();
     let list = writer.list(ctx, references, element, owned)?;
     let none = NoneType::get(ctx).into();
-    let value = ParamKey::constant(ctx, none, PayloadValue::None);
+    let value = ParamKey::none(ctx);
     let none = writer.constant(ctx, value.into(), none);
     let none_type = named_types::none_type(ctx);
     let marker = writer.call(

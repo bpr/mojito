@@ -161,7 +161,7 @@ fn a_reflection_over_a_parameter_is_open() {
         ask(named, PayloadValue::Type(open)),
         type_value::type_expr(ctx, open)
     );
-    let names = PayloadValue::Tuple(nested(ctx, [PayloadValue::Str("x".to_string())]));
+    let names = PayloadValue::Tuple(vec![ParamKey::string_literal(ctx, "x")]);
     let names = ask(ReflectionQuery::FieldNames, names);
     assert_eq!(names.ty(ctx), list_type(ctx, StringType::get(ctx).into()));
 }
@@ -199,9 +199,10 @@ fn type_members_are_answered() {
     let keys = asked(ctx);
     let ctx = &*ctx;
     let mut text = String::new();
-    let literal = PayloadValue::IntLiteral("7".to_string());
-    for literal in [literal, PayloadValue::Str("a".to_string())] {
-        let value = held(ctx, literal);
+    for value in [
+        ParamKey::int_literal(ctx, &7_i64.into()),
+        ParamKey::string_literal(ctx, "a"),
+    ] {
         let context = QueryEvaluationContext {
             type_member: Some(&|_| Ok(Some(value))),
             ..QueryEvaluationContext::default()
@@ -215,7 +216,7 @@ fn type_members_are_answered() {
     let string = plain(ctx, LangItem::String.linked());
     let subject = type_value::type_expr(ctx, named_types::int(ctx));
     let member = type_value::type_member(ctx, subject, ("Tr", "NAME"), string);
-    let value = held(ctx, PayloadValue::Str("a".to_string()));
+    let value = ParamKey::string_literal(ctx, "a");
     let context = QueryEvaluationContext {
         type_member: Some(&|_| Ok(Some(value))),
         ..QueryEvaluationContext::default()

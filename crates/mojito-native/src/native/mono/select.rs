@@ -43,11 +43,9 @@ impl Specializer<'_> {
 /// `!kgen.string`'s, or, as upstream's `data_to_str` reads the message's
 /// `StringSpan`, the bytes a view addresses.
 fn message_text(ctx: &Context, value: ParamKey) -> Option<String> {
-    match value.value(ctx)? {
-        PayloadValue::Str(text) | PayloadValue::KgenString(text) => Some(text.clone()),
-        _ => {
-            let rest = nested(ctx, PayloadValue::List(Vec::new())).ok()?;
-            fold_data_to_str(ctx, value, rest).ok()
-        }
+    if let Some(text) = value.as_text(ctx) {
+        return Some(text.to_string());
     }
+    let rest = nested(ctx, PayloadValue::List(Vec::new())).ok()?;
+    fold_data_to_str(ctx, value, rest).ok()
 }

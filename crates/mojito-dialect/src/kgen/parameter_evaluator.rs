@@ -21,15 +21,15 @@ use pliron::utils::table::HMap;
 use super::param::boolean::{cond, truth};
 use super::param::conversion::{bool_at, constant_as};
 use super::param::domain::{
-    LiteralKind, holds_value, is_function, is_list_of, is_type, is_unresolved_struct, literal_slot,
-    same_kind, spelled, typed_by_binder,
+    holds_value, is_function, is_list_of, is_type, is_unresolved_struct, literal_slot, same_kind,
+    spelled, typed_by_binder,
 };
 use super::param::generator::generator_converts;
 use super::param::list::{elements, list_at};
 use super::param::struct_value::{frozen, struct_value};
 use super::param::type_value::{resolve, type_shape};
 use super::param::value::{PayloadValue, self_typed};
-use super::param::{ParamKey, PayloadBinder, PayloadNode, order, spelled_param};
+use super::param::{ParamKey, PayloadBinder, order, spelled_param};
 use super::parameter_evaluation_context::{CallEvaluation, Evaluation, refolded};
 use super::parameter_replacer::{ParameterReplacer, Replaced, Replacing, ScopedBinder};
 use super::types::{GeneratorType, ParamListType, ParamType, ParamTypeBody, TypeType};
@@ -698,22 +698,13 @@ fn typed(
 ) -> Result<ParamKey, ParamError> {
     let value = bool_at(ctx, value, declared)?;
     let literal = |ty| literal_slot(ctx, ty).map(|(kind, _)| kind);
-    let value = match value.node(ctx) {
+    let value = match value.is_constant(ctx) {
         // A literal bound at a literal's type is that literal, whose own type
         // carries the value the binding of the type's slot keys.
-        Some(PayloadNode::Constant(held))
-            if literal(declared).is_some_and(|kind| match held {
-                PayloadValue::Str(_) => {
-                    kind == LiteralKind::String && literal(value.ty(ctx)) == Some(kind)
-                }
-                PayloadValue::IntLiteral(_) => kind == LiteralKind::Int,
-                PayloadValue::FloatLiteral(_) => kind == LiteralKind::Float,
-                _ => false,
-            }) =>
-        {
+        true if literal(declared).is_some() && literal(declared) == literal(value.ty(ctx)) => {
             return Ok(value);
         }
-        _ if value.is_constant(ctx) => {
+        true => {
             let function_list = matches!(value.value(ctx), Some(PayloadValue::Tuple(_)))
                 && dyn_cast::<ParamListType>(ctx, declared)
                     .is_some_and(|list| is_function(ctx, list.0));

@@ -49,9 +49,11 @@ impl Specializer<'_> {
         let Some((_, PayloadTyArg::Val(argument))) = argument.filter(|_| !is_field) else {
             return false;
         };
+        if argument.as_string(ctx).is_some() {
+            return read.is_some_and(|read| is_string(ctx, read));
+        }
         match argument.value(ctx) {
-            Some(PayloadValue::Dtype(_) | PayloadValue::Struct { .. }) => true,
-            Some(PayloadValue::Str(_)) => read.is_some_and(|read| is_string(ctx, read)),
+            Some(PayloadValue::Struct { .. }) => argument.as_literal(ctx).is_none(),
             None => argument.is_constant(ctx),
             _ => false,
         }

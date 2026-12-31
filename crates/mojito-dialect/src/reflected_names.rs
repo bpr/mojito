@@ -6,7 +6,7 @@
 //! [`unqualified_type_name`] is the one a diagnostic shows, which differs from
 //! reflection's in what it leaves out.
 
-use crate::kgen::param::value::{PayloadValue, ScalarValue, spelled_constant};
+use crate::kgen::param::value::{LiteralValue, PayloadValue, ScalarValue, spelled_constant};
 use pliron::context::Context;
 use pliron::r#type::TypeHandle;
 
@@ -194,15 +194,18 @@ impl TypeNameSpeller<'_> {
             let dtype = Member(dtype).to_string();
             return format!("{elements} : {}", self.simd(&dtype, &lanes.len()));
         }
+        match key.as_literal(self.ctx) {
+            Some(LiteralValue::Int(value)) => return self.scalar(value, Dtype::Int),
+            Some(LiteralValue::Float(value)) => return self.scalar(value, Dtype::Float64),
+            Some(LiteralValue::String(_)) => return spelled_constant(self.ctx, key),
+            None if key.is_none(self.ctx) => return spelled_constant(self.ctx, key),
+            None => {}
+        }
         let Some(value) = key.value(self.ctx) else {
             return open_type(self.ctx, key)
                 .map_or_else(|| source(self.ctx, key).to_string(), |ty| self.name(ty));
         };
         match value {
-            PayloadValue::IntLiteral(digits) => self.scalar(digits, Dtype::Int),
-            PayloadValue::FloatLiteral(_) => {
-                self.scalar(&spelled_constant(self.ctx, key), Dtype::Float64)
-            }
             PayloadValue::Type(ty) => self.name(*ty),
             PayloadValue::Struct { fields, .. } => match fields.as_slice() {
                 [field] => self.held(field.value),
@@ -396,12 +399,15 @@ impl UnqualifiedSpeller<'_> {
             }
             Some(ScalarValue::Index(_)) | None => {}
         }
+        match key.as_literal(ctx) {
+            Some(LiteralValue::Int(value)) => return scalar(value, Dtype::Int),
+            Some(LiteralValue::Float(value)) => return scalar(value, Dtype::Float64),
+            Some(LiteralValue::String(_)) | None => {}
+        }
         let Some(value) = key.value(ctx) else {
             return open_type(ctx, key).map_or_else(|| shown.to_string(), |ty| self.name(ty));
         };
         match value {
-            PayloadValue::IntLiteral(digits) => scalar(digits, Dtype::Int),
-            PayloadValue::FloatLiteral(_) => scalar(&shown, Dtype::Float64),
             PayloadValue::Type(ty) => self.name(*ty),
             _ => shown.to_string(),
         }

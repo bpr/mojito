@@ -27,7 +27,7 @@ use super::literal::literal_at;
 use super::param_op::ParamOp;
 use super::polynomial::{Polynomial, ZeroTerms};
 use super::struct_value::{apply, function_symbol};
-use super::value::{PayloadValue, constant, int_literal, typed_constant};
+use super::value::{LiteralValue, typed_constant};
 use super::{ParamKey, PayloadOp, boolean, comparison, memory, order, scalar, string, target};
 use crate::kgen::types::SimdType;
 use crate::mojito::IndexType;
@@ -445,10 +445,7 @@ pub(super) fn integer(ctx: &Context, domain: IntDomain, value: &IntLiteral) -> P
         IntDomain::UIntStorage => {
             ParamKey::uint(ctx, unsigned()).retyped(ctx, machine_type(ctx, domain))
         }
-        IntDomain::Literal => {
-            let ty = named_types::int_literal(ctx, value);
-            constant(ctx, ty, PayloadValue::IntLiteral(value.to_string()))
-        }
+        IntDomain::Literal => ParamKey::int_literal(ctx, value),
     }
 }
 
@@ -641,10 +638,8 @@ fn folded_at(
 /// the others, as the dunder's `rhs: Self` converts it.
 fn converted(ctx: &Context, operands: &[ParamKey], ty: TypeHandle) -> Vec<ParamKey> {
     let machine = int_domain(ctx, ty).filter(|domain| *domain != IntDomain::Literal);
-    let convert = |operand: ParamKey| match (machine, operand.value(ctx)) {
-        (Some(domain), Some(PayloadValue::IntLiteral(digits))) => {
-            int_literal(digits).map_or(operand, |value| integer(ctx, domain, &value))
-        }
+    let convert = |operand: ParamKey| match (machine, operand.as_literal(ctx)) {
+        (Some(domain), Some(LiteralValue::Int(value))) => integer(ctx, domain, value),
         _ => literal_at(ctx, operand, ty),
     };
     operands.iter().map(|operand| convert(*operand)).collect()

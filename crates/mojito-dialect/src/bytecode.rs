@@ -653,6 +653,7 @@ macro_rules! expressions {
             writer: &mut $crate::bytecode::Writer<'_>,
         ) -> std::result::Result<bool, String> {
             $(if let Some(attribute) = attribute.downcast_ref::<$name>() {
+                let _ = &attribute;
                 writer.code($code);
                 $($crate::bytecode::Bytecode::write(&attribute.$field, writer)?;)*
                 return Ok(true);

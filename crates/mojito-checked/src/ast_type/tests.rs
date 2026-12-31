@@ -12,8 +12,10 @@ use mojito_dialect::conformance::TYPE_OF_ALL_TYPES;
 use mojito_dialect::kgen::declared_params::DeclaredParams;
 use mojito_dialect::kgen::func::{FuncSignature, PayloadConvention, RegularArgument};
 use mojito_dialect::kgen::param::attrs::ParamListGetAttr;
+use mojito_dialect::kgen::param::constants::DTypeConstantAttr;
 use mojito_dialect::kgen::param::list::type_list;
 use mojito_dialect::kgen::param::operator;
+use mojito_dialect::kgen::param::value::PayloadValue;
 use mojito_dialect::kgen::param_list::{ParamList, Parameter};
 use mojito_dialect::kgen::pog::{PogDefault, VariadicKind};
 use mojito_dialect::lit::application::declared_application;
@@ -190,7 +192,7 @@ fn each_value_answers_of_the_samples() {
     let mut ctx = registered_context();
     let samples = samples::types(&mut ctx);
     let ctx = &ctx;
-    let step = PayloadTyArg::Val(held(ctx, PayloadValue::Dtype(PayloadDtype(Dtype::Float64))));
+    let step = PayloadTyArg::Val(DTypeConstantAttr::get(ctx, Dtype::Float64));
     let range = applied(ctx, LangItem::FloatStridedRange.name(), vec![step]);
     let mut text = String::new();
     for ty in samples.iter().map(|sample| sample.ty).chain([range]) {
@@ -514,10 +516,9 @@ fn a_derived_record_holds_its_types_by_entry() {
 fn a_type_the_language_names_is_its_node() {
     let ctx = &registered_context();
     let (int, bool, error) = (AstType::int(ctx), AstType::bool(ctx), AstType::error(ctx));
-    let text = held(ctx, PayloadValue::KgenString("text".to_string()));
+    let text = ParamKey::kgen_string(ctx, "text");
     let float32 = SimdDtypeSlot::Known(PayloadDtype(Dtype::Float32));
-    let literal =
-        |value| AstType::of_literal_value(ctx, held(ctx, value)).expect("a literal's type");
+    let literal = |value| AstType::of_literal_value(ctx, value).expect("a literal's type");
     let named = [
         int,
         AstType::scalar(ctx, Dtype::Float64),
@@ -549,8 +550,8 @@ fn a_type_the_language_names_is_its_node() {
         AstType::self_type(ctx),
         AstType::associated(ctx, AstType::self_type(ctx), "Element", Vec::new()),
         AstType::trait_type(ctx, vec!["Copyable".to_string()]),
-        literal(PayloadValue::IntLiteral("7".to_string())),
-        literal(PayloadValue::FloatLiteral("1.5".to_string())),
+        literal(ParamKey::int_literal(ctx, &7_i64.into())),
+        literal(ParamKey::float_literal(ctx, &1.5.into())),
     ];
     let mut text = String::new();
     for ty in named {
