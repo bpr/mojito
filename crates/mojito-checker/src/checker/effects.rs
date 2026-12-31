@@ -6,7 +6,7 @@
 //! An effect names an argument of its callable by the argument's
 //! [`argument_slot`](super::origins::argument_slot), as upstream's signature
 //! names an argument's origin `*[0,k]`. Upstream has no effect of either kind:
-//! a call reads its loans off the callee's declared types (R3588, R3589).
+//! a call reads its loans off the types of its operands (R3589).
 
 use mojito_checked::ast_type::AstType;
 use mojito_dialect::kgen::param::ParamKey;

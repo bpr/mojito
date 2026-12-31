@@ -6,10 +6,9 @@
 # `value.copy()` names no argument expression, so the loan must come from the
 # stored type.
 #
-# Pin (2026-09-21): prints `3 1 8`.
-# Mojito: stops at run time ("checked nominal subscript receiver is None"):
-# the list of pointers does not keep `xs` alive, which is destroyed after its
-# last naming.
+# Both print `3 1 8` (observed 2026-12-30 against
+# `Mojo 1.4.0.dev2026122505 (4a28708a)`). `docs/roadmap.md` R3589 promotes this
+# file to `assets/ok/` with its manifest rows.
 struct Slot[T: Copyable & Deinitable](Movable):
     var items: List[Self.T]
 

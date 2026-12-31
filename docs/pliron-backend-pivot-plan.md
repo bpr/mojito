@@ -1351,8 +1351,9 @@ package's checked syntax.
 
 | Slice | Entry | Issue | Stop condition | Depends |
 |---|---|---|---|---|
-| W8.1 | R3588 | A callee's loans are inferred from its body, where upstream reads them from its signature. | The list and the pin's answers are in the pivot plan, and this track's other entries agree with it. | W7.17 |
-| W8.2 | R3589 | A call replays the effects inferred from its callee's body. | No body's check writes a fact its caller's check reads. | W8.1 |
+| W8.1 | R3588 (landed 2026-12-30) | A callee's loans are inferred from its body, where upstream reads them from its signature. Landed as the count and the pin's answers: no inferred effect is needed. What was found is below. | The list and the pin's answers are in the pivot plan, and this track's other entries agree with it. | W7.17 |
+| W8.1b | R3838 | A local `comptime` integer replaces a module constant of its name in every later body. | The probe prints what the pin does, and the undeclared name is refused. | none |
+| W8.2 | R3589 | A call replays the effects inferred from its callee's body. | No body's check writes a fact its caller's check reads. The replay is deleted and nothing takes its place. | W8.1b |
 | W8.3 | R3590 | The check of a program runs in rounds. | Each body is checked once. | W8.2 |
 | W8.4 | R3591 | A pass over the checked program settles how each reference result is read. | Both functions are deleted. | W8.3 |
 | W8.5 | R3592 | Conformances are collected for the emitter after every body is checked. | A body's facts can be read before the next body is checked. | W8.3 |
@@ -3156,8 +3157,78 @@ package's checked syntax.
     `StringLiteral` (R3833), and a union keeps members upstream's absorbs (R3835).
   - `check` over 3,934 files and `run` over 854 print what they did.
   - The artifact is version 24.0 and the package format is 404.
+- What R3588 (W8.1) found, on 2026-12-30:
+  - No inferred effect is needed. Each loan a call installs is in the
+    destination's type already, or it is wrong, so W8.2 deletes the replay and
+    builds nothing.
+  - Upstream takes a call's origins from the type of each argument, the callee's
+    declared access sets, and its captures (`OperationEffects::analyzeCallOp`,
+    `OriginTrackable.cpp`). It reads no callee body and records nothing on the
+    destination of a store. A later use of the destination uses the origins its
+    own type names. A store whose loan that type cannot name is a type error at
+    the store.
+  - A trial build had the replay, the second round, and the packages' effect
+    records switched off. Over 4,078 files `own` differed for two, and over about
+    700 runnable fixtures `run` differed for none. The two are the programs R49
+    and R167 pin, which then print `1`, as at the pin. A third build, with
+    `check_outward_store` off too, differed for the same two.
+  - The callables with an effect. The corpus counts are per file, so a name in
+    two files counts twice.
+
+    | Effect | Library | Corpus |
+    |---|---|---|
+    | Transfer | 35 | 88, in 55 files |
+    | Call-through | 30 | 214, in 102 files |
+
+  - The 117 loans that calls of the corpus install, in 65 files, against the type
+    of the destination:
+
+    | Is the loan in the destination's type? | Loans | What they are |
+    |---|---|---|
+    | Yes, the same origin | 31 | `List[Pointer[Int, origin_of(a)]]` |
+    | Yes, at an interior of the same variable | 25 | The type says `xs["element"]` and the effect says `xs`. |
+    | No: a parameter's own place | 55 | `result.append(value^)` over `value: T`, whose type says `T`. This is the cause of R49 and R167. |
+    | No: the place an element was read from | 6 | `b.append(a[0])` over `List[Int]`, whose value carries no loan. This is R3420. |
+
+  - The pin's answer to each shape. Each program stores a pointer, prints, and
+    reads the pointer back through the destination. "Agrees" means that Mojito
+    does what the pin does, with the replay and without it.
+
+    | Shape | Pin | Mojito |
+    |---|---|---|
+    | Destination and source name one origin (`Bag[o]`, `Pointer[_, o]`) | runs | agrees |
+    | The stored type is the struct's `T`, a `def`'s own `T`, a rebound `T`, or a trait's member | runs | agrees |
+    | A call through a `thin` parameter, one level and two, or a struct's `__call__` | runs | agrees |
+    | A call through a run-time closure bound over `T`, or with an origin parameter of its own | runs | agrees |
+    | The same bound over the caller's origin parameter (`F: def(mut Bag[o])`) | runs | refused, for its contract (R3839) |
+    | A closure writes a captured destination, or an outer function's `mut` argument | runs | agrees |
+    | `+=` that stores, a variadic source, a generic field, a copy through a local list | runs | agrees |
+    | The source is one of two pointers over `o`, or a field that holds a loan | runs | agrees |
+    | The destination comes from a call, a move, a copy, a late assignment, or a list of lists | runs | agrees |
+    | The source has no origin in the signature | refused at the store | agrees |
+    | The source is a local of a callee that takes `mut bag: Bag[o]` | refused at the call | agrees |
+    | The source moves while the destination lives, or grows under a destination over its interior | refused | agrees |
+    | An element is read out of a list, then the list grows (R3420) | runs | refused, and runs without the replay |
+    | `T` moves into a local list (R49, R167) | runs | refused, and runs without the replay |
+
+  - `call_actual` finds no actual for a union or a projection of an argument, and
+    no loan is lost by it. The pin runs a store into `Bag[origin_of(p, q)]` from
+    either pointer, and into `Bag[origin_of(pair.first)]` from `pair.first`, since
+    the type names the origin. Mojito cannot spell either signature (R1299,
+    R2462). A destination over a union that a caller names runs as at the pin.
+  - The five programs that need a second round have no transfer effect. Each reads
+    a call-through effect before its callee is checked. They are still the only
+    five, of 2,197. The library's second round comes from `List.append`,
+    `Dict._append_new`, and `Dict.__setitem__`.
+  - The library's second round hides a wrong answer. A body's `comptime` integer
+    stays in the module's table, and checked in one round the library fails to
+    pack over nine such names (R3838).
+  - Two loans a type names are not lent: an interior named by the type of an
+    element read out of a list (R93), and the origin of a call's result that no
+    argument lent (R2461). The replay supplies neither.
+  - R87, R122, R125, and R126 ran as at the pin already, with the replay and
+    without it, and are closed.
 - Not yet known of W6 to W10, and the entry that asks:
-  - which inferred effects the pin's declared types already express (W8.1);
   - how many of the 205 `record_at` calls write to a node whose check has
     ended (W9.9).
 - The slice sizes of W2 to W5 are estimates from line counts. The first entry

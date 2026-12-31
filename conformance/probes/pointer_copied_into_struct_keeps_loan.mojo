@@ -1,13 +1,10 @@
 # PROBE: a pointer handed to a struct's constructor, read through the struct after the pointee's last direct use.
 #
-# **Differs.** The pin prints 2, 2, 2 and 3. Mojito stops with "use after
-# Pointer deallocation": the cell built from `p` takes no loan on `xs`, so
-# `xs` is destroyed after the pointer's own last use. The last line also
-# stops alone, with "methods on ref", which is its own entry. Filed in
-# `docs/roadmap.md` §3. When Mojito runs it, promote this file to
-# `assets/ok/` with its manifest rows.
+# **Matches.** Both print 2, 2, 2 and 3: the type of the cell names `xs`, which
+# keeps it alive. `docs/roadmap.md` R3589 promotes this file to `assets/ok/`
+# with its manifest rows.
 #
-# Observed 2026-10-02 against `Mojo 1.2.0.dev2026092105 (e9569894)`.
+# Observed 2026-12-30 against `Mojo 1.4.0.dev2026122505 (4a28708a)`.
 #
 # Run:    mojo run pointer_copied_into_struct_keeps_loan.mojo
 struct Cell[T: Copyable & Deinitable](Movable):

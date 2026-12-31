@@ -1,8 +1,7 @@
 # Does a generic method move its `var` parameter into a field's `append`
 # inside `try`/`finally` (and so inside any `with` statement)?
-# The pin prints `finally` then `2`. Mojito reports "use of uninitialized
-# value 'value'" from the template's own check, even when the method is never
-# called; without the `try` it runs. `docs/roadmap.md` R49.
+# Both print `finally` then `2` (observed 2026-12-30 against
+# `Mojo 1.4.0.dev2026122505 (4a28708a)`).
 struct Bag[T: ImplicitlyCopyable & Deinitable](Movable):
     var items: List[Self.T]
 

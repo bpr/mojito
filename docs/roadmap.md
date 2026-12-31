@@ -30,7 +30,7 @@ landing, filing, or moving an entry edits that entry alone. The **Model:**
 bullet is an estimate, not a sort key. An entry marked *(standing)* is
 guidance kept in view, never scheduled.
 
-Next free ID: **R3838**.
+Next free ID: **R3841**.
 
 ## Ordered Work
 
@@ -1559,45 +1559,97 @@ has an attribute class for each. The track takes the kinds a family at a time.
 Track: `waist-w8`.
 
 Stage W8 of `docs/pliron-backend-pivot-plan.md`. Upstream checks a body once
-and its ops are then final. Mojito's check repeats until the loans it infers
-settle, and passes over the whole program afterward complete the facts. An op
-cannot be emitted at its check until both are gone.
+and its ops are then final. Mojito's check repeats when a call read its
+callee's inferred effects before the callee's body was checked, and passes
+over the whole program afterward complete the facts. An op cannot be emitted
+at its check until both are gone.
 
-- Five of the 2,118 `assets/ok` programs, and the standard library, need a
+- Five of the 2,197 `assets/ok` programs, and the standard library, need a
   second round. Every other program needs one.
+- No inferred effect is needed: a loan is read off a type, as at the pin
+  (R3588, whose tables are in the pivot plan).
 - A program whose verdict changes must change toward the pin's.
 
-- [ ] **R3588 A callee's loans are inferred from its body, where upstream
-  reads them from its signature**
+- [ ] **R3838 A local `comptime` integer replaces a module constant of its
+  name in every later body**
 
-  Slice W8.1 of `docs/pliron-backend-pivot-plan.md`.
-  - Count the callees of the library and the corpus whose inferred effects
-    (`TransferEffect`, `CallThroughEffect`) are not in the origins of their
-    declared types, and ask the pin about each shape.
-  - The five programs are `callable_binder_forwarded_attribute`,
-    `closure_storage_method_binders`, `comptime_call_function_argument`,
-    `forwarded_callable_binder_argument`, and
-    `trait_default_typed_raises_parameter`.
-  - R49 and R167 are defects of the same inference.
-  - Ask too about an effect whose source is a union or a projection of an
-    argument. `call_actual` (`origins/transfer.rs`) finds no actual for one, so
-    the replay installs no loan. No program that shows it was found (R3766).
-  - Done when the list and the pin's answers are in the pivot plan, and this
-    track's other entries agree with it.
-  - Depends on R3582 (W7.17).
-  - Model: Opus, Planned.
+  Slice W8.1b of `docs/pliron-backend-pivot-plan.md`. A wrong answer today:
+  after `def first() -> Int: comptime N = 3; return N`, a module `comptime N =
+  5` reads as 3 in every body below it. At the pin a name is found in the
+  innermost scope that declares it.
+  - Probe: `conformance/probes/local_comptime_leaves_its_body.mojo` prints `3 5
+    5` at the pin and `3 3 3` in Mojito.
+  - Probe: with no module `N`, `Buf[N]` in `main` is accepted. The pin reports
+    "use of unknown declaration 'N'".
+  - Probe: `Buf[N + 1]` over `comptime N: Int = 5` reads the local 3 too.
+  - Cause: `Checker::comptimes` maps a bare name to an integer. The `comptime`
+    statement (`checker/statements.rs`, its two `comptimes.insert` calls) writes
+    a body's constant into it, and nothing takes it out.
+  - Only `comptimes` leaks. A local string, float, `Bool`, or struct value of a
+    module constant's name reads right in both bodies.
+  - Lever: hold a body's integer in its scope, as `local_comptime_values`
+    (`checker/scopes.rs`) does, and let the module table hold module constants
+    alone.
+  - The library's build hides it, since its second round copies the bodies that
+    leaked. Checked in one round, the library fails to pack ("no library module
+    declares ..."), over `CHAR_BIT`, `MAX_UNROLL_ELEMENTS`, `UNROLL_BYTES`,
+    `TRIVIAL_FAST_PATH_MAX_BYTES`, `target_mask_size`, `quiet_nan_test`,
+    `signaling_nan_test`, `positive_infinity_test`, and
+    `negative_infinity_test`.
+  - Done when the probe prints `3 5 5` and the undeclared name is refused.
+  - Found while landing R3588 (2026-12-30).
+  - Depends on nothing.
+  - Model: Opus, Not Planned.
 
 - [ ] **R3589 A call replays the effects inferred from its callee's body**
 
   Slice W8.2 of `docs/pliron-backend-pivot-plan.md`.
-  - Read the loans from the callee's argument and result types at the call,
-    and delete `TransferEffect` and `CallThroughEffect` with
-    `origins/transfer.rs`'s inference of them.
-  - Sites: the twelve checker files that name the effects, among them
-    `call_inference.rs`, `declarations.rs`, and
-    `method_calls/receiver_effects.rs`.
+  - Delete the replay and build nothing in its place. The emitter already lends
+    what a type names, and with the replay off no program of the corpus changed
+    but the two that R49 and R167 pin, which then run as at the pin (R3588).
+  - Delete whole: `checker/effects.rs`, `origins/transfer.rs`,
+    `translate_call_through` (`origins/subst.rs`), `abstract_body_origin`
+    (`origins/solve.rs`, which only the replay calls), and
+    `seeded_transfer_effects` (`overload_support.rs`).
+  - Delete the calls of `apply_transfer_effects`, `record_call_through`,
+    `apply_call_through_effects`, and `replay_callee_effects`, in
+    `call_inference.rs`, `inference.rs`, and `method_calls/`.
+  - Delete `check_outward_store`, with its callers in `statements.rs` and
+    `destructure.rs`. A type rule already refuses each store it refuses.
+  - In `checker.rs`: the effect fields of `TransferFrame` and their commits, the
+    four effect and observation maps, `transferred_origins` (also read in
+    `origins/interior.rs`), and the calls of `first_stale`.
+  - Keep the parameter owners of `TransferFrame`, which `origins/ref_params.rs`
+    and `origins/solve.rs` read, and `aggregate_escape_contexts`, which the rule
+    for a returned reference reads.
+  - Both summary tables of `interface.rs` go, which changes the package format,
+    and so do the errors `TransferEffectDivergence` and
+    `StoredReferenceEscapesOrigin`.
+  - In `mojito-checked`: `call_transfers`, `CheckedCallTransfer`, and
+    `CheckedTransferDest`.
+  - In `mojito-emit`: `transfer_roots`, `install_call_transfers`,
+    `TransferRoots`, `CalledOn`, `TransferDomains`, `transfer_destinations`,
+    `transferred_loans`, and the half of `anchors_call_arguments` that reads
+    `call_transfers`.
+  - Tests that go: `emits_call_transfers` (`tests/emit_test.rs`), the summary
+    test of `interface.rs`, and the sample in `checked/encoding.rs`.
+  - It closes R49, R167, and R3420. Move their programs to `assets/ok`, with
+    `pointer_copied_into_struct_keeps_loan`,
+    `len_of_dereferenced_pointer_field`, and `per_call_clone_copied_loan` from
+    `conformance/probes/`, whose loans rest on the type alone.
+  - Risk: the trial ran no Rust test and no native backend. The programs inside
+    `tests/ownership_test.rs`, `tests/compiler_test.rs`, and
+    `tests/checker_test.rs` are the likeliest to notice.
+  - Risk: the trial's `own` covered every fixture, and its `run` about 700 of
+    the 2,284 runnable ones. Compare the rest with a saved build.
+  - R93 and R2461 are loans a type names and Mojito does not lend. The replay
+    does not supply them, so they stay as they are.
+  - The rounds stay for R3590, but nothing asks for a second one, and the
+    library then packs only over R3838.
+  - Rewrite "Cross-call transfer effects" (`docs/architecture.md`) and the
+    "Cross-call loan transfer" row (`docs/features.md`).
   - Done when no body's check writes a fact its caller's check reads.
-  - Depends on R3588 (W8.1).
+  - Depends on R3838 (W8.1b).
   - Model: Opus, Planned.
 
 - [ ] **R3590 The check of a program runs in rounds**
@@ -1605,6 +1657,13 @@ cannot be emitted at its check until both are gone.
   Slice W8.3 of `docs/pliron-backend-pivot-plan.md`.
   - Delete `TRANSFER_EFFECT_ROUNDS`, the loop in `check_program_carrying`,
     `PassCarry`, and `body_carry.rs`.
+  - Two parts of `body_carry.rs` are not the carry's and move first:
+    `HandoffStores::into_program`, the check's exit, and `carried_stores!`, which
+    `probe.rs` uses.
+  - `Relocation` and `copy_window` (`emit.rs`), and `owner_ceiling`,
+    `fresh_owner_cursor`, and `owner_range_split` (`scopes.rs`), serve the carry
+    alone. `reserve_owners` stays, since `attach_interfaces` calls it.
+  - It closes R148 and R150, which are costs of the carry.
   - Done when each body is checked once.
   - Depends on R3589 (W8.2).
   - Model: Opus, Not Planned.
@@ -3424,13 +3483,10 @@ Every catch-up track closes a gap between Mojito and the pinned Mojo. Within the
     binding through that loan.
   - Pinned by
     `conformance/probes/generic_method_transfer_into_mut_local.mojo`.
-  - The same report comes from `self.items.append(value^)` inside
-    `try`/`finally`, and so under any `with` statement, from the template's
-    own check even when the method is never called; without the `try` it
-    runs. Pinned by `conformance/probes/generic_method_transfer_in_try.mojo`.
   - Divergence R167 (`moved-parameter-into-local-collection`) is the same
     stand-in place and closes with it.
-  - Depends on nothing.
+  - With the replay off it prints `1` (R3588).
+  - Depends on R3589, which deletes the replay and closes this.
   - Model: Opus, Not Planned.
 
 - [ ] **R54 A list display passed to a `ref` parameter is not materialized**
@@ -3453,50 +3509,24 @@ Every catch-up track closes a gap between Mojito and the pinned Mojo. Within the
   - Depends on nothing.
   - Model: Opus, Planned.
 
-- [ ] **R87 A loan carried only by a container's element type does not keep
-  its source alive**
-
-  Problem: `var s = l[0].copy()` over `l: List[Span[Int, origin_of(xs)]]`,
-  then `print(s[1])` after the last direct use of `xs`, stops with "use after
-  Pointer deallocation" on the VM.
-  - `s`'s own type names `origin_of(xs)`, but nothing extends `xs` past its
-    last direct use for it.
-  - The same happens when such elements are moved between two lists whose
-    element origin is a union (`origin_of(xs, ys)`), and when a
-    `Dict[Int, Span[…]]` is read through `items()`.
-  - Probe: `var l2 = l.copy()` over `l: List[Span[D, origin_of(xs)]]`,
-    with `D` printing in its destructor, then `l2[0][0].a`, stops the VM
-    with "use after Pointer deallocation". The pin and `--backend pliron`
-    print the element.
-  - A later direct use of `xs` hides it, which is how
-    `assets/ok/bundled_instance_loan_carrying_argument.mojo` stays clear of it.
-  - An untracked pointer's element type carries it the same way: a user
-    `mk[Span[Int, origin_of(xs)]](1)` returning `Pointer[T,
-    MutUntrackedOrigin]` reads freed memory after `xs`'s last use.
-  - Both the erased body and the derived clones behave the same, so the
-    lever is the caller-side loan a type-carried origin installs, not the
-    callee.
-  - Probe: `ref u = l[0]; print(len(u))` over `l: List[Span[Int,
-    origin_of(xs)]]`, with `xs` unused after the append, stops the VM with
-    "use after Pointer deallocation" (also over an `ImmOrigin(...)` span).
-  - Not yet checked against the pin, which is expected to print `2`.
-  - Depends on nothing.
-  - Model: Opus, Planned.
-
 - [ ] **R93 A loan-carrying element read out of a list does not keep its
   loans**
 
-  Problem: `var x = spans[0]` or `var x = spans.pop()` over `spans:
-  List[Span[Int, origin_of(local)]]`, then `local.append(1)` and `x[0]`,
-  checks, and the VM stops with "use after Pointer deallocation".
-  - The ownership check should reject the mutation of `local` while `x`
-    lives, as it does for a view that borrows `local` directly.
-  - The element's type names `local`'s origin, but the read records no loan
-    for it: a result's loans come from a view-result adjustment, and an
-    element is not a view of its container.
-  - Before `List.pop` stopped lending its receiver (2026-09-27), the `pop`
-    form was accepted and happened to print the stale element.
-  - Not yet checked against the pin, which is expected to compile both.
+  Problem: `var x = spans[0]` over `var spans: List[type_of(Span(local))] =
+  [Span(local)]`, then `local.append(1)` and `print(x[0])`, stops the VM with
+  "use after Pointer deallocation". The pin refuses it with "use of invalidated
+  interior reference 'local["element"]'" (asked 2026-12-30).
+  - `spans.pop()` and `spans[0].copy()` do the same at both.
+  - The element's type names the interior `local["element"]`, but the read
+    records no loan for it. A result's loans come from a view-result adjustment,
+    and an element is not a view of its container.
+  - A use of `spans` itself after the `append` is refused, as at the pin.
+  - An element whose type names `local` whole is right already: moving the
+    source of a `Pointer` read out of a list is refused.
+  - Call replay (R3589) never supplied this loan.
+  - Lever: read a value's loans off its type, interiors included, as upstream's
+    `checkOriginAccesses` (`CheckLifetimes.cpp`) does. R2461 is the same rule for
+    a call's result.
   - Depends on nothing.
   - Model: Opus, Not Planned.
 
@@ -3587,53 +3617,6 @@ Every catch-up track closes a gap between Mojito and the pinned Mojo. Within the
     ordinary value read.
   - Workaround: bind the container to a local first.
   - Probe: `conformance/probes/temporary_element_read_argument.mojo`.
-  - Depends on nothing.
-  - Model: Opus, Not Planned.
-
-- [ ] **R122 A pointer handed to a struct's constructor does not keep its
-  pointee alive**
-
-  Problem: `var c = Cell[Pointer[List[Int], ImmOrigin(origin_of(xs))]](p)`
-  followed by `print(c.item[][1])` prints 2 at the pin and stops in Mojito
-  with "use after Pointer deallocation".
-  - The cell takes no loan on `xs`, so `xs` is destroyed after the pointer's
-    own last use.
-  - A copy read back out (`var q = c.get()`) loses it the same way.
-  - A method that stores the pointer after construction does keep it
-    (`assets/ok/template_served_loan_carrying_instance.mojo`). A constructor
-    body records no transfer, and the caller's aggregate path does not see a
-    copied pointer.
-  - Probe: `conformance/probes/pointer_copied_into_struct_keeps_loan.mojo`.
-  - Depends on nothing.
-  - Model: Opus, Not Planned.
-
-- [ ] **R125 `len` of a list reached through a pointer field does not run**
-
-  Problem: `print(len(c.item[]))` with `c.item` a
-  `Pointer[List[Int], ImmOrigin(origin_of(xs))]` prints 3 at the pin and
-  stops in Mojito with "vm backend does not support methods on ref yet".
-  - The field read yields a reference handle the builtin does not read
-    through.
-  - Probe: `conformance/probes/len_of_dereferenced_pointer_field.mojo`.
-  - Depends on nothing.
-  - Model: Opus, Not Planned.
-
-- [ ] **R126 A clone over an origin binder loses the loan of a copy it
-  stores**
-
-  Problem: `s.put(p, 3)` with `def put[U](mut self, value: Self.T, tag: U)`
-  storing `value.copy()` prints `3 1 8` at the pin and stops in Mojito with
-  "checked nominal subscript receiver is None".
-  - A method with a parameter of its own runs as a per-call clone, spelled
-    over a clone origin binder where the instance's argument carries a loan.
-  - The clone's stored type is closed, so its body publishes no carried
-    source, and the copy names no argument expression. The receiver takes no
-    loan on `xs`, which is destroyed after its last naming.
-  - A generic `def` that keeps its clone at a loan-carrying argument loses
-    the loan the same way.
-  - A body its template serves keeps it
-    (`assets/ok/template_served_def_loan_carrying_argument.mojo`).
-  - Probe: `conformance/probes/per_call_clone_copied_loan.mojo`.
   - Depends on nothing.
   - Model: Opus, Not Planned.
 
@@ -3845,6 +3828,9 @@ Every catch-up track closes a gap between Mojito and the pinned Mojo. Within the
   - Probe: `def g[o1: Origin, o2: Origin](p: Pointer[Int, origin_of(o1, o2)]) ->
     Int` stops with "Undefined variable 'o1'". A result `Pointer[Int,
     origin_of(o1, o2)]` does too.
+  - Probe: `mut bag: Bag[origin_of(p, q)]`, filled from a `Pointer[_, p]` or a
+    `Pointer[_, q]`, stops the same way. The pin runs it and keeps both sources
+    alive while `bag` lives (R3588).
   - Found while landing R743 (2026-10-23).
   - Depends on nothing.
   - Model: Opus, Not Planned.
@@ -4236,6 +4222,39 @@ Within the track, an entry Mojito runs to a wrong result, or accepts where the p
     are the parts it leaves out. A part that names the function type's own
     parameter binds nothing.
   - Found while landing R3818 (2026-12-30).
+  - Depends on nothing.
+  - Model: Opus, Not Planned.
+
+- [ ] **R3839 A callable bound that names an origin parameter refuses every
+  closure over that origin**
+
+  `def apply[o: Origin[mut=False], //, F: def(Pointer[Int, o]) -> None](f: F, p:
+  Pointer[Int, o])`, called with a closure whose argument is `Pointer[Int,
+  ImmOrigin(origin_of(a))]` and a `p` over the same origin, is refused with
+  "declared callable contract ... is incompatible". The pin prints `1 3`.
+  - The contract in the error still names `o`, though `p` lends it. `o` bound
+    explicitly (`apply[ImmOrigin(origin_of(a))](f, p)`) is refused too.
+  - Site: `validate_callable_parameter_bounds` (`checker.rs`), whose contract
+    `Solutions::of_instance` closes. Why `o` stays open there is not verified.
+  - A type parameter closes: the same program over `F: def(List[T]) -> None`
+    runs, and so does a bound with an origin parameter of its own (`F: def[u:
+    ImmOrigin](Pointer[Int, u]) -> None`).
+  - Probe: `F: def(mut Bag[o]) -> None` over a closure that captures a pointer
+    and stores it in the bag. The pin keeps the source alive while the bag
+    lives.
+  - Found while landing R3588 (2026-12-30).
+  - Depends on nothing.
+  - Model: Opus, Not Planned.
+
+- [ ] **R3840 `.copy()` of a pointer that a list subscript names fails in the
+  emitter**
+
+  `var x = ps[0].copy()` over `ps: List[Pointer[Int, ImmOrigin(origin_of(a))]]`
+  stops with "invalid checked program: `main`: call.reference_result is not
+  emitted yet". The pin prints `5` for `x[]` over `var a = 5`.
+  - `p.copy()` over a local `p` runs, and so does `spans[0].copy()` over a list
+    of `Span`s.
+  - Found while landing R3588 (2026-12-30).
   - Depends on nothing.
   - Model: Opus, Not Planned.
 
@@ -5751,10 +5770,10 @@ Within the track, an entry Mojito runs to a wrong result, or accepts where the p
     so the checker spells `f(x)` as `f.__call__(x)`, as upstream's
     `CallNode` does, and the emitter's `value_target`
     (`mojito-emit/src/callables.rs`) goes.
-  - That moves `infer_call`'s call-through residue and effect recording
-    (`record_call_through`, `apply_call_through_effects`,
-    `record_call_environment_effects`) onto the method path; the
-    `assets/type_error` capture fixtures pin it.
+  - That moves `infer_call`'s effect recording
+    (`record_call_environment_effects`) onto the method path, which the
+    `assets/type_error` capture fixtures pin. `record_call_through` and
+    `apply_call_through_effects` go with R3589.
   - Probe: the shape above.
   - Found while landing R1933 (2026-11-07).
   - Depends on nothing.
@@ -10245,10 +10264,10 @@ Track: `divergences`.
     though `append` takes a copy and `Int` names no origin.
   - The emitter then gives `b` an interior loan on `a`'s elements
     (`Emitter::transfer_roots`), which `a.append` invalidates.
-  - Cause unverified: the transfer's sources appear to come from the
-    argument's place rather than from the origins its type names
-    (`crates/mojito-checker/src/checker/origins/transfer.rs`, where
-    `call_transfers` is built).
+  - Cause: the replay's sources come from the argument's place rather than from
+    the origins its type names (`checker/origins/transfer.rs`, where
+    `call_transfers` is built). With the replay off the probes below run as at the
+    pin (R3588).
   - Probe: `var a: List[Int] = [1, 2]; var b = List[Int]();
     b.append(a[0]); a.append(3); print(len(b), b[0], len(a))`.
   - Probe: the same with `String` elements and `a.clear()`.
@@ -10256,7 +10275,7 @@ Track: `divergences`.
     `b.append(element)` and `operator_operand_borrow`'s `out.append(x)`,
     which install the same interior loan.
   - Found while planning R3411 (2026-12-21).
-  - Depends on nothing.
+  - Depends on R3589, which deletes the replay and closes this.
   - Model: Opus, Not Planned.
 
 - [ ] **R2974 An origin binder is solved through a `._subtree` projection**
@@ -11172,8 +11191,8 @@ Track: `divergences`.
   - The lever is what a moved source's stand-in place means once the source
     is gone: its loans outlive the move, the place does not.
   - Ledger name: `moved-parameter-into-local-collection`.
-  - Depends on R49, the same stand-in place through a sibling call's `mut`
-    argument.
+  - With the replay off it prints `1` (R3588).
+  - Depends on R3589, which deletes the replay and closes this.
   - Model: Opus, Planned.
 
 - [ ] **R168 `String`, `List` and four other bundled stdlib types are not
@@ -13717,6 +13736,9 @@ deliberately not on this list; they are in [`docs/non-goals.md`](non-goals.md).
     `y`, so the caller drops `y` before the read.
   - Probe: `def f(ref a: S) -> Pointer[Int, origin_of(a.b)]`, over a field
     of the parameter, fails the same way (found while landing R3486).
+  - Probe: an argument typed `mut bag: Bag[origin_of(pair.first)]` after `ref
+    [o] pair: Pair` stops with "Undefined variable 'pair'", where the pin runs
+    it (R3588).
   - Found while landing R2429 (2026-11-21).
   - Depends on nothing.
   - Model: Opus, Not Planned.
@@ -19032,6 +19054,7 @@ Track: `tooling`.
   - A body whose inputs are unchanged since the previous checker pass takes
     that pass's facts (`checker/body_carry.rs`), so the later passes of a
     compilation are cheap. The first pass still infers every prelude body.
+    R3590 leaves one pass.
   - `explicit_destroy` re-derives deinitability per struct per pass.
   - Only then cache the elaborated/checked stdlib across processes.
   - R148, R149, and R150 are named costs under the same goal and land in
@@ -19048,7 +19071,7 @@ Track: `tooling`.
     `def_syntax_hash`).
   - Moving the previous pass's stores into the fresh checker and removing
     the entries of the bodies it infers would replace the copies.
-  - Depends on nothing.
+  - Depends on R3590, which deletes the carry and closes this.
   - Model: Opus, Not Planned.
 
 - [ ] **R150 Request identity names binding identities through origins**
@@ -19061,7 +19084,7 @@ Track: `tooling`.
     today.
   - The elaborator erases origins when it names the clone
     (`mono.rs`), so the requests could be compared with origins erased.
-  - Depends on nothing.
+  - Depends on R3590, which deletes the carry and closes this.
   - Model: Opus, Not Planned.
 
 - [ ] **R151 Feature and target options**
@@ -19101,8 +19124,8 @@ Track: `tooling`.
   against 181 MB warm.
   - Probe: sampling RSS over `mojito check benchmarks/compile/empty.mojo`
     with a fresh cache shows 130 MB at 0.5 s and 350 MB at 4 s, which is
-    rounds 0 and 1 of `check_program`. Then it is flat to 362 MB through
-    lowering and the package write (7.2 s in all).
+    rounds 0 and 1 of `check_program`, of which R3590 leaves one. Then it is
+    flat to 362 MB through lowering and the package write (7.2 s in all).
   - Probe: the check works on its own clone of the linked statements
     (`expanded = stmts.to_vec()`, `crates/mojito-checker/src/checker.rs`)
     while `build` keeps `linked` (`src/package.rs`).

@@ -14,6 +14,16 @@ to evolve under the `0.x` compatibility rules.
   (R3287). No behavior changes yet. The three slices R751 asked for are R3593
   to R3595.
 
+- A call will read its loans off types alone, as upstream does, and the effects
+  inferred from a callee's body will go (R3588). No behavior changes yet. The
+  count of the inferred effects and the pin's answer to each shape are in
+  `docs/pliron-backend-pivot-plan.md`. Four loan entries already ran as at the pin
+  and are closed (R87, R122, R125, R126). Three differences from the pin are filed:
+  a body's `comptime` integer replaces a module constant of its name in later
+  bodies (R3838), a callable bound over the caller's origin parameter refuses a
+  matching closure (R3839), and `.copy()` of a pointer a list subscript names
+  fails in the emitter (R3840).
+
 - An origin is an attribute of the class upstream has for its kind (R3790), where
   every origin was a variant of one payload. An origin parameter is
   `kgen.param_decl_ref`, as any other parameter is, and four kinds upstream has no

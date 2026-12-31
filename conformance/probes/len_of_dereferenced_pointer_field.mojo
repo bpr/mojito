@@ -1,10 +1,9 @@
 # PROBE: `len` of a list reached through a pointer held in a struct field.
 #
-# **Differs.** The pin prints 3. Mojito stops with "vm backend does not
-# support methods on ref yet". Filed in `docs/roadmap.md` §3. When Mojito
-# runs it, promote this file to `assets/ok/` with its manifest rows.
+# **Matches.** Both print 3. `docs/roadmap.md` R3589 promotes this file to
+# `assets/ok/` with its manifest rows.
 #
-# Observed 2026-10-02 against `Mojo 1.2.0.dev2026092105 (e9569894)`.
+# Observed 2026-12-30 against `Mojo 1.4.0.dev2026122505 (4a28708a)`.
 #
 # Run:    mojo run len_of_dereferenced_pointer_field.mojo
 struct Cell[T: Copyable & Deinitable](Movable):
