@@ -5,7 +5,7 @@ use std::fmt::Write as _;
 
 use pliron::builtin::types::FP64Type;
 
-use super::super::value::PayloadLane;
+use super::super::lane::CtLane;
 use super::*;
 use crate::kgen::param::ParamKey;
 use crate::kgen::param::attrs::{ParamIndexRefAttr, UnknownAttr};
@@ -141,9 +141,9 @@ fn samples_are_replaced() {
             held(ctx, PayloadValue::Dtype(PayloadDtype(Dtype::Int8))),
         ),
         (("f", 2), ParamKey::index(ctx, 4)),
-        (("f", 3), held(ctx, PayloadValue::Bool(true))),
+        (("f", 3), ParamKey::boolean(ctx, true)),
         (("g", 0), shape(ctx, int_type)),
-        (("g", 9), held(ctx, PayloadValue::Bool(false))),
+        (("g", 9), ParamKey::boolean(ctx, false)),
     ]);
     for Sample { node, spelling } in types.into_iter().chain(functions) {
         match of_types.rebound_type(ctx, node) {
@@ -211,22 +211,16 @@ fn a_bound_value_is_typed_by_its_parameter() {
     ];
     let half = PayloadValue::FloatLiteral("5/2".to_string());
     let literal = |value: &str| PayloadValue::IntLiteral(value.to_string());
-    let lane = PayloadValue::Simd {
-        dtype: PayloadDtype(Dtype::Float32),
-        lanes: vec![PayloadLane::Float(1f64.to_bits()); 4],
-    };
+    let lane = ParamKey::vector(ctx, Dtype::Float32, &vec![CtLane::Float(1f64.to_bits()); 4]);
     let constant = |key: ParamKey| key.value(ctx).expect("a constant").clone();
     let values = [
-        PayloadValue::Int(3),
         literal("3"),
         literal("-1"),
         half,
-        PayloadValue::Bool(true),
         PayloadValue::Str("a".to_string()),
         PayloadValue::KgenString("a".to_string()),
         constant(domain::dtype_constant(ctx, Dtype::Int8)),
         constant(domain::length_constant(ctx, 4)),
-        lane,
         types_value(ctx),
         PayloadValue::Tuple(nested(ctx, [literal("1"), literal("2")])),
         PayloadValue::List(vec![int(ctx, 1)]),
@@ -239,6 +233,9 @@ fn a_bound_value_is_typed_by_its_parameter() {
         PayloadValue::None,
     ];
     let mut values: Vec<_> = values.into_iter().map(|value| held(ctx, value)).collect();
+    values.insert(0, int(ctx, 3));
+    values.insert(4, ParamKey::boolean(ctx, true));
+    values.insert(9, lane);
     values.extend([
         param(ctx, "v", 0, "n", int_type),
         param(ctx, "v", 1, "T", any),
@@ -445,7 +442,11 @@ fn only_a_taken_arm_is_replaced() {
     let ctx = &registered_context();
     let n = param(ctx, "g", 66, "n", named_types::int(ctx));
     let b = param(ctx, "g", 67, "b", named_types::bool(ctx));
-    let flags = PayloadValue::Tuple(nested(ctx, [true, false].map(PayloadValue::Bool)));
+    let flags = PayloadValue::Tuple(
+        [true, false]
+            .map(|value| ParamKey::boolean(ctx, value))
+            .to_vec(),
+    );
     let element = ParamListGetAttr::get(ctx, held(ctx, flags), n, None, None).expect("an element");
     let within = infix(ctx, InfixOp::Lt, n, int(ctx, 2));
     let past = infix(ctx, InfixOp::Ge, n, int(ctx, 2));
@@ -453,7 +454,7 @@ fn only_a_taken_arm_is_replaced() {
         operator::get(ctx, ParamOp::Cond, &operands).expect("a conditional")
     };
     let chain = |and, left| boolean::short_circuit(ctx, and, left, element).expect("a chain");
-    let truth = |value| held(ctx, PayloadValue::Bool(value));
+    let truth = |value| ParamKey::boolean(ctx, value);
     let open = cond([b, element, within]);
     for value in [0, 1, 5] {
         let bound = bound(&[(("g", 66), int(ctx, value))]);
@@ -543,7 +544,7 @@ fn an_outer_parameter_a_declaration_names_is_replaced() {
     let bound = bound(&[
         (("f", 0), shape(ctx, int_type)),
         (("f", 1), int(ctx, 3)),
-        (("f", 2), held(ctx, PayloadValue::Bool(true))),
+        (("f", 2), ParamKey::boolean(ctx, true)),
         (
             ("f", 3),
             conversion::constant_as(ctx, held(ctx, twice()), contract).expect("a symbol"),
@@ -802,7 +803,7 @@ fn a_union_references_mutability_is_replaced_by_member() {
     let both = first.and(ctx, &second).expect("two `Bool`s");
     assert!(!both.reads_binder(ctx));
     let open = over(both);
-    let truth = |value| held(ctx, PayloadValue::Bool(value));
+    let truth = |value| ParamKey::boolean(ctx, value);
     for (values, expected) in [
         (vec![(("either", 0), truth(true))], second),
         (

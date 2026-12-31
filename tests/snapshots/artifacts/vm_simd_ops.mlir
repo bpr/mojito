@@ -1,17 +1,17 @@
 builtin.module @main 
-  [mojito_artifact_version: mojito.artifact_version <29, 0>]
+  [mojito_artifact_version: mojito.artifact_version <30, 0>]
 {
   ^block1v1():
     lit.struct_decl () [] [builtin_sym_name: builtin.identifier Bool, mojito_symbol: builtin.string "Bool", params: builtin.type kgen.generator <[], kgen.none , <[] {}>, []>, canonicalTrait: builtin.type lit.trait <"Boolable", "Comparable", "Defaultable", "__module$std$builtin$enum$like$EnumLike", "Floatable", "Hashable", "ImplicitlyCopyable", "Intable", "TrivialRegisterPassable", "Writable">, convention: lit.type_convention <RegisterPassable>, mojito_struct_decl: mojito.struct_decl <"std.builtin.bool", [[Bool(true)], [Bool(true)], [Bool(true)], [Bool(true)], [Bool(true)], [Bool(true)], [Bool(true)], [Bool(true)], [Bool(true)], [Bool(true)]], [], [], false, [<"__ne__", 1>, <"__gt__", 1>, <"__le__", 1>, <"__ge__", 1>, <"write_to", 1>, <"write_repr_to", 1>], [], []>]: <() -> ()>
     {
       ^block2v1():
         lit.struct_field () [] [name: builtin.string "_mlir_value", type: builtin.type kgen.simd <Known(1), Known(bool)>]: <() -> ()>;
-        lit.alias_decl () [] [paramDecl: kgen.param_decl <<"Bool", 0, "MAX"> : lit.struct <"Bool" []>>, value: mojito.param <lit.struct <"Bool" []> | Constant(Bool(true))>]: <() -> ()>;
-        lit.alias_decl () [] [paramDecl: kgen.param_decl <<"Bool", 1, "MIN"> : lit.struct <"Bool" []>>, value: mojito.param <lit.struct <"Bool" []> | Constant(Bool(false))>]: <() -> ()>;
-        lit.alias_decl () [] [paramDecl: kgen.param_decl <<"Bool", 2, "__unsafe_is_trivially_copyable"> : lit.struct <"Bool" []>>, value: mojito.param <lit.struct <"Bool" []> | Constant(Bool(true))>]: <() -> ()>;
-        lit.alias_decl () [] [paramDecl: kgen.param_decl <<"Bool", 3, "__unsafe_is_trivially_deinitable"> : lit.struct <"Bool" []>>, value: mojito.param <lit.struct <"Bool" []> | Constant(Bool(true))>]: <() -> ()>;
-        lit.alias_decl () [] [paramDecl: kgen.param_decl <<"Bool", 4, "__unsafe_is_trivially_movable"> : lit.struct <"Bool" []>>, value: mojito.param <lit.struct <"Bool" []> | Constant(Bool(true))>]: <() -> ()>;
-        lit.alias_decl () [] [paramDecl: kgen.param_decl <<"Bool", 5, "_enum_is_exhaustive"> : lit.struct <"Bool" []>>, value: mojito.param <lit.struct <"Bool" []> | Constant(Bool(true))>]: <() -> ()>;
+        lit.alias_decl () [] [paramDecl: kgen.param_decl <<"Bool", 0, "MAX"> : lit.struct <"Bool" []>>, value: kgen.simd <true : lit.struct <"Bool" []>>]: <() -> ()>;
+        lit.alias_decl () [] [paramDecl: kgen.param_decl <<"Bool", 1, "MIN"> : lit.struct <"Bool" []>>, value: kgen.simd <false : lit.struct <"Bool" []>>]: <() -> ()>;
+        lit.alias_decl () [] [paramDecl: kgen.param_decl <<"Bool", 2, "__unsafe_is_trivially_copyable"> : lit.struct <"Bool" []>>, value: kgen.simd <true : lit.struct <"Bool" []>>]: <() -> ()>;
+        lit.alias_decl () [] [paramDecl: kgen.param_decl <<"Bool", 3, "__unsafe_is_trivially_deinitable"> : lit.struct <"Bool" []>>, value: kgen.simd <true : lit.struct <"Bool" []>>]: <() -> ()>;
+        lit.alias_decl () [] [paramDecl: kgen.param_decl <<"Bool", 4, "__unsafe_is_trivially_movable"> : lit.struct <"Bool" []>>, value: kgen.simd <true : lit.struct <"Bool" []>>]: <() -> ()>;
+        lit.alias_decl () [] [paramDecl: kgen.param_decl <<"Bool", 5, "_enum_is_exhaustive"> : lit.struct <"Bool" []>>, value: kgen.simd <true : lit.struct <"Bool" []>>]: <() -> ()>;
         lit.alias_decl () [] [paramDecl: kgen.param_decl <<"Bool", 6, "_sum_case_names"> : mojito.meta_tuple <(kgen.string , kgen.string )>>, value: mojito.param <mojito.meta_tuple <(kgen.string , kgen.string )> | Constant(Tuple[mojito.param <kgen.string  | Constant(KgenString("False"))>, mojito.param <kgen.string  | Constant(KgenString("True"))>])>]: <() -> ()>;
         kgen.conformance () [] [traitSymbol: builtin.string "Copyable", constraint: mojito.conditions <[Bool(true)]>]: <() -> ()>
         {
@@ -98,29 +98,29 @@ builtin.module @main
     kgen.generator () [] [builtin_sym_name: builtin.identifier main, mojito_symbol: builtin.string "main", funcTypeGenerator: builtin.type kgen.generator <[], kgen.func <builtin.function <() -> (kgen.simd <Known(1), Known(int)>)>, <[], <false, false>, <0, Default>>, <[] {}>>, <[] {}>, []>, inlineLevel: builtin.integer <0: i32>, functionType: builtin.type builtin.function <() -> (kgen.simd <Known(1), Known(int)>)>, mojito_body: mojito.body <Absent, [], [], [], []>, mojito_fn_decl: mojito.fn_decl <false, false, Absent, kgen.generator <[], kgen.none , <[] {}>, []>>]: <() -> ()>
     {
       ^block18v1():
-        r0_v0 = kgen.param_constant () [] [value: mojito.param <kgen.simd <Known(1), Known(int)> | Constant(Int(1))>]: <() -> (kgen.simd <Known(1), Known(int)>)> !0;
-        r1_v1 = kgen.param_constant () [] [value: mojito.param <kgen.simd <Known(1), Known(int)> | Constant(Int(0))>]: <() -> (kgen.simd <Known(1), Known(int)>)> !1;
-        r2_v2 = kgen.param_constant () [] [value: mojito.param <kgen.simd <Known(1), Known(int)> | Constant(Int(0))>]: <() -> (kgen.simd <Known(1), Known(int)>)> !2;
-        r3_v3 = kgen.param_constant () [] [value: mojito.param <kgen.simd <Known(1), Known(int)> | Constant(Int(1))>]: <() -> (kgen.simd <Known(1), Known(int)>)> !3;
-        r4_v4 = kgen.param_constant () [] [value: mojito.param <kgen.simd <Known(1), Known(int)> | Constant(Int(3))>]: <() -> (kgen.simd <Known(1), Known(int)>)> !4;
-        r5_v5 = kgen.param_constant () [] [value: mojito.param <kgen.simd <Known(1), Known(int32)> | Constant(Int(1))>]: <() -> (kgen.simd <Known(1), Known(int32)>)> !5;
-        r6_v6 = kgen.param_constant () [] [value: mojito.param <kgen.simd <Known(1), Known(int32)> | Constant(Int(2))>]: <() -> (kgen.simd <Known(1), Known(int32)>)> !6;
-        r7_v7 = kgen.param_constant () [] [value: mojito.param <kgen.simd <Known(1), Known(int32)> | Constant(Int(3))>]: <() -> (kgen.simd <Known(1), Known(int32)>)> !7;
-        r8_v8 = kgen.param_constant () [] [value: mojito.param <kgen.simd <Known(1), Known(int32)> | Constant(Int(4))>]: <() -> (kgen.simd <Known(1), Known(int32)>)> !8;
+        r0_v0 = kgen.param_constant () [] [value: kgen.simd <1 : kgen.simd <Known(1), Known(int)>>]: <() -> (kgen.simd <Known(1), Known(int)>)> !0;
+        r1_v1 = kgen.param_constant () [] [value: kgen.simd <0 : kgen.simd <Known(1), Known(int)>>]: <() -> (kgen.simd <Known(1), Known(int)>)> !1;
+        r2_v2 = kgen.param_constant () [] [value: kgen.simd <0 : kgen.simd <Known(1), Known(int)>>]: <() -> (kgen.simd <Known(1), Known(int)>)> !2;
+        r3_v3 = kgen.param_constant () [] [value: kgen.simd <1 : kgen.simd <Known(1), Known(int)>>]: <() -> (kgen.simd <Known(1), Known(int)>)> !3;
+        r4_v4 = kgen.param_constant () [] [value: kgen.simd <3 : kgen.simd <Known(1), Known(int)>>]: <() -> (kgen.simd <Known(1), Known(int)>)> !4;
+        r5_v5 = kgen.param_constant () [] [value: kgen.simd <1 : kgen.simd <Known(1), Known(int32)>>]: <() -> (kgen.simd <Known(1), Known(int32)>)> !5;
+        r6_v6 = kgen.param_constant () [] [value: kgen.simd <2 : kgen.simd <Known(1), Known(int32)>>]: <() -> (kgen.simd <Known(1), Known(int32)>)> !6;
+        r7_v7 = kgen.param_constant () [] [value: kgen.simd <3 : kgen.simd <Known(1), Known(int32)>>]: <() -> (kgen.simd <Known(1), Known(int32)>)> !7;
+        r8_v8 = kgen.param_constant () [] [value: kgen.simd <4 : kgen.simd <Known(1), Known(int32)>>]: <() -> (kgen.simd <Known(1), Known(int32)>)> !8;
         r84_v9 = pop.simd_splat (r5_v5) [] []: <(kgen.simd <Known(1), Known(int32)>) -> (kgen.simd <Known(4), Known(int32)>)> !9;
-        r85_v10 = kgen.param_constant () [] [value: mojito.param <kgen.simd <Known(1), Known(int)> | Constant(Int(2))>]: <() -> (kgen.simd <Known(1), Known(int)>)> !10;
-        r88_v11 = kgen.param_constant () [] [value: mojito.param <kgen.simd <Known(1), Known(int)> | Constant(Int(1))>]: <() -> (kgen.simd <Known(1), Known(int)>)> !11;
+        r85_v10 = kgen.param_constant () [] [value: kgen.simd <2 : kgen.simd <Known(1), Known(int)>>]: <() -> (kgen.simd <Known(1), Known(int)>)> !10;
+        r88_v11 = kgen.param_constant () [] [value: kgen.simd <1 : kgen.simd <Known(1), Known(int)>>]: <() -> (kgen.simd <Known(1), Known(int)>)> !11;
         r86_v12 = pop.simd_insertelement (r84_v9, r6_v6, r88_v11) [] []: <(kgen.simd <Known(4), Known(int32)>, kgen.simd <Known(1), Known(int32)>, kgen.simd <Known(1), Known(int)>) -> (kgen.simd <Known(4), Known(int32)>)> !12;
         r87_v13 = pop.simd_insertelement (r86_v12, r7_v7, r85_v10) [] []: <(kgen.simd <Known(4), Known(int32)>, kgen.simd <Known(1), Known(int32)>, kgen.simd <Known(1), Known(int)>) -> (kgen.simd <Known(4), Known(int32)>)> !13;
         r9_v14 = pop.simd_insertelement (r87_v13, r8_v8, r4_v4) [] []: <(kgen.simd <Known(4), Known(int32)>, kgen.simd <Known(1), Known(int32)>, kgen.simd <Known(1), Known(int)>) -> (kgen.simd <Known(4), Known(int32)>)> !14;
-        r10_v15 = kgen.param_constant () [] [value: mojito.param <kgen.simd <Known(1), Known(int32)> | Constant(Int(10))>]: <() -> (kgen.simd <Known(1), Known(int32)>)> !15;
+        r10_v15 = kgen.param_constant () [] [value: kgen.simd <10 : kgen.simd <Known(1), Known(int32)>>]: <() -> (kgen.simd <Known(1), Known(int32)>)> !15;
         r11_v16 = pop.simd_splat (r10_v15) [] []: <(kgen.simd <Known(1), Known(int32)>) -> (kgen.simd <Known(4), Known(int32)>)> !16;
         r12_v17 = pop.cast (r9_v14) [] []: <(kgen.simd <Known(4), Known(int32)>) -> (kgen.simd <Known(4), Known(float32)>)> !17;
-        r13_v18 = kgen.param_constant () [] [value: mojito.param <kgen.simd <Known(1), Known(float32)> | Constant(Float(4612811918334230528))>]: <() -> (kgen.simd <Known(1), Known(float32)>)> !18;
+        r13_v18 = kgen.param_constant () [] [value: kgen.simd <"2.5" : kgen.simd <Known(1), Known(float32)>>]: <() -> (kgen.simd <Known(1), Known(float32)>)> !18;
         r14_v19 = pop.simd_splat (r13_v18) [] []: <(kgen.simd <Known(1), Known(float32)>) -> (kgen.simd <Known(4), Known(float32)>)> !19;
         r15_v20 = pop.mul (r12_v17, r14_v19) [] []: <(kgen.simd <Known(4), Known(float32)>, kgen.simd <Known(4), Known(float32)>) -> (kgen.simd <Known(4), Known(float32)>)> !20;
         r16_v21 = pop.cast (r15_v20) [] []: <(kgen.simd <Known(4), Known(float32)>) -> (kgen.simd <Known(4), Known(int32)>)> !21;
-        r17_v22 = kgen.param_constant () [] [value: mojito.param <kgen.simd <Known(1), Known(int32)> | Constant(Int(2))>]: <() -> (kgen.simd <Known(1), Known(int32)>)> !22;
+        r17_v22 = kgen.param_constant () [] [value: kgen.simd <2 : kgen.simd <Known(1), Known(int32)>>]: <() -> (kgen.simd <Known(1), Known(int32)>)> !22;
         r18_v23 = pop.simd_splat (r17_v22) [] []: <(kgen.simd <Known(1), Known(int32)>) -> (kgen.simd <Known(4), Known(int32)>)> !23;
         r19_v24 = pop.cmp (r9_v14, r18_v23) [] [pred: kgen.cmp_pred <Gt>]: <(kgen.simd <Known(4), Known(int32)>, kgen.simd <Known(4), Known(int32)>) -> (kgen.simd <Known(4), Known(bool)>)> !24;
         r20_v25 = pop.simd_select (r19_v24, r9_v14, r11_v16) [] []: <(kgen.simd <Known(4), Known(bool)>, kgen.simd <Known(4), Known(int32)>, kgen.simd <Known(4), Known(int32)>) -> (kgen.simd <Known(4), Known(int32)>)> !25;
@@ -132,19 +132,19 @@ builtin.module @main
         r26_v31 = pop.cast (r25_v30) [] []: <(kgen.simd <Known(1), Known(int32)>) -> (kgen.simd <Known(1), Known(int)>)> !31;
         r27_v32 = pop.simd_extractelement (r16_v21, r2_v2) [] []: <(kgen.simd <Known(4), Known(int32)>, kgen.simd <Known(1), Known(int)>) -> (kgen.simd <Known(1), Known(int32)>)> !32;
         r28_v33 = pop.cast (r27_v32) [] []: <(kgen.simd <Known(1), Known(int32)>) -> (kgen.simd <Known(1), Known(int)>)> !33;
-        r29_v34 = kgen.param_constant () [] [value: mojito.param <kgen.simd <Known(1), Known(int)> | Constant(Int(2))>]: <() -> (kgen.simd <Known(1), Known(int)>)> !34;
+        r29_v34 = kgen.param_constant () [] [value: kgen.simd <2 : kgen.simd <Known(1), Known(int)>>]: <() -> (kgen.simd <Known(1), Known(int)>)> !34;
         r30_v35 = pop.simd_extractelement (r15_v20, r29_v34) [] []: <(kgen.simd <Known(4), Known(float32)>, kgen.simd <Known(1), Known(int)>) -> (kgen.simd <Known(1), Known(float32)>)> !35;
         r31_v36 = pop.cast (r30_v35) [] []: <(kgen.simd <Known(1), Known(float32)>) -> (kgen.simd <Known(1), Known(int)>)> !36;
-        r32_v37 = kgen.param_constant () [] [value: mojito.param <kgen.simd <Known(1), Known(bool)> | Constant(Bool(true))>]: <() -> (kgen.simd <Known(1), Known(bool)>)> !37;
-        r33_v38 = kgen.param_constant () [] [value: mojito.param <kgen.simd <Known(1), Known(bool)> | Constant(Bool(false))>]: <() -> (kgen.simd <Known(1), Known(bool)>)> !38;
-        r34_v39 = kgen.param_constant () [] [value: mojito.param <kgen.simd <Known(1), Known(bool)> | Constant(Bool(true))>]: <() -> (kgen.simd <Known(1), Known(bool)>)> !39;
-        r35_v40 = kgen.param_constant () [] [value: mojito.param <kgen.simd <Known(1), Known(bool)> | Constant(Bool(true))>]: <() -> (kgen.simd <Known(1), Known(bool)>)> !40;
-        r36_v41 = kgen.param_constant () [] [value: mojito.param <kgen.simd <Known(1), Known(bool)> | Constant(Bool(false))>]: <() -> (kgen.simd <Known(1), Known(bool)>)> !41;
-        r37_v42 = kgen.param_constant () [] [value: mojito.param <kgen.simd <Known(1), Known(bool)> | Constant(Bool(false))>]: <() -> (kgen.simd <Known(1), Known(bool)>)> !42;
-        r38_v43 = kgen.param_constant () [] [value: mojito.param <kgen.simd <Known(1), Known(bool)> | Constant(Bool(false))>]: <() -> (kgen.simd <Known(1), Known(bool)>)> !43;
-        r39_v44 = kgen.param_constant () [] [value: mojito.param <kgen.simd <Known(1), Known(bool)> | Constant(Bool(true))>]: <() -> (kgen.simd <Known(1), Known(bool)>)> !44;
+        r32_v37 = kgen.param_constant () [] [value: kgen.simd <true : kgen.simd <Known(1), Known(bool)>>]: <() -> (kgen.simd <Known(1), Known(bool)>)> !37;
+        r33_v38 = kgen.param_constant () [] [value: kgen.simd <false : kgen.simd <Known(1), Known(bool)>>]: <() -> (kgen.simd <Known(1), Known(bool)>)> !38;
+        r34_v39 = kgen.param_constant () [] [value: kgen.simd <true : kgen.simd <Known(1), Known(bool)>>]: <() -> (kgen.simd <Known(1), Known(bool)>)> !39;
+        r35_v40 = kgen.param_constant () [] [value: kgen.simd <true : kgen.simd <Known(1), Known(bool)>>]: <() -> (kgen.simd <Known(1), Known(bool)>)> !40;
+        r36_v41 = kgen.param_constant () [] [value: kgen.simd <false : kgen.simd <Known(1), Known(bool)>>]: <() -> (kgen.simd <Known(1), Known(bool)>)> !41;
+        r37_v42 = kgen.param_constant () [] [value: kgen.simd <false : kgen.simd <Known(1), Known(bool)>>]: <() -> (kgen.simd <Known(1), Known(bool)>)> !42;
+        r38_v43 = kgen.param_constant () [] [value: kgen.simd <false : kgen.simd <Known(1), Known(bool)>>]: <() -> (kgen.simd <Known(1), Known(bool)>)> !43;
+        r39_v44 = kgen.param_constant () [] [value: kgen.simd <true : kgen.simd <Known(1), Known(bool)>>]: <() -> (kgen.simd <Known(1), Known(bool)>)> !44;
         r89_v45 = pop.simd_splat (r33_v38) [] []: <(kgen.simd <Known(1), Known(bool)>) -> (kgen.simd <Known(8), Known(bool)>)> !45;
-        r90_v46 = kgen.param_constant () [] [value: mojito.param <kgen.simd <Known(1), Known(int)> | Constant(Int(7))>]: <() -> (kgen.simd <Known(1), Known(int)>)> !46;
+        r90_v46 = kgen.param_constant () [] [value: kgen.simd <7 : kgen.simd <Known(1), Known(int)>>]: <() -> (kgen.simd <Known(1), Known(int)>)> !46;
         r91_v47 = pop.simd_insertelement (r89_v45, r32_v37, r1_v1) [] []: <(kgen.simd <Known(8), Known(bool)>, kgen.simd <Known(1), Known(bool)>, kgen.simd <Known(1), Known(int)>) -> (kgen.simd <Known(8), Known(bool)>)> !47;
         r92_v48 = pop.simd_insertelement (r91_v47, r34_v39, r85_v10) [] []: <(kgen.simd <Known(8), Known(bool)>, kgen.simd <Known(1), Known(bool)>, kgen.simd <Known(1), Known(int)>) -> (kgen.simd <Known(8), Known(bool)>)> !48;
         r93_v49 = pop.simd_insertelement (r92_v48, r35_v40, r4_v4) [] []: <(kgen.simd <Known(8), Known(bool)>, kgen.simd <Known(1), Known(bool)>, kgen.simd <Known(1), Known(int)>) -> (kgen.simd <Known(8), Known(bool)>)> !49;
@@ -152,7 +152,7 @@ builtin.module @main
         r41_v51 = pop.bitcast (r40_v50) [] []: <(kgen.simd <Known(8), Known(bool)>) -> (kgen.simd <Known(1), Known(uint8)>)> !51;
         r42_v52 = pop.cast (r41_v51) [] []: <(kgen.simd <Known(1), Known(uint8)>) -> (kgen.simd <Known(1), Known(int)>)> !52;
         r43_v53 = pop.bitcast (r41_v51) [] []: <(kgen.simd <Known(1), Known(uint8)>) -> (kgen.simd <Known(8), Known(bool)>)> !53;
-        r44_v54 = kgen.param_constant () [] [value: mojito.param <kgen.simd <Known(1), Known(int)> | Constant(Int(7))>]: <() -> (kgen.simd <Known(1), Known(int)>)> !54;
+        r44_v54 = kgen.param_constant () [] [value: kgen.simd <7 : kgen.simd <Known(1), Known(int)>>]: <() -> (kgen.simd <Known(1), Known(int)>)> !54;
         r45_v55 = pop.simd_extractelement (r43_v53, r44_v54) [] []: <(kgen.simd <Known(8), Known(bool)>, kgen.simd <Known(1), Known(int)>) -> (kgen.simd <Known(1), Known(bool)>)> !55;
         r46_v56 = pop.select (r45_v55, r0_v0, r1_v1) [] []: <(kgen.simd <Known(1), Known(bool)>, kgen.simd <Known(1), Known(int)>, kgen.simd <Known(1), Known(int)>) -> (kgen.simd <Known(1), Known(int)>)> !56;
         r47_v57 = pop.simd_reduce_and (r43_v53) [] []: <(kgen.simd <Known(8), Known(bool)>) -> (kgen.simd <Known(1), Known(bool)>)> !57;
@@ -164,7 +164,7 @@ builtin.module @main
         r53_v63 = pop.call_llvm_intrinsic (r24_v29) [] [intrin: mojito.param <kgen.string  | Constant(KgenString("llvm.ctpop"))>, hasSideEffects: builtin.integer <0: i1>]: <(kgen.simd <Known(4), Known(int32)>) -> (kgen.simd <Known(4), Known(int32)>)> !63;
         r54_v64 = pop.simd_extractelement (r53_v63, r3_v3) [] []: <(kgen.simd <Known(4), Known(int32)>, kgen.simd <Known(1), Known(int)>) -> (kgen.simd <Known(1), Known(int32)>)> !64;
         r55_v65 = pop.cast (r54_v64) [] []: <(kgen.simd <Known(1), Known(int32)>) -> (kgen.simd <Known(1), Known(int)>)> !65;
-        r56_v66 = kgen.param_constant () [] [value: mojito.param <kgen.simd <Known(1), Known(bool)> | Constant(Bool(false))>]: <() -> (kgen.simd <Known(1), Known(bool)>)> !66;
+        r56_v66 = kgen.param_constant () [] [value: kgen.simd <false : kgen.simd <Known(1), Known(bool)>>]: <() -> (kgen.simd <Known(1), Known(bool)>)> !66;
         r57_v67 = pop.call_llvm_intrinsic (r0_v0, r56_v66) [] [intrin: mojito.param <kgen.string  | Constant(KgenString("llvm.ctlz"))>, hasSideEffects: builtin.integer <0: i1>]: <(kgen.simd <Known(1), Known(int)>, kgen.simd <Known(1), Known(bool)>) -> (kgen.simd <Known(1), Known(int)>)> !67;
         r58_v68 = pop.call_llvm_intrinsic (r24_v29) [] [intrin: mojito.param <kgen.string  | Constant(KgenString("llvm.vector.deinterleave2"))>, hasSideEffects: builtin.integer <0: i1>]: <(kgen.simd <Known(4), Known(int32)>) -> (kgen.struct <(kgen.simd <Known(2), Known(int32)>, kgen.simd <Known(2), Known(int32)>)>)> !68;
         r59_v69 = kgen.struct_extract (r58_v68) [] [index: mojito.integer <1: index>]: <(kgen.struct <(kgen.simd <Known(2), Known(int32)>, kgen.simd <Known(2), Known(int32)>)>) -> (kgen.simd <Known(2), Known(int32)>)> !69;
@@ -189,7 +189,7 @@ builtin.module @main
         r78_v88 = pop.add (r77_v87, r61_v71) [] []: <(kgen.simd <Known(1), Known(int)>, kgen.simd <Known(1), Known(int)>) -> (kgen.simd <Known(1), Known(int)>)> !88;
         r79_v89 = pop.add (r78_v88, r63_v73) [] []: <(kgen.simd <Known(1), Known(int)>, kgen.simd <Known(1), Known(int)>) -> (kgen.simd <Known(1), Known(int)>)> !89;
         r80_v90 = pop.add (r79_v89, r66_v76) [] []: <(kgen.simd <Known(1), Known(int)>, kgen.simd <Known(1), Known(int)>) -> (kgen.simd <Known(1), Known(int)>)> !90;
-        r81_v91 = kgen.param_constant () [] [value: mojito.param <kgen.simd <Known(1), Known(int)> | Constant(Int(237))>]: <() -> (kgen.simd <Known(1), Known(int)>)> !91;
+        r81_v91 = kgen.param_constant () [] [value: kgen.simd <237 : kgen.simd <Known(1), Known(int)>>]: <() -> (kgen.simd <Known(1), Known(int)>)> !91;
         r82_v92 = pop.sub (r80_v90, r81_v91) [] []: <(kgen.simd <Known(1), Known(int)>, kgen.simd <Known(1), Known(int)>) -> (kgen.simd <Known(1), Known(int)>)> !92;
         r83_v93 = pop.floordiv (r0_v0, r82_v92) [] []: <(kgen.simd <Known(1), Known(int)>, kgen.simd <Known(1), Known(int)>) -> (kgen.simd <Known(1), Known(int)>)> !93;
         hlcf.return r83_v93

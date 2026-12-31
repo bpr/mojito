@@ -57,9 +57,10 @@ use crate::{mojito, named_types, registered_context};
 type NodeClass = (&'static str, fn(ParamKey, &Context) -> bool);
 
 /// Every class of expression, an application apart from the operators.
-const CLASSES: [NodeClass; 56] = [
+const CLASSES: [NodeClass; 57] = [
     ("Index", ParamKey::isa::<mojito::integer::IntegerAttr>),
     ("Integer", ParamKey::isa::<IntegerAttr>),
+    ("Simd", ParamKey::isa::<super::simd::SIMDAttr>),
     ("DeclRef", ParamKey::isa::<ParamDeclRefAttr>),
     ("IndexRef", ParamKey::isa::<ParamIndexRefAttr>),
     ("Unsolved", ParamKey::isa::<UnknownAttr>),
@@ -148,23 +149,18 @@ fn node_name(ctx: &Context, key: ParamKey) -> &'static str {
     }
 }
 
-const NODES: usize = 57;
+const NODES: usize = 58;
 
 /// Every [`PayloadValue`] form's name, as [`node_name`] for nodes.
 const fn form_name(value: &PayloadValue) -> &'static str {
     match value {
-        PayloadValue::Int(_) => "Int",
-        PayloadValue::UInt(_) => "UInt",
-        PayloadValue::Float(_) => "Float",
         PayloadValue::IntLiteral(_) => "IntLiteral",
         PayloadValue::FloatLiteral(_) => "FloatLiteral",
-        PayloadValue::Bool(_) => "Bool",
         PayloadValue::None => "None",
         PayloadValue::Str(_) => "Str",
         PayloadValue::Tuple(_) => "Tuple",
         PayloadValue::List(_) => "List",
         PayloadValue::Dtype(_) => "Dtype",
-        PayloadValue::Simd { .. } => "Simd",
         PayloadValue::Struct { .. } => "Struct",
         PayloadValue::Variant { .. } => "Variant",
         PayloadValue::Pointer { .. } => "Pointer",
@@ -183,7 +179,7 @@ const fn form_name(value: &PayloadValue) -> &'static str {
     }
 }
 
-const FORMS: usize = 27;
+const FORMS: usize = 22;
 
 fn stable_hash(ctx: &Context, attr: &AttrObj) -> u64 {
     let mut state = FxHasher::default();
@@ -494,3 +490,4 @@ mod identities;
 mod integers;
 mod queries;
 mod replacement;
+mod simd;

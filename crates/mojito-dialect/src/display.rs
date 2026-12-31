@@ -144,7 +144,6 @@ pub(crate) fn print_node(
         return print_origin(f, printer, origin);
     }
     match node {
-        PayloadNode::Constant(PayloadValue::Bool(value)) => f.write_str(truth_spelling(*value)),
         PayloadNode::Constant(PayloadValue::StoreToMem(referent)) => {
             write!(f, "{}", printer.source(Held(*referent)))
         }
@@ -893,8 +892,13 @@ impl Display for Source<'_, Held> {
         }
         match key.as_scalar(ctx) {
             Some(ScalarValue::Index(value)) => return write!(f, "{value}"),
-            Some(ScalarValue::Bool(value)) => return write!(f, "{value}"),
-            _ => {}
+            Some(ScalarValue::Bool(value)) if key.as_vector(ctx).is_none() => {
+                return write!(f, "{value}");
+            }
+            Some(ScalarValue::Int(value)) => return write!(f, "{value}"),
+            Some(ScalarValue::UInt(value)) => return write!(f, "{value}u"),
+            Some(ScalarValue::Float(value)) => return write!(f, "{value:?}"),
+            Some(ScalarValue::Bool(_)) | None => {}
         }
         if let Some((dtype, lanes)) = key.as_vector(ctx) {
             let width = lanes.len();
@@ -911,15 +915,11 @@ impl Display for Source<'_, Held> {
             f.write_str(close)
         };
         match value {
-            PayloadValue::Int(value) => write!(f, "{value}"),
-            PayloadValue::UInt(value) => write!(f, "{value}u"),
-            PayloadValue::Float(bits) => write!(f, "{:?}", f64::from_bits(*bits)),
             PayloadValue::IntLiteral(text)
             | PayloadValue::FloatLiteral(text)
             | PayloadValue::PopIntLiteral(text)
             | PayloadValue::PopFloatLiteral(text)
             | PayloadValue::MlirAttr(text) => f.write_str(text),
-            PayloadValue::Bool(value) => write!(f, "{value}"),
             PayloadValue::None => f.write_str("None"),
             PayloadValue::Str(text) | PayloadValue::KgenString(text) => write!(f, "{text:?}"),
             PayloadValue::Tuple(values) => delimited(f, "(", values, ")"),
@@ -931,12 +931,6 @@ impl Display for Source<'_, Held> {
             PayloadValue::Dtype(dtype) => {
                 let mnemonic = dtype.0.kgen_mnemonic();
                 write!(f, "#kgen.dtype.constant<{mnemonic}> : !kgen.dtype")
-            }
-            PayloadValue::Simd { dtype, lanes } => {
-                f.write_str("[")?;
-                write_list(f, lanes.iter().map(|lane| Lane(lane.lane())))?;
-                let dtype = dtype.0.name();
-                write!(f, "] : SIMD[DType.{dtype}, {}]", lanes.len())
             }
             PayloadValue::Struct { name, fields } => {
                 write!(f, "{name}(")?;
@@ -1810,7 +1804,7 @@ fn write_operands(
         }
         // `x ^ True` is the canonical negation.
         (ParamOp::BitXor, [operand, constant])
-            if matches!(constant.value(ctx), Some(PayloadValue::Bool(true))) =>
+            if constant.as_bool(ctx) == Some(true) && constant.as_vector(ctx).is_none() =>
         {
             f.write_str("not ")?;
             write_parameter(f, printer, *operand, level + 1)

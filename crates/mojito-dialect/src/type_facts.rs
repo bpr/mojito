@@ -1550,7 +1550,7 @@ mod tests {
 
     /// `Span[mut=False, Int, origin]`.
     fn immutable(ctx: &Context, origin: ParamKey) -> TypeHandle {
-        let mutability = PayloadTyArg::Val(held(ctx, PayloadValue::Bool(false)));
+        let mutability = PayloadTyArg::Val(ParamKey::boolean(ctx, false));
         span(ctx, mutability, origin)
     }
 

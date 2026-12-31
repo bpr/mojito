@@ -7,7 +7,7 @@ builtin.module @main
         r6_v1 = pop.stack_allocation () [] [count: builtin.integer <1: i64>, markedLifetimes: builtin.unit ]: <() -> (kgen.pointer <kgen.simd <Known(1), Known(int)>, Known(0)>)> !1;
         pop.stack_alloc_lifetime_start (r6_v1) [] []: <(kgen.pointer <kgen.simd <Known(1), Known(int)>, Known(0)>) -> ()>;
         pop.store (r5_v0, r6_v1) [] []: <(kgen.simd <Known(1), Known(int)>, kgen.pointer <kgen.simd <Known(1), Known(int)>, Known(0)>) -> ()>;
-        r3_v2 = hlcf.comptime_if () [] [conds: builtin.vec [mojito.param <kgen.simd <Known(1), Known(bool)> | Constant(Bool(false))>]]: <() -> (kgen.simd <Known(1), Known(int)>)>
+        r3_v2 = hlcf.comptime_if () [] [conds: builtin.vec [kgen.simd <false : kgen.simd <Known(1), Known(bool)>>]]: <() -> (kgen.simd <Known(1), Known(int)>)>
         {
           ^block3v1():
             hlcf.unreachable () [] []: <() -> ()>
@@ -15,7 +15,7 @@ builtin.module @main
         
         {
           ^block4v1():
-            r1_v4 = kgen.param_constant () [] [value: mojito.param <kgen.simd <Known(1), Known(int)> | Constant(Int(2))>]: <() -> (kgen.simd <Known(1), Known(int)>)> !2;
+            r1_v4 = kgen.param_constant () [] [value: kgen.simd <2 : kgen.simd <Known(1), Known(int)>>]: <() -> (kgen.simd <Known(1), Known(int)>)> !2;
             hlcf.comptime_yield (r1_v4) [] []: <(kgen.simd <Known(1), Known(int)>) -> ()>
         } !3;
         r4_v3 = pop.add (r3_v2, r3_v2) [] []: <(kgen.simd <Known(1), Known(int)>, kgen.simd <Known(1), Known(int)>) -> (kgen.simd <Known(1), Known(int)>)> !4;

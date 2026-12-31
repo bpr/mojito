@@ -137,7 +137,7 @@ fn an_application_is_aligned() {
     let generator = generator(ctx, origin_list(ctx));
     let declared = DeclaredParams::new(ctx, &generator);
     let whole = [
-        PayloadTyArg::Val(held(ctx, PayloadValue::Bool(true))),
+        PayloadTyArg::Val(ParamKey::boolean(ctx, true)),
         PayloadTyArg::Ty(named_types::int(ctx)),
         origin_argument(ctx, static_at(ctx, false)),
         PayloadTyArg::Val(int(ctx, 3)),
@@ -186,7 +186,7 @@ fn an_instance_binds_its_parameters() {
     let three = PayloadTyArg::Val(int(ctx, 3));
     let ty = PayloadTyArg::Ty(int_type);
     let storage = origin_argument(ctx, static_at(ctx, false));
-    let known = PayloadTyArg::Val(held(ctx, PayloadValue::Bool(true)));
+    let known = PayloadTyArg::Val(ParamKey::boolean(ctx, true));
     let arguments = [ty.clone(), storage.clone(), three.clone()];
     for mutability in [known.clone(), own.clone()] {
         let expected = vec![mutability.clone(), storage.clone(), three.clone()];
@@ -492,7 +492,7 @@ fn an_origin_parameter_answers_its_mutability_and_the_type_of_its_value() {
                 _ => panic!("`Origin` has a mutability and an origin"),
             }
         };
-        let immutable = held(ctx, PayloadValue::Bool(false));
+        let immutable = ParamKey::boolean(ctx, false);
         assert_eq!(taken(origins[0]), (immutable, origins[0]));
         let (open, _) = taken(origins[1]);
         assert_eq!(read_binder(ctx, open), Some(binder));

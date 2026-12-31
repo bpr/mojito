@@ -123,7 +123,6 @@ pub fn construct(
     let mut operands = call_arguments(ctx, call);
     let made = match construction {
         InitializerConstruction::Zero(zero) => {
-            let zero = zero.retyped(ctx, ty);
             ParamConstantOp::new(ctx, zero.into(), ty).get_operation()
         }
         InitializerConstruction::Call {

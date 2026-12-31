@@ -40,6 +40,8 @@ pub fn fold_infix(
     }
     if let (Some(ScalarValue::Bool(a)), Some(ScalarValue::Bool(b))) =
         (left.as_scalar(ctx), right.as_scalar(ctx))
+        && left.as_vector(ctx).is_none()
+        && right.as_vector(ctx).is_none()
     {
         let value = match op {
             Eq => a == b,
@@ -76,7 +78,7 @@ pub fn fold_neg(ctx: &Context, value: ParamKey) -> Result<ParamKey, ParamError> 
     match Number::of(ctx, value)? {
         Some(Number::Int(value)) => Ok(ParamKey::int(ctx, value.wrapping_neg())),
         Some(Number::Float(value)) => neg_lane(Dtype::Float64, &CtLane::Float(value.to_bits()))
-            .and_then(|lane| ParamKey::host_scalar(ctx, Dtype::Float64, &lane))
+            .map(|lane| ParamKey::vector(ctx, Dtype::Float64, &[lane]))
             .ok_or_else(|| unsupported("unary '-' expects a comptime numeric value")),
         Some(Number::IntLiteral(value)) => exact_int(ctx, &value.neg()),
         Some(Number::FloatLiteral(value)) => exact_float(ctx, &value.neg()),
@@ -109,38 +111,26 @@ pub fn unary_constant(ctx: &Context, op: PrefixOp, value: ParamKey) -> Option<Pa
         .map(|lane| unary_lane(op, dtype, lane.lane()).ok())
         .map(|lane| lane.map(CtLane::of_lane))
         .collect::<Option<Vec<_>>>()?;
-    lanes_constant(ctx, value, dtype, &lanes)
+    Some(computed_lanes(ctx, value, dtype, &lanes))
 }
 
-/// The constant `lanes` computed over operands shaped as `operand` is.
-///
-/// It is a vector of them, its dtype `dtype` or, for a comparison's `bool`
-/// lanes, `bool`, or the host scalar of `operand`'s kind holding the one lane,
-/// a comparison's a `Bool`.
-pub fn lanes_constant(
+/// The constant of the `lanes` computed over `operand`, whose own are of
+/// `dtype`: a comparison's are of `bool`. A scalar's lane is a scalar.
+pub fn computed_lanes(
     ctx: &Context,
     operand: ParamKey,
     dtype: Dtype,
     lanes: &[CtLane],
-) -> Option<ParamKey> {
-    let Some(scalar) = operand.as_scalar(ctx) else {
-        let dtype = match lanes.first() {
-            Some(CtLane::Bool(_)) => Dtype::Bool,
-            _ => dtype,
-        };
-        operand.as_vector(ctx)?;
-        return Some(ParamKey::vector(ctx, dtype, lanes));
-    };
-    Some(match (scalar, lanes) {
-        (_, [CtLane::Bool(lane)]) => ParamKey::boolean(ctx, *lane),
-        (ScalarValue::Int(_), [CtLane::Int(lane)]) => ParamKey::int(ctx, *lane as i64),
-        (ScalarValue::Index(_), [CtLane::Int(lane)]) => ParamKey::index(ctx, *lane as i64),
-        (ScalarValue::UInt(_), [CtLane::Int(lane)]) => ParamKey::uint(ctx, *lane as u64),
-        (ScalarValue::Float(_), [CtLane::Float(bits)]) => {
-            ParamKey::float64(ctx, f64::from_bits(*bits))
-        }
-        _ => return None,
-    })
+) -> ParamKey {
+    let scalar = operand
+        .as_scalar(ctx)
+        .filter(|_| operand.as_vector(ctx).is_none());
+    match (scalar, lanes) {
+        (Some(ScalarValue::Index(_)), [CtLane::Int(lane)]) => ParamKey::index(ctx, *lane as i64),
+        (Some(_), [CtLane::Bool(lane)]) => ParamKey::boolean(ctx, *lane),
+        (_, [CtLane::Bool(_), ..]) => ParamKey::vector(ctx, Dtype::Bool, lanes),
+        _ => ParamKey::vector(ctx, dtype, lanes),
+    }
 }
 
 /// Fold the operator `left op right` as source spells it, a comparison to a
@@ -537,15 +527,14 @@ fn fold_lanes(
 /// lanes, and a width-1 one, a literal, or a `Bool` into `bool` lanes
 /// splats.
 fn splat(ctx: &Context, value: ParamKey, dtype: Dtype, width: usize) -> Option<Vec<CtLane>> {
-    let lane = match (value.as_vector(ctx), value.as_scalar(ctx)) {
-        (Some((own, lanes)), _) if own == dtype => match lanes.as_slice() {
+    let lane = match value.lanes(ctx) {
+        Some((own, lanes)) if own == dtype => match lanes.as_slice() {
             _ if lanes.len() == width => return Some(lanes),
             [lane] => lane.clone(),
             _ => return None,
         },
-        (None, Some(ScalarValue::Bool(value))) if dtype == Dtype::Bool => CtLane::Bool(value),
-        (None, None) => literal_lane(ctx, value, dtype)?,
-        _ => return None,
+        Some(_) => return None,
+        None => literal_lane(ctx, value, dtype)?,
     };
     Some(vec![lane; width])
 }
@@ -585,12 +574,8 @@ fn exact_float(ctx: &Context, value: &FloatLiteral) -> Result<ParamKey, ParamErr
     constant_of(ctx, PayloadValue::FloatLiteral(value.to_string()))
 }
 
-/// The vector of `width` lanes, each `lane` of `dtype`, in its host form: an
-/// `Int`, a `UInt`, or a `Float64` is held as that scalar.
+/// The vector of `width` lanes, each `lane` of `dtype`.
 fn splat_lane(ctx: &Context, lane: CtLane, dtype: Dtype, width: i64) -> Option<ParamKey> {
-    let hosted = (width == 1)
-        .then(|| ParamKey::host_scalar(ctx, dtype, &lane))
-        .flatten();
-    let width = usize::try_from(width).ok()?;
-    Some(hosted.unwrap_or_else(|| ParamKey::vector(ctx, dtype, &vec![lane; width])))
+    let lanes = vec![lane; usize::try_from(width).ok()?];
+    Some(ParamKey::vector(ctx, dtype, &lanes))
 }

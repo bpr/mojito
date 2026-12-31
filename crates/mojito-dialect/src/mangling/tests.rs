@@ -10,19 +10,18 @@ use crate::kgen::func::{FnEffects, FuncSignature};
 use crate::kgen::param::PayloadNode;
 use crate::kgen::param::binder::ParamRef;
 use crate::kgen::param::struct_value::apply;
-use crate::kgen::param::value::constant;
+use crate::kgen::param::value::{constant, nested_key};
 use crate::kgen::param_list::Parameter;
 use crate::kgen::types::{SimdDtypeSlot, SimdType, SimdWidthSlot};
 use crate::lit::application::{pointer_over, vector as vector_type};
 use crate::lit::origin::mut_cast;
 use crate::lit::types::OriginMutSlot;
-use crate::named_types;
-use crate::registered_context;
 use crate::samples::{
-    self, applied, binder, function_of, held, list, origin_argument, own_origin, plain, read,
-    signature, type_param, type_read,
+    self, applied, binder, function_of, list, origin_argument, own_origin, plain, read, signature,
+    type_param, type_read,
 };
 use crate::types::PayloadDtype;
+use crate::{named_types, registered_context};
 
 /// `def(tys…) thin`, a collector of each of `variadic` and `keywords`.
 fn takes(
@@ -96,9 +95,8 @@ fn parameters_are_named() {
             args: vec![PayloadTyArg::Val(sample.node)],
         };
         let member = PayloadTyArg::Ty(ParamType::get(ctx, body).into());
-        let list = sample.node.value(ctx).map(|value| {
-            let list = PayloadValue::Tuple(samples::nested(ctx, [value.clone()]));
-            let node = PayloadNode::Constant(list);
+        let list = nested_key(ctx, sample.node).map(|value| {
+            let node = PayloadNode::Constant(PayloadValue::Tuple(vec![value]));
             PayloadTyArg::Val(samples::stored(ctx, sample.node.ty(ctx), node))
         });
         for argument in [PayloadTyArg::Val(sample.node), member]
@@ -171,7 +169,7 @@ fn a_vector_an_address_and_a_text_are_named() {
 fn an_unevaluated_application_is_named_apart_from_a_value_spelled_alike() {
     let ctx = &registered_context();
     let int = named_types::int(ctx);
-    let three = constant(ctx, int, PayloadValue::Int(3));
+    let three = ParamKey::int(ctx, 3);
     let application = apply(ctx, "h", vec![three], int);
     let text = source(ctx, application).to_string();
     let alike = constant(ctx, int, PayloadValue::MlirAttr(text.clone()));
@@ -197,7 +195,7 @@ fn a_parameter_of_the_enclosing_type_is_self() {
         pointer_over(ctx, &held.deref(ctx)).expect("a pointer")
     };
     let view = |number, mutable| {
-        let mutable = PayloadTyArg::Val(held(ctx, PayloadValue::Bool(mutable)));
+        let mutable = PayloadTyArg::Val(ParamKey::boolean(ctx, mutable));
         applied(
             ctx,
             "View",

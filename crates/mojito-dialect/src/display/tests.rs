@@ -11,7 +11,7 @@ use crate::kgen::param::attrs::{
 };
 use crate::kgen::param::struct_value::{apply, struct_value};
 use crate::kgen::param::type_value::type_shape;
-use crate::kgen::param::value::constant;
+use crate::kgen::param::value::{constant, nested_key};
 use crate::kgen::param::{PayloadBinder, PayloadOp, boolean, comparison};
 use crate::library_names::MLIR_VALUE_FIELD;
 use crate::lit::application::{address_space_key, pointer_over, vector as vector_type};
@@ -82,7 +82,7 @@ fn operands(ctx: &Context) -> Vec<ParamKey> {
         named(3, "bit", named_types::i1(ctx)),
         named(4, "byte", named_types::ui8(ctx)),
         named(5, "s", storage_type(ctx, Dtype::UInt8)),
-        held(ctx, PayloadValue::Bool(true)),
+        ParamKey::boolean(ctx, true),
         int(ctx, -3),
     ]
 }
@@ -115,10 +115,10 @@ fn held_constants_show_their_source() {
     let ctx = &ctx;
     let mut shown = String::new();
     for sample in params {
-        let Some(value) = sample.node.value(ctx) else {
+        let Some(value) = nested_key(ctx, sample.node) else {
             continue;
         };
-        let list = PayloadValue::Tuple(nested(ctx, [value.clone()]));
+        let list = PayloadValue::Tuple(vec![value]);
         let nested = PayloadValue::StoreToMem(nested(ctx, [list])[0]);
         let nested = constant(ctx, kgen::TypeType::get(ctx).into(), nested);
         let argument = PayloadTyArg::Val(sample.node);
@@ -299,7 +299,7 @@ fn an_application_shows_the_source_that_spells_it() {
     let mutable = named(3, "$self_is_mut", named_types::bool(ctx));
     let space = address_space_key(ctx, &PayloadAddressSpace::Known(3));
     let list = type_list(ctx);
-    let truth = held(ctx, PayloadValue::Bool(false));
+    let truth = ParamKey::boolean(ctx, false);
     let functions = [
         "S.__add__$ov$Int",
         "S.__radd__",
@@ -586,7 +586,7 @@ fn a_diagnostic_names_the_origins() {
 /// `symbol[True, Bool, origin]`.
 fn held_by(ctx: &Context, symbol: &str, origin: ParamKey) -> TypeHandle {
     let arguments = vec![
-        PayloadTyArg::Val(held(ctx, PayloadValue::Bool(true))),
+        PayloadTyArg::Val(ParamKey::boolean(ctx, true)),
         PayloadTyArg::Ty(named_types::bool(ctx)),
         PayloadTyArg::Origin(origin),
     ];

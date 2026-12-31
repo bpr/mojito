@@ -9,8 +9,8 @@ use pliron::context::Context;
 use pliron::r#type::TypeHandle;
 
 use super::param::boolean::read_binder;
-use super::param::domain::{holds_value, is_trait_metatype, is_type, is_type_list};
-use super::param::value::{PayloadValue, ScalarValue, constant, nested};
+use super::param::domain::{holds_value, is_trait_metatype, is_type, is_type_list, vector};
+use super::param::value::{PayloadValue, ScalarValue, constant, nested, self_typed};
 use super::param::{ParamKey, PayloadBinder, list, spelled_param, type_value};
 use super::types::{DeferredType, FuncType, GeneratorType, ParamListType, TargetType, TypeType};
 use super::utils::{is_parametric_argument, mentions};
@@ -49,7 +49,7 @@ impl PayloadTyArg {
         match key.value(ctx) {
             Some(PayloadValue::Type(ty)) => Ok(Self::type_value(ctx, *ty)),
             Some(value) => nested(ctx, value.clone()).map(Self::Val),
-            None if key.is_constant(ctx) => Ok(Self::Val(key)),
+            None if key.is_constant(ctx) => self_typed(ctx, key).map(Self::Val),
             None => Err(ParamError::NotConstant(spelled_param(ctx, key))),
         }
     }
@@ -160,10 +160,11 @@ impl PayloadTyArg {
         type_value::as_type(ctx, self.as_key()?)
     }
 
-    /// The `Bool` a value argument is.
+    /// The `Bool` a value argument is, which a one-lane mask is not.
     pub fn as_bool(&self, ctx: &Context) -> Option<bool> {
-        match self.as_key()?.as_scalar(ctx)? {
-            ScalarValue::Bool(value) => Some(value),
+        let key = self.as_key()?;
+        match key.as_scalar(ctx)? {
+            ScalarValue::Bool(value) if vector(ctx, key.ty(ctx)).is_none() => Some(value),
             _ => None,
         }
     }
@@ -312,15 +313,7 @@ impl PayloadValue {
     fn is_closed_leaf(&self, ctx: &Context) -> bool {
         let closed = |key: ParamKey| holds(ctx, key, Self::is_closed_leaf);
         match self {
-            Self::Int(_)
-            | Self::UInt(_)
-            | Self::Float(_)
-            | Self::IntLiteral(_)
-            | Self::FloatLiteral(_)
-            | Self::Bool(_)
-            | Self::None
-            | Self::Dtype(_)
-            | Self::Simd { .. } => true,
+            Self::IntLiteral(_) | Self::FloatLiteral(_) | Self::None | Self::Dtype(_) => true,
             Self::FuncSymbol { arguments, .. } => arguments.is_empty(),
             Self::Variant { payload, .. } => payload.iter().copied().all(closed),
             Self::Pointer { memory, .. } => {

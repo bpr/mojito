@@ -45,8 +45,8 @@ builtin.module @main
     kgen.func () [] [builtin_sym_name: builtin.identifier aggregates, mojito_symbol: builtin.string "aggregates", funcTypeGenerator: builtin.type kgen.generator <[], kgen.func <builtin.function <(kgen.simd <Known(1), Known(int)>) -> (kgen.simd <Known(1), Known(int)>)>, <[Unspelled], <false, false>, <0, Default>>, <[] {}>>, <[] {}>, []>, inlineLevel: builtin.integer <0: i32>, mojito_declaration: builtin.type kgen.generator <[], kgen.func <builtin.function <(kgen.simd <Known(1), Known(int)>) -> (kgen.simd <Known(1), Known(int)>)>, <[Unspelled], <false, false>, <0, Default>>, <[<"n", PosOrKw, NotVararg, Absent>] {}>>, <[] {}>, []>, mojito_body: mojito.body <Absent, [], [], [], []>, mojito_fn_decl: mojito.fn_decl <false, false, Absent, kgen.generator <[], kgen.none , <[] {}>, []>>]: <() -> ()>
     {
       ^block10v1(r0_v0: kgen.simd <Known(1), Known(int)>) !0:
-        r1_v1 = kgen.param_constant () [] [value: mojito.param <kgen.simd <Known(1), Known(int)> | Constant(Int(1))>]: <() -> (kgen.simd <Known(1), Known(int)>)> !1;
-        r2_v2 = kgen.param_constant () [] [value: mojito.param <kgen.simd <Known(1), Known(int)> | Constant(Int(2))>]: <() -> (kgen.simd <Known(1), Known(int)>)> !2;
+        r1_v1 = kgen.param_constant () [] [value: kgen.simd <1 : kgen.simd <Known(1), Known(int)>>]: <() -> (kgen.simd <Known(1), Known(int)>)> !1;
+        r2_v2 = kgen.param_constant () [] [value: kgen.simd <2 : kgen.simd <Known(1), Known(int)>>]: <() -> (kgen.simd <Known(1), Known(int)>)> !2;
         r3_v3 = pop.array_create (r1_v1, r2_v2) [] []: <(kgen.simd <Known(1), Known(int)>, kgen.simd <Known(1), Known(int)>) -> (pop.array <Known(2), kgen.simd <Known(1), Known(int)>>)> !3;
         r4_v4 = pop.array_get (r3_v3) [] [index: mojito.integer <1: index>]: <(pop.array <Known(2), kgen.simd <Known(1), Known(int)>>) -> (kgen.simd <Known(1), Known(int)>)> !4;
         r5_v5 = kgen.struct_create (r1_v1, r4_v4) [] []: <(kgen.simd <Known(1), Known(int)>, kgen.simd <Known(1), Known(int)>) -> (lit.struct <"Q" []>)> !5;

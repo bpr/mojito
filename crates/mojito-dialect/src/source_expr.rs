@@ -19,8 +19,9 @@ use mojito_common::token::Span;
 use crate::kgen::param::ParamKey;
 use crate::kgen::param::domain::{dtype_value, known, vector};
 use crate::kgen::param::lane::CtLane;
+use crate::kgen::param::simd::SIMDAttr;
 use crate::kgen::param::value::{
-    PayloadLane, PayloadValue, float_literal, int_literal, spelled_constant,
+    PayloadValue, ScalarValue, float_literal, int_literal, spelled_constant,
 };
 use crate::kgen::types::NoneType;
 use crate::library_names::LITERAL_VALUE_MEMBER;
@@ -149,13 +150,36 @@ pub fn value_expr(ctx: &Context, key: ParamKey, span: Span) -> Option<Expr> {
             kwargs: Vec::new(),
         }));
     }
+    match key.as_scalar(ctx) {
+        Some(ScalarValue::Int(value)) => return Some(expr(ExprKind::Int(value.into()))),
+        Some(ScalarValue::UInt(value)) => return Some(expr(ExprKind::Int(value.into()))),
+        Some(ScalarValue::Float(value)) => return float(value.to_bits()),
+        // An `i1` has no source, and a mask is its construction.
+        Some(ScalarValue::Bool(value))
+            if key.isa::<SIMDAttr>(ctx) && vector(ctx, key.ty(ctx)).is_none() =>
+        {
+            return Some(expr(ExprKind::Bool(value)));
+        }
+        _ => {}
+    }
+    // The construction `SIMD[DType.d, w](l0, l1, ...)`.
+    if let Some(held) = key.dyn_cast::<SIMDAttr>(ctx) {
+        let lanes = held.lanes();
+        let width = expr(ExprKind::Int(IntLiteral::from(lanes.len())));
+        let lanes = lanes
+            .into_iter()
+            .map(|lane| match lane {
+                CtLane::Int(value) => Some(expr(ExprKind::Int(IntLiteral::from(value)))),
+                CtLane::Float(bits) => float(bits),
+                CtLane::Bool(value) => Some(expr(ExprKind::Bool(value))),
+            })
+            .collect::<Option<Vec<_>>>()?;
+        let slots = [dtype_expr(held.dtype()?, span), width].map(ParamArg::Value);
+        return Some(call(LangItem::Simd.name(), slots.into(), lanes));
+    }
     Some(match key.value(ctx)? {
-        PayloadValue::Int(value) => expr(ExprKind::Int(IntLiteral::from(*value))),
-        PayloadValue::UInt(value) => expr(ExprKind::Int(IntLiteral::from(*value))),
-        PayloadValue::Float(bits) => float(*bits)?,
         PayloadValue::IntLiteral(digits) => expr(ExprKind::Int(int_literal(digits).ok()?)),
         PayloadValue::FloatLiteral(text) => expr(ExprKind::Float(float_literal(text).ok()?)),
-        PayloadValue::Bool(value) => expr(ExprKind::Bool(*value)),
         PayloadValue::None => expr(ExprKind::None),
         PayloadValue::Str(text) => expr(ExprKind::Str(text.clone())),
         PayloadValue::Tuple(values) => expr(ExprKind::TupleLit(each(values)?)),
@@ -179,21 +203,6 @@ pub fn value_expr(ctx: &Context, key: ParamKey, span: Span) -> Option<Expr> {
                 "{} : !pop.array<{count}, index>",
                 spelled_constant(ctx, key)
             ))
-        }
-        // The construction `SIMD[DType.d, w](l0, l1, ...)`.
-        PayloadValue::Simd { dtype, lanes } => {
-            let width = expr(ExprKind::Int(IntLiteral::from(lanes.len())));
-            let lanes = lanes
-                .iter()
-                .map(PayloadLane::lane)
-                .map(|lane| match lane {
-                    CtLane::Int(value) => Some(expr(ExprKind::Int(IntLiteral::from(value)))),
-                    CtLane::Float(bits) => float(bits),
-                    CtLane::Bool(value) => Some(expr(ExprKind::Bool(value))),
-                })
-                .collect::<Option<Vec<_>>>()?;
-            let slots = [dtype_expr(dtype.0, span), width].map(ParamArg::Value);
-            call(LangItem::Simd.name(), slots.into(), lanes)
         }
         PayloadValue::Struct { .. } if let Some(dtype) = dtype_value(ctx, key) => {
             dtype_expr(dtype, span)
@@ -240,7 +249,7 @@ fn member(object: Expr, field: &str) -> Expr {
 mod tests {
     use super::*;
     use crate::kgen::param::domain::dtype_constant;
-    use crate::kgen::param::value::{PayloadValueField, constant};
+    use crate::kgen::param::value::PayloadValueField;
     use crate::lit::application::simd;
     use crate::samples::{held, nested};
     use crate::{named_types, registered_context};
@@ -284,7 +293,7 @@ mod tests {
         assert_eq!(type_expr(ctx, vector, SPAN), Some(spelled.clone()));
 
         let none = NoneType::get(ctx).into();
-        let three = constant(ctx, named_types::int(ctx), PayloadValue::Int(3));
+        let three = ParamKey::int(ctx, 3);
         let pair = applied(
             ctx,
             "Pair",
@@ -311,8 +320,8 @@ mod tests {
         let text = Expr::new(ExprKind::Str("ab".to_string()), SPAN);
         let dtype = dtype_constant(ctx, Dtype::Float32);
         let dtype = dtype.value(ctx).expect("a constant");
+        assert_eq!(value_expr(ctx, ParamKey::int(ctx, -2), SPAN), Some(int(-2)));
         for (value, expected) in [
-            (PayloadValue::Int(-2), int(-2)),
             (dtype.clone(), float32()),
             (
                 PayloadValue::KgenString("ab".to_string()),

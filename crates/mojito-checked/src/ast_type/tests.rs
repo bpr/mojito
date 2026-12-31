@@ -235,7 +235,7 @@ fn a_list_and_a_pack_answer_their_elements() {
     assert_eq!(elements, [int.0, bool.0]);
     assert!(pack.param_list_element(ctx).is_none());
 
-    let two = PayloadTyArg::Val(held(ctx, PayloadValue::Int(2)));
+    let two = PayloadTyArg::Val(ParamKey::int(ctx, 2));
     let array = applied(
         ctx,
         LangItem::Array.linked(),
@@ -414,7 +414,7 @@ fn a_default_names_the_parameters_its_function_is_applied_to() {
     let ctx = &registered_context();
     let named = binder("f", 1, "M");
     let read = read(ctx, &named, AstType::int(ctx));
-    let one = held(ctx, PayloadValue::Int(1));
+    let one = ParamKey::int(ctx, 1);
     let next = operator::infix(ctx, InfixOp::Add, read, one).expect("a sum");
     let mut picking = signature(ctx, &[AstType::int(ctx)], None);
     picking.arguments[0].default = PogDefault::Declared {
@@ -797,7 +797,7 @@ fn a_signature_is_the_same_over_another_declarations_parameters() {
         let mut pack = Parameter::of_type(ctx, &binder(owner, 0, "Us"), copyable());
         pack.pog.variadic = VariadicKind::PackVararg;
         let list = pack.declared().read(ctx);
-        let index = held(ctx, PayloadValue::Int(index));
+        let index = ParamKey::int(ctx, index);
         let element = ParamListGetAttr::get(ctx, list, index, None, None).expect("an element");
         (
             declaring(ctx, [pack]),

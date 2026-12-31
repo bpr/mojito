@@ -1485,7 +1485,7 @@ node of a Rust type, parameter, value, or origin, or the reverse (R3784,
 Track: `waist-w7d`.
 
 Stage W7 of `docs/pliron-backend-pivot-plan.md`, after its last part. A closed
-value is one `PayloadValue` of 28 kinds inside a constant node, where upstream
+value is one `PayloadValue` of 22 kinds inside a constant node, where upstream
 has an attribute class for each. The track takes the kinds a family at a time.
 
 - A class is as R3587 (2026-12-29) made the leaves: a struct that is a
@@ -1493,27 +1493,6 @@ has an attribute class for each. The track takes the kinds a family at a time.
   the handle `ParamKey`.
 - An entry that adds or removes a class raises the artifact's and the package's
   version, since both spell each class by its name.
-
-- [ ] **R3849 A lane constant is one of five variants of `PayloadValue`**
-
-  Slice W7.22r of `docs/pliron-backend-pivot-plan.md`, and slice 4 of
-  `R3792-a-scalar-constant-is-one-variant-plan.md`. `Int`, `UInt`, `Float`,
-  `Bool`, and `Simd` are upstream's one `#kgen.simd`.
-  - Upstream's verifier takes a resolved type, as many values as its size, and
-    each value of its dtype. Turn it on after its sites are fixed.
-  - Probe: an `Int` zero for a `UInt` (`construction.rs`, `zero`), and a zero at a
-    type still open (`transforms/initializers.rs`, `construct`).
-  - Probe: `Constant::retyped`, from `elaborate.rs` and `rebinds.rs`, keeps the
-    value at any type.
-  - Probe: `tests/snapshots/artifacts/vm_simd_ops.mlir` and
-    `tests/dialect_verifier/mojito/store_to_mem_referent_type.mlir` hold a constant
-    of another dtype.
-  - The bridges between a host scalar and one lane go: `held_value` and `holds`
-    (`fold/rules.rs`), and `ParamKey::host_scalar` and `lanes_constant`.
-  - Operand order and every message stay as they are.
-  - Done when the five variants are gone and no program's output changes.
-  - Depends on R3848 (W7.22q).
-  - Model: Opus, Planned.
 
 - [ ] **R3793 A literal, string, or target constant is one variant of
   `PayloadValue`**
@@ -1534,7 +1513,9 @@ has an attribute class for each. The track takes the kinds a family at a time.
   - Probe: `ParamNodeAttr`'s verifier refuses a constant that holds what is no
     constant. Each class takes that rule over for its own children.
   - Probe: an `Int` or a `Bool` constant is lanes typed as the library's struct,
-    where upstream wraps the storage's `#kgen.simd` in a `#lit.struct`.
+    where upstream wraps the storage's `#kgen.simd` in a `#lit.struct`. A one-lane
+    `bool` constant is therefore a `Bool`, a `SIMD`, or storage by its type alone,
+    which `ParamKey::as_vector` asks (R3849).
   - Done when the variants are gone and no program's output changes.
   - Depends on R3793 (W7.22i), R3074 (an aggregate is typed as its struct).
   - Model: Opus, Planned.
@@ -9244,9 +9225,9 @@ Within the track, an entry Mojito runs to a wrong result, or accepts where the p
     (`checker/type_resolution.rs`) folds a closed argument through
     `fold_ct_expr` to a constant typed as its vector (the rejection
     renders it `[True] : SIMD[DType.bool, 1]`), and `Checker::ct_value_ty`
-    types a `PayloadValue::Simd` as its vector. The storage type the parameter
+    types a lane constant as its vector. The storage type the parameter
     expression carried (`value::typed_constant`) is lost.
-  - Typing every `PayloadValue::Simd` at a storage slot as the storage is
+  - Typing every lane constant at a storage slot as the storage is
     wrong: the pin rejects `B[SIMD[DType.bool, 1](True)]()`, which must
     stay rejected.
   - Probe: `S[Int(3)._mlir_value]()` over `S[v:
@@ -10212,6 +10193,15 @@ Track: `divergences`.
     `StringSpan("")` its `scope` holds. The type comparison folds two
     constants, and a type that holds an application is none (found while
     landing R3732, 2026-12-27).
+  - Probe: a vector argument is such an application. `reflect[V[SIMD[DType.bool,
+    2](True, False)]].name()` prints the constructor's own arguments,
+    `V[SIMD[DType.bool, 2]([True] : SIMD[DType.bool, 1], …, NoneType(None))]`,
+    where the pin prints `V[[True, False] : SIMD[DType.bool, 2]]`, and
+    `M[SIMD[DType.bool, 1](True)]` prints so where the pin prints `M[True]`
+    (found while landing R3849, 2026-12-31).
+  - Probe: `print(~m)` in `def inv[m: SIMD[DType.bool, 1]]()`, called as
+    `inv[SIMD[DType.bool, 1](True)]()`, stops with "stays open in the instance",
+    where the pin prints `False`. `inv[True]()` runs, its argument a constant.
   - Lever: evaluate a closed application argument before the name is
     printed or the types are compared, keeping the instance keyed by the
     application.
@@ -16788,7 +16778,9 @@ follow-ups the landed producer stages filed come last.
     --calls`).
   - Probe: a `fastmathFlags` records its `Const` form the same way, in
     `mojito_fastmath_form` (23 in the corpus, R3056).
-  - Probe: a scalar whose form is recorded does not fold, where upstream folds
+  - A scalar constant records no form since R3848 and R3849. A literal's, a
+    string's, a `DType`'s, and a function symbol's still do.
+  - Probe: a literal whose form is recorded does not fold, where upstream folds
     any constant. `Constant::folded` (`kgen/constant.rs`) is the one place
     that asks (R3543).
   - Lever: normalize each constant to its value's one spelling where

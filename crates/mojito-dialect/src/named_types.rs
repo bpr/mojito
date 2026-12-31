@@ -188,7 +188,6 @@ fn literal(ctx: &Context, item: LangItem, slot: ParamKey) -> TypeHandle {
 mod tests {
     use super::*;
     use crate::kgen::param::domain::{is_struct, literal_slot, spelled_type};
-    use crate::kgen::param::value::type_of;
 
     /// Each type reads as source spells it, and the ones a value alone types
     /// are what [`type_of`] answers.
@@ -216,12 +215,12 @@ mod tests {
             assert!(is_struct(ctx, ty, item));
         }
         for (ty, value) in [
-            (int(ctx), PayloadValue::Int(3)),
-            (uint(ctx), PayloadValue::UInt(3)),
-            (float64(ctx), PayloadValue::Float(0)),
-            (bool(ctx), PayloadValue::Bool(true)),
+            (int(ctx), ParamKey::int(ctx, 3)),
+            (uint(ctx), ParamKey::uint(ctx, 3)),
+            (float64(ctx), ParamKey::float64(ctx, 0.0)),
+            (bool(ctx), ParamKey::boolean(ctx, true)),
         ] {
-            assert_eq!(type_of(ctx, &value).expect("has a type"), ty);
+            assert_eq!(value.ty(ctx), ty);
         }
         for ty in [
             int_literal(ctx, &IntLiteral::from(3_i64)),

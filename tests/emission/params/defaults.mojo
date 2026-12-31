@@ -23,17 +23,17 @@ struct Box[n: Int]:
 # static method's.
 # CHECK-LABEL: kgen.generator {{.*}}mojito_symbol: builtin.string "members"
 # CHECK-NOT: FuncSymbol<"$default$Box.
-# CHECK: [[SCALE:[a-z0-9_]+]] = kgen.param_constant {{.*}}<apply, [{{.*}}FuncSymbol<"$default$Box.__init__$scale" []>)>, mojito.param <{{[^<]*<"SIMD" .*}}Constant(Int(2))>]>
+# CHECK: [[SCALE:[a-z0-9_]+]] = kgen.param_constant {{.*}}<apply, [{{.*}}FuncSymbol<"$default$Box.__init__$scale" []>)>, kgen.simd <2 : {{[^<]*<"SIMD" .*}}>]>
 # CHECK-NOT: FuncSymbol<"$default$Box.
 # CHECK: kgen.call ({{[a-z0-9_]+}}, [[SCALE]]) [] [callee: kgen.func_symbol <"Box.__init__"
 # CHECK-NOT: FuncSymbol<"$default$Box.
-# CHECK: [[X:[a-z0-9_]+]] = kgen.param_constant {{.*}}<apply, [{{.*}}FuncSymbol<"$default$Box.get$x" []>)>, mojito.param <{{.*}}Constant(Int(2))>, mojito.param <{{.*}}Constant(Int(5))>]>
+# CHECK: [[X:[a-z0-9_]+]] = kgen.param_constant {{.*}}<apply, [{{.*}}FuncSymbol<"$default$Box.get$x" []>)>, kgen.simd <2 : {{.*}}>, kgen.simd <5 : {{.*}}>]>
 # CHECK-NOT: FuncSymbol<"$default$Box.
 # CHECK: kgen.call ({{[a-z0-9_]+}}, [[X]]) [] [callee: kgen.func_symbol <"Box.get"
 # CHECK-NOT: FuncSymbol<"$default$Box.
 # CHECK: kgen.call ({{[a-z0-9_]+}}, {{[a-z0-9_]+}}) [] [callee: kgen.func_symbol <"Box.get"
 # CHECK-NOT: FuncSymbol<"$default$Box.
-# CHECK: [[K:[a-z0-9_]+]] = kgen.param_constant {{.*}}<apply, [{{.*}}FuncSymbol<"$default$Box.make$k" []>)>, mojito.param <{{.*}}Constant(Int(4))>]>
+# CHECK: [[K:[a-z0-9_]+]] = kgen.param_constant {{.*}}<apply, [{{.*}}FuncSymbol<"$default$Box.make$k" []>)>, kgen.simd <4 : {{.*}}>]>
 # CHECK-NOT: FuncSymbol<"$default$Box.
 # CHECK: kgen.call ([[K]]) [] [callee: kgen.func_symbol <"Box.make"
 # CHECK-NOT: FuncSymbol<"$default$Box.
@@ -92,6 +92,6 @@ def viewed[
 # The application of one binds each to the caller's, at the mutability the
 # caller has.
 # CHECK-LABEL: kgen.generator {{.*}}mojito_symbol: builtin.string "viewing"
-# CHECK: kgen.param_constant {{.*}}FuncSymbol<"$default$viewed$k" []>)>, mojito.param <{{.*}}Constant(Bool(false))>, {{.*}} : lit.origin <Known(false)>, mojito.param <lit.struct <"Origin" [Val(mojito.param <lit.struct <"Bool" []> | Constant(Bool(false))>), {{.*}} | Constant(Struct<"Origin" []>)>]> :
+# CHECK: kgen.param_constant {{.*}}FuncSymbol<"$default$viewed$k" []>)>, kgen.simd <false : {{.*}}>, {{.*}} : lit.origin <Known(false)>, mojito.param <lit.struct <"Origin" [Val(kgen.simd <false : lit.struct <"Bool" []>>), {{.*}} | Constant(Struct<"Origin" []>)>]> :
 def viewing(a: List[Int]):
     print(viewed(Span(a)))

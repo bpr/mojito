@@ -27,8 +27,8 @@ use crate::lit::origin::{mut_cast, static_at};
 use crate::lit::types::{MetaType, OriginMutSlot};
 use crate::mojito::IndexType;
 use crate::samples::{
-    applied, binder, held, infix, int, origin, origin_argument, origin_param, own_origin, pack,
-    plain, read, structure, traits, type_param, type_read, visible_pack,
+    applied, binder, infix, int, origin, origin_argument, origin_param, own_origin, pack, plain,
+    read, structure, traits, type_param, type_read, visible_pack,
 };
 use crate::types::{PayloadAddressSpace, PayloadDtype, PayloadTyArg};
 use crate::{named_types, pop, registered_context};
@@ -238,7 +238,7 @@ fn a_type_is_translated_as_its_one_register_field() {
         assert_eq!(asked.translated(kept), kept);
     }
     let [mutable, immutable] = [true, false].map(|mutable| {
-        let mutable = PayloadTyArg::Val(held(ctx, PayloadValue::Bool(mutable)));
+        let mutable = PayloadTyArg::Val(ParamKey::boolean(ctx, mutable));
         applied(
             ctx,
             "View",
@@ -321,7 +321,7 @@ fn an_origin_and_its_mutability_are_the_application_s() {
     let ctx = &asked.ctx;
     let int = named_types::int(ctx);
     let arguments = vec![
-        PayloadTyArg::Val(held(ctx, PayloadValue::Bool(true))),
+        PayloadTyArg::Val(ParamKey::boolean(ctx, true)),
         PayloadTyArg::Ty(int),
         origin_argument(ctx, own_origin(ctx, 9)),
     ];
@@ -537,7 +537,7 @@ fn a_row_is_judged_at_the_struct_s_arguments() {
         let ctx = &asked.ctx;
         let (int, owned) = (named_types::int(ctx), plain(ctx, "Owned"));
         let at = |ty, is_owned, pack: &[TypeHandle]| {
-            let is_owned = PayloadTyArg::Val(held(ctx, PayloadValue::Bool(is_owned)));
+            let is_owned = PayloadTyArg::Val(ParamKey::boolean(ctx, is_owned));
             let mut arguments = vec![PayloadTyArg::Ty(ty), is_owned];
             arguments.extend(pack.iter().copied().map(PayloadTyArg::Ty));
             applied(ctx, "Box", arguments)

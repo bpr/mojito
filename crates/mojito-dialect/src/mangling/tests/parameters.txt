@@ -193,15 +193,19 @@ W$mono$V$2818446744073709551615u$29
 # 4
 W$mono$V4
 W$mono$TAssoc$Int$Element$V4
+W$mono$V$284$29
 # True
 W$mono$Vtrue
 W$mono$TAssoc$Int$Element$Vtrue
+W$mono$V$28true$29
 # [7] : SIMD[DType.uint8, 1]
 W$mono$V$5b7$5d$20$3a$20SIMD$5bDType$2euint8$2c$201$5d
 W$mono$TAssoc$Int$Element$V$5b7$5d$20$3a$20SIMD$5bDType$2euint8$2c$201$5d
+W$mono$V$28$5b7$5d$20$3a$20SIMD$5bDType$2euint8$2c$201$5d$29
 # 5
 W$mono$V5
 W$mono$TAssoc$Int$Element$V5
+W$mono$V$285$29
 # 1.5
 W$mono$V1$2e5
 W$mono$TAssoc$Int$Element$V1$2e5
@@ -242,10 +246,10 @@ W$mono$V$28$23kgen$2edtype$2econstant$3cui1$3e$20$3a$20$21kgen$2edtype$29
 W$mono$H76dbf09c11f0a6ddd9648a262cbf85e6
 W$mono$Ha8275846550c00dda5d90b4efa57f2e9
 W$mono$H954a48a7a79de174adfd71290cc727e5
-# [0.5, True] : SIMD[DType.float32, 2]
-W$mono$V$5b0$2e5$2c$20True$5d$20$3a$20SIMD$5bDType$2efloat32$2c$202$5d
-W$mono$TAssoc$Int$Element$V$5b0$2e5$2c$20True$5d$20$3a$20SIMD$5bDType$2efloat32$2c$202$5d
-W$mono$V$28$5b0$2e5$2c$20True$5d$20$3a$20SIMD$5bDType$2efloat32$2c$202$5d$29
+# [0.5, 1.0] : SIMD[DType.float32, 2]
+W$mono$V$5b0$2e5$2c$201$2e0$5d$20$3a$20SIMD$5bDType$2efloat32$2c$202$5d
+W$mono$TAssoc$Int$Element$V$5b0$2e5$2c$201$2e0$5d$20$3a$20SIMD$5bDType$2efloat32$2c$202$5d
+W$mono$V$28$5b0$2e5$2c$201$2e0$5d$20$3a$20SIMD$5bDType$2efloat32$2c$202$5d$29
 # L(#kgen.dtype.constant<f8e4m3fn> : !kgen.dtype)
 W$mono$VL$28$23kgen$2edtype$2econstant$3cf8e4m3fn$3e$20$3a$20$21kgen$2edtype$29
 W$mono$TAssoc$Int$Element$VL$28$23kgen$2edtype$2econstant$3cf8e4m3fn$3e$20$3a$20$21kgen$2edtype$29

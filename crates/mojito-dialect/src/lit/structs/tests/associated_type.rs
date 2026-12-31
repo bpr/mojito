@@ -3,13 +3,12 @@
 use super::*;
 use crate::kgen::param::ParamKey;
 use crate::kgen::param::binder::ParamRef;
-use crate::kgen::param::value::PayloadValue;
 use crate::lit::origin::static_at;
 use crate::lit::types::OriginMutSlot;
 use crate::registered_context;
 use crate::samples;
 use crate::samples::{
-    applied, held, origin, origin_argument, origin_param, structure, type_param, type_read,
+    applied, origin, origin_argument, origin_param, structure, type_param, type_read,
 };
 
 /// Assert that the member `name` of `declared` at `arguments`, applied to
@@ -77,7 +76,7 @@ fn own(ctx: &Context) -> ParamKey {
 }
 
 fn mutable(ctx: &Context, mutable: bool) -> PayloadTyArg {
-    PayloadTyArg::Val(held(ctx, PayloadValue::Bool(mutable)))
+    PayloadTyArg::Val(ParamKey::boolean(ctx, mutable))
 }
 
 /// The whole application `IteratorType[mutable, origin]` of [`iterable`]'s
@@ -122,7 +121,7 @@ fn a_member_s_parameter_is_bound() {
     let t = binder("Box", 0, "T");
     let u = binder("Box.Wrap", 0, "U");
     let own = PayloadBinder::from_ref(&u);
-    let three = PayloadTyArg::Val(held(ctx, PayloadValue::Int(3)));
+    let three = PayloadTyArg::Val(ParamKey::int(ctx, 3));
     for (parameter, spelled, argument) in [
         (
             PayloadAssociatedParameter::Type(own.clone()),

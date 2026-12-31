@@ -938,7 +938,7 @@ mod tests {
     use mojito_ast::ast::{Expr, ExprKind, Stmt, StmtKind};
     use mojito_ast::lang_items::LangItem;
     use mojito_dialect::bytecode::{Section, SectionWriter, decoding, encoding};
-    use mojito_dialect::kgen::param::value::{PayloadValue, constant_of};
+    use mojito_dialect::kgen::param::ParamKey;
     use mojito_dialect::lit::application::application;
     use mojito_dialect::lit::origin::static_at;
     use mojito_dialect::lit::types::OriginMutSlot;
@@ -997,7 +997,7 @@ mod tests {
         let int = PayloadTyArg::Ty(AstType::int(ctx).0);
         let arguments = [
             PayloadTyArg::Ty(application(ctx, LangItem::List.linked(), vec![int])),
-            PayloadTyArg::Val(constant_of(ctx, PayloadValue::Bool(true)).expect("a constant")),
+            PayloadTyArg::Val(ParamKey::boolean(ctx, true)),
             PayloadTyArg::origin(ctx, static_at(ctx, false), OriginMutSlot::Known(false)),
         ];
         let callee = CheckedCallee {

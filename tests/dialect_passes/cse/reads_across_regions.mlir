@@ -68,7 +68,7 @@ builtin.module @main
         hlcf.if (r1_v4) [] []: <(lit.struct <"Bool" []>) -> ()>
         {
           ^block13v1():
-            r6_v16 = kgen.param_constant () [] [value: mojito.param <kgen.simd <Known(1), Known(int)> | Constant(Int(7))>]: <() -> (kgen.simd <Known(1), Known(int)>)> !11;
+            r6_v16 = kgen.param_constant () [] [value: kgen.simd <7 : kgen.simd <Known(1), Known(int)>>]: <() -> (kgen.simd <Known(1), Known(int)>)> !11;
             r16_v17 = kgen.struct_gep (r10_v0) [] [index: builtin.integer <1: i64>]: <(kgen.pointer <lit.struct <"Pt" []>, Known(0)>) -> (kgen.pointer <kgen.simd <Known(1), Known(int)>, Known(0)>)> !12;
             pop.store (r6_v16, r16_v17) [] []: <(kgen.simd <Known(1), Known(int)>, kgen.pointer <kgen.simd <Known(1), Known(int)>, Known(0)>) -> ()>;
             hlcf.yield () [] []: <() -> ()>

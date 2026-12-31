@@ -36,7 +36,7 @@ builtin.module @main
         {
           ^block6v1():
             r3_v7 = lit.ref_load (s0_v0) [] [mojito_place: mojito.place <Some(lit.struct <"Bool" []>), Some(lit.struct <"Bool" []>), Some(2)>]: <(lit.ref <lit.struct <"Bool" []>, lit.origin_union [] : lit.origin <Known(true)>, Known(0)>) -> (lit.struct <"Bool" []>)> !9;
-            r4_v8 = kgen.param_constant () [] [value: mojito.param <lit.struct <"Bool" []> | Constant(Bool(true))>]: <() -> (lit.struct <"Bool" []>)> !10;
+            r4_v8 = kgen.param_constant () [] [value: kgen.simd <true : lit.struct <"Bool" []>>]: <() -> (lit.struct <"Bool" []>)> !10;
             lit.ref_store (r4_v8, s3_v3) [] [mojito_var_store: mojito.var_store <Some(lit.struct <"Bool" []>), false>]: <(lit.struct <"Bool" []>, lit.ref <lit.struct <"Bool" []>, lit.origin_union [] : lit.origin <Known(true)>, Known(0)>) -> ()> !11;
             r5_v9 = lit.load_consume (s3_v3) [] [mojito_var_use: mojito.var_use <Forward, Absent>]: <(lit.ref <lit.struct <"Bool" []>, lit.origin_union [] : lit.origin <Known(true)>, Known(0)>) -> (lit.struct <"Bool" []>)> !12;
             r6_v10 = pop.cmp (r3_v7, r5_v9) [] [pred: kgen.cmp_pred <Eq>]: <(lit.struct <"Bool" []>, lit.struct <"Bool" []>) -> (lit.struct <"Bool" []>)> !13;

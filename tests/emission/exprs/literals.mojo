@@ -54,12 +54,12 @@ def vector_default():
 # CHECK: [[C:[a-z0-9_]+]] = lit.var_decl () [] [mojito_var: mojito.var <"c"
 # CHECK-NOT: mojito.literal_materialize
 # CHECK-NOT: [] [callee: kgen.func_symbol <"SIMD.__init__
-# CHECK: [[SEVEN:[a-z0-9_]+]] = kgen.param_constant {{.*}}Dtype(uint){{.*}}Constant(UInt(7))
+# CHECK: [[SEVEN:[a-z0-9_]+]] = kgen.param_constant {{.*}}kgen.simd <7 : {{.*}}Dtype(uint)
 # CHECK-NEXT: lit.ref_store ([[SEVEN]], [[A]])
 # CHECK-NEXT: [[LITERAL:[a-z0-9_]+]] = kgen.param_constant {{.*}}Constant(FloatLiteral("5/2"))
 # CHECK-NEXT: [[FLOAT:[a-z0-9_]+]] = kgen.call ([[LITERAL]]) [] [callee: kgen.func_symbol <"SIMD.__init__$ov$FloatLiteral"
 # CHECK-NEXT: lit.ref_store ([[FLOAT]], [[B]])
-# CHECK-NEXT: [[ZERO:[a-z0-9_]+]] = kgen.param_constant {{.*}}Dtype(uint){{.*}}Constant(UInt(0))
+# CHECK-NEXT: [[ZERO:[a-z0-9_]+]] = kgen.param_constant {{.*}}kgen.simd <0 : {{.*}}Dtype(uint)
 # CHECK-NEXT: lit.ref_store ([[ZERO]], [[C]])
 # CHECK-NOT: mojito.literal_materialize
 # CHECK-NOT: [] [callee: kgen.func_symbol <"SIMD.__init__

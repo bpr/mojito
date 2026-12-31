@@ -68,7 +68,7 @@ builtin.module @main
           ^block13v1(r2_v15: lit.struct <"Error" []>) !6:
             hlcf.break () [] []: <() -> ()>
         };
-        r3_v11 = kgen.param_constant () [] [value: mojito.param <lit.struct <"Bool" []> | Constant(Bool(true))>]: <() -> (lit.struct <"Bool" []>)> !7;
+        r3_v11 = kgen.param_constant () [] [value: kgen.simd <true : lit.struct <"Bool" []>>]: <() -> (lit.struct <"Bool" []>)> !7;
         r6_v12 = hlcf.if (r3_v11) [] []: <(lit.struct <"Bool" []>) -> (lit.struct <"Error" []>)>
         {
           ^block14v1():

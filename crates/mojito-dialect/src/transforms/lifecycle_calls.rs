@@ -59,7 +59,6 @@ use crate::mojito::call::CallAttr;
 use crate::mojito::constant::SourceSitesAttr;
 use crate::mojito::lifecycle::{DestroyOp, DropRegOp, ValueCopyOp, ValueMoveOp};
 use crate::mojito::memory::PointerConvertOp;
-use crate::named_types;
 use crate::pop::memory::{
     LoadOp, StackAllocLifetimeEndOp, StackAllocLifetimeStartOp, StackAllocationOp, StoreOp,
 };
@@ -183,9 +182,8 @@ pub fn fold_destroy_witness(
     let Some(result) = call.value_result(ctx) else {
         return pliron::input_err_noloc!("a destroy witness call without its result");
     };
-    let int = named_types::int(ctx);
     let mut made = Vec::new();
-    let zero = ParamKey::constant(ctx, int, PayloadValue::Int(0));
+    let zero = ParamKey::int(ctx, 0);
     materialize_constant(ctx, zero.into(), &mut |_, op| made.push(op))?;
     let [constant] = made[..] else {
         return pliron::input_err_noloc!("an `Int` constant made of several ops");

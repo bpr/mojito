@@ -38,7 +38,7 @@ def known_callees(x: Int) -> Int:
 # clone without one, which is spliced and folded: no call of either is left.
 # CHECK-LABEL: kgen.generator {{.*}}mojito_symbol: builtin.string "literal_length"
 # CHECK: ^{{[a-z0-9]+}}()
-# CHECK-NEXT: [[LENGTH:[a-z0-9_]+]] = kgen.param_constant {{.*}}| Constant(Int(2))>]
+# CHECK-NEXT: [[LENGTH:[a-z0-9_]+]] = kgen.param_constant {{.*}}[value: kgen.simd <2 : {{.*}}>]
 # CHECK-NEXT: hlcf.return [[LENGTH]]
 @no_inline
 def literal_length() -> Int:
@@ -50,7 +50,7 @@ def literal_length() -> Int:
 # CHECK-LABEL: kgen.generator {{.*}}mojito_symbol: builtin.string "untaken"
 # CHECK-SAME: mojito_body: mojito.body <Absent, [<"untaken", 0>], [], [], []>
 # CHECK: ^{{[a-z0-9]+}}()
-# CHECK-NEXT: [[THREE:[a-z0-9_]+]] = kgen.param_constant {{.*}}| Constant(Int(3))>]
+# CHECK-NEXT: [[THREE:[a-z0-9_]+]] = kgen.param_constant {{.*}}[value: kgen.simd <3 : {{.*}}>]
 # CHECK-NEXT: hlcf.return [[THREE]]
 @no_inline
 def untaken[n: Int]() -> Int:

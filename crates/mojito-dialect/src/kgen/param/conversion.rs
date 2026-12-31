@@ -35,8 +35,7 @@ use crate::types::{PayloadTyArg, dyn_cast, isa};
 /// converted to it.
 pub fn constant_as(ctx: &Context, value: ParamKey, ty: TypeHandle) -> Result<ParamKey, ParamError> {
     // A pack of callables' list holds each bound function's symbol, and a
-    // `!kgen.simd` its own vector's lanes, an `Int`'s, a `UInt`'s, and a
-    // `Float64`'s as the host scalar.
+    // `!kgen.simd` its own lanes. A `Bool` converts to its storage below.
     let symbols = dyn_cast::<ParamListType>(ctx, ty).is_some_and(|list| is_function(ctx, list.0))
         && matches!(value.value(ctx), Some(PayloadValue::Tuple(values))
         if values.iter().all(|value| {
@@ -46,7 +45,8 @@ pub fn constant_as(ctx: &Context, value: ParamKey, ty: TypeHandle) -> Result<Par
         return Ok(value.retyped(ctx, ty));
     }
     let lanes = match value.as_scalar(ctx) {
-        Some(ScalarValue::Index(_) | ScalarValue::Bool(_)) => None,
+        Some(ScalarValue::Index(_)) => None,
+        Some(ScalarValue::Bool(_)) if value.as_vector(ctx).is_none() => None,
         _ => value.lanes(ctx),
     };
     if let Some((dtype, lanes)) = lanes
@@ -138,14 +138,8 @@ pub fn materialized(ctx: &Context, value: ParamKey, ty: TypeHandle) -> Option<Pa
         return holds.then(|| nested_key(ctx, value)).flatten();
     }
     if let Some((dtype, lanes)) = value.as_vector(ctx) {
-        let held = vector == Some((dtype, lanes.len() as i64));
-        if held
-            && let [lane] = lanes.as_slice()
-            && matches!(dtype, Dtype::Int | Dtype::UInt | Dtype::Float64)
-        {
-            return ParamKey::host_scalar(ctx, dtype, lane);
-        }
-        let holds = held || dtype == Dtype::UInt8 && is_byte(ctx, ty);
+        let holds = vector == Some((dtype, lanes.len() as i64))
+            || dtype == Dtype::UInt8 && is_byte(ctx, ty);
         return holds.then(|| ParamKey::vector(ctx, dtype, &lanes));
     }
     let holds = match value.value(ctx)? {

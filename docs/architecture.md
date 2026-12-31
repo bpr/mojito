@@ -2316,7 +2316,7 @@ written. A vector annotation converts a scalar initializer by splatting it
 at its annotation (`Checker::splat_at_annotation`), and a local binding is its
 slot materialized at the annotation, as a `var`'s is. An `Int` annotation
 converts an integer initializer to the `Int` it names, so the module constant's
-folded value is that `PayloadValue::Int`, which every compile-time read folds
+folded value is that `Int` constant, which every compile-time read folds
 with `Int`'s operators, while `ProgramConstants` still holds its number for
 symbol spelling. The check builds every module constant with the one
 parameter-expression builder — ahead of every declaration
@@ -2354,15 +2354,22 @@ body.
 
 A closed compile-time value is a `PayloadValue`
 (`mojito_dialect::kgen::param::value`), the value of a constant's typed
-attribute: an integer, a `Bool`, a string, a tuple, a list, a type, or a thin
+attribute: a literal, a string, a tuple, a list, a type, or a thin
 function's symbol (`PayloadValue::FuncSymbol`, upstream's `#kgen.func.symbol`,
 part of the identity of a type that holds it), among others. What hands one
 over hands the attribute, a `ParamKey`, so the value never travels without its
 type. An `index`, `i1`, or `ui8` constant is no `PayloadValue` but an integer
 attribute, upstream's `IntegerAttr`: Pliron's at `i1` and `ui8`
 (`kgen::param::integer`), and `mojito::integer::IntegerAttr` at `index`, a type
-Pliron does not have. `ParamKey::value` answers `None` for one, so a reader that asks
-whether an attribute is a constant asks `ParamKey::is_constant`. What an aggregate
+Pliron does not have. Nor is any other constant of lanes, an `Int`, a `Float64`, a
+`Bool`, a vector, or the storage of one. It is a `kgen::param::simd::SIMDAttr`,
+upstream's, which holds as many values as its type has lanes, each of its dtype.
+`SIMDAttr::get` picks the class of a constant of lanes from its type.
+`ParamKey::value` answers `None` for each, so a reader that asks
+whether an attribute is a constant asks `ParamKey::is_constant`, and one that reads
+lanes asks `as_scalar`, `as_vector`, or `lanes`. A one-lane `bool` constant is a
+`Bool`, a `SIMD`, or storage by its type alone. `as_scalar` answers for all three, and
+`as_vector` for the last two. What an aggregate
 holds (a `Struct`'s field, an element of a `Tuple`, `List`, `PopArray`, or
 `Variant`, a frozen pointer's slot, and a `StoreToMem`'s referent) is a
 `ParamKey`, a constant attribute of its own with a type of its own, as each
@@ -2409,8 +2416,8 @@ expression, a compile-time value, and an origin, so no phase converts one:
   aliases are, each is the width-one `SIMD` struct application of its dtype
   (`named_types::{int, uint, float64}` build them), displayed by its alias name
   (`Dtype::repr_alias`). Below the waist a width-one `int`, `uint`, or `float64`
-  value keeps its host scalar form (`PayloadValue::Int`, `UInt`, and `Float`,
-  Pliron's `ScalarTy`); that is a value encoding, not a type: both
+  value keeps its host scalar form (Pliron's `ScalarTy`); that is a value
+  encoding, not a type, and its constant is a `SIMDAttr` as any vector's is: both
   backends serve a lane method or lane subscript on it as on any one-lane
   vector (the VM's `Shape`, `machine/lanes.rs`). Above the waist the three keep
   a scalar operator path behind one predicate (`AstType::has_host_scalar_value`)

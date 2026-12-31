@@ -108,11 +108,11 @@ impl Const {
     /// alone; `None` for a parameter expression.
     pub fn closed(&self, ctx: &Context) -> Option<ParamKey> {
         let value = match self {
-            Self::Int(value) => PayloadValue::Int(*value),
-            Self::Float(value) => PayloadValue::Float(value.to_bits()),
+            Self::Int(value) => return Some(ParamKey::int(ctx, *value)),
+            Self::Float(value) => return Some(ParamKey::float64(ctx, *value)),
             Self::IntLiteral(value) => PayloadValue::IntLiteral(value.to_string()),
             Self::FloatLiteral(value) => PayloadValue::FloatLiteral(value.to_string()),
-            Self::Bool(value) => PayloadValue::Bool(*value),
+            Self::Bool(value) => return Some(ParamKey::boolean(ctx, *value)),
             Self::Str(value) => PayloadValue::Str(value.clone()),
             Self::Function(symbol) => PayloadValue::FuncSymbol {
                 symbol: symbol.to_string(),

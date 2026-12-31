@@ -30,8 +30,7 @@ use crate::kgen::param::domain::{held_vector, is_bool_or_i1, is_function, is_str
 use crate::kgen::param::lane::CtLane;
 use crate::kgen::param::scalar::converted_lane;
 use crate::kgen::param::value::{
-    PayloadCell, PayloadLane, PayloadMemory, PayloadValue, PayloadValueField, nested,
-    spelled_constant,
+    PayloadCell, PayloadMemory, PayloadValue, PayloadValueField, nested, spelled_constant,
 };
 use crate::kgen::types::{DTypeType, PointerType, StringType, StructType, VariantType};
 use crate::layout::{LayoutCx, LayoutError, lane_layout};
@@ -377,6 +376,13 @@ impl Image {
             ))
         };
         let one = |key: ParamKey| converted_lane(ctx, key, dtype).ok_or_else(unsupported);
+        if let Some((_, lanes)) = key.lanes(ctx).filter(|(_, lanes)| lanes.len() > 1) {
+            let lanes = (lanes.iter().map(|lane| fit_lane(lane, dtype)))
+                .collect::<Option<Vec<_>>>()
+                .filter(|lanes| lanes.len() == width)
+                .ok_or_else(unsupported)?;
+            return self.write_lanes_of(lanes, shape, offset);
+        }
         let Some(value) = key.value(ctx) else {
             let lane = match key.as_index(ctx) {
                 Some(index) => one(ParamKey::int(ctx, index))?,
@@ -392,11 +398,6 @@ impl Image {
             {
                 return self.write_lanes(ctx, *value, ty, shape, offset);
             }
-            PayloadValue::Simd { lanes, .. } if lanes.len() == width && width > 1 => lanes
-                .iter()
-                .map(|lane| fit_lane(&lane.lane(), dtype))
-                .collect::<Option<_>>()
-                .ok_or_else(unsupported)?,
             PayloadValue::Dtype(code) if width == 1 => {
                 vec![CtLane::Int(i128::from(code.0.code()))]
             }
@@ -582,13 +583,11 @@ fn borrows(ctx: &Context, ty: TypeHandle) -> bool {
 fn frozen_bytes(ctx: &Context, slots: &[PayloadCell]) -> Option<Vec<u8>> {
     slots
         .iter()
-        .map(|slot| match slot.written()?.value(ctx)? {
-            PayloadValue::Simd { dtype, lanes } if dtype.0 == Dtype::UInt8 => {
-                match lanes.as_slice() {
-                    [PayloadLane::Int(byte)] => u8::try_from(byte.0).ok(),
-                    _ => None,
-                }
-            }
+        .map(|slot| match slot.written()?.as_vector(ctx)? {
+            (Dtype::UInt8, lanes) => match lanes.as_slice() {
+                [CtLane::Int(byte)] => u8::try_from(*byte).ok(),
+                _ => None,
+            },
             _ => None,
         })
         .collect()

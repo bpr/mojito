@@ -194,7 +194,7 @@ fn a_clause_is_one_whatever_type_its_operand_was_made_at() {
 #[test]
 fn a_verdict_is_what_a_proposition_decides() {
     let ctx = &registered_context();
-    let truth = |value| Verdict::of(ctx, held(ctx, PayloadValue::Bool(value)));
+    let truth = |value| Verdict::of(ctx, ParamKey::boolean(ctx, value));
     assert!(truth(true).is_proven() && !truth(true).is_disproven());
     assert!(truth(false).is_disproven() && !truth(false).is_proven());
     let open = Verdict::of(ctx, read(ctx, &binder("f", 0, "b"), named_types::bool(ctx)));

@@ -4006,7 +4006,7 @@ impl Checker<'_> {
             Some(PayloadValue::FuncSymbol { .. }) => constant_as(ctx, value, ty.0).ok(),
             // A lane attribute is a value of the `!kgen.simd` storage it
             // types (a `ref` argument's `x_is_mut`).
-            Some(PayloadValue::Simd { .. }) if ty.storage_slots(ctx).is_some() => {
+            None if value.as_vector(ctx).is_some() && ty.storage_slots(ctx).is_some() => {
                 constant_as(ctx, value, ty.0).ok()
             }
             _ => materialized(ctx, value, ty.0).and_then(|value| self_typed(ctx, value).ok()),

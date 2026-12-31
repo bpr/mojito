@@ -10,8 +10,7 @@ use mojito_ast::call::LayoutSlot;
 use mojito_ast::lang_items::LangItem;
 use mojito_dialect::call_contract::{owned_convention, reference_contracts};
 use mojito_dialect::display::known_space;
-use mojito_dialect::kgen::param::error::ParamError;
-use mojito_dialect::kgen::param::value::{PayloadValue, constant_of};
+use mojito_dialect::kgen::param::ParamKey;
 use mojito_dialect::kgen::types::{
     FuncType as KgenFuncType, GeneratorType, NeverType, NoneType, PointerType as KgenPointerType,
 };
@@ -346,7 +345,6 @@ pub fn contract_abi(
     let mut lowered_params = Vec::with_capacity(call_layout.len());
     let mut owned_params = Vec::with_capacity(call_layout.len());
     let mut by_reference = Vec::with_capacity(call_layout.len());
-    let unnamed = |error: ParamError| refuse(error.to_string());
     // The operands in the order a call passes them: the regular parameters,
     // each collector at its slot.
     for slot in (0..call_layout.len()).filter_map(|index| call_layout.slot(index)) {
@@ -365,12 +363,8 @@ pub fn contract_abi(
                 };
                 let owned = element.convention == Some(ArgConvention::Var);
                 let mutable = owned || element.convention == Some(ArgConvention::Mut);
-                let flag = |value: bool| {
-                    constant_of(ctx, PayloadValue::Bool(value))
-                        .map(PayloadTyArg::Val)
-                        .map_err(unnamed)
-                };
-                let arguments = vec![flag(mutable)?, PayloadTyArg::Ty(element.ty), flag(owned)?];
+                let flag = |value: bool| PayloadTyArg::Val(ParamKey::boolean(ctx, value));
+                let arguments = vec![flag(mutable), PayloadTyArg::Ty(element.ty), flag(owned)];
                 let ty = collector_instance(ctx, LangItem::VariadicList, arguments);
                 (ty, element.convention, false)
             }

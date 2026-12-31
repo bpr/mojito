@@ -766,15 +766,11 @@ fn float_to_int(target: Dtype, lanes: impl Iterator<Item = Lane>) -> Result<(), 
 }
 
 /// The compile-time value of the lanes of `shape` that `bytes` hold: an
-/// `index` or a one-lane `Int` the integer it is, any other one-lane value the
-/// scalar of its dtype, and a vector its lanes.
+/// `index` the integer it is, one `bool` lane the `Bool`, and a vector its lanes.
 fn lanes(ctx: &Context, bytes: &[u8], index: bool, shape: Shape) -> ParamKey {
     let lanes: Vec<Lane> = (0..shape.width).map(|at| shape.lane(bytes, at)).collect();
     match (shape.dtype, lanes.as_slice()) {
         (_, [Lane::Int(value)]) if index => ParamKey::index(ctx, *value as i64),
-        (Dtype::Int, [Lane::Int(value)]) => ParamKey::int(ctx, *value as i64),
-        (Dtype::UInt, [Lane::Int(value)]) => ParamKey::uint(ctx, *value as u64),
-        (Dtype::Float64, [Lane::Float(value)]) => ParamKey::float64(ctx, *value),
         (_, [Lane::Bool(value)]) => ParamKey::boolean(ctx, *value),
         (dtype, lanes) => {
             let lanes: Vec<CtLane> = lanes

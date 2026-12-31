@@ -38,9 +38,9 @@ lit.struct <"Dict" [Ty(!Int), Ty(!Bool)]> // Dict[Int, Bool]
 lit.struct <"Optional" [Ty(!Int)]> // Optional[Int]
 lit.struct <"OwnedPointer" [Ty(!Int)]> // OwnedPointer[Int]
 lit.struct <"Tuple" [Ty(!Int), Ty(!Bool)]> // Tuple[Int, Bool]
-lit.struct <"Array" [Ty(!Bool), Val(mojito.param <!Int | Constant(Int(3))>)]> // Array[Bool, 3]
+lit.struct <"Array" [Ty(!Bool), Val(kgen.simd <3 : !Int>)]> // Array[Bool, 3]
 lit.struct <"Array" [Ty(!Bool), Val(kgen.param_decl_ref <"f", 1, "n"> : !Int)]> // Array[Bool, n]
-lit.struct <"Pointer" [Val(mojito.param <!Bool | Constant(Bool(false))>), Ty(!Int), Origin<lit.origin_field <lit.static_origin  : lit.origin <Known(false)>, "__constants__"> : lit.origin <Known(false)>>, Val(mojito.param <lit.struct <"AddressSpace" []> | Constant(Struct<"AddressSpace" ["_value": mojito.param <lit.struct <"SIMDLength" []> | Constant(Struct<"SIMDLength" ["_mlir_value": mojito.integer <0: index>]>)>]>)>)]> // Pointer[Int, ImmStaticOrigin]
+lit.struct <"Pointer" [Val(kgen.simd <false : !Bool>), Ty(!Int), Origin<lit.origin_field <lit.static_origin  : lit.origin <Known(false)>, "__constants__"> : lit.origin <Known(false)>>, Val(mojito.param <lit.struct <"AddressSpace" []> | Constant(Struct<"AddressSpace" ["_value": mojito.param <lit.struct <"SIMDLength" []> | Constant(Struct<"SIMDLength" ["_mlir_value": mojito.integer <0: index>]>)>]>)>)]> // Pointer[Int, ImmStaticOrigin]
 kgen.pointer <!Bool, Known(0)> // __mlir_type.`!kgen.pointer<Bool>`
 lit.ref <!Int, lit.origin_field <lit.static_origin  : lit.origin <Known(false)>, "__constants__"> : lit.origin <Known(false)>, Known(0)> // ref[ImmStaticOrigin] Int
 lit.struct <"Holder" [Origin<lit.origin_field <lit.static_origin  : lit.origin <Known(false)>, "__constants__"> : lit.origin <Known(false)>>]> // Holder
@@ -58,8 +58,8 @@ mojito.variadic_pack <kgen.param <Binder<<"f", 4, "*Ts"> ["Copyable"]; ; >>> // 
 mojito.runtime_pack <(!Int)> // $pack[Int]
 kgen.struct <(kgen.param <Binder<<"f", 4, "*Ts"> ["Copyable"]; ; >>)> // Tuple[*Ts]
 kgen.struct <(!Int)> // Tuple[Int]
-lit.struct <"VariadicPack" [Val(mojito.param <!Bool | Constant(Bool(true))>), Ty(kgen.param <Binder<<"f", 4, "*Ts"> ["Copyable"]; ; >>)]> // VariadicPack[true, *Ts]
-lit.struct <"VariadicPack" [Val(mojito.param <!Bool | Constant(Bool(false))>)]> // VariadicPack[false]
+lit.struct <"VariadicPack" [Val(kgen.simd <true : !Bool>), Ty(kgen.param <Binder<<"f", 4, "*Ts"> ["Copyable"]; ; >>)]> // VariadicPack[true, *Ts]
+lit.struct <"VariadicPack" [Val(kgen.simd <false : !Bool>)]> // VariadicPack[false]
 kgen.param <Expr(kgen.param_decl_ref <"f", 3, "Ts"> : kgen.param_list <kgen.type >)> // Ts
 kgen.param <Expr(kgen.param_list_get <kgen.param_decl_ref <"f", 3, "Ts"> : kgen.param_list <kgen.type >, kgen.param_decl_ref <"f", 1, "n"> : !Int> : kgen.type )> // Ts[n]
 kgen.param <Expr(kgen.param_expr <cond, [kgen.param_decl_ref <"f", 5, "b"> : !Bool, mojito.param <kgen.type  | Constant(Type(!Int))>, mojito.param <kgen.type  | Constant(Type(!Float64))>]> : kgen.type )> // Int if b else Float64

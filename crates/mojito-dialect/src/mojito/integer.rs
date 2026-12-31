@@ -9,13 +9,16 @@ use pliron::derive::{
 };
 use pliron::r#type::TypeHandle;
 
+use mojito_ast::ast::Dtype;
+
 use super::IndexType;
 use crate::display::PrinterContext;
 use crate::kgen::attr_interfaces::{ParameterAttr, SubElementReplacer};
 use crate::kgen::param::ParamKey;
 use crate::kgen::param::error::ParamError;
+use crate::kgen::param::lane::CtLane;
 use crate::kgen::param::order::{Term, integer};
-use crate::kgen::param::value::{PayloadValue, constant};
+use crate::kgen::param::simd::SIMDAttr;
 
 /// `mojito.integer<3: index>`: MLIR's builtin `IntegerAttr` at `index`, a type
 /// Pliron's holds none of.
@@ -52,7 +55,7 @@ impl ParameterAttr for IntegerAttr {
     }
 
     fn retyped(&self, ctx: &Context, ty: TypeHandle) -> ParamKey {
-        constant(ctx, ty, PayloadValue::Int(self.value))
+        SIMDAttr::get(ctx, ty, Dtype::Int, &[CtLane::Int(self.value.into())])
     }
 
     fn is_constant(&self) -> bool {

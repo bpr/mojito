@@ -111,7 +111,7 @@ comptime N = 3
 
 # A `comptime if` is one op, its `elif` a condition of it.
 # CHECK-LABEL: kgen.generator {{.*}}mojito_symbol: builtin.string "comptime_if"
-# CHECK: hlcf.comptime_if () [] [conds: builtin.vec [mojito.param <kgen.simd <Known(1), Known(bool)> | Constant(Bool(true))>, mojito.param <kgen.simd <Known(1), Known(bool)> | Constant(Bool(true))>]]: <() -> ()>
+# CHECK: hlcf.comptime_if () [] [conds: builtin.vec [kgen.simd <true : kgen.simd <Known(1), Known(bool)>>, kgen.simd <true : kgen.simd <Known(1), Known(bool)>>]]: <() -> ()>
 # CHECK: "big"
 # CHECK-NOT: hlcf.{{comptime_if|if}} (
 def comptime_if():

@@ -25,7 +25,8 @@ use mojito_symbol::symbol::is_nominal_instance;
 
 use super::error::ParamError;
 use super::lane::CtLane;
-use super::{ParamKey, PayloadNode, domain, generator, integer, spelled_param};
+use super::simd::SIMDAttr;
+use super::{ParamKey, PayloadNode, domain, generator, spelled_param};
 use crate::display::{Held, source};
 use crate::kgen::types::{
     DTypeType, DeferredType, NoneType, StringType, TargetType, TypeType, VariantType,
@@ -45,18 +46,10 @@ use crate::types::{PayloadDtype, PayloadTyArg, dyn_cast, isa};
 #[format]
 #[derive(Hash, PartialEq, Eq, Debug, Clone, CloneIntoContext, StableHash)]
 pub enum PayloadValue {
-    /// A machine `Int`: `#kgen.int` over `!pop.scalar<index>` storage.
-    Int(i64),
-    /// A machine `UInt`.
-    UInt(u64),
-    /// The bits of a machine `Float64`.
-    Float(u64),
     /// An unmaterialized integer literal, in decimal.
     IntLiteral(String),
     /// An unmaterialized float literal, in its exact spelling.
     FloatLiteral(String),
-    /// A `Bool`.
-    Bool(bool),
     /// `#kgen.none`.
     None,
     /// A `String` value.
@@ -69,12 +62,6 @@ pub enum PayloadValue {
     List(Vec<ParamKey>),
     /// `#kgen.dtype.constant`.
     Dtype(PayloadDtype),
-    /// A `SIMD` constant: `#pop.simd` over its lanes.
-    #[format("`<` $dtype ` [` vec($lanes, CharSpace(`,`)) `]>`")]
-    Simd {
-        dtype: PayloadDtype,
-        lanes: Vec<PayloadLane>,
-    },
     /// A frozen struct instance: `#kgen.struct` over its fields.
     #[format("`<` $name ` [` vec($fields, CharSpace(`,`)) `]>`")]
     Struct {
@@ -246,12 +233,12 @@ pub enum ScalarValue {
 impl ParamKey {
     /// The `Int` `value`, upstream's `SIMDAttr::getScalarIndex`.
     pub fn int(ctx: &Context, value: i64) -> Self {
-        constant(ctx, named_types::int(ctx), PayloadValue::Int(value))
+        Self::vector(ctx, Dtype::Int, &[CtLane::Int(value.into())])
     }
 
     /// The `UInt` `value`.
     pub fn uint(ctx: &Context, value: u64) -> Self {
-        constant(ctx, named_types::uint(ctx), PayloadValue::UInt(value))
+        Self::vector(ctx, Dtype::UInt, &[CtLane::Int(value.into())])
     }
 
     /// The MLIR `index` `value`.
@@ -261,13 +248,13 @@ impl ParamKey {
 
     /// The `Float64` `value`.
     pub fn float64(ctx: &Context, value: f64) -> Self {
-        let value = PayloadValue::Float(value.to_bits());
-        constant(ctx, named_types::float64(ctx), value)
+        Self::vector(ctx, Dtype::Float64, &[CtLane::Float(value.to_bits())])
     }
 
     /// The `Bool` `value`, upstream's `SIMDAttr::getScalarBool`.
     pub fn boolean(ctx: &Context, value: bool) -> Self {
-        constant(ctx, named_types::bool(ctx), PayloadValue::Bool(value))
+        let lane = CtLane::Bool(value);
+        SIMDAttr::get(ctx, named_types::bool(ctx), Dtype::Bool, &[lane])
     }
 
     /// The unmaterialized integer literal whose decimal digits are `digits`,
@@ -307,69 +294,53 @@ impl ParamKey {
     /// The vector of `lanes` of `dtype`.
     pub fn vector(ctx: &Context, dtype: Dtype, lanes: &[CtLane]) -> Self {
         let ty = simd(ctx, dtype, lanes.len() as i64);
-        let value = PayloadValue::Simd {
-            dtype: PayloadDtype(dtype),
-            lanes: lanes.iter().map(PayloadLane::import).collect(),
-        };
-        constant(ctx, ty, value)
+        SIMDAttr::get(ctx, ty, dtype, lanes)
     }
 
-    /// The host scalar that one `lane` of `dtype` is, an `Int`, a `UInt`, or a
-    /// `Float64`; `None` for a lane of any other dtype, which its vector holds.
-    pub fn host_scalar(ctx: &Context, dtype: Dtype, lane: &CtLane) -> Option<Self> {
-        match (dtype, lane) {
-            (Dtype::Float64, CtLane::Float(bits)) => {
-                Some(Self::float64(ctx, f64::from_bits(*bits)))
-            }
-            (Dtype::Int, CtLane::Int(lane)) => {
-                i64::try_from(*lane).ok().map(|lane| Self::int(ctx, lane))
-            }
-            (Dtype::UInt, CtLane::Int(lane)) => {
-                u64::try_from(*lane).ok().map(|lane| Self::uint(ctx, lane))
-            }
-            _ => None,
-        }
-    }
-
-    /// The host scalar the constant is; `None` for a vector, one of one lane
+    /// The scalar the constant is, a one-lane `bool` vector's truth among them;
+    /// `None` for any other vector, one lane of a dtype no [`ScalarValue`] names
     /// among them, and for any other value.
     pub fn as_scalar(self, ctx: &Context) -> Option<ScalarValue> {
         if let Some(index) = self.dyn_cast::<IntegerAttr>(ctx) {
             return Some(ScalarValue::Index(index.value));
         }
-        let held = self.builtin_value(ctx);
-        Some(match held.as_ref().or_else(|| self.value(ctx))? {
-            PayloadValue::Int(value) => ScalarValue::Int(*value),
-            PayloadValue::UInt(value) => ScalarValue::UInt(*value),
-            PayloadValue::Float(bits) => ScalarValue::Float(f64::from_bits(*bits)),
-            PayloadValue::Bool(value) => ScalarValue::Bool(*value),
-            _ => return None,
-        })
-    }
-
-    /// The dtype and lanes of a vector constant; `None` for a host scalar and
-    /// for any other value.
-    pub fn as_vector(self, ctx: &Context) -> Option<(Dtype, Vec<CtLane>)> {
-        let held = self.builtin_value(ctx);
-        match held.as_ref().or_else(|| self.value(ctx))? {
-            PayloadValue::Simd { dtype, lanes } => {
-                Some((dtype.0, lanes.iter().map(PayloadLane::lane).collect()))
+        let (dtype, lanes) = self.lanes(ctx)?;
+        let [lane] = lanes.as_slice() else {
+            return None;
+        };
+        match (dtype, lane) {
+            (Dtype::Int, CtLane::Int(value)) => i64::try_from(*value).ok().map(ScalarValue::Int),
+            (Dtype::UInt, CtLane::Int(value)) => u64::try_from(*value).ok().map(ScalarValue::UInt),
+            (Dtype::Float64, CtLane::Float(bits)) => {
+                Some(ScalarValue::Float(f64::from_bits(*bits)))
             }
+            (Dtype::Bool, CtLane::Bool(value)) => Some(ScalarValue::Bool(*value)),
             _ => None,
         }
     }
 
-    /// The dtype and lanes of a constant of a lane type: a vector's own, or
-    /// the one lane of a host `Int`, `UInt`, `index`, `Float64`, or `Bool`.
-    pub fn lanes(self, ctx: &Context) -> Option<(Dtype, Vec<CtLane>)> {
-        let (dtype, lane) = match self.as_scalar(ctx) {
-            None => return self.as_vector(ctx),
-            Some(ScalarValue::Int(value) | ScalarValue::Index(value)) => {
-                (Dtype::Int, CtLane::Int(value.into()))
+    /// The dtype and lanes of a vector constant. `None` for a scalar
+    /// ([`Self::as_scalar`]) but a `bool` lane typed as a `SIMD` or its storage,
+    /// which only its type tells from a `Bool`, and for any other value.
+    pub fn as_vector(self, ctx: &Context) -> Option<(Dtype, Vec<CtLane>)> {
+        match self.as_scalar(ctx) {
+            Some(ScalarValue::Bool(_)) if domain::held_vector(ctx, self.ty(ctx)).is_some() => {
+                self.lanes(ctx)
             }
-            Some(ScalarValue::UInt(value)) => (Dtype::UInt, CtLane::Int(value.into())),
-            Some(ScalarValue::Float(value)) => (Dtype::Float64, CtLane::Float(value.to_bits())),
-            Some(ScalarValue::Bool(value)) => (Dtype::Bool, CtLane::Bool(value)),
+            Some(_) => None,
+            None => self.lanes(ctx),
+        }
+    }
+
+    /// The dtype and lanes of a constant of a lane type, an `index`'s, an
+    /// `i1`'s, and a `ui8`'s one lane among them.
+    pub fn lanes(self, ctx: &Context) -> Option<(Dtype, Vec<CtLane>)> {
+        if let Some(held) = self.dyn_cast::<SIMDAttr>(ctx) {
+            return Some((held.dtype()?, held.lanes()));
+        }
+        let (dtype, lane) = match self.dyn_cast::<IntegerAttr>(ctx) {
+            Some(index) => (Dtype::Int, CtLane::Int(index.value.into())),
+            None => self.builtin_lane(ctx)?,
         };
         Some((dtype, vec![lane]))
     }
@@ -569,71 +540,6 @@ pub struct PayloadValueField {
     pub value: ParamKey,
 }
 
-/// One SIMD lane ([`CtLane`]).
-#[format]
-#[derive(Hash, PartialEq, Eq, Debug, Clone, CloneIntoContext, StableHash)]
-pub enum PayloadLane {
-    Int(Wide),
-    /// The bits of the lane's `Float64`.
-    Float(u64),
-    Bool(bool),
-}
-
-impl PayloadLane {
-    pub const fn import(lane: &CtLane) -> Self {
-        match lane {
-            CtLane::Int(value) => Self::Int(Wide(*value)),
-            CtLane::Float(bits) => Self::Float(*bits),
-            CtLane::Bool(value) => Self::Bool(*value),
-        }
-    }
-
-    pub const fn lane(&self) -> CtLane {
-        match self {
-            Self::Int(value) => CtLane::Int(value.0),
-            Self::Float(bits) => CtLane::Float(*bits),
-            Self::Bool(value) => CtLane::Bool(*value),
-        }
-    }
-}
-
-/// An `i128` lane, printed as a quoted decimal, as Pliron parses no
-/// `i128`.
-#[derive(Hash, PartialEq, Eq, Debug, Clone, Copy)]
-pub struct Wide(pub i128);
-
-impl pliron::printable::Printable for Wide {
-    fn fmt(
-        &self,
-        ctx: &Context,
-        state: &pliron::printable::State,
-        f: &mut fmt::Formatter<'_>,
-    ) -> fmt::Result {
-        self.0.to_string().fmt(ctx, state, f)
-    }
-}
-
-impl pliron::parsable::Parsable for Wide {
-    type Arg = ();
-    type Parsed = Self;
-
-    fn parse<'a>(
-        state_stream: &mut pliron::parsable::StateStream<'a>,
-        (): Self::Arg,
-    ) -> pliron::parsable::ParseResult<'a, Self> {
-        use pliron::parsable::{IntoParseResult, StreamLocation};
-        let loc = state_stream.loc();
-        let (digits, _) = String::parse(state_stream, ())?;
-        match digits.parse() {
-            Ok(value) => Ok(Self(value)).into_parse_result(),
-            Err(_) => pliron::input_err!(loc, "`{digits}` is no 128-bit lane").into_parse_result(),
-        }
-    }
-}
-
-pliron::impl_stable_hash_for_hash!(Wide);
-pliron::impl_clone_into_context_for_clone!(Wide);
-
 /// The memory of a frozen pointer: dangling, or one cell per slot.
 #[format]
 #[derive(Hash, PartialEq, Eq, Debug, Clone, CloneIntoContext, StableHash)]
@@ -715,18 +621,13 @@ impl PayloadTarget {
 pub fn type_of(ctx: &Context, value: &PayloadValue) -> Result<TypeHandle> {
     let types = |values: &[ParamKey]| values.iter().map(|value| value.ty(ctx)).collect();
     Ok(match value {
-        PayloadValue::Int(_) => named_types::int(ctx),
-        PayloadValue::UInt(_) => named_types::uint(ctx),
-        PayloadValue::Float(_) => named_types::float64(ctx),
         PayloadValue::IntLiteral(digits) => named_types::int_literal_of(ctx, digits.clone()),
         PayloadValue::FloatLiteral(text) => named_types::float_literal_of(ctx, text.clone()),
         PayloadValue::Str(text) => named_types::string_literal_of(ctx, text.clone()),
-        PayloadValue::Bool(_) => named_types::bool(ctx),
         PayloadValue::None => NoneType::get(ctx).into(),
         PayloadValue::Tuple(values) => MetaTupleType::get(ctx, types(values)).into(),
         PayloadValue::List(values) => MetaListType::get(ctx, types(values)).into(),
         PayloadValue::Dtype(_) => DTypeType::get(ctx).into(),
-        PayloadValue::Simd { dtype, lanes } => simd(ctx, dtype.0, lanes.len() as i64),
         PayloadValue::Struct { name, .. } => StructType::get(ctx, name.clone(), Vec::new()).into(),
         PayloadValue::Variant { alternatives, .. } => {
             VariantType::get(ctx, alternatives.clone()).into()
@@ -828,7 +729,7 @@ pub fn nested(ctx: &Context, value: PayloadValue) -> std::result::Result<ParamKe
 pub fn self_typed(ctx: &Context, key: ParamKey) -> std::result::Result<ParamKey, ParamError> {
     match key.value(ctx) {
         Some(value) => constant_of(ctx, value.clone()),
-        None if key.is_constant(ctx) => Ok(key),
+        None if key.is_constant(ctx) => Ok(key.owned_lanes(ctx).unwrap_or(key)),
         None => Err(ParamError::NotConstant(spelled_param(ctx, key))),
     }
 }
@@ -838,7 +739,9 @@ pub fn self_typed(ctx: &Context, key: ParamKey) -> std::result::Result<ParamKey,
 pub fn nested_key(ctx: &Context, key: ParamKey) -> Option<ParamKey> {
     match key.value(ctx) {
         Some(value) => nested(ctx, value.clone()).ok(),
-        None => key.is_constant(ctx).then_some(key),
+        None => key
+            .is_constant(ctx)
+            .then(|| key.owned_lanes(ctx).unwrap_or(key)),
     }
 }
 
@@ -875,9 +778,6 @@ pub fn spelled_constant(ctx: &Context, key: ParamKey) -> String {
 
 /// The constant `value` of the type `ty`.
 pub fn constant(ctx: &Context, ty: TypeHandle, value: PayloadValue) -> ParamKey {
-    if let Some(builtin) = integer::builtin(ctx, ty, &value) {
-        return builtin;
-    }
     let node = PayloadNode::Constant(value);
     ParamNodeAttr::get(ctx, ty, node)
 }

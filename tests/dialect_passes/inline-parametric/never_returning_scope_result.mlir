@@ -7,7 +7,7 @@ builtin.module @main
         hlcf.loop () [] [label: builtin.string "loop<0>"]: <() -> ()>
         {
           ^block3v1():
-            r0_v0 = kgen.param_constant () [] [value: mojito.param <lit.struct <"Bool" []> | Constant(Bool(true))>]: <() -> (lit.struct <"Bool" []>)> !0;
+            r0_v0 = kgen.param_constant () [] [value: kgen.simd <true : lit.struct <"Bool" []>>]: <() -> (lit.struct <"Bool" []>)> !0;
             hlcf.if (r0_v0) [] []: <(lit.struct <"Bool" []>) -> ()>
             {
               ^block4v1():

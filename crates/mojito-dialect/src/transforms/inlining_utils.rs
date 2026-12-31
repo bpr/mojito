@@ -1801,5 +1801,5 @@ fn enclosing_function(ctx: &Context, op: Ptr<Operation>) -> Option<Ptr<Operation
 
 /// The `Bool` constant `raised` of the error flag's type `ty`.
 fn flag_constant(ctx: &Context, ty: TypeHandle, raised: bool) -> Constant {
-    ParamKey::constant(ctx, ty, PayloadValue::Bool(raised)).into()
+    ParamKey::boolean(ctx, raised).retyped(ctx, ty).into()
 }

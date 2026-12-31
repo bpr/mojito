@@ -344,7 +344,7 @@ def function_value(k: Int) -> Int:
 # instance, which its arguments name.
 # CHECK-LABEL: kgen.generator {{.*}}mojito_symbol: builtin.string "specialized"
 # CHECK: [[F:[a-z0-9_]+]] = lit.var_decl () [] [mojito_var: mojito.var <"f"
-# CHECK: [[VALUE:[a-z0-9_]+]] = mojito.closure_make () [] [callee: kgen.func_symbol <"specialized$inner", [Val(mojito.param <{{.*}}Constant(Int(1))>)]
+# CHECK: [[VALUE:[a-z0-9_]+]] = mojito.closure_make () [] [callee: kgen.func_symbol <"specialized$inner", [Val(kgen.simd <1 : {{.*}}>)]
 # CHECK-NEXT: lit.ref_store ([[VALUE]], [[F]])
 # CHECK-NOT: mojito.closure_make
 # CHECK: [[CALLEE:[a-z0-9_]+]] = lit.ref_load ([[F]])

@@ -371,6 +371,8 @@ pub const DIALECT_OPS: &[DialectOp] = &[
             "tests/dialect_verifier/kgen/param_constant_string_result_type",
             "tests/dialect_verifier/kgen/param_constant_generator_result_type",
             "tests/dialect_verifier/kgen/param_constant_name_list_of_no_strings",
+            "tests/dialect_verifier/kgen/param_constant_simd_count",
+            "tests/dialect_verifier/kgen/param_constant_simd_unresolved_type",
         ],
     },
     DialectOp {

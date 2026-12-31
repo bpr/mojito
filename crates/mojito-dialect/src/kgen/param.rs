@@ -73,6 +73,7 @@ pub mod polynomial;
 pub mod proposition;
 pub mod renaming;
 pub mod scalar;
+pub mod simd;
 pub mod string;
 pub mod struct_value;
 pub mod target;

@@ -127,7 +127,7 @@ def make() -> String:
 # CHECK-NEXT: lit.ref_store ([[STRING]], [[TMP]])
 # CHECK-NEXT: [[ADDRESS:[a-z0-9_]+]] = mojito.ref_make ([[TMP]])
 # CHECK-NEXT: {{.*}} = kgen.call ([[ADDRESS]]) [] [callee: kgen.func_symbol <"show"
-# CHECK: [[THREE:[a-z0-9_]+]] = kgen.param_constant {{.*}}Constant(Int(3))
+# CHECK: [[THREE:[a-z0-9_]+]] = kgen.param_constant {{.*}}kgen.simd <3 : {{.*}}Dtype(int)
 # CHECK-NEXT: {{.*}} = kgen.call ([[THREE]]) [] [callee: kgen.func_symbol <"bump"
 def temporaries():
     print(show(make()))
@@ -612,7 +612,7 @@ def register_passable_operands(
 # `!kgen.simd` it names, and so is the slot that holds it.
 # CHECK-LABEL: kgen.generator {{.*}}mojito_symbol: builtin.string "converted_literal"
 # CHECK: [[S:[a-z0-9_]+]] = lit.var_decl () [] [mojito_var: mojito.var <"s", false>]: <() -> (lit.ref <kgen.simd <Known(1), Known(int32)>,
-# CHECK: [[FIVE:[a-z0-9_]+]] = kgen.param_constant {{.*}}Constant(Simd<int32 [Int("5")]>)
+# CHECK: [[FIVE:[a-z0-9_]+]] = kgen.param_constant {{.*}}kgen.simd <5 : {{.*}}Known(int32)
 # CHECK-NEXT: lit.ref_store ([[FIVE]], [[S]])
 def converted_literal() -> Int32:
     var s = __mlir_attr[

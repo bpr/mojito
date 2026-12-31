@@ -11,10 +11,11 @@ use super::*;
 use crate::display::source;
 use crate::kgen::param::ParamKey;
 use crate::kgen::param::attrs::UnknownAttr;
+use crate::kgen::param::lane::CtLane;
 use crate::kgen::param::list::{type_list, value_list};
 use crate::kgen::param::type_value::{type_expr, type_shape};
 use crate::kgen::param::value::{
-    PayloadCell, PayloadLane, PayloadMemory, PayloadValueField, constant, constant_of,
+    PayloadCell, PayloadMemory, PayloadValueField, constant, constant_of,
 };
 use crate::kgen::types::{StringType, TypeType};
 use crate::lit::types::MetaType;
@@ -22,7 +23,6 @@ use crate::samples::{
     self, binder, function, list, list_type, nested, origin_argument, own_origin, traits,
     type_param, type_read,
 };
-use crate::types::PayloadDtype;
 use crate::{named_types, registered_context};
 
 fn read(ctx: &Context, name: &str, ty: TypeHandle) -> ParamKey {
@@ -48,26 +48,17 @@ fn arguments(ctx: &Context) -> Vec<PayloadTyArg> {
     let text = || PayloadValue::Str("s".to_string());
     let (int, bool) = (named_types::int(ctx), named_types::bool(ctx));
     let closed = [
-        PayloadValue::Int(4),
-        PayloadValue::Bool(true),
-        PayloadValue::Simd {
-            dtype: PayloadDtype(Dtype::Bool),
-            lanes: vec![PayloadLane::Bool(true)],
-        },
         text(),
         PayloadValue::KgenString("s".to_string()),
         PayloadValue::Trait(vec!["Writable".to_string()]),
         PayloadValue::Type(int),
         PayloadValue::RemovedArg,
-        PayloadValue::Tuple(nested(
-            ctx,
-            [PayloadValue::Int(1), PayloadValue::Bool(false)],
-        )),
+        PayloadValue::Tuple(vec![ParamKey::int(ctx, 1), ParamKey::boolean(ctx, false)]),
         PayloadValue::Tuple(nested(
             ctx,
             [PayloadValue::Type(int), PayloadValue::Type(bool)],
         )),
-        PayloadValue::Tuple(nested(ctx, [text(), PayloadValue::Int(1)])),
+        PayloadValue::Tuple(vec![samples::held(ctx, text()), ParamKey::int(ctx, 1)]),
         PayloadValue::List(nested(ctx, [text()])),
         PayloadValue::Struct {
             name: "P".to_string(),
@@ -107,8 +98,13 @@ fn arguments(ctx: &Context) -> Vec<PayloadTyArg> {
         read(ctx, "vs", list_type(ctx, int)),
         type_shape(ctx, parameter(ctx), any),
         type_list(ctx, &[int, parameter(ctx)]),
-        value_list(ctx, vec![n, constant(ctx, int, PayloadValue::Int(1))]).expect("a list"),
+        value_list(ctx, vec![n, ParamKey::int(ctx, 1)]).expect("a list"),
         UnknownAttr::get(ctx, bool),
+    ];
+    let scalars = [
+        ParamKey::int(ctx, 4),
+        ParamKey::boolean(ctx, true),
+        ParamKey::vector(ctx, Dtype::Bool, &[CtLane::Bool(true)]),
     ];
     let closed = closed.map(|value| {
         let placed = constant_of(ctx, value.clone());
@@ -119,8 +115,9 @@ fn arguments(ctx: &Context) -> Vec<PayloadTyArg> {
         any,
         applied_symbol(ctx).value(ctx).expect("a constant").clone(),
     );
-    (closed
+    (scalars
         .into_iter()
+        .chain(closed)
         .chain([symbol])
         .chain(open)
         .map(PayloadTyArg::Val))

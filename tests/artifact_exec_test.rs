@@ -137,7 +137,8 @@ fn vm_runs_scalar_ops() {
         ),
         other => panic!("expected the division trap, got {other:?}"),
     }
-    let off_by_one = String::from_utf8_lossy(SCALAR_OPS).replace("Int(328350)", "Int(328351)");
+    let off_by_one =
+        String::from_utf8_lossy(SCALAR_OPS).replace("kgen.simd <328350 : ", "kgen.simd <328351 : ");
     run_artifact(off_by_one.as_bytes(), "off_by_one.mlir", BackendKind::Vm)
         .unwrap_or_else(|error| panic!("{error:?}"));
 }
@@ -161,9 +162,9 @@ fn vm_runs_memory_ops() {
     const MEMORY_OPS: &[u8] = include_bytes!("snapshots/artifacts/vm_memory_ops.mlir");
     let text = String::from_utf8_lossy(MEMORY_OPS);
     let eight = "r13_v28 = kgen.param_constant () [] [value: \
-                 mojito.param <kgen.simd <Known(1), Known(int)> | Constant(Int(8))>]";
+                 kgen.simd <8 : kgen.simd <Known(1), Known(int)>>]";
     assert!(text.contains(eight));
-    let off_by_one = text.replace(eight, &eight.replace("Int(8)", "Int(9)"));
+    let off_by_one = text.replace(eight, &eight.replace("<8 :", "<9 :"));
     let mut lines: Vec<&str> = text.lines().collect();
     let read = lines
         .iter()
@@ -197,10 +198,10 @@ fn vm_runs_lowered_memory_ops() {
         assert!(text.contains(from), "{from}");
         text.replace(from, to)
     };
-    let off_by_one = mutated("Constant(Int(48))", "Constant(Int(47))");
+    let off_by_one = mutated("kgen.simd <48 : ", "kgen.simd <47 : ");
     let mismatch = mutated(
-        r#"Constant(Simd<uint32 [Int("1")]>)"#,
-        r#"Constant(Simd<uint32 [Int("0")]>)"#,
+        "kgen.simd <1 : kgen.simd <Known(1), Known(uint32)>>",
+        "kgen.simd <0 : kgen.simd <Known(1), Known(uint32)>>",
     );
     assert_eq!(
         trap(&text, "vm_lowered_memory_ops.mlir"),
@@ -231,7 +232,7 @@ fn vm_runs_aggregate_ops() {
         assert!(text.contains(from), "{from}");
         text.replace(from, to)
     };
-    let off_by_one = mutated("Constant(Int(310))", "Constant(Int(311))");
+    let off_by_one = mutated("kgen.simd <310 : ", "kgen.simd <311 : ");
     let unset = mutated(
         "pop.array_get (r13_v36) [] [index: mojito.integer <2: index>",
         "pop.array_get (r13_v36) [] [index: mojito.integer <0: index>",
@@ -272,10 +273,10 @@ fn vm_runs_simd_ops() {
         assert!(text.contains(from), "{from}");
         text.replace(from, to)
     };
-    let off_by_one = mutated("Constant(Int(237))", "Constant(Int(238))");
+    let off_by_one = mutated("kgen.simd <237 : ", "kgen.simd <238 : ");
     let lane = "r3_v3 = kgen.param_constant () [] [value: \
-                mojito.param <kgen.simd <Known(1), Known(int)> | Constant(Int(1))>]";
-    let past = mutated(lane, &lane.replace("Int(1)", "Int(9)"));
+                kgen.simd <1 : kgen.simd <Known(1), Known(int)>>]";
+    let past = mutated(lane, &lane.replace("<1 :", "<9 :"));
     assert_eq!(
         trap(&text, "vm_simd_ops.mlir"),
         "Type error: integer division or modulo by zero"
@@ -332,7 +333,7 @@ fn vm_runs_raises() {
         assert!(text.contains(from), "{from}");
         text.replace(from, to)
     };
-    let off_by_one = mutated("Constant(Int(50))", "Constant(Int(51))");
+    let off_by_one = mutated("kgen.simd <50 : ", "kgen.simd <51 : ");
     let attempt = "        r7_v17 = lit.try () []";
     let branch = "        hlcf.if (r17_v16) [] []: <(lit.struct <\"Bool\" []>) -> ()>\n        \
                   {\n          ^undefined_then():\n            lit.error_return () [] []: <() -> ()>\n        \

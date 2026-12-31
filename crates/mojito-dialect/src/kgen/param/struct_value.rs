@@ -66,11 +66,11 @@ pub fn field(
     };
     // A constant `SIMD`'s storage is that constant at the storage type, an
     // `Int`'s, a `UInt`'s, and a `Float64`'s among them.
-    let scalar = base.as_scalar(ctx);
-    if storage
-        && base.lanes(ctx).is_some()
-        && !matches!(scalar, Some(ScalarValue::Index(_) | ScalarValue::Bool(_)))
-    {
+    let laneless = matches!(
+        base.as_scalar(ctx),
+        Some(ScalarValue::Index(_) | ScalarValue::Bool(_))
+    ) && base.as_vector(ctx).is_none();
+    if storage && base.lanes(ctx).is_some() && !laneless {
         return typed_constant(ctx, base, ty);
     }
     match base.value(ctx) {

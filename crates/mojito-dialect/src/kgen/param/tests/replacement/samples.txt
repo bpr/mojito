@@ -141,7 +141,7 @@ None
 [1, 2]
 #kgen.dtype.constant<ui1> : !kgen.dtype
 [-170141183460469231731687303715884105728, -1] : SIMD[DType.int128, 2]
-[0.5, True] : SIMD[DType.float32, 2]
+[0.5, 1.0] : SIMD[DType.float32, 2]
 L(#kgen.dtype.constant<f8e4m3fn> : !kgen.dtype)
 variant[1](true)
 variant[0]

@@ -48,7 +48,7 @@ fn the_form_gap_rides_only_where_the_value_reads_otherwise() {
         arguments,
         receiver,
     };
-    let int = |value| held(ctx, PayloadValue::Int(value));
+    let int = |value| ParamKey::int(ctx, value);
     let three = || vec![PayloadTyArg::Val(int(3))];
     let int_type = named_types::int(ctx);
     let float64 = named_types::float64(ctx);
@@ -91,13 +91,12 @@ fn the_form_gap_rides_only_where_the_value_reads_otherwise() {
     }
 }
 
-/// Each value a closed form spells keeps its `Value` form.
+/// Each value a closed form spells keeps its `Value` form, and a scalar, which
+/// its class tells, has none.
 #[test]
 fn a_value_a_closed_form_spells_keeps_its_form() {
     let ctx = &registered_context();
     for value in [
-        PayloadValue::Int(9),
-        PayloadValue::Bool(false),
         PayloadValue::Dtype(PayloadDtype(Dtype::Int8)),
         PayloadValue::FuncSymbol {
             symbol: "g".to_string(),
@@ -112,6 +111,10 @@ fn a_value_a_closed_form_spells_keeps_its_form() {
             Some(ConstFormAttr(PayloadConstForm::Value)),
             "{k:?}"
         );
+    }
+    for value in [ParamKey::int(ctx, 9), ParamKey::boolean(ctx, false)] {
+        let constant = Constant::of(ctx, &Const::Value(value), named_types::int(ctx));
+        assert_eq!(constant.form, None);
     }
 }
 

@@ -21,7 +21,7 @@ use mojito_dialect::kgen::param::struct_value::field as struct_field;
 use mojito_dialect::kgen::param::type_value::{
     ReflectionQuery, TypeNameForm, as_type, reflect, reflection_of, reflection_value,
 };
-use mojito_dialect::kgen::param::value::{PayloadValue, is_symbolic, self_typed};
+use mojito_dialect::kgen::param::value::{PayloadValue, ScalarValue, is_symbolic, self_typed};
 use mojito_dialect::kgen::parameter_replacer::Replaced;
 use mojito_dialect::kgen::types::StringType;
 use mojito_dialect::library_names::LITERAL_VALUE_MEMBER;
@@ -870,9 +870,13 @@ impl Checker<'_> {
         query: &ReflectionQuery,
         value: ParamKey,
     ) -> Result<AstType, TypeError> {
+        match value.as_scalar(self.ctx) {
+            Some(ScalarValue::Int(_)) => return Ok(AstType::int(self.ctx)),
+            Some(ScalarValue::Bool(_)) => return Ok(AstType::bool(self.ctx)),
+            _ => {}
+        }
         match value.value(self.ctx) {
-            Some(PayloadValue::Int(_) | PayloadValue::IntLiteral(_)) => Ok(AstType::int(self.ctx)),
-            Some(PayloadValue::Bool(_)) => Ok(AstType::bool(self.ctx)),
+            Some(PayloadValue::IntLiteral(_)) => Ok(AstType::int(self.ctx)),
             _ if !value.is_constant(self.ctx)
                 && let Some(ty) = self.value_type(value) =>
             {

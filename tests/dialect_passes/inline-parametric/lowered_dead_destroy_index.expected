@@ -452,7 +452,7 @@ builtin.module @main
         pop.stack_alloc_lifetime_end (r11_v13) [] []: <(kgen.pointer <lit.struct <"R" []>, Known(0)>) -> ()> !19;
         pop.stack_alloc_lifetime_start (r7_v9) [] []: <(kgen.pointer <lit.struct <"R" []>, Known(0)>) -> ()> !20;
         pop.store (r3_v15, r7_v9) [] []: <(lit.struct <"R" []>, kgen.pointer <lit.struct <"R" []>, Known(0)>) -> ()> !21;
-        hlcf.comptime_if () [] [conds: builtin.vec [mojito.param <kgen.simd <Known(1), Known(bool)> | Constant(Bool(true))>]]: <() -> ()>
+        hlcf.comptime_if () [] [conds: builtin.vec [kgen.simd <true : kgen.simd <Known(1), Known(bool)>>]]: <() -> ()>
         {
           ^block77v1():
             r4_v19 = mojito.pointer_convert (r7_v9) [] []: <(kgen.pointer <lit.struct <"R" []>, Known(0)>) -> (lit.ref <lit.struct <"R" []>, lit.origin_union [] : lit.origin <Known(true)>, Known(0)>)> !22;

@@ -1,20 +1,20 @@
 Integer: 5
 Constant: -123456789012345678901234567890
-Constant: -3
+Simd: -3
 Index: 4
-Constant: 18446744073709551615u
-Constant: 1.5
+Simd: 18446744073709551615u
+Simd: 1.5
 Constant: 1/3
 Integer: True
-Constant: True
+Simd: True
 Constant: None
 Constant: "q\"\\\n\0é\u{301}"
 Constant: (1, false)
 Constant: [1, 2]
 Constant: #kgen.dtype.constant<ui1> : !kgen.dtype
-Constant: [0.5, True] : SIMD[DType.float32, 2]
+Simd: [0.5, 1.0] : SIMD[DType.float32, 2]
 Integer: [7] : SIMD[DType.uint8, 1]
-Constant: [-170141183460469231731687303715884105728, -1] : SIMD[DType.int128, 2]
+Simd: [-170141183460469231731687303715884105728, -1] : SIMD[DType.int128, 2]
 Constant: L(#kgen.dtype.constant<f8e4m3fn> : !kgen.dtype)
 Constant: ImmStaticOrigin
 Constant: variant[0]

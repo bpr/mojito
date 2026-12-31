@@ -1,4 +1,4 @@
-# Mojito Artifact Format, Version 29.0
+# Mojito Artifact Format, Version 30.0
 
 This document is the normative description of a Mojito artifact: what
 `mojito emit-mir` writes, and what `mojito exec` runs and `mojito opt`
@@ -15,7 +15,7 @@ own line:
 
 ```text
 builtin.module @main
-  [mojito_artifact_version: mojito.artifact_version <29, 0>]
+  [mojito_artifact_version: mojito.artifact_version <30, 0>]
 {
   ^block1v1():
     lit.trait_decl ...
@@ -113,6 +113,12 @@ where 28 writes it as a constant with its own type
 Major 28 wrote an `index`, `i1`, or `ui8` constant as a `mojito.param`, where 29
 writes an integer attribute (`mojito.integer <3: index>`, `builtin.integer <1: i1>`,
 `builtin.integer <7: ui8>`).
+Major 29 wrote any other lane constant as one of five kinds of `mojito.param`
+(`mojito.param <T | Constant(Int(3))>`), where 30 writes them all as
+`kgen.simd <3 : T>`: its lanes, then its type, which gives them their dtype
+(`kgen.simd <true : T>`, `kgen.simd <1, 2 : T>`). A float is quoted, in its shortest
+decimal or as `"inf"`, `"-inf"`, or `"nan"`, or as `"nan(0x7ff8000000000001)"` with
+its bits. Upstream's text writes equal lanes once, and this one writes each.
 A reader refuses a module without the attribute
 ("not an artifact"), another major, or a newer minor. A module without the
 attribute is plain dialect text, the form `mojito emit-dialect` and `mojito

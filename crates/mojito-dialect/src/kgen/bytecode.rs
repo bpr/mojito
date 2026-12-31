@@ -9,13 +9,14 @@ use super::param::attrs::{
     ParamIndexRefAttr, ParamListAttr, ParamListConcatAttr, ParamListGetAttr, ParamListSizeAttr,
     ParamListTabulateAttr, ParamOperatorAttr, SIMDSplatAttr, UnknownAttr,
 };
+use super::param::simd::{DTypeValue, PayloadLane, SIMDAttr, Wide};
 use super::param::type_attrs::{
     BindParamsAttr, GetBaseTypeNameAttr, GetTypeNameAttr, GetWitnessAttr, IsStructTypeAttr,
     StructFieldIndexByNameAttr, StructFieldNamesAttr, StructFieldTypeByNameAttr,
     StructFieldTypesAttr, TypeConformsToTraitAttr, TypeParamAttr,
 };
 use super::param::value::{
-    PayloadCell, PayloadLane, PayloadMemory, PayloadTarget, PayloadValue, PayloadValueField, Wide,
+    PayloadCell, PayloadMemory, PayloadTarget, PayloadValue, PayloadValueField,
 };
 use super::param::{PayloadBinder, PayloadNode, PayloadOp, PayloadPackPredicate, PayloadSlot};
 use super::pog::{
@@ -82,6 +83,7 @@ expressions! {
     0x98 GetTypeNameAttr { type_value, qualified_builtins },
     0x99 GetBaseTypeNameAttr { type_value },
     0x9a GetWitnessAttr { type_value, trait_symbol, witness_name, ty },
+    0x9b SIMDAttr { values, ty },
 }
 
 bytecode! {
@@ -160,18 +162,13 @@ bytecode! {
     enum PayloadPackPredicate { 0 Trivial(lifecycle), 1 Alias(name) }
     enum PayloadSlot { 0 Bound(value), 1 Unbound }
     enum PayloadValue {
-        0 Int(value),
-        1 UInt(value),
-        3 Float(bits),
         4 IntLiteral(digits),
         5 FloatLiteral(digits),
-        6 Bool(value),
         7 None,
         8 Str(text),
         9 Tuple(elements),
         10 List(elements),
         11 Dtype(dtype),
-        12 Simd { dtype, lanes },
         13 Struct { name, fields },
         14 Variant { alternatives, index, payload },
         15 Pointer { memory, offset },
@@ -205,6 +202,7 @@ bytecode! {
 }
 
 bytecode! {
+    struct DTypeValue { dtype, lane }
     struct PogList { pogs, body_constraints }
     struct PogMetadata { name, passing, variadic, default }
     struct BodyConstraint { decl, constraint }

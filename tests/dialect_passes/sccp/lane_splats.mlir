@@ -37,7 +37,7 @@ builtin.module @main
     kgen.func () [] [builtin_sym_name: builtin.identifier mask_fill, mojito_symbol: builtin.string "mask_fill", funcTypeGenerator: builtin.type kgen.generator <[], kgen.func <builtin.function <() -> (kgen.simd <Known(4), Known(bool)>)>, <[], <false, false>, <0, Default>>, <[] {}>>, <[] {}>, []>, inlineLevel: builtin.integer <0: i32>, mojito_declaration: builtin.type kgen.generator <[], kgen.func <builtin.function <() -> (kgen.simd <Known(4), Known(bool)>)>, <[], <false, false>, <0, Default>>, <[] {}>>, <[] {}>, []>, mojito_body: mojito.body <Absent, [], [], [], []>, mojito_fn_decl: mojito.fn_decl <false, false, Absent, kgen.generator <[], kgen.none , <[] {}>, []>>]: <() -> ()>
     {
       ^block6v1():
-        r0_v13 = kgen.param_constant () [] [value: mojito.param <kgen.simd <Known(1), Known(bool)> | Constant(Simd<bool [Bool(true)]>)>]: <() -> (kgen.simd <Known(1), Known(bool)>)> !13;
+        r0_v13 = kgen.param_constant () [] [value: kgen.simd <true : kgen.simd <Known(1), Known(bool)>>]: <() -> (kgen.simd <Known(1), Known(bool)>)> !13;
         r1_v14 = pop.simd_splat (r0_v13) [] []: <(kgen.simd <Known(1), Known(bool)>) -> (kgen.simd <Known(4), Known(bool)>)> !14;
         hlcf.return r1_v14
     }

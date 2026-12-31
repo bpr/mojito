@@ -78,7 +78,7 @@ fn an_intrinsic_call_under_a_closed_false_expression_is_dead() {
     let call = intrinsic_calls(&ctx, module).remove(2);
     assert!(!would_be_trivially_dead(&ctx, call.get_operation()));
     let i1 = IntegerType::get(&ctx, 1, Signedness::Signless).into();
-    let flag = ParamKey::constant(&ctx, i1, PayloadValue::Bool(false));
+    let flag = ParamKey::boolean(&ctx, false).retyped(&ctx, i1);
     call.set_side_effect(&ctx, &flag.into());
     assert_eq!(call.known_side_effect(&ctx), Some(false));
     assert!(would_be_trivially_dead(&ctx, call.get_operation()));

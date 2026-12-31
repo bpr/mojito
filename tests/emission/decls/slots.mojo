@@ -107,7 +107,7 @@ def transfers():
 # CHECK-LABEL: kgen.generator {{.*}}mojito_symbol: builtin.string "W.__init__$ov$Int"
 # CHECK: ^{{.*}}lit.ref <lit.struct <"W" [Val(kgen.param_decl_ref <"W", 0, "n"> : {{.*}})]>
 # CHECK-LABEL: kgen.generator {{.*}}mojito_symbol: builtin.string "W.__init__$ov$Int$kw$whole"
-# CHECK: ^{{.*}}lit.ref <lit.struct <"W" [Val(mojito.param <{{.*}} | Constant(Int(2))>)]>
+# CHECK: ^{{.*}}lit.ref <lit.struct <"W" [Val(kgen.simd <2 : {{.*}}>)]>
 struct W[n: Int](Movable):
     var v: Int
 

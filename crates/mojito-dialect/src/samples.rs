@@ -119,7 +119,7 @@ pub fn nested(ctx: &Context, values: impl IntoIterator<Item = PayloadValue>) -> 
 
 /// The `Int` constant `value`.
 pub fn int(ctx: &Context, value: i64) -> ParamKey {
-    held(ctx, PayloadValue::Int(value))
+    ParamKey::int(ctx, value)
 }
 
 /// `left op right`, which folds. A `//` is the opcode, which source spells over

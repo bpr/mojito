@@ -50,7 +50,7 @@ use mojito_dialect::kgen::param::order::{same, same_argument, same_origin, same_
 use mojito_dialect::kgen::param::param_op::ParamOp;
 use mojito_dialect::kgen::param::struct_value::apply;
 use mojito_dialect::kgen::param::type_value::type_shape;
-use mojito_dialect::kgen::param::value::{PayloadValue, spelled_constant};
+use mojito_dialect::kgen::param::value::{PayloadValue, ScalarValue, spelled_constant};
 use mojito_dialect::kgen::param::{ParamKey, PayloadBinder};
 use mojito_dialect::kgen::param_list::{ParamList, Parameter};
 use mojito_dialect::kgen::pog::{
@@ -1786,8 +1786,8 @@ impl<'c> Checker<'c> {
                         && !is_open(ctx, a)
                         && !is_open(ctx, b) =>
                 {
-                    let known = |key: &ParamKey| match key.value(ctx) {
-                        Some(PayloadValue::Bool(value)) => Some(*value),
+                    let known = |key: &ParamKey| match key.as_scalar(ctx) {
+                        Some(ScalarValue::Bool(value)) => Some(value),
                         _ => None,
                     };
                     let differ = matches!((known(value), known(expected)),
@@ -5069,7 +5069,6 @@ mod dependent_callable_signature_tests {
     use mojito_dialect::kgen::param::list::select;
     use mojito_dialect::kgen::param::operator::infix;
     use mojito_dialect::kgen::param::type_value::resolve;
-    use mojito_dialect::kgen::param::value::constant_of;
     use mojito_dialect::lit::signature::{FnOriginMetadata, PayloadEnvironment};
 
     /// `def[binder: Int](var element: (Int, Bool)[binder + offset]) thin`, its
@@ -5084,7 +5083,7 @@ mod dependent_callable_signature_tests {
         let mut list = ParamList::new(ctx);
         list.declare(Parameter::of_value(&declared, AstType::int(ctx).0));
         let reference = binder_read(ctx, &declared, AstType::int(ctx).0);
-        let offset = constant_of(ctx, PayloadValue::Int(offset)).expect("an Int is a constant");
+        let offset = ParamKey::int(ctx, offset);
         let index = infix(ctx, InfixOp::Add, reference, offset).expect("Int + Int builds");
         let elements = [AstType::int(ctx), AstType::bool(ctx)].map(|ty| ty.0);
         let kind = TypeType::get(ctx).into();

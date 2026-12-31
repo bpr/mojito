@@ -279,7 +279,7 @@ mod tests {
     use crate::ast_type::AstType;
     use mojito_common::owner::OwnerId;
     use mojito_dialect::bytecode::{Section, SectionWriter, decoding, encoding};
-    use mojito_dialect::kgen::param::value::{PayloadValue, constant};
+    use mojito_dialect::kgen::param::ParamKey;
     use pliron::context::Context;
     use std::sync::Arc;
 
@@ -373,7 +373,7 @@ mod tests {
         let ctx = &mut Context::new();
         let node = CheckedExpr {
             op: CheckedOp::ParamConstant {
-                value: constant(ctx, AstType::bool(ctx).0, PayloadValue::Bool(true)).into(),
+                value: ParamKey::boolean(ctx, true).into(),
                 literal_target: Some(AstType::int(ctx)),
                 applications: vec![super::super::CheckedNodeId(2)],
                 lifted: Some(super::super::CheckedNodeId(3)),

@@ -33,7 +33,6 @@ use crate::kgen::memory::{GepIndex, StructGepOp, gep_index};
 use crate::kgen::param::ParamKey;
 use crate::kgen::param::domain::spelled_type;
 use crate::kgen::param::order::same_type;
-use crate::kgen::param::value::PayloadValue;
 use crate::kgen::types::{PointerType, VariantType};
 use crate::kgen::utils::positional_elements;
 use crate::library_names::MLIR_VALUE_FIELD;
@@ -366,8 +365,8 @@ impl Walk<'_, '_> {
                 return Err(absent());
             }
             let int = index_scalar(ctx);
-            let k = PayloadValue::Int(i64::try_from(index).unwrap_or(i64::MAX));
-            let constant = ParamKey::constant(ctx, int, k);
+            let index = i64::try_from(index).unwrap_or(i64::MAX);
+            let constant = ParamKey::int(ctx, index).retyped(ctx, int);
             let made = ParamConstantOp::new(ctx, constant.into(), int).get_operation();
             let constant = self.define(ctx, op, made);
             let pointer = PointerType::generic(ctx, element);

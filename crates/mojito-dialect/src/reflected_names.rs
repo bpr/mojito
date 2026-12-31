@@ -175,8 +175,14 @@ impl TypeNameSpeller<'_> {
         if let Some(dtype) = dtype_value(self.ctx, key) {
             return self.dtype(&Member(dtype).to_string());
         }
-        if let Some(ScalarValue::Bool(value)) = key.as_scalar(self.ctx) {
-            return bool_text(value);
+        match key.as_scalar(self.ctx) {
+            Some(ScalarValue::Bool(value)) => return bool_text(value),
+            Some(ScalarValue::Int(value)) => return self.scalar(&value, Dtype::Int),
+            Some(ScalarValue::UInt(value)) => return self.scalar(&value, Dtype::UInt),
+            Some(ScalarValue::Float(value)) => {
+                return self.scalar(&format!("{value:?}"), Dtype::Float64);
+            }
+            Some(ScalarValue::Index(_)) | None => {}
         }
         if let Some((dtype, lanes)) = key.as_vector(self.ctx) {
             let shown = spelled_constant(self.ctx, key);
@@ -193,12 +199,7 @@ impl TypeNameSpeller<'_> {
                 .map_or_else(|| source(self.ctx, key).to_string(), |ty| self.name(ty));
         };
         match value {
-            PayloadValue::Int(value) => self.scalar(value, Dtype::Int),
             PayloadValue::IntLiteral(digits) => self.scalar(digits, Dtype::Int),
-            PayloadValue::UInt(value) => self.scalar(value, Dtype::UInt),
-            PayloadValue::Float(bits) => {
-                self.scalar(&format!("{:?}", f64::from_bits(*bits)), Dtype::Float64)
-            }
             PayloadValue::FloatLiteral(_) => {
                 self.scalar(&spelled_constant(self.ctx, key), Dtype::Float64)
             }
@@ -386,19 +387,20 @@ impl UnqualifiedSpeller<'_> {
             let dtype = Member(dtype);
             format!("{value} : {}[{dtype}, 1]", LangItem::Simd.name())
         };
-        if let Some(ScalarValue::Bool(value)) = key.as_scalar(ctx) {
-            return bool_text(value);
+        match key.as_scalar(ctx) {
+            Some(ScalarValue::Bool(value)) => return bool_text(value),
+            Some(ScalarValue::Int(value)) => return scalar(&value, Dtype::Int),
+            Some(ScalarValue::UInt(value)) => return scalar(&value, Dtype::UInt),
+            Some(ScalarValue::Float(value)) => {
+                return scalar(&format!("{value:?}"), Dtype::Float64);
+            }
+            Some(ScalarValue::Index(_)) | None => {}
         }
         let Some(value) = key.value(ctx) else {
             return open_type(ctx, key).map_or_else(|| shown.to_string(), |ty| self.name(ty));
         };
         match value {
-            PayloadValue::Int(value) => scalar(value, Dtype::Int),
             PayloadValue::IntLiteral(digits) => scalar(digits, Dtype::Int),
-            PayloadValue::UInt(value) => scalar(value, Dtype::UInt),
-            PayloadValue::Float(bits) => {
-                scalar(&format!("{:?}", f64::from_bits(*bits)), Dtype::Float64)
-            }
             PayloadValue::FloatLiteral(_) => scalar(&shown, Dtype::Float64),
             PayloadValue::Type(ty) => self.name(*ty),
             _ => shown.to_string(),
@@ -457,11 +459,10 @@ fn bool_text(value: bool) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::kgen::param::value::PayloadValue;
     use crate::kgen::types::{NoneType, VariantType};
     use crate::lit::origin::static_at;
     use crate::named_types;
-    use crate::samples::{applied, held, origin_argument};
+    use crate::samples::{applied, origin_argument};
     use mojito_ast::lang_items::LangItem;
 
     /// A closed type of each kind is named in every form: with its module,
@@ -473,11 +474,10 @@ mod tests {
         let module_of = |name: &str| (name != "List").then(|| "probe".to_string());
         let ctx = &ctx;
         let (int, bool) = (named_types::int(ctx), named_types::bool(ctx));
-        let constant = |value| PayloadTyArg::Val(held(ctx, value));
         let point = vec![
             PayloadTyArg::Ty(int),
-            constant(PayloadValue::Int(3)),
-            constant(PayloadValue::Bool(true)),
+            PayloadTyArg::Val(ParamKey::int(ctx, 3)),
+            PayloadTyArg::Val(ParamKey::boolean(ctx, true)),
             origin_argument(ctx, static_at(ctx, false)),
         ];
         let elements = vec![PayloadTyArg::Ty(int), PayloadTyArg::Ty(bool)];

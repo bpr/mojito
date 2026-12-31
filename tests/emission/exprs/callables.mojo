@@ -123,7 +123,7 @@ trait Pick:
 # CHECK-LABEL: kgen.generator {{.*}}mojito_symbol: builtin.string "bracket_through_a_bound"
 # CHECK: ^{{.*}}([[T:[a-z0-9_]+]]: lit.ref <
 # CHECK-NEXT: [[SELF:[a-z0-9_]+]] = mojito.ref_make ([[T]])
-# CHECK-NEXT: {{.*}} = kgen.call_param ([[SELF]]) [] [callee: kgen.get_witness <{{.*}}, "Pick", "__trait_dispatch.pick$ov$$ct$k"{{.*}}[Val(mojito.param <{{.*}}Constant(Int(2))>)]
+# CHECK-NEXT: {{.*}} = kgen.call_param ([[SELF]]) [] [callee: kgen.get_witness <{{.*}}, "Pick", "__trait_dispatch.pick$ov$$ct$k"{{.*}}[Val(kgen.simd <2 : {{.*}}>)]
 def bracket_through_a_bound[T: Pick](t: T) -> Int:
     return t.pick[2]()
 
@@ -208,7 +208,7 @@ def called_parameter[callback: def(Int) thin -> Int](value: Int) -> Int:
 # A call through a `def(...)` bound takes the default the bound declares for
 # its parameter, not one an implementation declares.
 # CHECK-LABEL: kgen.generator {{.*}}mojito_symbol: builtin.string "contract_default"
-# CHECK: mojito.call_method ({{.*}}) [] [mojito_method_call: mojito.method_call <"__call__"{{.*}}<[<"n", PosOrKw, NotVararg, Value({{.*}}IntLiteral("2"){{.*}}[Val(mojito.param <lit.struct <"SIMD" [{{[^|]*}}|{{[^|]*}}|{{[^|]*}}|{{[^|]*}}| Constant(Int(2))>)]
+# CHECK: mojito.call_method ({{.*}}) [] [mojito_method_call: mojito.method_call <"__call__"{{.*}}<[<"n", PosOrKw, NotVararg, Value({{.*}}IntLiteral("2"){{.*}}[Val(kgen.simd <2 : lit.struct <"SIMD" [{{.*}}]>>)]
 def contract_default[F: def[n: Int = 2](Int) -> Int](f: F) -> Int:
     return f(40)
 

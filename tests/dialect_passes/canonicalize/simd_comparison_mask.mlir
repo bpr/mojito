@@ -53,7 +53,7 @@ builtin.module @main
         r0_v4 = pop.load (r9_v2) [] []: <(kgen.pointer <kgen.simd <Known(1), Known(int)>, Known(0)>) -> (kgen.simd <Known(1), Known(int)>)> !3;
         r1_v5 = pop.load (r11_v3) [] []: <(kgen.pointer <kgen.simd <Known(1), Known(int)>, Known(0)>) -> (kgen.simd <Known(1), Known(int)>)> !4;
         r2_v6 = pop.cmp (r0_v4, r1_v5) [] [pred: kgen.cmp_pred <Lt>]: <(kgen.simd <Known(1), Known(int)>, kgen.simd <Known(1), Known(int)>) -> (kgen.simd <Known(1), Known(bool)>)> !5;
-        r4_v7 = kgen.param_constant () [] [value: mojito.param <kgen.simd <Known(1), Known(bool)> | Constant(Simd<bool [Bool(false)]>)>]: <() -> (kgen.simd <Known(1), Known(bool)>)> !6;
+        r4_v7 = kgen.param_constant () [] [value: kgen.simd <false : kgen.simd <Known(1), Known(bool)>>]: <() -> (kgen.simd <Known(1), Known(bool)>)> !6;
         r5_v8 = pop.cmp (r2_v6, r4_v7) [] [pred: kgen.cmp_pred <Ne>]: <(kgen.simd <Known(1), Known(bool)>, kgen.simd <Known(1), Known(bool)>) -> (kgen.simd <Known(1), Known(bool)>)> !7;
         r6_v9 = pop.simd_reduce_or (r5_v8) [] []: <(kgen.simd <Known(1), Known(bool)>) -> (kgen.simd <Known(1), Known(bool)>)> !8;
         r7_v10 = kgen.struct_create (r6_v9) [] []: <(kgen.simd <Known(1), Known(bool)>) -> (lit.struct <"Bool" []>)> !9;

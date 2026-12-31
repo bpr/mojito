@@ -7,6 +7,7 @@ use super::*;
 use mojito_dialect::kgen::declared_params::{DeclaredParam, DeclaredParams};
 use mojito_dialect::kgen::module::{Callee, KgenModule};
 use mojito_dialect::kgen::param::ParamKey;
+use mojito_dialect::kgen::param::value::ScalarValue;
 use mojito_dialect::kgen::types::GeneratorType;
 use mojito_dialect::lit::structs::StructDeclOp;
 use mojito_dialect::lit::type_decl_info::TypeDeclInfo;
@@ -90,10 +91,8 @@ impl StructCatalog {
             _ => None,
         };
         let known = |key: &ParamKey| {
-            matches!(
-                key.value(ctx),
-                Some(PayloadValue::Bool(_) | PayloadValue::RemovedArg)
-            )
+            matches!(key.as_scalar(ctx), Some(ScalarValue::Bool(_)))
+                || matches!(key.value(ctx), Some(PayloadValue::RemovedArg))
         };
         params
             .params()

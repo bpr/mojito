@@ -7,7 +7,7 @@ builtin.module @main
         r0_v0 = kgen.param_constant () [] [value: mojito.integer <-3: index>]: <() -> (mojito.index )> !0;
         r1_v1 = kgen.param_constant () [] [value: builtin.integer <1: i1>]: <() -> (builtin.integer i1)> !1;
         r2_v2 = kgen.param_constant () [] [value: builtin.integer <200: ui8>]: <() -> (builtin.integer ui8)> !2;
-        r3_v3 = kgen.param_constant () [] [value: mojito.param <lit.struct <"Bool" []> | Constant(Bool(true))>]: <() -> (lit.struct <"Bool" []>)> !3;
+        r3_v3 = kgen.param_constant () [] [value: kgen.simd <true : lit.struct <"Bool" []>>]: <() -> (lit.struct <"Bool" []>)> !3;
         hlcf.return r3_v3
     }
 }

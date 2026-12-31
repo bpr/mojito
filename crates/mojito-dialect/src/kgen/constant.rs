@@ -250,15 +250,10 @@ impl Constant {
         };
         let literal = |kind| literal_slot(ctx, ty).is_some_and(|(held, _)| held == kind);
         let reads = match value {
-            PayloadValue::Int(_)
-            | PayloadValue::UInt(_)
-            | PayloadValue::Float(_)
-            | PayloadValue::Bool(_)
-            | PayloadValue::None
+            PayloadValue::None
             | PayloadValue::Dtype(_)
             | PayloadValue::FuncSymbol { .. }
             | PayloadValue::Str(_)
-            | PayloadValue::Simd { .. }
             | PayloadValue::Struct { .. }
             | PayloadValue::Tuple(_)
             | PayloadValue::PopArray { .. } => true,
@@ -876,11 +871,8 @@ fn closed_form(ctx: &Context, key: ParamKey) -> bool {
     matches!(
         key.value(ctx),
         Some(
-            PayloadValue::Int(_)
-                | PayloadValue::Float(_)
-                | PayloadValue::IntLiteral(_)
+            PayloadValue::IntLiteral(_)
                 | PayloadValue::FloatLiteral(_)
-                | PayloadValue::Bool(_)
                 | PayloadValue::Str(_)
                 | PayloadValue::FuncSymbol { .. }
                 | PayloadValue::Dtype(_)

@@ -5,8 +5,8 @@ builtin.module @main
     {
       ^block2v1(r4_v0: kgen.pointer <lit.struct <"Bool" []>, Known(0)>) !0:
         r0_v1 = pop.load (r4_v0) [] []: <(kgen.pointer <lit.struct <"Bool" []>, Known(0)>) -> (lit.struct <"Bool" []>)> !1;
-        r1_v2 = kgen.param_constant () [] [value: mojito.param <lit.struct <"Bool" []> | Constant(Bool(true))>]: <() -> (lit.struct <"Bool" []>)> !2;
-        r2_v3 = kgen.param_constant () [] [value: mojito.param <lit.struct <"Bool" []> | Constant(Bool(false))>]: <() -> (lit.struct <"Bool" []>)> !3;
+        r1_v2 = kgen.param_constant () [] [value: kgen.simd <true : lit.struct <"Bool" []>>]: <() -> (lit.struct <"Bool" []>)> !2;
+        r2_v3 = kgen.param_constant () [] [value: kgen.simd <false : lit.struct <"Bool" []>>]: <() -> (lit.struct <"Bool" []>)> !3;
         r3_v4 = hlcf.if (r0_v1) [] []: <(lit.struct <"Bool" []>) -> (lit.struct <"Bool" []>)>
         {
           ^block3v1():

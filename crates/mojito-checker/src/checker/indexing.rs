@@ -8,7 +8,7 @@ use mojito_ast::lang_items::LangItem;
 use mojito_dialect::kgen::param::attrs::ParamListSizeAttr;
 use mojito_dialect::kgen::param::domain::spellable_type;
 use mojito_dialect::kgen::param::type_value::as_type;
-use mojito_dialect::kgen::param::value::int_literal;
+use mojito_dialect::kgen::param::value::ScalarValue;
 use mojito_dialect::kgen::types::{DeferredType, ParamListType, SimdDtypeSlot};
 use mojito_dialect::lit::application::dtype_slot;
 use mojito_dialect::lit::origin::{
@@ -2035,10 +2035,11 @@ impl Checker<'_> {
     /// `None` for an index that reads a run-time value or folds to a
     /// symbolic or non-integer value.
     pub(super) fn ct_int_index(&self, index: &Expr) -> Option<mojito_common::literal::IntLiteral> {
-        match (self.compile_dependent_ct_expr(index).ok()?).value(self.ctx)? {
-            PayloadValue::IntLiteral(digits) => int_literal(digits).ok(),
-            PayloadValue::Int(value) => Some((*value).into()),
-            _ => None,
+        let index = self.compile_dependent_ct_expr(index).ok()?;
+        match index.as_scalar(self.ctx) {
+            Some(ScalarValue::Int(value)) => Some(value.into()),
+            Some(_) => None,
+            None => index.as_integer(self.ctx),
         }
     }
 

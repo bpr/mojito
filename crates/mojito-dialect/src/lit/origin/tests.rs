@@ -14,9 +14,7 @@ use crate::kgen::parameter_evaluator::ParameterEvaluator;
 use crate::lit::signature::{FnOriginMetadata, PayloadCapture};
 use crate::named_types;
 use crate::registered_context;
-use crate::samples::{
-    self, binder, function_of, held, origin, own_origin, read, reference, signature,
-};
+use crate::samples::{self, binder, function_of, origin, own_origin, read, reference, signature};
 use crate::types::PayloadAddressSpace;
 
 /// How many classes of an origin a reference's takes: every one but a set,
@@ -430,7 +428,7 @@ fn a_mutability_slot_is_its_argument() {
         assert_eq!(slot.and(ctx, &known_imm).as_ref(), Some(&known_imm));
     }
     assert_eq!(m.and(ctx, &m).as_ref(), Some(&m));
-    let mutable = held(ctx, crate::kgen::param::value::PayloadValue::Bool(true));
+    let mutable = ParamKey::boolean(ctx, true);
     assert_eq!(known_mut.argument(ctx), mutable);
 }
 
@@ -517,7 +515,7 @@ fn a_substitution_rewrites_the_type_of_a_root() {
     let at = |mutability| binder_origin(ctx, &o, OriginType::get(ctx, mutability).into());
     let below = |origin| reprojected(ctx, origin, &[field("a")]);
     let mut bound = ParameterEvaluator::new();
-    let mutable = held(ctx, crate::kgen::param::value::PayloadValue::Bool(true));
+    let mutable = ParamKey::boolean(ctx, true);
     bound.set_decl_binding(&m.id.owner, m.id.slot as u64, mutable);
     let replaced = bound.rebound_param(ctx, below(at(open)));
     assert_eq!(replaced, Ok(below(at(OriginMutSlot::Known(true)))));

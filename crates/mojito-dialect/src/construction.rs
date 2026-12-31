@@ -140,7 +140,8 @@ fn zero(ctx: &Context, ty: TypeHandle) -> Option<ParamKey> {
         return Some(constant(ctx, ty, PayloadValue::None));
     }
     match known(ctx, &vector(ctx, ty)?)? {
-        (Dtype::Int | Dtype::UInt, 1) => Some(ParamKey::int(ctx, 0)),
+        (Dtype::Int, 1) => Some(ParamKey::int(ctx, 0)),
+        (Dtype::UInt, 1) => Some(ParamKey::uint(ctx, 0)),
         (Dtype::Float64, 1) => Some(ParamKey::float64(ctx, 0.0)),
         _ => None,
     }

@@ -22,13 +22,13 @@ use crate::kgen::declared_params::DeclaredParams;
 use crate::kgen::module::Callee;
 use crate::kgen::param::ParamKey;
 use crate::kgen::param::domain::{
-    LiteralKind, declared_struct, held_vector, int_literal_slot, is_bool_or_i1, is_host_scalar,
-    is_struct, known, known_dtype, literal_slot, storage, vector as simd_vector,
+    LiteralKind, declared_struct, held_vector, int_literal_slot, is_bool_or_i1, is_struct, known,
+    known_dtype, literal_slot, storage, vector as simd_vector,
 };
 use crate::kgen::param::lane::CtLane;
 use crate::kgen::param::order::same_type;
 use crate::kgen::param::scalar::{
-    converted_lanes, fold_infix, fold_invert, fold_neg, lanes_constant, unary_constant,
+    computed_lanes, converted_lanes, fold_infix, fold_invert, fold_neg, unary_constant,
 };
 use crate::kgen::param::value::{
     PayloadValue, PayloadValueField, ScalarValue, constant_of, nested_key,
@@ -110,7 +110,7 @@ pub fn binary_operand(
             let (Dtype::Bool, width) = known(ctx, &storage(ctx, right.ty)?)? else {
                 return None;
             };
-            let (dtype, lanes) = right.constant?.as_vector(ctx)?;
+            let (dtype, lanes) = right.constant?.lanes(ctx)?;
             if dtype != Dtype::Bool
                 || usize::try_from(width) != Ok(lanes.len())
                 || lanes.iter().any(|lane| *lane != kept)
@@ -500,45 +500,20 @@ pub fn calls_directly(ctx: &Context, target: &Callee, callee: TypeHandle) -> boo
         && results.raises == given.raises
 }
 
-/// The value a register of type `ty` holding the constant `value` is
-/// defined by, when `ty` names `value`'s kind.
-///
-/// A `!kgen.simd` register holds its vector's constants, an `Int`, `UInt`,
-/// or `Float64` lane is its host scalar, and a `Bool` placed in a one-lane
-/// mask is the mask's lane.
+/// The constant `value`, when the register type `ty` names its kind.
 fn held_value(ctx: &Context, value: ParamKey, ty: TypeHandle) -> Option<ParamKey> {
-    let value = if let Some((dtype, lanes)) = value.as_vector(ctx)
-        && is_host_scalar(ctx, ty)
-    {
-        let [lane] = lanes.as_slice() else {
-            return None;
-        };
-        ParamKey::host_scalar(ctx, dtype, lane)?
-    } else if let Some(ScalarValue::Bool(value)) = value.as_scalar(ctx)
-        && known_lanes(ctx, ty) == Some((Dtype::Bool, 1))
-    {
-        ParamKey::vector(ctx, Dtype::Bool, &[CtLane::Bool(value)])
-    } else {
-        value
-    };
     holds(ctx, ty, value).then_some(value)
 }
 
 /// Whether `value`'s kind is the one the register type `ty` names. A
 /// `!kgen.simd` register holds its vector's constants.
 fn holds(ctx: &Context, ty: TypeHandle, value: ParamKey) -> bool {
-    let lanes = |dtype, width| known_lanes(ctx, ty) == Some((dtype, width));
-    if let Some(scalar) = value.as_scalar(ctx) {
-        return match scalar {
-            ScalarValue::Int(_) => lanes(Dtype::Int, 1),
-            ScalarValue::UInt(_) => lanes(Dtype::UInt, 1),
-            ScalarValue::Index(_) => isa::<IndexType>(ctx, ty),
-            ScalarValue::Float(_) => lanes(Dtype::Float64, 1),
-            ScalarValue::Bool(_) => is_bool_or_i1(ctx, ty),
-        };
+    if let Some(ScalarValue::Index(_)) = value.as_scalar(ctx) {
+        return isa::<IndexType>(ctx, ty);
     }
-    if let Some((dtype, held)) = value.as_vector(ctx) {
-        return i64::try_from(held.len()).is_ok_and(|width| lanes(dtype, width));
+    if let Some((dtype, lanes)) = value.lanes(ctx) {
+        let bool = matches!(lanes.as_slice(), [CtLane::Bool(_)]) && is_bool_or_i1(ctx, ty);
+        return bool || known_lanes(ctx, ty) == Some((dtype, lanes.len() as i64));
     }
     let Some(value) = value.value(ctx) else {
         return false;
@@ -602,7 +577,7 @@ fn binary_constant(
         .map(|(a, b)| binary_lane(op, dtype, a.lane(), b.lane()).ok())
         .map(|lane| lane.map(CtLane::of_lane))
         .collect::<Option<Vec<_>>>()?;
-    lanes_constant(ctx, left, dtype, &lanes)
+    Some(computed_lanes(ctx, left, dtype, &lanes))
 }
 
 /// Whether `value` is an integer zero: every lane of it the integer `0`.

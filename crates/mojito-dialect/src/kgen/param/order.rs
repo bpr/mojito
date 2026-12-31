@@ -16,9 +16,7 @@ use pliron::r#type::TypeHandle;
 use mojito_common::literal::{FloatLiteral, IntLiteral};
 use mojito_symbol::symbol::struct_template;
 
-use super::value::{
-    PayloadCell, PayloadLane, PayloadMemory, PayloadValue, float_literal, int_literal,
-};
+use super::value::{PayloadCell, PayloadMemory, PayloadValue, float_literal, int_literal};
 use super::{ParamKey, PayloadBinder, PayloadNode, PayloadPackPredicate};
 use crate::kgen::param::attrs::UnknownAttr;
 use crate::kgen::pog::{
@@ -339,9 +337,8 @@ pub fn number(value: impl Into<i128>) -> Term {
     Term::Number(value.into())
 }
 
-/// `text` as the order reads it.
 /// `values`, each read by `term`, as one list.
-fn list<T>(values: impl IntoIterator<Item = T>, term: impl FnMut(T) -> Term) -> Term {
+pub(super) fn list<T>(values: impl IntoIterator<Item = T>, term: impl FnMut(T) -> Term) -> Term {
     Term::List(values.into_iter().map(term).collect())
 }
 
@@ -417,30 +414,15 @@ pub(crate) fn value_term(ctx: &Context, value: &PayloadValue) -> Term {
     let nested = |key| held_term(ctx, key);
     let values = |values: &[ParamKey]| list(values, |value| nested(*value));
     match value {
-        PayloadValue::Int(value) => integer((*value).into(), 0),
-        PayloadValue::UInt(value) => integer((*value).into(), 1),
         PayloadValue::IntLiteral(digits) => {
             parts([number(INTEGER), digits_term(digits), number(3)])
         }
-        PayloadValue::Float(bits) => form(1, [number(*bits)]),
         PayloadValue::FloatLiteral(value) => form(2, [exact_term(value)]),
-        PayloadValue::Bool(value) => form(3, [number(*value)]),
         PayloadValue::None => form(4, []),
         PayloadValue::Str(value) => form(5, [text(value)]),
         PayloadValue::Tuple(held) => form(6, [values(held)]),
         PayloadValue::List(held) => form(7, [values(held)]),
         PayloadValue::Dtype(dtype) => form(10, [number(dtype.0.code())]),
-        PayloadValue::Simd { dtype, lanes } => form(
-            11,
-            [
-                number(dtype.0.code()),
-                list(lanes, |lane| match lane {
-                    PayloadLane::Int(value) => form(0, [number(value.0)]),
-                    PayloadLane::Float(bits) => form(1, [number(*bits)]),
-                    PayloadLane::Bool(value) => form(2, [number(*value)]),
-                }),
-            ],
-        ),
         PayloadValue::Struct { name, fields } => form(
             12,
             [

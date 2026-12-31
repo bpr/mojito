@@ -1,7 +1,8 @@
 //! Which expressions are one parameter, however each is built. What one
 //! constructor gives alone is recorded in [`folds`](super::folds).
 
-use super::super::value::{PayloadLane, Wide, typed_constant};
+use super::super::lane::CtLane;
+use super::super::value::typed_constant;
 use super::super::{boolean, comparison, list, memory, operator, struct_value};
 use super::*;
 use crate::interp::StoreToMemAttr;
@@ -20,7 +21,7 @@ use crate::mlir::{CmpPredicate, SimdReduction};
 use crate::mojito::IndexType;
 use crate::pop::attrs::{CastAttr, DTypeFromUI8Attr, DTypeToUI8Attr, SIMDNegAttr, SIMDSubAttr};
 use crate::samples::{list_type, storage, traits};
-use crate::types::{PayloadAddressSpace, PayloadDtype};
+use crate::types::PayloadAddressSpace;
 
 fn param(ctx: &Context, slot: usize, name: &str, ty: TypeHandle) -> ParamKey {
     read(ctx, &binder("f", slot, name), ty)
@@ -54,15 +55,13 @@ fn held_at(name: &str, value: ParamKey) -> PayloadField {
     PayloadField { name, value }
 }
 
-fn lanes(ctx: &Context, dtype: Dtype, lanes: Vec<PayloadLane>) -> ParamKey {
+fn lanes(ctx: &Context, dtype: Dtype, lanes: Vec<CtLane>) -> ParamKey {
     let ty = storage(
         ctx,
         dtype,
         i64::try_from(lanes.len()).expect("a lane count"),
     );
-    let dtype = PayloadDtype(dtype);
-    typed_constant(ctx, held(ctx, PayloadValue::Simd { dtype, lanes }), ty)
-        .expect("a storage constant")
+    typed_constant(ctx, ParamKey::vector(ctx, dtype, &lanes), ty).expect("a storage constant")
 }
 
 /// Two `SIMD[DType.int32, width]` parameters, each beside its storage.
@@ -308,7 +307,7 @@ fn a_bool_operator_has_one_form_in_both_domains() {
     assert_ne!(both, chained);
     let inverted = boolean::not(ctx, b).expect("negates");
     let selected = get(ctx, ParamOp::Cond, &[c, b, d]);
-    let known = held(ctx, PayloadValue::Bool(true));
+    let known = ParamKey::boolean(ctx, true);
     for value in [b, both, inverted, selected, chained, known] {
         let stored = extract(ctx, value, ty);
         assert_eq!(stored.ty(ctx), ty);
@@ -345,7 +344,7 @@ fn a_reduced_lane_compare_is_the_source_comparison() {
         assert_eq!(reduce(reduction, equal), infix(ctx, InfixOp::Eq, v, w));
     }
     let less = compare(CmpPredicate::Lt, x, y);
-    let falses = lanes(ctx, Dtype::Bool, vec![PayloadLane::Bool(false)]);
+    let falses = lanes(ctx, Dtype::Bool, vec![CtLane::Bool(false)]);
     let truth = compare(CmpPredicate::Ne, less, falses);
     let source = infix(ctx, InfixOp::Lt, v, w);
     assert_eq!(reduce(SimdReduction::Or, truth), source);
@@ -393,7 +392,7 @@ fn lane_arithmetic_over_storages_is_the_vectors_operator() {
             infix(ctx, InfixOp::Mul, infix(ctx, InfixOp::Add, v, w), v)
         );
         let one = held(ctx, PayloadValue::IntLiteral("1".to_string()));
-        let ones = vec![PayloadLane::Int(Wide(1)); usize::try_from(width).expect("a width")];
+        let ones = vec![CtLane::Int(1); usize::try_from(width).expect("a width")];
         let ones = create(ctx, lanes(ctx, Dtype::Int32, ones), ty);
         assert_eq!(
             infix(ctx, InfixOp::Add, v, one),
@@ -435,11 +434,11 @@ fn a_literal_beside_an_open_dtype_converts_when_it_closes() {
     let equal = infix(ctx, InfixOp::Eq, x, three);
     let closed = domain::dtype_constant(ctx, Dtype::Int32);
     for (value, answer) in [(3, true), (4, false)] {
-        let lane = lanes(ctx, Dtype::Int32, vec![PayloadLane::Int(Wide(value))]);
+        let lane = lanes(ctx, Dtype::Int32, vec![CtLane::Int(value)]);
         let mut bound = ParameterEvaluator::new();
         bound.set_decl_binding("f", 0, closed);
         bound.set_decl_binding("f", 1, create(ctx, lane, simd(ctx, Dtype::Int32, 1)));
-        let answer = held(ctx, PayloadValue::Bool(answer));
+        let answer = ParamKey::boolean(ctx, answer);
         assert_eq!(bound.rebound_param(ctx, equal), Ok(answer));
     }
 }

@@ -11,7 +11,7 @@ use mojito_ast::lang_items::LangItem;
 use pliron::context::Context;
 use pliron::r#type::TypeHandle;
 
-use super::super::value::{PayloadCell, PayloadLane, PayloadMemory, PayloadValueField, Wide};
+use super::super::value::{PayloadCell, PayloadMemory, PayloadValueField};
 use super::super::{
     ParamKey, PayloadPackPredicate, TrivialLifecycle, boolean, comparison, domain, generator, list,
     memory, operator, proposition, scalar, struct_value, target, type_value, value,
@@ -39,7 +39,6 @@ use crate::lit::application::{simd, vector};
 use crate::lit::attrs::PayloadField;
 use crate::mlir::{CmpPredicate, SimdReduction};
 use crate::mojito::IndexType;
-use crate::named_types;
 use crate::pop::attrs::{
     CastAttr, DTypeFromUI8Attr, DTypeToUI8Attr, FloatLiteralBinAttr, FloatLiteralCmpAttr,
     FloatLiteralConvertAttr, FloatLiteralIsaAttr, FloatToIntLiteralAttr, IntLiteralBinAttr,
@@ -52,12 +51,12 @@ use crate::pop::enums::{
     IntLiteralCmpPred,
 };
 use crate::pop::types::{FloatLiteralType, IntLiteralType};
-use crate::registered_context;
 use crate::samples::{
     applied, binder, function, held, infix, int, list as declared, list_type, plain, read, shown,
     traits,
 };
 use crate::types::{PayloadDtype, PayloadTyArg};
+use crate::{named_types, registered_context};
 
 type Fold = Result<ParamKey, ParamError>;
 
@@ -235,15 +234,8 @@ fn float_literal(text: &str) -> PayloadValue {
     PayloadValue::FloatLiteral(text.to_string())
 }
 
-fn float(value: f64) -> PayloadValue {
-    PayloadValue::Float(value.to_bits())
-}
-
-fn lanes(dtype: Dtype, lanes: Vec<PayloadLane>) -> PayloadValue {
-    PayloadValue::Simd {
-        dtype: PayloadDtype(dtype),
-        lanes,
-    }
+fn lanes(ctx: &Context, dtype: Dtype, lanes: &[CtLane]) -> ParamKey {
+    ParamKey::vector(ctx, dtype, lanes)
 }
 
 fn shape(ctx: &Context, ty: TypeHandle) -> ParamKey {
@@ -295,7 +287,7 @@ fn values(ctx: &Context) -> Vec<ParamKey> {
         held(ctx, PayloadValue::Type(named_types::bool(ctx))),
         held(
             ctx,
-            PayloadValue::Tuple(nested(ctx, [1, 2].map(PayloadValue::Int))),
+            PayloadValue::Tuple([1, 2].map(|value| int(ctx, value)).to_vec()),
         ),
         held(ctx, types_value(ctx)),
     ]);
@@ -335,7 +327,7 @@ fn integer_operators() {
     let mut table = Table::new(ctx);
     table.ring("Int", &ints(ctx));
     let u = param(ctx, 1, "u", named_types::uint(ctx));
-    table.ring("UInt", &[u, held(ctx, PayloadValue::UInt(3))]);
+    table.ring("UInt", &[u, ParamKey::uint(ctx, 3)]);
     let i = param(ctx, 2, "i", IndexType::get(ctx).into());
     let sum = CastToBuiltinAttr::get(ctx, ints(ctx)[1]).expect("an index");
     let one = ParamKey::index(ctx, 1);
@@ -398,7 +390,7 @@ fn boolean_operators() {
     let c = param(ctx, 1, "c", named_types::bool(ctx));
     let not = boolean::not(ctx, b).expect("negates");
     let both = op(ctx, ParamOp::BoolAnd, &[b, c]);
-    let [yes, no] = [true, false].map(|value| held(ctx, PayloadValue::Bool(value)));
+    let [yes, no] = [true, false].map(|value| ParamKey::boolean(ctx, value));
     let bools = [b, not, both, yes, no];
     table.operators("Bool", &ops, &bools);
     table.classes(&[TO_BUILTIN], &bools);
@@ -484,9 +476,9 @@ fn comparisons_and_reductions() {
         }
     }
     let mask = |value: &[bool]| {
-        let lanes = value.iter().map(|lane| PayloadLane::Bool(*lane)).collect();
+        let lanes: Vec<_> = value.iter().map(|lane| CtLane::Bool(*lane)).collect();
         let ty = storage(ctx, Dtype::Bool, value.len() as i64);
-        value::typed_constant(ctx, held(ctx, self::lanes(Dtype::Bool, lanes)), ty).expect("a mask")
+        value::typed_constant(ctx, self::lanes(ctx, Dtype::Bool, &lanes), ty).expect("a mask")
     };
     let masks = [
         mask(&[true]),
@@ -529,46 +521,46 @@ fn comparisons_and_reductions() {
 fn constant_folds() {
     let ctx = &registered_context();
     let int32 = |lanes: &[i64]| {
-        let lanes = lanes
-            .iter()
-            .map(|lane| PayloadLane::Int(Wide((*lane).into())));
-        self::lanes(Dtype::Int32, lanes.collect())
+        let lanes: Vec<_> = (lanes.iter())
+            .map(|lane| CtLane::Int((*lane).into()))
+            .collect();
+        self::lanes(ctx, Dtype::Int32, &lanes)
     };
     let float32 = |held: &[f64]| {
-        let lanes = held.iter().map(|lane| PayloadLane::Float(lane.to_bits()));
-        self::lanes(Dtype::Float32, lanes.collect())
+        let lanes: Vec<_> = held
+            .iter()
+            .map(|lane| CtLane::Float(lane.to_bits()))
+            .collect();
+        self::lanes(ctx, Dtype::Float32, &lanes)
     };
-    let uint8 = lanes(
-        Dtype::UInt8,
-        [255, 1].map(|lane| PayloadLane::Int(Wide(lane))).to_vec(),
-    );
-    let mask = lanes(
-        Dtype::Bool,
-        vec![PayloadLane::Bool(true), PayloadLane::Bool(false)],
-    );
+    let uint8 = lanes(ctx, Dtype::UInt8, &[255, 1].map(CtLane::Int));
+    let mask = lanes(ctx, Dtype::Bool, &[true, false].map(CtLane::Bool));
+    let literal = |value| held(ctx, literal(value));
+    let float_literal = |text| held(ctx, float_literal(text));
+    let float = |value| ParamKey::float64(ctx, value);
+    let uint = |value| ParamKey::uint(ctx, value);
+    let bool = |value| ParamKey::boolean(ctx, value);
+    let str = |text: &str| held(ctx, PayloadValue::Str(text.into()));
     let pairs = [
-        [PayloadValue::Int(-7), PayloadValue::Int(2)],
-        [PayloadValue::Int(i64::MIN), PayloadValue::Int(-1)],
-        [PayloadValue::Int(1), PayloadValue::Int(0)],
-        [PayloadValue::UInt(3), PayloadValue::UInt(5)],
+        [int(ctx, -7), int(ctx, 2)],
+        [int(ctx, i64::MIN), int(ctx, -1)],
+        [int(ctx, 1), int(ctx, 0)],
+        [uint(3), uint(5)],
         [literal(-7), literal(2)],
         [literal(1), float_literal("5/2")],
         [float_literal("1/3"), float_literal("0.0")],
         [float(2.5), float(-0.0)],
         [float(f64::NAN), float(1.0)],
-        [PayloadValue::Bool(true), PayloadValue::Bool(false)],
-        [PayloadValue::Str("a".into()), PayloadValue::Str("b".into())],
+        [bool(true), bool(false)],
+        [str("a"), str("b")],
         [int32(&[-7, 2]), int32(&[2, 2])],
         [int32(&[3]), int32(&[7])],
-        [uint8.clone(), uint8],
+        [uint8, uint8],
         [float32(&[2.5, 1.0]), float32(&[2.5, f64::NAN])],
-        [mask.clone(), mask],
-        [Dtype::Int, Dtype::Float32].map(|dtype| {
-            let dtype = domain::dtype_constant(ctx, dtype);
-            dtype.value(ctx).expect("a constant").clone()
-        }),
-        [PayloadValue::Int(1), PayloadValue::Str("a".into())],
-        [PayloadValue::None, PayloadValue::None],
+        [mask, mask],
+        [Dtype::Int, Dtype::Float32].map(|dtype| domain::dtype_constant(ctx, dtype)),
+        [int(ctx, 1), str("a")],
+        [PayloadValue::None, PayloadValue::None].map(|none| held(ctx, none)),
     ];
     let shown = |fold: Result<ParamKey, ParamError>| match fold {
         Ok(value) => value::spelled_constant(ctx, value),
@@ -576,7 +568,7 @@ fn constant_folds() {
     };
     let mut text = String::new();
     for pair in pairs {
-        let [left, right] = pair.map(|value| held(ctx, value));
+        let [left, right] = pair;
         let [l, r] = [left, right].map(|value| value::spelled_constant(ctx, value));
         writeln!(text, "# {l} and {r}").expect("writes");
         for infix in [
@@ -731,14 +723,14 @@ fn literal_operators() {
 }
 
 /// A frozen `UInt8` vector of one lane.
-fn byte(value: u8) -> PayloadValue {
-    lanes(Dtype::UInt8, vec![PayloadLane::Int(Wide(value.into()))])
+fn byte(ctx: &Context, value: u8) -> ParamKey {
+    lanes(ctx, Dtype::UInt8, &[CtLane::Int(value.into())])
 }
 
-fn frozen(ctx: &Context, name: &str, fields: Vec<(&str, PayloadValue)>) -> PayloadValue {
+fn frozen(name: &str, fields: Vec<(&str, ParamKey)>) -> PayloadValue {
     let fields = fields.into_iter().map(|(name, value)| PayloadValueField {
         name: name.to_string(),
-        value: held(ctx, value),
+        value,
     });
     PayloadValue::Struct {
         name: name.to_string(),
@@ -755,20 +747,23 @@ fn pointer(cells: Vec<PayloadCell>, offset: i64) -> PayloadValue {
 
 /// A view of `length` of the `bytes`, from `offset`.
 fn view(ctx: &Context, bytes: &[u8], offset: i64, length: i64) -> PayloadValue {
-    let cells = (bytes.iter()).map(|it| PayloadCell::Written(held(ctx, byte(*it))));
+    let cells = (bytes.iter()).map(|it| PayloadCell::Written(byte(ctx, *it)));
     let fields = vec![
-        ("_data", pointer(cells.collect(), offset)),
-        ("_len", PayloadValue::Int(length)),
+        ("_data", held(ctx, pointer(cells.collect(), offset))),
+        ("_len", int(ctx, length)),
     ];
-    frozen(ctx, "View", fields)
+    frozen("View", fields)
 }
 
 /// A frozen `List` whose storage is `cells`, `length` of them initialized.
 fn frozen_list(ctx: &Context, cells: Vec<PayloadCell>, length: i64) -> PayloadValue {
-    let thin = frozen(ctx, "ThinAllocation", vec![("_ptr", pointer(cells, 0))]);
-    let storage = frozen(ctx, "Allocation", vec![("_alloc", thin)]);
-    let fields = vec![("_storage", storage), ("_len", PayloadValue::Int(length))];
-    frozen(ctx, LangItem::List.linked(), fields)
+    let thin = frozen(
+        "ThinAllocation",
+        vec![("_ptr", held(ctx, pointer(cells, 0)))],
+    );
+    let storage = frozen("Allocation", vec![("_alloc", held(ctx, thin))]);
+    let fields = vec![("_storage", held(ctx, storage)), ("_len", int(ctx, length))];
+    frozen(LangItem::List.linked(), fields)
 }
 
 #[test]
@@ -881,10 +876,7 @@ fn casts_and_rebinds() {
     let raw = param(ctx, 0, "raw", storage(ctx, Dtype::Float32, 1));
     let half = value::typed_constant(
         ctx,
-        held(
-            ctx,
-            lanes(Dtype::Float32, vec![PayloadLane::Float(2.5f64.to_bits())]),
-        ),
+        lanes(ctx, Dtype::Float32, &[CtLane::Float(2.5f64.to_bits())]),
         storage(ctx, Dtype::Float32, 1),
     );
     let n = param(ctx, 1, "n", named_types::int(ctx));
@@ -1071,7 +1063,10 @@ fn lists(ctx: &Context) -> Vec<ParamKey> {
     let boxes = shape(ctx, applied(ctx, "Box", boxed));
     let tabulate =
         |count, element| ParamListTabulateAttr::get(ctx, count, element, None).expect("a list");
-    let known = tuple([10, 20, 30].map(PayloadValue::Int).to_vec());
+    let known = held(
+        ctx,
+        PayloadValue::Tuple([10, 20, 30].map(|value| int(ctx, value)).to_vec()),
+    );
     vec![
         types,
         copied,
@@ -1102,10 +1097,10 @@ fn elements_and_selections() {
         int(ctx, 0),
         int(ctx, 1),
         int(ctx, 13),
-        held(ctx, PayloadValue::UInt(1)),
+        ParamKey::uint(ctx, 1),
         ParamKey::index(ctx, 1),
         held(ctx, literal(1)),
-        held(ctx, PayloadValue::Bool(true)),
+        ParamKey::boolean(ctx, true),
         domain::length_constant(ctx, 1),
         n,
         tabulate_index(ctx),
@@ -1196,7 +1191,7 @@ fn list_operations() {
             &ParamListTabulateAttr::get(ctx, count, element, None),
         );
     }
-    for count in [int(ctx, -1), held(ctx, PayloadValue::Bool(true))] {
+    for count in [int(ctx, -1), ParamKey::boolean(ctx, true)] {
         let what = format!("{} times", source(ctx, count));
         table.line(&what, &ParamListTabulateAttr::get(ctx, count, index, None));
     }
@@ -1223,9 +1218,9 @@ fn list_operations() {
 fn struct_values_and_generators() {
     let ctx = &registered_context();
     let mut table = Table::new(ctx);
-    let pair = held(ctx, frozen(ctx, "P", vec![("v", PayloadValue::Int(1))]));
+    let pair = held(ctx, frozen("P", vec![("v", int(ctx, 1))]));
     let mut bases = values(ctx);
-    bases.extend([int(ctx, 3), held(ctx, PayloadValue::Bool(true)), pair]);
+    bases.extend([int(ctx, 3), ParamKey::boolean(ctx, true), pair]);
     let of_int = storage(ctx, Dtype::Int, 1);
     let list = declared(
         ctx,
@@ -1270,7 +1265,7 @@ fn struct_values_and_generators() {
         frozen_list(ctx, vec![written(1), PayloadCell::Empty], 1),
         frozen_list(ctx, vec![written(1), PayloadCell::Empty], 2),
         frozen_list(ctx, Vec::new(), 0),
-        frozen(ctx, LangItem::Array.linked(), vec![("_array", array)]),
+        frozen(LangItem::Array.linked(), vec![("_array", held(ctx, array))]),
     ] {
         let value = held(ctx, value);
         let what = format!("length of {}", source(ctx, value));

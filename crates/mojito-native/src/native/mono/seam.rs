@@ -1555,7 +1555,7 @@ fn array_instance_parts(ctx: &Context, ty: TypeHandle) -> Option<(TypeHandle, Pa
     }
     match applied.args.as_slice() {
         [PayloadTyArg::Ty(element), PayloadTyArg::Val(length)]
-            if matches!(length.value(ctx), Some(PayloadValue::Int(_))) =>
+            if matches!(length.as_scalar(ctx), Some(ScalarValue::Int(_))) =>
         {
             Some((*element, *length))
         }

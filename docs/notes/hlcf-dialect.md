@@ -1021,7 +1021,9 @@ it an interface over a class per kind
      What an aggregate holds is a constant attribute of its own (R3791).
      What hands a constant over hands this attribute (R3847, R3850). An `i1` or
      `ui8` constant is Pliron's `builtin.integer`, and an `index` one
-     `mojito.integer` (R3848). R3849 and R3793 to R3795 give each other kind its class.
+     `mojito.integer` (R3848). Any other constant of lanes is `kgen.simd<1, 2 : TYPE>`,
+     upstream's `#kgen.simd`, typed by the library's `SIMD` and `Bool` too (R3849).
+     R3793 to R3795 give each other kind its class.
    - `CloneIntoContext`, `StableHash`, `Printable`, and `Parsable` are
      Pliron derives; nothing is hand-cloned as A1's `clone_param` was.
 2. **Identity is finer than `ParamExpr` equality.** A struct value's

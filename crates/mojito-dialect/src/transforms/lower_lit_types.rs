@@ -85,7 +85,6 @@ use crate::kgen::ops::{FuncOp, GeneratorOp, Signature, function_type};
 use crate::kgen::param::ParamKey;
 use crate::kgen::param::domain::spelled_type;
 use crate::kgen::param::order::{same_lowered, same_type};
-use crate::kgen::param::value::PayloadValue;
 use crate::kgen::pog::OptionalNumber;
 use crate::kgen::types::{NoneType, PointerType};
 use crate::kgen::utils::is_parametric;
@@ -1117,7 +1116,7 @@ impl Walk<'_, '_> {
         }
         let reference = self.untracked_reference(ctx, op, address, ty, true);
         let int = named_types::int(ctx);
-        let constant = ParamKey::constant(ctx, int, PayloadValue::Int(0));
+        let constant = ParamKey::int(ctx, 0);
         let index = ParamConstantOp::new(ctx, constant.into(), int).get_operation();
         let index_value = self.rewriter.define_unspanned(ctx, op, index);
         index.insert_before(ctx, op);

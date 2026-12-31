@@ -1346,7 +1346,7 @@ package's checked syntax.
 | W7.22p | R3847 (landed 2026-12-31) | A closed value outside the folds is passed without its type. Landed for the dialects, the VM, the elaborator, both backends, the emitter, and a constraint's operand. The checker is W7.22s. What was found is below. | No signature below the checker names `PayloadValue`. | W7.22h |
 | W7.22s | R3850 (landed 2026-12-31) | The checker passes a closed value without its type. Landed whole, and a constant keeps its type there. What was found is below. | No other signature names `PayloadValue`. | W7.22p |
 | W7.22q | R3848 (landed 2026-12-31) | An `index`, `i1`, or `ui8` constant is a variant. Landed as Pliron's `IntegerAttr` at `i1` and `ui8`, and as the stand-in `mojito.integer` at `index`. What was found is below. | `Index` is gone. | W7.22s |
-| W7.22r | R3849 | A lane constant is one of five variants. | The five are gone. | W7.22q |
+| W7.22r | R3849 (landed 2026-12-31) | A lane constant is one of five variants. Landed as `SIMDAttr`, with upstream's verifier. What was found is below. | The five are gone. | W7.22q |
 | W7.22i | R3793 | A literal, string, or target constant is a variant. | The variants are gone. | W7.22r |
 | W7.22j | R3794 | An aggregate constant is a variant. | The variants are gone. | W7.22i, R3074 (an aggregate is typed as its struct) |
 | W7.22k | R3795 | A type, function, or memory constant is a variant. | `PayloadValue`, `PayloadNode`, and `ParamNodeAttr` are gone, and operands sort by upstream's `compare`. | W7.22j, R3073 (each such constant carries its type) |
@@ -3243,6 +3243,25 @@ package's checked syntax.
   - `own` over 3,922 fixtures and `run` over 600 print what they did, and `emit-mir`
     over 250 differs only in how the three are spelled.
   - The artifact is version 29.0 and the package format is 411.
+- What R3849 (W7.22r) found, on 2026-12-31:
+  - One function picks the class from the type (`SIMDAttr::get`): R3848's integer
+    attributes at `index`, `i1`, and `ui8`, and `SIMDAttr` at any other. `value::constant`
+    no longer asks, since a `PayloadValue` is no lane.
+  - Upstream's verifier reached two sites, an `Int` zero built for a `UInt` and a zero
+    retyped at an open `T`. `Constant::retyped` was no third.
+  - A one-lane `bool` constant is a `Bool`, a `SIMD[DType.bool, 1]`, or the storage of
+    either, and only its type says which, where the variant did. Seven readers had to ask
+    it: the infix fold, a conversion to a declared type, the emitter's constant, the
+    display of a `not`, an argument's `Bool`, a field's read, and a value's source.
+  - A price keys a lane constant by its values and not its type, as it did.
+  - A scalar constant carries no `mojito.const_form` (R3093).
+  - Upstream types `#kgen.simd` at `!kgen.simd` alone. Here the library's `SIMD` and
+    `Bool` type it too, until an aggregate is typed as its struct (R3794).
+  - The reflected name of a struct with a one-lane `bool` vector argument changes from
+    `M[True : SIMD[DType.bool, 1]]` to the pin's `M[True]`. `own` over 3,924 fixtures,
+    `run` over 600, and `emit-mir` over 250 print what they did, the last but for the
+    constants' text.
+  - The artifact is version 30.0 and the package format is 412.
 - What R3588 (W8.1) found, on 2026-12-30:
   - No inferred effect is needed. Each loan a call installs is in the
     destination's type already, or it is wrong, so W8.2 deletes the replay and

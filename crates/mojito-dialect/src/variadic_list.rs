@@ -24,7 +24,7 @@ use crate::kgen::param::ParamKey;
 use crate::kgen::param::boolean::bool_constant;
 use crate::kgen::param::domain::BoolDomain;
 use crate::kgen::param::list::{known_types, type_list};
-use crate::kgen::param::value::{PayloadValue, constant};
+use crate::kgen::param::value::{PayloadValue, ScalarValue, constant};
 use crate::kgen::parameter_replacer::spreads_pack;
 use crate::kgen::types::{self as kgen, GeneratorType, ParamType, ParamTypeBody};
 use crate::lit::origin::untracked;
@@ -251,8 +251,8 @@ pub fn pack_owned(ctx: &Context, ty: TypeHandle) -> Option<bool> {
             .iter()
             .rev()
             .find_map(|argument| match argument {
-                PayloadTyArg::Val(key) => match key.value(ctx) {
-                    Some(PayloadValue::Bool(owned)) => Some(*owned),
+                PayloadTyArg::Val(key) => match key.as_scalar(ctx) {
+                    Some(ScalarValue::Bool(owned)) => Some(owned),
                     _ => None,
                 },
                 _ => None,
@@ -356,7 +356,7 @@ mod tests {
     use crate::named_types;
     use crate::registered_context;
     use crate::samples::{
-        applied, binder, held, list, list_type, origin_param, own_origin, plain, read, type_param,
+        applied, binder, list, list_type, origin_param, own_origin, plain, read, type_param,
         type_read,
     };
 
@@ -452,7 +452,7 @@ mod tests {
         let ctx = registered_context();
         let types = vec![named_types::int(&ctx), named_types::bool(&ctx)];
         let ty = |list| {
-            let owned = PayloadTyArg::Val(held(&ctx, PayloadValue::Bool(true)));
+            let owned = PayloadTyArg::Val(ParamKey::boolean(&ctx, true));
             applied(&ctx, LangItem::VariadicPack.linked(), vec![list, owned])
         };
         let bound = ty(PayloadTyArg::Val(type_list(&ctx, &types)));

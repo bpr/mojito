@@ -15,7 +15,7 @@ use mojito_dialect::kgen::param::attrs::{ParamDeclRefAttr, UnknownAttr};
 use mojito_dialect::kgen::param::boolean::cond;
 use mojito_dialect::kgen::param::domain::spelled_type;
 use mojito_dialect::kgen::param::struct_value::apply;
-use mojito_dialect::kgen::param::value::{PayloadValue, constant_of};
+use mojito_dialect::kgen::param::value::{PayloadValue, ScalarValue, constant_of};
 use mojito_dialect::kgen::param::{ParamKey, PayloadBinder, PayloadPackPredicate};
 use mojito_dialect::kgen::parameter_evaluator::parameter_references;
 use mojito_dialect::kgen::pog::{
@@ -280,6 +280,12 @@ impl Program {
         self.constants(name)
             .iter()
             .any(|(known, _)| known.value(&self.ctx) == Some(constant))
+    }
+
+    fn holds_scalar(&self, name: &str, scalar: ScalarValue) -> bool {
+        self.constants(name)
+            .iter()
+            .any(|(known, _)| known.as_scalar(&self.ctx) == Some(scalar))
     }
 
     /// How many ops of the function `name` apply `+`, or call the
@@ -660,19 +666,12 @@ fn a_binder_keeps_its_first_binding() {
     // A value binder keeps its first value too, unless that was an erased
     // argument, which names no value.
     let mut bindings = Bindings::default();
-    for value in [
-        PayloadValue::RemovedArg,
-        PayloadValue::Int(2),
-        PayloadValue::Int(3),
-        PayloadValue::RemovedArg,
-    ] {
-        let argument = constant_of(&ctx, value).expect("a constant");
+    let removed = constant_of(&ctx, PayloadValue::RemovedArg).expect("a constant");
+    let [two, three] = [2, 3].map(|value| ParamKey::int(&ctx, value));
+    for argument in [removed, two, three, removed] {
         bind_value(&ctx, &test_binder("n"), argument, &mut bindings).unwrap();
     }
-    assert_eq!(
-        bindings.values.get(&test_binder("n")).copied(),
-        Some(held_value(&ctx, PayloadValue::Int(2)))
-    );
+    assert_eq!(bindings.values.get(&test_binder("n")).copied(), Some(two));
 }
 
 #[test]
@@ -738,7 +737,7 @@ fn owned_pack_len_folds_to_its_element_count() {
         "the pack's `__len__` must not stay a method call"
     );
     assert!(
-        finished.holds_constant(&count, &PayloadValue::Int(3)),
+        finished.holds_scalar(&count, ScalarValue::Int(3)),
         "the pack's length must be the constant 3: {:?}",
         finished.constants(&count)
     );
@@ -836,15 +835,17 @@ fn substitution_resolves_nested_type_and_value_arguments() {
         name: "n".into(),
     };
     bindings.types.insert(test_binder("T"), uint(ctx));
-    let four = held_value(ctx, PayloadValue::Int(4));
+    let four = ParamKey::int(ctx, 4);
     bindings.values.insert(size.clone(), four);
     let element = PayloadTyArg::Ty(type_parameter(ctx, &test_binder("T")));
     let ty = application(ctx, "Buffer", vec![element, int_read(ctx, &size)]);
     let substituted = close_type(ctx, ty, &bindings).unwrap();
     let applied = dyn_cast::<StructType>(ctx, substituted).expect("a struct");
     assert!(applied.symbol.contains("$mono$"));
-    let four = constant(ctx, PayloadValue::Int(4));
-    assert_eq!(applied.args, [PayloadTyArg::Ty(uint(ctx)), four]);
+    assert_eq!(
+        applied.args,
+        [PayloadTyArg::Ty(uint(ctx)), PayloadTyArg::Val(four)]
+    );
 }
 
 #[test]
@@ -860,7 +861,7 @@ fn value_binders_sharing_a_spelling_keep_their_own_solutions() {
         name: "n".into(),
     };
     for (owner, value) in [("Grid", 4), ("Grid.resize", 9)] {
-        let value = held_value(ctx, PayloadValue::Int(value));
+        let value = ParamKey::int(ctx, value);
         bindings.values.insert(binder(owner), value);
     }
     let reference = |owner: &str| int_read(ctx, &binder(owner));
@@ -871,7 +872,7 @@ fn value_binders_sharing_a_spelling_keep_their_own_solutions() {
     );
     let substituted = close_type(ctx, ty, &bindings).unwrap();
     let applied = dyn_cast::<StructType>(ctx, substituted).expect("a struct");
-    let expected = [9, 4].map(|value| constant(ctx, PayloadValue::Int(value)));
+    let expected = [9, 4].map(|value| PayloadTyArg::Val(ParamKey::int(ctx, value)));
     assert_eq!(applied.args, expected);
 }
 
@@ -1162,7 +1163,7 @@ fn an_application_that_waits_hides_the_one_its_value_decides_against() {
     }
     let bool_ty = bool(&ctx);
     let applied = |function: &str| apply(&ctx, function, Vec::new(), bool_ty);
-    let holds = ParamKey::constant(&ctx, bool_ty, PayloadValue::Bool(true));
+    let holds = ParamKey::boolean(&ctx, true);
     let either = cond(&ctx, [applied("f"), holds, applied("g")]).expect("both arms are `Bool`");
     let applications = Rc::new(Applications {
         module: Rc::new(symbols),
@@ -1285,7 +1286,7 @@ fn trivial_value_and_pack_clauses_are_decided() {
     let cell = |argument: &str, n: i64| {
         let arguments = [
             PayloadTyArg::Ty(over(&program.ctx, argument, &[])),
-            constant(&program.ctx, PayloadValue::Int(n)),
+            PayloadTyArg::Val(ParamKey::int(&program.ctx, n)),
         ];
         struct_bindings(&program.ctx, &specializer, "Cell", &arguments)
     };
@@ -1466,7 +1467,7 @@ fn comptime_for_unrolls_one_copy_per_iteration() {
     );
     for index in 0..3 {
         assert!(
-            specialized.holds_constant(&instance, &PayloadValue::Int(index)),
+            specialized.holds_scalar(&instance, ScalarValue::Int(index)),
             "every read of the index folds to its value: {:?}",
             specialized.constants(&instance)
         );
@@ -1637,7 +1638,7 @@ fn defaultable_pack_instance_builds_its_elements() {
         "each element construction is written as its type's default"
     );
     assert!(
-        specialized.holds_constant(&instance, &PayloadValue::Bool(false)),
+        specialized.holds_scalar(&instance, ScalarValue::Bool(false)),
         "the `Bool` element constructs as `False`: {:?}",
         specialized.constants(&instance)
     );
@@ -1809,7 +1810,7 @@ fn reflected_field_type_construction_closes_per_unrolled_copy() {
         "the `Zero` field constructs through the `__init__` its `Defaultable` witness names"
     );
     assert!(
-        specialized.holds_constant(&instance, &PayloadValue::Float(0.0_f64.to_bits())),
+        specialized.holds_scalar(&instance, ScalarValue::Float(0.0)),
         "the `Float64` field constructs as `0.0`: {:?}",
         specialized.constants(&instance)
     );
@@ -1900,7 +1901,7 @@ def main():
             Some(PayloadValue::Tuple(elements))
                 if let [first, second] = elements.as_slice()
                     && let ctx = &specialized.ctx
-                    && matches!(first.value(ctx), Some(PayloadValue::Int(1)))
+                    && first.as_scalar(ctx) == Some(ScalarValue::Int(1))
                     && matches!(second.value(ctx), Some(PayloadValue::Str(text)) if text == "a") =>
             {
                 Some(*value)
@@ -2323,7 +2324,7 @@ fn a_type_s_fields_have_its_own_origins() {
         // `o`, and the MLIR origin declared beside it.
         let own = PayloadTyArg::origin(&ctx, origin(outer), OriginMutSlot::Known(false));
         let arguments = vec![
-            constant(&ctx, PayloadValue::Bool(false)),
+            PayloadTyArg::Val(ParamKey::boolean(&ctx, false)),
             own.clone(),
             PayloadTyArg::Ty(argument),
             own,

@@ -14,6 +14,18 @@ to evolve under the `0.x` compatibility rules.
   (R3287). No behavior changes yet. The three slices R751 asked for are R3593
   to R3595.
 
+- An `Int`, `UInt`, `Float64`, `Bool`, or `SIMD` constant is a `kgen.simd` attribute
+  (R3849), upstream's `SIMDAttr`, where it was one of five kinds of compile-time value.
+  Its verifier refuses a constant whose lanes are not its type's, which two zeros were:
+  a `UInt`'s was an `Int`'s, and one was typed by a type still open. The reflected name
+  of a struct with a one-lane `bool` vector argument is `M[True]`, as at the pin, where
+  it was `M[True : SIMD[DType.bool, 1]]`. No other program's output changes.
+
+  In the library, `PayloadValue` loses `Int`, `UInt`, `Float`, `Bool`, and `Simd`, and
+  `ParamKey::host_scalar` goes: `ParamKey::{int, uint, float64, boolean, vector}` build
+  these constants, and `as_scalar`, `as_vector`, and `lanes` read them. The artifact
+  format is 30.0 and the package format is 412.
+
 - An `index`, `i1`, or `ui8` constant is an integer attribute (R3848), as upstream's is
   MLIR's `IntegerAttr`: Pliron's at `i1` and `ui8`, and a stand-in, `mojito.integer`,
   at `index`, a type Pliron does not have. An `i1` constant therefore keeps its type,

@@ -57,8 +57,8 @@ def skip[T: Intable, //, h: Int](x: T):
 # Each compile-time argument is named by the declaration it binds, whether
 # written positionally or by keyword, in declaration order.
 # CHECK-LABEL: kgen.generator {{.*}}mojito_symbol: builtin.string "argument_names"
-# CHECK: kgen.call () [] [callee: kgen.func_symbol <"pair", [Val(mojito.param <{{.*}}Int(1))>), Val(mojito.param <{{.*}}Int(2))>)] {{.*}}[<Some("a"), false, Absent>, <Some("b"), false, Absent>]>]: <
-# CHECK: kgen.call () [] [callee: kgen.func_symbol <"pair", [Val(mojito.param <{{.*}}Int(3))>), Val(mojito.param <{{.*}}Int(4))>)] {{.*}}[<Some("a"), false, Absent>, <Some("b"), false, Absent>]>]: <
+# CHECK: kgen.call () [] [callee: kgen.func_symbol <"pair", [Val(kgen.simd <1 : {{.*}}>), Val(kgen.simd <2 : {{.*}}>)] {{.*}}[<Some("a"), false, Absent>, <Some("b"), false, Absent>]>]: <
+# CHECK: kgen.call () [] [callee: kgen.func_symbol <"pair", [Val(kgen.simd <3 : {{.*}}>), Val(kgen.simd <4 : {{.*}}>)] {{.*}}[<Some("a"), false, Absent>, <Some("b"), false, Absent>]>]: <
 # CHECK: kgen.call ({{.*}}) [] [callee: kgen.func_symbol <"skip", {{.*}}, [<Some("h"), false, Absent>]>]: <
 def argument_names():
     pair[1, 2]()

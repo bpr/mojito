@@ -16,6 +16,7 @@ use crate::display::is_operand_verification_message;
 use crate::kgen::constant::{Constant, ConstantAttr, decided_condition};
 use crate::kgen::param::ParamKey;
 use crate::kgen::param::generator::is_closed;
+use crate::kgen::param::simd::SIMDAttr;
 use crate::kgen::param::value::PayloadValue;
 use crate::kgen::types::PointerType;
 use crate::lit::types::{RefPackType, RefType};
@@ -125,7 +126,11 @@ pub const NULL_REFERENCE: &str = "null reference";
 pub fn constant_key(ctx: &Context, constant: &Constant) -> String {
     let form = constant.form.as_ref();
     let spelled = form.map_or_else(String::new, |form| form.disp(ctx).to_string());
-    let closed = constant.closed(ctx).and_then(|key| key.value(ctx));
+    let closed = constant.closed(ctx);
+    if let Some(held) = closed.and_then(|key| key.dyn_cast::<SIMDAttr>(ctx)) {
+        return format!("{spelled} {:?}", held.values);
+    }
+    let closed = closed.and_then(|key| key.value(ctx));
     match (closed, &constant.value) {
         (Some(value), _) => format!("{spelled} {}", value.disp(ctx)),
         (None, ConstantAttr::Param(value)) => format!("{spelled} {}", value.disp(ctx)),

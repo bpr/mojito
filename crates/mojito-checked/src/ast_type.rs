@@ -23,7 +23,7 @@ use mojito_dialect::kgen::param::binder::ParamId;
 use mojito_dialect::kgen::param::domain::{self, LiteralKind, is_struct};
 use mojito_dialect::kgen::param::param_op::ParamOp;
 use mojito_dialect::kgen::param::type_value::resolve;
-use mojito_dialect::kgen::param::value::{self, PayloadValue};
+use mojito_dialect::kgen::param::value::{self, PayloadValue, ScalarValue};
 use mojito_dialect::kgen::param::{ParamKey, PayloadBinder, order};
 use mojito_dialect::kgen::parameter_evaluator::parameter_references;
 use mojito_dialect::kgen::parameter_replacer::spreads_pack;
@@ -538,8 +538,8 @@ impl AstType {
     #[must_use]
     pub fn array_parts(self, ctx: &Context) -> Option<(Self, i64)> {
         let (element, length) = self.array_arguments(ctx)?;
-        match length.value(ctx)? {
-            PayloadValue::Int(length) => Some((element, *length)),
+        match length.as_scalar(ctx)? {
+            ScalarValue::Int(length) => Some((element, length)),
             _ => None,
         }
     }

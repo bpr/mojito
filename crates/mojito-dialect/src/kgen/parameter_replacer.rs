@@ -883,16 +883,11 @@ impl<'a, R: ParameterReplacer + ?Sized> Replacing<'a, R> {
                 let (symbol, arguments) = self.symbol(symbol, arguments)?;
                 PayloadValue::FuncSymbol { symbol, arguments }
             }
-            PayloadValue::Int(_)
-            | PayloadValue::UInt(_)
-            | PayloadValue::Float(_)
-            | PayloadValue::IntLiteral(_)
+            PayloadValue::IntLiteral(_)
             | PayloadValue::FloatLiteral(_)
-            | PayloadValue::Bool(_)
             | PayloadValue::None
             | PayloadValue::Str(_)
             | PayloadValue::Dtype(_)
-            | PayloadValue::Simd { .. }
             | PayloadValue::Pointer { .. }
             | PayloadValue::Trait(_)
             | PayloadValue::KgenString(_)
