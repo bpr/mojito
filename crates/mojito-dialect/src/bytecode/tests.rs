@@ -71,7 +71,7 @@ fn a_malformed_entry_is_refused() {
     assert!(error.contains("no entry 1"), "{error}");
     let error = refusal::<TypeHandle>(vec![vec![1, 0, 0]], &[0]);
     assert!(error.contains("trail"), "{error}");
-    let error = refusal::<TypeHandle>(vec![none.clone()], &[0, 0]);
+    let error = refusal::<TypeHandle>(vec![none], &[0, 0]);
     assert!(error.contains("trail"), "{error}");
     let error = refusal::<TypeHandle>(vec![vec![1, 11]], &[0]);
     assert!(error.contains("truncated"), "{error}");
@@ -182,7 +182,7 @@ fn assert_reads_alike<T: Bytecode + PartialEq + Debug>(
     let written = nodes(samples(&mut source));
     let (mut ctx, read) = reread(&source, &written);
     let expected = nodes(samples(&mut ctx));
-    assert!(!read.is_empty());
+    assert_ne!(expected.len(), 0);
     assert_eq!(read, expected);
 }
 

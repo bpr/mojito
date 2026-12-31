@@ -63,7 +63,7 @@ fn held_origins(ctx: &mut Context) -> Vec<Sample> {
         mutabilities.into_iter().flat_map(move |(name, slot)| {
             let held = referent(ctx, *origin, slot);
             let pointer = AstType::pointer_over(ctx, &held).expect("a `Pointer`");
-            let pack = AstType::reference_pack(ctx, vec![int], held.origin.clone());
+            let pack = AstType::reference_pack(ctx, vec![int], held.origin);
             [
                 ("pointer", pointer),
                 ("reference", reference(ctx, &held)),

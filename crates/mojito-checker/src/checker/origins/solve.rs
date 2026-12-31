@@ -318,13 +318,7 @@ impl Checker<'_> {
                 continue;
             };
             let mut actual = self.argument_reference_actual(expression)?;
-            self.check_ref_actual(reference, &actual, slot)
-                .map_err(|error| match error {
-                    TypeError::RefMutabilityMismatch { .. } => {
-                        TypeError::ImmutableBinding("reference argument".to_string())
-                    }
-                    error => error,
-                })?;
+            self.check_ref_actual(reference, &actual, slot)?;
             if let Some(mutable) = known_mutability(ctx, reference) {
                 actual.origin = mut_cast(ctx, actual.origin, OriginMutSlot::Known(mutable));
             }

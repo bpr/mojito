@@ -1257,18 +1257,17 @@ const INFLATED_PREFIX: &str = "$inflated$";
 
 #[cfg(test)]
 mod tests {
-    use std::convert::Infallible;
-
     use super::*;
     use crate::type_key::KeyNode;
 
-    /// A form whose types are structs without arguments, each held as its name.
+    /// A form whose types are structs without arguments, and whose types,
+    /// values, and expressions are each held as their text.
     struct NameForm;
 
     impl KeyForm for NameForm {
         type Ty = &'static str;
-        type Value = Infallible;
-        type Expr = Infallible;
+        type Value = &'static str;
+        type Expr = &'static str;
 
         fn node(&self, ty: &Self::Ty) -> KeyNode<Self> {
             KeyNode::Struct {
@@ -1281,24 +1280,24 @@ mod tests {
             receiver == ty
         }
 
-        fn value_text(&self, value: &Infallible) -> String {
-            match *value {}
+        fn value_text(&self, value: &Self::Value) -> String {
+            (*value).to_string()
         }
 
-        fn erased_value_text(&self, value: &Infallible) -> String {
-            match *value {}
+        fn erased_value_text(&self, value: &Self::Value) -> String {
+            (*value).to_string()
         }
 
-        fn expression_text(&self, expression: &Infallible) -> String {
-            match *expression {}
+        fn expression_text(&self, expression: &Self::Expr) -> String {
+            (*expression).to_string()
         }
 
-        fn value_binder(&self, expression: &Infallible) -> Option<(String, Self::Ty)> {
-            match *expression {}
+        fn value_binder(&self, _: &Self::Expr) -> Option<(String, Self::Ty)> {
+            None
         }
 
-        fn is_closed_application(&self, expression: &Infallible) -> bool {
-            match *expression {}
+        fn is_closed_application(&self, _: &Self::Expr) -> bool {
+            false
         }
     }
 

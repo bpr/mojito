@@ -254,7 +254,7 @@ fn overloaded_struct_methods_own_distinct_binders_numbered_past_origins() {
                 mojito::symbol::owns_binder(symbol, owner),
                 "{symbol}: {owner}"
             );
-            owner.to_string()
+            owner.clone()
         })
         .collect();
     assert_ne!(owners[0], owners[1]);

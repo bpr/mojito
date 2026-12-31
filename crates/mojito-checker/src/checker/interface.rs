@@ -2365,8 +2365,8 @@ mod tests {
 
     #[test]
     fn a_method_residue_names_its_function_and_joins_back_its_name_and_qualifier() {
-        let mut ctx = Context::new();
         use mojito_symbol::symbol::OV_SEP;
+        let mut ctx = Context::new();
         let (b, a) = (format!("{OV_SEP}b"), format!("{OV_SEP}a"));
         let methods = [
             ("f", Some(b.as_str())),
@@ -2400,8 +2400,7 @@ mod tests {
         };
         let implicit = |index| implicit_origin(&ctx, 0, index, OriginMutSlot::Known(index == 0));
         let held_ty = |held: &RefType| {
-            let origin = held.origin.clone();
-            RefType::get(&ctx, held.referent, origin, held.address_space.clone()).into()
+            RefType::get(&ctx, held.referent, held.origin, held.address_space.clone()).into()
         };
         let declared = over(float64, implicit(1), false);
         let method = method_function(&ctx, "S.f");

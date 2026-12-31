@@ -465,6 +465,7 @@ fn a_type_that_names_no_struct_is_judged_by_its_shape() {
 /// type of a pack, and on a value, and what decides neither way leaves it open.
 #[test]
 fn a_row_is_judged_at_the_struct_s_arguments() {
+    type Condition<'a> = Box<dyn Fn(&Context) -> Clause + 'a>;
     use ConstraintPayload as Clause;
     let passed = LangItem::RegisterPassable.linked();
     let t = || binder("Box", 0, "T");
@@ -479,7 +480,6 @@ fn a_row_is_judged_at_the_struct_s_arguments() {
     let count = |value| PayloadOperand::Value(PayloadValue::Int(value));
     let open = || Clause::Lt(of(owned_flag()), flag(true));
     let key = |ctx: &Context, clause| ConstraintKey::new(ctx, clause);
-    type Condition<'a> = Box<dyn Fn(&Context) -> Clause + 'a>;
     let cases: Vec<(Condition<'_>, [bool; 3])> = vec![
         (Box::new(|_| conforms(of(t()))), [true, false, true]),
         (

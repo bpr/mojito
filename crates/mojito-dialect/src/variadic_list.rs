@@ -344,6 +344,8 @@ fn flag(ctx: &Context, value: bool) -> ParamKey {
 
 #[cfg(test)]
 mod tests {
+    use std::fmt::Write as _;
+
     use super::*;
 
     use expect_test::expect_file;
@@ -439,7 +441,7 @@ mod tests {
             ] {
                 let generator = |collector| Some(declared(&ctx, collector));
                 let ty = variadic_collector_type(&ctx, generator, element, convention, origin);
-                rows.push_str(&format!("{convention:?}: {}\n", spelled(&ctx, ty)));
+                writeln!(rows, "{convention:?}: {}", spelled(&ctx, ty)).expect("writes");
             }
         }
         expect_file!["variadic_list/collectors.txt"].assert_eq(&rows);

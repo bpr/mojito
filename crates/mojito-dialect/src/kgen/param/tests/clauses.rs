@@ -1,6 +1,7 @@
 //! The algebra of a `where` clause.
 
 use std::convert::Infallible;
+use std::fmt::Write as _;
 
 use super::super::PayloadPackPredicate;
 use super::*;
@@ -118,12 +119,12 @@ fn clauses_are_canonical_and_mapped() {
             })
         });
         let Ok(mapped) = mapped;
-        lines.push_str(&format!("{}\n  canonical: {form}\n", shown(clause)));
+        writeln!(lines, "{}\n  canonical: {form}", shown(clause)).expect("writes");
         if let Some(message) = message {
-            lines.push_str(&format!("  condition: {} ({message})\n", shown(condition)));
+            writeln!(lines, "  condition: {} ({message})", shown(condition)).expect("writes");
         }
         if mapped != clause {
-            lines.push_str(&format!("  bound: {}\n", shown(mapped)));
+            writeln!(lines, "  bound: {}", shown(mapped)).expect("writes");
         }
     }
     expect_file!["clauses.txt"].assert_eq(&lines);

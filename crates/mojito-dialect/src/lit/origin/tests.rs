@@ -118,7 +118,9 @@ fn samples_cover_every_class() {
         .map(|origin| origin.expression(&ctx).get_attr_id().to_string())
         .collect();
     assert_eq!(classes.len(), CLASSES, "{classes:?}");
-    (samples.iter()).for_each(|sample| verify(&ctx, sample.node));
+    for sample in &samples {
+        verify(&ctx, sample.node);
+    }
 }
 
 /// Each sample, as a reference's origin at each permission, prints to a text
@@ -471,7 +473,7 @@ fn a_projection_has_its_bases_type() {
         assert_eq!(below.mutability(ctx), Some(mutability));
     }
     let cast = mut_cast(ctx, place(ctx, 1), m.clone());
-    assert_eq!(cast.mutability(ctx), Some(m.clone()));
+    assert_eq!(cast.mutability(ctx), Some(m));
     assert_eq!(origin_of(ctx, o).ty(ctx), o.ty(ctx));
     let set = binder_origin(ctx, &binder("g", 3, "s"), OriginSetType::get(ctx).into());
     assert_eq!(set.mutability(ctx), None);

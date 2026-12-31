@@ -162,7 +162,7 @@ fn a_reflection_over_a_parameter_is_open() {
     );
     let names = PayloadValue::Tuple(vec![PayloadValue::Str("x".to_string())]);
     let names = ask(ReflectionQuery::FieldNames, names);
-    assert!(names.ty(ctx) == list_type(ctx, StringType::get(ctx).into()));
+    assert_eq!(names.ty(ctx), list_type(ctx, StringType::get(ctx).into()));
 }
 
 /// Every proposition, and conformances alone.
@@ -220,7 +220,7 @@ fn type_members_are_answered() {
         ..QueryEvaluationContext::default()
     };
     let value = answered(ctx, member, Some(&context)).expect("answers");
-    assert!(value.ty(ctx) == string);
+    assert_eq!(value.ty(ctx), string);
 }
 
 #[test]

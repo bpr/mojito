@@ -302,7 +302,9 @@ pub fn signature_of(ctx: &Context, ty: TypeHandle) -> Option<GeneratorType> {
 /// `declared`, as upstream converts a generator argument.
 ///
 /// The two declare the same signature, and `found`'s result is `declared`'s,
-/// or a literal that materializes at it. The parameters of each are its own by
+/// or a literal that materializes at it. A function it yields is compared
+/// without the names and defaults of its positional arguments, which no
+/// conversion of a function compares. The parameters of each are its own by
 /// position ([`generator_type`]), so none is renamed to compare them, and no
 /// origin of a result is compared, which the check has proved.
 pub fn generator_converts(ctx: &Context, found: TypeHandle, declared: TypeHandle) -> bool {
@@ -311,10 +313,35 @@ pub fn generator_converts(ctx: &Context, found: TypeHandle, declared: TypeHandle
     let Some((found, declared)) = generator(found).zip(generator(declared)) else {
         return false;
     };
-    let result = |generator: &GeneratorType| erase_origins(ctx, generator.body);
+    let result = |generator: &GeneratorType| {
+        without_positional_names(ctx, erase_origins(ctx, generator.body))
+    };
     same_signature(ctx, &found, &declared)
         && (same_type(ctx, result(&found), result(&declared))
             || literal_materializes_to(ctx, found.body, declared.body))
+}
+
+/// `ty`, a function type, with no name or default of an argument passed by
+/// position; any other type as it is. An argument passed by keyword alone
+/// keeps its name.
+fn without_positional_names(ctx: &Context, ty: TypeHandle) -> TypeHandle {
+    if let Some(generator) = dyn_cast::<GeneratorType>(ctx, ty) {
+        let body = without_positional_names(ctx, generator.body);
+        let (inputs, params) = (generator.inputs.clone(), generator.params.clone());
+        return GeneratorType::get(ctx, inputs, body, params, generator.decls.clone()).into();
+    }
+    let Some(func) = dyn_cast::<FuncType>(ctx, ty) else {
+        return ty;
+    };
+    let mut args = func.args.clone();
+    for pog in &mut args.pogs {
+        if matches!(pog.passing, PassingKind::Pos | PassingKind::PosOrKw) {
+            pog.name.clear();
+            pog.passing = PassingKind::Pos;
+        }
+        pog.default = PogDefault::Absent;
+    }
+    FuncType::get(ctx, func.values, func.metadata.clone(), args).into()
 }
 
 /// Whether two generators declare the same parameters.

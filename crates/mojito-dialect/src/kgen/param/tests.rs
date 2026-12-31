@@ -51,70 +51,96 @@ use crate::samples::{
 };
 use crate::types::PayloadTyArg;
 
-/// Every kind of expression's name; a new [`PayloadNode`] fails to compile
-/// here until a sample covers it.
+/// A class of expression: its name in the samples, and whether a key is one.
+type NodeClass = (&'static str, fn(ParamKey, &Context) -> bool);
+
+/// Every class of expression, an application apart from the operators.
+const CLASSES: [NodeClass; 54] = [
+    ("DeclRef", ParamKey::isa::<ParamDeclRefAttr>),
+    ("IndexRef", ParamKey::isa::<ParamIndexRefAttr>),
+    ("Unsolved", ParamKey::isa::<UnknownAttr>),
+    ("Apply", |key, ctx| key.application(ctx).is_some()),
+    ("Operator", ParamKey::isa::<ParamOperatorAttr>),
+    ("Identical", ParamKey::isa::<ParamIdenticalAttr>),
+    ("Hole", ParamKey::isa::<HoleAttr>),
+    ("ParamList", ParamKey::isa::<ParamListAttr>),
+    ("ParamListSize", ParamKey::isa::<ParamListSizeAttr>),
+    ("ParamListGet", ParamKey::isa::<ParamListGetAttr>),
+    ("ParamListTabulate", ParamKey::isa::<ParamListTabulateAttr>),
+    ("ParamListConcat", ParamKey::isa::<ParamListConcatAttr>),
+    (
+        "ParamListSatisfies",
+        ParamKey::isa::<ParamListSatisfiesAttr>,
+    ),
+    ("ParamListContains", ParamKey::isa::<ParamListContainsAttr>),
+    ("ParamListIndexOf", ParamKey::isa::<ParamListIndexOfAttr>),
+    ("CastToBuiltin", ParamKey::isa::<CastToBuiltinAttr>),
+    ("CastFromBuiltin", ParamKey::isa::<CastFromBuiltinAttr>),
+    ("SIMDSplat", ParamKey::isa::<SIMDSplatAttr>),
+    ("StringSize", ParamKey::isa::<StringSizeAttr>),
+    ("StringConcat", ParamKey::isa::<StringConcatAttr>),
+    ("DTypeToUI8", ParamKey::isa::<DTypeToUI8Attr>),
+    ("DTypeFromUI8", ParamKey::isa::<DTypeFromUI8Attr>),
+    ("FloatLiteralIsa", ParamKey::isa::<FloatLiteralIsaAttr>),
+    ("Cast", ParamKey::isa::<CastAttr>),
+    ("IntLiteralConvert", ParamKey::isa::<IntLiteralConvertAttr>),
+    (
+        "FloatLiteralConvert",
+        ParamKey::isa::<FloatLiteralConvertAttr>,
+    ),
+    ("SIMDReduceAnd", ParamKey::isa::<SIMDReduceAndAttr>),
+    ("SIMDReduceOr", ParamKey::isa::<SIMDReduceOrAttr>),
+    ("VariadicToArray", ParamKey::isa::<VariadicToArrayAttr>),
+    ("IntLiteralBin", ParamKey::isa::<IntLiteralBinAttr>),
+    ("IntLiteralCmp", ParamKey::isa::<IntLiteralCmpAttr>),
+    ("FloatLiteralBin", ParamKey::isa::<FloatLiteralBinAttr>),
+    ("FloatLiteralCmp", ParamKey::isa::<FloatLiteralCmpAttr>),
+    ("IntToFloatLiteral", ParamKey::isa::<IntToFloatLiteralAttr>),
+    ("FloatToIntLiteral", ParamKey::isa::<FloatToIntLiteralAttr>),
+    ("SIMDNeg", ParamKey::isa::<SIMDNegAttr>),
+    ("SIMDSub", ParamKey::isa::<SIMDSubAttr>),
+    ("StoreToMem", ParamKey::isa::<StoreToMemAttr>),
+    ("TypeParam", ParamKey::isa::<TypeParamAttr>),
+    ("BindParams", ParamKey::isa::<BindParamsAttr>),
+    ("GetWitness", ParamKey::isa::<GetWitnessAttr>),
+    (
+        "TypeConformsToTrait",
+        ParamKey::isa::<TypeConformsToTraitAttr>,
+    ),
+    ("IsStructType", ParamKey::isa::<IsStructTypeAttr>),
+    ("StructFieldNames", ParamKey::isa::<StructFieldNamesAttr>),
+    ("StructFieldTypes", ParamKey::isa::<StructFieldTypesAttr>),
+    (
+        "StructFieldIndexByName",
+        ParamKey::isa::<StructFieldIndexByNameAttr>,
+    ),
+    (
+        "StructFieldTypeByName",
+        ParamKey::isa::<StructFieldTypeByNameAttr>,
+    ),
+    ("GetTypeName", ParamKey::isa::<GetTypeNameAttr>),
+    ("GetBaseTypeName", ParamKey::isa::<GetBaseTypeNameAttr>),
+    ("LITStruct", ParamKey::isa::<LITStructAttr>),
+    ("StructExtract", ParamKey::isa::<StructExtractAttr>),
+    ("TypeIsTrivial", ParamKey::isa::<TypeIsTrivialAttr>),
+    (
+        "UnqualifiedTypeName",
+        ParamKey::isa::<UnqualifiedTypeNameAttr>,
+    ),
+    ("Origin", ParamKey::is_origin),
+];
+
+/// The kind of expression `key` is, by name; a new [`PayloadNode`] fails to
+/// compile here until a sample covers it.
 fn node_name(ctx: &Context, key: ParamKey) -> &'static str {
-    let Some(node) = key.node(ctx) else {
-        return match () {
-            () if key.isa::<ParamDeclRefAttr>(ctx) => "DeclRef",
-            () if key.isa::<ParamIndexRefAttr>(ctx) => "IndexRef",
-            () if key.isa::<UnknownAttr>(ctx) => "Unsolved",
-            () if key.application(ctx).is_some() => "Apply",
-            () if key.isa::<ParamOperatorAttr>(ctx) => "Operator",
-            () if key.isa::<ParamIdenticalAttr>(ctx) => "Identical",
-            () if key.isa::<HoleAttr>(ctx) => "Hole",
-            () if key.isa::<ParamListAttr>(ctx) => "ParamList",
-            () if key.isa::<ParamListSizeAttr>(ctx) => "ParamListSize",
-            () if key.isa::<ParamListGetAttr>(ctx) => "ParamListGet",
-            () if key.isa::<ParamListTabulateAttr>(ctx) => "ParamListTabulate",
-            () if key.isa::<ParamListConcatAttr>(ctx) => "ParamListConcat",
-            () if key.isa::<ParamListSatisfiesAttr>(ctx) => "ParamListSatisfies",
-            () if key.isa::<ParamListContainsAttr>(ctx) => "ParamListContains",
-            () if key.isa::<ParamListIndexOfAttr>(ctx) => "ParamListIndexOf",
-            () if key.isa::<CastToBuiltinAttr>(ctx) => "CastToBuiltin",
-            () if key.isa::<CastFromBuiltinAttr>(ctx) => "CastFromBuiltin",
-            () if key.isa::<SIMDSplatAttr>(ctx) => "SIMDSplat",
-            () if key.isa::<StringSizeAttr>(ctx) => "StringSize",
-            () if key.isa::<StringConcatAttr>(ctx) => "StringConcat",
-            () if key.isa::<DTypeToUI8Attr>(ctx) => "DTypeToUI8",
-            () if key.isa::<DTypeFromUI8Attr>(ctx) => "DTypeFromUI8",
-            () if key.isa::<FloatLiteralIsaAttr>(ctx) => "FloatLiteralIsa",
-            () if key.isa::<CastAttr>(ctx) => "Cast",
-            () if key.isa::<IntLiteralConvertAttr>(ctx) => "IntLiteralConvert",
-            () if key.isa::<FloatLiteralConvertAttr>(ctx) => "FloatLiteralConvert",
-            () if key.isa::<SIMDReduceAndAttr>(ctx) => "SIMDReduceAnd",
-            () if key.isa::<SIMDReduceOrAttr>(ctx) => "SIMDReduceOr",
-            () if key.isa::<VariadicToArrayAttr>(ctx) => "VariadicToArray",
-            () if key.isa::<IntLiteralBinAttr>(ctx) => "IntLiteralBin",
-            () if key.isa::<IntLiteralCmpAttr>(ctx) => "IntLiteralCmp",
-            () if key.isa::<FloatLiteralBinAttr>(ctx) => "FloatLiteralBin",
-            () if key.isa::<FloatLiteralCmpAttr>(ctx) => "FloatLiteralCmp",
-            () if key.isa::<IntToFloatLiteralAttr>(ctx) => "IntToFloatLiteral",
-            () if key.isa::<FloatToIntLiteralAttr>(ctx) => "FloatToIntLiteral",
-            () if key.isa::<SIMDNegAttr>(ctx) => "SIMDNeg",
-            () if key.isa::<SIMDSubAttr>(ctx) => "SIMDSub",
-            () if key.isa::<StoreToMemAttr>(ctx) => "StoreToMem",
-            () if key.isa::<TypeParamAttr>(ctx) => "TypeParam",
-            () if key.isa::<BindParamsAttr>(ctx) => "BindParams",
-            () if key.isa::<GetWitnessAttr>(ctx) => "GetWitness",
-            () if key.isa::<TypeConformsToTraitAttr>(ctx) => "TypeConformsToTrait",
-            () if key.isa::<IsStructTypeAttr>(ctx) => "IsStructType",
-            () if key.isa::<StructFieldNamesAttr>(ctx) => "StructFieldNames",
-            () if key.isa::<StructFieldTypesAttr>(ctx) => "StructFieldTypes",
-            () if key.isa::<StructFieldIndexByNameAttr>(ctx) => "StructFieldIndexByName",
-            () if key.isa::<StructFieldTypeByNameAttr>(ctx) => "StructFieldTypeByName",
-            () if key.isa::<GetTypeNameAttr>(ctx) => "GetTypeName",
-            () if key.isa::<GetBaseTypeNameAttr>(ctx) => "GetBaseTypeName",
-            () if key.isa::<LITStructAttr>(ctx) => "LITStruct",
-            () if key.isa::<StructExtractAttr>(ctx) => "StructExtract",
-            () if key.isa::<TypeIsTrivialAttr>(ctx) => "TypeIsTrivial",
-            () if key.isa::<UnqualifiedTypeNameAttr>(ctx) => "UnqualifiedTypeName",
-            () if key.is_origin(ctx) => "Origin",
-            () => panic!("no sample names the class of {key:?}"),
-        };
-    };
-    match node {
-        PayloadNode::Constant(_) => "Constant",
+    match key.node(ctx) {
+        Some(PayloadNode::Constant(_)) => "Constant",
+        None => (CLASSES.iter())
+            .find(|(_, is_class)| is_class(key, ctx))
+            .map_or_else(
+                || panic!("no sample names the class of {key:?}"),
+                |(name, _)| *name,
+            ),
     }
 }
 

@@ -139,6 +139,13 @@ fixture assets/ok/int_literal_bool_lane.mojo
 fixture assets/ok/pack_spread_into_writer_write.mojo
 fixture assets/ok/print_library_keywords.mojo
 
+# Gate failures (2026-12-30 run)
+fixture assets/ok/generator_type_over_function.mojo
+fixture assets/ok/origin_parameter_in_function_type.mojo
+fixture assets/type_error/ref_clause_mutable_implicit_origin.mojo
+test checker_test callable_type_bounds_reject_structural_generic_overloaded_and_stronger_effects
+test checker_test generic_call_sites_record_their_resolved_instantiations
+
 # Compile-time strings and parameters
 fixture assets/ok/comptime_string_value.mojo
 fixture assets/ok/comptime_string_annotated_constant.mojo

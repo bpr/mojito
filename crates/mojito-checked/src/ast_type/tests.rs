@@ -348,11 +348,8 @@ fn equality_tells_the_samples_apart() {
         let asked = |rule: fn(AstType, &Context, AstType) -> bool| {
             samples::positions(samples.iter().map(|right| rule(left.ty, &ctx, right.ty)))
         };
-        assert_eq!(
-            asked(|left, ctx, right| left.is_equal_canon(ctx, right)),
-            format!(" {at}")
-        );
-        let template = asked(|left, ctx, right| left.is_same_template(ctx, right));
+        assert_eq!(asked(AstType::is_equal_canon), format!(" {at}"));
+        let template = asked(AstType::is_same_template);
         let parts = asked(|left, ctx, right| left.matching_pointer_parts(ctx, right).is_some());
         writeln!(
             text,

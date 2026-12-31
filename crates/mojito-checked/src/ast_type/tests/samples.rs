@@ -132,7 +132,7 @@ pub fn referent(ctx: &Context, origin: ParamKey, mutability: OriginMutSlot) -> R
 /// The `!lit.ref` `held` is.
 pub fn reference(ctx: &Context, held: &RefType) -> AstType {
     let space = held.address_space.clone();
-    AstType(RefType::get(ctx, held.referent, held.origin.clone(), space).into())
+    AstType(RefType::get(ctx, held.referent, held.origin, space).into())
 }
 
 /// `def(x0: P0, …) raises error`.

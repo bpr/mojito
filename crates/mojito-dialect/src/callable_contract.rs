@@ -40,6 +40,29 @@ pub fn applied_callable_contract(
     instantiate_generic_callable_contract(ctx, contract, arguments).ok()
 }
 
+/// `arguments`, one for each parameter `generator` declares, bound to them by
+/// identity.
+///
+/// A parameter an argument leaves open, or gives no value, stays unbound.
+///
+/// # Errors
+///
+/// Why an argument binds no parameter of its kind.
+pub fn argument_bindings(
+    ctx: &Context,
+    generator: &GeneratorType,
+    arguments: &[PayloadTyArg],
+) -> Result<ParameterEvaluator<'static>, String> {
+    let declared = DeclaredParams::new(ctx, generator);
+    let mut evaluator = ParameterEvaluator::new();
+    for (param, argument) in declared.params().iter().zip(arguments) {
+        if !param.leaves_open(ctx, argument) {
+            bind(ctx, param, argument, &mut evaluator)?;
+        }
+    }
+    Ok(evaluator)
+}
+
 /// The function type the generic `contract` is at `arguments`, one for each
 /// parameter it declares.
 ///

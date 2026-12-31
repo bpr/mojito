@@ -329,7 +329,8 @@ pub fn length_of(ctx: &Context, count: ParamKey) -> ParamKey {
     let field = struct_value::field(ctx, count, MLIR_VALUE_FIELD, scalar).expect("a storage read");
     let index = CastToBuiltinAttr::get(ctx, field).expect("an index");
     let length = named_types::simd_length(ctx);
-    let spelling = struct_value::apply(ctx, "SIMDLength.__init__", vec![count], length);
+    let constructor = format!("{}.__init__", LangItem::SimdLength.name());
+    let spelling = struct_value::apply(ctx, &constructor, vec![count], length);
     let fields = [PayloadField {
         name: MLIR_VALUE_FIELD.to_string(),
         value: index,

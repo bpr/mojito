@@ -30,7 +30,7 @@ landing, filing, or moving an entry edits that entry alone. The **Model:**
 bullet is an estimate, not a sort key. An entry marked *(standing)* is
 guidance kept in view, never scheduled.
 
-Next free ID: **R3836**.
+Next free ID: **R3838**.
 
 ## Ordered Work
 
@@ -216,6 +216,24 @@ the `pmir` track, staged in
     behind in the pass that should remove it. Keep the declared members,
     which follow upstream.
   - The growth is accepted in `benchmarks/instantiation.tsv` (2026-11-14).
+  - Depends on nothing.
+  - Model: Opus, Not Planned.
+
+- [ ] **R3837 Concrete instructions grew 0.25% while origins and parameters
+  became typed attributes**
+
+  `benchmarks/instantiation.tsv` grew by 12454 instructions (4959067 to 4971521)
+  over the 2174 fixtures it shares with its last refresh, and 61 functions.
+  - Range: `0dc99c07a` (2026-12-29) to `1284751e6` (2026-12-30).
+  - 8699 of them come from fixtures with no new function, two to ten each, so a
+    few library bodies every program instantiates grew.
+  - `tuple_display_collector_call` (+1174) and `generic_struct_instance_dispatch`
+    (+588) gained four functions each. The first suspect is R3817, which gives a
+    positional collector's elements an origin parameter of the callee's own, so
+    calls that shared an instance may no longer do so.
+  - Start by comparing the functions `mojito run --timings` counts for those two
+    before and after `cdc3f6e9e`.
+  - Found by the gate run of 2026-12-30, and accepted into the baseline.
   - Depends on nothing.
   - Model: Opus, Not Planned.
 
@@ -8268,6 +8286,20 @@ Within the track, an entry Mojito runs to a wrong result, or accepts where the p
   - Depends on nothing.
   - Model: Opus, Planned.
 
+- [ ] **R3836 A generator that yields a function that does not raise is not
+  taken where one that raises is declared**
+
+  `take[Always]()` over `def take[G: __generator_type[k: Int] def(Int) raises
+  thin -> Int]()` and `comptime Always[k: Int] = inc` is rejected with "'G' has …
+  type, but value has type …", where the pin prints `took`.
+  - `generator_converts` (`kgen/param/generator.rs`) compares the two functions'
+    effects, where a plain function value already converts to a raising type.
+  - The symbol the converted generator holds must then be typed as raising, so a
+    call through it has its error slot.
+  - Found while fixing the gate run of 2026-12-30.
+  - Depends on R3744, which calls what such a generator yields.
+  - Model: Opus, Not Planned.
+
 - [ ] **R2148 A generic function is no compile-time value of a parametric
   function type**
 
@@ -13703,23 +13735,6 @@ deliberately not on this list; they are in [`docs/non-goals.md`](non-goals.md).
   - Probe: the result of `assets/ok/call_result_pointer_field_read.mojo`'s
     functions holds no unbound origin.
   - Found while landing R3824 (2026-12-30).
-  - Depends on nothing.
-  - Model: Opus, Planned.
-
-- [ ] **R3831 A `def` argument typed over an origin of undecided mutability does not
-  match its parameter**
-
-  `forwarding(Pointer(to=x), get[origin_of(x)])`, over `def forwarding[k: Bool, //,
-  w: Origin[mut=k]](p: Pointer[Int, w], f: def(Pointer[Int, w]) thin -> Int)`, is
-  refused by a build with debug assertions: "passes a def(Pointer[Int, origin@379])
-  thin -> Int as argument #1, declared def(Pointer[Int, w]) thin -> Int". A release
-  build runs it.
-  - `kgen.call`'s verifier compares the argument's type with the parameter's before
-    the call's own `k` and `w` are in it.
-  - With `w: MutOrigin` in place of `k` and `w`, it runs.
-  - Probe: `assets/ok/origin_parameter_in_function_type.mojo` fails so, at
-    `forwarding`.
-  - Found while landing R3825 (2026-12-30).
   - Depends on nothing.
   - Model: Opus, Planned.
 

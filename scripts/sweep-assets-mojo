@@ -120,7 +120,7 @@ fi
 
 if ((${#folders[@]} == 0)); then
     if [[ -n "$extensions" ]]; then
-        folders=(assets/extensions/ok assets/extensions/ownership_ok assets/extensions/origin_ok)
+        folders=(assets/extensions/ok assets/extensions/ownership_ok)
     elif [[ -n "$benchmarks" ]]; then
         folders=(benchmarks/compile)
     elif [[ -n "$errors" ]]; then

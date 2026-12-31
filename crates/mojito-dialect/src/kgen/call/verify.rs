@@ -49,7 +49,9 @@ use crate::call_contract::{
     callable_bound_requirement, contract_permits_mutability, contract_permits_origin,
     declared_binders, owned_convention, reference_contracts,
 };
-use crate::callable_contract::{inflated_bound_contract, instantiate_generic_callable_contract};
+use crate::callable_contract::{
+    argument_bindings, inflated_bound_contract, instantiate_generic_callable_contract,
+};
 use crate::declaration::TraitDeclaration;
 use crate::hlcf::interfaces::op_name;
 use crate::kgen::decl::{RECEIVER, function_parts};
@@ -109,7 +111,7 @@ pub(super) fn verify_call(
         &signed.operands,
         operands,
         spread,
-        SignedTypes::of(&signed.operands, &signed.results),
+        signed.types_at(ctx, &callee.arguments),
         signed.results.returns_reference,
     )
 }
@@ -806,6 +808,17 @@ impl<'a> SignedCallee<'a> {
             operands,
             results,
         })
+    }
+
+    /// The types of the callee's signature at the call's compile-time
+    /// `arguments`, as upstream's `verifyCallOp` reads the specialized
+    /// signature. One an argument leaves open stays over the parameter.
+    fn types_at(&self, ctx: &Context, arguments: &[PayloadTyArg]) -> SignedTypes {
+        let declared = SignedTypes::of(&self.operands, &self.results);
+        argument_bindings(ctx, &self.generator, arguments)
+            .ok()
+            .and_then(|bound| declared.try_map(|ty| bound.rebound_type(ctx, ty).ok()))
+            .unwrap_or(declared)
     }
 }
 

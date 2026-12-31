@@ -412,7 +412,7 @@ fn a_type_member_names_the_last_trait_by_module_then_name() {
     let main = d.write("main.mojo", &source("A"));
     assert_eq!(run(&main).unwrap(), "4\n");
     let main = d.write("main.mojo", &source("Z"));
-    let error = run(&main).unwrap_err().to_string();
+    let error = run(&main).unwrap_err();
     assert!(
         error.contains("expected Buf[T.K], found Buf[T.K]"),
         "{error}"

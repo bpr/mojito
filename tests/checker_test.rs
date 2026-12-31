@@ -1681,28 +1681,21 @@ fn generic_call_sites_record_their_resolved_instantiations() {
         "def pick[T: Movable](var x: T) -> T:\n    return x^\n\ndef main():\n    var a = pick[Int](1)\n    var b = pick(\"s\")\n",
     )
     .expect("check");
-    let checked = program.checked();
-    let picks: Vec<String> = checked
+    let (ctx, checked) = (program.context(), program.checked());
+    let mut picks: Vec<String> = checked
         .expressions()
         .iter()
         .filter(|node| matches!(&node.op, mojito::checked::CheckedOp::Call { name, .. } if name == "pick"))
         .filter_map(|node| {
             let arguments = node.op.callee()?.instantiated_args.as_ref()?;
-            Some(format!("{arguments:?}"))
+            let [PayloadTyArg::Ty(argument)] = arguments.as_slice() else {
+                panic!("one type argument, got {arguments:?}");
+            };
+            Some(spelled(ctx, AstType(*argument)))
         })
         .collect();
-    assert_eq!(picks.len(), 2, "got {picks:?}");
-    // `Int` is the library's `SIMD[DType.int, 1]`.
-    assert!(
-        picks
-            .iter()
-            .any(|arguments| arguments.contains("DType.int")),
-        "got {picks:?}"
-    );
-    assert!(
-        picks.iter().any(|arguments| arguments.contains("String")),
-        "got {picks:?}"
-    );
+    picks.sort();
+    assert_eq!(picks, ["Int", "String"]);
 }
 
 #[test]
@@ -5830,6 +5823,31 @@ fn an_inline_parametric_function_type_scopes_its_own_binders() {
 }
 
 #[test]
+fn a_generator_yields_a_function_whatever_names_its_arguments() {
+    let program = |function: &str| {
+        format!(
+            "{function}\n    return 1\n\ncomptime Always[k: Int] = f\n\ndef take[G: __generator_type[k: Int] def(Int) thin -> Int]():\n    pass\n\ndef main():\n    take[Always]()\n"
+        )
+    };
+    for function in [
+        "def f(x: Int) -> Int:",
+        "def f(x: Int, /) -> Int:",
+        "def f(x: Int = 3) -> Int:",
+    ] {
+        ok_std(&program(function));
+    }
+    // An argument passed by keyword alone, or by reference, is another
+    // contract.
+    for function in ["def f(*, x: Int) -> Int:", "def f(mut x: Int) -> Int:"] {
+        let error = err_std(&program(function));
+        assert!(
+            matches!(&error, TypeError::ParamValueType { param, .. } if param == "G"),
+            "{function}: {error}"
+        );
+    }
+}
+
+#[test]
 fn a_generator_types_own_list_scopes_its_result() {
     ok_std(
         "def count[G: __generator_type[T: Copyable] List[T]]() -> Int:\n    return 0\n\ndef main():\n    pass\n",
@@ -5934,7 +5952,11 @@ fn callable_type_bounds_reject_structural_generic_overloaded_and_stronger_effect
     let overloaded = err_std(
         "def choose(value: Int) -> Int:\n    return value\n\ndef choose(value: StringLiteral) -> Int:\n    return 0\n\ndef apply[F: def(Int) -> Int](callback: F) -> Int:\n    return callback(1)\n\ndef main():\n    print(apply(choose))\n",
     );
-    assert!(matches!(overloaded, TypeError::TraitNotSatisfied { .. }));
+    let overloaded = overloaded.to_string();
+    assert!(
+        overloaded.contains("cannot form a reference to overloaded declaration of 'choose'"),
+        "{overloaded}"
+    );
 }
 
 #[test]
@@ -6320,12 +6342,16 @@ fn returned_reference_origin_must_be_the_declared_one() {
 
 #[test]
 fn immutable_returned_reference_cannot_escalate_to_mutable() {
-    assert!(matches!(
-        check_source(
-            "def borrow[origin: Origin[mut=False]](ref[origin] value: Int) -> ref[origin] Int:\n    return value\n\ndef alter[origin: Origin[mut=True]](ref[origin] value: Int):\n    value = 2\n\ndef main():\n    var value = 1\n    ref alias = borrow(value)\n    alter(alias)\n"
-        ),
-        Err(TypeError::ImmutableBinding(_))
-    ));
+    let error = check_source(
+        "def borrow[origin: Origin[mut=False]](ref[origin] value: Int) -> ref[origin] Int:\n    return value\n\ndef alter[origin: Origin[mut=True]](ref[origin] value: Int):\n    value = 2\n\ndef main():\n    var value = 1\n    ref alias = borrow(value)\n    alter(alias)\n",
+    )
+    .expect_err("an immutable reference");
+    assert!(
+        matches!(&error, TypeError::BadCall { func, reason }
+            if func == "alter"
+                && reason.contains("operand mutability 'False' doesn't match expected mutability 'True'")),
+        "{error}"
+    );
 }
 
 #[test]

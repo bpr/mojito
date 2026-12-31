@@ -64,10 +64,17 @@ type Fold = Result<ParamKey, ParamError>;
 /// and the class's `get`.
 type Operation = (&'static str, fn(&Context, ParamKey) -> Fold);
 
+/// An operation over two operands, as [`Operation`] is over one.
+type BinaryOperation = (&'static str, fn(&Context, ParamKey, ParamKey) -> Fold);
+
+/// An operation over a type and a value, in either order.
+type LiteralConvert = fn(&Context, TypeHandle, ParamKey) -> Fold;
+type ValueConvert = fn(&Context, ParamKey, TypeHandle) -> Fold;
+
 const TO_BUILTIN: Operation = ("cast_to_builtin", CastToBuiltinAttr::get);
 const FROM_BUILTIN: Operation = ("cast_from_builtin", CastFromBuiltinAttr::get);
 const NEGATION: Operation = ("simd_neg", SIMDNegAttr::get);
-const DIFFERENCE: (&str, fn(&Context, ParamKey, ParamKey) -> Fold) = ("simd_sub", SIMDSubAttr::get);
+const DIFFERENCE: BinaryOperation = ("simd_sub", SIMDSubAttr::get);
 const REDUCTIONS: [Operation; 2] = [
     ("simd_reduce_and", SIMDReduceAndAttr::get),
     ("simd_reduce_or", SIMDReduceOrAttr::get),
@@ -392,8 +399,8 @@ fn boolean_operators() {
     let c = param(ctx, 1, "c", named_types::bool(ctx));
     let not = boolean::not(ctx, b).expect("negates");
     let both = op(ctx, ParamOp::BoolAnd, &[b, c]);
-    let truth = [true, false].map(|value| held(ctx, PayloadValue::Bool(value)));
-    let bools = [b, not, both, truth[0], truth[1]];
+    let [yes, no] = [true, false].map(|value| held(ctx, PayloadValue::Bool(value)));
+    let bools = [b, not, both, yes, no];
     table.operators("Bool", &ops, &bools);
     table.classes(&[TO_BUILTIN], &bools);
     let scalar = storage(ctx, Dtype::Bool, 1);
@@ -408,11 +415,11 @@ fn boolean_operators() {
     let n = param(ctx, 4, "n", named_types::int(ctx));
     let ty = param(ctx, 5, "T", TypeType::get(ctx).into());
     let copyable = param(ctx, 6, "C", traits(ctx, &["Copyable"]));
-    for condition in [b, truth[0], truth[1], n] {
+    for condition in [b, yes, no, n] {
         for (left, right) in [
             (b, c),
             (c, c),
-            (truth[0], truth[1]),
+            (yes, no),
             (n, int(ctx, 3)),
             (n, b),
             (ty, copyable),
@@ -423,7 +430,7 @@ fn boolean_operators() {
     }
     table.section("short-circuit");
     let below = infix(ctx, InfixOp::Lt, n, int(ctx, 2));
-    for (left, right) in [(b, c), (below, b), (truth[0], c), (truth[1], c), (n, b)] {
+    for (left, right) in [(b, c), (below, b), (yes, c), (no, c), (n, b)] {
         for (and, word) in [(true, "and"), (false, "or")] {
             let what = format!("{} {word} {}", source(ctx, left), source(ctx, right));
             table.line(&what, &boolean::short_circuit(ctx, and, left, right));
@@ -635,11 +642,10 @@ fn literal_conversions() {
         param(ctx, 1, "f", FloatLiteralType::get(ctx).into()),
         held(ctx, PayloadValue::PopFloatLiteral("5/2".to_string())),
     ];
-    type Convert = fn(&Context, TypeHandle, ParamKey) -> Fold;
     for (name, get, literals) in [
         (
             "int_literal_convert",
-            IntLiteralConvertAttr::get as Convert,
+            IntLiteralConvertAttr::get as LiteralConvert,
             &ints[..],
         ),
         (
@@ -874,9 +880,8 @@ fn casts_and_rebinds() {
         storage(ctx, Dtype::Float32, 1),
     );
     let n = param(ctx, 1, "n", named_types::int(ctx));
-    type Convert = fn(&Context, ParamKey, TypeHandle) -> Fold;
     for (name, get) in [
-        ("simd_splat", SIMDSplatAttr::get as Convert),
+        ("simd_splat", SIMDSplatAttr::get as ValueConvert),
         ("cast", CastAttr::get),
     ] {
         table.section(name);
