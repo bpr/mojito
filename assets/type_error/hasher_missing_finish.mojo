@@ -3,7 +3,7 @@
 # `update`, and `finish`; omitting `finish` is a conformance error.
 from std.hash import Hasher
 
-struct BrokenHasher(Hasher):
+struct BrokenHasher(Defaultable, Hasher):
     var state: UInt64
 
     def __init__(out self):

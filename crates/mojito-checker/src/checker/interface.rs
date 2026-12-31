@@ -897,7 +897,7 @@ impl<'c> Checker<'c> {
             collector_names
         );
         export_map!(
-            super::explicit_destroy_types(self),
+            self.explicit_destroy_types,
             builtin.structs,
             Table::ExplicitDestroy,
             explicit_destroy

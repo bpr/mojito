@@ -507,6 +507,7 @@ impl Checker<'_> {
                             (name, index),
                             method,
                         )?;
+                        self.settle_lifted_applications();
                     }
                     continue;
                 };
@@ -590,7 +591,9 @@ impl Checker<'_> {
                 self.emitter
                     .get_mut()
                     .enter_wrapper_body(*position, &wrapper.body);
-                self.check_default_wrapper(self_ty, wrapper, index)
+                self.check_default_wrapper(self_ty, wrapper, index)?;
+                self.settle_lifted_applications();
+                Ok(())
             });
             self.exit_struct_scope(saved);
             checked?;

@@ -287,7 +287,7 @@ impl Checker<'_> {
         // top-level struct registers its shell (name and parameters), then
         // every trait, then every struct's field/associated types, then every
         // struct's method signatures, then every module function — all before
-        // the source-order walk below checks conformance and bodies. A struct field or method
+        // the source-order walk below checks bodies. A struct field or method
         // signature may therefore reference a struct declared later in its
         // module (an iterator holding `ref[o] List[T]` above `List` itself).
         // Each shell and alias here is a declaration item: a struct, alias,
@@ -379,10 +379,12 @@ impl Checker<'_> {
         self.settle_pending_declarations(stmts);
         self.declare_module_functions(stmts);
         drop(phase);
-        let phase = timing::span("bodies");
-        let result = self.check_module_block(stmts);
+        let phase = timing::span("declarations.conformances");
+        let conformances = self.settle_conformances(stmts);
         drop(phase);
-        result
+        let _phase = timing::span("bodies");
+        self.check_module_block(stmts)?;
+        conformances
     }
 
     /// Check the module's statements in source order, each the module's
@@ -433,6 +435,7 @@ impl Checker<'_> {
             // top-level `break`.
             self.emitter.get_mut().enter_root(stmt);
             self.check_block(std::slice::from_ref(stmt), None, false)?;
+            self.settle_lifted_applications();
         }
         self.check_trait_members(stmts)?;
         self.check_default_wrappers(stmts)
@@ -1945,7 +1948,10 @@ impl Checker<'_> {
                     enum_cases: enum_cases.as_deref(),
                 };
                 if self.predeclared_structs.remove(name) {
-                    self.check_struct_completion(&declaration)
+                    if let Some(refusal) = self.refused_structs.remove(name) {
+                        return Err(refusal);
+                    }
+                    self.check_struct_bodies(&declaration)
                 } else {
                     self.check_struct(&declaration)
                 }

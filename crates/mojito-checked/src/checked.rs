@@ -5835,6 +5835,53 @@ pub struct ConformanceFacts {
     pub witness_tables: HashMap<String, Vec<mojito_dialect::declaration::WitnessTable>>,
 }
 
+impl ConformanceFacts {
+    /// State `facts` of the program's own struct `name`. A member table with
+    /// no member has no entry.
+    pub fn state(&mut self, name: &str, facts: StructFacts) {
+        fn listed<V>(table: &mut HashMap<String, Vec<V>>, name: &str, members: Vec<V>) {
+            if !members.is_empty() {
+                table.insert(name.to_string(), members);
+            }
+        }
+        self.structs.insert(name.to_string(), facts.lifecycle);
+        self.declared.insert(name.to_string(), facts.declared);
+        listed(&mut self.associated, name, facts.associated);
+        listed(
+            &mut self.parameterized_associated,
+            name,
+            facts.parameterized_associated,
+        );
+        listed(&mut self.associated_values, name, facts.associated_values);
+        listed(
+            &mut self.parameterized_values,
+            name,
+            facts.parameterized_values,
+        );
+        listed(&mut self.witness_tables, name, facts.witness_tables);
+        if let Some(conventions) = facts.fieldwise_conventions {
+            self.fieldwise_conventions
+                .insert(name.to_string(), conventions);
+        }
+    }
+}
+
+/// What the check states of one struct once it is declared: its rows of
+/// [`ConformanceFacts`].
+#[derive(Debug, Clone)]
+pub struct StructFacts {
+    /// Its row of [`ConformanceFacts::structs`].
+    pub lifecycle: Vec<StructConformance>,
+    pub declared: Vec<StructConformance>,
+    pub associated: Vec<(String, AstType)>,
+    pub parameterized_associated: Vec<PayloadAssociatedType>,
+    pub associated_values: Vec<(String, TableParam)>,
+    pub parameterized_values: Vec<PayloadAssociatedValue>,
+    /// `None` for a struct without `@fieldwise_init`.
+    pub fieldwise_conventions: Option<Vec<Option<ArgConvention>>>,
+    pub witness_tables: Vec<mojito_dialect::declaration::WitnessTable>,
+}
+
 /// The declaration-owned location of a source annotation. Unlike the
 /// annotation expression itself, this identity preserves the scope in which syntax such as a
 /// bare `T` was resolved.

@@ -83,19 +83,15 @@ impl HandoffStores {
 }
 
 impl Checker<'_> {
-    /// Move the check's facts into the checked handoff, with
-    /// `explicit_destroy_types` as the destruction facts the check
-    /// established and `conformances` as the conformance facts later phases
-    /// decide a `where` clause from.
-    pub(crate) fn into_handoff(
-        self,
-        explicit_destroy_types: HashMap<String, ExplicitDestroyInfo>,
-        conformances: ConformanceFacts,
-    ) -> HandoffStores {
-        self.record_lifted_applications();
+    /// Move the check's facts into the checked handoff.
+    pub(crate) fn into_handoff(self) -> HandoffStores {
+        debug_assert!(
+            (self.lifted_expressions.borrow().keys())
+                .all(|lifted| !self.emitter.borrow().holds(lifted)),
+            "a body's lifted applications are recorded when its check ends"
+        );
         HandoffStores {
             desugars: self.statement_desugars.take().into_inner(),
-            explicit_destroy_types,
             struct_destructors: self
                 .structs
                 .own()
@@ -116,7 +112,6 @@ impl Checker<'_> {
                 .iter()
                 .map(|(name, info)| (name.clone(), info.module.clone()))
                 .collect(),
-            conformances,
             overloads: Arc::clone(&self.overload_sets),
             constants: Arc::clone(&self.program_constants),
             emitter: self.emitter.take(),
@@ -126,6 +121,8 @@ impl Checker<'_> {
             default_wrappers: self.checked_default_wrappers(),
             trait_members: self.checked_trait_members(),
             declaration_symbols: self.declaration_symbols.take(),
+            explicit_destroy_types: self.explicit_destroy_types,
+            conformances: self.conformances,
         }
     }
 }

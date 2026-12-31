@@ -4253,7 +4253,7 @@ impl Checker<'_> {
         Some(read)
     }
 
-    /// Record on each expression the executable check lifted the
+    /// Record on each expression the body just checked lifted the
     /// application it denotes (`NodeFacts::lifted_application`), which the
     /// seal makes the outermost parameter constant over the expression's
     /// own op and implicit operations, as upstream's `kgen.param.constant`
@@ -4265,27 +4265,30 @@ impl Checker<'_> {
     /// constant names it, and so does an application of another type, the
     /// value of an implicit operation over the constant (a truthiness
     /// test's `Bool`).
-    pub(super) fn record_lifted_applications(&self) {
-        // A lifted application no node holds was built inside an
-        // enclosing application, whose attribute already folds it.
-        for (span, application) in self
-            .lifted_expressions
-            .borrow()
-            .iter()
-            .filter(|(span, _)| self.emitter.borrow().holds(span))
-        {
-            let constant = self
-                .fact(span, |facts| facts.param_constant().map(|(value, _)| value))
-                .is_some_and(|value| {
-                    let types = [value.key(), *application].map(|key| key.ty(self.ctx));
-                    same_type(self.ctx, types[0], types[1])
-                        && !names_module_constant(self.ctx, *application)
-                });
-            if !constant {
-                self.record_at(span.clone()).lifted_application =
-                    Some(Box::new((*application).into()));
-            }
-        }
+    ///
+    /// An application no node holds stays: its expression's statement is
+    /// checked later (a module constant bound ahead of it), or it was built
+    /// inside an enclosing application, whose attribute already folds it.
+    pub(super) fn settle_lifted_applications(&self) {
+        self.lifted_expressions
+            .borrow_mut()
+            .retain(|span, application| {
+                if !self.emitter.borrow().holds(span) {
+                    return true;
+                }
+                let constant = self
+                    .fact(span, |facts| facts.param_constant().map(|(value, _)| value))
+                    .is_some_and(|value| {
+                        let types = [value.key(), *application].map(|key| key.ty(self.ctx));
+                        same_type(self.ctx, types[0], types[1])
+                            && !names_module_constant(self.ctx, *application)
+                    });
+                if !constant {
+                    self.record_at(span.clone()).lifted_application =
+                        Some(Box::new((*application).into()));
+                }
+                false
+            });
     }
 
     /// Whether `element` is a nominal `Tuple`, or a non-generic fieldwise

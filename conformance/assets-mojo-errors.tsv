@@ -33,7 +33,7 @@
 #
 # Lifting a mask moves a row to another family rather than closing it: the pin
 # reports one complaint at a time.
-# swept-count	1657
+# swept-count	1658
 assets/type_error/abandoned_default_argument_archetype.mojo	compile-reject	agree	error: '(expression temporary)' abandoned without being explicitly destroyed: unhandled explicitly destroyed type 'Scaler'
 assets/type_error/abandoned_default_argument_struct.mojo	compile-reject	agree	error: '(expression temporary)' abandoned without being explicitly destroyed: type 'Res' does not conform to 'Deinitable' and must be explicitly destroyed
 assets/type_error/address_space_unknown_leading_dot.mojo	compile-reject	agree	error: function instantiation failed
@@ -564,6 +564,7 @@ assets/type_error/bare_parametric_comptime_annotation.mojo	compile-reject	agree	
 assets/type_error/bare_parametric_named_result.mojo	compile-reject	agree	error: 'W[_]' is not concrete, use '[]' to bind missing parameters
 assets/type_error/bare_parametric_result.mojo	compile-reject	agree	error: 'W[_]' is not concrete, use '[]' to bind missing parameters
 assets/type_error/bare_scalar_argument_type_mismatch.mojo	compile-reject	agree	error: invalid call to 'add': value passed to 'y' cannot be converted from 'Float64' to 'Int32'
+assets/type_error/body_error_before_unmet_conformance.mojo	compile-reject	agree	error: cannot implicitly convert 'StringLiteral["no"]' value to 'Int'
 assets/type_error/boolable_required_for_bool.mojo	compile-reject	agree	error: no matching function in initialization
 assets/type_error/bool_conversion_undeclared_boolable.mojo	compile-reject	agree	error: no matching function in initialization
 assets/type_error/bool_conversion_undeclared_raising.mojo	compile-reject	agree	error: no matching function in initialization
@@ -852,10 +853,10 @@ assets/type_error/generic_struct_initializer_run_time_function_value.mojo	compil
 assets/type_error/getter_ref_result_struct_binder_write.mojo	compile-reject	agree	error: expression must be mutable in assignment
 assets/type_error/hashable_bound_value_hash.mojo	compile-reject	agree	error: invalid call to '__hash__': missing required argument: 'hasher'
 assets/type_error/hashable_no_equality.mojo	compile-reject	agree	error: 'K' does not implement the '__eq__' method
-assets/type_error/hasher_missing_finish.mojo	compile-reject	agree	error: invalid call to 'hash': 'hash' parameter 'HasherType' has 'Defaultable & Hasher & Deinitable' type, but value has type 'AnyStruct[BrokenHasher]'
+assets/type_error/hasher_missing_finish.mojo	compile-reject	agree	error: 'BrokenHasher' does not implement all requirements for 'Hasher'
 assets/type_error/hasher_uint64_leaf.mojo	compile-reject	agree	error: 'SumHasher' does not implement all requirements for 'Hasher'
 assets/type_error/hasher_without_import.mojo	compile-reject	agree	error: use of unknown declaration 'Hasher'; did you mean to import it from 'std.hash'? Add 'from std.hash import Hasher'
-assets/type_error/hasher_wrong_finish_type.mojo	compile-reject	agree	error: invalid call to 'hash': 'hash' parameter 'HasherType' has 'Defaultable & Hasher & Deinitable' type, but value has type 'AnyStruct[NarrowHasher]'
+assets/type_error/hasher_wrong_finish_type.mojo	compile-reject	agree	error: 'NarrowHasher' does not implement all requirements for 'Hasher'
 assets/type_error/hash_package_old_default_hasher.mojo	compile-reject	agree	error: package 'hash' does not contain 'default_hasher'
 assets/type_error/if_case_binding_not_after.mojo	compile-reject	agree	error: use of unknown declaration 'y'
 assets/type_error/if_case_binding_not_in_else.mojo	compile-reject	agree	error: use of unknown declaration 'y'

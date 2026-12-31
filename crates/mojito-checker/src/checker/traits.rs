@@ -11,13 +11,14 @@ use crate::explicit_destroy::Linear;
 use mojito_ast::ast::trait_entry_names;
 use mojito_ast::lang_items::LangItem;
 use mojito_checked::ast_type::AstType;
+use mojito_checked::checked::StructFacts;
 use mojito_dialect::conformance::{
     Conformance, LIFECYCLE_TRAITS, StructTraitRule, TYPE_OF_ALL_TYPES, TrivialLifecycle,
     struct_trait_rule,
 };
 use mojito_dialect::declaration::{
-    DeclaredCollector, DeclaredTrait, FunctionTypes, ReceiverPassing, StructConformance,
-    TraitDeclaration, TraitRequirement, Witness, WitnessTable,
+    DeclaredCollector, DeclaredTrait, ExplicitDestroyInfo, FunctionTypes, ReceiverPassing,
+    StructConformance, TraitDeclaration, TraitRequirement, Witness, WitnessTable,
 };
 use mojito_dialect::kgen::constraint::{canonical, condition_and_message, conforms};
 use mojito_dialect::kgen::param::attrs::ParamListTabulateAttr;
@@ -847,7 +848,9 @@ impl Checker<'_> {
         self.resolve_materialization_target(declaration, true)?;
         self.check_struct_types(declaration)?;
         self.check_struct_method_signatures(declaration)?;
-        self.check_struct_completion(declaration)
+        self.check_struct_rules(declaration)?;
+        self.settle_struct_conformances(declaration)?;
+        self.check_struct_bodies(declaration)
     }
 
     /// Register the struct's shell — classified parameters, generated-Tuple
@@ -1962,13 +1965,38 @@ impl Checker<'_> {
         )
     }
 
-    /// Verify declared conformances, select the callable target, and check
-    /// method bodies — the source-order completion phase of a struct whose
-    /// shell, member types, and method signatures are already registered.
-    pub(super) fn check_struct_completion(
-        &mut self,
-        declaration: &StructDeclaration<'_>,
-    ) -> Result<(), TypeError> {
+    /// Settle what every struct and trait `stmts` declares states of its
+    /// conformances, once each has registered and before any body is
+    /// checked, as upstream's struct resolution emits a struct's conformance
+    /// tables ahead of its methods' bodies: a body's facts are then whole
+    /// when its check ends.
+    ///
+    /// A struct that breaks a rule of its own is refused at its statement
+    /// ([`Self::check_struct_rules`]), and nothing is settled over it. The
+    /// error is the first conformance whose requirements nothing meets,
+    /// which the module's check reports after every body's, as the pin does.
+    pub(super) fn settle_conformances(&mut self, stmts: &[Stmt]) -> Result<(), TypeError> {
+        for declaration in stmts.iter().filter_map(struct_declaration) {
+            if let Err(refusal) = self.check_struct_rules(&declaration) {
+                self.refused_structs
+                    .insert(declaration.name.to_string(), refusal);
+            }
+        }
+        if !self.refused_structs.is_empty() {
+            return Ok(());
+        }
+        self.conformances.traits = self.declared_traits();
+        stmts
+            .iter()
+            .filter_map(struct_declaration)
+            .try_for_each(|declaration| self.settle_struct_conformances(&declaration))
+    }
+
+    /// Check what a struct's declaration must satisfy whatever its bodies
+    /// say, once every module struct's members have registered: its traits
+    /// exist, its decorators and fields admit it, and its declared
+    /// compiler-known conformances hold of its fields.
+    fn check_struct_rules(&mut self, declaration: &StructDeclaration<'_>) -> Result<(), TypeError> {
         for tr in self.trait_entries(declaration.conforms)? {
             self.check_trait_name(tr)?;
         }
@@ -1983,7 +2011,61 @@ impl Checker<'_> {
         }
         self.reject_value_field_self_containment(declaration.name)?;
         let (self_ty, saved) = self.enter_struct_scope(declaration)?;
-        let result = self.verify_conformance_and_bodies(declaration, self_ty);
+        let name = declaration.name;
+        let conforms = conformed_traits(declaration);
+        let result = (declaration.enum_cases)
+            .map_or(Ok(()), |cases| {
+                self.check_enum_payload_conformances(name, cases, &conforms)
+            })
+            .and_then(|()| {
+                conforms
+                    .iter()
+                    .try_for_each(|tr| self.verify_builtin_conformance(name, tr, self_ty))
+            });
+        self.exit_struct_scope(saved);
+        result
+    }
+
+    /// Verify each conformance `declaration` declares, recording its witness
+    /// table, select the struct's callable target, and state the struct's
+    /// conformance and destruction facts.
+    fn settle_struct_conformances(
+        &mut self,
+        declaration: &StructDeclaration<'_>,
+    ) -> Result<(), TypeError> {
+        let (self_ty, saved) = self.enter_struct_scope(declaration)?;
+        let verified = self.verify_struct_conformances(declaration, self_ty);
+        self.exit_struct_scope(saved);
+        verified?;
+        self.state_struct_conformances(declaration.name);
+        Ok(())
+    }
+
+    /// Check the method bodies of a struct whose conformances are settled,
+    /// each with `self` bound to the struct at its own type parameters (so
+    /// `self.field` is a type parameter inside a generic struct).
+    pub(super) fn check_struct_bodies(
+        &mut self,
+        declaration: &StructDeclaration<'_>,
+    ) -> Result<(), TypeError> {
+        let (self_ty, saved) = self.enter_struct_scope(declaration)?;
+        let mut overload_indices = HashMap::<String, usize>::new();
+        let result =
+            (declaration.methods.iter().enumerate()).try_for_each(|(method_index, method)| {
+                let next = overload_indices
+                    .entry(lifecycle_method_name(method).to_string())
+                    .or_default();
+                let overload_index = *next;
+                *next += 1;
+                self.check_method(
+                    self_ty,
+                    method,
+                    declaration.module.clone().as_ref(),
+                    declaration.name,
+                    method_index,
+                    overload_index,
+                )
+            });
         self.exit_struct_scope(saved);
         result
     }
@@ -2000,31 +2082,13 @@ impl Checker<'_> {
         })
     }
 
-    fn verify_conformance_and_bodies(
+    fn verify_struct_conformances(
         &mut self,
         declaration: &StructDeclaration<'_>,
         self_ty: AstType,
     ) -> Result<(), TypeError> {
         let name = declaration.name;
-        let methods = declaration.methods;
-        // Verify each declared conformance now that the method signatures
-        // exist, recording each one's witness table. A conformance opted
-        // out with `not` (its condition `False`) has no requirements to
-        // meet, as upstream's never-satisfied conformance.
-        let conforms = trait_entry_names(declaration.conforms)
-            .filter(|tr| {
-                !declaration
-                    .conformance_conditions
-                    .iter()
-                    .any(|(opted, condition)| {
-                        opted.identifier() == Some(*tr) && condition.is_never_condition()
-                    })
-            })
-            .map(str::to_string)
-            .collect::<Vec<_>>();
-        if let Some(cases) = declaration.enum_cases {
-            self.check_enum_payload_conformances(name, cases, &conforms)?;
-        }
+        let conforms = conformed_traits(declaration);
         let mut witness_tables = Vec::new();
         for tr in &conforms {
             witness_tables.extend(self.verify_conformance(name, tr, self_ty)?);
@@ -2100,32 +2164,14 @@ impl Checker<'_> {
             }
             info.callable_target = Some(target);
         }
-        // Method bodies, each with `self` bound to this struct at its own type
-        // parameters (so `self.field` is a type parameter inside a generic struct).
-        let mut overload_indices = HashMap::<String, usize>::new();
-        for (method_index, m) in methods.iter().enumerate() {
-            let method_name = lifecycle_method_name(m).to_string();
-            let overload_index = *overload_indices.entry(method_name.clone()).or_default();
-            *overload_indices
-                .get_mut(&method_name)
-                .expect("inserted above") += 1;
-            self.check_method(
-                self_ty,
-                m,
-                declaration.module.clone().as_ref(),
-                name,
-                method_index,
-                overload_index,
-            )?;
-        }
         Ok(())
     }
 
     /// With every module struct shell registered before field resolution, a
     /// struct may reference itself — or a mutual peer — in a field type, but
     /// only behind reference or pointer indirection: a by-value field cycle
-    /// has no finite layout. Runs at completion, when every module struct's
-    /// fields are resolved.
+    /// has no finite layout. Runs once every module struct's fields are
+    /// resolved.
     fn reject_value_field_self_containment(&self, name: &str) -> Result<(), TypeError> {
         fn visit_struct(
             checker: &Checker,
@@ -2184,31 +2230,16 @@ impl Checker<'_> {
     ///
     /// Answers the conformance's witness table: the member satisfying each
     /// method requirement, keyed by the requirement's dispatch symbol. A
-    /// trait with no method requirements has no table. A few built-in marker
-    /// traits have real lifecycle semantics; other built-ins remain shallow
-    /// recognized bounds until their corresponding feature grows.
+    /// trait with no method requirements has no table, and neither has a
+    /// compiler-known trait the program does not declare
+    /// ([`Self::verify_builtin_conformance`]).
     pub(super) fn verify_conformance(
         &self,
         name: &str,
         tr: &str,
         self_ty: AstType,
     ) -> Result<Option<WitnessTable>, TypeError> {
-        // Validate the declaration shape even for builtin marker traits.
-        // Truth is evaluated at each concrete use, but a malformed
-        // `(condition, message)` tuple is always a declaration error. The
-        // compiled condition is the premise a conditional builtin
-        // conformance (`Copyable where conforms_to(K, Copyable)` over a
-        // `var key: Self.K` field) verifies under.
-        let declared_condition = self
-            .structs
-            .get(name)
-            .and_then(|info| info.conformance_conditions.get(tr))
-            .map(HeaderCondition::compiled)
-            .transpose()?;
-        // A compiler-known lifecycle trait the program does not declare
-        // answers structurally; a registered nominal trait is authoritative.
-        if COMPILER_TRAITS.contains(&tr) && !self.traits.contains_key(tr) {
-            self.verify_builtin_conformance(name, tr, self_ty, declared_condition)?;
+        if self.answers_structurally(tr) {
             return Ok(None);
         }
         let Some(trait_info) = self.traits.get(tr) else {
@@ -2638,13 +2669,37 @@ impl Checker<'_> {
         })
     }
 
-    pub(super) fn verify_builtin_conformance(
+    /// Whether a conformance to `tr` is decided by a struct's fields and
+    /// members: a compiler-known trait the program does not declare. A
+    /// declared trait's requirements are authoritative.
+    fn answers_structurally(&self, tr: &str) -> bool {
+        COMPILER_TRAITS.contains(&tr) && !self.traits.contains_key(tr)
+    }
+
+    /// Verify that struct `name`, whose `Self` type is `self_ty`, may
+    /// declare the compiler-known trait `tr`, whose lifecycle semantics are
+    /// its fields'; any other trait is [`Self::verify_conformance`]'s.
+    ///
+    /// The condition the struct declares `tr` under must compile whatever
+    /// the trait: its truth is evaluated at each use, but a malformed
+    /// `(condition, message)` tuple is a declaration error. Compiled, it is
+    /// the premise a conditional conformance (`Copyable where conforms_to(K,
+    /// Copyable)` over a `var key: Self.K` field) verifies under.
+    fn verify_builtin_conformance(
         &self,
         name: &str,
         tr: &str,
         self_ty: AstType,
-        assumption: Option<ConstraintKey>,
     ) -> Result<(), TypeError> {
+        let assumption = self
+            .structs
+            .get(name)
+            .and_then(|info| info.conformance_conditions.get(tr))
+            .map(HeaderCondition::compiled)
+            .transpose()?;
+        if !self.answers_structurally(tr) {
+            return Ok(());
+        }
         let ok = match tr {
             "Copyable" => self.struct_copyable_conformance_ok(name, assumption),
             "ImplicitlyCopyable" => {
@@ -3053,17 +3108,90 @@ impl Checker<'_> {
         Some((binder(asked.type_value)?, predicate.to_string()))
     }
 
-    /// The conformance facts the elaborator decides a `where` clause or a
-    /// `comptime if` from, as upstream decides a conformance when a clause
-    /// asks it: the program's own traits with their parents, and each own
-    /// struct's declared conformances and synthesized lifecycle rows. No
-    /// struct is answered here for any other trait; a package struct's
-    /// declaration carries the same facts.
-    pub(super) fn conformance_facts(&self) -> mojito_checked::checked::ConformanceFacts {
-        let mut traits = self
-            .traits
-            .own()
+    /// State what the elaborator decides a `where` clause or a `comptime if`
+    /// from of the program's own struct `name`, as upstream decides a
+    /// conformance when a clause asks it: its declared conformances and
+    /// synthesized lifecycle rows, beside its members, its witness tables,
+    /// and what its values owe where it is not `Deinitable`. A package
+    /// struct's declaration carries the same facts.
+    fn state_struct_conformances(&mut self, name: &str) {
+        let Some(info) = self.structs.get(name) else {
+            return;
+        };
+        let ctx = self.ctx;
+        let lifecycle = LIFECYCLE_TRAITS
             .iter()
+            .filter_map(|required| {
+                Some(StructConformance {
+                    trait_name: (*required).to_string(),
+                    conditions: self.struct_conformance_conditions(name, info, required)?,
+                })
+            })
+            .collect();
+        let associated = sorted_members(info.associated.iter().filter_map(|(member, value)| {
+            Some((member.clone(), AstType(as_type(ctx, value.key())?)))
+        }));
+        let associated_values = sorted_members(
+            info.associated
+                .iter()
+                .filter(|(_, value)| {
+                    as_type(ctx, value.key()).is_none()
+                        && (self.constant(value.key()))
+                            .is_none_or(|constant| !is_symbolic(ctx, constant, false))
+                })
+                .map(|(member, value)| (member.clone(), *value)),
+        );
+        let mut parameterized_associated = (info.parameterized_associated.iter())
+            .filter_map(|(member, declared)| declared.checked_fact(ctx, member))
+            .collect::<Vec<_>>();
+        parameterized_associated.sort_by(|left, right| left.name.cmp(&right.name));
+        let mut parameterized_values = (info.parameterized_associated.iter())
+            .map(|(member, declared)| declared.checked_value_fact(ctx, member))
+            .collect::<Vec<_>>();
+        parameterized_values.sort_by(|left, right| left.name.cmp(&right.name));
+        let stated = StructFacts {
+            lifecycle,
+            declared: self.declared_conformances(info),
+            associated,
+            parameterized_associated,
+            associated_values,
+            parameterized_values,
+            fieldwise_conventions: (info.fieldwise_init).then(|| self.fieldwise_conventions(info)),
+            witness_tables: info.witness_tables.clone(),
+        };
+        if let Some(obligation) = self.destruction_obligation(name, info) {
+            self.explicit_destroy_types
+                .insert(name.to_string(), obligation);
+        }
+        self.conformances.state(name, stated);
+    }
+
+    /// What a value of the own struct `name` owes its owner where the
+    /// struct's self-type is not `Deinitable`; `None` where it is.
+    fn destruction_obligation(&self, name: &str, info: &StructInfo) -> Option<ExplicitDestroyInfo> {
+        if self.is_deinitable(info.self_instance(self.ctx, name)) {
+            return None;
+        }
+        Some(ExplicitDestroyInfo {
+            message: (info.explicit_destroy_message.clone())
+                .unwrap_or_else(|| ExplicitDestroyInfo::default_message(name)),
+            declared: info.explicit_destroy_message.is_some(),
+            destructors: info.explicit_destructors.clone(),
+            fields: info
+                .fields
+                .iter()
+                .filter_map(|(field, ty)| {
+                    let applied = ty.non_pointer_struct(self.ctx)?;
+                    (!self.is_deinitable(*ty)).then(|| (field.clone(), applied.symbol.clone()))
+                })
+                .collect(),
+        })
+    }
+
+    /// Every trait the program declares, with its parents and requirements,
+    /// sorted by name.
+    fn declared_traits(&self) -> Vec<DeclaredTrait> {
+        let mut traits = (self.traits.own().iter())
             .map(|(name, info)| {
                 let requirements = info.requirements.iter().map(|(name, arity, overload)| {
                     self.declared_requirement((name, *arity), &info.methods[name][*overload])
@@ -3081,106 +3209,7 @@ impl Checker<'_> {
             })
             .collect::<Vec<_>>();
         traits.sort_by(|left, right| left.declaration.name.cmp(&right.declaration.name));
-        let own = self.structs.own();
-        let structs = own
-            .iter()
-            .map(|(name, info)| {
-                let rows = LIFECYCLE_TRAITS
-                    .iter()
-                    .filter_map(|required| {
-                        Some(StructConformance {
-                            trait_name: (*required).to_string(),
-                            conditions: self.struct_conformance_conditions(name, info, required)?,
-                        })
-                    })
-                    .collect::<Vec<_>>();
-                (name.clone(), rows)
-            })
-            .collect();
-        let declared = own
-            .iter()
-            .map(|(name, info)| (name.clone(), self.declared_conformances(info)))
-            .collect();
-        let associated = own
-            .iter()
-            .map(|(name, info)| {
-                let mut members: Vec<(String, AstType)> = info
-                    .associated
-                    .iter()
-                    .filter_map(|(member, value)| {
-                        Some((member.clone(), AstType(as_type(self.ctx, value.key())?)))
-                    })
-                    .collect();
-                members.sort_by(|left, right| left.0.cmp(&right.0));
-                (name.clone(), members)
-            })
-            .filter(|(_, members)| !members.is_empty())
-            .collect();
-        let associated_values = own
-            .iter()
-            .map(|(name, info)| {
-                let mut members: Vec<(String, TableParam)> = info
-                    .associated
-                    .iter()
-                    .filter(|(_, value)| {
-                        as_type(self.ctx, value.key()).is_none()
-                            && (self.constant(value.key()))
-                                .is_none_or(|constant| !is_symbolic(self.ctx, constant, false))
-                    })
-                    .map(|(member, value)| (member.clone(), *value))
-                    .collect();
-                members.sort_by(|left, right| left.0.cmp(&right.0));
-                (name.clone(), members)
-            })
-            .filter(|(_, members)| !members.is_empty())
-            .collect();
-        let parameterized_associated = own
-            .iter()
-            .map(|(name, info)| {
-                let mut members = info
-                    .parameterized_associated
-                    .iter()
-                    .filter_map(|(member, declared)| declared.checked_fact(self.ctx, member))
-                    .collect::<Vec<_>>();
-                members.sort_by(|left, right| left.name.cmp(&right.name));
-                (name.clone(), members)
-            })
-            .filter(|(_, members)| !members.is_empty())
-            .collect();
-        let parameterized_values = own
-            .iter()
-            .map(|(name, info)| {
-                let mut members = info
-                    .parameterized_associated
-                    .iter()
-                    .map(|(member, declared)| declared.checked_value_fact(self.ctx, member))
-                    .collect::<Vec<_>>();
-                members.sort_by(|left, right| left.name.cmp(&right.name));
-                (name.clone(), members)
-            })
-            .filter(|(_, members)| !members.is_empty())
-            .collect();
-        let fieldwise_conventions = own
-            .iter()
-            .filter(|(_, info)| info.fieldwise_init)
-            .map(|(name, info)| (name.clone(), self.fieldwise_conventions(info)))
-            .collect();
-        let witness_tables = own
-            .iter()
-            .filter(|(_, info)| !info.witness_tables.is_empty())
-            .map(|(name, info)| (name.clone(), info.witness_tables.clone()))
-            .collect();
-        mojito_checked::checked::ConformanceFacts {
-            traits,
-            structs,
-            declared,
-            associated,
-            parameterized_associated,
-            associated_values,
-            parameterized_values,
-            fieldwise_conventions,
-            witness_tables,
-        }
+        traits
     }
 
     /// The requirement `name` of `arity` parameters whose signature is `sig`,
@@ -4015,9 +4044,10 @@ impl Checker<'_> {
         let name = applied.symbol.as_str();
         let info = self.structs.get(name)?;
         Some(Linear {
-            message: info.explicit_destroy_message.clone().unwrap_or_else(|| {
-                mojito_dialect::declaration::ExplicitDestroyInfo::default_message(name)
-            }),
+            message: info
+                .explicit_destroy_message
+                .clone()
+                .unwrap_or_else(|| ExplicitDestroyInfo::default_message(name)),
             archetype: false,
             destroy_type: Some(name.to_string()),
         })
@@ -5209,6 +5239,27 @@ fn user_lifecycle_defeats(info: &StructInfo, kind: TrivialLifecycle) -> bool {
         // trivial, as the pin reads `MaybeUninit`'s.
         TrivialLifecycle::Deinitable => info.methods.contains_key("__deinit__"),
     }
+}
+
+/// The traits `declaration` conforms to, in its order. One opted out with
+/// `not` (its condition `False`) has no requirements to meet, as upstream's
+/// never-satisfied conformance.
+fn conformed_traits(declaration: &StructDeclaration<'_>) -> Vec<String> {
+    trait_entry_names(declaration.conforms)
+        .filter(|tr| {
+            !(declaration.conformance_conditions.iter()).any(|(opted, condition)| {
+                opted.identifier() == Some(*tr) && condition.is_never_condition()
+            })
+        })
+        .map(str::to_string)
+        .collect()
+}
+
+/// `members` sorted by name.
+fn sorted_members<V>(members: impl Iterator<Item = (String, V)>) -> Vec<(String, V)> {
+    let mut members = members.collect::<Vec<_>>();
+    members.sort_by(|left, right| left.0.cmp(&right.0));
+    members
 }
 
 /// The compiled condition of `info`'s declared conformance `declared`, `True`

@@ -1559,23 +1559,13 @@ has an attribute class for each. The track takes the kinds a family at a time.
 Track: `waist-w8`.
 
 Stage W8 of `docs/pliron-backend-pivot-plan.md`. Upstream checks a body once
-and its ops are then final. Mojito checks each body once too, but passes over
-the whole program afterward complete the facts. An op cannot be emitted at its
-check until they are gone.
+and its ops are then final. Mojito checks each body once too, and no pass over
+the whole program completes a body's facts afterward (R3591, R3592). One walk
+over it is left, which reports what `@explicit_destroy` values owe.
 
 - No effect is inferred from a body: a loan is read off a type, as at the pin
   (R3589, whose findings are in the pivot plan).
 - A program whose verdict changes must change toward the pin's.
-
-- [ ] **R3592 Conformances are collected for the emitter after every body is
-  checked**
-
-  Slice W8.5 of `docs/pliron-backend-pivot-plan.md`.
-  - `conformance_facts` builds `ConformanceFacts` at the end. A struct's
-    conformances are known once it is declared.
-  - Done when a body's facts can be read before the next body is checked.
-  - Depends on R3590 (W8.3).
-  - Model: Opus, Not Planned.
 
 - [ ] **R3593 An `@explicit_destroy` value that is abandoned whole is found by
   an AST walk**
@@ -6285,8 +6275,9 @@ Within the track, an entry Mojito runs to a wrong result, or accepts where the p
 
   Problem: `@fieldwise_init struct A(Make, Movable)` with one `var v: Int`
   field reports "declares conformance to trait 'Make' but is missing method
-  '__init__'" when `Make` requires `def __init__(out self, v: Int)`, while
-  the pin accepts the conformance.
+  '__init__'" when `Make` requires `def __init__(out self, var v: Int)`,
+  while the pin accepts the conformance. A requirement of a read `v: Int`
+  is unmet at the pin too, since the synthesized parameter is `var`.
   - The conformance check does not see the synthesized initializer.
   - Found while landing `T(copy=x)` (2026-10-04).
   - Probe: `conformance/probes/fieldwise_init_satisfies_trait_init.mojo`.

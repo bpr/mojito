@@ -14,6 +14,13 @@ to evolve under the `0.x` compatibility rules.
   (R3287). No behavior changes yet. The three slices R751 asked for are R3593
   to R3595.
 
+- A struct's conformances are verified, and what the emitter reads of them is stated,
+  before any body is checked (R3592), as upstream emits a struct's conformance tables
+  ahead of its methods. The facts a body's lifted compile-time expressions leave are
+  recorded when the body's check ends. No program's verdict changes. A conformance
+  whose requirements nothing meets is now reported after every body's errors, as at
+  the pin.
+
 - A reference result is copied where it is consumed, and an overload is ranked before
   its arguments are copied, as at the pin (R3591). How a value is passed and returned
   is settled when its call is recorded. Two passes over the whole checked program are

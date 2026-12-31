@@ -2209,6 +2209,7 @@ impl Checker<'_> {
         self.enclosing_struct_type_params.set(saved_struct_count);
         self.pop_param_scope();
         self.method_site = saved_site;
+        self.settle_lifted_applications();
         result
     }
 

@@ -699,11 +699,16 @@ import (every compilation that links the bundled library):
   asks the program's own sets and then the reached package declaration owning
   the name, `package::PackageScope`), and closes and verifies the program's own
   functions. The check states conformance facts for the program's own structs
-  and traits alone (`Checker::conformance_facts`), and answers no struct for a
+  and traits alone (`Checker::state_struct_conformances`), and answers no struct for a
   trait ahead of use: a package struct's conformance to any trait an importer's
   clause asks is decided by the elaborator from the struct's declared
   conformances and the trait declarations' parents, as upstream decides a
-  conformance when a clause asks it.
+  conformance when a clause asks it. Each struct's facts are stated once every
+  declaration has registered and before any body is checked
+  (`declarations.conformances`, `Checker::settle_conformances`), as upstream
+  emits a struct's conformance tables ahead of its methods' bodies, so a body's
+  facts are whole when its check ends. A conformance whose requirements nothing
+  meets is reported after every body's errors, as at the pin.
 - **The elaborator** (`native::elaborate::elaborate`, given the package's
   bodies) reads a callee
   the program does not define from the package. The body is lowered from
@@ -6086,7 +6091,7 @@ for each lifecycle trait and `IsTrivially*` spelling
 methods and fields as well; and `Declarations.traits` holds each declared
 trait with its parents (a package's, through `trait_declaration`, decoded on
 first lookup). The checker states these facts once per declaration
-(`Checker::conformance_facts`), the package build for every library struct
+(`Checker::state_struct_conformances`), the package build for every library struct
 and an importer's check for its own, and answers no struct for a trait
 ahead of use. The elaborator decides `conforms_to(S, X)` when a clause asks
 it, under an instance's bindings (`mono/availability.rs`), by the rule the

@@ -222,18 +222,12 @@ fn check_to_handoff(
     // checker; the explicit-destroy walk sees only the ordinary statements
     // it checked, as the seal splices them into the checked tables.
     desugar::splice_desugars(&mut expanded, &checker.statement_desugars.borrow());
-    let explicit_destroy_types = {
+    {
         let _finish = timing::span("explicit_destroy");
-        let explicit_destroy_types = explicit_destroy_types(&checker);
-        run_explicit_destroy(&checker, &expanded, &explicit_destroy_types)?;
-        explicit_destroy_types
-    };
-    let conformances = {
-        let _conformances = timing::span("conformances");
-        checker.conformance_facts()
-    };
+        run_explicit_destroy(&checker, &expanded)?;
+    }
     let _carry = timing::span("carry");
-    Ok(checker.into_handoff(explicit_destroy_types, conformances))
+    Ok(checker.into_handoff())
 }
 
 mod argument_memo;
@@ -406,9 +400,19 @@ pub struct Checker<'c> {
     trait_members: Vec<trait_defaults::TraitMember>,
     /// Top-level structs whose shell, member types, and method signatures were
     /// registered by `check_program`'s order-independent pre-passes. The
-    /// source-order walk removes each entry and runs only the completion phase
-    /// (conformance verification and method bodies).
+    /// source-order walk removes each entry and checks only its method
+    /// bodies.
     predeclared_structs: HashSet<String>,
+    /// The structs that break a rule of their declaration, each with the
+    /// error its statement reports ([`Self::settle_conformances`]).
+    refused_structs: HashMap<String, TypeError>,
+    /// What decides a conformance below the check, of each own trait and
+    /// struct, stated before any body is checked
+    /// ([`Self::settle_conformances`]).
+    conformances: mojito_checked::checked::ConformanceFacts,
+    /// The obligation of each own struct whose self-type is not
+    /// `Deinitable`, stated with its conformances.
+    explicit_destroy_types: HashMap<String, mojito_dialect::declaration::ExplicitDestroyInfo>,
     /// Structs whose shell registered without a parameter default that
     /// applies a function (`_mlir_value: T = f()`), which selects only once
     /// every function's constraints compile; `check_program` then adds it
@@ -610,9 +614,9 @@ pub struct Checker<'c> {
     /// the function it was first given.
     lifted_displays: RefCell<HashMap<(String, OwnerId), ParamKey>>,
     /// The application each lifted expression of the executable check
-    /// denotes, by the expression: the pass records them on the checked
-    /// operations when it ends ([`Self::record_lifted_applications`]), after
-    /// every inference of the expression has recorded its own.
+    /// denotes, by the expression, until its body's check ends and records
+    /// it on the expression's node ([`Self::settle_lifted_applications`]):
+    /// every inference of the expression has recorded its own by then.
     lifted_expressions: RefCell<FactMap<SourceSpan, ParamKey>>,
     /// The positional collectors declared `var *args`: forwarding one as a
     /// whole needs the `^`, and a read one cannot be transferred.
@@ -962,6 +966,9 @@ impl<'c> Checker<'c> {
             default_wrappers: Vec::new(),
             trait_members: Vec::new(),
             predeclared_structs: HashSet::new(),
+            refused_structs: HashMap::new(),
+            conformances: mojito_checked::checked::ConformanceFacts::default(),
+            explicit_destroy_types: HashMap::new(),
             shells_awaiting_defaults: Vec::new(),
             declared_aliases: HashSet::new(),
             module_trait_constants: HashSet::new(),
@@ -4024,53 +4031,13 @@ fn runtime_param_arg_expressions<'a>(
         .collect()
 }
 
-/// The explicit-destruction obligations a checked program's own structs
-/// carry: one entry per struct whose self-type is not `Deinitable`.
-fn explicit_destroy_types(
-    checker: &Checker,
-) -> HashMap<String, mojito_dialect::declaration::ExplicitDestroyInfo> {
-    checker
-        .structs
-        .own()
-        .iter()
-        .filter_map(|(name, info)| {
-            let self_ty = info.self_instance(checker.ctx, name);
-            (!checker.is_deinitable(self_ty)).then(|| {
-                (
-                    name.clone(),
-                    mojito_dialect::declaration::ExplicitDestroyInfo {
-                        message: info.explicit_destroy_message.clone().unwrap_or_else(|| {
-                            mojito_dialect::declaration::ExplicitDestroyInfo::default_message(name)
-                        }),
-                        declared: info.explicit_destroy_message.is_some(),
-                        destructors: info.explicit_destructors.clone(),
-                        fields: info
-                            .fields
-                            .iter()
-                            .filter_map(|(field, ty)| {
-                                let applied = ty.non_pointer_struct(checker.ctx)?;
-                                (!checker.is_deinitable(*ty))
-                                    .then(|| (field.clone(), applied.symbol.clone()))
-                            })
-                            .collect(),
-                    },
-                )
-            })
-        })
-        .collect()
-}
-
 /// Run the explicit-destruction analysis over `program` with the facts
 /// `checker` recorded for it.
-fn run_explicit_destroy(
-    checker: &Checker,
-    program: &[Stmt],
-    struct_types: &HashMap<String, mojito_dialect::declaration::ExplicitDestroyInfo>,
-) -> Result<(), TypeError> {
+fn run_explicit_destroy(checker: &Checker, program: &[Stmt]) -> Result<(), TypeError> {
     let emitter = checker.emitter.borrow();
     let deletability = checker.explicit_destroy_deletability.borrow();
     // An installed struct's entry is the package build's.
-    let types = checker.explicit_destroy_table(struct_types.clone());
+    let types = checker.explicit_destroy_table(checker.explicit_destroy_types.clone());
     // A non-`Deinitable` temporary in a position that takes no ownership of
     // it is one the caller owns and cannot implicitly destroy; any other is
     // owned in flight until the operation that consumes it.

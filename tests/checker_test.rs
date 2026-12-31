@@ -2358,7 +2358,7 @@ fn trait_method_conformance_may_narrow_but_not_widen_effects() {
         "trait Fallible:\n    def run(self) raises -> Int: ...\n\n@fieldwise_init\nstruct Safe(Fallible):\n    var value: Int\n    def run(self) -> Int:\n        return self.value\n",
     );
 
-    let error = err(
+    let error = err_std(
         "trait Infallible:\n    def run(self) -> Int: ...\n\n@fieldwise_init\nstruct Unsafe(Infallible):\n    var value: Int\n    def run(self) raises -> Int:\n        raise \"failed\"\n        return self.value\n",
     );
     assert!(matches!(error, TypeError::TraitMethodMismatch { .. }));
@@ -8176,7 +8176,7 @@ fn conditional_iterable_conformance_proves_its_associated_iterator_contract() {
 #[test]
 fn unrelated_conditional_conformance_does_not_prove_an_iterator_contract() {
     let error = err_std(
-        "trait IteratorContract:\n    comptime Element: Movable\n    def next(self) -> Self.Element: ...\n\ntrait IterableContract:\n    comptime Element: Movable\n    comptime Iter: IteratorContract\n    def iter(self) -> Self.Iter: ...\n\n@fieldwise_init\nstruct Cursor[T: Movable & Deinitable](IteratorContract where conforms_to(T, Copyable)):\n    comptime Element = Self.T\n    var value: Self.T\n    def next(self) -> Self.T where conforms_to(Self.T, Copyable):\n        return self.value.copy()\n\n@fieldwise_init\nstruct BadContainer[T: Movable & Deinitable](IterableContract where conforms_to(T, Equatable)):\n    comptime Element = Self.T\n    comptime Iter = Cursor[Self.T]\n    var value: Self.T\n    def iter(self) -> Cursor[Self.T] where conforms_to(Self.T, Equatable):\n        return Cursor[Self.T](self.value.copy())\n",
+        "trait IteratorContract:\n    comptime Element: Movable\n    def next(self) -> Self.Element: ...\n\ntrait IterableContract:\n    comptime Element: Movable\n    comptime Iter: IteratorContract\n    def iter(self) -> Self.Iter: ...\n\n@fieldwise_init\nstruct Cursor[T: Movable & Deinitable](IteratorContract where conforms_to(T, Copyable)):\n    comptime Element = Self.T\n    var value: Self.T\n    def next(self) -> Self.T where conforms_to(Self.T, Copyable):\n        return self.value.copy()\n\n@fieldwise_init\nstruct BadContainer[T: Movable & Deinitable](IterableContract where conforms_to(T, Equatable)):\n    comptime Element = Self.T\n    comptime Iter = Cursor[Self.T]\n    var value: Self.T\n    def iter(self) -> Cursor[Self.T] where conforms_to(Self.T, Equatable):\n        return self.iter()\n",
     );
     assert!(
         matches!(

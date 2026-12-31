@@ -1356,7 +1356,7 @@ package's checked syntax.
 | W8.2 | R3589 (landed 2026-12-30) | A call replays the effects inferred from its callee's body. Landed as the deletion, with one loan the replay had hidden the lack of. What was found is below. | No body's check writes a fact its caller's check reads. | W8.1b |
 | W8.3 | R3590 (landed 2026-12-30, with W8.2) | The check of a program runs in rounds. | Each body is checked once. | W8.2 |
 | W8.4 | R3591 (landed 2026-12-30) | A pass over the checked program settles how each reference result is read. Landed as the deletion of that pass and of the one that settled how each value is passed. What was found is below. | Both functions are deleted. | W8.3 |
-| W8.5 | R3592 | Conformances are collected for the emitter after every body is checked. | A body's facts can be read before the next body is checked. | W8.3 |
+| W8.5 | R3592 (landed 2026-12-30) | Conformances are collected for the emitter after every body is checked. Landed with each struct's facts stated before any body, and with the lifted applications recorded as each body ends. What was found is below. | A body's facts can be read before the next body is checked. | W8.3 |
 | W8.6 | R3593 | An `@explicit_destroy` value that is abandoned whole is found by an AST walk. | `explicit_destroy.rs` no longer reports a whole value, and each fixture's diagnostic is unchanged. | W6.17 |
 | W8.7 | R3594 | An `@explicit_destroy` value lost on a raise, or in part, is found by an AST walk. | `check-lifetimes` makes every report `explicit_destroy.rs` makes. | W8.6 |
 | W8.8 | R3595 | The spliced syntax is kept for the explicit-destruction walk alone. | Nothing walks the program between its last body's check and the handoff. | W8.4, W8.5, W8.7 |
@@ -3285,6 +3285,24 @@ package's checked syntax.
     consumer a copy error names. None of the programs above was in the corpus.
   - The store of a place to a field still copies bits (R3842), because `Tuple`'s
     own copy needs it (R2028).
+- What R3592 (W8.5) found, on 2026-12-30:
+  - Upstream emits a struct's conformance tables when it resolves the struct,
+    before any method body, and fills in the witnesses later
+    (`StructASTDecl::resolveBody`, `ConformanceASTDecl::resolveBody`). Mojito now
+    verifies every conformance, and states what the emitter reads of a struct,
+    in one step before the first body (`Checker::settle_conformances`).
+  - A second pass at the end completed body facts and no entry named it. It wrote
+    each expression's lifted application on its node. Each body's are now written
+    when its check ends (`Checker::settle_lifted_applications`).
+  - The pin reports a conformance whose requirements nothing meets after every
+    body's errors, wherever the struct stands. Mojito reported it at the struct,
+    ahead of the bodies below. It now reports it last. A struct's other errors (an
+    unknown trait, a decorator, a field that cannot be copied) stay at the struct.
+  - Checking 4,520 programs and 2,806 more from the Rust tests differs from before
+    in the reported error of four, all refused as before. `emit-mir` over 2,338
+    prints the same text.
+  - What is left between the last body and the handoff is the walk over
+    `@explicit_destroy` values and the seal.
 - Not yet known of W6 to W10, and the entry that asks:
   - how many of the 205 `record_at` calls write to a node whose check has
     ended (W9.9).

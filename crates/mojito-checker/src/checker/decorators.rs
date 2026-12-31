@@ -132,7 +132,7 @@ impl Checker<'_> {
                 {
                     // The struct's `RegisterPassable` conformance, which the
                     // decorator also needs, is checked once its traits
-                    // resolve (`Checker::check_struct_completion`).
+                    // resolve (`Checker::check_struct_rules`).
                     if fields != 1 {
                         return Err(invalid(
                             "@__transparent_wrapper is only valid on structs with a single field",

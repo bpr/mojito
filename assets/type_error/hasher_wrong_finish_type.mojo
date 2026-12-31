@@ -3,7 +3,7 @@
 # `UInt` result does not satisfy the protocol.
 from std.hash import Hasher
 
-struct NarrowHasher(Hasher):
+struct NarrowHasher(Defaultable, Hasher):
     var state: UInt64
 
     def __init__(out self):
