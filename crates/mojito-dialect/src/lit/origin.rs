@@ -46,7 +46,7 @@ use crate::kgen::param::domain::{BoolDomain, bool_domain};
 use crate::kgen::param::error::ParamError;
 use crate::kgen::param::param_op::ParamOp;
 use crate::kgen::param::value::{PayloadValue, int_literal, spelled_constant};
-use crate::kgen::param::{ParamKey, PayloadBinder, PayloadNode, order};
+use crate::kgen::param::{ParamKey, PayloadBinder, order};
 use crate::kgen::parameter_replacer::{ParameterReplacer, Replaced, Replacing};
 use crate::kgen::types::{FuncType, GeneratorType};
 pub use crate::mojito::origin::{
@@ -325,7 +325,7 @@ impl OriginMutSlot {
     pub fn of_argument(ctx: &Context, argument: ParamKey) -> Option<Self> {
         reference_mutability(ctx, argument).or_else(|| {
             let read = as_bool(ctx, argument);
-            let open = !matches!(read.node(ctx), Some(PayloadNode::Constant(_)));
+            let open = !read.is_constant(ctx);
             (open && bool_domain(ctx, read.ty(ctx)) == Some(BoolDomain::Bool))
                 .then_some(Self::Expr(read))
         })
@@ -1372,8 +1372,10 @@ const STATIC_CONSTANTS_ATTRIBUTE: &str =
 
 /// The `index` an element projection's constant operand is.
 fn element_index(ctx: &Context, index: ParamKey) -> Option<i64> {
+    if let Some(index) = index.as_index(ctx) {
+        return Some(index);
+    }
     match index.value(ctx)? {
-        PayloadValue::Int(index) | PayloadValue::Index(index) => Some(*index),
         PayloadValue::IntLiteral(digits) => int_literal(digits).ok()?.to_i64(),
         _ => None,
     }

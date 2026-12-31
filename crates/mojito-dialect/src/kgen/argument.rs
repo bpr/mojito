@@ -49,6 +49,7 @@ impl PayloadTyArg {
         match key.value(ctx) {
             Some(PayloadValue::Type(ty)) => Ok(Self::type_value(ctx, *ty)),
             Some(value) => nested(ctx, value.clone()).map(Self::Val),
+            None if key.is_constant(ctx) => Ok(Self::Val(key)),
             None => Err(ParamError::NotConstant(spelled_param(ctx, key))),
         }
     }
@@ -258,6 +259,7 @@ impl PayloadTyArg {
     pub fn is_parameter_attribute(&self, ctx: &Context) -> bool {
         self.as_key().is_some_and(|key| match key.value(ctx) {
             Some(value) => value.is_parameter_attribute(ctx),
+            None if key.is_constant(ctx) => true,
             None => isa::<FuncType>(ctx, key.ty(ctx)) || is_compile_time_only(ctx, key),
         })
     }
@@ -308,14 +310,10 @@ impl PayloadValue {
     /// Whether this value is a scalar, a vector, frozen memory, a bare
     /// function's symbol, or an aggregate of those.
     fn is_closed_leaf(&self, ctx: &Context) -> bool {
-        let closed = |key: ParamKey| {
-            key.value(ctx)
-                .is_some_and(|value| value.is_closed_leaf(ctx))
-        };
+        let closed = |key: ParamKey| holds(ctx, key, Self::is_closed_leaf);
         match self {
             Self::Int(_)
             | Self::UInt(_)
-            | Self::Index(_)
             | Self::Float(_)
             | Self::IntLiteral(_)
             | Self::FloatLiteral(_)
@@ -325,10 +323,9 @@ impl PayloadValue {
             | Self::Simd { .. } => true,
             Self::FuncSymbol { arguments, .. } => arguments.is_empty(),
             Self::Variant { payload, .. } => payload.iter().copied().all(closed),
-            Self::Pointer { memory, .. } => memory.written().all(|slot| {
-                slot.value(ctx)
-                    .is_some_and(|value| value.is_frozen_memory_slot(ctx))
-            }),
+            Self::Pointer { memory, .. } => {
+                (memory.written()).all(|slot| holds(ctx, slot, Self::is_frozen_memory_slot))
+            }
             Self::Struct { fields, .. } => fields.iter().all(|field| closed(field.value)),
             Self::Tuple(elements) | Self::PopArray { elements, .. } => {
                 elements.iter().copied().all(closed)
@@ -340,29 +337,23 @@ impl PayloadValue {
     /// Whether this value is a struct, a tuple, or a `#pop.array` whose leaves
     /// are closed or strings, at least one a string.
     fn owns_string_buffer(&self, ctx: &Context) -> bool {
-        let leaves: Option<Vec<&Self>> = match self {
-            Self::Struct { fields, .. } => (fields.iter())
-                .map(|field| field.value.value(ctx))
-                .collect(),
-            Self::Tuple(elements) | Self::PopArray { elements, .. } => {
-                elements.iter().map(|element| element.value(ctx)).collect()
-            }
-            _ => None,
+        let leaves = match self {
+            Self::Struct { fields, .. } => fields.iter().map(|field| field.value).collect(),
+            Self::Tuple(elements) | Self::PopArray { elements, .. } => elements.clone(),
+            _ => return false,
         };
-        let owns = |value: &Self| matches!(value, Self::Str(_)) || value.owns_string_buffer(ctx);
-        leaves.is_some_and(|leaves| {
-            (leaves.iter()).all(|value| owns(value) || value.is_closed_leaf(ctx))
-                && leaves.into_iter().any(owns)
-        })
+        let owns = |key: &ParamKey| {
+            key.value(ctx)
+                .is_some_and(|value| matches!(value, Self::Str(_)) || value.owns_string_buffer(ctx))
+        };
+        (leaves.iter()).all(|key| owns(key) || holds(ctx, *key, Self::is_closed_leaf))
+            && leaves.iter().any(owns)
     }
 
     /// Whether a written slot of frozen memory holds this value: a closed leaf,
     /// a string, or a struct or a tuple of such slots.
     fn is_frozen_memory_slot(&self, ctx: &Context) -> bool {
-        let slot = |key: ParamKey| {
-            key.value(ctx)
-                .is_some_and(|value| value.is_frozen_memory_slot(ctx))
-        };
+        let slot = |key: ParamKey| holds(ctx, key, Self::is_frozen_memory_slot);
         match self {
             Self::Str(_) => true,
             Self::Struct { fields, .. } => fields.iter().all(|field| slot(field.value)),
@@ -370,6 +361,13 @@ impl PayloadValue {
             _ => self.is_closed_leaf(ctx),
         }
     }
+}
+
+/// Whether the constant `key` is an integer attribute, a leaf that is closed,
+/// or a value `rule` holds of. An expression is neither.
+fn holds(ctx: &Context, key: ParamKey, rule: fn(&PayloadValue, &Context) -> bool) -> bool {
+    key.value(ctx)
+        .map_or_else(|| key.is_constant(ctx), |value| rule(value, ctx))
 }
 
 fn is_metatype_valued(ctx: &Context, key: ParamKey) -> bool {

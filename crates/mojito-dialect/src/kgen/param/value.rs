@@ -25,7 +25,7 @@ use mojito_symbol::symbol::is_nominal_instance;
 
 use super::error::ParamError;
 use super::lane::CtLane;
-use super::{ParamKey, PayloadNode, domain, generator, spelled_param};
+use super::{ParamKey, PayloadNode, domain, generator, integer, spelled_param};
 use crate::display::{Held, source};
 use crate::kgen::types::{
     DTypeType, DeferredType, NoneType, StringType, TargetType, TypeType, VariantType,
@@ -34,8 +34,9 @@ use crate::kgen::utils::{is_parametric, is_parametric_argument, parametric_in};
 use crate::lit::application::simd;
 use crate::lit::origin::cast_to;
 use crate::lit::types::{MetaType, StructType, TraitType};
+use crate::mojito::integer::IntegerAttr;
 use crate::mojito::param::ParamNodeAttr;
-use crate::mojito::{IndexType, InferType, MetaListType, MetaTupleType};
+use crate::mojito::{InferType, MetaListType, MetaTupleType};
 use crate::named_types;
 use crate::pop::types::{ArraySizeSlot, ArrayType, FloatLiteralType, IntLiteralType};
 use crate::types::{PayloadDtype, PayloadTyArg, dyn_cast, isa};
@@ -48,8 +49,6 @@ pub enum PayloadValue {
     Int(i64),
     /// A machine `UInt`.
     UInt(u64),
-    /// An MLIR `index` integer attribute (`3 : index`).
-    Index(i64),
     /// The bits of a machine `Float64`.
     Float(u64),
     /// An unmaterialized integer literal, in decimal.
@@ -257,7 +256,7 @@ impl ParamKey {
 
     /// The MLIR `index` `value`.
     pub fn index(ctx: &Context, value: i64) -> Self {
-        constant(ctx, IndexType::get(ctx).into(), PayloadValue::Index(value))
+        IntegerAttr::get(ctx, value)
     }
 
     /// The `Float64` `value`.
@@ -335,10 +334,13 @@ impl ParamKey {
     /// The host scalar the constant is; `None` for a vector, one of one lane
     /// among them, and for any other value.
     pub fn as_scalar(self, ctx: &Context) -> Option<ScalarValue> {
-        Some(match self.value(ctx)? {
+        if let Some(index) = self.dyn_cast::<IntegerAttr>(ctx) {
+            return Some(ScalarValue::Index(index.value));
+        }
+        let held = self.builtin_value(ctx);
+        Some(match held.as_ref().or_else(|| self.value(ctx))? {
             PayloadValue::Int(value) => ScalarValue::Int(*value),
             PayloadValue::UInt(value) => ScalarValue::UInt(*value),
-            PayloadValue::Index(value) => ScalarValue::Index(*value),
             PayloadValue::Float(bits) => ScalarValue::Float(f64::from_bits(*bits)),
             PayloadValue::Bool(value) => ScalarValue::Bool(*value),
             _ => return None,
@@ -348,7 +350,8 @@ impl ParamKey {
     /// The dtype and lanes of a vector constant; `None` for a host scalar and
     /// for any other value.
     pub fn as_vector(self, ctx: &Context) -> Option<(Dtype, Vec<CtLane>)> {
-        match self.value(ctx)? {
+        let held = self.builtin_value(ctx);
+        match held.as_ref().or_else(|| self.value(ctx))? {
             PayloadValue::Simd { dtype, lanes } => {
                 Some((dtype.0, lanes.iter().map(PayloadLane::lane).collect()))
             }
@@ -531,13 +534,14 @@ impl ParamKey {
     /// Whether this is a constant and `declared` holds of every struct instance
     /// it names, itself or below it.
     pub fn all_structs(self, ctx: &Context, declared: &impl Fn(&str) -> bool) -> bool {
-        self.value(ctx).is_some_and(|value| {
-            let named = match value {
-                PayloadValue::Struct { name, .. } => declared(name),
-                _ => true,
-            };
-            named && (value.held().into_iter()).all(|key| key.all_structs(ctx, declared))
-        })
+        let Some(value) = self.value(ctx) else {
+            return self.is_constant(ctx);
+        };
+        let named = match value {
+            PayloadValue::Struct { name, .. } => declared(name),
+            _ => true,
+        };
+        named && (value.held().into_iter()).all(|key| key.all_structs(ctx, declared))
     }
 
     /// Whether an aggregate a fold reads may hold this value.
@@ -713,7 +717,6 @@ pub fn type_of(ctx: &Context, value: &PayloadValue) -> Result<TypeHandle> {
     Ok(match value {
         PayloadValue::Int(_) => named_types::int(ctx),
         PayloadValue::UInt(_) => named_types::uint(ctx),
-        PayloadValue::Index(_) => IndexType::get(ctx).into(),
         PayloadValue::Float(_) => named_types::float64(ctx),
         PayloadValue::IntLiteral(digits) => named_types::int_literal_of(ctx, digits.clone()),
         PayloadValue::FloatLiteral(text) => named_types::float_literal_of(ctx, text.clone()),
@@ -825,6 +828,7 @@ pub fn nested(ctx: &Context, value: PayloadValue) -> std::result::Result<ParamKe
 pub fn self_typed(ctx: &Context, key: ParamKey) -> std::result::Result<ParamKey, ParamError> {
     match key.value(ctx) {
         Some(value) => constant_of(ctx, value.clone()),
+        None if key.is_constant(ctx) => Ok(key),
         None => Err(ParamError::NotConstant(spelled_param(ctx, key))),
     }
 }
@@ -832,7 +836,10 @@ pub fn self_typed(ctx: &Context, key: ParamKey) -> std::result::Result<ParamKey,
 /// The constant `key` as an aggregate holds it ([`nested`]). `None` for a key
 /// that is no constant.
 pub fn nested_key(ctx: &Context, key: ParamKey) -> Option<ParamKey> {
-    nested(ctx, key.value(ctx)?.clone()).ok()
+    match key.value(ctx) {
+        Some(value) => nested(ctx, value.clone()).ok(),
+        None => key.is_constant(ctx).then_some(key),
+    }
 }
 
 /// The type `ty` as a list of types holds it ([`nested`]), closed or not.
@@ -845,7 +852,7 @@ pub fn nested_type(ctx: &Context, ty: TypeHandle) -> ParamKey {
 /// ([`is_elaborated_parametric`](crate::kgen::utils::is_elaborated_parametric)).
 pub fn is_symbolic(ctx: &Context, key: ParamKey, keyed: bool) -> bool {
     let Some(value) = key.value(ctx) else {
-        return true;
+        return !key.is_constant(ctx);
     };
     let own = match value {
         PayloadValue::Type(ty) => parametric_in(ctx, *ty, keyed),
@@ -868,6 +875,9 @@ pub fn spelled_constant(ctx: &Context, key: ParamKey) -> String {
 
 /// The constant `value` of the type `ty`.
 pub fn constant(ctx: &Context, ty: TypeHandle, value: PayloadValue) -> ParamKey {
+    if let Some(builtin) = integer::builtin(ctx, ty, &value) {
+        return builtin;
+    }
     let node = PayloadNode::Constant(value);
     ParamNodeAttr::get(ctx, ty, node)
 }

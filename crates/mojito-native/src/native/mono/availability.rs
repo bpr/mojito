@@ -453,8 +453,8 @@ impl Specializer<'_> {
         let folded =
             evaluator::folded(ctx, key, bindings, Reach::Substituted, Some(&holds)).ok()?;
         let settled = evaluator::settled(ctx, folded)?;
-        match settled.value(ctx)? {
-            PayloadValue::Type(ty) => Some(PayloadTyArg::Ty(*ty)),
+        match settled.value(ctx) {
+            Some(PayloadValue::Type(ty)) => Some(PayloadTyArg::Ty(*ty)),
             _ => elaborated_constant(ctx, settled).map(PayloadTyArg::Val),
         }
     }

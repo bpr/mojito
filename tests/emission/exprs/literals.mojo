@@ -12,7 +12,7 @@ from std.collections.set import Set
 # CHECK: [[VALUE:[a-z0-9_]+]] = lit.var_decl () [] [mojito_var: mojito.var <"value"
 # CHECK: [[LITERAL:[a-z0-9_]+]] = kgen.param_constant {{.*}}Constant(IntLiteral("18446744073709551623"))
 # CHECK-NEXT: [[STORAGE:[a-z0-9_]+]] = mojito.literal_materialize ([[LITERAL]]) [] []: <{{.*}} -> (kgen.simd <Known(1), Known(int)>)>
-# CHECK-NEXT: [[INT:[a-z0-9_]+]] = kgen.struct_create ([[STORAGE]]) [] []: <{{.*}} -> (lit.struct <"SIMD" [{{.*}}Dtype(int){{.*}}Index(1){{.*}}]>)>
+# CHECK-NEXT: [[INT:[a-z0-9_]+]] = kgen.struct_create ([[STORAGE]]) [] []: <{{.*}} -> (lit.struct <"SIMD" [{{.*}}Dtype(int){{.*}}<1: index>{{.*}}]>)>
 # CHECK-NEXT: lit.ref_store ([[INT]], [[VALUE]])
 def wide_literal():
     var value: Int = 18446744073709551623
@@ -24,7 +24,7 @@ def wide_literal():
 # scalar is splatted.
 # CHECK-LABEL: kgen.generator {{.*}}mojito_symbol: builtin.string "ones"
 # CHECK: [[LANES:[a-z0-9_]+]] = mojito.literal_materialize ({{.*}}) [] []: <{{.*}} -> (kgen.simd <Known(4), Known(int32)>)>
-# CHECK-NEXT: [[VECTOR:[a-z0-9_]+]] = kgen.struct_create ([[LANES]]) [] []: <{{.*}} -> (lit.struct <"SIMD" [{{.*}}Dtype(int32){{.*}}Index(4){{.*}}]>)>
+# CHECK-NEXT: [[VECTOR:[a-z0-9_]+]] = kgen.struct_create ([[LANES]]) [] []: <{{.*}} -> (lit.struct <"SIMD" [{{.*}}Dtype(int32){{.*}}<4: index>{{.*}}]>)>
 # CHECK-NEXT: hlcf.return [[VECTOR]]
 def ones() -> SIMD[DType.int32, 4]:
     return 1
@@ -37,7 +37,7 @@ def doubled(x: SIMD[DType.float64, 2] = 0.5) -> SIMD[DType.float64, 2]:
 # So does a literal default of a vector parameter.
 # CHECK-LABEL: kgen.generator {{.*}}mojito_symbol: builtin.string "vector_default"
 # CHECK: [[LANES:[a-z0-9_]+]] = mojito.literal_materialize ({{.*}}) [] []: <{{.*}} -> (kgen.simd <Known(2), Known(float64)>)>
-# CHECK-NEXT: [[VECTOR:[a-z0-9_]+]] = kgen.struct_create ([[LANES]]) [] []: <{{.*}} -> (lit.struct <"SIMD" [{{.*}}Dtype(float64){{.*}}Index(2){{.*}}]>)>
+# CHECK-NEXT: [[VECTOR:[a-z0-9_]+]] = kgen.struct_create ([[LANES]]) [] []: <{{.*}} -> (lit.struct <"SIMD" [{{.*}}Dtype(float64){{.*}}<2: index>{{.*}}]>)>
 # CHECK-NEXT: {{.*}} = kgen.call ([[VECTOR]]) [] [callee: kgen.func_symbol <"doubled"
 def vector_default():
     print(doubled())

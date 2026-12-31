@@ -182,7 +182,9 @@ The remaining work, in order:
    `IndexType` (`builtin.index`) beside the other fieldless builtin types
    was made on 2026-12-11 and deleted unproposed on 2026-12-12. Until a
    release carries `builtin.index`, the dialect types `index` as its own
-   `mojito.index` (R3109).
+   `mojito.index` (R3109). An `index` constant is MLIR's `builtin.integer` at
+   `index`, which Pliron's `IntegerAttr` cannot be without that type, so
+   `mojito.integer <3: index>` stands in for it (R3848) and goes with it.
 5. **String symbol names.** MLIR's `sym_name` is any string; Pliron's
    `Identifier` is not, so a MIR symbol (`S.__init__`, `f[Int]`) is
    legalized for `sym_name` and kept whole beside it (`mojito_symbol`).

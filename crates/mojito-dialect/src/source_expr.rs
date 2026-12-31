@@ -26,6 +26,7 @@ use crate::kgen::types::NoneType;
 use crate::library_names::LITERAL_VALUE_MEMBER;
 use crate::lit::types::StructType;
 use crate::mojito::IndexType;
+use crate::mojito::integer::IntegerAttr;
 use crate::pop::memory::holds_reference;
 use crate::type_facts::tuple_elements;
 use crate::types::{PayloadTyArg, dyn_cast, isa};
@@ -138,6 +139,16 @@ pub fn value_expr(ctx: &Context, key: ParamKey, span: Span) -> Option<Expr> {
     // A literal's parameter read, `"text".value`, which folds to the value
     // again.
     let literal = |kind: ExprKind| member(expr(kind), LITERAL_VALUE_MEMBER);
+    // Upstream's spelling of an `index` constant, `Int(n).__mlir_index__()`.
+    if let Some(index) = key.dyn_cast::<IntegerAttr>(ctx) {
+        let value = expr(ExprKind::Int(IntLiteral::from(index.value)));
+        return Some(expr(ExprKind::MethodCall {
+            object: Box::new(call(LangItem::Int.name(), Vec::new(), vec![value])),
+            method: "__mlir_index__".to_string(),
+            args: Vec::new(),
+            kwargs: Vec::new(),
+        }));
+    }
     Some(match key.value(ctx)? {
         PayloadValue::Int(value) => expr(ExprKind::Int(IntLiteral::from(*value))),
         PayloadValue::UInt(value) => expr(ExprKind::Int(IntLiteral::from(*value))),
@@ -147,17 +158,6 @@ pub fn value_expr(ctx: &Context, key: ParamKey, span: Span) -> Option<Expr> {
         PayloadValue::Bool(value) => expr(ExprKind::Bool(*value)),
         PayloadValue::None => expr(ExprKind::None),
         PayloadValue::Str(text) => expr(ExprKind::Str(text.clone())),
-        // Upstream's spelling of an `index` constant,
-        // `Int(n).__mlir_index__()`.
-        PayloadValue::Index(value) => {
-            let value = expr(ExprKind::Int(IntLiteral::from(*value)));
-            expr(ExprKind::MethodCall {
-                object: Box::new(call(LangItem::Int.name(), Vec::new(), vec![value])),
-                method: "__mlir_index__".to_string(),
-                args: Vec::new(),
-                kwargs: Vec::new(),
-            })
-        }
         PayloadValue::Tuple(values) => expr(ExprKind::TupleLit(each(values)?)),
         PayloadValue::List(values) => expr(ExprKind::ListLit(each(values)?)),
         PayloadValue::KgenString(text) => literal(ExprKind::Str(text.clone())),
@@ -172,9 +172,7 @@ pub fn value_expr(ctx: &Context, key: ParamKey, span: Span) -> Option<Expr> {
         // An array of any element but `index` is frozen data.
         PayloadValue::PopArray { element, elements }
             if isa::<IndexType>(ctx, *element)
-                && elements
-                    .iter()
-                    .all(|value| matches!(value.value(ctx), Some(PayloadValue::Index(_)))) =>
+                && elements.iter().all(|value| value.isa::<IntegerAttr>(ctx)) =>
         {
             let count = elements.len();
             attribute(&format!(
@@ -330,7 +328,7 @@ mod tests {
             (
                 PayloadValue::PopArray {
                     element: IndexType::get(ctx).into(),
-                    elements: nested(ctx, [1, 2].map(PayloadValue::Index)),
+                    elements: [1, 2].map(|value| ParamKey::index(ctx, value)).to_vec(),
                 },
                 member(
                     named("__mlir_attr", SPAN),

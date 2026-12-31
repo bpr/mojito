@@ -219,14 +219,17 @@ pub fn vector(ctx: &Context, ty: TypeHandle) -> Option<SimdType> {
     let [PayloadTyArg::Val(dtype), PayloadTyArg::Val(length)] = applied.args.as_slice() else {
         return None;
     };
-    let width = match length.value(ctx) {
-        Some(_) => SimdWidthSlot::Known(length_value(ctx, *length)?),
-        None => SimdWidthSlot::Expr(*length),
+    let width = if length.is_constant(ctx) {
+        SimdWidthSlot::Known(length_value(ctx, *length)?)
+    } else {
+        SimdWidthSlot::Expr(*length)
     };
-    let dtype = match dtype.value(ctx) {
-        Some(_) => SimdDtypeSlot::Known(PayloadDtype(dtype_value(ctx, *dtype)?)),
-        None if is_struct(ctx, dtype.ty(ctx), LangItem::DType) => SimdDtypeSlot::Expr(*dtype),
-        None => return None,
+    let dtype = if dtype.is_constant(ctx) {
+        SimdDtypeSlot::Known(PayloadDtype(dtype_value(ctx, *dtype)?))
+    } else if is_struct(ctx, dtype.ty(ctx), LangItem::DType) {
+        SimdDtypeSlot::Expr(*dtype)
+    } else {
+        return None;
     };
     Some(SimdType { width, dtype })
 }

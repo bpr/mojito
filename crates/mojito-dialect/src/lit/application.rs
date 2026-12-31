@@ -179,12 +179,12 @@ pub fn dtype_slot(ctx: &Context, dtype: ParamKey) -> Result<SimdDtypeSlot, Param
         expected: LangItem::DType.name().to_string(),
         found,
     };
-    match dtype.value(ctx) {
-        Some(_) => dtype_of_value(ctx, dtype)
-            .map(|dtype| SimdDtypeSlot::Known(PayloadDtype(dtype)))
-            .ok_or_else(|| mismatch(spelled_constant(ctx, dtype))),
-        None => Ok(SimdDtypeSlot::Expr(dtype)),
+    if !dtype.is_constant(ctx) {
+        return Ok(SimdDtypeSlot::Expr(dtype));
     }
+    dtype_of_value(ctx, dtype)
+        .map(|dtype| SimdDtypeSlot::Known(PayloadDtype(dtype)))
+        .ok_or_else(|| mismatch(spelled_constant(ctx, dtype)))
 }
 
 /// The slot holding the `SIMDLength` value `length`, known once its lane

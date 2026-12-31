@@ -1054,11 +1054,11 @@ impl<'a> ParameterCollector<'a> {
     /// The value argument `value`, of the type `expected` when its
     /// parameter's declaration gives one.
     fn value_argument(&mut self, value: ParamKey, expected: Option<TypeHandle>) -> Held {
-        match (value.value(self.ctx), expected) {
-            (Some(_), _) => self.value(value),
-            (None, _) if let Some(ty) = open_type(self.ctx, value) => self.ty(ty),
-            (None, Some(expected)) => self.slot("value argument", value, &[expected]),
-            (None, None) => self.expression(value),
+        match (value.is_constant(self.ctx), expected) {
+            (true, _) => self.value(value),
+            (false, _) if let Some(ty) = open_type(self.ctx, value) => self.ty(ty),
+            (false, Some(expected)) => self.slot("value argument", value, &[expected]),
+            (false, None) => self.expression(value),
         }
     }
 

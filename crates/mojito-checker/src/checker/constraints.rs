@@ -99,7 +99,7 @@ pub(super) fn type_parameter_handle(
 /// MLIR attribute, or a target attribute.
 pub(super) fn is_module_constant_attribute(ctx: &Context, key: ParamKey) -> bool {
     let Some(value) = key.value(ctx) else {
-        return false;
+        return key.is_constant(ctx);
     };
     value.is_closed_data(ctx)
         || matches!(

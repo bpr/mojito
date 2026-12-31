@@ -77,11 +77,11 @@ impl ConstantData {
             ConstantAttr::Param(attr) => *attr,
         };
         match attr.value(ctx) {
-            None => Err(PARAMETER_CONSTANT.to_string()),
+            None if !attr.is_constant(ctx) => Err(PARAMETER_CONSTANT.to_string()),
             Some(PayloadValue::FuncSymbol { arguments, .. }) if !arguments.is_empty() => {
                 Err(UNELABORATED_INSTANCE.to_string())
             }
-            Some(_) => Ok(Self::Value(attr)),
+            _ => Ok(Self::Value(attr)),
         }
     }
 }

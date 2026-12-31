@@ -233,8 +233,8 @@ fn vm_runs_aggregate_ops() {
     };
     let off_by_one = mutated("Constant(Int(310))", "Constant(Int(311))");
     let unset = mutated(
-        "pop.array_get (r13_v36) [] [index: mojito.param <mojito.index  | Constant(Int(2))",
-        "pop.array_get (r13_v36) [] [index: mojito.param <mojito.index  | Constant(Int(0))",
+        "pop.array_get (r13_v36) [] [index: mojito.integer <2: index>",
+        "pop.array_get (r13_v36) [] [index: mojito.integer <0: index>",
     );
     let mismatch = mutated(
         "r31_v54 = kgen.variant_get (r29_v52)",

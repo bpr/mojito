@@ -46,7 +46,7 @@ pliron::dict_key!(
 const MIR_TEXT_MAGIC: &str = "mojito-mir";
 
 /// The artifact format's version, `(major, minor)`. Major 1 is MIR text.
-pub const ARTIFACT_VERSION: (u64, u64) = (28, 0);
+pub const ARTIFACT_VERSION: (u64, u64) = (29, 0);
 
 /// `mojito.artifact_version<major, minor>`: the format an artifact module
 /// is written in. A reader refuses another major or a newer minor.

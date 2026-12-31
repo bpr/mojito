@@ -1,5 +1,5 @@
 builtin.module @main 
-  [mojito_artifact_version: mojito.artifact_version <28, 0>]
+  [mojito_artifact_version: mojito.artifact_version <29, 0>]
 {
   ^block1v1():
     lit.struct_decl () [] [builtin_sym_name: builtin.identifier Bool, mojito_symbol: builtin.string "Bool", params: builtin.type kgen.generator <[], kgen.none , <[] {}>, []>, canonicalTrait: builtin.type lit.trait <"Boolable", "Comparable", "Defaultable", "__module$std$builtin$enum$like$EnumLike", "Floatable", "Hashable", "ImplicitlyCopyable", "Intable", "TrivialRegisterPassable", "Writable">, convention: lit.type_convention <RegisterPassable>, mojito_struct_decl: mojito.struct_decl <"std.builtin.bool", [[Bool(true)], [Bool(true)], [Bool(true)], [Bool(true)], [Bool(true)], [Bool(true)], [Bool(true)], [Bool(true)], [Bool(true)], [Bool(true)]], [], [], false, [<"__ne__", 1>, <"__gt__", 1>, <"__le__", 1>, <"__ge__", 1>, <"write_to", 1>, <"write_repr_to", 1>], [], []>]: <() -> ()>
@@ -124,7 +124,7 @@ builtin.module @main
         r18_v23 = pop.simd_splat (r17_v22) [] []: <(kgen.simd <Known(1), Known(int32)>) -> (kgen.simd <Known(4), Known(int32)>)> !23;
         r19_v24 = pop.cmp (r9_v14, r18_v23) [] [pred: kgen.cmp_pred <Gt>]: <(kgen.simd <Known(4), Known(int32)>, kgen.simd <Known(4), Known(int32)>) -> (kgen.simd <Known(4), Known(bool)>)> !24;
         r20_v25 = pop.simd_select (r19_v24, r9_v14, r11_v16) [] []: <(kgen.simd <Known(4), Known(bool)>, kgen.simd <Known(4), Known(int32)>, kgen.simd <Known(4), Known(int32)>) -> (kgen.simd <Known(4), Known(int32)>)> !25;
-        r21_v26 = pop.simd_shuffle (r20_v25, r16_v21) [] [mask: mojito.param <pop.array <Known(4), mojito.index > | Constant(PopArray<mojito.index  [mojito.param <mojito.index  | Constant(Index(7))>, mojito.param <mojito.index  | Constant(Index(2))>, mojito.param <mojito.index  | Constant(Index(0))>, mojito.param <mojito.index  | Constant(Index(5))>]>)>]: <(kgen.simd <Known(4), Known(int32)>, kgen.simd <Known(4), Known(int32)>) -> (kgen.simd <Known(4), Known(int32)>)> !26;
+        r21_v26 = pop.simd_shuffle (r20_v25, r16_v21) [] [mask: mojito.param <pop.array <Known(4), mojito.index > | Constant(PopArray<mojito.index  [mojito.integer <7: index>, mojito.integer <2: index>, mojito.integer <0: index>, mojito.integer <5: index>]>)>]: <(kgen.simd <Known(4), Known(int32)>, kgen.simd <Known(4), Known(int32)>) -> (kgen.simd <Known(4), Known(int32)>)> !26;
         r22_v27 = pop.simd_extractelement (r21_v26, r3_v3) [] []: <(kgen.simd <Known(4), Known(int32)>, kgen.simd <Known(1), Known(int)>) -> (kgen.simd <Known(1), Known(int32)>)> !27;
         r23_v28 = pop.cast (r22_v27) [] []: <(kgen.simd <Known(1), Known(int32)>) -> (kgen.simd <Known(1), Known(int)>)> !28;
         r24_v29 = pop.simd_insertelement (r21_v26, r22_v27, r4_v4) [] []: <(kgen.simd <Known(4), Known(int32)>, kgen.simd <Known(1), Known(int32)>, kgen.simd <Known(1), Known(int)>) -> (kgen.simd <Known(4), Known(int32)>)> !29;
@@ -167,7 +167,7 @@ builtin.module @main
         r56_v66 = kgen.param_constant () [] [value: mojito.param <kgen.simd <Known(1), Known(bool)> | Constant(Bool(false))>]: <() -> (kgen.simd <Known(1), Known(bool)>)> !66;
         r57_v67 = pop.call_llvm_intrinsic (r0_v0, r56_v66) [] [intrin: mojito.param <kgen.string  | Constant(KgenString("llvm.ctlz"))>, hasSideEffects: builtin.integer <0: i1>]: <(kgen.simd <Known(1), Known(int)>, kgen.simd <Known(1), Known(bool)>) -> (kgen.simd <Known(1), Known(int)>)> !67;
         r58_v68 = pop.call_llvm_intrinsic (r24_v29) [] [intrin: mojito.param <kgen.string  | Constant(KgenString("llvm.vector.deinterleave2"))>, hasSideEffects: builtin.integer <0: i1>]: <(kgen.simd <Known(4), Known(int32)>) -> (kgen.struct <(kgen.simd <Known(2), Known(int32)>, kgen.simd <Known(2), Known(int32)>)>)> !68;
-        r59_v69 = kgen.struct_extract (r58_v68) [] [index: mojito.param <mojito.index  | Constant(Int(1))>]: <(kgen.struct <(kgen.simd <Known(2), Known(int32)>, kgen.simd <Known(2), Known(int32)>)>) -> (kgen.simd <Known(2), Known(int32)>)> !69;
+        r59_v69 = kgen.struct_extract (r58_v68) [] [index: mojito.integer <1: index>]: <(kgen.struct <(kgen.simd <Known(2), Known(int32)>, kgen.simd <Known(2), Known(int32)>)>) -> (kgen.simd <Known(2), Known(int32)>)> !69;
         r60_v70 = pop.simd_extractelement (r59_v69, r2_v2) [] []: <(kgen.simd <Known(2), Known(int32)>, kgen.simd <Known(1), Known(int)>) -> (kgen.simd <Known(1), Known(int32)>)> !70;
         r61_v71 = pop.cast (r60_v70) [] []: <(kgen.simd <Known(1), Known(int32)>) -> (kgen.simd <Known(1), Known(int)>)> !71;
         r62_v72 = pop.cast_to_builtin (r3_v3) [] []: <(kgen.simd <Known(1), Known(int)>) -> (mojito.index )> !72;

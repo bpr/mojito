@@ -242,12 +242,16 @@ impl Constant {
     /// parameter value `key`; `None` for one `ty` reads none of, and for an
     /// expression.
     pub fn reading(ctx: &Context, key: ParamKey, ty: TypeHandle) -> Option<Self> {
-        let value = key.value(ctx)?;
+        let Some(value) = key.value(ctx) else {
+            return key.is_constant(ctx).then(|| Self {
+                value: ConstantAttr::Param(key.retyped(ctx, ty)),
+                form: None,
+            });
+        };
         let literal = |kind| literal_slot(ctx, ty).is_some_and(|(held, _)| held == kind);
         let reads = match value {
             PayloadValue::Int(_)
             | PayloadValue::UInt(_)
-            | PayloadValue::Index(_)
             | PayloadValue::Float(_)
             | PayloadValue::Bool(_)
             | PayloadValue::None
@@ -509,7 +513,6 @@ impl Verify for ParamConstantOp {
         };
         let expected = match value {
             PayloadValue::KgenString(_) if !isa::<StringType>(ctx, result) => "`!kgen.string`",
-            PayloadValue::Index(_) if !isa::<IndexType>(ctx, result) => "`index`",
             PayloadValue::Generator { .. } if !isa::<GeneratorType>(ctx, result) => {
                 "a `!kgen.generator`"
             }

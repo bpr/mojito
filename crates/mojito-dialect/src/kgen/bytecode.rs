@@ -162,7 +162,6 @@ bytecode! {
     enum PayloadValue {
         0 Int(value),
         1 UInt(value),
-        2 Index(value),
         3 Float(bits),
         4 IntLiteral(digits),
         5 FloatLiteral(digits),

@@ -30,11 +30,14 @@ use std::ops::Range;
 use std::sync::Arc;
 
 use pliron::attribute::Attribute;
+use pliron::builtin::attributes::IntegerAttr;
 use pliron::builtin::type_interfaces::FunctionTypeInterface;
 use pliron::builtin::types::{FunctionType, IntegerType, Signedness};
 use pliron::context::Context;
+use pliron::r#type::TypedHandle;
 use pliron::r#type::{Type, TypeHandle};
 use pliron::uniqued_any::Uniqued;
+use pliron::utils::apint::{APInt, bw};
 use serde::de::DeserializeOwned;
 use serde::{Deserialize, Serialize};
 
@@ -976,8 +979,8 @@ const INTERFACES: [DialectInterface; 6] = [
         name: "builtin",
         write_type: write_builtin_type,
         read_type: read_builtin_type,
-        write_expression: |_, _| Ok(false),
-        read_expression: |_, _| Ok(None),
+        write_expression: write_builtin_expression,
+        read_expression: read_builtin_expression,
     },
     DialectInterface {
         name: crate::KGEN,
@@ -1116,6 +1119,41 @@ fn read_builtin_type(
         }
         _ => return Ok(None),
     }))
+}
+
+/// Write an expression of Pliron's own `builtin` dialect.
+fn write_builtin_expression(
+    attribute: &dyn Attribute,
+    writer: &mut Writer<'_>,
+) -> std::result::Result<bool, String> {
+    let Some(integer) = attribute.downcast_ref::<IntegerAttr>() else {
+        return Ok(false);
+    };
+    let value = integer.value();
+    if value.bw() > u64::BITS as usize {
+        return Err(format!("an integer attribute has {} bits", value.bw()));
+    }
+    writer.code(0);
+    TypeHandle::from(integer.get_type()).write(writer)?;
+    value.to_u64().write(writer)?;
+    Ok(true)
+}
+
+/// Read an expression of Pliron's own `builtin` dialect.
+fn read_builtin_expression(
+    code: u8,
+    reader: &mut Reader<'_>,
+) -> std::result::Result<Option<ParamKey>, String> {
+    if code != 0 {
+        return Ok(None);
+    }
+    let ty = TypeHandle::read(reader)?;
+    let value = u64::read(reader)?;
+    let ty = TypedHandle::<IntegerType>::from_handle(ty, reader.ctx)
+        .map_err(|_| "an integer attribute has no integer type".to_string())?;
+    let width = ty.deref(reader.ctx).width() as usize;
+    let value = APInt::from_u64(value, bw(width));
+    Ok(Some(ParamKey::new(reader.ctx, IntegerAttr::new(ty, value))))
 }
 
 /// Read `bytes` whole with `read`, each entry it names below `index`.

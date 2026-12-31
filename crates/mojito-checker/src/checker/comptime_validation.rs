@@ -3999,13 +3999,14 @@ impl Checker<'_> {
     /// [`Self::applied_value`] of a closed value.
     pub(super) fn applied_closed(&self, value: ParamKey, ty: AstType) -> Option<ParamKey> {
         let ctx = self.ctx;
-        let argument = match value.value(ctx)? {
+        let argument = match value.value(ctx) {
+            None if !value.is_constant(ctx) => return None,
             // A function's symbol carries no signature: it is a value of
             // the function type it materializes at.
-            PayloadValue::FuncSymbol { .. } => constant_as(ctx, value, ty.0).ok(),
+            Some(PayloadValue::FuncSymbol { .. }) => constant_as(ctx, value, ty.0).ok(),
             // A lane attribute is a value of the `!kgen.simd` storage it
             // types (a `ref` argument's `x_is_mut`).
-            PayloadValue::Simd { .. } if ty.storage_slots(ctx).is_some() => {
+            Some(PayloadValue::Simd { .. }) if ty.storage_slots(ctx).is_some() => {
                 constant_as(ctx, value, ty.0).ok()
             }
             _ => materialized(ctx, value, ty.0).and_then(|value| self_typed(ctx, value).ok()),
@@ -6964,7 +6965,7 @@ fn value_is_closed(ctx: &Context, key: ParamKey) -> bool {
             (elements.iter()).all(|element| value_is_closed(ctx, *element))
         }
         Some(_) => true,
-        None => false,
+        None => key.is_constant(ctx),
     }
 }
 

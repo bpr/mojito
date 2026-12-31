@@ -338,7 +338,7 @@ fn integer_operators() {
     table.ring("UInt", &[u, held(ctx, PayloadValue::UInt(3))]);
     let i = param(ctx, 2, "i", IndexType::get(ctx).into());
     let sum = CastToBuiltinAttr::get(ctx, ints(ctx)[1]).expect("an index");
-    let one = held(ctx, PayloadValue::Index(1));
+    let one = ParamKey::index(ctx, 1);
     let indexes = [i, sum, one];
     table.operators("index", &[ParamOp::Add, ParamOp::Mul], &indexes);
     table.classes(&[FROM_BUILTIN], &indexes);
@@ -1103,7 +1103,7 @@ fn elements_and_selections() {
         int(ctx, 1),
         int(ctx, 13),
         held(ctx, PayloadValue::UInt(1)),
-        held(ctx, PayloadValue::Index(1)),
+        ParamKey::index(ctx, 1),
         held(ctx, literal(1)),
         held(ctx, PayloadValue::Bool(true)),
         domain::length_constant(ctx, 1),

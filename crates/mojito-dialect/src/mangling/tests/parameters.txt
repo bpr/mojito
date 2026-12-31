@@ -193,7 +193,15 @@ W$mono$V$2818446744073709551615u$29
 # 4
 W$mono$V4
 W$mono$TAssoc$Int$Element$V4
-W$mono$V$284$29
+# True
+W$mono$Vtrue
+W$mono$TAssoc$Int$Element$Vtrue
+# [7] : SIMD[DType.uint8, 1]
+W$mono$V$5b7$5d$20$3a$20SIMD$5bDType$2euint8$2c$201$5d
+W$mono$TAssoc$Int$Element$V$5b7$5d$20$3a$20SIMD$5bDType$2euint8$2c$201$5d
+# 5
+W$mono$V5
+W$mono$TAssoc$Int$Element$V5
 # 1.5
 W$mono$V1$2e5
 W$mono$TAssoc$Int$Element$V1$2e5

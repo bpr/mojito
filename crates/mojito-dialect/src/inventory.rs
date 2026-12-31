@@ -369,7 +369,6 @@ pub const DIALECT_OPS: &[DialectOp] = &[
             "tests/dialect_verifier/kgen/param_constant_value_is_no_expression",
             "tests/dialect_verifier/kgen/param_constant_result_type",
             "tests/dialect_verifier/kgen/param_constant_string_result_type",
-            "tests/dialect_verifier/kgen/param_constant_index_result_type",
             "tests/dialect_verifier/kgen/param_constant_generator_result_type",
             "tests/dialect_verifier/kgen/param_constant_name_list_of_no_strings",
         ],

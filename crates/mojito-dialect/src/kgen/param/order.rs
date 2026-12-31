@@ -62,11 +62,10 @@ pub fn same(ctx: &Context, left: ParamKey, right: ParamKey) -> bool {
 /// Whether two constants hold one value, whatever types them. Any other two
 /// keys are compared as parameters ([`same`]).
 pub fn same_value(ctx: &Context, left: ParamKey, right: ParamKey) -> bool {
-    match (left.value(ctx), right.value(ctx)) {
-        (Some(left), Some(right)) => {
-            same_term(ctx, &value_term(ctx, left), &value_term(ctx, right))
-        }
-        _ => same(ctx, left, right),
+    if left.is_constant(ctx) && right.is_constant(ctx) {
+        same_term(ctx, &held_term(ctx, left), &held_term(ctx, right))
+    } else {
+        same(ctx, left, right)
     }
 }
 
@@ -358,7 +357,7 @@ fn typed<const COUNT: usize>(name: &str, parts: [Term; COUNT]) -> Term {
 
 /// An integer constant: every integer form orders by value, and two equal
 /// values by `form`.
-fn integer(value: IntLiteral, form: u8) -> Term {
+pub fn integer(value: IntLiteral, form: u8) -> Term {
     Term::Parts(vec![number(INTEGER), Term::Int(value), number(form)])
 }
 
@@ -397,7 +396,7 @@ fn key_term(ctx: &Context, key: ParamKey) -> Term {
 
 /// An exact integer from its digits; text that is none, which import never
 /// writes, by its spelling.
-fn digits_term(digits: &str) -> Term {
+pub(super) fn digits_term(digits: &str) -> Term {
     int_literal(digits).map_or_else(|_| text(digits), Term::Int)
 }
 
@@ -407,17 +406,19 @@ fn exact_term(spelling: &str) -> Term {
 
 /// What tells the constant `key` from another, its type aside.
 fn held_term(ctx: &Context, key: ParamKey) -> Term {
-    key.value(ctx)
-        .map_or_else(|| param(key), |value| value_term(ctx, value))
+    let expression = key.expression(ctx);
+    match expression.terms(ctx).as_slice() {
+        [term] if expression.is_constant() => term.clone(),
+        _ => param(key),
+    }
 }
 
-fn value_term(ctx: &Context, value: &PayloadValue) -> Term {
+pub(crate) fn value_term(ctx: &Context, value: &PayloadValue) -> Term {
     let nested = |key| held_term(ctx, key);
     let values = |values: &[ParamKey]| list(values, |value| nested(*value));
     match value {
         PayloadValue::Int(value) => integer((*value).into(), 0),
         PayloadValue::UInt(value) => integer((*value).into(), 1),
-        PayloadValue::Index(value) => integer((*value).into(), 2),
         PayloadValue::IntLiteral(digits) => {
             parts([number(INTEGER), digits_term(digits), number(3)])
         }

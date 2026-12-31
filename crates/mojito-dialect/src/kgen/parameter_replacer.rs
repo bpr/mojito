@@ -222,13 +222,16 @@ impl<'a, R: ParameterReplacer + ?Sized> Replacing<'a, R> {
     /// its value alone. It stays a constant, where [`Self::param`] answers for a
     /// type with the type's own expression.
     pub fn constant(&mut self, key: ParamKey) -> Result<ParamKey, ParamError> {
-        let Some(value) = key.value(self.ctx) else {
+        if !key.is_constant(self.ctx) {
             return self.param(key);
-        };
+        }
         let replacer = self.replacer;
         if let Some(replaced) = replacer.try_replace_constant(self, key)? {
             return Ok(replaced);
         }
+        let Some(value) = key.value(self.ctx) else {
+            return Ok(key);
+        };
         let replaced = self.value_parts(value)?;
         if replaced == *value {
             return Ok(key);
@@ -882,7 +885,6 @@ impl<'a, R: ParameterReplacer + ?Sized> Replacing<'a, R> {
             }
             PayloadValue::Int(_)
             | PayloadValue::UInt(_)
-            | PayloadValue::Index(_)
             | PayloadValue::Float(_)
             | PayloadValue::IntLiteral(_)
             | PayloadValue::FloatLiteral(_)

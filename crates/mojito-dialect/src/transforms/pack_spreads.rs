@@ -30,10 +30,8 @@ use crate::kgen::aggregate::{
 };
 use crate::kgen::call::{CallIndirectOp, CallOp, CallParamOp};
 use crate::kgen::param::ParamKey;
-use crate::kgen::param::value::PayloadValue;
 use crate::kgen::pog::OptionalNumber;
 use crate::kgen::types::{PointerType, StructType};
-use crate::mojito::IndexType;
 use crate::mojito::call::CallMethodOp;
 use crate::pack_spreads::{SpreadExpansion, concat_operand_elements, spread_expansion};
 use crate::pop::call::CallLlvmIntrinsicOp;
@@ -98,8 +96,7 @@ fn extract_before(
     let position = i64::try_from(index).map_err(|_| {
         Unexpanded::Refused(format!("a pack's element {index} does not fit an `index`"))
     })?;
-    let index = PayloadValue::Int(position);
-    let index = ParamKey::constant(ctx, IndexType::get(ctx).into(), index).into();
+    let index = ParamKey::index(ctx, position).into();
     let made = StructExtractOp::new(ctx, container, index, element).get_operation();
     let value = rewriter.define_like(ctx, site, made, like);
     made.insert_before(ctx, site);

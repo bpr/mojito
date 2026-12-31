@@ -106,7 +106,9 @@ impl Image {
         ty: TypeHandle,
         offset: u64,
     ) -> Result<(), MaterializeError> {
-        let value = key.value(ctx).ok_or_else(|| not_constant(ctx, key))?;
+        if !key.is_constant(ctx) {
+            return Err(not_constant(ctx, key));
+        }
         let layout = cx.layout_of(ctx, ty)?;
         // A zero-sized value holds nothing: a literal's value, a
         // `NoneType`'s, or a pack's list is its type's.
@@ -117,6 +119,9 @@ impl Image {
             return self.write_lanes(ctx, key, ty, (dtype, width), offset);
         }
         let pointer = cx.target.triple.pointer_size();
+        let Some(value) = key.value(ctx) else {
+            return self.write_struct(ctx, cx, key, ty, offset);
+        };
         match value {
             PayloadValue::Dtype(dtype) if isa::<DTypeType>(ctx, ty) => {
                 self.put(offset, &[dtype.0.code()])
@@ -372,7 +377,14 @@ impl Image {
             ))
         };
         let one = |key: ParamKey| converted_lane(ctx, key, dtype).ok_or_else(unsupported);
-        let lanes: Vec<CtLane> = match key.value(ctx).ok_or_else(|| not_constant(ctx, key))? {
+        let Some(value) = key.value(ctx) else {
+            let lane = match key.as_index(ctx) {
+                Some(index) => one(ParamKey::int(ctx, index))?,
+                None => one(key)?,
+            };
+            return self.write_lanes_of(vec![lane], shape, offset);
+        };
+        let lanes: Vec<CtLane> = match value {
             // A struct of one field over lanes (a `SIMD`'s storage) holds
             // the field's lanes.
             PayloadValue::Struct { fields, .. }
@@ -385,12 +397,20 @@ impl Image {
                 .map(|lane| fit_lane(&lane.lane(), dtype))
                 .collect::<Option<_>>()
                 .ok_or_else(unsupported)?,
-            PayloadValue::Index(index) => vec![one(ParamKey::int(ctx, *index))?],
             PayloadValue::Dtype(code) if width == 1 => {
                 vec![CtLane::Int(i128::from(code.0.code()))]
             }
             value => vec![one(held(ctx, value.clone())?)?],
         };
+        self.write_lanes_of(lanes, shape, offset)
+    }
+
+    fn write_lanes_of(
+        &mut self,
+        lanes: Vec<CtLane>,
+        (dtype, width): (Dtype, usize),
+        offset: u64,
+    ) -> Result<(), MaterializeError> {
         let lanes = match lanes.as_slice() {
             [lane] => vec![lane.clone(); width],
             _ => lanes,

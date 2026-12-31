@@ -35,6 +35,7 @@ pub mod call;
 pub mod cast;
 pub mod constant;
 pub mod foreign;
+pub mod integer;
 pub mod lifecycle;
 pub mod loan;
 pub mod memory;

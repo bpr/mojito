@@ -2358,7 +2358,11 @@ attribute: an integer, a `Bool`, a string, a tuple, a list, a type, or a thin
 function's symbol (`PayloadValue::FuncSymbol`, upstream's `#kgen.func.symbol`,
 part of the identity of a type that holds it), among others. What hands one
 over hands the attribute, a `ParamKey`, so the value never travels without its
-type. What an aggregate
+type. An `index`, `i1`, or `ui8` constant is no `PayloadValue` but an integer
+attribute, upstream's `IntegerAttr`: Pliron's at `i1` and `ui8`
+(`kgen::param::integer`), and `mojito::integer::IntegerAttr` at `index`, a type
+Pliron does not have. `ParamKey::value` answers `None` for one, so a reader that asks
+whether an attribute is a constant asks `ParamKey::is_constant`. What an aggregate
 holds (a `Struct`'s field, an element of a `Tuple`, `List`, `PopArray`, or
 `Variant`, a frozen pointer's slot, and a `StoreToMem`'s referent) is a
 `ParamKey`, a constant attribute of its own with a type of its own, as each

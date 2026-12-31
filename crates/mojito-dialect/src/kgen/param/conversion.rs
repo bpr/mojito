@@ -129,7 +129,10 @@ pub fn materialized(ctx: &Context, value: ParamKey, ty: TypeHandle) -> Option<Pa
                     let lanes = vec![CtLane::Bool(value); usize::try_from(width).ok()?];
                     return Some(ParamKey::vector(ctx, Dtype::Bool, &lanes));
                 }
-                _ => is_struct(ctx, ty, LangItem::Bool) || is_integer(ctx, ty, 1),
+                _ if is_struct(ctx, ty, LangItem::Bool) => {
+                    return Some(ParamKey::boolean(ctx, value));
+                }
+                _ => is_integer(ctx, ty, 1),
             },
         };
         return holds.then(|| nested_key(ctx, value)).flatten();
@@ -143,7 +146,7 @@ pub fn materialized(ctx: &Context, value: ParamKey, ty: TypeHandle) -> Option<Pa
             return ParamKey::host_scalar(ctx, dtype, lane);
         }
         let holds = held || dtype == Dtype::UInt8 && is_byte(ctx, ty);
-        return holds.then(|| nested_key(ctx, value)).flatten();
+        return holds.then(|| ParamKey::vector(ctx, dtype, &lanes));
     }
     let holds = match value.value(ctx)? {
         Value::IntLiteral(_) | Value::FloatLiteral(_) => {

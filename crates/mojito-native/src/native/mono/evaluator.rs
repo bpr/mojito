@@ -141,7 +141,7 @@ pub(super) fn folded(
     propositions: Option<&PropositionAnswer<'_>>,
 ) -> Result<ParamKey, MonoError> {
     // A generator's body reads the parameters around it.
-    if (key.value(ctx)).is_some_and(|value| !matches!(value, PayloadValue::Generator { .. })) {
+    if key.is_constant(ctx) && !matches!(key.value(ctx), Some(PayloadValue::Generator { .. })) {
         return Ok(key);
     }
     let evaluated = |key, asked| {

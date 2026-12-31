@@ -59,10 +59,8 @@ use crate::kgen::aggregate::{StructCreateOp, StructExtractOp};
 use crate::kgen::param::ParamKey;
 use crate::kgen::param::binder::ParamId;
 use crate::kgen::param::order::same_lowered;
-use crate::kgen::param::value::PayloadValue;
 use crate::kgen::parameter_evaluator::parameter_references;
 use crate::kgen::types::PointerType;
-use crate::mojito::IndexType;
 use crate::mojito::aggregate::FieldGetOp;
 use crate::pop::array::{ArrayCreateOp, ArrayGetOp};
 use crate::pop::memory::{
@@ -645,8 +643,7 @@ fn extraction(ctx: &mut Context, part: &Part, value: Value) -> Ptr<Operation> {
     match &part.extract {
         Extract::Field(field) => FieldGetOp::new(ctx, value, field, ty).get_operation(),
         Extract::Element(index) => {
-            let index = PayloadValue::Int(*index);
-            let index = ParamKey::constant(ctx, IndexType::get(ctx).into(), index).into();
+            let index = ParamKey::index(ctx, *index).into();
             if part.array {
                 ArrayGetOp::new(ctx, value, index, ty).get_operation()
             } else {
@@ -658,10 +655,7 @@ fn extraction(ctx: &mut Context, part: &Part, value: Value) -> Ptr<Operation> {
 
 /// The closed index a constant defining `value` holds.
 fn constant_index(ctx: &Context, value: Value) -> Option<i64> {
-    match defining_constant(ctx, value)?.value(ctx)? {
-        PayloadValue::Int(at) => Some(*at),
-        _ => None,
-    }
+    defining_constant(ctx, value)?.as_index(ctx)
 }
 
 /// Whether `ty` names one of the parameters `ids`.

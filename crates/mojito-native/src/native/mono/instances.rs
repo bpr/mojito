@@ -53,13 +53,13 @@ impl Specializer<'_> {
             Some(
                 PayloadValue::Int(_)
                 | PayloadValue::UInt(_)
-                | PayloadValue::Index(_)
                 | PayloadValue::Bool(_)
                 | PayloadValue::Dtype(_)
                 | PayloadValue::Simd { .. }
                 | PayloadValue::Struct { .. },
             ) => true,
             Some(PayloadValue::Str(_)) => read.is_some_and(|read| is_string(ctx, read)),
+            None => argument.is_constant(ctx),
             _ => false,
         }
     }

@@ -39,7 +39,7 @@ use crate::kgen::param::order::{self, Term, form, number, param, predicate};
 use crate::kgen::param::type_attrs::{REFLECTION_RANK, write_reflection};
 use crate::kgen::param::type_query::{TypeQuery, type_queries, verify_type_value};
 use crate::kgen::param::type_value::{ReflectionQuery, TypeNameForm, type_shape};
-use crate::kgen::param::value::{PayloadValue, nested_key};
+use crate::kgen::param::value::{self, PayloadValue, nested_key};
 use crate::kgen::param::{
     ParamKey, ParamPayload, PayloadNode, PayloadPackPredicate, generator, proposition,
     spelled_param,
@@ -97,7 +97,8 @@ impl ParameterAttr for ParamNodeAttr {
     }
 
     fn retyped(&self, ctx: &Context, ty: TypeHandle) -> ParamKey {
-        Self::get(ctx, ty, self.node(ctx).clone())
+        let PayloadNode::Constant(value) = self.node(ctx);
+        value::constant(ctx, ty, value.clone())
     }
 
     fn is_constant(&self) -> bool {

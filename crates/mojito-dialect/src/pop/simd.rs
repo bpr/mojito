@@ -516,8 +516,7 @@ pub fn known_mask(ctx: &Context, lanes: &[usize]) -> ParamKey {
     let element: TypeHandle = IndexType::get(ctx).into();
     let ty = ArrayType::get(ctx, ArraySizeSlot::Known(lanes.len() as u64), element);
     let elements = (lanes.iter())
-        .map(|lane| PayloadValue::Index(i64::try_from(*lane).unwrap_or(i64::MAX)))
-        .map(|lane| ParamKey::constant(ctx, element, lane))
+        .map(|lane| ParamKey::index(ctx, i64::try_from(*lane).unwrap_or(i64::MAX)))
         .collect();
     ParamKey::constant(ctx, ty.into(), PayloadValue::PopArray { element, elements })
 }
@@ -527,10 +526,7 @@ pub fn known_lanes(ctx: &Context, attr: ParamKey) -> Option<Vec<usize>> {
     match attr.value(ctx)? {
         PayloadValue::PopArray { elements, .. } => elements
             .iter()
-            .map(|lane| match lane.value(ctx)? {
-                PayloadValue::Index(lane) => usize::try_from(*lane).ok(),
-                _ => None,
-            })
+            .map(|lane| usize::try_from(lane.as_index(ctx)?).ok())
             .collect(),
         _ => None,
     }

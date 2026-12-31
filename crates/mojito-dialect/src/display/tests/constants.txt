@@ -1,7 +1,6 @@
 Origin() | store_to_mem((Origin()))
 -3 | store_to_mem((-3))
 18446744073709551615u | store_to_mem((18446744073709551615u))
-4 | store_to_mem((4))
 1.5 | store_to_mem((1.5))
 -123456789012345678901234567890 | store_to_mem((-123456789012345678901234567890))
 1/3 | store_to_mem((1/3))

@@ -648,6 +648,7 @@ impl<'b> InstanceTypes<'b> {
                 ParamKey::constant(ctx, key.ty(ctx), value)
             }
             Some(PayloadNode::Constant(_)) => key,
+            None if key.is_constant(ctx) => key,
             // A `Bool` binder's read the instance leaves unbound (an origin's
             // `mut=` binder its key erases) stays the read, as the unbound
             // origin beside it does.

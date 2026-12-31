@@ -752,6 +752,7 @@ fn index_parameter(
         .and_then(PayloadTyArg::as_key);
     match argument {
         Some(key) => match key.value(ctx) {
+            None if key.is_constant(ctx) && literal_index => IndexParameter::Rebuilt,
             None => IndexParameter::Solved(Some(key)),
             Some(value) if value.is_parameter_attribute(ctx) && !literal_index => {
                 IndexParameter::Solved((!is_symbolic(ctx, key, false)).then_some(key))

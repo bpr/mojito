@@ -30,7 +30,7 @@ landing, filing, or moving an entry edits that entry alone. The **Model:**
 bullet is an estimate, not a sort key. An entry marked *(standing)* is
 guidance kept in view, never scheduled.
 
-Next free ID: **R3852**.
+Next free ID: **R3854**.
 
 ## Ordered Work
 
@@ -1493,28 +1493,6 @@ has an attribute class for each. The track takes the kinds a family at a time.
   the handle `ParamKey`.
 - An entry that adds or removes a class raises the artifact's and the package's
   version, since both spell each class by its name.
-
-- [ ] **R3848 An `index`, `i1`, or `ui8` constant is a variant of
-  `PayloadValue`**
-
-  Slice W7.22q of `docs/pliron-backend-pivot-plan.md`, and slice 3 of
-  `R3792-a-scalar-constant-is-one-variant-plan.md`. Upstream's are the builtin
-  `IntegerAttr`.
-  - Give Pliron's `IntegerAttr` the interface `ParameterAttr` at `i1` and `ui8`,
-    as upstream's `injectAttrInterfaces` does. An `index` takes a stand-in,
-    `mojito.integer`, recorded in `docs/pliron-future.md`.
-  - Probe: an `Int` typed `index` in `transforms/pack_spreads.rs` and
-    `transforms/sroa.rs`.
-  - Probe: `ParamKey::value` answers `None` for such a constant, so a `match` that
-    takes `None` for an expression is wrong without failing to compile. Search
-    `match .*\.value\(.*ctx\)` and `let Some\(.*\.value\(.*ctx\) else`, the
-    checker's among them. About 70 places match.
-  - Probe: Pliron's builtin dialect has no code for the attribute in a package
-    (`kgen/bytecode.rs`).
-  - `is_folded` keeps refusing a lone `index` (R3716).
-  - Done when `PayloadValue::Index` is gone and no program's output changes.
-  - Depends on R3850 (W7.22s).
-  - Model: Opus, Planned.
 
 - [ ] **R3849 A lane constant is one of five variants of `PayloadValue`**
 
@@ -6669,6 +6647,21 @@ Within the track, an entry Mojito runs to a wrong result, or accepts where the p
   - Probe: the same over nested arrays, `swap_add(r[0], l[1][0])` under
     `ref r = l[0]`.
   - Found at the 2026-12-25 re-pin.
+  - Depends on nothing.
+  - Model: Opus, Not Planned.
+
+- [ ] **R3852 A named `i1` constant is refused at a `Bool` parameter**
+
+  With `comptime k = True.__mlir_i1__()`, the call `f[k]()` over `f[b: Bool]`
+  passes the check and stops in elaboration: "stays open in the instance". The
+  pin prints `True`. The same value written at the call,
+  `f[True.__mlir_i1__()]()`, runs.
+  - The instance is named `Bool($comptime$k$module())`, so `Bool`'s implicit
+    constructor wraps the constant's application before that is folded, and
+    nothing folds the whole again.
+  - Probe: `k` declared at module scope, and in `main`.
+  - Probe: `k` as the argument of a struct's `Bool` parameter, and in a `where`.
+  - Found while landing R3848 (2026-12-31).
   - Depends on nothing.
   - Model: Opus, Not Planned.
 
@@ -12610,6 +12603,22 @@ deliberately not on this list; they are in [`docs/non-goals.md`](non-goals.md).
     evaluator, as `struct_member_at` does. Do the same where a solve ends.
   - No program's output should change.
   - Found while landing R3583 (2026-12-29).
+  - Depends on nothing.
+  - Model: Opus, Not Planned.
+
+- [ ] **R3853 A position an op holds is an `i64` attribute, where upstream's is
+  an `index`**
+
+  `index_attr` (`crates/mojito-dialect/src/pop/memory.rs`) makes Pliron's
+  `IntegerAttr` at `i64`, from before Mojito had an `index` attribute. It now has
+  one, `mojito.integer`.
+  - Probe: the known index of a `kgen.struct_gep`, and of the `kgen.variant` ops
+    (`UnsignedIndexAttr`, `KGENOps.td`).
+  - Probe: the `expandPackOperandIdx` of `pop.call_llvm_intrinsic` (`IndexAttr`,
+    `POPOps.td`).
+  - Probe: the `count` of a `pop.stack_allocation`.
+  - Only dialect text changes, so the artifact's version rises.
+  - Found while landing R3848 (2026-12-31).
   - Depends on nothing.
   - Model: Opus, Not Planned.
 

@@ -7140,13 +7140,13 @@ impl Checker<'_> {
                             return None;
                         }
                         let operand = |value: ParamKey| match value.value(ctx) {
-                            None => Some(value),
                             Some(PayloadValue::FuncSymbol { symbol, arguments })
                                 if holds_place(ctx, value) =>
                             {
                                 self.open_specialization(symbol, arguments)
                             }
-                            Some(_) => constant_as(ctx, value, ty).ok(),
+                            _ if value.is_constant(ctx) => constant_as(ctx, value, ty).ok(),
+                            _ => Some(value),
                         };
                         let operands = [
                             rebound(*condition)?,

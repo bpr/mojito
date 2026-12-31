@@ -42,7 +42,9 @@ use crate::kgen::param::struct_value::{
     SCALAR_FROM_STORAGE_FUNCTION, int_of_index, one_field, storage_read,
 };
 use crate::kgen::param::type_attrs::TypeConformsToTraitAttr;
-use crate::kgen::param::value::{PayloadCell, PayloadMemory, PayloadValue, float_literal};
+use crate::kgen::param::value::{
+    PayloadCell, PayloadMemory, PayloadValue, ScalarValue, float_literal,
+};
 use crate::kgen::param::{
     ParamKey, PayloadBinder, PayloadNode, PayloadPackPredicate, PayloadSlot, order,
 };
@@ -823,16 +825,16 @@ impl Display for Source<'_, &PayloadTyArg> {
         let ctx = printer.ctx;
         match self.part {
             PayloadTyArg::Ty(ty) => write!(f, "{}", printer.source(*ty)),
-            PayloadTyArg::Val(key) => match key.value(ctx) {
-                Some(_) => write!(f, "{}", printer.source(Held(*key))),
-                None => match known_types(ctx, *key, None) {
-                    Some(types) => {
-                        f.write_str("(")?;
-                        write_types(f, printer, &types)?;
-                        f.write_str(")")
-                    }
-                    None => write!(f, "{}", printer.source(*key)),
-                },
+            PayloadTyArg::Val(key) if key.is_constant(ctx) => {
+                write!(f, "{}", printer.source(Held(*key)))
+            }
+            PayloadTyArg::Val(key) => match known_types(ctx, *key, None) {
+                Some(types) => {
+                    f.write_str("(")?;
+                    write_types(f, printer, &types)?;
+                    f.write_str(")")
+                }
+                None => write!(f, "{}", printer.source(*key)),
             },
             PayloadTyArg::Origin(origin) => write!(f, "{}", printer.source(*origin)),
         }
@@ -889,6 +891,17 @@ impl Display for Source<'_, Held> {
         if let Some(dtype) = dtype_value(ctx, key) {
             return write!(f, "{}", Member(dtype));
         }
+        match key.as_scalar(ctx) {
+            Some(ScalarValue::Index(value)) => return write!(f, "{value}"),
+            Some(ScalarValue::Bool(value)) => return write!(f, "{value}"),
+            _ => {}
+        }
+        if let Some((dtype, lanes)) = key.as_vector(ctx) {
+            let width = lanes.len();
+            f.write_str("[")?;
+            write_list(f, lanes.into_iter().map(Lane))?;
+            return write!(f, "] : SIMD[DType.{}, {width}]", dtype.name());
+        }
         let Some(value) = key.value(ctx) else {
             return write!(f, "{}", printer.source(key));
         };
@@ -898,7 +911,7 @@ impl Display for Source<'_, Held> {
             f.write_str(close)
         };
         match value {
-            PayloadValue::Int(value) | PayloadValue::Index(value) => write!(f, "{value}"),
+            PayloadValue::Int(value) => write!(f, "{value}"),
             PayloadValue::UInt(value) => write!(f, "{value}u"),
             PayloadValue::Float(bits) => write!(f, "{:?}", f64::from_bits(*bits)),
             PayloadValue::IntLiteral(text)
@@ -1225,7 +1238,7 @@ fn write_brackets(
     f.write_str("]")
 }
 
-const fn truth_spelling(value: bool) -> &'static str {
+pub(crate) const fn truth_spelling(value: bool) -> &'static str {
     if value { "True" } else { "False" }
 }
 

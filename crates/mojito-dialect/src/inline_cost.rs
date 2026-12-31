@@ -120,7 +120,8 @@ pub const NULL_REFERENCE: &str = "null reference";
 /// however many operations materialize it.
 ///
 /// A closed one's is its value and the form it stands for, whatever its
-/// type, and an expression's the expression.
+/// type. An integer attribute's, whose class holds its type, and an
+/// expression's are the attribute.
 pub fn constant_key(ctx: &Context, constant: &Constant) -> String {
     let form = constant.form.as_ref();
     let spelled = form.map_or_else(String::new, |form| form.disp(ctx).to_string());
@@ -545,21 +546,30 @@ const fn exit_flags(exits: usize, raises: usize) -> usize {
 
 #[cfg(test)]
 mod tests {
+    use mojito_ast::ast::Dtype;
+
     use super::*;
+    use crate::kgen::types::SimdType;
     use crate::mojito::IndexType;
     use crate::named_types;
     use crate::registered_context;
 
     /// A value is one price in a scope, whatever type each constant of it has.
+    /// An `index` is another attribute, so another price.
     #[test]
     fn a_value_has_one_price_key_at_every_type() {
         let ctx = &registered_context();
-        let types = [named_types::int(ctx), IndexType::get(ctx).into()];
-        let [int, index] = types.map(|ty| {
+        let types = [
+            named_types::int(ctx),
+            SimdType::scalar(ctx, Dtype::Int),
+            IndexType::get(ctx).into(),
+        ];
+        let [int, storage, index] = types.map(|ty| {
             let constant = Constant::of_value(ctx, ty, ParamKey::int(ctx, 3));
             constant_key(ctx, &constant)
         });
-        assert_eq!(int, index);
+        assert_eq!(int, storage);
+        assert_ne!(int, index);
         let four = Constant::of_value(ctx, types[0], ParamKey::int(ctx, 4));
         assert_ne!(int, constant_key(ctx, &four));
     }

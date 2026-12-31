@@ -4,6 +4,7 @@
 
 use pliron::uniqued_any::Uniqued;
 
+use super::integer::IntegerAttr;
 use super::origin::{AnyIndexOriginAttr, LocalOriginAttr, OriginOfAttr, SelfOriginAttr};
 use super::param::{
     HoleAttr, ParamListContainsAttr, ParamListIndexOfAttr, ParamListSatisfiesAttr, ParamNodeAttr,
@@ -40,6 +41,7 @@ expressions! {
     0x88 SelfOriginAttr { ty },
     0x89 OriginOfAttr { binder, ty },
     0x8a AnyIndexOriginAttr { base, ty },
+    0x8b IntegerAttr { value },
 }
 
 bytecode! {

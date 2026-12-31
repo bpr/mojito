@@ -140,7 +140,7 @@ fn samples_are_replaced() {
             ("f", 1),
             held(ctx, PayloadValue::Dtype(PayloadDtype(Dtype::Int8))),
         ),
-        (("f", 2), held(ctx, PayloadValue::Index(4))),
+        (("f", 2), ParamKey::index(ctx, 4)),
         (("f", 3), held(ctx, PayloadValue::Bool(true))),
         (("g", 0), shape(ctx, int_type)),
         (("g", 9), held(ctx, PayloadValue::Bool(false))),

@@ -14,6 +14,19 @@ to evolve under the `0.x` compatibility rules.
   (R3287). No behavior changes yet. The three slices R751 asked for are R3593
   to R3595.
 
+- An `index`, `i1`, or `ui8` constant is an integer attribute (R3848), as upstream's is
+  MLIR's `IntegerAttr`: Pliron's at `i1` and `ui8`, and a stand-in, `mojito.integer`,
+  at `index`, a type Pliron does not have. An `i1` constant therefore keeps its type,
+  and what the pin accepts now runs where elaboration refused it: `True.__mlir_i1__()`
+  written as the argument of a function's or a struct's `__mlir_type.i1` or `Bool`
+  parameter, one a `where` clause reads among them, and a struct's `comptime` over its
+  own `i1` parameter. The same value through a `comptime` name is still refused at a
+  `Bool` parameter (R3852).
+
+  In the library, `PayloadValue::Index` goes, and `ParamKey::value` answers `None` for
+  the three: `ParamKey::is_constant`, `as_scalar`, and `as_vector` read them. The
+  artifact format is 29.0 and the package format is 411.
+
 - The checker keeps the type of a closed compile-time value (R3850), as upstream
   passes a `TypedAttr`, where it handed over a bare value and typed it again. Three
   shapes change, each to what the pin does:

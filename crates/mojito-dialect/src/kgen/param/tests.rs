@@ -7,6 +7,7 @@ use std::hash::Hasher;
 use expect_test::expect_file;
 use mojito_ast::ast::{Dtype, InfixOp};
 use pliron::attribute::AttrObj;
+use pliron::builtin::attributes::IntegerAttr;
 use pliron::irbuild::decontext::{CloneIntoContext, StableHash};
 use pliron::parsable::{Parsable, parse_from_str};
 use pliron::printable::Printable;
@@ -50,13 +51,15 @@ use crate::samples::{
     type_read,
 };
 use crate::types::PayloadTyArg;
-use crate::{named_types, registered_context};
+use crate::{mojito, named_types, registered_context};
 
 /// A class of expression: its name in the samples, and whether a key is one.
 type NodeClass = (&'static str, fn(ParamKey, &Context) -> bool);
 
 /// Every class of expression, an application apart from the operators.
-const CLASSES: [NodeClass; 54] = [
+const CLASSES: [NodeClass; 56] = [
+    ("Index", ParamKey::isa::<mojito::integer::IntegerAttr>),
+    ("Integer", ParamKey::isa::<IntegerAttr>),
     ("DeclRef", ParamKey::isa::<ParamDeclRefAttr>),
     ("IndexRef", ParamKey::isa::<ParamIndexRefAttr>),
     ("Unsolved", ParamKey::isa::<UnknownAttr>),
@@ -145,14 +148,13 @@ fn node_name(ctx: &Context, key: ParamKey) -> &'static str {
     }
 }
 
-const NODES: usize = 55;
+const NODES: usize = 57;
 
 /// Every [`PayloadValue`] form's name, as [`node_name`] for nodes.
 const fn form_name(value: &PayloadValue) -> &'static str {
     match value {
         PayloadValue::Int(_) => "Int",
         PayloadValue::UInt(_) => "UInt",
-        PayloadValue::Index(_) => "Index",
         PayloadValue::Float(_) => "Float",
         PayloadValue::IntLiteral(_) => "IntLiteral",
         PayloadValue::FloatLiteral(_) => "FloatLiteral",
@@ -181,7 +183,7 @@ const fn form_name(value: &PayloadValue) -> &'static str {
     }
 }
 
-const FORMS: usize = 28;
+const FORMS: usize = 27;
 
 fn stable_hash(ctx: &Context, attr: &AttrObj) -> u64 {
     let mut state = FxHasher::default();
@@ -489,5 +491,6 @@ fn declaring(
 mod clauses;
 mod folds;
 mod identities;
+mod integers;
 mod queries;
 mod replacement;

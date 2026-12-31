@@ -29,7 +29,7 @@ use crate::kgen::parameter_replacer::spreads_pack;
 use crate::kgen::types::{self as kgen, GeneratorType, ParamType, ParamTypeBody};
 use crate::lit::origin::untracked;
 use crate::lit::types::{MetaType, OriginMutSlot, RefType, StructType, TraitType};
-use crate::mojito::{IndexType, RuntimePackType};
+use crate::mojito::RuntimePackType;
 use crate::pop::types::{ArraySizeSlot, ArrayType};
 use crate::types::{PayloadTyArg, dyn_cast};
 
@@ -93,7 +93,7 @@ pub fn list_constructor_args(
     length: usize,
 ) -> Vec<PayloadTyArg> {
     let length = i64::try_from(length).expect("a call's argument count fits an Int");
-    let size = constant(ctx, IndexType::get(ctx).into(), PayloadValue::Index(length));
+    let size = ParamKey::index(ctx, length);
     let named = [
         ("size", PayloadTyArg::Val(size)),
         (

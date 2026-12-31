@@ -515,7 +515,8 @@ aggregate meta-types (§Parameter attribute): `mojito.meta_tuple` and
 `mojito.meta_list`, one meta-type per element where upstream types the
 `Tuple` or `List` struct (R3074). A compile-time dictionary or set is a
 frozen struct over its storage, typed as its struct. `mojito.index` stands in for MLIR's builtin `index`
-until a Pliron release carries `builtin.index` (R3109). Its gap is in
+until a Pliron release carries `builtin.index` (R3109), and `mojito.integer` for
+MLIR's `builtin.integer` at `index` (R3848). Their gap is in
 Pliron, not in MIR, and so is `mojito.unrealized_conversion_cast`'s,
 MLIR's builtin cast, which step 3's lowering passes need (R3186).
 
@@ -1018,7 +1019,9 @@ it an interface over a class per kind
    - Every other kind, a constant, is a `PayloadNode` variant in one
      class, `mojito.param`, whose documentation names the class it stands for.
      What an aggregate holds is a constant attribute of its own (R3791).
-     What hands a constant over hands this attribute (R3847, R3850). R3848, R3849, and R3793 to R3795 give each kind its class.
+     What hands a constant over hands this attribute (R3847, R3850). An `i1` or
+     `ui8` constant is Pliron's `builtin.integer`, and an `index` one
+     `mojito.integer` (R3848). R3849 and R3793 to R3795 give each other kind its class.
    - `CloneIntoContext`, `StableHash`, `Printable`, and `Parsable` are
      Pliron derives; nothing is hand-cloned as A1's `clone_param` was.
 2. **Identity is finer than `ParamExpr` equality.** A struct value's
@@ -1085,7 +1088,7 @@ node raw through `Ty::new`, so nothing folds.
 | `None`, `Never`, `KgenString`, `KgenDtype`, `KgenDeferred`, `KgenTarget`, `TypeType` | `kgen.none`, `kgen.never`, `kgen.string`, `kgen.dtype`, `kgen.deferred`, `kgen.target`, `kgen.type` | the `KGEN_*Type` of each | none |
 | `PopIntLiteral`, `PopFloatLiteral` | `pop.int_literal`, `pop.float_literal` | `POP_IntLiteralType`, `POP_FloatLiteralType` | none |
 | `RuntimePack`, `VariadicPack`, `ComptimeList`, `Infer` | `mojito.runtime_pack`, `mojito.variadic_pack`, `mojito.comptime_list`, `mojito.infer` | gaps (§Gaps) | elements, element, element, none |
-| `Index` | `mojito.index` | MLIR's `index` | none; a gap (§Gaps) until a Pliron release carries `builtin.index` (R3109) |
+| `Index` | `mojito.index` | MLIR's `index` | none; a gap (§Gaps) until a Pliron release carries `builtin.index` (R3109). Its constant is `mojito.integer` |
 | `Func` | `kgen.func` | `KGEN_FuncType` | values, `FnMetadata`, `PogList` (§Callable types) |
 | `Generator` | `kgen.generator` | `KGEN_GeneratorType` (`KGEN_FuncTypeGeneratorType` over a `kgen.func`) | input types, body, `PogList`, `DeclExtra` per declaration (§Callable types) |
 

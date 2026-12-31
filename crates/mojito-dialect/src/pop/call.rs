@@ -26,7 +26,6 @@ use pliron::opts::dce::SideEffects;
 use pliron::printable::Printable;
 use pliron::result::Result;
 use pliron::r#type::{TypeHandle, Typed};
-use pliron::utils::apint::APInt;
 use pliron::value::Value;
 use pliron::{input_err_noloc, verify_err};
 
@@ -238,33 +237,22 @@ impl CallLlvmIntrinsicOp {
         );
     }
 
-    /// Set the side-effect flag to `has_side_effect`: an `i1` attribute when
-    /// it is a `Bool` read as a value, else the constant at `i1`.
+    /// Set the side-effect flag to `has_side_effect`: the `i1` attribute when
+    /// it is a value, else its expression.
     pub fn set_side_effect(&self, ctx: &Context, has_side_effect: &Constant) {
-        let operation = self.get_operation();
-        let i1 = IntegerType::get(ctx, 1, Signedness::Signless);
-        let flag = has_side_effect
-            .form
-            .is_some()
-            .then(|| has_side_effect.closed(ctx)?.as_scalar(ctx))
-            .flatten();
-        let Some(ScalarValue::Bool(flag)) = flag else {
-            replace_constant(
-                ctx,
-                operation,
-                &ATTR_KEY_HAS_SIDE_EFFECTS,
-                &ATTR_KEY_MOJITO_HAS_SIDE_EFFECTS_FORM,
-                has_side_effect.retyped(ctx, i1.into()),
-            );
-            return;
+        let i1 = IntegerType::get(ctx, 1, Signedness::Signless).into();
+        let flag = has_side_effect.retyped(ctx, i1);
+        let flag = match flag.closed(ctx).filter(|flag| flag.ty(ctx) == i1) {
+            Some(closed) => closed.into(),
+            None => flag,
         };
-        let flag = IntegerAttr::new(
-            i1,
-            APInt::from_u64(u64::from(flag), std::num::NonZero::<usize>::MIN),
+        replace_constant(
+            ctx,
+            self.get_operation(),
+            &ATTR_KEY_HAS_SIDE_EFFECTS,
+            &ATTR_KEY_MOJITO_HAS_SIDE_EFFECTS_FORM,
+            flag,
         );
-        let attributes = &mut operation.deref_mut(ctx).attributes;
-        attributes.0.remove(&ATTR_KEY_MOJITO_HAS_SIDE_EFFECTS_FORM);
-        attributes.set(ATTR_KEY_HAS_SIDE_EFFECTS.clone(), flag);
     }
 
     /// The intrinsic's name.
@@ -281,18 +269,10 @@ impl CallLlvmIntrinsicOp {
     /// constant expression a binding closed, as a splice of std's
     /// `llvm_intrinsic` binds its `has_side_effect` parameter.
     pub fn known_side_effect(&self, ctx: &Context) -> Option<bool> {
-        self.flag(ctx).or_else(|| {
-            let constant = constant_of(
-                ctx,
-                self.get_operation(),
-                &ATTR_KEY_HAS_SIDE_EFFECTS,
-                &ATTR_KEY_MOJITO_HAS_SIDE_EFFECTS_FORM,
-            )?;
-            match constant.closed(ctx)?.as_scalar(ctx)? {
-                ScalarValue::Bool(flag) => Some(flag),
-                _ => None,
-            }
-        })
+        match self.side_effect(ctx)?.closed(ctx)?.as_scalar(ctx)? {
+            ScalarValue::Bool(flag) => Some(flag),
+            _ => None,
+        }
     }
 
     /// The operand the call spreads as its elements.
@@ -322,13 +302,14 @@ impl CallLlvmIntrinsicOp {
             .remove(&ATTR_KEY_EXPAND_PACK_OPERAND_IDX);
     }
 
-    /// The flag, when it is the `i1` attribute.
-    fn flag(self, ctx: &Context) -> Option<bool> {
-        self.get_operation()
-            .deref(ctx)
-            .attributes
-            .get::<IntegerAttr>(&ATTR_KEY_HAS_SIDE_EFFECTS)
-            .map(|flag| flag.value().to_u64() != 0)
+    /// The side-effect flag.
+    fn side_effect(self, ctx: &Context) -> Option<Constant> {
+        constant_of(
+            ctx,
+            self.get_operation(),
+            &ATTR_KEY_HAS_SIDE_EFFECTS,
+            &ATTR_KEY_MOJITO_HAS_SIDE_EFFECTS_FORM,
+        )
     }
 }
 
@@ -367,15 +348,7 @@ impl Verify for CallLlvmIntrinsicOp {
                 "`pop.call_llvm_intrinsic` names its intrinsic by a `!kgen.string` `intrin`"
             );
         }
-        let flagged = self.known_side_effect(ctx).is_some()
-            || constant_of(
-                ctx,
-                self.get_operation(),
-                &ATTR_KEY_HAS_SIDE_EFFECTS,
-                &ATTR_KEY_MOJITO_HAS_SIDE_EFFECTS_FORM,
-            )
-            .is_some();
-        if !flagged {
+        if self.side_effect(ctx).is_none() {
             return verify_err!(
                 self.loc(ctx),
                 "`pop.call_llvm_intrinsic` carries its `hasSideEffects`"

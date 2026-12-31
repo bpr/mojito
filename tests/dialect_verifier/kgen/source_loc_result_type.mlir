@@ -6,7 +6,7 @@ builtin.module @main
       ^block2v1():
         r0_v0 = kgen.param_constant () [] [value: mojito.param <lit.struct <"IntLiteral" [Val(mojito.param <pop.int_literal  | Constant(PopIntLiteral("5"))>)]> | Constant(IntLiteral("5"))>]: <() -> (lit.struct <"IntLiteral" [Val(mojito.param <pop.int_literal  | Constant(PopIntLiteral("5"))>)]>)>;
         r1_v1 = mojito.literal_materialize (r0_v0) [] []: <(lit.struct <"IntLiteral" [Val(mojito.param <pop.int_literal  | Constant(PopIntLiteral("5"))>)]>) -> (kgen.simd <Known(1), Known(int)>)>;
-        r5_v5 = kgen.source_loc () [] [inlineCount: mojito.param <mojito.index  | Constant(Index(1))>, mojito_source_sites: mojito.source_sites <[<Some("probe.mojo"), 10, 13, Unplaced>, <Some("probe.mojo"), 40, 43, Unplaced>]>, mojito_inlined_frames: builtin.integer <1: i64>]: <() -> (lit.struct <"SIMD" [Val(mojito.param <lit.struct <"DType" []> | Constant(Struct<"DType" ["_mlir_value": mojito.param <kgen.dtype  | Constant(Dtype(int))>]>)>), Val(mojito.param <lit.struct <"SIMDLength" []> | Constant(Struct<"SIMDLength" ["_mlir_value": mojito.param <mojito.index  | Constant(Index(1))>]>)>)]>)>;
+        r5_v5 = kgen.source_loc () [] [inlineCount: mojito.integer <1: index>, mojito_source_sites: mojito.source_sites <[<Some("probe.mojo"), 10, 13, Unplaced>, <Some("probe.mojo"), 40, 43, Unplaced>]>, mojito_inlined_frames: builtin.integer <1: i64>]: <() -> (lit.struct <"SIMD" [Val(mojito.param <lit.struct <"DType" []> | Constant(Struct<"DType" ["_mlir_value": mojito.param <kgen.dtype  | Constant(Dtype(int))>]>)>), Val(mojito.param <lit.struct <"SIMDLength" []> | Constant(Struct<"SIMDLength" ["_mlir_value": mojito.integer <1: index>]>)>)]>)>;
         hlcf.return r1_v1
     }
 }

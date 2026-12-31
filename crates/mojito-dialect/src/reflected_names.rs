@@ -6,7 +6,7 @@
 //! [`unqualified_type_name`] is the one a diagnostic shows, which differs from
 //! reflection's in what it leaves out.
 
-use crate::kgen::param::value::{PayloadValue, spelled_constant};
+use crate::kgen::param::value::{PayloadValue, ScalarValue, spelled_constant};
 use pliron::context::Context;
 use pliron::r#type::TypeHandle;
 
@@ -175,12 +175,24 @@ impl TypeNameSpeller<'_> {
         if let Some(dtype) = dtype_value(self.ctx, key) {
             return self.dtype(&Member(dtype).to_string());
         }
+        if let Some(ScalarValue::Bool(value)) = key.as_scalar(self.ctx) {
+            return bool_text(value);
+        }
+        if let Some((dtype, lanes)) = key.as_vector(self.ctx) {
+            let shown = spelled_constant(self.ctx, key);
+            let elements = shown.split(" : ").next().unwrap_or(&shown);
+            let elements = match lanes.as_slice() {
+                [_] => elements.trim_start_matches('[').trim_end_matches(']'),
+                _ => elements,
+            };
+            let dtype = Member(dtype).to_string();
+            return format!("{elements} : {}", self.simd(&dtype, &lanes.len()));
+        }
         let Some(value) = key.value(self.ctx) else {
             return open_type(self.ctx, key)
                 .map_or_else(|| source(self.ctx, key).to_string(), |ty| self.name(ty));
         };
         match value {
-            PayloadValue::Bool(value) => bool_text(*value),
             PayloadValue::Int(value) => self.scalar(value, Dtype::Int),
             PayloadValue::IntLiteral(digits) => self.scalar(digits, Dtype::Int),
             PayloadValue::UInt(value) => self.scalar(value, Dtype::UInt),
@@ -189,16 +201,6 @@ impl TypeNameSpeller<'_> {
             }
             PayloadValue::FloatLiteral(_) => {
                 self.scalar(&spelled_constant(self.ctx, key), Dtype::Float64)
-            }
-            PayloadValue::Simd { dtype, lanes } => {
-                let shown = spelled_constant(self.ctx, key);
-                let elements = shown.split(" : ").next().unwrap_or(&shown);
-                let elements = match lanes.as_slice() {
-                    [_] => elements.trim_start_matches('[').trim_end_matches(']'),
-                    _ => elements,
-                };
-                let dtype = Member(dtype.0).to_string();
-                format!("{elements} : {}", self.simd(&dtype, &lanes.len()))
             }
             PayloadValue::Type(ty) => self.name(*ty),
             PayloadValue::Struct { fields, .. } => match fields.as_slice() {
@@ -384,11 +386,13 @@ impl UnqualifiedSpeller<'_> {
             let dtype = Member(dtype);
             format!("{value} : {}[{dtype}, 1]", LangItem::Simd.name())
         };
+        if let Some(ScalarValue::Bool(value)) = key.as_scalar(ctx) {
+            return bool_text(value);
+        }
         let Some(value) = key.value(ctx) else {
             return open_type(ctx, key).map_or_else(|| shown.to_string(), |ty| self.name(ty));
         };
         match value {
-            PayloadValue::Bool(value) => bool_text(*value),
             PayloadValue::Int(value) => scalar(value, Dtype::Int),
             PayloadValue::IntLiteral(digits) => scalar(digits, Dtype::Int),
             PayloadValue::UInt(value) => scalar(value, Dtype::UInt),

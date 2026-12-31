@@ -1345,7 +1345,7 @@ package's checked syntax.
 | W7.22h | R3792 (landed 2026-12-31) | A scalar constant is a variant of `PayloadValue`. Landed as folds that take and give typed constants. The classes are W7.22p to W7.22r. What was found is below. | No fold's signature names `PayloadValue`. | W7.22g |
 | W7.22p | R3847 (landed 2026-12-31) | A closed value outside the folds is passed without its type. Landed for the dialects, the VM, the elaborator, both backends, the emitter, and a constraint's operand. The checker is W7.22s. What was found is below. | No signature below the checker names `PayloadValue`. | W7.22h |
 | W7.22s | R3850 (landed 2026-12-31) | The checker passes a closed value without its type. Landed whole, and a constant keeps its type there. What was found is below. | No other signature names `PayloadValue`. | W7.22p |
-| W7.22q | R3848 | An `index`, `i1`, or `ui8` constant is a variant. | `Index` is gone. | W7.22s |
+| W7.22q | R3848 (landed 2026-12-31) | An `index`, `i1`, or `ui8` constant is a variant. Landed as Pliron's `IntegerAttr` at `i1` and `ui8`, and as the stand-in `mojito.integer` at `index`. What was found is below. | `Index` is gone. | W7.22s |
 | W7.22r | R3849 | A lane constant is one of five variants. | The five are gone. | W7.22q |
 | W7.22i | R3793 | A literal, string, or target constant is a variant. | The variants are gone. | W7.22r |
 | W7.22j | R3794 | An aggregate constant is a variant. | The variants are gone. | W7.22i, R3074 (an aggregate is typed as its struct) |
@@ -3225,6 +3225,24 @@ package's checked syntax.
     checker, which R3848 needs.
   - `own` over 3,919 fixtures, `run` over 600, and `emit-mir` over 250 print what they
     did. The formats stay at 28.0 and 410.
+- What R3848 (W7.22q) found, on 2026-12-31:
+  - One function picks the class from the type (`kgen::param::integer::builtin`,
+    called by `value::constant`), so no site can build the old form.
+  - `ParamKey::value` answers `None` for the three. A reader asks `as_scalar`,
+    `as_vector`, or `is_constant`. A replacer that took "no value" for an expression
+    would have called itself without end.
+  - Every Pliron `IntegerAttr` on an op is now a `ParameterAttr`, as upstream's is. One
+    of another width is a constant whose value no reader has.
+  - Such a constant keeps its type, where an `i1` was typed as a `Bool` again. Six
+    shapes that were refused therefore run, each as at the pin: an `i1` written as the
+    argument of an `i1` or a `Bool` parameter
+    (`assets/ok/mlir_i1_constant_parameter.mojo`). R3852 is the named one.
+  - An `Int` and an `index` of one number are two prices and two values, as upstream's
+    two attributes are. No inlining changed.
+  - The positions ops hold are still `i64` attributes (R3853).
+  - `own` over 3,922 fixtures and `run` over 600 print what they did, and `emit-mir`
+    over 250 differs only in how the three are spelled.
+  - The artifact is version 29.0 and the package format is 411.
 - What R3588 (W8.1) found, on 2026-12-30:
   - No inferred effect is needed. Each loan a call installs is in the
     destination's type already, or it is wrong, so W8.2 deletes the replay and

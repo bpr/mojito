@@ -142,7 +142,7 @@ fn a_dunder_that_is_no_builtin_is_no_operator() {
         let value = operator::infix(ctx, op, literal(7), literal(2));
         assert_eq!(value, Ok(literal(folded)));
     }
-    let two = held(ctx, PayloadValue::Index(2));
+    let two = ParamKey::index(ctx, 2);
     let halved = operator::infix(ctx, InfixOp::FloorDiv, index, two).expect("an operator");
     assert_eq!(
         halved.operator(ctx),

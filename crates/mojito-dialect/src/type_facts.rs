@@ -14,6 +14,7 @@
 //! ([`nests_unbound_origin`]).
 
 use crate::kgen::attr_interfaces::replace_type;
+use crate::kgen::param::lane::CtLane;
 use crate::kgen::param::type_attrs::TypeParamAttr;
 use crate::kgen::param::type_value::{as_type, open_type};
 use std::cell::Cell;
@@ -38,7 +39,7 @@ use crate::kgen::param::list::known_types;
 use crate::kgen::param::order::{
     same, same_lowered, same_lowered_param, same_origin, same_type, same_value,
 };
-use crate::kgen::param::value::{PayloadLane, PayloadValue, nested_type, origin_value};
+use crate::kgen::param::value::{PayloadValue, ScalarValue, nested_type, origin_value};
 use crate::kgen::param::{ParamKey, PayloadBinder};
 use crate::kgen::parameter_evaluator::parameter_references;
 use crate::kgen::parameter_replacer::{ParameterReplacer, Replaced, Replacing};
@@ -769,14 +770,14 @@ pub fn llvm_index_finding(
 
 /// The integer a constant of one integer lane holds.
 pub fn integer_constant(ctx: &Context, key: ParamKey) -> Option<i128> {
-    match key.value(ctx)? {
-        PayloadValue::Int(value) => Some(i128::from(*value)),
-        PayloadValue::Simd { lanes, .. } => match lanes.as_slice() {
-            [PayloadLane::Int(value)] => Some(value.0),
+    match key.as_scalar(ctx) {
+        Some(ScalarValue::Int(value)) => Some(value.into()),
+        Some(ScalarValue::UInt(value)) => Some(value.into()),
+        Some(_) => None,
+        None => match key.as_vector(ctx)?.1.as_slice() {
+            [CtLane::Int(value)] => Some(*value),
             _ => None,
         },
-        PayloadValue::UInt(value) => Some(i128::from(*value)),
-        _ => None,
     }
 }
 
@@ -1117,6 +1118,7 @@ impl ParameterReplacer for ErasedOrigins {
         match key.value(ctx) {
             Some(PayloadValue::Type(_) | PayloadValue::Tuple(_)) => Ok(None),
             Some(_) => replace_type(ctx, key, walk).map(Some),
+            None if key.is_constant(ctx) => Ok(Some(key)),
             None if key.origin(ctx).is_some() => {
                 let ty = walk.ty(key.ty(ctx))?;
                 let unbound = unbound_origin(ctx, ty);

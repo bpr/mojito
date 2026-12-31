@@ -2904,7 +2904,10 @@ impl Checker<'_> {
         let ctx = self.ctx;
         let ty = AstType(value.ty(ctx));
         let held = |key: &ParamKey, at| self.constant_value_ty(*key, at);
-        match value.value(ctx)? {
+        let Some(held_value) = value.value(ctx) else {
+            return value.is_constant(ctx).then_some(ty);
+        };
+        match held_value {
             // A closed raw parameter list holds its elements as a tuple.
             PayloadValue::Tuple(values)
                 if let Some(element) =

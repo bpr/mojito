@@ -336,9 +336,10 @@ impl Bindings {
             .chain(self.self_instance.iter_mut().map(|(_, ty)| ty))
             .for_each(|ty| *ty = type_facts::erase_origins(ctx, *ty));
         self.values.values_mut().for_each(|binding| {
-            if let Some(erased) = binding.value(ctx).and_then(|_| {
-                elaborated_argument(ctx, type_facts::erase_param_origins(ctx, *binding))
-            }) {
+            if binding.is_constant(ctx)
+                && let Some(erased) =
+                    elaborated_argument(ctx, type_facts::erase_param_origins(ctx, *binding))
+            {
                 *binding = erased;
             }
         });

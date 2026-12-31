@@ -1,5 +1,5 @@
 builtin.module @main 
-  [mojito_artifact_version: mojito.artifact_version <28, 0>]
+  [mojito_artifact_version: mojito.artifact_version <29, 0>]
 {
   ^block1v1():
     kgen.generator () [] [builtin_sym_name: builtin.identifier main, mojito_symbol: builtin.string "main", funcTypeGenerator: builtin.type kgen.generator <[], kgen.func <builtin.function <() -> (kgen.simd <Known(1), Known(int)>)>, <[], <false, false>, <0, Default>>, <[] {}>>, <[] {}>, []>, inlineLevel: builtin.integer <0: i32>, functionType: builtin.type builtin.function <() -> (kgen.simd <Known(1), Known(int)>)>, mojito_slots: mojito.slots <[]>, mojito_body: mojito.body <Absent, [], [], [], []>, mojito_fn_decl: mojito.fn_decl <false, false, Absent, kgen.generator <[], kgen.none , <[] {}>, []>>]: <() -> ()>
@@ -28,7 +28,7 @@ builtin.module @main
         r13_v13 = pop.load (r9_v9) [] []: <(kgen.pointer <kgen.variant <kgen.simd <Known(1), Known(bool)>, kgen.simd <Known(1), Known(int)>>, Known(0)>) -> (kgen.variant <kgen.simd <Known(1), Known(bool)>, kgen.simd <Known(1), Known(int)>>)> !20;
         r14_v14 = kgen.variant_get (r13_v13) [] [index: builtin.integer <1: i64>]: <(kgen.variant <kgen.simd <Known(1), Known(bool)>, kgen.simd <Known(1), Known(int)>>) -> (kgen.simd <Known(1), Known(int)>)> !21;
         r15_v15 = pop.load (r3_v3) [] []: <(kgen.pointer <kgen.struct <(kgen.simd <Known(1), Known(int)>, kgen.simd <Known(1), Known(int)>, kgen.simd <Known(1), Known(int)>)>, Known(0)>) -> (kgen.struct <(kgen.simd <Known(1), Known(int)>, kgen.simd <Known(1), Known(int)>, kgen.simd <Known(1), Known(int)>)>)> !22;
-        r16_v16 = kgen.struct_extract (r15_v15) [] [index: mojito.param <mojito.index  | Constant(Int(2))>]: <(kgen.struct <(kgen.simd <Known(1), Known(int)>, kgen.simd <Known(1), Known(int)>, kgen.simd <Known(1), Known(int)>)>) -> (kgen.simd <Known(1), Known(int)>)> !23;
+        r16_v16 = kgen.struct_extract (r15_v15) [] [index: mojito.integer <2: index>]: <(kgen.struct <(kgen.simd <Known(1), Known(int)>, kgen.simd <Known(1), Known(int)>, kgen.simd <Known(1), Known(int)>)>) -> (kgen.simd <Known(1), Known(int)>)> !23;
         pop.stack_alloc_lifetime_end (r3_v3, r9_v9) [] []: <(kgen.pointer <kgen.struct <(kgen.simd <Known(1), Known(int)>, kgen.simd <Known(1), Known(int)>, kgen.simd <Known(1), Known(int)>)>, Known(0)>, kgen.pointer <kgen.variant <kgen.simd <Known(1), Known(bool)>, kgen.simd <Known(1), Known(int)>>, Known(0)>) -> ()> !24;
         r17_v17 = pop.add (r7_v7, r14_v14) [] []: <(kgen.simd <Known(1), Known(int)>, kgen.simd <Known(1), Known(int)>) -> (kgen.simd <Known(1), Known(int)>)> !25;
         r18_v18 = pop.add (r17_v17, r16_v16) [] []: <(kgen.simd <Known(1), Known(int)>, kgen.simd <Known(1), Known(int)>) -> (kgen.simd <Known(1), Known(int)>)> !26;

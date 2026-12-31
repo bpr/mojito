@@ -7,7 +7,7 @@ use super::super::PayloadPackPredicate;
 use super::*;
 
 use crate::kgen::constraint::{Verdict, canonical, condition_and_message, conforms, map_operands};
-use crate::mojito::IndexType;
+use crate::kgen::types::SimdType;
 
 fn named(name: &str, slot: usize) -> PayloadOperand {
     PayloadOperand::Param(PayloadBinder::from_ref(&binder("f", slot, name)))
@@ -181,7 +181,7 @@ fn canonical_clauses_are_one_in_any_order() {
 fn a_clause_is_one_whatever_type_its_operand_was_made_at() {
     let ctx = &registered_context();
     let three = int(ctx, 3);
-    let stored = three.retyped(ctx, IndexType::get(ctx).into());
+    let stored = three.retyped(ctx, SimdType::scalar(ctx, Dtype::Int));
     assert_ne!(three, stored);
     let above = |key| {
         let key = value::nested_key(ctx, key).expect("a constant");

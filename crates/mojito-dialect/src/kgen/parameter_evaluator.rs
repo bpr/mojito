@@ -713,8 +713,8 @@ fn typed(
         {
             return Ok(value);
         }
-        Some(PayloadNode::Constant(held)) => {
-            let function_list = matches!(held, PayloadValue::Tuple(_))
+        _ if value.is_constant(ctx) => {
+            let function_list = matches!(value.value(ctx), Some(PayloadValue::Tuple(_)))
                 && dyn_cast::<ParamListType>(ctx, declared)
                     .is_some_and(|list| is_function(ctx, list.0));
             if (holds_value(ctx, declared) || function_list)

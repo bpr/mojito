@@ -61,6 +61,7 @@ pub mod domain;
 pub mod dtype;
 pub mod error;
 pub mod generator;
+pub mod integer;
 pub mod lane;
 pub mod list;
 pub mod literal;
