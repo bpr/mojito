@@ -43,6 +43,7 @@
 
 mod externs;
 
+use mojito_dialect::kgen::param::ParamKey;
 use std::cell::RefCell;
 use std::collections::{BTreeMap, HashMap, HashSet};
 use std::rc::Rc;
@@ -78,7 +79,6 @@ use pliron_llvm::types::FuncType;
 
 use mojito_ast::ast::Dtype;
 use mojito_dialect::hlcf::interfaces::op_name;
-use mojito_dialect::kgen::param::value::PayloadValue;
 use mojito_dialect::materialize::{Image, Relocation, Target};
 use mojito_dialect::pop::call::ExternalCallOp;
 use mojito_dialect::pop::memory::{GlobalConstantOp, address_parts};
@@ -413,7 +413,7 @@ impl Site<'_, '_> {
                 };
                 let storage = entry_storage(ctx, self.rewriter, entry, layout);
                 if let ConstantData::Value(value) = data {
-                    let image = self.image(ctx, &value, result)?;
+                    let image = self.image(ctx, value, result)?;
                     self.store_image(ctx, storage, &image, layout.align)?;
                 }
                 Ok(storage)
@@ -424,7 +424,7 @@ impl Site<'_, '_> {
                 Ok(self.push(ctx, undef))
             }
             (LowerTy::Scalar(ScalarTy::Ptr(space)), ConstantData::Value(value)) => {
-                let image = self.image(ctx, &value, result)?;
+                let image = self.image(ctx, value, result)?;
                 let address = match image.relocations.as_slice() {
                     [] => {
                         let null = ZeroOp::new(ctx, pointer(ctx)).get_operation();
@@ -458,7 +458,7 @@ impl Site<'_, '_> {
         let Some((element, _)) = address_parts(ctx, result) else {
             return Err(self.refuse(ctx, "whose result is no `!kgen.pointer`"));
         };
-        let image = self.image(ctx, &value, element)?;
+        let image = self.image(ctx, value, element)?;
         let align = self
             .converter
             .layout()
@@ -476,7 +476,7 @@ impl Site<'_, '_> {
     }
 
     /// The image of `value` at `ty`, or the constant's refusal.
-    fn image(&self, ctx: &Context, value: &PayloadValue, ty: TypeHandle) -> Result<Image> {
+    fn image(&self, ctx: &Context, value: ParamKey, ty: TypeHandle) -> Result<Image> {
         materialized(ctx, self.converter, value, ty).map_err(|what| self.refuse(ctx, &what))
     }
 

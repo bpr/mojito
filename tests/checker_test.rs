@@ -15,6 +15,7 @@ use mojito::dialect::pliron::context::Context;
 use mojito::dialect::registered_context;
 use mojito::dialect::types::PayloadTyArg;
 use mojito::{CheckedSource, Compiler, CompilerError, Lexer, Parser, TypeError, check, parse};
+use mojito_dialect::kgen::param::ParamKey;
 
 /// The prelude functions whose call makes a snippet link the library.
 const LIBRARY_CALLS: &[&str] = &["print(", "len(", "range(", "abs(", "min(", "max(", "input("];
@@ -1707,7 +1708,7 @@ fn closed_bracket_arguments_are_the_calls_parameter_attributes() {
             [mojito::checked::CheckedParamArg::Attribute {
                 value: Some(argument),
                 ..
-            }] if argument.as_constant(ctx) == Some(&PayloadValue::Int(3))
+            }] if argument.as_constant(ctx) == Some(ParamKey::int(ctx, 3))
         )),
         "{scalar:#?}"
     );
@@ -11877,7 +11878,7 @@ fn struct_callable_parameter_instance_carries_function_symbol() {
         instance.is_some_and(|instance| {
             instance.symbol == "S"
                 && matches!(instance.args.as_slice(), [argument]
-                    if argument.as_constant(ctx) == Some(&seven))
+                    if argument.as_constant(ctx).and_then(|key| key.value(ctx)) == Some(&seven))
         })
     }));
     let e = err(&format!(

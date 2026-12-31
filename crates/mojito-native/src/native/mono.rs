@@ -385,8 +385,9 @@ pub(in crate::native) struct Specializer<'a> {
     demand_stack: Vec<String>,
     /// Every compile-time application evaluated so far, by instance name
     /// and then by the values of its runtime arguments: the same
-    /// application under the same bindings runs once.
-    evaluations: HashMap<String, HashMap<Vec<ParamKey>, PayloadValue>>,
+    /// application under the same bindings runs once. Each result is a
+    /// constant of the type the function declares.
+    evaluations: HashMap<String, HashMap<Vec<ParamKey>, ParamKey>>,
     /// The prepared fragment each demanded instance runs in, by its name.
     fragments: HashMap<String, Rc<ConcreteProgram>>,
     /// The key of the fragment the elaborator loaded last, which the
@@ -520,7 +521,7 @@ struct Applications {
     /// The program's module, whose functions and whose package's are
     /// lowered.
     module: Rc<KgenModule>,
-    answered: RefCell<HashMap<(String, Vec<ParamKey>), PayloadValue>>,
+    answered: RefCell<HashMap<(String, Vec<ParamKey>), ParamKey>>,
     pending: RefCell<Vec<(String, Vec<ParamKey>)>>,
 }
 
@@ -533,14 +534,14 @@ impl Applications {
     /// An application nothing has run yet, which is recorded as pending: the
     /// evaluation stops there, so that it asks for nothing the value decides
     /// against (an `or`'s second operand).
-    fn answer(&self, ctx: &Context, function: &str, args: &[ParamKey]) -> Replaced<PayloadValue> {
+    fn answer(&self, ctx: &Context, function: &str, args: &[ParamKey]) -> Replaced<ParamKey> {
         let open = |arg: &ParamKey| !names_no_parameter(ctx, *arg);
         if !self.lowers(function) || args.iter().any(open) {
             return Ok(None);
         }
         let key = (function.to_string(), args.to_vec());
         if let Some(answer) = self.answered.borrow().get(&key) {
-            return Ok(Some(answer.clone()));
+            return Ok(Some(*answer));
         }
         let mut pending = self.pending.borrow_mut();
         if !pending.contains(&key) {

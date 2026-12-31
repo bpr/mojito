@@ -516,7 +516,8 @@ fn a_type_the_language_names_is_its_node() {
     let (int, bool, error) = (AstType::int(ctx), AstType::bool(ctx), AstType::error(ctx));
     let text = held(ctx, PayloadValue::KgenString("text".to_string()));
     let float32 = SimdDtypeSlot::Known(PayloadDtype(Dtype::Float32));
-    let literal = |value| AstType::of_literal_value(ctx, &value).expect("a literal's type");
+    let literal =
+        |value| AstType::of_literal_value(ctx, held(ctx, value)).expect("a literal's type");
     let named = [
         int,
         AstType::scalar(ctx, Dtype::Float64),
@@ -557,7 +558,7 @@ fn a_type_the_language_names_is_its_node() {
         writeln!(text, "{}: {}", shown(ctx, ty), node.trim_end()).expect("writes");
     }
     expect_file!["tests/named.txt"].assert_eq(&text);
-    assert!(AstType::of_literal_value(ctx, &PayloadValue::Bool(true)).is_none());
+    assert!(AstType::of_literal_value(ctx, ParamKey::boolean(ctx, true)).is_none());
 }
 
 /// Each name `__mlir_type` spells alone denotes the type it is shown as, and a

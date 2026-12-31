@@ -635,7 +635,7 @@ impl Checker<'_> {
         } else if let Ok(folded) = self.fold_ct_expr(value)
             && let Some(constant) = self.constant(folded)
         {
-            if super::constraints::is_module_constant_attribute(self.ctx, constant) {
+            if super::constraints::is_module_constant_attribute(self.ctx, folded) {
                 self.module_values.insert(name.clone(), folded.into());
                 self.infer(value).ok()
             } else if matches!(constant, PayloadValue::Generator { .. }) {

@@ -104,11 +104,10 @@ pub fn target_read(
     target: ParamKey,
     name: ParamKey,
 ) -> Result<ParamKey, ParamError> {
-    let field = name.value(ctx);
-    if let (Some(target), Some(name)) = (target.value(ctx), field) {
+    if target.is_constant(ctx) && name.is_constant(ctx) {
         return fold_target_read(ctx, op, target, name);
     }
-    let ty: TypeHandle = match (op, field) {
+    let ty: TypeHandle = match (op, name.value(ctx)) {
         (ParamOp::TargetHasFeature, _) => named_types::bool(ctx),
         (_, Some(PayloadValue::KgenString(name))) if KgenTarget::is_index_field(name) => {
             IndexType::get(ctx).into()
@@ -160,10 +159,12 @@ pub fn layout_query(ctx: &Context, query: LayoutQuery, ty: ParamKey, target: Par
 fn fold_target_read(
     ctx: &Context,
     op: ParamOp,
-    target: &PayloadValue,
-    name: &PayloadValue,
+    target: ParamKey,
+    name: ParamKey,
 ) -> Result<ParamKey, ParamError> {
-    let (PayloadValue::KgenTarget(target), PayloadValue::KgenString(name)) = (target, name) else {
+    let (Some(PayloadValue::KgenTarget(target)), Some(PayloadValue::KgenString(name))) =
+        (target.value(ctx), name.value(ctx))
+    else {
         return Err(unsupported(&format!(
             "'{}' expects a '!kgen.target' and a '!kgen.string' name",
             op.name()

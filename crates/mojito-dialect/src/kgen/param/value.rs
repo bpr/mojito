@@ -156,125 +156,6 @@ impl PayloadValue {
         }
     }
 
-    /// The value with each function symbol it holds, itself or a leaf of an
-    /// aggregate, a variant's payload, or frozen memory, and the arguments its
-    /// bracket bound replaced by what `named` answers.
-    ///
-    /// # Errors
-    ///
-    /// The first error `named` raises.
-    pub fn map_func_symbols<E>(
-        &self,
-        ctx: &Context,
-        named: &mut impl FnMut(
-            &str,
-            &[PayloadTyArg],
-        ) -> std::result::Result<(String, Vec<PayloadTyArg>), E>,
-    ) -> std::result::Result<Self, E> {
-        let mut child = |key: &ParamKey| match key.value(ctx) {
-            Some(value) => Ok(constant(
-                ctx,
-                key.ty(ctx),
-                value.map_func_symbols(ctx, &mut *named)?,
-            )),
-            None => Ok(*key),
-        };
-        Ok(match self {
-            Self::FuncSymbol { symbol, arguments } => {
-                let (symbol, arguments) = named(symbol, arguments)?;
-                Self::FuncSymbol { symbol, arguments }
-            }
-            Self::Struct { name, fields } => Self::Struct {
-                name: name.clone(),
-                fields: fields
-                    .iter()
-                    .map(|field| {
-                        Ok(PayloadValueField {
-                            name: field.name.clone(),
-                            value: child(&field.value)?,
-                        })
-                    })
-                    .collect::<std::result::Result<_, E>>()?,
-            },
-            Self::Tuple(values) => Self::Tuple(
-                values
-                    .iter()
-                    .map(child)
-                    .collect::<std::result::Result<_, E>>()?,
-            ),
-            Self::List(values) => Self::List(
-                values
-                    .iter()
-                    .map(child)
-                    .collect::<std::result::Result<_, E>>()?,
-            ),
-            Self::PopArray { element, elements } => Self::PopArray {
-                element: *element,
-                elements: elements
-                    .iter()
-                    .map(child)
-                    .collect::<std::result::Result<_, E>>()?,
-            },
-            Self::Variant {
-                alternatives,
-                index,
-                payload,
-            } => Self::Variant {
-                alternatives: alternatives.clone(),
-                index: *index,
-                payload: payload
-                    .iter()
-                    .map(child)
-                    .collect::<std::result::Result<_, E>>()?,
-            },
-            Self::StoreToMem(value) => Self::StoreToMem(child(value)?),
-            Self::Pointer {
-                memory: PayloadMemory::Slots(cells),
-                offset,
-            } => Self::Pointer {
-                memory: PayloadMemory::Slots(
-                    cells
-                        .iter()
-                        .map(|cell| match cell {
-                            PayloadCell::Written(value) => child(value).map(PayloadCell::Written),
-                            PayloadCell::Empty => Ok(PayloadCell::Empty),
-                        })
-                        .collect::<std::result::Result<_, E>>()?,
-                ),
-                offset: *offset,
-            },
-            _ => self.clone(),
-        })
-    }
-
-    /// The function symbols this value holds, in the order
-    /// [`Self::map_func_symbols`] visits them.
-    pub fn func_symbols<'a>(&'a self, ctx: &'a Context) -> Vec<&'a str> {
-        match self {
-            Self::FuncSymbol { symbol, .. } => vec![symbol],
-            _ => self
-                .held()
-                .into_iter()
-                .filter_map(|key| key.value(ctx))
-                .flat_map(|value| value.func_symbols(ctx))
-                .collect(),
-        }
-    }
-
-    /// Whether `declared` holds of every struct instance this value names,
-    /// itself or below it.
-    pub fn all_structs(&self, ctx: &Context, declared: &impl Fn(&str) -> bool) -> bool {
-        let named = match self {
-            Self::Struct { name, .. } => declared(name),
-            _ => true,
-        };
-        named
-            && self.held().into_iter().all(|key| {
-                key.value(ctx)
-                    .is_some_and(|value| value.all_structs(ctx, declared))
-            })
-    }
-
     /// The values directly below this one: an aggregate's elements, a
     /// variant's payload, or the written cells of frozen memory.
     pub(crate) fn held(&self) -> Vec<ParamKey> {
@@ -524,6 +405,107 @@ impl ParamKey {
         }
     }
 
+    /// The constant with each function symbol it holds, itself or a leaf of an
+    /// aggregate, a variant's payload, or frozen memory, and the arguments its
+    /// bracket bound replaced by what `named` answers, each constant of the type
+    /// it had. An expression is itself.
+    ///
+    /// # Errors
+    ///
+    /// The first error `named` raises.
+    pub fn map_func_symbols<E>(
+        self,
+        ctx: &Context,
+        named: &mut impl FnMut(
+            &str,
+            &[PayloadTyArg],
+        ) -> std::result::Result<(String, Vec<PayloadTyArg>), E>,
+    ) -> std::result::Result<Self, E> {
+        let Some(value) = self.value(ctx) else {
+            return Ok(self);
+        };
+        let mut child = |key: &Self| key.map_func_symbols(ctx, &mut *named);
+        let mapped = match value {
+            PayloadValue::FuncSymbol { symbol, arguments } => {
+                let (symbol, arguments) = named(symbol, arguments)?;
+                PayloadValue::FuncSymbol { symbol, arguments }
+            }
+            PayloadValue::Struct { name, fields } => PayloadValue::Struct {
+                name: name.clone(),
+                fields: fields
+                    .iter()
+                    .map(|field| {
+                        Ok(PayloadValueField {
+                            name: field.name.clone(),
+                            value: child(&field.value)?,
+                        })
+                    })
+                    .collect::<std::result::Result<_, E>>()?,
+            },
+            PayloadValue::Tuple(values) => PayloadValue::Tuple(
+                (values.iter().map(child)).collect::<std::result::Result<_, E>>()?,
+            ),
+            PayloadValue::List(values) => PayloadValue::List(
+                (values.iter().map(child)).collect::<std::result::Result<_, E>>()?,
+            ),
+            PayloadValue::PopArray { element, elements } => PayloadValue::PopArray {
+                element: *element,
+                elements: (elements.iter().map(child)).collect::<std::result::Result<_, E>>()?,
+            },
+            PayloadValue::Variant {
+                alternatives,
+                index,
+                payload,
+            } => PayloadValue::Variant {
+                alternatives: alternatives.clone(),
+                index: *index,
+                payload: (payload.iter().map(child)).collect::<std::result::Result<_, E>>()?,
+            },
+            PayloadValue::StoreToMem(value) => PayloadValue::StoreToMem(child(value)?),
+            PayloadValue::Pointer {
+                memory: PayloadMemory::Slots(cells),
+                offset,
+            } => PayloadValue::Pointer {
+                memory: PayloadMemory::Slots(
+                    cells
+                        .iter()
+                        .map(|cell| match cell {
+                            PayloadCell::Written(value) => child(value).map(PayloadCell::Written),
+                            PayloadCell::Empty => Ok(PayloadCell::Empty),
+                        })
+                        .collect::<std::result::Result<_, E>>()?,
+                ),
+                offset: *offset,
+            },
+            _ => return Ok(self),
+        };
+        Ok(constant(ctx, self.ty(ctx), mapped))
+    }
+
+    /// The function symbols this constant holds, in the order
+    /// [`Self::map_func_symbols`] visits them.
+    pub fn func_symbols(self, ctx: &Context) -> Vec<&str> {
+        match self.value(ctx) {
+            Some(PayloadValue::FuncSymbol { symbol, .. }) => vec![symbol],
+            Some(value) => (value.held().into_iter())
+                .flat_map(|key| key.func_symbols(ctx))
+                .collect(),
+            None => Vec::new(),
+        }
+    }
+
+    /// Whether this is a constant and `declared` holds of every struct instance
+    /// it names, itself or below it.
+    pub fn all_structs(self, ctx: &Context, declared: &impl Fn(&str) -> bool) -> bool {
+        self.value(ctx).is_some_and(|value| {
+            let named = match value {
+                PayloadValue::Struct { name, .. } => declared(name),
+                _ => true,
+            };
+            named && (value.held().into_iter()).all(|key| key.all_structs(ctx, declared))
+        })
+    }
+
     /// Whether an aggregate a fold reads may hold this value.
     fn is_folded_part(self, ctx: &Context) -> bool {
         if let Some((_, lanes)) = self.lanes(ctx) {
@@ -755,16 +737,14 @@ pub fn float_literal(text: &str) -> Result<FloatLiteral> {
     )
 }
 
-/// The constant `value` of an elaborated parameter, typed by [`type_of`].
+/// The constant `key` of an elaborated parameter, typed by its value alone
+/// ([`type_of`]).
 ///
 /// It may hold a closed application unevaluated, as the arguments of a
-/// function symbol do. `None` for one that still names a parameter.
-pub fn elaborated_constant(ctx: &Context, value: PayloadValue) -> Option<ParamKey> {
-    if is_symbolic(ctx, &value, true) {
-        return None;
-    }
-    let ty = type_of(ctx, &value).ok()?;
-    Some(constant(ctx, ty, value))
+/// function symbol do. `None` for one that still names a parameter, an
+/// expression among them.
+pub fn elaborated_constant(ctx: &Context, key: ParamKey) -> Option<ParamKey> {
+    nested_key(ctx, key).filter(|key| !is_symbolic(ctx, *key, true))
 }
 
 /// The attribute an instance binds a parameter to when its argument is `key`.
@@ -778,9 +758,9 @@ pub fn elaborated_argument(ctx: &Context, key: ParamKey) -> Option<ParamKey> {
         return Some(key);
     };
     if matches!(value, PayloadValue::Type(_)) || types_parametric(ctx, key.ty(ctx)) {
-        return elaborated_constant(ctx, value.clone());
+        return elaborated_constant(ctx, key);
     }
-    (!is_symbolic(ctx, value, true)).then_some(key)
+    (!is_symbolic(ctx, key, true)).then_some(key)
 }
 
 /// The constant `value`, typed by [`type_of`]. One that names a parameter
@@ -789,10 +769,11 @@ pub fn constant_of(
     ctx: &Context,
     value: PayloadValue,
 ) -> std::result::Result<ParamKey, ParamError> {
-    if is_symbolic(ctx, &value, false) {
-        return Err(ParamError::NotConstant(spelled_value(ctx, &value)));
+    let key = nested(ctx, value)?;
+    if is_symbolic(ctx, key, false) {
+        return Err(ParamError::NotConstant(spelled_constant(ctx, key)));
     }
-    nested(ctx, value)
+    Ok(key)
 }
 
 /// The constant an aggregate, a variant, or frozen memory holds for `value`,
@@ -825,12 +806,12 @@ pub fn nested_type(ctx: &Context, ty: TypeHandle) -> ParamKey {
     constant(ctx, TypeType::get(ctx).into(), PayloadValue::Type(ty))
 }
 
-/// Whether `value` names a parameter; of an elaborated value when `keyed`
+/// Whether the constant `key` names a parameter, as any expression does; of an
+/// elaborated value when `keyed`
 /// ([`is_elaborated_parametric`](crate::kgen::utils::is_elaborated_parametric)).
-pub fn is_symbolic(ctx: &Context, value: &PayloadValue, keyed: bool) -> bool {
-    let symbolic = |key: ParamKey| {
-        !key.is_constant(ctx)
-            || (key.value(ctx)).is_some_and(|value| is_symbolic(ctx, value, keyed))
+pub fn is_symbolic(ctx: &Context, key: ParamKey, keyed: bool) -> bool {
+    let Some(value) = key.value(ctx) else {
+        return true;
     };
     let own = match value {
         PayloadValue::Type(ty) => parametric_in(ctx, *ty, keyed),
@@ -843,17 +824,12 @@ pub fn is_symbolic(ctx: &Context, value: &PayloadValue, keyed: bool) -> bool {
             .any(|argument| is_parametric_argument(ctx, argument, keyed)),
         _ => false,
     };
-    own || value.held().into_iter().any(symbolic)
+    own || (value.held().into_iter()).any(|key| is_symbolic(ctx, key, keyed))
 }
 
 /// The constant `key` as a diagnostic spells its value.
 pub fn spelled_constant(ctx: &Context, key: ParamKey) -> String {
     source(ctx, Held(key)).to_string()
-}
-
-/// `value` as a diagnostic spells it.
-pub fn spelled_value(ctx: &Context, value: &PayloadValue) -> String {
-    source(ctx, value).to_string()
 }
 
 /// The constant `value` of the type `ty`.
@@ -907,8 +883,7 @@ pub fn typed_constant(
 ) -> std::result::Result<ParamKey, ParamError> {
     let byte = || dyn_cast::<IntegerType>(ctx, ty).is_some_and(|ty| ty.width() == 8);
     let holds = domain::storage(ctx, ty).is_some() || isa::<DTypeType>(ctx, ty) || byte();
-    let closed = |value| !is_symbolic(ctx, value, false);
-    if holds && value.value(ctx).is_some_and(closed) {
+    if holds && !is_symbolic(ctx, value, false) {
         return Ok(value.retyped(ctx, ty));
     }
     self_typed(ctx, value)

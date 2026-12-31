@@ -45,7 +45,7 @@ use crate::kgen::param::boolean::{
 use crate::kgen::param::domain::{BoolDomain, bool_domain};
 use crate::kgen::param::error::ParamError;
 use crate::kgen::param::param_op::ParamOp;
-use crate::kgen::param::value::{PayloadValue, int_literal, spelled_value};
+use crate::kgen::param::value::{PayloadValue, int_literal, spelled_constant};
 use crate::kgen::param::{ParamKey, PayloadBinder, PayloadNode, order};
 use crate::kgen::parameter_replacer::{ParameterReplacer, Replaced, Replacing};
 use crate::kgen::types::{FuncType, GeneratorType};
@@ -229,12 +229,12 @@ impl PayloadIndex {
     ///
     /// A constant that is no `Int`.
     pub fn of(ctx: &Context, index: ParamKey) -> std::result::Result<Self, ParamError> {
-        let Some(value) = index.value(ctx) else {
+        if !index.is_constant(ctx) {
             return Ok(Self::Expr(index));
-        };
-        element_index(value)
+        }
+        element_index(ctx, index)
             .map(Self::Known)
-            .ok_or_else(|| operand_mismatch(ctx, "_get_element", LangItem::Int, value))
+            .ok_or_else(|| operand_mismatch(ctx, "_get_element", LangItem::Int, index))
     }
 }
 
@@ -248,11 +248,11 @@ impl PayloadTag {
         match tag.value(ctx) {
             None => Ok(Self::Expr(tag)),
             Some(PayloadValue::Str(tag)) => Ok(Self::Known(tag.clone())),
-            Some(value) => Err(operand_mismatch(
+            Some(_) => Err(operand_mismatch(
                 ctx,
                 "_get_owned_interior",
                 LangItem::StringLiteral,
-                value,
+                tag,
             )),
         }
     }
@@ -1371,8 +1371,8 @@ const STATIC_CONSTANTS_ATTRIBUTE: &str =
     "#lit.origin.field<#lit.static.origin : !lit.origin<false>, \"__constants__\">";
 
 /// The `index` an element projection's constant operand is.
-fn element_index(value: &PayloadValue) -> Option<i64> {
-    match value {
+fn element_index(ctx: &Context, index: ParamKey) -> Option<i64> {
+    match index.value(ctx)? {
         PayloadValue::Int(index) | PayloadValue::Index(index) => Some(*index),
         PayloadValue::IntLiteral(digits) => int_literal(digits).ok()?.to_i64(),
         _ => None,
@@ -1385,12 +1385,12 @@ fn operand_mismatch(
     ctx: &Context,
     member: &str,
     expected: LangItem,
-    found: &PayloadValue,
+    found: ParamKey,
 ) -> ParamError {
     ParamError::TypeMismatch {
         operation: format!("'{member}' operand"),
         expected: expected.name().to_string(),
-        found: spelled_value(ctx, found),
+        found: spelled_constant(ctx, found),
     }
 }
 

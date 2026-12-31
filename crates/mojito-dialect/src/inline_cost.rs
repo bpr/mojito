@@ -124,7 +124,8 @@ pub const NULL_REFERENCE: &str = "null reference";
 pub fn constant_key(ctx: &Context, constant: &Constant) -> String {
     let form = constant.form.as_ref();
     let spelled = form.map_or_else(String::new, |form| form.disp(ctx).to_string());
-    match (constant.closed(ctx), &constant.value) {
+    let closed = constant.closed(ctx).and_then(|key| key.value(ctx));
+    match (closed, &constant.value) {
         (Some(value), _) => format!("{spelled} {}", value.disp(ctx)),
         (None, ConstantAttr::Param(value)) => format!("{spelled} {}", value.disp(ctx)),
         (None, ConstantAttr::UninitMem(_)) => "uninitialized memory".to_string(),
@@ -213,7 +214,7 @@ pub fn open_condition(ctx: &Context, value: ParamKey) -> bool {
 /// verifier, no operation at the pin ([`is_operand_verification_message`]).
 pub fn verifier_assert(ctx: &Context, message: Option<&Constant>) -> bool {
     matches!(
-        message.and_then(|message| message.closed(ctx)),
+        message.and_then(|message| message.closed(ctx)?.value(ctx)),
         Some(PayloadValue::Str(message)) if is_operand_verification_message(message)
     )
 }
@@ -539,5 +540,27 @@ const fn exit_flags(exits: usize, raises: usize) -> usize {
         _ if exits != raises => 2,
         0 | 1 => 0,
         _ => 1,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::mojito::IndexType;
+    use crate::named_types;
+    use crate::registered_context;
+
+    /// A value is one price in a scope, whatever type each constant of it has.
+    #[test]
+    fn a_value_has_one_price_key_at_every_type() {
+        let ctx = &registered_context();
+        let types = [named_types::int(ctx), IndexType::get(ctx).into()];
+        let [int, index] = types.map(|ty| {
+            let constant = Constant::of_value(ctx, ty, ParamKey::int(ctx, 3));
+            constant_key(ctx, &constant)
+        });
+        assert_eq!(int, index);
+        let four = Constant::of_value(ctx, types[0], ParamKey::int(ctx, 4));
+        assert_ne!(int, constant_key(ctx, &four));
     }
 }

@@ -9,8 +9,9 @@
 //! which freezes as its elements.
 
 use mojito_ast::lang_items::LangItem;
+use mojito_dialect::kgen::param::ParamKey;
 use mojito_dialect::kgen::param::domain::literal_slot;
-use mojito_dialect::kgen::param::value::PayloadValue;
+use mojito_dialect::kgen::param::value::{PayloadValue, nested};
 use mojito_dialect::pliron::context::Context;
 use mojito_dialect::pliron::r#type::TypeHandle;
 
@@ -23,14 +24,15 @@ pub const CTFE_FUEL: usize = 1_000_000;
 ///
 /// The register holds the empty literal struct, so its number or text is
 /// the type's `value` parameter. `None` when `ty` is no closed literal type.
-pub(crate) fn literal_value(ctx: &Context, ty: TypeHandle) -> Option<PayloadValue> {
+pub(crate) fn literal_value(ctx: &Context, ty: TypeHandle) -> Option<ParamKey> {
     let (_, slot) = literal_slot(ctx, ty)?;
-    Some(match slot.value(ctx)? {
+    let value = match slot.value(ctx)? {
         PayloadValue::KgenString(text) => PayloadValue::Str(text.clone()),
         PayloadValue::PopIntLiteral(digits) => PayloadValue::IntLiteral(digits.clone()),
         PayloadValue::PopFloatLiteral(text) => PayloadValue::FloatLiteral(text.clone()),
         _ => return None,
-    })
+    };
+    nested(ctx, value).ok()
 }
 
 /// Whether the struct `name` is an instance of the nominal `Tuple`.

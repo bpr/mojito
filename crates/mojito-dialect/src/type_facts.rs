@@ -768,8 +768,8 @@ pub fn llvm_index_finding(
 }
 
 /// The integer a constant of one integer lane holds.
-pub fn integer_constant(value: &PayloadValue) -> Option<i128> {
-    match value {
+pub fn integer_constant(ctx: &Context, key: ParamKey) -> Option<i128> {
+    match key.value(ctx)? {
         PayloadValue::Int(value) => Some(i128::from(*value)),
         PayloadValue::Simd { lanes, .. } => match lanes.as_slice() {
             [PayloadLane::Int(value)] => Some(value.0),
@@ -980,8 +980,8 @@ impl ParameterReplacer for UnboundOrigins {
         key: ParamKey,
     ) -> Replaced<ParamKey> {
         let ctx = walk.context();
-        if let Some(value) = key.value(ctx) {
-            walk.value(value)?;
+        if key.is_constant(ctx) {
+            walk.constant(key)?;
         } else if let Some(ty) = open_type(ctx, key) {
             walk.ty(ty)?;
         } else {

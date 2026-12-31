@@ -6,6 +6,7 @@
 //! through a value, and `external_call` are the same node.
 
 use mojito_checked::ast_type::{AstType, TableParam};
+use mojito_dialect::kgen::param::ParamKey;
 use mojito_dialect::place::place_handle_ty;
 use pliron::builtin::types::{IntegerType, Signedness};
 use pliron::context::{Context, Ptr};
@@ -339,7 +340,7 @@ impl Emitter<'_> {
                 Constant::of_value(
                     ctx,
                     IndexType::get(ctx).into(),
-                    PayloadValue::Index(literal),
+                    ParamKey::index(ctx, literal),
                 )
             },
         );

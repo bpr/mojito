@@ -887,7 +887,7 @@ impl Checker<'_> {
     /// re-inferred keeps the temporary a borrow of it already materialized
     /// (`materialize[names]()[0]`).
     fn record_param_value(&self, span: SourceSpan, value: ParamKey) {
-        if (self.constant(value)).is_some_and(|value| is_symbolic(self.ctx, value, false)) {
+        if value.is_constant(self.ctx) && is_symbolic(self.ctx, value, false) {
             return;
         }
         let mut record = self.record_at(span.clone());

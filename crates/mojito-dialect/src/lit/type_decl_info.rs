@@ -40,7 +40,7 @@ use crate::kgen::param::domain::{
 use crate::kgen::param::list::known_types;
 use crate::kgen::param::order::same_value;
 use crate::kgen::param::type_value::{reflection_of, type_shape};
-use crate::kgen::param::value::{PayloadValue, nested};
+use crate::kgen::param::value::PayloadValue;
 use crate::kgen::param::{ParamKey, PayloadBinder};
 use crate::kgen::parameter_evaluator::{ParameterEvaluator, folded};
 use crate::kgen::parameter_replacer::{ParameterReplacer, Replaced, Replacing};
@@ -1320,7 +1320,7 @@ impl<'a> Judge<'a> {
     fn constant(&self, operand: &PayloadOperand) -> Option<ParamKey> {
         let ctx = self.ctx;
         let key = match operand {
-            PayloadOperand::Value(value) => return nested(ctx, value.clone()).ok(),
+            PayloadOperand::Value(value) => return Some(*value),
             PayloadOperand::Expr(key) => *key,
             PayloadOperand::Param(binder) => match self.bound(binder)? {
                 Bound::Type(ty) => type_shape(ctx, *ty, TypeType::get(ctx).into()),

@@ -32,7 +32,7 @@ use mojito_dialect::pop::atomic::{
 use mojito_dialect::pop::memory::{LoadOp as PopLoadOp, StoreOp as PopStoreOp};
 use mojito_dialect::types::dyn_cast;
 
-use super::super::constants::spelled_constant;
+use super::super::constants::spelled_attribute;
 use super::super::llvm_lowering_utils::{byte_offset, entry_storage, insert};
 use super::{Form, Result, Site};
 use crate::lower::{
@@ -146,7 +146,7 @@ impl Site<'_, '_> {
         match ordering {
             Ordering::Known(ordering) => Ok(ordering),
             Ordering::Constant(constant) => {
-                let ordering = spelled_constant(ctx, &constant);
+                let ordering = spelled_attribute(ctx, &constant);
                 Err(self.refuse(ctx, &format!("at the open ordering `{ordering}`")))
             }
         }
@@ -157,7 +157,7 @@ impl Site<'_, '_> {
     fn scope(&self, ctx: &Context) -> Result<SyncScopeAttr> {
         let scope = syncscope(ctx, self.op);
         sync_scope(ctx, scope.as_ref()).ok_or_else(|| {
-            let scope = scope.map(|scope| spelled_constant(ctx, &scope));
+            let scope = scope.map(|scope| spelled_attribute(ctx, &scope));
             self.refuse(
                 ctx,
                 &format!("at the scope `{}`", scope.unwrap_or_default()),

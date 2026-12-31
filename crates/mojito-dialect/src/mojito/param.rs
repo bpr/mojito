@@ -39,7 +39,7 @@ use crate::kgen::param::order::{self, Term, form, number, param, predicate};
 use crate::kgen::param::type_attrs::{REFLECTION_RANK, write_reflection};
 use crate::kgen::param::type_query::{TypeQuery, type_queries, verify_type_value};
 use crate::kgen::param::type_value::{ReflectionQuery, TypeNameForm, type_shape};
-use crate::kgen::param::value::{PayloadValue, constant, type_of};
+use crate::kgen::param::value::{PayloadValue, nested_key};
 use crate::kgen::param::{
     ParamKey, ParamPayload, PayloadNode, PayloadPackPredicate, generator, proposition,
     spelled_param,
@@ -649,31 +649,28 @@ fn replace_node(
     walk: &mut dyn SubElementReplacer,
 ) -> Result<ParamKey, ParamError> {
     Ok(match node {
-        PayloadNode::Constant(value) => replace_constant(ctx, key, value, walk)?,
+        PayloadNode::Constant(_) => replace_constant(ctx, key, walk)?,
     })
 }
 
-/// The constant `key`, holding `value`, with the value and its type replaced.
-/// One typed by its value alone stays so.
+/// The constant `key` with its value and its type replaced. One typed by its
+/// value alone stays so.
 fn replace_constant(
     ctx: &Context,
     key: ParamKey,
-    value: &PayloadValue,
     walk: &mut dyn SubElementReplacer,
 ) -> Result<ParamKey, ParamError> {
-    let replaced = walk.value(value)?;
-    if replaced == *value {
+    let replaced = walk.constant(key)?;
+    if replaced == key {
         return replace_type(ctx, key, walk);
     }
     let ty = key.ty(ctx);
-    if let PayloadValue::Type(held) = replaced {
-        return Ok(type_shape(ctx, held, walk.declared(ty)?));
+    if let Some(PayloadValue::Type(held)) = replaced.value(ctx) {
+        return Ok(type_shape(ctx, *held, walk.declared(ty)?));
     }
-    let own = type_of(ctx, value).is_ok_and(|own| order::same_type(ctx, own, ty));
-    let ty = if own {
-        type_of(ctx, &replaced).map_err(|error| ParamError::Unsupported(error.to_string()))?
-    } else {
-        walk.declared(ty)?
-    };
-    Ok(constant(ctx, ty, replaced))
+    let own = nested_key(ctx, key).is_some_and(|own| order::same_type(ctx, own.ty(ctx), ty));
+    if own {
+        return Ok(replaced);
+    }
+    Ok(replaced.retyped(ctx, walk.declared(ty)?))
 }

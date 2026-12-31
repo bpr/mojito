@@ -10,8 +10,8 @@ use pliron::r#type::TypeHandle;
 
 use super::param::boolean::read_binder;
 use super::param::domain::{holds_value, is_trait_metatype, is_type, is_type_list};
-use super::param::value::{PayloadValue, constant, type_of};
-use super::param::{ParamKey, PayloadBinder, list, type_value};
+use super::param::value::{PayloadValue, ScalarValue, constant, nested};
+use super::param::{ParamKey, PayloadBinder, list, spelled_param, type_value};
 use super::types::{DeferredType, FuncType, GeneratorType, ParamListType, TargetType, TypeType};
 use super::utils::{is_parametric_argument, mentions};
 use crate::kgen::declared_params::holds_place;
@@ -39,19 +39,18 @@ impl PayloadTyArg {
         Self::Val(argument_key(ctx, key))
     }
 
-    /// The value argument holding `value`, typed by the value alone. A
-    /// placeholder, a function symbol over a parameter among them, is one.
+    /// The value argument holding the constant `key`, typed by its value alone.
+    /// A placeholder, a function symbol over a parameter among them, is one.
     ///
     /// # Errors
     ///
-    /// A value no type of the dialects has.
-    pub fn constant(ctx: &Context, value: PayloadValue) -> Result<Self, ParamError> {
-        if let PayloadValue::Type(ty) = value {
-            return Ok(Self::type_value(ctx, ty));
+    /// An expression, and a value no type of the dialects has.
+    pub fn constant(ctx: &Context, key: ParamKey) -> Result<Self, ParamError> {
+        match key.value(ctx) {
+            Some(PayloadValue::Type(ty)) => Ok(Self::type_value(ctx, *ty)),
+            Some(value) => nested(ctx, value.clone()).map(Self::Val),
+            None => Err(ParamError::NotConstant(spelled_param(ctx, key))),
         }
-        type_of(ctx, &value)
-            .map(|ty| Self::Val(constant(ctx, ty, value)))
-            .map_err(|error| ParamError::Unsupported(error.to_string()))
     }
 
     /// The value argument holding the type `ty`, closed or not.
@@ -146,12 +145,7 @@ impl PayloadTyArg {
     }
 
     /// The constant a value argument is, a placeholder's included.
-    pub fn as_constant<'c>(&self, ctx: &'c Context) -> Option<&'c PayloadValue> {
-        self.as_key()?.value(ctx)
-    }
-
-    /// [`Self::as_constant`] as the attribute it is.
-    pub fn as_constant_key(&self, ctx: &Context) -> Option<ParamKey> {
+    pub fn as_constant(&self, ctx: &Context) -> Option<ParamKey> {
         self.as_key().filter(|key| key.is_constant(ctx))
     }
 
@@ -167,8 +161,8 @@ impl PayloadTyArg {
 
     /// The `Bool` a value argument is.
     pub fn as_bool(&self, ctx: &Context) -> Option<bool> {
-        match self.as_constant(ctx)? {
-            PayloadValue::Bool(value) => Some(*value),
+        match self.as_key()?.as_scalar(ctx)? {
+            ScalarValue::Bool(value) => Some(value),
             _ => None,
         }
     }
@@ -193,9 +187,9 @@ impl PayloadTyArg {
     /// them as a value argument holds it ([`Self::value`]).
     pub fn value_list_elements(&self, ctx: &Context) -> Option<Vec<Self>> {
         let list = self.as_key().filter(|_| self.is_parameter_list(ctx))?;
-        if let Some(PayloadValue::Tuple(values)) = self.as_constant(ctx) {
+        if let Some(PayloadValue::Tuple(values)) = list.value(ctx) {
             return (values.iter())
-                .map(|value| Self::constant(ctx, value.value(ctx)?.clone()).ok())
+                .map(|value| Self::constant(ctx, *value).ok())
                 .collect();
         }
         let elements = list::elements(ctx, list, None).ok().flatten()?;
@@ -224,41 +218,37 @@ impl PayloadTyArg {
 
     /// Whether this value argument is a list of values or types, closed or not.
     pub fn is_parameter_list(&self, ctx: &Context) -> bool {
-        self.query(
-            ctx,
-            |value| matches!(value, PayloadValue::Tuple(_)),
-            |key| isa::<ParamListType>(ctx, key.ty(ctx)),
-        )
+        self.as_key().is_some_and(|key| match key.value(ctx) {
+            Some(value) => matches!(value, PayloadValue::Tuple(_)),
+            None => isa::<ParamListType>(ctx, key.ty(ctx)),
+        })
     }
 
     /// Whether this value argument is a trait, or an expression whose value is
     /// one.
     pub fn is_trait_valued(&self, ctx: &Context) -> bool {
-        self.query(
-            ctx,
-            |value| matches!(value, PayloadValue::Trait(_)),
-            |key| is_trait_metatype(ctx, key.ty(ctx)),
-        )
+        self.as_key().is_some_and(|key| match key.value(ctx) {
+            Some(value) => matches!(value, PayloadValue::Trait(_)),
+            None => is_trait_metatype(ctx, key.ty(ctx)),
+        })
     }
 
     /// Whether this value argument is a trait or a list of types.
     pub fn is_metatype_valued(&self, ctx: &Context) -> bool {
-        self.query(
-            ctx,
-            |value| matches!(value, PayloadValue::Trait(_)),
-            |key| is_metatype_valued(ctx, key),
-        )
+        self.as_key().is_some_and(|key| match key.value(ctx) {
+            Some(value) => matches!(value, PayloadValue::Trait(_)),
+            None => is_metatype_valued(ctx, key),
+        })
     }
 
     /// Whether this value argument is compile-time data no run-time value
     /// holds: a trait, a list of types, a `!kgen.string`, a literal's
     /// attribute, or a generator that yields no function.
     pub fn is_compile_time_only(&self, ctx: &Context) -> bool {
-        self.query(
-            ctx,
-            |value| value.is_compile_time_only(ctx),
-            |key| is_compile_time_only(ctx, key),
-        )
+        self.as_key().is_some_and(|key| match key.value(ctx) {
+            Some(value) => value.is_compile_time_only(ctx),
+            None => is_compile_time_only(ctx, key),
+        })
     }
 
     /// Whether this value argument has no run-time form at its call, which
@@ -266,31 +256,16 @@ impl PayloadTyArg {
     /// constant holds whole, beside what is
     /// [compile-time only](Self::is_compile_time_only).
     pub fn is_parameter_attribute(&self, ctx: &Context) -> bool {
-        self.query(
-            ctx,
-            |value| value.is_parameter_attribute(ctx),
-            |key| isa::<FuncType>(ctx, key.ty(ctx)) || is_compile_time_only(ctx, key),
-        )
+        self.as_key().is_some_and(|key| match key.value(ctx) {
+            Some(value) => value.is_parameter_attribute(ctx),
+            None => isa::<FuncType>(ctx, key.ty(ctx)) || is_compile_time_only(ctx, key),
+        })
     }
 
     /// Whether this value argument names a parameter or an unsolved slot
     /// anywhere below it.
     pub fn is_symbolic(&self, ctx: &Context) -> bool {
         self.is_value() && is_parametric_argument(ctx, self, false)
-    }
-
-    /// The answer of `closed` for a constant, of `open` for any other value
-    /// argument, and `false` for a type or an origin.
-    fn query(
-        &self,
-        ctx: &Context,
-        closed: impl FnOnce(&PayloadValue) -> bool,
-        open: impl FnOnce(ParamKey) -> bool,
-    ) -> bool {
-        self.as_key().is_some_and(|key| match key.value(ctx) {
-            Some(value) => closed(value),
-            None => open(key),
-        })
     }
 }
 

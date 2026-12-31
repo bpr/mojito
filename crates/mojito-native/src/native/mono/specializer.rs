@@ -21,7 +21,7 @@ use mojito_dialect::kgen::param::domain::{
 };
 use mojito_dialect::kgen::param::list::known_types;
 use mojito_dialect::kgen::param::type_value::as_type;
-use mojito_dialect::kgen::param::value::{constant_of, nested, nested_key, spelled_value};
+use mojito_dialect::kgen::param::value::{constant_of, nested_key, spelled_constant};
 use mojito_dialect::kgen::parameter_evaluator::parameter_references;
 use mojito_dialect::kgen::pog::{
     ArgDefaultKey, ArgDefaultPayload, ConstraintPayload, DeclExtra, PogDefault,
@@ -464,10 +464,7 @@ impl<'a> Specializer<'a> {
                     PayloadTyArg::Ty(ty) => PayloadTyArg::Ty(type_facts::erase_origins(ctx, ty)),
                     PayloadTyArg::Val(value) => {
                         let value = type_facts::erase_param_origins(ctx, value);
-                        let constant = value.value(ctx);
-                        let constant =
-                            constant.and_then(|held| elaborated_constant(ctx, held.clone()));
-                        PayloadTyArg::Val(constant.unwrap_or(value))
+                        PayloadTyArg::Val(elaborated_constant(ctx, value).unwrap_or(value))
                     }
                     argument @ PayloadTyArg::Origin(_) => argument,
                 })
@@ -1035,7 +1032,7 @@ impl<'a> Specializer<'a> {
         template: &str,
         key: ParamKey,
         bindings: &Bindings,
-    ) -> Result<Option<PayloadValue>, MonoError> {
+    ) -> Result<Option<ParamKey>, MonoError> {
         match self.attempted(ctx, template, bindings, |this| {
             this.reached_value(ctx, key, bindings)
         })? {
@@ -1052,7 +1049,7 @@ impl<'a> Specializer<'a> {
         ctx: &Context,
         key: ParamKey,
         bindings: &Bindings,
-    ) -> Result<PayloadValue, MonoError> {
+    ) -> Result<ParamKey, MonoError> {
         evaluator::evaluate_reached(ctx, key, bindings, &|proposition| {
             self.decides(ctx, proposition, bindings)
         })
@@ -1080,7 +1077,7 @@ impl<'a> Specializer<'a> {
         function: &str,
         args: &[ParamKey],
         bindings: &Bindings,
-    ) -> Result<PayloadValue, MonoError> {
+    ) -> Result<ParamKey, MonoError> {
         let catalog = Rc::clone(&self.struct_catalog);
         let callee = catalog.callee(ctx, function)?.ok_or_else(|| {
             self.error(
@@ -1284,7 +1281,7 @@ impl<'a> Specializer<'a> {
             .get(&name)
             .and_then(|evaluated| evaluated.get(&called))
         {
-            return Ok(value.clone());
+            return Ok(*value);
         }
         // The fragment an instance's applications run is built and verified
         // once: its closure is complete when it is first demanded. Its
@@ -1303,7 +1300,7 @@ impl<'a> Specializer<'a> {
                 recorded
                     || called
                         .iter()
-                        .filter_map(|value| value.value(ctx))
+                        .filter(|value| value.is_constant(ctx))
                         .all(|value| value.all_structs(ctx, &|name| fragment.declares_struct(name)))
             }) {
             Rc::clone(fragment)
@@ -1333,9 +1330,10 @@ impl<'a> Specializer<'a> {
                 "compile-time execution exceeded the VM CTFE fuel quota".to_string(),
             )
         })?;
-        let values: Vec<PayloadValue> = called
+        let values: Vec<ParamKey> = called
             .iter()
-            .filter_map(|value| value.value(ctx).cloned())
+            .copied()
+            .filter(|value| value.is_constant(ctx))
             .collect();
         let (value, remaining) = self
             .vm
@@ -1363,13 +1361,12 @@ impl<'a> Specializer<'a> {
             .result
             .map(|result| result.ty)
             .or_else(returned)
-            .and_then(|ty| constant_as(ctx, nested(ctx, value.clone()).ok()?, ty).ok())
-            .and_then(|value| value.value(ctx).cloned())
+            .and_then(|ty| constant_as(ctx, nested_key(ctx, value)?, ty).ok())
             .unwrap_or(value);
         self.evaluations
             .entry(name)
             .or_default()
-            .insert(called, value.clone());
+            .insert(called, value);
         Ok(value)
     }
 
@@ -1657,7 +1654,7 @@ impl<'a> Specializer<'a> {
         bindings: &Bindings,
     ) -> Result<bool, MonoError> {
         self.evaluated(ctx, template, cond, bindings)?
-            .and_then(|value| nested(ctx, value).ok()?.as_bool(ctx))
+            .and_then(|value| value.as_bool(ctx))
             .ok_or_else(|| {
                 self.error(
                     Some(template),
@@ -1679,13 +1676,13 @@ impl<'a> Specializer<'a> {
         &self,
         ctx: &Context,
         template: &str,
-        intrinsic: &PayloadValue,
+        intrinsic: ParamKey,
         result: TypeHandle,
         operands: &[TypeHandle],
     ) -> Result<(), MonoError> {
-        let name = match intrinsic {
-            PayloadValue::KgenString(name) => name.clone(),
-            other => spelled_value(ctx, other),
+        let name = match intrinsic.value(ctx) {
+            Some(PayloadValue::KgenString(name)) => name.clone(),
+            _ => spelled_constant(ctx, intrinsic),
         };
         let Some(called) = LlvmIntrinsic::parse(&name) else {
             return Err(MonoError {
@@ -2365,7 +2362,7 @@ impl<'a> Specializer<'a> {
         Ok(())
     }
 
-    /// Name the instance each function symbol within the closed `value` (an
+    /// Name the instance each function symbol within the constant `value` (an
     /// `OptionalReg` of a function, frozen, or a pack of callables' static
     /// array) names, as upstream's `concretizeSymbolsWithin` replaces each
     /// within an attribute.
@@ -2373,8 +2370,8 @@ impl<'a> Specializer<'a> {
         &mut self,
         ctx: &Context,
         owner: &str,
-        value: &PayloadValue,
-    ) -> Result<PayloadValue, MonoError> {
+        value: ParamKey,
+    ) -> Result<ParamKey, MonoError> {
         value.map_func_symbols(ctx, &mut |target, arguments| {
             let named = if !arguments.is_empty() || self.is_nested(ctx, target)? {
                 self.function_value_instance(ctx, owner, target, arguments, None)?

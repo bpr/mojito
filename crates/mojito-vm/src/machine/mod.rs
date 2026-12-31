@@ -31,7 +31,7 @@ use load::{
 };
 use memory::{AddressSpace, AllocationKind, Held};
 use mojito_ast::ast::InfixOp;
-use mojito_dialect::kgen::param::value::PayloadValue;
+use mojito_dialect::kgen::param::ParamKey;
 use mojito_dialect::layout::StructFieldIndex;
 use mojito_dialect::materialize::{Image, Target};
 use mojito_dialect::mlir::{Lane, LaneFault};
@@ -77,14 +77,14 @@ pub struct VmBackend {
     fuel: Option<usize>,
     /// The attribute the base frame of a compile-time evaluation returned,
     /// when its result is of a type with no native layout.
-    attribute: Option<PayloadValue>,
+    attribute: Option<ParamKey>,
     /// The function whose variables a run keeps as its top-level bindings
     /// (`__toplevel__`), and the bytes each slot held when it returned.
     toplevel: Option<usize>,
     captured: Vec<(String, TypeHandle, Held)>,
     /// The final top-level variables, frozen, by name: the global bindings
     /// the CLI `run` dump and the evaluator tests read.
-    bindings: Vec<(String, PayloadValue)>,
+    bindings: Vec<(String, ParamKey)>,
     /// Test-only ordered lifecycle-event log: raises and catches of an
     /// `Error`, in execution order. `None` (the default) records nothing;
     /// the native backend's trace lane compares against this sequence.
@@ -129,7 +129,7 @@ impl VmBackend {
     /// The final top-level bindings: each named variable of
     /// `__toplevel__`, frozen as it held when module initialization
     /// returned.
-    pub fn bindings(&self) -> &[(String, PayloadValue)] {
+    pub fn bindings(&self) -> &[(String, ParamKey)] {
         &self.bindings
     }
 
@@ -702,7 +702,7 @@ impl VmBackend {
                             .to_string(),
                     ));
                 }
-                frame.attributes.insert(dest.0, (**value).clone());
+                frame.attributes.insert(dest.0, *value);
             }
             Op::Materialize { dest, image } => {
                 let held = self.realize(image, loaded)?;
@@ -958,7 +958,7 @@ struct Frame {
     cursor: RegionCursor,
     continuation: Option<Continuation>,
     /// The attribute each register of a type with no native layout holds.
-    attributes: HashMap<u32, PayloadValue>,
+    attributes: HashMap<u32, ParamKey>,
 }
 
 impl Frame {
@@ -997,7 +997,7 @@ struct Raise {
 /// it holds, or a raise of its error's.
 enum Outcome {
     Returned(Held),
-    Attribute(PayloadValue),
+    Attribute(ParamKey),
     Raised(Held),
 }
 
@@ -1005,7 +1005,7 @@ enum Outcome {
 /// register holds, with their init mask.
 struct Registers<'f> {
     block: &'f mut Block,
-    attributes: &'f mut HashMap<u32, PayloadValue>,
+    attributes: &'f mut HashMap<u32, ParamKey>,
     slots: &'f [Option<Slot>],
 }
 
@@ -1014,7 +1014,7 @@ impl<'f> Registers<'f> {
     /// frame of `function`.
     fn of(
         block: &'f mut Block,
-        attributes: &'f mut HashMap<u32, PayloadValue>,
+        attributes: &'f mut HashMap<u32, ParamKey>,
         function: &'f LoadedFunction,
     ) -> Self {
         Self {
@@ -1029,7 +1029,7 @@ impl<'f> Registers<'f> {
 /// attribute it holds.
 enum Carried {
     Bytes(Held),
-    Attribute(Option<PayloadValue>),
+    Attribute(Option<ParamKey>),
 }
 
 impl RegisterFile for Registers<'_> {
@@ -1038,7 +1038,7 @@ impl RegisterFile for Registers<'_> {
     fn get(&self, reg: Reg) -> Carried {
         match self.slots[reg.0 as usize] {
             Some(slot) => Carried::Bytes(self.block.held(slot)),
-            None => Carried::Attribute(self.attributes.get(&reg.0).cloned()),
+            None => Carried::Attribute(self.attributes.get(&reg.0).copied()),
         }
     }
 

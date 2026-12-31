@@ -20,7 +20,6 @@
 //! expression, typed by its own type (`Bool`, a gap the note lists).
 
 use crate::kgen::param::error::ParamError;
-use crate::mojito::IndexType;
 use crate::named_types;
 use pliron::builtin::attr_interfaces::TypedAttrInterface;
 use pliron::builtin::attributes::IntegerAttr;
@@ -47,10 +46,10 @@ use mojito_ast::lang_items::LangItem;
 use mojito_symbol::symbol::is_nominal_instance;
 
 use super::conformance::ATTR_KEY_VALUE;
+use super::param::ParamKey;
 use super::param::boolean::truth;
 use super::param::domain::{LiteralKind, is_function, is_string, literal_slot};
 use super::param::value::{PayloadValue, ScalarValue};
-use super::param::{ParamKey, PayloadNode};
 use super::pog::OptionalType;
 use super::types::{GeneratorType, ParamListType, SimdType, StringType};
 use crate::attr_type_replacer::Replacement;
@@ -60,11 +59,11 @@ use crate::hlcf::ops::{is_bool_scalar, is_condition, new_op};
 use crate::interp::UninitMemAttr;
 use crate::lit::types::StructType;
 use crate::location::SourcePoint;
-use crate::mojito::MetaTupleType;
 use crate::mojito::constant::{
     ATTR_KEY_MOJITO_CONST_FORM, ATTR_KEY_MOJITO_INLINE_COUNT_FORM, ATTR_KEY_MOJITO_INLINED_FRAMES,
     ATTR_KEY_MOJITO_SOURCE_SITES, ConstFormAttr, PayloadConstForm, SourceSitesAttr,
 };
+use crate::mojito::{IndexType, MetaTupleType};
 use crate::pop::memory::holds_reference;
 use crate::type_facts::has_no_llvm_type;
 use crate::types::{PayloadTyArg, dyn_cast, isa};
@@ -103,7 +102,7 @@ impl Constant {
     pub fn of(ctx: &Context, k: &Const, ty: TypeHandle) -> Self {
         let form = match k {
             Const::Param(expr) => return Self::expression(ctx, *expr, ty),
-            Const::Value(value) => return Self::of_value(ctx, ty, value.clone()),
+            Const::Value(key) => return Self::of_value(ctx, ty, *key),
             Const::FunctionInstance {
                 arguments,
                 receiver,
@@ -115,9 +114,11 @@ impl Constant {
             }
             _ => None,
         };
-        let value = k.closed().unwrap_or(PayloadValue::None);
+        let value = k
+            .closed(ctx)
+            .unwrap_or_else(|| ParamKey::constant(ctx, ty, PayloadValue::None));
         Self {
-            value: ConstantAttr::Param(ParamKey::constant(ctx, ty, value)),
+            value: ConstantAttr::Param(value.retyped(ctx, ty)),
             form: form.map(ConstFormAttr),
         }
     }
@@ -125,9 +126,10 @@ impl Constant {
     /// An op's attribute `value` at the type `ty`: a closed one's value, or the
     /// expression the elaborator closes.
     pub fn of_param(ctx: &Context, value: ParamKey, ty: TypeHandle) -> Self {
-        match value.value(ctx) {
-            Some(closed) => Self::of_value(ctx, ty, closed.clone()),
-            None => Self::expression(ctx, value, ty),
+        if value.is_constant(ctx) {
+            Self::of_value(ctx, ty, value)
+        } else {
+            Self::expression(ctx, value, ty)
         }
     }
 
@@ -139,27 +141,19 @@ impl Constant {
         }
     }
 
-    /// The closed constant `value` of the type `ty`, which reads as that value.
-    pub fn of_value(ctx: &Context, ty: TypeHandle, value: PayloadValue) -> Self {
-        let form = closed_form(&value).then_some(ConstFormAttr(PayloadConstForm::Value));
+    /// The constant `value` at the type `ty`, which reads as its value.
+    pub fn of_value(ctx: &Context, ty: TypeHandle, value: ParamKey) -> Self {
+        let form = closed_form(ctx, value).then_some(ConstFormAttr(PayloadConstForm::Value));
         Self {
-            value: ConstantAttr::Param(ParamKey::constant(ctx, ty, value)),
+            value: ConstantAttr::Param(value.retyped(ctx, ty)),
             form,
         }
     }
 
-    /// The value the constant is; `None` for an expression, a closed one
-    /// whose form gap still says expression among them, and for
-    /// `#interp.uninitmem`.
-    pub fn closed<'c>(&self, ctx: &'c Context) -> Option<&'c PayloadValue> {
-        (!self.is_expression_form())
-            .then(|| self.value.value(ctx))
-            .flatten()
-    }
-
-    /// The constant itself, when it is one that reads as its value
-    /// ([`Self::closed`]).
-    pub fn closed_key(&self, ctx: &Context) -> Option<ParamKey> {
+    /// The constant itself, when it is one that reads as its value; `None`
+    /// for an expression, a closed one whose form gap still says expression
+    /// among them, and for `#interp.uninitmem`.
+    pub fn closed(&self, ctx: &Context) -> Option<ParamKey> {
         match self.value {
             ConstantAttr::Param(attr) if !self.is_expression_form() => {
                 Some(attr).filter(|attr| attr.is_constant(ctx))
@@ -174,14 +168,13 @@ impl Constant {
         let ConstantAttr::Param(attr) = self.value else {
             return None;
         };
-        let value = attr.value(ctx)?;
-        (self.form.is_none() || !closed_form(value)).then_some(attr)
+        (attr.is_constant(ctx) && (self.form.is_none() || !closed_form(ctx, attr))).then_some(attr)
     }
 
     /// The element a closed `index` attribute names (`pop.array_get`'s,
     /// `pop.array_replace`'s); `None` for an expression.
     pub fn index(&self, ctx: &Context) -> Option<i64> {
-        self.closed_key(ctx)?.as_index(ctx)
+        self.closed(ctx)?.as_index(ctx)
     }
 
     /// The symbol of the function a function constant names, and whether it
@@ -192,7 +185,7 @@ impl Constant {
             Some(PayloadConstForm::FunctionInstance(_)) => true,
             Some(_) => return None,
         };
-        match self.value.value(ctx)? {
+        match self.value.key()?.value(ctx)? {
             PayloadValue::FuncSymbol { symbol, arguments } => {
                 Some((symbol, instance || !arguments.is_empty()))
             }
@@ -217,7 +210,7 @@ impl Constant {
         let ConstantAttr::Param(attr) = &self.value else {
             return None;
         };
-        if self.closed_key(ctx).is_some() {
+        if self.closed(ctx).is_some() {
             return None;
         }
         Some(match &self.form {
@@ -233,8 +226,8 @@ impl Constant {
     pub fn closed_expression(&self, ctx: &Context) -> Option<Self> {
         let value = self.closed_node(ctx)?;
         Some(Self {
-            value: self.value.clone(),
-            form: closed_form(value).then_some(ConstFormAttr(PayloadConstForm::Value)),
+            value: ConstantAttr::Param(value),
+            form: closed_form(ctx, value).then_some(ConstFormAttr(PayloadConstForm::Value)),
         })
     }
 
@@ -246,8 +239,10 @@ impl Constant {
     }
 
     /// The constant a `kgen.param_constant` of type `ty` holds for the
-    /// parameter value `value`; `None` for one `ty` reads none of.
-    pub fn reading(ctx: &Context, value: &PayloadValue, ty: TypeHandle) -> Option<Self> {
+    /// parameter value `key`; `None` for one `ty` reads none of, and for an
+    /// expression.
+    pub fn reading(ctx: &Context, key: ParamKey, ty: TypeHandle) -> Option<Self> {
+        let value = key.value(ctx)?;
         let literal = |kind| literal_slot(ctx, ty).is_some_and(|(held, _)| held == kind);
         let reads = match value {
             PayloadValue::Int(_)
@@ -275,7 +270,7 @@ impl Constant {
         };
         let nominal = matches!(value, PayloadValue::Str(_)) && is_string(ctx, ty);
         reads.then(|| Self {
-            value: ConstantAttr::Param(ParamKey::constant(ctx, ty, value.clone())),
+            value: ConstantAttr::Param(key.retyped(ctx, ty)),
             form: nominal.then_some(ConstFormAttr(PayloadConstForm::Value)),
         })
     }
@@ -288,7 +283,7 @@ impl Constant {
         let ConstantAttr::Param(attr) = &self.value else {
             return Self::uninit_mem(ty);
         };
-        if self.closed_key(ctx).is_some() {
+        if self.closed(ctx).is_some() {
             return Self {
                 value: ConstantAttr::Param(attr.retyped(ctx, ty)),
                 form: self.form.clone(),
@@ -313,8 +308,8 @@ impl Constant {
             return Ok(self.clone());
         };
         let form = self.form.as_ref().map(|form| &form.0);
-        if let Some(value) = self.closed(ctx) {
-            let replaced = replacement.value(ctx, value)?;
+        if let Some(key) = self.closed(ctx) {
+            let replaced = replacement.constant(ctx, key)?;
             let form = match form {
                 Some(PayloadConstForm::FunctionInstance(OptionalType::Some(receiver))) => {
                     let receiver = OptionalType::Some(replacement.ty(ctx, *receiver)?);
@@ -323,11 +318,7 @@ impl Constant {
                 _ => self.form.clone(),
             };
             return Ok(Self {
-                value: ConstantAttr::Param(if replaced == *value {
-                    *attr
-                } else {
-                    ParamKey::constant(ctx, attr.ty(ctx), replaced)
-                }),
+                value: ConstantAttr::Param(replaced.retyped(ctx, attr.ty(ctx))),
                 form,
             });
         }
@@ -360,11 +351,11 @@ impl Constant {
         }
     }
 
-    /// The value of a closed expression that still reads as one.
-    fn closed_node<'c>(&self, ctx: &'c Context) -> Option<&'c PayloadValue> {
-        self.is_expression_form()
-            .then(|| self.value.value(ctx))
-            .flatten()
+    /// The constant a closed expression that still reads as one is.
+    fn closed_node(&self, ctx: &Context) -> Option<ParamKey> {
+        self.value
+            .key()
+            .filter(|key| self.is_expression_form() && key.is_constant(ctx))
     }
 
     /// Whether the form gap says the value is an expression's.
@@ -407,10 +398,10 @@ impl ConstantAttr {
         }
     }
 
-    /// The value of a constant node.
-    pub fn value<'c>(&self, ctx: &'c Context) -> Option<&'c PayloadValue> {
+    /// The constant or the expression it is; `None` for `#interp.uninitmem`.
+    pub const fn key(&self) -> Option<ParamKey> {
         match self {
-            Self::Param(attr) => attr.value(ctx),
+            Self::Param(attr) => Some(*attr),
             Self::UninitMem(_) => None,
         }
     }
@@ -513,7 +504,7 @@ impl Verify for ParamConstantOp {
                 result.disp(ctx)
             );
         }
-        let Some(PayloadNode::Constant(value)) = attr.node(ctx) else {
+        let Some(value) = attr.value(ctx) else {
             return Ok(());
         };
         let expected = match value {
@@ -706,7 +697,7 @@ impl SourceLocOp {
     /// How many frames out the inline count names, when it is closed: none
     /// for a negative count.
     fn closed_count(self, ctx: &Context) -> Option<usize> {
-        let count = self.inline_count(ctx)?.closed_key(ctx)?;
+        let count = self.inline_count(ctx)?.closed(ctx)?;
         Some(match count.as_scalar(ctx) {
             Some(ScalarValue::Index(count) | ScalarValue::Int(count)) => {
                 usize::try_from(count).unwrap_or(0)
@@ -877,19 +868,21 @@ pub(crate) fn constant_of(
     })
 }
 
-/// Whether a closed form other than `Const::Value` spells `value`.
-const fn closed_form(value: &PayloadValue) -> bool {
+/// Whether a closed form other than `Const::Value` spells the constant `key`.
+fn closed_form(ctx: &Context, key: ParamKey) -> bool {
     matches!(
-        value,
-        PayloadValue::Int(_)
-            | PayloadValue::Float(_)
-            | PayloadValue::IntLiteral(_)
-            | PayloadValue::FloatLiteral(_)
-            | PayloadValue::Bool(_)
-            | PayloadValue::Str(_)
-            | PayloadValue::FuncSymbol { .. }
-            | PayloadValue::Dtype(_)
-            | PayloadValue::None
+        key.value(ctx),
+        Some(
+            PayloadValue::Int(_)
+                | PayloadValue::Float(_)
+                | PayloadValue::IntLiteral(_)
+                | PayloadValue::FloatLiteral(_)
+                | PayloadValue::Bool(_)
+                | PayloadValue::Str(_)
+                | PayloadValue::FuncSymbol { .. }
+                | PayloadValue::Dtype(_)
+                | PayloadValue::None
+        )
     )
 }
 

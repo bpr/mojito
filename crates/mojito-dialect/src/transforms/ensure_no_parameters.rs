@@ -32,7 +32,7 @@ use crate::hlcf::interfaces::op_name;
 use crate::kgen::constant::{Constant, ConstantAttr, constant_bool};
 use crate::kgen::ops::{FuncOp, Signature};
 use crate::kgen::param::domain::spelled_type;
-use crate::kgen::param::value::{PayloadValue, is_symbolic, spelled_value};
+use crate::kgen::param::value::{PayloadValue, is_symbolic, spelled_constant};
 use crate::kgen::param::{ParamKey, spelled_param};
 use crate::kgen::pog::{ConstraintPayload, DeclExtra};
 use crate::kgen::types::{FuncType, GeneratorType, ParamListType, TypeType};
@@ -270,14 +270,15 @@ fn closed_constant(ctx: &Context, constant: &Constant) -> Held {
         return Err(PARAMETERIZED.to_string());
     }
     match (constant.closed(ctx), &constant.value) {
-        (Some(PayloadValue::Tuple(items)), _) if items.iter().any(unnamed) => {
-            Err(PARAMETERIZED.to_string())
-        }
-        (Some(value), _) if is_symbolic(ctx, value, true) => {
-            Err(dangling(spelled_value(ctx, value)))
-        }
+        (Some(key), _) => match key.value(ctx) {
+            Some(PayloadValue::Tuple(items)) if items.iter().any(unnamed) => {
+                Err(PARAMETERIZED.to_string())
+            }
+            _ if is_symbolic(ctx, key, true) => Err(dangling(spelled_constant(ctx, key))),
+            _ => Ok(()),
+        },
         (None, ConstantAttr::Param(value)) => Err(dangling(spelled_param(ctx, *value))),
-        _ => Ok(()),
+        (None, ConstantAttr::UninitMem(_)) => Ok(()),
     }
 }
 

@@ -1324,7 +1324,7 @@ mod tests {
     use mojito_ast::ast::{Expr, ExprKind, ParamArg, Stmt, StmtKind};
     use mojito_common::token::{SourceSpan, Span, SyntaxId};
     use mojito_dialect::declaration::ResultConvention;
-    use mojito_dialect::kgen::param::value::PayloadValue;
+    use mojito_dialect::named_types::int_literal_of;
     use mojito_dialect::types::PayloadTyArg;
     use pliron::context::Context;
     use std::collections::HashMap;
@@ -1787,7 +1787,7 @@ mod tests {
         let facts = HashMap::from([(
             literal.source_span(),
             NodeFacts {
-                ty: AstType::of_literal_value(ctx, &PayloadValue::IntLiteral("5".to_string())),
+                ty: Some(AstType(int_literal_of(ctx, "5".to_string()))),
                 implicit_operation: Some(Box::new(ImplicitOp::Materialize {
                     target: AstType::int(ctx),
                 })),

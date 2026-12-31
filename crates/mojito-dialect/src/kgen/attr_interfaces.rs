@@ -19,7 +19,6 @@ use pliron::r#type::TypeHandle;
 use super::param::ParamKey;
 use super::param::error::ParamError;
 use super::param::order::Term;
-use super::param::value::PayloadValue;
 use super::parameter_evaluation_context::{Evaluation, ParameterEvaluationContext};
 use super::parameter_replacer::Replaced;
 use crate::display::PrinterContext;
@@ -200,12 +199,12 @@ pub trait SubElementReplacer {
     /// As the replacer.
     fn declared(&mut self, ty: TypeHandle) -> std::result::Result<TypeHandle, ParamError>;
 
-    /// The compile-time value `value` with its parts replaced.
+    /// The constant `key` with its parts replaced, still a constant.
     ///
     /// # Errors
     ///
     /// As the replacer.
-    fn value(&mut self, value: &PayloadValue) -> std::result::Result<PayloadValue, ParamError>;
+    fn constant(&mut self, key: ParamKey) -> std::result::Result<ParamKey, ParamError>;
 
     /// The context a fold that binds a scope's parameters evaluates in.
     fn evaluation_context(&self) -> Evaluation<'_>;

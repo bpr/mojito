@@ -1,4 +1,4 @@
-# Mojito Artifact Format, Version 27.0
+# Mojito Artifact Format, Version 28.0
 
 This document is the normative description of a Mojito artifact: what
 `mojito emit-mir` writes, and what `mojito exec` runs and `mojito opt`
@@ -15,7 +15,7 @@ own line:
 
 ```text
 builtin.module @main
-  [mojito_artifact_version: mojito.artifact_version <27, 0>]
+  [mojito_artifact_version: mojito.artifact_version <28, 0>]
 {
   ^block1v1():
     lit.trait_decl ...
@@ -107,6 +107,9 @@ destroyed, which 26 leaves out, and 26 marks the `lit.try` around a `for` loop's
 bare (`Constant(Tuple[Bool(true)])`), where 27 writes it as a constant with its own
 type (`Constant(Tuple[mojito.param <lit.struct <"Bool" []> | Constant(Bool(true))>])`),
 and it wrote a stored reference as `StoreToMem[…]`, where 27 writes `StoreToMem(…)`.
+Major 27 wrote the constant operand of a constraint bare (`Value(Bool(true))`),
+where 28 writes it as a constant with its own type
+(`Value(mojito.param <lit.struct <"Bool" []> | Constant(Bool(true))>)`).
 A reader refuses a module without the attribute
 ("not an artifact"), another major, or a newer minor. A module without the
 attribute is plain dialect text, the form `mojito emit-dialect` and `mojito

@@ -37,7 +37,7 @@ use mojito_dialect::kgen::param::domain::declared_struct;
 use mojito_dialect::kgen::param::list::known_types;
 use mojito_dialect::kgen::param::type_attrs::GetWitnessAttr;
 use mojito_dialect::kgen::param::type_value::as_type;
-use mojito_dialect::kgen::param::value::{nested, spelled_value};
+use mojito_dialect::kgen::param::value::{ScalarValue, nested, spelled_constant};
 use mojito_dialect::kgen::types::VariantType;
 use mojito_dialect::kgen::utils::is_elaborated_parametric;
 use mojito_dialect::library_names::{
@@ -626,9 +626,8 @@ impl Specializer<'_> {
             let Some(value) = k.closed(ctx) else {
                 return Ok(this.named_value(k.clone(), Vec::new(), None));
             };
-            let typed = |value| ParamKey::constant(ctx, k.value.ty(ctx), value);
-            if let (Some((_, instance)), PayloadValue::FuncSymbol { symbol, arguments }) =
-                (k.function(ctx), value)
+            if let (Some((_, instance)), Some(PayloadValue::FuncSymbol { symbol, arguments })) =
+                (k.function(ctx), value.value(ctx))
             {
                 let mut target = if instance {
                     let site = (symbol.as_str(), arguments.as_slice());
@@ -642,17 +641,18 @@ impl Specializer<'_> {
                 let callable = target.to_string();
                 this.name_reached_body(ctx, &mut target)?;
                 let symbol = target.to_string();
-                let named = typed(PayloadValue::FuncSymbol {
+                let named = PayloadValue::FuncSymbol {
                     symbol: symbol.clone(),
                     arguments: Vec::new(),
-                });
+                };
+                let named = ParamKey::constant(ctx, value.ty(ctx), named);
                 return Ok(this.named_value(named.into(), vec![symbol], Some(callable)));
             }
             let value = this.name_value_symbols(ctx, owner, value)?;
             let symbols = value.func_symbols(ctx).into_iter().map(str::to_string);
             let symbols = symbols.collect();
             let named = Constant {
-                value: ConstantAttr::Param(typed(value)),
+                value: ConstantAttr::Param(value),
                 form: k.form.clone(),
             };
             Ok(this.named_value(named, symbols, None))
@@ -793,7 +793,7 @@ impl Specializer<'_> {
             let closed = this
                 .evaluated(ctx, template, value, &bindings)?
                 .or_else(|| origin_value(ctx, ty));
-            Ok(closed.and_then(|value| Constant::reading(ctx, &value, ty)))
+            Ok(closed.and_then(|value| Constant::reading(ctx, value, ty)))
         })
     }
 
@@ -829,7 +829,7 @@ impl Specializer<'_> {
         template: &str,
         key: ParamKey,
         bindings: &Bindings,
-    ) -> Result<Closed<Option<PayloadValue>>, MonoError> {
+    ) -> Result<Closed<Option<ParamKey>>, MonoError> {
         let bindings = self.instance_bindings(bindings);
         self.closing(|this| this.evaluated(ctx, template, key, &bindings))
     }
@@ -923,9 +923,7 @@ impl Specializer<'_> {
             Closed::Value(None) => return Ok(Closed::Value(None)),
             Closed::Blocked(blocker) => return Ok(Closed::Blocked(blocker)),
         };
-        nested(ctx, mask)
-            .map_err(|error| error.to_string())
-            .and_then(|mask| gather::mask_lanes(ctx, mask))
+        gather::mask_lanes(ctx, mask)
             .map(|lanes| Closed::Value(Some(lanes)))
             .map_err(|message| self.instantiation_failure(template, message))
     }
@@ -949,21 +947,17 @@ impl Specializer<'_> {
         k: &Constant,
         ty: TypeHandle,
     ) -> Result<Option<ListDisplay>, MonoError> {
-        let (Some(value @ PayloadValue::Tuple(names)), Some((element, length))) =
-            (k.closed(ctx), array_instance_parts(ctx, ty))
+        let (Some(value), Some((element, length))) = (k.closed(ctx), array_instance_parts(ctx, ty))
         else {
             return Ok(None);
         };
-        let names: Option<Vec<_>> = names
-            .iter()
-            .map(|name| {
-                name.value(ctx)
-                    .filter(|name| matches!(name, PayloadValue::Str(_)))
-            })
-            .collect();
-        let Some(names) = names else {
+        let Some(PayloadValue::Tuple(names)) = value.value(ctx) else {
             return Ok(None);
         };
+        let is_name = |name: &ParamKey| matches!(name.value(ctx), Some(PayloadValue::Str(_)));
+        if !names.iter().all(is_name) {
+            return Ok(None);
+        }
         let array = LangItem::Array.linked();
         let mut initializer = None;
         for candidate in self.functions.declared(format!("{array}.__init__")) {
@@ -979,15 +973,17 @@ impl Specializer<'_> {
         }
         let display = initializer
             .filter(|_| {
-                matches!(length.value(ctx), Some(PayloadValue::Int(length))
-                    if usize::try_from(*length).ok() == Some(names.len()))
+                length.as_scalar(ctx).is_some_and(|length| {
+                    matches!(length, ScalarValue::Int(length)
+                        if usize::try_from(length).ok() == Some(names.len()))
+                })
             })
             .and_then(|(initializer, convention)| {
                 Some(ListDisplay {
                     element,
                     elements: names
                         .iter()
-                        .map(|name| Constant::reading(ctx, name, element))
+                        .map(|name| Constant::reading(ctx, *name, element))
                         .collect::<Option<_>>()?,
                     initializer,
                     arguments: vec![
@@ -1003,7 +999,7 @@ impl Specializer<'_> {
             function: None,
             construct: format!(
                 "constructing the parameter value `{}` at `{}`",
-                spelled_value(ctx, value),
+                spelled_constant(ctx, value),
                 source(ctx, ty)
             ),
         })
@@ -1531,27 +1527,23 @@ fn variant_position(
 
 /// The function symbol `bindings` bind the callable binder `value` reads to;
 /// `None` for any other parameter.
-fn bound_function<'c>(
-    ctx: &'c Context,
-    value: ParamKey,
-    bindings: &Bindings,
-) -> Option<&'c PayloadValue> {
+fn bound_function(ctx: &Context, value: ParamKey, bindings: &Bindings) -> Option<ParamKey> {
     let binder = value.decl_ref(ctx)?;
-    let bound = bindings.values.get(&binder.reference().ok()?)?;
-    let bound = bound.value(ctx)?;
-    matches!(bound, PayloadValue::FuncSymbol { .. }).then_some(bound)
+    let bound = *bindings.values.get(&binder.reference().ok()?)?;
+    matches!(bound.value(ctx)?, PayloadValue::FuncSymbol { .. }).then_some(bound)
 }
 
 /// The value of an origin read at run time at the `Origin` type `ty`, whose
 /// parameters are all its state: the erased origin leaves the struct with no
 /// fields, as upstream materializes it. `None` for any other type.
-fn origin_value(ctx: &Context, ty: TypeHandle) -> Option<PayloadValue> {
-    declared_struct(ctx, ty)
+fn origin_value(ctx: &Context, ty: TypeHandle) -> Option<ParamKey> {
+    let value = declared_struct(ctx, ty)
         .filter(|applied| is_nominal_instance(&applied.symbol, LangItem::Origin.linked()))
         .map(|applied| PayloadValue::Struct {
             name: applied.symbol.clone(),
             fields: Vec::new(),
-        })
+        })?;
+    nested(ctx, value).ok()
 }
 
 /// The element type and the length argument of an `Array` instance, a

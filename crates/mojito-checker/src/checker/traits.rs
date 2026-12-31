@@ -3135,8 +3135,7 @@ impl Checker<'_> {
                 .iter()
                 .filter(|(_, value)| {
                     as_type(ctx, value.key()).is_none()
-                        && (self.constant(value.key()))
-                            .is_none_or(|constant| !is_symbolic(ctx, constant, false))
+                        && !(value.key().is_constant(ctx) && is_symbolic(ctx, value.key(), false))
                 })
                 .map(|(member, value)| (member.clone(), *value)),
         );

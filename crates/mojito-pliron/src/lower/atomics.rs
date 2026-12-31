@@ -18,7 +18,7 @@ pub fn sync_scope(ctx: &Context, syncscope: Option<&Constant>) -> Option<SyncSco
     let Some(syncscope) = syncscope else {
         return Some(SyncScopeAttr::System);
     };
-    let PayloadValue::KgenString(scope) = syncscope.closed(ctx)? else {
+    let PayloadValue::KgenString(scope) = syncscope.closed(ctx)?.value(ctx)? else {
         return None;
     };
     Some(match scope.as_str() {

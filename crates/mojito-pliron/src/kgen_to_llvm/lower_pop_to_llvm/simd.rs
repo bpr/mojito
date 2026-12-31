@@ -66,7 +66,7 @@ use mojito_dialect::types::dyn_cast;
 use mojito_native::native::layout::Layout;
 use pliron::builtin::attributes::StringAttr;
 
-use super::super::constants::{scalar_constant, spelled_constant};
+use super::super::constants::{scalar_constant, spelled_attribute};
 use super::super::llvm_lowering_utils::{
     byte_offset, cast, entry_storage, insert, integer, pointer, yielding_block,
 };
@@ -105,7 +105,7 @@ impl Site<'_, '_> {
         let name = Operation::get_op::<CallLlvmIntrinsicOp>(self.op, ctx)
             .and_then(|call| call.intrinsic(ctx));
         let Some(intrinsic) = name.as_ref().and_then(|name| closed_intrinsic(ctx, name)) else {
-            let name = name.map(|name| spelled_constant(ctx, &name));
+            let name = name.map(|name| spelled_attribute(ctx, &name));
             return Err(self.refuse(
                 ctx,
                 &format!(
@@ -742,7 +742,7 @@ fn intrinsic_shape(ctx: &Context, ty: TypeHandle) -> Option<(Dtype, u32)> {
 /// The LLVM intrinsic the closed constant `name` names, when it is one in
 /// the table.
 fn closed_intrinsic(ctx: &Context, name: &Constant) -> Option<LlvmIntrinsic> {
-    match name.closed(ctx)? {
+    match name.closed(ctx)?.value(ctx)? {
         PayloadValue::KgenString(name) => LlvmIntrinsic::parse(name),
         _ => None,
     }

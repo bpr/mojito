@@ -6,6 +6,7 @@
 //! element ([`field_index`], [`index_constant`], [`spreads_open_pack`],
 //! [`projections_agree`]).
 
+use crate::kgen::param::value::ScalarValue;
 use pliron::context::Context;
 use pliron::r#type::TypeHandle;
 
@@ -15,7 +16,6 @@ use crate::kgen::declared_params::is_spread;
 use crate::kgen::memory::GepIndex;
 use crate::kgen::param::domain::{spelled_type, vector};
 use crate::kgen::param::order::{same, same_lowered};
-use crate::kgen::param::value::PayloadValue;
 use crate::kgen::types::PointerType;
 use crate::library_names::MLIR_VALUE_FIELD;
 use crate::lit::type_decl_info::TypeDeclInfo;
@@ -106,8 +106,10 @@ pub fn index_constant(ctx: &Context, constant: &Constant) -> Option<GepIndex> {
         return None;
     };
     match constant.closed(ctx) {
-        Some(PayloadValue::Int(value)) => u64::try_from(*value).ok().map(GepIndex::Known),
-        Some(_) => None,
+        Some(key) => match key.as_scalar(ctx)? {
+            ScalarValue::Int(value) => u64::try_from(value).ok().map(GepIndex::Known),
+            _ => None,
+        },
         None => Some(GepIndex::of(ctx, *attr)),
     }
 }

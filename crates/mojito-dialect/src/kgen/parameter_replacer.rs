@@ -15,6 +15,7 @@
 //! declarations hide the bindings of the binders they redeclare.
 
 use crate::kgen::attr_interfaces::SubElementReplacer;
+use crate::kgen::param::value::nested_key;
 use pliron::builtin::type_interfaces::FunctionTypeInterface;
 use pliron::builtin::types::{FunctionType, IntegerType};
 use pliron::context::Context;
@@ -84,11 +85,12 @@ pub trait ParameterReplacer {
         Ok(None)
     }
 
-    fn try_replace_value(
+    /// The replacement of a constant.
+    fn try_replace_constant(
         &self,
         _walk: &mut Replacing<'_, Self>,
-        _value: &PayloadValue,
-    ) -> Replaced<PayloadValue> {
+        _key: ParamKey,
+    ) -> Replaced<ParamKey> {
         Ok(None)
     }
 
@@ -215,87 +217,23 @@ impl<'a, R: ParameterReplacer + ?Sized> Replacing<'a, R> {
         Ok(replaced)
     }
 
-    /// The compile-time value `value` with its types, its symbols' arguments,
-    /// and its generators replaced.
-    pub fn value(&mut self, value: &PayloadValue) -> Result<PayloadValue, ParamError> {
+    /// The constant `key` with its types, its symbols' arguments, and its
+    /// generators replaced: itself where nothing is, and otherwise one typed by
+    /// its value alone. It stays a constant, where [`Self::param`] answers for a
+    /// type with the type's own expression.
+    pub fn constant(&mut self, key: ParamKey) -> Result<ParamKey, ParamError> {
+        let Some(value) = key.value(self.ctx) else {
+            return self.param(key);
+        };
         let replacer = self.replacer;
-        if let Some(replaced) = replacer.try_replace_value(self, value)? {
+        if let Some(replaced) = replacer.try_replace_constant(self, key)? {
             return Ok(replaced);
         }
-        Ok(match value {
-            PayloadValue::Tuple(values) => PayloadValue::Tuple(self.values(values)?),
-            PayloadValue::List(values) => PayloadValue::List(self.values(values)?),
-            PayloadValue::StoreToMem(value) => PayloadValue::StoreToMem(self.nested(*value)?),
-            PayloadValue::Struct { name, fields } => PayloadValue::Struct {
-                name: name.clone(),
-                fields: self.each_of(fields, |walk, field| {
-                    Ok(PayloadValueField {
-                        name: field.name.clone(),
-                        value: walk.nested(field.value)?,
-                    })
-                })?,
-            },
-            PayloadValue::Variant {
-                alternatives,
-                index,
-                payload,
-            } => PayloadValue::Variant {
-                alternatives: self.each(alternatives, Self::ty)?,
-                index: *index,
-                payload: self.values(payload)?,
-            },
-            PayloadValue::Pointer {
-                memory: PayloadMemory::Slots(cells),
-                offset,
-            } => PayloadValue::Pointer {
-                memory: PayloadMemory::Slots(self.each_of(cells, |walk, cell| {
-                    Ok(match cell {
-                        PayloadCell::Written(value) => PayloadCell::Written(walk.nested(*value)?),
-                        PayloadCell::Empty => PayloadCell::Empty,
-                    })
-                })?),
-                offset: *offset,
-            },
-            PayloadValue::Type(ty) => PayloadValue::Type(self.ty(*ty)?),
-            PayloadValue::PopArray { element, elements } => PayloadValue::PopArray {
-                element: self.ty(*element)?,
-                elements: self.values(elements)?,
-            },
-            PayloadValue::Generator { ty, body } => {
-                let own =
-                    generator::signature_of(self.ctx, *ty).ok_or_else(|| self.unlisted(*ty))?;
-                let (signature, body) = self.within(&own.decls, |walk| {
-                    Ok((walk.signature(&own)?, walk.param(*body)?))
-                })?;
-                PayloadValue::Generator {
-                    ty: generator::declared_type(self.ctx, signature),
-                    body,
-                }
-            }
-            PayloadValue::FuncSymbol { symbol, arguments } => {
-                let (symbol, arguments) = self.symbol(symbol, arguments)?;
-                PayloadValue::FuncSymbol { symbol, arguments }
-            }
-            PayloadValue::Int(_)
-            | PayloadValue::UInt(_)
-            | PayloadValue::Index(_)
-            | PayloadValue::Float(_)
-            | PayloadValue::IntLiteral(_)
-            | PayloadValue::FloatLiteral(_)
-            | PayloadValue::Bool(_)
-            | PayloadValue::None
-            | PayloadValue::Str(_)
-            | PayloadValue::Dtype(_)
-            | PayloadValue::Simd { .. }
-            | PayloadValue::Pointer { .. }
-            | PayloadValue::Trait(_)
-            | PayloadValue::KgenString(_)
-            | PayloadValue::PopIntLiteral(_)
-            | PayloadValue::PopFloatLiteral(_)
-            | PayloadValue::MlirAttr(_)
-            | PayloadValue::KgenTarget(_)
-            | PayloadValue::RemovedArg => value.clone(),
-        })
+        let replaced = self.value_parts(value)?;
+        if replaced == *value {
+            return Ok(key);
+        }
+        nested(self.ctx, replaced)
     }
 
     /// The parameter argument `argument` with its parts replaced. An argument
@@ -802,7 +740,7 @@ impl<'a, R: ParameterReplacer + ?Sized> Replacing<'a, R> {
             PayloadOperand::Param(binder) => replacer
                 .try_replace_binder(self, binder)?
                 .map_or_else(|| operand.clone(), |bound| self.operand_of(bound)),
-            PayloadOperand::Value(value) => PayloadOperand::Value(self.value(value)?),
+            PayloadOperand::Value(key) => PayloadOperand::Value(self.constant(*key)?),
             PayloadOperand::Type(ty) => PayloadOperand::Type(self.ty(*ty)?),
             PayloadOperand::PackLength(_) | PayloadOperand::Values(_) => {
                 operand.try_map(&mut |leaf| self.operand(leaf))?
@@ -829,8 +767,8 @@ impl<'a, R: ParameterReplacer + ?Sized> Replacing<'a, R> {
                 _ => PayloadOperand::Type(ty),
             };
         }
-        match (key.value(self.ctx), key.decl_ref(self.ctx)) {
-            (Some(value), _) => PayloadOperand::Value(value.clone()),
+        match (nested_key(self.ctx, key), key.decl_ref(self.ctx)) {
+            (Some(value), _) => PayloadOperand::Value(value),
             (None, Some(binder)) => PayloadOperand::Param(binder.clone()),
             (None, None) => PayloadOperand::Expr(key),
         }
@@ -886,22 +824,86 @@ impl<'a, R: ParameterReplacer + ?Sized> Replacing<'a, R> {
         self.each(types, Self::ty)
     }
 
-    fn values(&mut self, values: &[ParamKey]) -> Result<Vec<ParamKey>, ParamError> {
-        self.each(values, Self::nested)
+    /// The value `value` of a constant with its parts replaced.
+    fn value_parts(&mut self, value: &PayloadValue) -> Result<PayloadValue, ParamError> {
+        Ok(match value {
+            PayloadValue::Tuple(values) => PayloadValue::Tuple(self.values(values)?),
+            PayloadValue::List(values) => PayloadValue::List(self.values(values)?),
+            PayloadValue::StoreToMem(value) => PayloadValue::StoreToMem(self.constant(*value)?),
+            PayloadValue::Struct { name, fields } => PayloadValue::Struct {
+                name: name.clone(),
+                fields: self.each_of(fields, |walk, field| {
+                    Ok(PayloadValueField {
+                        name: field.name.clone(),
+                        value: walk.constant(field.value)?,
+                    })
+                })?,
+            },
+            PayloadValue::Variant {
+                alternatives,
+                index,
+                payload,
+            } => PayloadValue::Variant {
+                alternatives: self.each(alternatives, Self::ty)?,
+                index: *index,
+                payload: self.values(payload)?,
+            },
+            PayloadValue::Pointer {
+                memory: PayloadMemory::Slots(cells),
+                offset,
+            } => PayloadValue::Pointer {
+                memory: PayloadMemory::Slots(self.each_of(cells, |walk, cell| {
+                    Ok(match cell {
+                        PayloadCell::Written(value) => PayloadCell::Written(walk.constant(*value)?),
+                        PayloadCell::Empty => PayloadCell::Empty,
+                    })
+                })?),
+                offset: *offset,
+            },
+            PayloadValue::Type(ty) => PayloadValue::Type(self.ty(*ty)?),
+            PayloadValue::PopArray { element, elements } => PayloadValue::PopArray {
+                element: self.ty(*element)?,
+                elements: self.values(elements)?,
+            },
+            PayloadValue::Generator { ty, body } => {
+                let own =
+                    generator::signature_of(self.ctx, *ty).ok_or_else(|| self.unlisted(*ty))?;
+                let (signature, body) = self.within(&own.decls, |walk| {
+                    Ok((walk.signature(&own)?, walk.param(*body)?))
+                })?;
+                PayloadValue::Generator {
+                    ty: generator::declared_type(self.ctx, signature),
+                    body,
+                }
+            }
+            PayloadValue::FuncSymbol { symbol, arguments } => {
+                let (symbol, arguments) = self.symbol(symbol, arguments)?;
+                PayloadValue::FuncSymbol { symbol, arguments }
+            }
+            PayloadValue::Int(_)
+            | PayloadValue::UInt(_)
+            | PayloadValue::Index(_)
+            | PayloadValue::Float(_)
+            | PayloadValue::IntLiteral(_)
+            | PayloadValue::FloatLiteral(_)
+            | PayloadValue::Bool(_)
+            | PayloadValue::None
+            | PayloadValue::Str(_)
+            | PayloadValue::Dtype(_)
+            | PayloadValue::Simd { .. }
+            | PayloadValue::Pointer { .. }
+            | PayloadValue::Trait(_)
+            | PayloadValue::KgenString(_)
+            | PayloadValue::PopIntLiteral(_)
+            | PayloadValue::PopFloatLiteral(_)
+            | PayloadValue::MlirAttr(_)
+            | PayloadValue::KgenTarget(_)
+            | PayloadValue::RemovedArg => value.clone(),
+        })
     }
 
-    /// The constant `key` an aggregate, a variant, or frozen memory holds, its
-    /// value replaced. It stays a constant, which [`Self::param`] answers for a
-    /// type with the type's own expression.
-    fn nested(&mut self, key: ParamKey) -> Result<ParamKey, ParamError> {
-        let Some(value) = key.value(self.ctx) else {
-            return self.param(key);
-        };
-        let replaced = self.value(value)?;
-        if replaced == *value {
-            return Ok(key);
-        }
-        nested(self.ctx, replaced)
+    fn values(&mut self, values: &[ParamKey]) -> Result<Vec<ParamKey>, ParamError> {
+        self.each(values, Self::constant)
     }
 
     fn ty_args(&mut self, args: &[PayloadTyArg]) -> Result<Vec<PayloadTyArg>, ParamError> {
@@ -994,8 +996,8 @@ impl<R: ParameterReplacer + ?Sized> SubElementReplacer for Replacing<'_, R> {
         self.declared(ty)
     }
 
-    fn value(&mut self, value: &PayloadValue) -> Result<PayloadValue, ParamError> {
-        self.value(value)
+    fn constant(&mut self, key: ParamKey) -> Result<ParamKey, ParamError> {
+        self.constant(key)
     }
 
     fn evaluation_context(&self) -> Evaluation<'_> {

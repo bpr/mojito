@@ -1570,7 +1570,7 @@ impl Checker<'_> {
                 // binds it to.
                 if let OptionalBinder::Some(binder) = trait_param
                     && let Some(PayloadValue::Trait(traits)) = receiver_argument(binder)
-                        .and_then(|argument| argument.as_constant(self.ctx))
+                        .and_then(|argument| argument.as_constant(self.ctx)?.value(self.ctx))
                 {
                     at_receiver.input = TraitType::get(self.ctx, traits.clone()).into();
                     *trait_param = OptionalBinder::Absent;
@@ -1661,10 +1661,9 @@ impl Checker<'_> {
                     mojito_ast::ast::ParamArg::Named { .. } => continue,
                 },
             };
-            if self.fold_ct_expr(expression).is_ok_and(|value| {
-                self.constant(value)
-                    .is_some_and(|value| dtype_value(self.ctx, value).is_some())
-            }) {
+            if (self.fold_ct_expr(expression))
+                .is_ok_and(|value| dtype_value(self.ctx, value).is_some())
+            {
                 // Its value was solved already; inference only records how
                 // it lowers.
                 let _ = self.infer(expression);

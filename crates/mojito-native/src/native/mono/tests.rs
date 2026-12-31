@@ -10,14 +10,13 @@ use mojito_dialect::kgen::decl::undeclared_signature;
 use mojito_dialect::kgen::declared_params::DeclaredParams;
 use mojito_dialect::kgen::module::{Callee, KgenModule, struct_decls};
 use mojito_dialect::kgen::ops::{ExternGeneratorOp, FuncOp, Signature};
-use mojito_dialect::kgen::param::ParamKey;
 #[allow(clippy::wildcard_imports, reason = "page of one split module")]
 use mojito_dialect::kgen::param::attrs::{ParamDeclRefAttr, UnknownAttr};
 use mojito_dialect::kgen::param::boolean::cond;
 use mojito_dialect::kgen::param::domain::spelled_type;
 use mojito_dialect::kgen::param::struct_value::apply;
 use mojito_dialect::kgen::param::value::{PayloadValue, constant_of};
-use mojito_dialect::kgen::param::{PayloadBinder, PayloadPackPredicate};
+use mojito_dialect::kgen::param::{ParamKey, PayloadBinder, PayloadPackPredicate};
 use mojito_dialect::kgen::parameter_evaluator::parameter_references;
 use mojito_dialect::kgen::pog::{
     BodyConstraint, ConstraintKey, ConstraintOwner, ConstraintPayload, PayloadOperand,
@@ -266,13 +265,13 @@ impl Program {
 
     /// Each closed constant the function `name` materializes, and the value
     /// that holds it.
-    fn constants(&self, name: &str) -> Vec<(PayloadValue, Value)> {
+    fn constants(&self, name: &str) -> Vec<(ParamKey, Value)> {
         self.ops::<ParamConstantOp>(name)
             .into_iter()
             .filter_map(|op| {
                 let constant = op.constant(&self.ctx).expect("a constant holds its value");
                 let value = op.get_operation().deref(&self.ctx).get_result(0);
-                Some((constant.closed(&self.ctx)?.clone(), value))
+                Some((constant.closed(&self.ctx)?, value))
             })
             .collect()
     }
@@ -280,7 +279,7 @@ impl Program {
     fn holds_constant(&self, name: &str, constant: &PayloadValue) -> bool {
         self.constants(name)
             .iter()
-            .any(|(known, _)| known == constant)
+            .any(|(known, _)| known.value(&self.ctx) == Some(constant))
     }
 
     /// How many ops of the function `name` apply `+`, or call the
@@ -438,7 +437,7 @@ fn names_param(ctx: &Context, ty: TypeHandle, binder: &ParamRef) -> bool {
 
 /// The attribute a value binder takes of `value`.
 fn held_value(ctx: &Context, value: PayloadValue) -> ParamKey {
-    elaborated_constant(ctx, value).expect("a closed value")
+    elaborated_constant(ctx, nested(ctx, value).expect("a typed value")).expect("a closed value")
 }
 
 /// The bindings of the struct `name` applied to `arguments`.
@@ -1180,10 +1179,10 @@ fn an_application_that_waits_hides_the_one_its_value_decides_against() {
     applications
         .answered
         .borrow_mut()
-        .insert(first, PayloadValue::Bool(true));
+        .insert(first, ParamKey::boolean(&ctx, true));
     assert_eq!(
         evaluator::evaluate(&ctx, either, &bindings).expect("`f()` decides it"),
-        PayloadValue::Bool(true)
+        ParamKey::boolean(&ctx, true)
     );
     assert!(applications.pending.borrow().is_empty());
 }
@@ -1365,7 +1364,7 @@ fn trivial_value_and_pack_clauses_are_decided() {
     }));
     assert!(decide(ConstraintPayload::Eq(
         PayloadOperand::PackLength(vec![held_pack()]),
-        PayloadOperand::Value(PayloadValue::IntLiteral("2".to_string())),
+        PayloadOperand::Value(held_value(ctx, PayloadValue::IntLiteral("2".to_string()))),
     )));
     // The variadic `Tuple` template answers by its elements.
     let tuple = |element: &str| ConstraintPayload::Trivial {
@@ -1897,8 +1896,8 @@ def main():
     let constants = specialized.constants(&instance);
     let value = constants
         .iter()
-        .find_map(|(constant, value)| match constant {
-            PayloadValue::Tuple(elements)
+        .find_map(|(constant, value)| match constant.value(&specialized.ctx) {
+            Some(PayloadValue::Tuple(elements))
                 if let [first, second] = elements.as_slice()
                     && let ctx = &specialized.ctx
                     && matches!(first.value(ctx), Some(PayloadValue::Int(1)))

@@ -12,6 +12,7 @@
 //! type's argument takes its default from ([`PogDefault::Declared`]), which
 //! says whose default it is.
 
+use crate::kgen::param::ParamKey;
 use std::cell::RefCell;
 use std::collections::HashSet;
 
@@ -315,14 +316,14 @@ impl<F: Fn(&str)> ParameterReplacer for References<F> {
         Ok(None)
     }
 
-    fn try_replace_value(
+    fn try_replace_constant(
         &self,
-        _: &mut Replacing<'_, Self>,
-        value: &PayloadValue,
-    ) -> Replaced<PayloadValue> {
-        match value {
-            PayloadValue::FuncSymbol { symbol, .. } => self.refer(symbol),
-            PayloadValue::Struct { name, .. } => self.refer(name),
+        walk: &mut Replacing<'_, Self>,
+        key: ParamKey,
+    ) -> Replaced<ParamKey> {
+        match key.value(walk.context()) {
+            Some(PayloadValue::FuncSymbol { symbol, .. }) => self.refer(symbol),
+            Some(PayloadValue::Struct { name, .. }) => self.refer(name),
             _ => {}
         }
         Ok(None)

@@ -22,6 +22,7 @@ use mojito_dialect::kgen::param::error::ParamError;
 use mojito_dialect::kgen::param::generator::{generator_constant, is_closed_application};
 use mojito_dialect::kgen::param::list::type_list;
 use mojito_dialect::kgen::param::operator::closed_value;
+use mojito_dialect::kgen::param::order::same_value;
 use mojito_dialect::kgen::param::param_op::ParamOp;
 use mojito_dialect::kgen::param::struct_value::frozen;
 use mojito_dialect::kgen::param::type_attrs::{GetWitnessAttr, TypeParamAttr};
@@ -29,7 +30,8 @@ use mojito_dialect::kgen::param::type_value::{
     ReflectionQuery, as_type, open_type, reflection_value,
 };
 use mojito_dialect::kgen::param::value::{
-    PayloadTarget, constant_of, is_symbolic as value_is_symbolic, nested, self_typed, spelled_value,
+    PayloadTarget, is_symbolic as value_is_symbolic, nested, nested_type, self_typed,
+    spelled_constant,
 };
 use mojito_dialect::kgen::parameter_evaluation_context::{
     ParameterEvaluationContext, QueryEvaluationContext,
@@ -55,7 +57,7 @@ pub(super) fn evaluate(
     ctx: &Context,
     key: ParamKey,
     bindings: &Bindings,
-) -> Result<PayloadValue, MonoError> {
+) -> Result<ParamKey, MonoError> {
     let folded = folded(ctx, key, bindings, Reach::Substituted, None)?;
     constant(ctx, folded, bindings)
 }
@@ -69,7 +71,7 @@ pub(super) fn evaluate_reached(
     key: ParamKey,
     bindings: &Bindings,
     propositions: &PropositionAnswer<'_>,
-) -> Result<PayloadValue, MonoError> {
+) -> Result<ParamKey, MonoError> {
     let folded = folded(ctx, key, bindings, Reach::Reached, Some(propositions))?;
     constant(ctx, folded, bindings)
 }
@@ -78,7 +80,7 @@ pub(super) fn evaluate_reached(
 /// elaborator folds a `kgen.struct.gep`'s; `None` while the bindings leave it
 /// open.
 pub(super) fn position(ctx: &Context, key: ParamKey, bindings: &Bindings) -> Option<usize> {
-    let index = nested(ctx, evaluate(ctx, key, bindings).ok()?).ok()?;
+    let index = evaluate(ctx, key, bindings).ok()?;
     usize::try_from(index.as_integer(ctx)?.to_u64()?).ok()
 }
 
@@ -121,12 +123,12 @@ pub(super) fn closed_argument_answering(
     if let Some(binder) = key.decl_ref(ctx)
         && let Ok(binder) = binder.reference()
         && let Some(binding) = bindings.values.get(&binder)
-        && binding.value(ctx) == Some(&value)
+        && same_value(ctx, *binding, value)
     {
         return Ok(*binding);
     }
-    let spelled = spelled_value(ctx, &value);
-    elaborated_constant(ctx, value).ok_or_else(|| unsupported(&ParamError::NotConstant(spelled)))
+    elaborated_constant(ctx, value)
+        .ok_or_else(|| unsupported(&ParamError::NotConstant(spelled_constant(ctx, value))))
 }
 
 /// The parameter `key` at the instance, folded as far as it closes, each
@@ -180,9 +182,10 @@ pub(super) enum Reach {
 
 /// The struct constant or the constant the folded parameter `key` is, `None`
 /// for one still open or applying a function.
-pub(super) fn settled(ctx: &Context, key: ParamKey) -> Option<PayloadValue> {
-    let settled = frozen(ctx, key).or_else(|| closed_value(ctx, key))?;
-    settled.value(ctx).cloned()
+pub(super) fn settled(ctx: &Context, key: ParamKey) -> Option<ParamKey> {
+    frozen(ctx, key)
+        .or_else(|| closed_value(ctx, key))
+        .filter(|settled| settled.is_constant(ctx))
 }
 
 /// The failure of a substitution the parameters error `error` stops.
@@ -399,8 +402,7 @@ impl InstanceContext<'_> {
         let Bindings { types, values, .. } = self.bindings;
         let mut evaluator = ParameterEvaluator::new();
         for (binder, value) in values {
-            let open = value.value(ctx);
-            if !open.is_some_and(|value| value_is_symbolic(ctx, value, false)) {
+            if !(value.is_constant(ctx) && value_is_symbolic(ctx, *value, false)) {
                 evaluator.set_decl_binding(&binder.id.owner, binder.id.slot as u64, *value);
             }
         }
@@ -467,17 +469,12 @@ impl InstanceContext<'_> {
         };
         evaluate(ctx, body, &bindings)
             .map_err(|error| ParamError::Unsupported(error.construct))
-            .and_then(|value| constant_of(ctx, value))
+            .and_then(|value| self_typed(ctx, value))
             .map(Some)
     }
 
     /// The value of `function` applied to `args`.
-    fn application(
-        &self,
-        ctx: &Context,
-        function: &str,
-        args: &[ParamKey],
-    ) -> Replaced<PayloadValue> {
+    fn application(&self, ctx: &Context, function: &str, args: &[ParamKey]) -> Replaced<ParamKey> {
         let (Some(applications), true) = (&self.bindings.applications, self.reach != Reach::Keyed)
         else {
             return Ok(None);
@@ -489,7 +486,7 @@ impl InstanceContext<'_> {
             .map(|arg| {
                 if arg.isa::<TypeParamAttr>(ctx) {
                     return closed_subject(ctx, *arg, self.bindings)
-                        .and_then(|ty| elaborated_constant(ctx, PayloadValue::Type(ty)));
+                        .and_then(|ty| elaborated_constant(ctx, nested_type(ctx, ty)));
                 }
                 frozen(ctx, *arg)
                     .and_then(|value| self_typed(ctx, value).ok())
@@ -501,17 +498,17 @@ impl InstanceContext<'_> {
 
     /// The answer to the question `op` asks of the target over `operands`: the
     /// compilation's target itself, or a type's layout under one.
-    fn target(&self, ctx: &Context, op: ParamOp, operands: &[ParamKey]) -> Option<PayloadValue> {
+    fn target(&self, ctx: &Context, op: ParamOp, operands: &[ParamKey]) -> Option<ParamKey> {
         let oracle = self.bindings.layout.as_deref()?;
         let Some(query) = LayoutQuery::of_operator(op) else {
             let target = PayloadTarget::import(&oracle.target.kgen_target());
-            return Some(PayloadValue::KgenTarget(target));
+            return nested(ctx, PayloadValue::KgenTarget(target)).ok();
         };
         if self.failure.borrow().is_some() {
             return None;
         }
         match self.layout(ctx, oracle, query, operands) {
-            Ok(answer) => answer.map(PayloadValue::Index),
+            Ok(answer) => answer.map(|answer| ParamKey::index(ctx, answer)),
             Err(error) => {
                 *self.failure.borrow_mut() = Some(error);
                 None
@@ -638,7 +635,7 @@ fn closed_subject(ctx: &Context, subject: ParamKey, bindings: &Bindings) -> Opti
 
 /// The constant the folded `key` denotes, or the error naming what leaves it
 /// open.
-fn constant(ctx: &Context, key: ParamKey, bindings: &Bindings) -> Result<PayloadValue, MonoError> {
+fn constant(ctx: &Context, key: ParamKey, bindings: &Bindings) -> Result<ParamKey, MonoError> {
     if let Some(value) = settled(ctx, key) {
         return Ok(value);
     }

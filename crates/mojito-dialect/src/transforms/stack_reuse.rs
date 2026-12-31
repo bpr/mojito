@@ -206,8 +206,10 @@ fn optimize_read_only_memory(
                 return None;
             }
             let constant = defined_by::<ParamConstantOp>(ctx, *value)?.constant(ctx)?;
-            (matches!(constant.closed(ctx), Some(PayloadValue::PopArray { .. }))
-                && promotable(ctx, value.get_type(ctx), types.type_decl_info()))
+            (matches!(
+                constant.closed(ctx)?.value(ctx),
+                Some(PayloadValue::PopArray { .. })
+            ) && promotable(ctx, value.get_type(ctx), types.type_decl_info()))
             .then_some((alloc, constant))
         })
         .collect();

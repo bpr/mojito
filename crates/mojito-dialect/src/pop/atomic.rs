@@ -199,7 +199,8 @@ impl Ordering {
     /// is its attribute, any other constant its value attribute, typed
     /// `!kgen.deferred` as an untyped `__mlir_attr` is.
     pub fn of(ctx: &Context, constant: &Constant) -> Self {
-        if let Some(PayloadValue::MlirAttr(attribute)) = constant.closed(ctx)
+        let closed = constant.closed(ctx).and_then(|key| key.value(ctx));
+        if let Some(PayloadValue::MlirAttr(attribute)) = closed
             && let Some(ordering) = AtomicOrdering::parse(attribute)
         {
             return Self::Known(ordering);

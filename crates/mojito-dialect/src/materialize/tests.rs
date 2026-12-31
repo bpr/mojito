@@ -16,7 +16,8 @@ struct Program<'a> {
 
 impl Program<'_> {
     fn materialize(&self, value: &PayloadValue, ty: TypeHandle) -> Result<Image, MaterializeError> {
-        materialize(self.ctx, self.layout, value, ty)
+        let key = nested(self.ctx, value.clone()).expect("a value has a type");
+        materialize(self.ctx, self.layout, key, ty)
     }
 }
 

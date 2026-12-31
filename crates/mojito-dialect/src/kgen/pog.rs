@@ -20,7 +20,7 @@ use pliron::uniqued_any::Uniqued;
 use crate::conformance::TrivialLifecycle;
 use crate::declaration::CheckedConst;
 
-use super::param::value::{PayloadValue, float_literal, int_literal};
+use super::param::value::{float_literal, int_literal};
 use super::param::{ParamKey, PayloadBinder, PayloadPackPredicate};
 use crate::types::PayloadTyArg;
 
@@ -216,7 +216,8 @@ pub enum ConstraintPayload {
 pub enum PayloadOperand {
     /// `#kgen.param.decl.ref`.
     Param(PayloadBinder),
-    Value(PayloadValue),
+    /// A constant, typed by its value alone.
+    Value(ParamKey),
     /// `#kgen.type`.
     Type(TypeHandle),
     /// `#kgen.param_list.size` over a type list.

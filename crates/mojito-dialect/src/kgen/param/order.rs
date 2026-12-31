@@ -405,11 +405,14 @@ fn exact_term(spelling: &str) -> Term {
     float_literal(spelling).map_or_else(|_| text(spelling), Term::Float)
 }
 
+/// What tells the constant `key` from another, its type aside.
+fn held_term(ctx: &Context, key: ParamKey) -> Term {
+    key.value(ctx)
+        .map_or_else(|| param(key), |value| value_term(ctx, value))
+}
+
 fn value_term(ctx: &Context, value: &PayloadValue) -> Term {
-    let nested = |key: ParamKey| {
-        key.value(ctx)
-            .map_or_else(|| param(key), |value| value_term(ctx, value))
-    };
+    let nested = |key| held_term(ctx, key);
     let values = |values: &[ParamKey]| list(values, |value| nested(*value));
     match value {
         PayloadValue::Int(value) => integer((*value).into(), 0),
@@ -983,7 +986,7 @@ fn operand_term(ctx: &Context, operand: &PayloadOperand) -> Term {
     };
     match operand {
         PayloadOperand::Param(reference) => form(0, [binder(reference)]),
-        PayloadOperand::Value(value) => form(1, [value_term(ctx, value)]),
+        PayloadOperand::Value(value) => form(1, [held_term(ctx, *value)]),
         PayloadOperand::Type(handle) => form(2, [ty(*handle)]),
         PayloadOperand::PackLength(inner) => nested(3, inner),
         PayloadOperand::Values(inner) => nested(4, inner),

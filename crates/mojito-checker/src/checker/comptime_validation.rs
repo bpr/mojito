@@ -1797,7 +1797,7 @@ impl Checker<'_> {
                         .map_err(param_error)?;
                     let holds = self.stated(ConstraintPayload::Eq(
                         PayloadOperand::Expr(conforms),
-                        PayloadOperand::Value(PayloadValue::Bool(true)),
+                        PayloadOperand::Value(ParamKey::boolean(self.ctx, true)),
                     ));
                     condition = CompiledCondition {
                         constraint: if is_always(self.ctx, condition.constraint) {
@@ -1894,7 +1894,7 @@ impl Checker<'_> {
         let truth = |value: ParamKey| CompiledCondition {
             constraint: self.stated(ConstraintPayload::Eq(
                 super::constraints::read_operand(self.ctx, value),
-                PayloadOperand::Value(PayloadValue::Bool(true)),
+                PayloadOperand::Value(ParamKey::boolean(self.ctx, true)),
             )),
             value,
         };
@@ -1910,7 +1910,7 @@ impl Checker<'_> {
                         .map_err(param_error)?,
                     constraint: self.stated(ConstraintPayload::Ne(
                         super::constraints::read_operand(self.ctx, value),
-                        PayloadOperand::Value(PayloadValue::Int(0)),
+                        PayloadOperand::Value(ParamKey::int(self.ctx, 0)),
                     )),
                 })
             }
@@ -3932,7 +3932,7 @@ impl Checker<'_> {
                     // A pack's visible binder is its zero-sized
                     // `ParameterList` or `TypeList`.
                     (DeclExtra::Value { .. }, _) if param.is_variadic() => {
-                        constant_of(self.ctx, param.pack_value(self.ctx)?).ok()?
+                        self_typed(self.ctx, param.pack_value(self.ctx)?).ok()?
                     }
                     // A value pack's list holds each its element's value.
                     (DeclExtra::Value { .. }, PayloadTyArg::Val(_))
@@ -5705,8 +5705,9 @@ impl Checker<'_> {
     /// (`*Ts: Tr` lists `Tr`). `None` when `pack` names no type pack.
     pub(super) fn type_pack_list_ty(&self, pack: ParamKey) -> Option<AstType> {
         let trait_value = self.type_pack_trait(pack)?;
+        let constant = trait_value.as_constant(self.ctx);
         let element = match (
-            trait_value.as_constant(self.ctx),
+            constant.and_then(|key| key.value(self.ctx)),
             trait_value.as_residual(self.ctx),
         ) {
             (_, Some(reference)) => resolve(self.ctx, reference),
@@ -6966,7 +6967,7 @@ fn constraint_is_closed(ctx: &Context, constraint: ConstraintKey) -> bool {
             | PayloadOperand::PackLength(_)
             | PayloadOperand::Values(_)
             | PayloadOperand::Expr(_) => false,
-            PayloadOperand::Value(value) => value_is_closed(ctx, value),
+            PayloadOperand::Value(value) => value_is_closed(ctx, *value),
             PayloadOperand::Type(ty) => !AstType(*ty).is_symbolic(ctx),
         };
         closed.then(|| operand.clone()).ok_or(())
@@ -6976,13 +6977,14 @@ fn constraint_is_closed(ctx: &Context, constraint: ConstraintKey) -> bool {
 
 /// Whether a constant names no parameter: no residual expression, and no
 /// symbolic type, an element of a type list included.
-fn value_is_closed(ctx: &Context, value: &PayloadValue) -> bool {
-    match value {
-        PayloadValue::Type(ty) => !AstType(*ty).is_symbolic(ctx),
-        PayloadValue::Tuple(elements) => elements.iter().all(|element| {
-            (element.value(ctx)).is_some_and(|element| value_is_closed(ctx, element))
-        }),
-        _ => true,
+fn value_is_closed(ctx: &Context, key: ParamKey) -> bool {
+    match key.value(ctx) {
+        Some(PayloadValue::Type(ty)) => !AstType(*ty).is_symbolic(ctx),
+        Some(PayloadValue::Tuple(elements)) => {
+            (elements.iter()).all(|element| value_is_closed(ctx, *element))
+        }
+        Some(_) => true,
+        None => false,
     }
 }
 

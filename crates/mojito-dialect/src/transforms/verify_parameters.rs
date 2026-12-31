@@ -61,8 +61,7 @@ use crate::hlcf::ops::ComptimeForOp;
 use crate::kgen::call::{callee_symbol, verify_symbol_uses};
 use crate::kgen::constant::{Constant, ConstantAttr};
 use crate::kgen::declared_params::{DeclaredParam, DeclaredParams, computed_spread};
-use crate::kgen::module::Callee;
-use crate::kgen::module::{struct_decls, trait_decls};
+use crate::kgen::module::{Callee, struct_decls, trait_decls};
 use crate::kgen::ops::{GeneratorOp, Signature};
 use crate::kgen::param::attrs::{ParamIndexRefAttr, ParamListTabulateAttr, UnknownAttr};
 use crate::kgen::param::binder::{COMPTIME_FOR_OWNER, ParamId};
@@ -820,7 +819,7 @@ impl<'a> ParameterCollector<'a> {
     fn operand(&mut self, operand: &PayloadOperand) -> Held {
         match operand {
             PayloadOperand::Param(binder) => self.reference(binder, None),
-            PayloadOperand::Value(value) => self.value(value),
+            PayloadOperand::Value(value) => self.value(*value),
             PayloadOperand::Type(ty) => self.ty(*ty),
             PayloadOperand::PackLength(list) | PayloadOperand::Values(list) => {
                 list.iter().try_for_each(|operand| self.operand(operand))
@@ -835,8 +834,8 @@ impl<'a> ParameterCollector<'a> {
         let ctx = self.ctx;
         let form = constant.form.as_ref().map(|form| &form.0);
         match (constant.closed(ctx), &constant.value) {
-            (Some(PayloadValue::FuncSymbol { symbol, arguments }), _) => {
-                self.function_symbol(symbol, arguments)?;
+            (Some(value), _) => {
+                self.value(value)?;
                 match form {
                     Some(PayloadConstForm::FunctionInstance(OptionalType::Some(receiver))) => {
                         self.ty(*receiver)
@@ -844,7 +843,6 @@ impl<'a> ParameterCollector<'a> {
                     _ => Ok(()),
                 }
             }
-            (Some(value), _) => self.value(value),
             (None, ConstantAttr::Param(value)) => match form {
                 Some(PayloadConstForm::NameList(ty)) => self.expression(value.retyped(ctx, *ty)),
                 _ => self.expression(*value),
@@ -1057,21 +1055,21 @@ impl<'a> ParameterCollector<'a> {
     /// parameter's declaration gives one.
     fn value_argument(&mut self, value: ParamKey, expected: Option<TypeHandle>) -> Held {
         match (value.value(self.ctx), expected) {
-            (Some(held), _) => self.value(held),
+            (Some(_), _) => self.value(value),
             (None, _) if let Some(ty) = open_type(self.ctx, value) => self.ty(ty),
             (None, Some(expected)) => self.slot("value argument", value, &[expected]),
             (None, None) => self.expression(value),
         }
     }
 
-    /// A closed value's types.
-    fn value(&mut self, value: &PayloadValue) -> Held {
-        match value {
-            PayloadValue::Type(ty) => self.ty(*ty),
-            PayloadValue::Tuple(values) | PayloadValue::List(values) => {
+    /// A constant's types.
+    fn value(&mut self, value: ParamKey) -> Held {
+        match value.value(self.ctx) {
+            Some(PayloadValue::Type(ty)) => self.ty(*ty),
+            Some(PayloadValue::Tuple(values) | PayloadValue::List(values)) => {
                 (values.iter()).try_for_each(|value| self.value_argument(*value, None))
             }
-            PayloadValue::FuncSymbol { symbol, arguments } => {
+            Some(PayloadValue::FuncSymbol { symbol, arguments }) => {
                 self.function_symbol(symbol, arguments)
             }
             _ => Ok(()),

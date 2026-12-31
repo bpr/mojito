@@ -341,8 +341,8 @@ row and a package's as a `TableParam`. The builder asks the check's declarations
 of a query as it builds it (`Checker::get_and_fold`, upstream's `getAndFold`).
 The compile-time call of a callable is a key as well
 (`Checker::callable_application`), and so are a reflection and an op's
-attributes. A closed value is the constant such a key holds, a `PayloadValue`
-(`Checker::constant` reads one, `Checker::ct_param` makes the key), so a module
+attributes. A closed value is such a key too, a constant one
+(`Checker::constant` reads its value, `Checker::ct_param` makes the key), so a module
 constant, a default, and an `__mlir_attr` are never a `PayloadValue` in the
 check. A fact holds the same key.
 
@@ -2355,7 +2355,9 @@ A closed compile-time value is a `PayloadValue`
 (`mojito_dialect::kgen::param::value`), the value of a constant's typed
 attribute: an integer, a `Bool`, a string, a tuple, a list, a type, or a thin
 function's symbol (`PayloadValue::FuncSymbol`, upstream's `#kgen.func.symbol`,
-part of the identity of a type that holds it), among others. What an aggregate
+part of the identity of a type that holds it), among others. What hands one
+over hands the attribute, a `ParamKey`, so the value never travels without its
+type. What an aggregate
 holds (a `Struct`'s field, an element of a `Tuple`, `List`, `PopArray`, or
 `Variant`, a frozen pointer's slot, and a `StoreToMem`'s referent) is a
 `ParamKey`, a constant attribute of its own with a type of its own, as each
@@ -6893,7 +6895,7 @@ constant. VM compile-time execution freezes a function value back to its symbol
 (`Freezer`, `machine/comptime.rs`, reading the code address its `invoke`
 holds), a closed constant may hold one as a leaf (`argument::is_closed_leaf`),
 and the elaborator and the native reachable set treat each such leaf as a
-function value the instance reaches (`PayloadValue::func_symbols`).
+function value the instance reaches (`ParamKey::func_symbols`).
 `PayloadValue` has no closure variant: this residualization is not arbitrary
 callable CTFE, and it does not make closures escaping. A closure's storage does
 not convert to a run-time `def(...)` value or bind a compile-time callable value

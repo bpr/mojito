@@ -555,8 +555,7 @@ fn an_outer_parameter_a_declaration_names_is_replaced() {
         operand,
         trait_name: "Copyable".to_string(),
     };
-    let positive =
-        |operand| ConstraintPayload::Gt(operand, PayloadOperand::Value(PayloadValue::Int(0)));
+    let positive = |operand| ConstraintPayload::Gt(operand, PayloadOperand::Value(int(ctx, 0)));
     let n = param(ctx, "f", 1, "n", int_type);
     let three = int(ctx, 3);
     let reading = |slot| {
@@ -585,7 +584,7 @@ fn an_outer_parameter_a_declaration_names_is_replaced() {
             declaring(
                 ctx,
                 Some(three),
-                Some(positive(PayloadOperand::Value(PayloadValue::Int(3)))),
+                Some(positive(PayloadOperand::Value(three))),
                 int_type,
             ),
         ),
@@ -609,6 +608,23 @@ fn an_outer_parameter_a_declaration_names_is_replaced() {
         );
         assert_eq!(bound.rebound_type(ctx, open), Ok(closed));
     }
+}
+
+/// A constant that names nothing bound is itself, at the type it was given, and
+/// one that does is typed by its new value alone.
+#[test]
+fn a_constant_is_retyped_only_where_its_value_changes() {
+    let ctx = &registered_context();
+    let int_type = named_types::int(ctx);
+    let bound = bound(&[(("f", 0), shape(ctx, int_type))]);
+    let any: TypeHandle = TypeType::get(ctx).into();
+    let listed = |ty| PayloadValue::Tuple(nested(ctx, [PayloadValue::Type(ty)]));
+    let kept = value::constant(ctx, any, listed(int_type));
+    assert_eq!(bound.rebound_constant(ctx, kept), Ok(kept));
+    let open = value::constant(ctx, any, listed(type_read(ctx, &binder("f", 0, "T"), &[])));
+    let closed = held(ctx, listed(int_type));
+    assert_ne!(closed, kept);
+    assert_eq!(bound.rebound_constant(ctx, open), Ok(closed));
 }
 
 /// A pack bound to another pack, as `f[*Us]()` binds it, is that pack's

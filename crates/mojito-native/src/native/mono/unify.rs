@@ -13,7 +13,7 @@ use mojito_dialect::kgen::param::conversion::bool_at;
 use mojito_dialect::kgen::param::domain::int_literal_slot;
 use mojito_dialect::kgen::param::list::{elements, known_types, type_list};
 use mojito_dialect::kgen::param::type_value::as_type;
-use mojito_dialect::kgen::param::value::int_literal;
+use mojito_dialect::kgen::param::value::{ScalarValue, int_literal};
 use mojito_dialect::kgen::parameter_replacer::is_pack_value;
 use mojito_dialect::kgen::pog::{
     CallableDefaultKey, CallableDefaultPayload, DeclExtra, PogDefault,
@@ -74,7 +74,7 @@ pub(super) fn bound_solution(
             .values
             .get(&param.reference())
             .map(|value| declared_value(ctx, param, *value))
-            .or_else(|| elaborated_constant(ctx, param.pack_value(ctx)?))
+            .or_else(|| param.pack_value(ctx))
             .map(PayloadTyArg::Val),
         DeclExtra::Origin { .. } => None,
     }
@@ -152,9 +152,7 @@ pub(super) fn apply_defaults(
                     }
                     _ => None,
                 };
-                let bound = narrowed
-                    .and_then(|value| elaborated_constant(ctx, PayloadValue::Int(value)))
-                    .unwrap_or(closed);
+                let bound = narrowed.map_or(closed, |value| ParamKey::int(ctx, value));
                 bindings.values.insert(binder, bound);
             }
             PogDefault::Callable(default) if !bindings.values.contains_key(&binder) => {
@@ -191,10 +189,7 @@ pub(super) fn bind_pack_values(
 /// Bind the pack's visible parameter `param` to the value it always has. Any
 /// other parameter is left.
 pub(super) fn bind_pack_value(ctx: &Context, param: &DeclaredParam<'_>, bindings: &mut Bindings) {
-    if let Some(value) = param
-        .pack_value(ctx)
-        .and_then(|value| elaborated_constant(ctx, value))
-    {
+    if let Some(value) = param.pack_value(ctx) {
         bindings.values.insert(param.reference(), value);
     }
 }
@@ -254,7 +249,6 @@ pub(super) fn bind_ty_args(
     if let (Some(param), [_, visible], [argument]) = (sole, params.params(), args) {
         let visible = visible
             .pack_value(ctx)
-            .and_then(|value| elaborated_constant(ctx, value))
             .map(PayloadTyArg::Val)
             .ok_or_else(|| wrong_kind(param))?;
         return bind_ty_args(ctx, params, &[argument.clone(), visible], bindings);
@@ -337,7 +331,8 @@ pub(super) fn bind_pack(
     let list = (elements.iter())
         .map(|element| nested_type(ctx, *element))
         .collect();
-    if let Some(list) = elaborated_constant(ctx, PayloadValue::Tuple(list)) {
+    let list = nested(ctx, PayloadValue::Tuple(list)).ok();
+    if let Some(list) = list.and_then(|list| elaborated_constant(ctx, list)) {
         bindings.values.insert(binder.clone(), list);
     }
     bindings
@@ -490,7 +485,8 @@ fn resolve_callable_default(
                 .collect::<Result<_, _>>()?;
             let symbol = symbol.clone();
             let named = PayloadValue::FuncSymbol { symbol, arguments };
-            Ok(elaborated_constant(ctx, named))
+            let named = nested(ctx, named).ok();
+            Ok(named.and_then(|named| elaborated_constant(ctx, named)))
         }
         CallableDefaultPayload::Parameter(parameter) => Ok(parameter
             .reference()
@@ -500,9 +496,9 @@ fn resolve_callable_default(
             condition,
             then_value,
             else_value,
-        } => match evaluator::evaluate(ctx, *condition, bindings)? {
-            PayloadValue::Bool(true) => resolve_callable_default(ctx, *then_value, bindings),
-            PayloadValue::Bool(false) => resolve_callable_default(ctx, *else_value, bindings),
+        } => match evaluator::evaluate(ctx, *condition, bindings)?.as_scalar(ctx) {
+            Some(ScalarValue::Bool(true)) => resolve_callable_default(ctx, *then_value, bindings),
+            Some(ScalarValue::Bool(false)) => resolve_callable_default(ctx, *else_value, bindings),
             _ => Ok(None),
         },
     }

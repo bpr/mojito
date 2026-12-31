@@ -18,13 +18,12 @@ use mojito_dialect::conformance::{
     Conformance, StructTraitRule, TrivialLifecycle, leaf_conforms, modeled_declares, refines,
     struct_trait_rule, trivial_predicate_spelling,
 };
-use mojito_dialect::kgen::param::PayloadPackPredicate;
 use mojito_dialect::kgen::param::domain::{declared_struct, is_list, vector};
 use mojito_dialect::kgen::param::list::known_types;
 use mojito_dialect::kgen::param::order::same_value;
 use mojito_dialect::kgen::param::proposition::conformance;
-use mojito_dialect::kgen::param::scalar;
 use mojito_dialect::kgen::param::type_value::as_type;
+use mojito_dialect::kgen::param::{PayloadPackPredicate, scalar};
 use mojito_dialect::kgen::pog::{
     ConstraintKey, ConstraintOwner, ConstraintPayload, PayloadOperand,
 };
@@ -402,11 +401,11 @@ impl Specializer<'_> {
                 ty.or_else(|| bindings.values.get(&binder).copied().map(PayloadTyArg::Val))
             }
             PayloadOperand::Expr(key) => self.closed(ctx, *key, bindings, visiting),
-            PayloadOperand::Value(held) => value(held.clone()),
+            PayloadOperand::Value(held) => value(*held),
             PayloadOperand::Type(ty) => closed_type(ctx, *ty, bindings).map(PayloadTyArg::Ty),
             PayloadOperand::PackLength(list) => {
                 let types = self.pack_operand_types(ctx, list.first()?, bindings, visiting)?;
-                value(PayloadValue::Int(i64::try_from(types.len()).ok()?))
+                value(ParamKey::int(ctx, i64::try_from(types.len()).ok()?))
             }
             PayloadOperand::Values(list) => match list.first()? {
                 PayloadOperand::Param(binder) => bindings
@@ -453,9 +452,10 @@ impl Specializer<'_> {
         let holds = |key| self.proposition_holds(ctx, key, bindings, visiting);
         let folded =
             evaluator::folded(ctx, key, bindings, Reach::Substituted, Some(&holds)).ok()?;
-        match evaluator::settled(ctx, folded)? {
-            PayloadValue::Type(ty) => Some(PayloadTyArg::Ty(ty)),
-            value => elaborated_constant(ctx, value).map(PayloadTyArg::Val),
+        let settled = evaluator::settled(ctx, folded)?;
+        match settled.value(ctx)? {
+            PayloadValue::Type(ty) => Some(PayloadTyArg::Ty(*ty)),
+            _ => elaborated_constant(ctx, settled).map(PayloadTyArg::Val),
         }
     }
 }

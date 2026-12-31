@@ -9,6 +9,7 @@
 //! `if`'s is converted to ([`condition_storage`]). The `if` that hands on the
 //! error of a raising op keeps its shape ([`is_raise_flag`]).
 
+use crate::kgen::param::ParamKey;
 use pliron::context::{Context, Ptr};
 use pliron::linked_list::{ContainsLinkedList, LinkedList};
 use pliron::op::{Op, op_cast};
@@ -25,7 +26,6 @@ use crate::hlcf::ops::YieldOp;
 use crate::kgen::call::RaiseEdgeInterface;
 use crate::kgen::constant::bool_scalar;
 use crate::kgen::param::domain::{is_bool_or_i1, is_struct};
-use crate::kgen::param::value::PayloadValue;
 use crate::kgen::variant::VariantGetOp;
 use crate::mojito::aggregate::FieldGetOp;
 use crate::pop::scalar::{CastFromBuiltinOp, SelectOp};
@@ -68,7 +68,7 @@ fn propagate_condition(
         if uses.is_empty() {
             continue;
         }
-        let Some(constant) = rewriter.constant_before(ctx, op, PayloadValue::Bool(value), cond)
+        let Some(constant) = rewriter.constant_before(ctx, op, ParamKey::boolean(ctx, value), cond)
         else {
             continue;
         };

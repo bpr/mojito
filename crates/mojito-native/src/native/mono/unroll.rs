@@ -11,7 +11,7 @@
 use super::*;
 use mojito_dialect::hlcf::ops::ComptimeForSequence;
 use mojito_dialect::kgen::declared_params::{DeclaredParam, DeclaredParams};
-use mojito_dialect::kgen::param::value::spelled_value;
+use mojito_dialect::kgen::param::value::{ScalarValue, spelled_constant};
 
 impl Specializer<'_> {
     /// Name the instance `target` names under `iteration`, named by a
@@ -105,14 +105,14 @@ impl Specializer<'_> {
         loop {
             stepping.values.insert(binder.clone(), iterator);
             let has_next = self.header_value(ctx, template, sequence.has_next, &stepping)?;
-            match has_next.value(ctx) {
-                Some(PayloadValue::Bool(false)) => {
+            match has_next.as_scalar(ctx) {
+                Some(ScalarValue::Bool(false)) => {
                     iterators.push(iterator);
                     return Ok(iterators);
                 }
-                Some(PayloadValue::Bool(true)) => {}
-                other => {
-                    let gave = other.map_or_default(|other| spelled_value(ctx, other));
+                Some(ScalarValue::Bool(true)) => {}
+                _ => {
+                    let gave = spelled_constant(ctx, has_next);
                     return Err(self.error(
                         Some(template),
                         format!("comptime for over `{binder}`: paramfor_has_next gave `{gave}`"),

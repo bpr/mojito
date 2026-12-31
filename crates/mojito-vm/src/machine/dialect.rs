@@ -647,7 +647,8 @@ impl Loader<'_> {
         let operands = site.operands.as_slice();
         if let Some(call) = Operation::get_op::<CallLlvmIntrinsicOp>(op, ctx) {
             let intrinsic = carried(call.intrinsic(ctx))?;
-            let Some(PayloadValue::KgenString(name)) = intrinsic.closed(ctx) else {
+            let name = intrinsic.closed(ctx).and_then(|name| name.value(ctx));
+            let Some(PayloadValue::KgenString(name)) = name else {
                 return Err(" naming no intrinsic".to_string());
             };
             let dest = match site.results.as_slice() {

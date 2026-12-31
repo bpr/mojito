@@ -130,7 +130,7 @@ impl ParamListGetAttr {
         }
         let own = dyn_cast::<ParamListType>(ctx, list.ty(ctx)).map(|list| list.0);
         let declared = own.filter(|own| is_trait(ctx, *own)).or(declared);
-        if let Some(types) = list.value(ctx).and_then(|value| held_types(ctx, value)) {
+        if let Some(types) = held_types(ctx, list) {
             let kind = declared.unwrap_or_else(|| TypeType::get(ctx).into());
             return select(ctx, &types, index, kind);
         }
@@ -511,8 +511,8 @@ pub fn known_types(
     list: ParamKey,
     context: Evaluation<'_>,
 ) -> Option<Vec<TypeHandle>> {
-    if let Some(value) = list.value(ctx) {
-        return held_types(ctx, value);
+    if list.is_constant(ctx) {
+        return held_types(ctx, list);
     }
     if !is_type_list(ctx, list.ty(ctx)) {
         return None;
@@ -527,8 +527,8 @@ pub fn known_types(
 /// The types `list` lists, one by one: those of a constant list, or of a
 /// [`ParamListAttr`] of types. `None` for any other list.
 pub fn listed(ctx: &Context, list: ParamKey) -> Option<Vec<TypeHandle>> {
-    if let Some(value) = list.value(ctx) {
-        return held_types(ctx, value);
+    if list.is_constant(ctx) {
+        return held_types(ctx, list);
     }
     let open = list.dyn_cast::<ParamListAttr>(ctx)?;
     is_type_list(ctx, open.ty).then(|| open.values.iter().map(|ty| resolve(ctx, *ty)).collect())
@@ -671,8 +671,8 @@ fn one_type(ctx: &Context, types: &[TypeHandle]) -> Option<TypeHandle> {
 }
 
 /// The types a constant list holds, when it holds nothing else.
-pub(crate) fn held_types(ctx: &Context, value: &PayloadValue) -> Option<Vec<TypeHandle>> {
-    let PayloadValue::Tuple(values) = value else {
+pub(crate) fn held_types(ctx: &Context, list: ParamKey) -> Option<Vec<TypeHandle>> {
+    let PayloadValue::Tuple(values) = list.value(ctx)? else {
         return None;
     };
     values

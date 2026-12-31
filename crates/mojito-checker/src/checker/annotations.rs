@@ -126,9 +126,8 @@ impl Checker<'_> {
             return Some(dtype);
         }
         if self.lookup_tparam(name).is_none()
-            && let Some(dtype) = self
-                .module_value(name)
-                .and_then(|value| dtype_value(self.ctx, value))
+            && let Some(value) = self.module_values.get(name)
+            && let Some(dtype) = dtype_value(self.ctx, value.key())
         {
             return self.dtype_key(dtype).ok();
         }
@@ -163,13 +162,10 @@ impl Checker<'_> {
 
     /// Whether `value` is a `DType`: a constant one, or an expression of one.
     fn is_dtype_value(&self, value: ParamKey) -> bool {
-        self.constant(value).map_or_else(
-            || {
-                self.value_type(value)
-                    .is_some_and(|ty| ty.is_dtype(self.ctx))
-            },
-            |value| dtype_value(self.ctx, value).is_some(),
-        )
+        if value.is_constant(self.ctx) {
+            return dtype_value(self.ctx, value).is_some();
+        }
+        (self.value_type(value)).is_some_and(|ty| ty.is_dtype(self.ctx))
     }
 
     /// The type a use of the type parameter `param` has. `None` for a value

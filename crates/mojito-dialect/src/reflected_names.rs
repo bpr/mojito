@@ -6,6 +6,7 @@
 //! [`unqualified_type_name`] is the one a diagnostic shows, which differs from
 //! reflection's in what it leaves out.
 
+use crate::kgen::param::value::{PayloadValue, spelled_constant};
 use pliron::context::Context;
 use pliron::r#type::TypeHandle;
 
@@ -13,7 +14,7 @@ use mojito_ast::ast::Dtype;
 use mojito_ast::lang_items::LangItem;
 use mojito_symbol::symbol::{is_nominal_instance, struct_template, unqualified_struct_name};
 
-use crate::display::{Member, PrinterContext, source, storage_closure_trait};
+use crate::display::{Held, Member, PrinterContext, source, storage_closure_trait};
 use crate::kgen::declared_params::type_arguments;
 use crate::kgen::param::ParamKey;
 use crate::kgen::param::domain::{
@@ -21,7 +22,6 @@ use crate::kgen::param::domain::{
 };
 use crate::kgen::param::list::known_types;
 use crate::kgen::param::type_value::{TypeNameForm, open_type};
-use crate::kgen::param::value::PayloadValue;
 use crate::kgen::parameter_replacer::is_pack_value;
 use crate::kgen::types::{NoneType, SimdDtypeSlot, SimdType, VariantType};
 use crate::kgen::utils::positional_elements;
@@ -156,10 +156,7 @@ impl TypeNameSpeller<'_> {
             .map(|(index, argument)| match argument {
                 _ if Some(index) == list => UNPRINTABLE.to_string(),
                 PayloadTyArg::Ty(ty) => self.name(*ty),
-                PayloadTyArg::Val(key) => spelled_value(self.ctx, *key).map_or_else(
-                    || source(self.ctx, *key).to_string(),
-                    |value| self.value(&value),
-                ),
+                PayloadTyArg::Val(key) => self.value(*key),
                 PayloadTyArg::Origin(_) => "{}".to_string(),
             })
             .collect();
@@ -172,11 +169,16 @@ impl TypeNameSpeller<'_> {
 
     /// A parameter value inside a type's brackets: a scalar `value : Type`, a
     /// `Bool` or a `DType` bare, a struct value its fields (`{3 :
-    /// SIMD[DType.int, 1], True}`), and a one-field struct its field alone.
-    fn value(&self, value: &PayloadValue) -> String {
-        if let Some(dtype) = dtype_value(self.ctx, value) {
+    /// SIMD[DType.int, 1], True}`), and a one-field struct its field alone. An
+    /// expression is its type's name when it is a type.
+    fn value(&self, key: ParamKey) -> String {
+        if let Some(dtype) = dtype_value(self.ctx, key) {
             return self.dtype(&Member(dtype).to_string());
         }
+        let Some(value) = key.value(self.ctx) else {
+            return open_type(self.ctx, key)
+                .map_or_else(|| source(self.ctx, key).to_string(), |ty| self.name(ty));
+        };
         match value {
             PayloadValue::Bool(value) => bool_text(*value),
             PayloadValue::Int(value) => self.scalar(value, Dtype::Int),
@@ -185,9 +187,11 @@ impl TypeNameSpeller<'_> {
             PayloadValue::Float(bits) => {
                 self.scalar(&format!("{:?}", f64::from_bits(*bits)), Dtype::Float64)
             }
-            PayloadValue::FloatLiteral(_) => self.scalar(&source(self.ctx, value), Dtype::Float64),
+            PayloadValue::FloatLiteral(_) => {
+                self.scalar(&spelled_constant(self.ctx, key), Dtype::Float64)
+            }
             PayloadValue::Simd { dtype, lanes } => {
-                let shown = source(self.ctx, value).to_string();
+                let shown = spelled_constant(self.ctx, key);
                 let elements = shown.split(" : ").next().unwrap_or(&shown);
                 let elements = match lanes.as_slice() {
                     [_] => elements.trim_start_matches('[').trim_end_matches(']'),
@@ -205,15 +209,16 @@ impl TypeNameSpeller<'_> {
                     format!("{{{}}}", fields.join(", "))
                 }
             },
-            other => source(self.ctx, other).to_string(),
+            _ => spelled_constant(self.ctx, key),
         }
     }
 
     /// The value a struct's field holds.
     fn held(&self, key: ParamKey) -> String {
-        match key.value(self.ctx) {
-            Some(value) => self.value(value),
-            None => source(self.ctx, key).to_string(),
+        if key.is_constant(self.ctx) {
+            self.value(key)
+        } else {
+            source(self.ctx, key).to_string()
         }
     }
 
@@ -359,10 +364,7 @@ impl UnqualifiedSpeller<'_> {
                 // A bound type pack spells its element types.
                 PayloadTyArg::Val(key) => Some(match known_types(ctx, *key, None) {
                     Some(types) => self.names(&types),
-                    None => spelled_value(ctx, *key).map_or_else(
-                        || self.printer.source(*key).to_string(),
-                        |value| self.value(&value),
-                    ),
+                    None => self.value(*key),
                 }),
                 origin @ PayloadTyArg::Origin(_) => self
                     .whole_instance
@@ -374,11 +376,16 @@ impl UnqualifiedSpeller<'_> {
     }
 
     /// A value argument inside a name: a scalar `value : Type`, a `Bool` bare,
-    /// and a type its own name.
-    fn value(self, value: &PayloadValue) -> String {
+    /// and a type its own name, an open one among them.
+    fn value(self, key: ParamKey) -> String {
+        let ctx = self.printer.ctx;
+        let shown = self.printer.source(Held(key));
         let scalar = |value: &dyn std::fmt::Display, dtype| {
             let dtype = Member(dtype);
             format!("{value} : {}[{dtype}, 1]", LangItem::Simd.name())
+        };
+        let Some(value) = key.value(ctx) else {
+            return open_type(ctx, key).map_or_else(|| shown.to_string(), |ty| self.name(ty));
         };
         match value {
             PayloadValue::Bool(value) => bool_text(*value),
@@ -388,18 +395,11 @@ impl UnqualifiedSpeller<'_> {
             PayloadValue::Float(bits) => {
                 scalar(&format!("{:?}", f64::from_bits(*bits)), Dtype::Float64)
             }
-            PayloadValue::FloatLiteral(_) => scalar(&self.printer.source(value), Dtype::Float64),
+            PayloadValue::FloatLiteral(_) => scalar(&shown, Dtype::Float64),
             PayloadValue::Type(ty) => self.name(*ty),
-            other => self.printer.source(other).to_string(),
+            _ => shown.to_string(),
         }
     }
-}
-
-/// The value a name spells the argument `key` by: the constant it is, or the
-/// type of a type node.
-fn spelled_value(ctx: &Context, key: ParamKey) -> Option<PayloadValue> {
-    let open = || open_type(ctx, key).map(PayloadValue::Type);
-    key.value(ctx).cloned().or_else(open)
 }
 
 /// The position among a struct's `arguments` of the list its pack binds, which

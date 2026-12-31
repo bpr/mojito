@@ -9,6 +9,7 @@ use mojito_dialect::kgen::declared_params::{DeclaredParams, holds_place, is_remo
 use mojito_dialect::kgen::module::Callee;
 use mojito_dialect::kgen::param::domain::declared_struct;
 use mojito_dialect::kgen::param::list::{elements, known_types};
+use mojito_dialect::kgen::param::value::nested_key;
 use mojito_dialect::kgen::pog::DeclExtra;
 use mojito_dialect::kgen::types::{ParamListType, ParamType, ParamTypeBody, PointerType};
 use mojito_dialect::kgen::utils::is_elaborated_parametric;
@@ -420,20 +421,20 @@ impl Specializer<'_> {
     /// (`(SIMDLength(1), SIMDLength(2))`, a construction freezing to its
     /// struct constant). `None` while an element stays open.
     fn closed_list(&self, ctx: &Context, list: ParamKey) -> Option<ParamKey> {
-        if let Some(value) = list.value(ctx) {
+        if list.is_constant(ctx) {
             return (!holds_place(ctx, list))
-                .then(|| elaborated_constant(ctx, value.clone()))
+                .then(|| elaborated_constant(ctx, list))
                 .flatten();
         }
         let evaluated = |key: ParamKey| evaluator::evaluate(ctx, key, &self.enclosing).ok();
         let value = evaluated(list).or_else(|| {
             let closed = self.closed_value(ctx, list)?;
-            elements(ctx, closed, None)
+            let elements = elements(ctx, closed, None)
                 .ok()??
                 .into_iter()
-                .map(|element| nested(ctx, evaluated(element)?).ok())
-                .collect::<Option<Vec<_>>>()
-                .map(PayloadValue::Tuple)
+                .map(|element| nested_key(ctx, evaluated(element)?))
+                .collect::<Option<Vec<_>>>()?;
+            nested(ctx, PayloadValue::Tuple(elements)).ok()
         })?;
         elaborated_constant(ctx, value)
     }

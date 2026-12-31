@@ -7,6 +7,7 @@ use super::super::PayloadPackPredicate;
 use super::*;
 
 use crate::kgen::constraint::{Verdict, canonical, condition_and_message, conforms, map_operands};
+use crate::mojito::IndexType;
 
 fn named(name: &str, slot: usize) -> PayloadOperand {
     PayloadOperand::Param(PayloadBinder::from_ref(&binder("f", slot, name)))
@@ -16,9 +17,14 @@ fn values(list: PayloadOperand) -> PayloadOperand {
     PayloadOperand::Values(vec![list])
 }
 
-fn types(ctx: &Context) -> PayloadValue {
-    let types = [named_types::int(ctx), named_types::bool(ctx)];
-    PayloadValue::Tuple(nested(ctx, types.map(PayloadValue::Type)))
+/// The operand that is a known list of `types`.
+fn known(ctx: &Context, types: &[TypeHandle]) -> PayloadOperand {
+    let types = types.iter().map(|ty| PayloadValue::Type(*ty));
+    PayloadOperand::Value(held(ctx, PayloadValue::Tuple(nested(ctx, types))))
+}
+
+fn types(ctx: &Context) -> PayloadOperand {
+    known(ctx, &[named_types::int(ctx), named_types::bool(ctx)])
 }
 
 /// The operands a clause names: a binder, a value, a type, an expression, and
@@ -28,13 +34,13 @@ fn operands(ctx: &Context) -> Vec<PayloadOperand> {
     let open = [int_type, type_read(ctx, &binder("f", 0, "T"), &[])];
     vec![
         named("n", 1),
-        PayloadOperand::Value(PayloadValue::Int(3)),
+        PayloadOperand::Value(int(ctx, 3)),
         PayloadOperand::Type(int_type),
         PayloadOperand::Expr(read(ctx, &binder("f", 1, "n"), int_type)),
         PayloadOperand::PackLength(vec![named("Ts", 2)]),
         values(named("Ts", 2)),
-        values(PayloadOperand::Value(types(ctx))),
-        values(PayloadOperand::Value(PayloadValue::Tuple(Vec::new()))),
+        values(types(ctx)),
+        values(known(ctx, &[])),
         values(PayloadOperand::Expr(list::type_list(ctx, &open))),
     ]
 }
@@ -46,7 +52,7 @@ fn clauses(ctx: &Context) -> Vec<ConstraintKey> {
     let int_type = PayloadOperand::Type(named_types::int(ctx));
     let mut clauses = vec![of(Clause::Bool(true)), of(Clause::Bool(false))];
     for operand in operands(ctx) {
-        let three = PayloadOperand::Value(PayloadValue::Int(3));
+        let three = PayloadOperand::Value(int(ctx, 3));
         clauses.extend(
             [
                 Clause::Conforms {
@@ -114,7 +120,7 @@ fn clauses_are_canonical_and_mapped() {
         let (condition, message) = condition_and_message(ctx, clause);
         let mapped = map_operands(ctx, clause, &mut |leaf| {
             Ok::<_, Infallible>(match leaf {
-                PayloadOperand::Param(_) => PayloadOperand::Value(types(ctx)),
+                PayloadOperand::Param(_) => types(ctx),
                 other => other.clone(),
             })
         });
@@ -136,12 +142,12 @@ fn clauses_are_canonical_and_mapped() {
 fn a_test_of_a_trait_splits_over_a_known_list() {
     let ctx = &registered_context();
     let shown = |operand| source(ctx, conforms(ctx, operand, "Copyable")).to_string();
-    let known = values(PayloadOperand::Value(types(ctx)));
+    let both = values(types(ctx));
     assert_eq!(
-        shown(known),
+        shown(both),
         "conforms_to(Int, Copyable) and conforms_to(Bool, Copyable)"
     );
-    let empty = values(PayloadOperand::Value(PayloadValue::Tuple(Vec::new())));
+    let empty = values(known(ctx, &[]));
     assert_eq!(shown(empty), "True");
     assert_eq!(
         shown(values(named("Ts", 2))),
@@ -167,6 +173,22 @@ fn canonical_clauses_are_one_in_any_order() {
     assert!(same(first[7], first[8]));
     assert!(same(first[9], first[10]));
     assert!(!same(first[4], first[6]));
+}
+
+/// An operand is typed by its value alone, so a clause made from an `Int` is the
+/// one made from the integer its storage holds.
+#[test]
+fn a_clause_is_one_whatever_type_its_operand_was_made_at() {
+    let ctx = &registered_context();
+    let three = int(ctx, 3);
+    let stored = three.retyped(ctx, IndexType::get(ctx).into());
+    assert_ne!(three, stored);
+    let above = |key| {
+        let key = value::nested_key(ctx, key).expect("a constant");
+        let clause = ConstraintPayload::Gt(named("n", 1), PayloadOperand::Value(key));
+        ConstraintKey::new(ctx, clause)
+    };
+    assert_eq!(above(three), above(stored));
 }
 
 #[test]

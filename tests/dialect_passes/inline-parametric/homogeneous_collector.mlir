@@ -271,7 +271,7 @@ builtin.module @main
           ^block53v1():
             
         };
-        kgen.conformance () [] [traitSymbol: builtin.string "IsTriviallyDeinitable", constraint: mojito.conditions <[Eq<Expr(kgen.param_expr <xor, [kgen.param_decl_ref <"VariadicList", 1, "is_owned"> : lit.struct <"Bool" []>, mojito.param <lit.struct <"Bool" []> | Constant(Bool(true))>]> : lit.struct <"Bool" []>), Value(Bool(true))>]>]: <() -> ()>
+        kgen.conformance () [] [traitSymbol: builtin.string "IsTriviallyDeinitable", constraint: mojito.conditions <[Eq<Expr(kgen.param_expr <xor, [kgen.param_decl_ref <"VariadicList", 1, "is_owned"> : lit.struct <"Bool" []>, mojito.param <lit.struct <"Bool" []> | Constant(Bool(true))>]> : lit.struct <"Bool" []>), Value(mojito.param <lit.struct <"Bool" []> | Constant(Bool(true))>)>]>]: <() -> ()>
         {
           ^block54v1():
             

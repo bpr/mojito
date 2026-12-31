@@ -28,8 +28,8 @@ use mojito_dialect::display::source;
 use mojito_dialect::kgen::constant::{
     Constant, ConstantAttr, IsRunInComptimeInterpreterOp, ParamConstantOp,
 };
-use mojito_dialect::kgen::param::PayloadNode;
-use mojito_dialect::kgen::param::value::{PayloadValue, spelled_value};
+use mojito_dialect::kgen::param::ParamKey;
+use mojito_dialect::kgen::param::value::{PayloadValue, spelled_constant};
 use mojito_dialect::materialize::{Image, materialize};
 use mojito_dialect::mojito::constant::PayloadConstForm;
 use mojito_dialect::pop::memory::GlobalConstantOp;
@@ -41,7 +41,7 @@ use crate::lower::{LowerTy, ScalarTy};
 /// What a constant op holds.
 pub enum ConstantData {
     /// A closed value.
-    Value(PayloadValue),
+    Value(ParamKey),
     /// `#interp.uninitmem`: storage no value is written into.
     Uninit,
 }
@@ -54,7 +54,7 @@ impl ConstantData {
     /// `kgen.is_run_in_comptime_interpreter` holds false.
     pub fn of(ctx: &Context, op: Ptr<Operation>) -> Result<Self, String> {
         if Operation::is_op::<IsRunInComptimeInterpreterOp>(op, ctx) {
-            return Ok(Self::Value(PayloadValue::Bool(false)));
+            return Ok(Self::Value(ParamKey::boolean(ctx, false)));
         }
         let constant = Operation::get_op::<ParamConstantOp>(op, ctx)
             .and_then(|constant| constant.constant(ctx))
@@ -74,16 +74,14 @@ impl ConstantData {
         }
         let attr = match &constant.value {
             ConstantAttr::UninitMem(_) => return Ok(Self::Uninit),
-            ConstantAttr::Param(attr) => attr,
+            ConstantAttr::Param(attr) => *attr,
         };
-        let Some(PayloadNode::Constant(value)) = attr.node(ctx) else {
-            return Err(PARAMETER_CONSTANT.to_string());
-        };
-        match value {
-            PayloadValue::FuncSymbol { arguments, .. } if !arguments.is_empty() => {
+        match attr.value(ctx) {
+            None => Err(PARAMETER_CONSTANT.to_string()),
+            Some(PayloadValue::FuncSymbol { arguments, .. }) if !arguments.is_empty() => {
                 Err(UNELABORATED_INSTANCE.to_string())
             }
-            value => Ok(Self::Value(value.clone())),
+            Some(_) => Ok(Self::Value(attr)),
         }
     }
 }
@@ -121,20 +119,20 @@ pub fn is_constant(ctx: &Context, op: Ptr<Operation>) -> bool {
 pub fn materialized(
     ctx: &Context,
     converter: &TypeConverter,
-    value: &PayloadValue,
+    value: ParamKey,
     ty: TypeHandle,
 ) -> Result<Image, String> {
     materialize(ctx, converter.layout(), value, ty).map_err(|error| {
         format!(
             "whose value `{}` at `{}` has no image ({error})",
-            spelled_value(ctx, value),
+            spelled_constant(ctx, value),
             source(ctx, ty)
         )
     })
 }
 
 /// `constant` as a refusal spells it.
-pub fn spelled_constant(ctx: &Context, constant: &Constant) -> String {
+pub fn spelled_attribute(ctx: &Context, constant: &Constant) -> String {
     match &constant.value {
         ConstantAttr::Param(value) => source(ctx, *value).to_string(),
         ConstantAttr::UninitMem(_) => "#interp.uninitmem".to_string(),

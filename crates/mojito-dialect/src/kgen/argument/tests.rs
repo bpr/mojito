@@ -18,13 +18,12 @@ use crate::kgen::param::value::{
 };
 use crate::kgen::types::{StringType, TypeType};
 use crate::lit::types::MetaType;
-use crate::named_types;
-use crate::registered_context;
 use crate::samples::{
     self, binder, function, list, list_type, nested, origin_argument, own_origin, traits,
     type_param, type_read,
 };
 use crate::types::PayloadDtype;
+use crate::{named_types, registered_context};
 
 fn read(ctx: &Context, name: &str, ty: TypeHandle) -> ParamKey {
     samples::read(ctx, &binder("S", 0, name), ty)
@@ -36,11 +35,12 @@ fn parameter(ctx: &Context) -> TypeHandle {
 }
 
 /// `f[T]`, a placeholder while `T` is open.
-fn applied_symbol(ctx: &Context) -> PayloadValue {
-    PayloadValue::FuncSymbol {
+fn applied_symbol(ctx: &Context) -> ParamKey {
+    let symbol = PayloadValue::FuncSymbol {
         symbol: "f".to_string(),
         arguments: vec![PayloadTyArg::Ty(parameter(ctx))],
-    }
+    };
+    nested(ctx, [symbol])[0]
 }
 
 /// Each argument the readers are asked of, closed and open.
@@ -87,7 +87,6 @@ fn arguments(ctx: &Context) -> Vec<PayloadTyArg> {
             symbol: "f".to_string(),
             arguments: Vec::new(),
         },
-        applied_symbol(ctx),
     ];
     let any: TypeHandle = TypeType::get(ctx).into();
     let thin = function(ctx, &[], int);
@@ -115,13 +114,22 @@ fn arguments(ctx: &Context) -> Vec<PayloadTyArg> {
         let placed = constant_of(ctx, value.clone());
         placed.unwrap_or_else(|_| constant(ctx, any, value))
     });
-    (closed.into_iter().chain(open).map(PayloadTyArg::Val))
-        .chain([
-            PayloadTyArg::Ty(int),
-            PayloadTyArg::Ty(parameter(ctx)),
-            origin_argument(ctx, own_origin(ctx, 3)),
-        ])
-        .collect()
+    let symbol = constant(
+        ctx,
+        any,
+        applied_symbol(ctx).value(ctx).expect("a constant").clone(),
+    );
+    (closed
+        .into_iter()
+        .chain([symbol])
+        .chain(open)
+        .map(PayloadTyArg::Val))
+    .chain([
+        PayloadTyArg::Ty(int),
+        PayloadTyArg::Ty(parameter(ctx)),
+        origin_argument(ctx, own_origin(ctx, 3)),
+    ])
+    .collect()
 }
 
 /// What an argument answers: the readers that hold of it, and its elements.
@@ -196,12 +204,10 @@ fn a_built_argument_is_a_value_of_its_type() {
         pack_trait,
         PayloadTyArg::trait_value(ctx, writable(), vec!["Copyable".to_string()]),
     );
-    assert_eq!(
-        pack_trait.as_constant(ctx),
-        Some(&PayloadValue::Trait(writable()))
-    );
+    let held = pack_trait.as_constant(ctx).expect("a constant");
+    assert_eq!(held.value(ctx), Some(&PayloadValue::Trait(writable())));
     let placed = PayloadTyArg::constant(ctx, applied_symbol(ctx)).expect("a placeholder");
-    assert_eq!(placed.as_constant(ctx), Some(&applied_symbol(ctx)));
+    assert_eq!(placed.as_constant(ctx), Some(applied_symbol(ctx)));
     assert_eq!(placed.bound_value(ctx), None);
 }
 

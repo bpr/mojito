@@ -17,11 +17,10 @@ use crate::module::{
 use crate::native::elaborate::{Elaborated, Placing, concrete_sizes};
 use crate::native::mono::{MonoError, MonoErrorKind};
 use crate::runtime::RuntimeError;
-use crate::timing;
-use crate::{Stmt, ast::StmtKind, parse};
+use crate::{Stmt, ast::StmtKind, parse, timing};
 use mojito_dialect::declarations::Declarations;
 use mojito_dialect::kgen::param::target::{CompileTimeDefines, with_compile_time_defines};
-use mojito_dialect::kgen::param::value::{PayloadValue, spelled_value};
+use mojito_dialect::kgen::param::value::spelled_constant;
 use mojito_dialect::pliron::builtin::ops::ModuleOp;
 use mojito_dialect::pliron::context::Context;
 use mojito_dialect::pliron::op::Op;
@@ -530,11 +529,8 @@ pub struct Execution {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Binding {
     pub name: String,
-    /// The constant. A type or a parameter it names, and a value it holds, is
-    /// of the run's own context, which does not outlive the run, so only `text`
-    /// reads one.
-    pub value: PayloadValue,
-    /// The constant as a diagnostic spells it.
+    /// Its constant as a diagnostic spells it: the constant itself is of the
+    /// run's own context, which does not outlive the run.
     pub text: String,
 }
 
@@ -1133,8 +1129,7 @@ pub(crate) fn final_bindings(ctx: &Context, backend: &crate::backend::Backend) -
         .iter()
         .map(|(name, value)| Binding {
             name: name.clone(),
-            value: value.clone(),
-            text: spelled_value(ctx, value),
+            text: spelled_constant(ctx, *value),
         })
         .collect()
 }

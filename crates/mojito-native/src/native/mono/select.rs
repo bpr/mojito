@@ -4,7 +4,7 @@
 use super::*;
 use mojito_dialect::kgen::constant::Constant;
 use mojito_dialect::kgen::param::string::fold_data_to_str;
-use mojito_dialect::kgen::param::value::{nested, spelled_value};
+use mojito_dialect::kgen::param::value::{nested, spelled_constant};
 
 impl Specializer<'_> {
     /// The text of a failed assertion's `message` at the instance, as upstream
@@ -23,16 +23,16 @@ impl Specializer<'_> {
                 this.reached_value(ctx, expression, bindings)
             })??,
             None => match message.closed(ctx) {
-                Some(value) => value.clone(),
+                Some(value) => value,
                 None => return Ok(String::new()),
             },
         };
-        message_text(ctx, &value).ok_or_else(|| {
+        message_text(ctx, value).ok_or_else(|| {
             self.error(
                 Some(template),
                 format!(
                     "a `comptime assert` message closes to `{}`, not a string",
-                    spelled_value(ctx, &value)
+                    spelled_constant(ctx, value)
                 ),
             )
         })
@@ -42,13 +42,12 @@ impl Specializer<'_> {
 /// The text a compile-time string value holds: a `String`'s, a
 /// `!kgen.string`'s, or, as upstream's `data_to_str` reads the message's
 /// `StringSpan`, the bytes a view addresses.
-fn message_text(ctx: &Context, value: &PayloadValue) -> Option<String> {
-    match value {
+fn message_text(ctx: &Context, value: ParamKey) -> Option<String> {
+    match value.value(ctx)? {
         PayloadValue::Str(text) | PayloadValue::KgenString(text) => Some(text.clone()),
-        view => {
-            let [view, rest] =
-                [view.clone(), PayloadValue::List(Vec::new())].map(|value| nested(ctx, value).ok());
-            fold_data_to_str(ctx, view?, rest?).ok()
+        _ => {
+            let rest = nested(ctx, PayloadValue::List(Vec::new())).ok()?;
+            fold_data_to_str(ctx, value, rest).ok()
         }
     }
 }

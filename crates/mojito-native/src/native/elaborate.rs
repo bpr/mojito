@@ -224,7 +224,7 @@ use mojito_dialect::kgen::param::ParamKey;
 use mojito_dialect::kgen::param::domain::{laneless_dtype, spelled_type};
 use mojito_dialect::kgen::param::generator::{applies, is_closed};
 use mojito_dialect::kgen::param::type_attrs::GetWitnessAttr;
-use mojito_dialect::kgen::param::value::{PayloadValue, spelled_value};
+use mojito_dialect::kgen::param::value::{PayloadValue, spelled_constant};
 use mojito_dialect::kgen::pog::OptionalType;
 use mojito_dialect::kgen::types::{DeferredType, NoneType, StringType, VariantType};
 use mojito_dialect::kgen::utils::{function, signature_types};
@@ -2259,7 +2259,7 @@ impl<'a> Instantiation<'_, 'a, '_, '_> {
                     format!("`{name}`'s `{key}` holds `{}`", source(self.ctx, parameter)),
                 )),
                 Ok(Some(value)) => {
-                    let spelled = spelled_value(self.ctx, &value);
+                    let spelled = spelled_constant(self.ctx, value);
                     let k = Constant::of_value(self.ctx, parameter.ty(self.ctx), value);
                     let k = if names_function(self.ctx, &k) {
                         self.name_global_value(&k, bindings)?
@@ -2722,7 +2722,7 @@ fn push_tail_asserts(ctx: &Context, ops: Vec<Ptr<Operation>>, asserts: &mut Vec<
         if let Some(assert) = Operation::get_op::<ParamAssertOp>(op, ctx) {
             let message = assert.message(ctx);
             let verifies = matches!(
-                message.as_ref().and_then(|message| message.closed(ctx)),
+                message.as_ref().and_then(|message| message.closed(ctx)?.value(ctx)),
                 Some(PayloadValue::Str(message))
                     if mojito_dialect::display::is_operand_verification_message(message)
             );

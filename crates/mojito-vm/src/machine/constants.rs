@@ -73,7 +73,8 @@ impl Loader<'_> {
         let ty = self
             .reg_type(string)
             .ok_or_else(|| format!(" `pop.{}` of {}", op.mnemonic(), self.described(string)))?;
-        if let Some(PayloadValue::Str(text)) = crate::crossing::literal_value(self.ctx, ty) {
+        let literal = crate::crossing::literal_value(self.ctx, ty);
+        if let Some(PayloadValue::Str(text)) = literal.and_then(|literal| literal.value(self.ctx)) {
             return Ok(if op == PopOp::StringSize {
                 Op::Const {
                     dest,
@@ -87,7 +88,7 @@ impl Loader<'_> {
                         init: vec![true; 8],
                         relocations: vec![Relocation {
                             offset: 0,
-                            target: Target::Text(text.into_bytes()),
+                            target: Target::Text(text.as_bytes().to_vec()),
                             addend: 0,
                         }],
                     }),

@@ -29,7 +29,7 @@ use mojito_dialect::kgen::param::domain::declared_struct;
 use mojito_dialect::kgen::param::generator::signature_of;
 use mojito_dialect::kgen::param::struct_value::apply;
 use mojito_dialect::kgen::param::type_value::type_shape;
-use mojito_dialect::kgen::param::value::{PayloadValue, float_literal, int_literal, origin_value};
+use mojito_dialect::kgen::param::value::{float_literal, int_literal, origin_value};
 use mojito_dialect::kgen::param_list::ParamList;
 use mojito_dialect::kgen::parameter_evaluator::{ParameterEvaluator, parameter_references};
 use mojito_dialect::kgen::pog::{
@@ -39,6 +39,7 @@ use mojito_dialect::kgen::types::{GeneratorType, TypeType};
 use mojito_dialect::lit::type_decl_info::TypeDeclInfo;
 use mojito_dialect::lit::types::StructType;
 use mojito_dialect::mojito::slot::referent;
+use mojito_dialect::named_types;
 use mojito_dialect::type_facts::{names_abstract_self, replace_abstract_self};
 use mojito_dialect::types::PayloadTyArg;
 use mojito_dialect::value::Const;
@@ -324,10 +325,10 @@ pub fn passed_bindings(
 pub fn literal_type(ctx: &Context, literal: ArgDefaultKey) -> TypeHandle {
     let ty = match literal.get(ctx) {
         ArgDefaultPayload::Int(digits) => {
-            AstType::of_literal_value(ctx, &PayloadValue::IntLiteral(digits.clone()))
+            Some(AstType(named_types::int_literal_of(ctx, digits.clone())))
         }
         ArgDefaultPayload::Float(text) => {
-            AstType::of_literal_value(ctx, &PayloadValue::FloatLiteral(text.clone()))
+            Some(AstType(named_types::float_literal_of(ctx, text.clone())))
         }
         ArgDefaultPayload::Bool(_) => Some(AstType::bool(ctx)),
         ArgDefaultPayload::String(text) => Some(AstType::string_literal_of(ctx, text)),

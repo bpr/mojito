@@ -29,7 +29,7 @@ use mojito_dialect::kgen::param::domain::{is_function, is_string, is_struct, lit
 use mojito_dialect::kgen::param::lane::CtLane;
 use mojito_dialect::kgen::param::order::same_type;
 use mojito_dialect::kgen::param::value::{
-    PayloadCell, PayloadLane, PayloadMemory, PayloadValue, PayloadValueField, nested,
+    PayloadCell, PayloadMemory, PayloadValue, PayloadValueField, nested,
 };
 use mojito_dialect::kgen::types::{DTypeType, NoneType, StringType, VariantType};
 use mojito_dialect::layout::{DeclaredFields, LayoutCx, StructFieldIndex};
@@ -82,9 +82,9 @@ impl VmBackend {
         ctx: &Context,
         program: &ConcreteProgram,
         name: &str,
-        args: &[PayloadValue],
+        args: &[ParamKey],
         fuel: usize,
-    ) -> Result<(PayloadValue, usize), RuntimeError> {
+    ) -> Result<(ParamKey, usize), RuntimeError> {
         let target = self.native_target()?;
         let fragment = program.loaded();
         let values = Values {
@@ -113,7 +113,7 @@ impl VmBackend {
             });
         }
         let mut bound = Vec::with_capacity(bindings.len());
-        for (slot, arg) in args.iter().enumerate() {
+        for (slot, arg) in args.iter().copied().enumerate() {
             let entry = entries.get(slot).map(|entry| entry_value(ctx, *entry));
             let ty = contract.operands.slot_ty(slot, entry).ok_or_else(|| {
                 RuntimeError::Unsupported(format!("vm: the untyped parameter {slot} of `{name}`"))
@@ -125,7 +125,7 @@ impl VmBackend {
                 .slot(slot)
                 .and_then(|(_, input)| input.convention);
             if ArgConvention::is_reference(convention)
-                && !matches!(arg, PayloadValue::StoreToMem(_))
+                && !matches!(arg.value(ctx), Some(PayloadValue::StoreToMem(_)))
             {
                 return Err(RuntimeError::Unsupported(format!(
                     "compile-time application of '{name}' passes a value to its reference \
@@ -179,7 +179,7 @@ impl VmBackend {
         &mut self,
         values: Values<'_>,
         loaded: &LoadedProgram,
-    ) -> Vec<(String, PayloadValue)> {
+    ) -> Vec<(String, ParamKey)> {
         let captured = std::mem::take(&mut self.captured);
         let mut freezer = Freezer {
             engine: self,
@@ -304,23 +304,23 @@ impl VmBackend {
         &mut self,
         values: Values<'_>,
         loaded: &LoadedProgram,
-        arg: &PayloadValue,
+        arg: ParamKey,
         ty: TypeHandle,
         binding: Binding,
     ) -> Result<Bound, RuntimeError> {
         let (ctx, cx) = (values.ctx, values.layout());
-        let image = |value: &PayloadValue, ty| materialize(ctx, cx, value, ty).map_err(unsupported);
-        let (value, ty) = match (binding, arg) {
-            (Binding::Value, arg) => {
+        let image = |value: ParamKey, ty| materialize(ctx, cx, value, ty).map_err(unsupported);
+        let (value, ty) = match (binding, arg.value(ctx)) {
+            (Binding::Value, _) => {
                 return Ok(Bound::Bytes(self.realize(&image(arg, ty)?, loaded)?));
             }
-            (Binding::Address, PayloadValue::StoreToMem(referent))
-                if let Some(referent) = referent.value(ctx) =>
+            (Binding::Address, Some(PayloadValue::StoreToMem(referent)))
+                if referent.is_constant(ctx) =>
             {
                 let held = dyn_cast::<RefType>(ctx, ty).map(|reference| reference.referent);
-                (referent, held.unwrap_or(ty))
+                (*referent, held.unwrap_or(ty))
             }
-            (Binding::Address, arg) => (arg, ty),
+            (Binding::Address, _) => (arg, ty),
             (Binding::Out, _) => {
                 return Err(RuntimeError::Unsupported(
                     "vm: an argument bound to a `byref_result`".to_string(),
@@ -364,13 +364,15 @@ struct Freezer<'f> {
 }
 
 impl Freezer<'_> {
-    /// The value of `ty` that `bytes` hold where `init` says they do.
+    /// The value of `ty` that `bytes` hold where `init` says they do, a
+    /// constant typed by the value alone, as an aggregate, a variant, or frozen
+    /// memory holds it.
     fn freeze(
         &mut self,
         bytes: &[u8],
         init: &[bool],
         ty: TypeHandle,
-    ) -> Result<PayloadValue, RuntimeError> {
+    ) -> Result<ParamKey, RuntimeError> {
         let ctx = self.values.ctx;
         // A literal is the empty struct whose number or text its type
         // carries.
@@ -383,10 +385,10 @@ impl Freezer<'_> {
             });
         }
         if isa::<NoneType>(ctx, ty) {
-            return Ok(PayloadValue::None);
+            return self.constant(PayloadValue::None);
         }
         if is_struct(ctx, ty, LangItem::Bool) {
-            return Ok(PayloadValue::Bool(held(bytes, init)?[0] & 1 == 1));
+            return Ok(ParamKey::boolean(ctx, held(bytes, init)?[0] & 1 == 1));
         }
         let referent = dyn_cast::<RefType>(ctx, ty).map(|reference| reference.referent);
         if let Some(referent) = referent {
@@ -401,22 +403,21 @@ impl Freezer<'_> {
                 bytes: bytes.to_vec(),
                 init: init.to_vec(),
             };
-            return self.engine.string_text(&value, 0).map(PayloadValue::Str);
+            return self.constant(PayloadValue::Str(self.engine.string_text(&value, 0)?));
         }
         // A `bool` vector holds its lanes packed in its first bytes, one bit
         // each; the rest of its layout holds nothing.
         if let Some(shape) = Shape::of(ctx, ty) {
             let used = shape.lanes_size().min(bytes.len());
             let bytes = held(&bytes[..used], &init[..used])?;
-            return Ok(lanes(bytes, isa::<IndexType>(ctx, ty), shape));
+            return Ok(lanes(ctx, bytes, isa::<IndexType>(ctx, ty), shape));
         }
         if isa::<DTypeType>(ctx, ty) {
             let code = held(bytes, init)?[0];
-            return Dtype::from_code(code)
-                .map(|dtype| PayloadValue::Dtype(PayloadDtype(dtype)))
-                .ok_or_else(|| {
-                    RuntimeError::TypeError(format!("vm: no dtype has the code {code}"))
-                });
+            let dtype = Dtype::from_code(code).ok_or_else(|| {
+                RuntimeError::TypeError(format!("vm: no dtype has the code {code}"))
+            })?;
+            return self.constant(PayloadValue::Dtype(PayloadDtype(dtype)));
         }
         if isa::<StringType>(ctx, ty) {
             return self.string(held(bytes, init)?);
@@ -425,7 +426,8 @@ impl Freezer<'_> {
             return self.function(held(bytes, init)?);
         }
         if let Some(types) = literal_elements(ctx, ty) {
-            return self.fields(bytes, init, &types).map(PayloadValue::Tuple);
+            let elements = self.fields(bytes, init, &types)?;
+            return self.constant(PayloadValue::Tuple(elements));
         }
         let alternatives = dyn_cast::<VariantType>(ctx, ty).map(|held| held.0.clone());
         if let Some(alternatives) = alternatives {
@@ -446,20 +448,13 @@ impl Freezer<'_> {
         self.structure(bytes, init, name)
     }
 
-    /// [`Self::freeze`], as the constant an aggregate, a variant, or frozen
-    /// memory holds.
-    fn nested(
-        &mut self,
-        bytes: &[u8],
-        init: &[bool],
-        ty: TypeHandle,
-    ) -> Result<ParamKey, RuntimeError> {
-        let value = self.freeze(bytes, init, ty)?;
+    /// The constant `value`, typed by the value alone.
+    fn constant(&self, value: PayloadValue) -> Result<ParamKey, RuntimeError> {
         nested(self.values.ctx, value).map_err(unsupported)
     }
 
     /// The text of the `!kgen.string` whose descriptor `bytes` hold.
-    fn string(&self, bytes: &[u8]) -> Result<PayloadValue, RuntimeError> {
+    fn string(&self, bytes: &[u8]) -> Result<ParamKey, RuntimeError> {
         let (data, len) = (word(&bytes[..8]), word(&bytes[8..16]));
         let len = usize::try_from(len)
             .map_err(|_| RuntimeError::TypeError("vm: a string of negative size".to_string()))?;
@@ -468,13 +463,13 @@ impl Freezer<'_> {
         } else {
             self.engine.memory.read_init(data, len)?
         };
-        Ok(PayloadValue::KgenString(
+        self.constant(PayloadValue::KgenString(
             String::from_utf8_lossy(text).into_owned(),
         ))
     }
 
     /// The function whose callable `bytes` hold.
-    fn function(&self, bytes: &[u8]) -> Result<PayloadValue, RuntimeError> {
+    fn function(&self, bytes: &[u8]) -> Result<ParamKey, RuntimeError> {
         let (invoke, env) = (word(&bytes[..8]), word(&bytes[8..16]));
         if env != 0 {
             return Err(RuntimeError::Unsupported(
@@ -484,7 +479,7 @@ impl Freezer<'_> {
         let index = self.engine.function_at(invoke).ok_or_else(|| {
             RuntimeError::NotCallable("a function value addressing no function".to_string())
         })?;
-        Ok(PayloadValue::FuncSymbol {
+        self.constant(PayloadValue::FuncSymbol {
             symbol: self.loaded.functions[index].name.clone(),
             arguments: Vec::new(),
         })
@@ -496,7 +491,7 @@ impl Freezer<'_> {
         bytes: &[u8],
         init: &[bool],
         alternatives: Vec<TypeHandle>,
-    ) -> Result<PayloadValue, RuntimeError> {
+    ) -> Result<ParamKey, RuntimeError> {
         let ctx = self.values.ctx;
         let layout = self
             .values
@@ -516,9 +511,9 @@ impl Freezer<'_> {
         } else {
             let size = self.size(alternative)?;
             let at = layout.payload_offset as usize;
-            vec![self.nested(&bytes[at..at + size], &init[at..at + size], alternative)?]
+            vec![self.freeze(&bytes[at..at + size], &init[at..at + size], alternative)?]
         };
-        Ok(PayloadValue::Variant {
+        self.constant(PayloadValue::Variant {
             alternatives,
             index: tag.into(),
             payload,
@@ -531,16 +526,16 @@ impl Freezer<'_> {
         bytes: &[u8],
         init: &[bool],
         element: TypeHandle,
-    ) -> Result<PayloadValue, RuntimeError> {
+    ) -> Result<ParamKey, RuntimeError> {
         let stride = self.size(element)?;
         let count = bytes.len().checked_div(stride).unwrap_or(0);
         let elements = (0..count)
             .map(|index| {
                 let at = index * stride;
-                self.nested(&bytes[at..at + stride], &init[at..at + stride], element)
+                self.freeze(&bytes[at..at + stride], &init[at..at + stride], element)
             })
             .collect::<Result<_, _>>()?;
-        Ok(PayloadValue::PopArray { element, elements })
+        self.constant(PayloadValue::PopArray { element, elements })
     }
 
     /// The value of the declared struct `name` that `bytes` hold.
@@ -549,7 +544,7 @@ impl Freezer<'_> {
         bytes: &[u8],
         init: &[bool],
         name: String,
-    ) -> Result<PayloadValue, RuntimeError> {
+    ) -> Result<ParamKey, RuntimeError> {
         let structs = self.values.structs;
         let (Some(names), Some(types)) = (structs.names(&name), structs.get(&name)) else {
             return Err(RuntimeError::Unsupported(format!(
@@ -571,7 +566,7 @@ impl Freezer<'_> {
                 value,
             })
             .collect();
-        Ok(PayloadValue::Struct { name, fields })
+        self.constant(PayloadValue::Struct { name, fields })
     }
 
     /// The values of a C struct of `types` that `bytes` hold.
@@ -587,7 +582,7 @@ impl Freezer<'_> {
             .zip(offsets)
             .map(|(ty, at)| {
                 let size = self.size(*ty)?;
-                self.nested(&bytes[at..at + size], &init[at..at + size], *ty)
+                self.freeze(&bytes[at..at + size], &init[at..at + size], *ty)
             })
             .collect()
     }
@@ -595,7 +590,7 @@ impl Freezer<'_> {
     /// The frozen reference to the `ty` at `address`: its referent, in
     /// memory a compile-time value may designate (compile-time memory, the
     /// heap, constant data).
-    fn referent(&mut self, address: u64, ty: TypeHandle) -> Result<PayloadValue, RuntimeError> {
+    fn referent(&mut self, address: u64, ty: TypeHandle) -> Result<ParamKey, RuntimeError> {
         let (kind, _) = self.engine.memory.extent(address)?;
         if matches!(kind, AllocationKind::Stack | AllocationKind::Code) {
             return Err(RuntimeError::Unsupported(
@@ -604,17 +599,17 @@ impl Freezer<'_> {
         }
         let size = self.size(ty)?;
         let held = self.engine.memory.read_held(address, size)?;
-        let referent = self.nested(&held.bytes, &held.init, ty)?;
-        Ok(PayloadValue::StoreToMem(referent))
+        let referent = self.freeze(&held.bytes, &held.init, ty)?;
+        self.constant(PayloadValue::StoreToMem(referent))
     }
 
     /// The frozen pointer to `element`s at `address`: its allocation's
     /// every element slot, empty where it holds no value, and its offset
     /// in elements. A pointer to the one element of compile-time memory is
     /// the reference to it.
-    fn pointer(&mut self, address: u64, element: TypeHandle) -> Result<PayloadValue, RuntimeError> {
+    fn pointer(&mut self, address: u64, element: TypeHandle) -> Result<ParamKey, RuntimeError> {
         if address >> 32 == 0 {
-            return Ok(PayloadValue::Pointer {
+            return self.constant(PayloadValue::Pointer {
                 memory: PayloadMemory::Dangling,
                 offset: 0,
             });
@@ -661,7 +656,7 @@ impl Freezer<'_> {
         let stride = self.size(element)?;
         // Zero-sized elements hold nothing.
         if stride == 0 {
-            return Ok(PayloadValue::Pointer {
+            return self.constant(PayloadValue::Pointer {
                 memory: PayloadMemory::Slots(Vec::new()),
                 offset: 0,
             });
@@ -686,7 +681,7 @@ impl Freezer<'_> {
             .map(|index| {
                 let range = index * stride..(index + 1) * stride;
                 if held.init[range.clone()].iter().any(|init| *init) {
-                    self.nested(&held.bytes[range.clone()], &held.init[range], element)
+                    self.freeze(&held.bytes[range.clone()], &held.init[range], element)
                         .map(PayloadCell::Written)
                 } else {
                     Ok(PayloadCell::Empty)
@@ -694,7 +689,7 @@ impl Freezer<'_> {
             })
             .collect::<Result<Vec<_>, _>>()?;
         self.active.remove(&base);
-        Ok(PayloadValue::Pointer {
+        self.constant(PayloadValue::Pointer {
             memory: PayloadMemory::Slots(slots),
             offset: ((offset - start) / stride) as i64,
         })
@@ -773,27 +768,25 @@ fn float_to_int(target: Dtype, lanes: impl Iterator<Item = Lane>) -> Result<(), 
 /// The compile-time value of the lanes of `shape` that `bytes` hold: an
 /// `index` or a one-lane `Int` the integer it is, any other one-lane value the
 /// scalar of its dtype, and a vector its lanes.
-fn lanes(bytes: &[u8], index: bool, shape: Shape) -> PayloadValue {
+fn lanes(ctx: &Context, bytes: &[u8], index: bool, shape: Shape) -> ParamKey {
     let lanes: Vec<Lane> = (0..shape.width).map(|at| shape.lane(bytes, at)).collect();
     match (shape.dtype, lanes.as_slice()) {
-        (_, [Lane::Int(value)]) if index => PayloadValue::Index(*value as i64),
-        (Dtype::Int, [Lane::Int(value)]) => PayloadValue::Int(*value as i64),
-        (Dtype::UInt, [Lane::Int(value)]) => PayloadValue::UInt(*value as u64),
-        (Dtype::Float64, [Lane::Float(value)]) => PayloadValue::Float(value.to_bits()),
-        (_, [Lane::Bool(value)]) => PayloadValue::Bool(*value),
-        (dtype, lanes) => PayloadValue::Simd {
-            dtype: PayloadDtype(dtype),
-            lanes: lanes
+        (_, [Lane::Int(value)]) if index => ParamKey::index(ctx, *value as i64),
+        (Dtype::Int, [Lane::Int(value)]) => ParamKey::int(ctx, *value as i64),
+        (Dtype::UInt, [Lane::Int(value)]) => ParamKey::uint(ctx, *value as u64),
+        (Dtype::Float64, [Lane::Float(value)]) => ParamKey::float64(ctx, *value),
+        (_, [Lane::Bool(value)]) => ParamKey::boolean(ctx, *value),
+        (dtype, lanes) => {
+            let lanes: Vec<CtLane> = lanes
                 .iter()
-                .map(|lane| {
-                    PayloadLane::import(&match lane {
-                        Lane::Int(value) => CtLane::Int(*value),
-                        Lane::Float(value) => CtLane::Float(value.to_bits()),
-                        Lane::Bool(value) => CtLane::Bool(*value),
-                    })
+                .map(|lane| match lane {
+                    Lane::Int(value) => CtLane::Int(*value),
+                    Lane::Float(value) => CtLane::Float(value.to_bits()),
+                    Lane::Bool(value) => CtLane::Bool(*value),
                 })
-                .collect(),
-        },
+                .collect();
+            ParamKey::vector(ctx, dtype, &lanes)
+        }
     }
 }
 

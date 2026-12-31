@@ -20,7 +20,7 @@ use crate::effects::{Effects, op_effects};
 use crate::kgen::call::tests::first;
 use crate::kgen::param::ParamKey;
 use crate::kgen::param::type_value::{ReflectionQuery, reflect, type_expr};
-use crate::kgen::param::value::PayloadValue;
+use crate::kgen::param::value::{PayloadValue, nested_key};
 use crate::kgen::types::StringType;
 use crate::location::SourcePoint;
 use crate::lowering_detail::place_for_lowering;
@@ -28,13 +28,12 @@ use crate::mojito::IndexType;
 use crate::mojito::constant::{
     ConstFormAttr, LiteralMaterializeOp, PayloadConstForm, StoreToMemOp,
 };
-use crate::named_types;
 use crate::print::tests::verifier_case;
-use crate::registered_context;
 use crate::rewriter::nested_ops;
 use crate::samples::{applied, held, nested, plain};
 use crate::types::{PayloadDtype, PayloadTyArg};
 use crate::value::Const;
+use crate::{named_types, registered_context};
 
 /// The form gap rides on the constants whose value alone reads as another
 /// form: a function instance with a receiver or no arguments, a parameter
@@ -77,9 +76,9 @@ fn the_form_gap_rides_only_where_the_value_reads_otherwise() {
         (instance(three(), Some(int_type)), int_type, true),
         (instance(Vec::new(), None), int_type, true),
         (Const::None, named_types::none_type(ctx), false),
-        (Const::Value(PayloadValue::Index(4)), index, false),
+        (Const::Value(ParamKey::index(ctx, 4)), index, false),
         (
-            Const::Value(PayloadValue::KgenString("k".into())),
+            Const::Value(held(ctx, PayloadValue::KgenString("k".into()))),
             string,
             false,
         ),
@@ -106,7 +105,7 @@ fn a_value_a_closed_form_spells_keeps_its_form() {
         },
         PayloadValue::None,
     ] {
-        let k = Const::Value(value);
+        let k = Const::Value(held(ctx, value));
         let constant = Constant::of(ctx, &k, named_types::int(ctx));
         assert_eq!(
             constant.form,
@@ -177,10 +176,9 @@ fn a_location_reports_the_site_its_count_names() {
             );
         })
         .unwrap();
-        let made = made
-            .iter()
-            .map(|constant| constant.closed(&ctx).unwrap().clone());
-        let made = nested(&ctx, made);
+        let made = (made.iter())
+            .map(|constant| nested_key(&ctx, constant.closed(&ctx).unwrap()).unwrap())
+            .collect();
         assert_eq!(
             Some(&PayloadValue::Tuple(made)),
             expected.payload(&ctx).value(&ctx)

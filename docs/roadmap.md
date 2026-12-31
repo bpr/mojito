@@ -30,7 +30,7 @@ landing, filing, or moving an entry edits that entry alone. The **Model:**
 bullet is an estimate, not a sort key. An entry marked *(standing)* is
 guidance kept in view, never scheduled.
 
-Next free ID: **R3850**.
+Next free ID: **R3851**.
 
 ## Ordered Work
 
@@ -1494,32 +1494,23 @@ has an attribute class for each. The track takes the kinds a family at a time.
 - An entry that adds or removes a class raises the artifact's and the package's
   version, since both spell each class by its name.
 
-- [ ] **R3847 A closed value outside the folds is passed without its type**
+- [ ] **R3850 The checker passes a closed value without its type**
 
-  Slice W7.22p of `docs/pliron-backend-pivot-plan.md`, and slice 2 of
-  `R3792-a-scalar-constant-is-one-variant-plan.md`. A fold takes and gives a
-  `ParamKey` since R3792 (2026-12-31). Everything else still hands over a
-  `PayloadValue`, which has no type.
-  - Probe: `Const::Value` and `Const::closed` (`kgen/param/value.rs`), and
-    `Constant::{of, of_value, closed, index, reading, replaced}`
-    (`kgen/constant.rs`).
-  - Probe: `PayloadOperand::Value` (`kgen/pog.rs`), the one stored form, so the
-    package format rises.
-  - Probe: replacement. `kgen/parameter_replacer.rs`, `mojito/param.rs`, and the
-    `ApplicationAnswer` and `TargetAnswer` of
-    `kgen/parameter_evaluation_context.rs`.
-  - Probe: `domain::{dtype_value, length_value}`, `value::{type_of, is_symbolic,
-    spelled_value}`, `PayloadTyArg::{constant, as_constant}`, `materialize.rs`,
-    `source_expr.rs`, `reflected_names.rs`, `mangling.rs`, `display.rs`, and
-    `transforms/`.
-  - Probe: the VM's boundary (`machine/{comptime,mod,load}.rs`, `backend.rs`,
-    `crossing.rs`), and `mojito-native/src/native/mono/`, whose evaluator, `select`,
-    and `seam` wrap a bare value with `nested` to ask a fold.
-  - Probe: `mojito-emit`, `mojito-checked`, `mojito-comptime`, and the checker's
-    `constant`, `ct_param`, `constant_argument`, `ListedDefault::Declared`, and
-    `ModuleConstant::Value`.
-  - `Binding::value` (`src/compiler.rs`) goes, since its context ends with the
-    run. The tests compare `Binding::text`.
+  Slice W7.22s of `docs/pliron-backend-pivot-plan.md`, and slice 6 of
+  `R3847-a-closed-value-outside-the-folds-plan.md`. Everything below the checker
+  hands over a `ParamKey` since R3847 (2026-12-31). The checker's own functions
+  still hand each other a `PayloadValue`, which has no type.
+  - Probe: `Checker::constant`, whose 44 or so callers match on the value.
+  - Probe: `ct_param` and `constant_argument`, which type a bare value by itself. A
+    caller with a key keeps its key, and one with a literal makes it with
+    `value::nested`.
+  - Probe: `ModuleConstant::Value`, `module_value`, `module_comptime`, and
+    `ListedDefault::Declared`.
+  - Probe: `mlir_attribute` and its readers (`typed_mlir_attribute`,
+    `index_array_attribute`, `dtype_attribute`), which give a value beside its type.
+  - Probe: `FunctionSymbol::{of_value, into_value}`, `lit_struct_field`,
+    `frozen_enum_case`, `aggregate_type`, `builtin_application_value`,
+    `constant_value_ty`, and `ct_truth`.
   - Done when `PayloadValue` is named in a signature or a field only by
     `kgen/param/value.rs`, the constant node, its encoding, and what handles the
     variants of R3793 to R3795, and no program's output changes.
@@ -1545,7 +1536,7 @@ has an attribute class for each. The track takes the kinds a family at a time.
     (`kgen/bytecode.rs`).
   - `is_folded` keeps refusing a lone `index` (R3716).
   - Done when `PayloadValue::Index` is gone and no program's output changes.
-  - Depends on R3847 (W7.22p).
+  - Depends on R3850 (W7.22s).
   - Model: Opus, Planned.
 
 - [ ] **R3849 A lane constant is one of five variants of `PayloadValue`**

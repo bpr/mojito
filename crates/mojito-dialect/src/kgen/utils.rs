@@ -62,10 +62,10 @@ pub fn is_elaborated_parametric(ctx: &Context, ty: TypeHandle) -> bool {
 pub(crate) fn is_parametric_argument(ctx: &Context, argument: &PayloadTyArg, keyed: bool) -> bool {
     match argument {
         PayloadTyArg::Ty(ty) => parametric_in(ctx, *ty, keyed),
-        PayloadTyArg::Val(key) => match (key.value(ctx), open_type(ctx, *key)) {
-            (Some(value), _) => is_symbolic(ctx, value, keyed),
-            (None, Some(ty)) => parametric_in(ctx, ty, keyed),
-            (None, None) => !(keyed && is_closed_application(ctx, *key)),
+        PayloadTyArg::Val(key) if key.is_constant(ctx) => is_symbolic(ctx, *key, keyed),
+        PayloadTyArg::Val(key) => match open_type(ctx, *key) {
+            Some(ty) => parametric_in(ctx, ty, keyed),
+            None => !(keyed && is_closed_application(ctx, *key)),
         },
         PayloadTyArg::Origin(origin) => origin_params(ctx, *origin)
             .iter()
@@ -391,7 +391,11 @@ fn origin_params(ctx: &Context, origin: ParamKey) -> Vec<ParamKey> {
 /// [`mentions`] of the types within the parameter `key`.
 fn param_mentions(ctx: &Context, key: ParamKey, holds: &dyn Fn(TypeHandle) -> bool) -> bool {
     let held = match key.value(ctx) {
-        Some(value) => value_mentions(ctx, value, holds),
+        Some(PayloadValue::Type(ty)) => mentions(ctx, *ty, holds),
+        Some(PayloadValue::Tuple(values)) => {
+            (values.iter()).any(|value| param_mentions(ctx, *value, holds))
+        }
+        Some(_) => false,
         None => (open_type(ctx, key).or_else(|| key.given_type(ctx)))
             .is_some_and(|ty| mentions(ctx, ty, holds)),
     };
@@ -399,15 +403,4 @@ fn param_mentions(ctx: &Context, key: ParamKey, holds: &dyn Fn(TypeHandle) -> bo
         .operands(ctx)
         .iter()
         .any(|operand| param_mentions(ctx, *operand, holds))
-}
-
-/// [`mentions`] of a constant that is a type or a list of types.
-fn value_mentions(ctx: &Context, value: &PayloadValue, holds: &dyn Fn(TypeHandle) -> bool) -> bool {
-    match value {
-        PayloadValue::Type(ty) => mentions(ctx, *ty, holds),
-        PayloadValue::Tuple(values) => {
-            (values.iter()).any(|value| param_mentions(ctx, *value, holds))
-        }
-        _ => false,
-    }
 }

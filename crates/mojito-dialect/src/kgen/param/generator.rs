@@ -14,7 +14,7 @@ use super::order::same_type;
 use super::renaming::{Renamed, Renaming, positional_name};
 use super::type_attrs::BindParamsAttr;
 use super::type_value::{open_type, resolve};
-use super::value::{PayloadValue, constant, constant_of, is_symbolic, spelled_value};
+use super::value::{PayloadValue, constant, constant_of, is_symbolic, spelled_constant};
 use super::{ParamKey, PayloadNode, PayloadSlot};
 use crate::kgen::constraint::condition_and_message;
 use crate::kgen::parameter_evaluation_context::Evaluation;
@@ -98,10 +98,11 @@ pub fn bind_params(
                 arguments: complete.iter().map(|arg| argument(ctx, *arg)).collect(),
             };
             let instance = applied_type()?;
-            return if is_symbolic(ctx, &specialized, false) {
-                Err(ParamError::NotConstant(spelled_value(ctx, &specialized)))
+            let specialized = constant(ctx, instance, specialized);
+            return if is_symbolic(ctx, specialized, false) {
+                Err(ParamError::NotConstant(spelled_constant(ctx, specialized)))
             } else {
-                Ok(constant(ctx, instance, specialized))
+                Ok(specialized)
             };
         }
         (Some(PayloadNode::Constant(PayloadValue::Generator { ty: own, body })), _) => {

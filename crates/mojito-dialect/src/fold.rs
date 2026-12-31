@@ -211,7 +211,7 @@ pub fn materialize_constant(
 ) -> Result<Value> {
     let ty = constant.value.ty(ctx);
     let elements = tuple_elements(ctx, ty);
-    let parts = match constant.closed(ctx) {
+    let parts = match constant.closed(ctx).and_then(|key| key.value(ctx)) {
         Some(PayloadValue::Tuple(values)) if values.len() == elements.len() => elements
             .iter()
             .zip(values)

@@ -15,8 +15,6 @@ use pliron::builtin::ops::ModuleOp;
 use pliron::builtin::type_interfaces::FunctionTypeInterface;
 use pliron::builtin::types::FunctionType;
 use pliron::context::{Context, Ptr};
-use pliron::input_err;
-use pliron::input_error;
 use pliron::linked_list::ContainsLinkedList;
 use pliron::operation::Operation;
 use pliron::pass::{AnalysisManager, Pass, PassResult};
@@ -24,6 +22,7 @@ use pliron::result::Result;
 use pliron::r#type::{TypeHandle, Typed};
 use pliron::utils::table::HMap;
 use pliron::value::Value;
+use pliron::{input_err, input_error};
 
 use crate::kgen::call::{CallIndirectOp, CallOp, CallOpInterface};
 use crate::llvm_intrinsic::LlvmIntrinsic;
@@ -198,7 +197,7 @@ impl Check<'_> {
     fn intrinsic_index(&self, op: Ptr<Operation>) -> Option<String> {
         let ctx = self.ctx;
         let intrinsic = Operation::get_op::<CallLlvmIntrinsicOp>(op, ctx)?.intrinsic(ctx)?;
-        let Some(PayloadValue::KgenString(name)) = intrinsic.closed(ctx) else {
+        let Some(PayloadValue::KgenString(name)) = intrinsic.closed(ctx)?.value(ctx) else {
             return None;
         };
         let called = LlvmIntrinsic::parse(name)?;
@@ -215,7 +214,7 @@ impl Check<'_> {
 /// The integer the constant defining `value` holds.
 fn integer(ctx: &Context, value: Value) -> Option<i128> {
     let op = Operation::get_op::<ParamConstantOp>(value.defining_op()?, ctx)?;
-    integer_constant(op.constant(ctx)?.closed(ctx)?)
+    integer_constant(ctx, op.constant(ctx)?.closed(ctx)?)
 }
 
 /// The finding of a value of no LLVM type that `op` defines: a call's

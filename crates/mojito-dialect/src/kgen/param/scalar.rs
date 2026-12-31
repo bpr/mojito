@@ -11,7 +11,6 @@ use pliron::context::Context;
 use mojito_ast::ast::{Dtype, InfixOp, PrefixOp};
 use mojito_common::literal::{FloatLiteral, IntLiteral};
 
-use super::ParamKey;
 use super::arithmetic::{
     ExactNumber, fold_float, fold_float_literal, fold_int, fold_int_literal, fold_lane_pairs,
     fold_uint, machine_float, machine_int, machine_uint, neg_lane,
@@ -19,9 +18,9 @@ use super::arithmetic::{
 use super::domain::dtype_value;
 use super::error::ParamError;
 use super::lane::{CtLane, lane_compare};
-use super::order;
 use super::param_op::ParamOp;
 use super::value::{PayloadValue, ScalarValue, constant_of, float_literal, int_literal};
+use super::{ParamKey, order};
 use crate::display::{KGEN_DEFERRED_TYPE_SPELLING, KGEN_STRING_TYPE_SPELLING};
 use crate::mlir::{SimdReduction, cast_lane, unary_lane};
 
@@ -311,7 +310,7 @@ pub fn compare(
     left: ParamKey,
     right: ParamKey,
 ) -> Result<bool, ParamError> {
-    let dtype_of = |key: ParamKey| dtype_value(ctx, key.value(ctx)?);
+    let dtype_of = |key: ParamKey| dtype_value(ctx, key);
     if let (Some(left), Some(right)) = (dtype_of(left), dtype_of(right)) {
         return match op {
             InfixOp::Eq => Ok(left == right),

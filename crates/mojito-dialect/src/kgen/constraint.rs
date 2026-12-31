@@ -279,7 +279,7 @@ impl PayloadOperand {
             return None;
         };
         match lists.as_slice() {
-            [Self::Value(value)] => held_types(ctx, value),
+            [Self::Value(value)] => held_types(ctx, *value),
             [Self::Expr(key)] => known_types(ctx, *key, None),
             _ => None,
         }

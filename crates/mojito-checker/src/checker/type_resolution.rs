@@ -11,6 +11,7 @@ use mojito_ast::lang_items::{LangItem, LangMethod};
 use mojito_checked::ast_type::{SignatureTypes, SpelledArgument, SpelledContract};
 use mojito_checked::checked::BracketBound as BoundAttribute;
 use mojito_dialect::conformance::TYPE_OF_ALL_TYPES;
+use mojito_dialect::display::Held;
 use mojito_dialect::kgen::declared_params::holds_place;
 use mojito_dialect::kgen::param::attrs::UnknownAttr;
 use mojito_dialect::kgen::param::boolean::{read_binder, reads_binder};
@@ -1968,8 +1969,7 @@ impl Checker<'_> {
         {
             return self.address_space_arg(&ParamArg::Value((**object).clone()));
         }
-        self.constant(self.slot_value(&operand)?)
-            .and_then(|value| length_value(self.ctx, value))
+        length_value(self.ctx, self.slot_value(&operand)?)
             .and_then(|space| u32::try_from(space).ok())
             .map(PayloadAddressSpace::Known)
             .ok_or_else(not_index)
@@ -2130,7 +2130,11 @@ impl Checker<'_> {
         // The enclosing struct's own trait-valued binder (`Self.Trait`).
         let param = expr.self_member()?;
         let value = self.self_param_value(param)?;
-        match (value.as_constant(self.ctx), value.as_residual(self.ctx)) {
+        let constant = value.as_constant(self.ctx);
+        match (
+            constant.and_then(|key| key.value(self.ctx)),
+            value.as_residual(self.ctx),
+        ) {
             (Some(PayloadValue::Trait(traits)), _) => {
                 Some(Ok(AstType::trait_type(self.ctx, traits.clone())))
             }
@@ -3154,7 +3158,7 @@ impl Checker<'_> {
             .flatten()
             .filter(|lanes| self.is_integer_value(*lanes));
         let Some(lanes) = lanes else {
-            let converted = (value.as_constant_key(self.ctx))
+            let converted = (value.as_constant(self.ctx))
                 .and_then(|value| constant_as(self.ctx, value, param.input).ok());
             return Ok(converted.map_or_else(
                 || value.clone(),
@@ -4442,8 +4446,7 @@ impl Checker<'_> {
                     )
                 }
                 (_, Some(ty)) => self.spelled_type(ty),
-                (Some(constant), None) => self.printer().source(constant).to_string(),
-                (None, None) => self.printer().source(value).to_string(),
+                (_, None) => self.printer().source(Held(value)).to_string(),
             })),
         }
     }

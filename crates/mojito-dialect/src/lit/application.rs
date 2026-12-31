@@ -25,7 +25,7 @@ use crate::kgen::param::error::ParamError;
 use crate::kgen::param::list::{known_types, lane_count};
 use crate::kgen::param::operator::closed_value;
 use crate::kgen::param::struct_value::field;
-use crate::kgen::param::value::{PayloadValue, constant_of, spelled_value};
+use crate::kgen::param::value::{PayloadValue, constant_of, spelled_constant};
 use crate::kgen::param::{ParamKey, PayloadNode};
 use crate::kgen::parameter_replacer::is_pack_value;
 use crate::kgen::types::{SimdDtypeSlot, SimdWidthSlot};
@@ -180,9 +180,9 @@ pub fn dtype_slot(ctx: &Context, dtype: ParamKey) -> Result<SimdDtypeSlot, Param
         found,
     };
     match dtype.value(ctx) {
-        Some(value) => dtype_of_value(ctx, value)
+        Some(_) => dtype_of_value(ctx, dtype)
             .map(|dtype| SimdDtypeSlot::Known(PayloadDtype(dtype)))
-            .ok_or_else(|| mismatch(spelled_value(ctx, value))),
+            .ok_or_else(|| mismatch(spelled_constant(ctx, dtype))),
         None => Ok(SimdDtypeSlot::Expr(dtype)),
     }
 }

@@ -67,8 +67,7 @@ use mojito_dialect::mojito::aggregate::FieldGetOp;
 use mojito_dialect::mojito::call::optional_name;
 use mojito_dialect::mojito::constant::LiteralMaterializeOp;
 use mojito_dialect::mojito::lifecycle::ValueCopyOp;
-use mojito_dialect::mojito::slot::referent;
-use mojito_dialect::mojito::slot::{PayloadUseMode, RefMakeOp, VarUseAttr};
+use mojito_dialect::mojito::slot::{PayloadUseMode, RefMakeOp, VarUseAttr, referent};
 use mojito_dialect::place::{Place, PlaceLoan, UseMode, place_handle_ty};
 use mojito_dialect::type_facts::{literal_materializes_to, owns_droppable_storage, simd_storage};
 use mojito_dialect::types::isa;
@@ -714,10 +713,9 @@ impl<'a> Emitter<'a> {
                 };
                 self.param_constant_at(ctx, (&location, Some(ty)), dtype, None)
             }
-            Some(PayloadNode::Constant(value)) => {
+            Some(PayloadNode::Constant(_)) => {
                 let typed = (Some(AstType::dtype(ctx).0), None);
-                let constant = Const::Value(value.clone());
-                self.constant_at(ctx, &location, typed, &constant)
+                self.constant_at(ctx, &location, typed, &Const::Value(dtype))
             }
             _ if (dtype.is_elaborated(ctx) || dtype.isa::<ParamListGetAttr>(ctx))
                 && holds_value(ctx, ty) =>

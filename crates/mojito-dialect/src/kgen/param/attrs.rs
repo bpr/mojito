@@ -37,7 +37,7 @@ use super::struct_value::apply;
 use super::type_attrs::{StructFieldTypesAttr, TypeConformsToTraitAttr, write_reflection};
 use super::type_value::ReflectionQuery;
 use super::unary::{UnaryOperation, unary_operations, verify_operand, verify_result};
-use super::value::PayloadValue;
+use super::value::{PayloadValue, nested};
 use super::{ParamKey, PayloadBinder, PayloadOp, operator, proposition};
 use crate::display::{
     PackList, PrinterContext, print_cast_from_builtin, print_cast_to_builtin, print_conversion,
@@ -557,13 +557,13 @@ impl ParameterAttr for ParamOperatorAttr {
                 symbol: function.to_string(),
                 arguments: Vec::new(),
             };
-            let replaced = walk.value(&callee)?;
+            let replaced = walk.constant(nested(ctx, callee)?)?;
             let args = replaced_each(args, walk)?;
             let ty = walk.declared(self.ty)?;
             // The callee's type is that of the application, so its symbol alone
             // is replaced.
-            return Ok(match &replaced {
-                PayloadValue::FuncSymbol { symbol, .. } => apply(ctx, symbol, args, ty),
+            return Ok(match replaced.value(ctx) {
+                Some(PayloadValue::FuncSymbol { symbol, .. }) => apply(ctx, symbol, args, ty),
                 _ => apply(ctx, function, args, ty),
             });
         }

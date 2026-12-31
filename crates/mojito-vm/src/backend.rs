@@ -11,7 +11,7 @@
 //! `match` below rather than introducing dynamic dispatch.
 
 use crate::runtime::RuntimeError;
-use mojito_dialect::kgen::param::value::PayloadValue;
+use mojito_dialect::kgen::param::ParamKey;
 use mojito_dialect::pliron::context::Context;
 
 pub use crate::machine::VmBackend;
@@ -33,15 +33,16 @@ impl Backend {
     /// Evaluate the compile-time application of `name` in `program` to
     /// `args` under `fuel`, as upstream's elaborator runs a concrete
     /// function on its interpreter: the result frozen at the function's
-    /// result type, and the fuel left.
+    /// result type, a constant typed by its value alone or an attribute the
+    /// function returned, and the fuel left.
     pub fn evaluate(
         &mut self,
         ctx: &Context,
         program: &ConcreteProgram,
         name: &str,
-        args: &[PayloadValue],
+        args: &[ParamKey],
         fuel: usize,
-    ) -> Result<(PayloadValue, usize), RuntimeError> {
+    ) -> Result<(ParamKey, usize), RuntimeError> {
         match self {
             Self::Vm(vm) => vm.evaluate(ctx, program, name, args, fuel),
         }
@@ -96,7 +97,7 @@ impl Backend {
     /// Final top-level bindings, frozen as constants of the context the run
     /// read its module in, for the CLI `run` dump. Empty for backends with no
     /// global environment — a debugging nicety, not core semantics.
-    pub fn bindings(&self) -> &[(String, PayloadValue)] {
+    pub fn bindings(&self) -> &[(String, ParamKey)] {
         match self {
             Self::Vm(vm) => vm.bindings(),
         }

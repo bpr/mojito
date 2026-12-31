@@ -146,7 +146,7 @@ pub(crate) fn print_node(
         PayloadNode::Constant(PayloadValue::StoreToMem(referent)) => {
             write!(f, "{}", printer.source(Held(*referent)))
         }
-        PayloadNode::Constant(value) => write!(f, "{}", printer.source(value)),
+        PayloadNode::Constant(_) => write!(f, "{}", printer.source(Held(key))),
     }
 }
 
@@ -824,7 +824,7 @@ impl Display for Source<'_, &PayloadTyArg> {
         match self.part {
             PayloadTyArg::Ty(ty) => write!(f, "{}", printer.source(*ty)),
             PayloadTyArg::Val(key) => match key.value(ctx) {
-                Some(value) => write!(f, "{}", printer.source(value)),
+                Some(_) => write!(f, "{}", printer.source(Held(*key))),
                 None => match known_types(ctx, *key, None) {
                     Some(types) => {
                         f.write_str("(")?;
@@ -875,16 +875,29 @@ impl Display for Source<'_, &SimdWidthSlot> {
     }
 }
 
-impl Display for Source<'_, &PayloadValue> {
+/// A constant shown as its value, as an aggregate, a variant, or frozen memory
+/// holds it, which a parameter of its own may not be (`true`, where a `Bool`
+/// parameter is `True`). An expression is shown as itself.
+#[derive(Clone, Copy)]
+pub struct Held(pub ParamKey);
+
+impl Display for Source<'_, Held> {
     fn fmt(&self, f: &mut Formatter<'_>) -> fmt::Result {
         let printer = self.printer;
         let ctx = printer.ctx;
+        let Held(key) = self.part;
+        if let Some(dtype) = dtype_value(ctx, key) {
+            return write!(f, "{}", Member(dtype));
+        }
+        let Some(value) = key.value(ctx) else {
+            return write!(f, "{}", printer.source(key));
+        };
         let delimited = |f: &mut Formatter<'_>, open: &str, values: &[ParamKey], close: &str| {
             f.write_str(open)?;
             write_list(f, values.iter().map(|value| printer.source(Held(*value))))?;
             f.write_str(close)
         };
-        match self.part {
+        match value {
             PayloadValue::Int(value) | PayloadValue::Index(value) => write!(f, "{value}"),
             PayloadValue::UInt(value) => write!(f, "{value}u"),
             PayloadValue::Float(bits) => write!(f, "{:?}", f64::from_bits(*bits)),
@@ -911,9 +924,6 @@ impl Display for Source<'_, &PayloadValue> {
                 write_list(f, lanes.iter().map(|lane| Lane(lane.lane())))?;
                 let dtype = dtype.0.name();
                 write!(f, "] : SIMD[DType.{dtype}, {}]", lanes.len())
-            }
-            value @ PayloadValue::Struct { .. } if let Some(dtype) = dtype_value(ctx, value) => {
-                write!(f, "{}", Member(dtype))
             }
             PayloadValue::Struct { name, fields } => {
                 write!(f, "{name}(")?;
@@ -966,22 +976,6 @@ impl Display for Source<'_, &PayloadCell> {
         match self.part {
             PayloadCell::Written(value) => write!(f, "{}", self.printer.source(Held(*value))),
             PayloadCell::Empty => f.write_str("_"),
-        }
-    }
-}
-
-/// A value an aggregate, a variant, or frozen memory holds: shown as the value,
-/// which a parameter of its own may not be (`true`, where a `Bool` parameter is
-/// `True`).
-#[derive(Clone, Copy)]
-pub(crate) struct Held(pub ParamKey);
-
-impl Display for Source<'_, Held> {
-    fn fmt(&self, f: &mut Formatter<'_>) -> fmt::Result {
-        let Held(key) = self.part;
-        match key.value(self.printer.ctx) {
-            Some(value) => write!(f, "{}", self.printer.source(value)),
-            None => write!(f, "{}", self.printer.source(key)),
         }
     }
 }
@@ -1153,7 +1147,7 @@ impl Display for Source<'_, &PayloadOperand> {
         };
         match self.part {
             PayloadOperand::Param(binder) => f.write_str(&binder.name),
-            PayloadOperand::Value(value) => write!(f, "{}", printer.source(value)),
+            PayloadOperand::Value(value) => write!(f, "{}", printer.source(Held(*value))),
             PayloadOperand::Type(ty) => write!(f, "{}", printer.source(*ty)),
             PayloadOperand::PackLength(list) => {
                 write!(f, "{}[", LangItem::TypeList.name())?;
@@ -2023,19 +2017,18 @@ fn is_implicit_argument(ctx: &Context, key: ParamKey) -> bool {
     if let Some(binder) = key.decl_ref(ctx) {
         return ref_binder_display(&binder.name).is_some();
     }
-    key.as_bool(ctx).is_some()
-        || (key.value(ctx)).is_some_and(|value| is_address_space_value(ctx, value))
+    key.as_bool(ctx).is_some() || is_address_space_value(ctx, key)
 }
 
-/// Whether `value` is a known `AddressSpace`.
-fn is_address_space_value(ctx: &Context, value: &PayloadValue) -> bool {
-    let PayloadValue::Struct { name, fields } = value else {
+/// Whether `key` is a known `AddressSpace`.
+fn is_address_space_value(ctx: &Context, key: ParamKey) -> bool {
+    let Some(PayloadValue::Struct { name, fields }) = key.value(ctx) else {
         return false;
     };
     let [field] = fields.as_slice() else {
         return false;
     };
-    let length = || length_value(ctx, field.value.value(ctx)?);
+    let length = || length_value(ctx, field.value);
     let space = field.value.as_index(ctx).or_else(length);
     name == LangItem::AddressSpace.linked()
         && space.is_some_and(|space| u32::try_from(space).is_ok())

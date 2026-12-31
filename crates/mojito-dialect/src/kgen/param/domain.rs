@@ -220,11 +220,11 @@ pub fn vector(ctx: &Context, ty: TypeHandle) -> Option<SimdType> {
         return None;
     };
     let width = match length.value(ctx) {
-        Some(length) => SimdWidthSlot::Known(length_value(ctx, length)?),
+        Some(_) => SimdWidthSlot::Known(length_value(ctx, *length)?),
         None => SimdWidthSlot::Expr(*length),
     };
     let dtype = match dtype.value(ctx) {
-        Some(value) => SimdDtypeSlot::Known(PayloadDtype(dtype_value(ctx, value)?)),
+        Some(_) => SimdDtypeSlot::Known(PayloadDtype(dtype_value(ctx, *dtype)?)),
         None if is_struct(ctx, dtype.ty(ctx), LangItem::DType) => SimdDtypeSlot::Expr(*dtype),
         None => return None,
     };
@@ -254,13 +254,13 @@ pub fn known_dtype(ctx: &Context, vector: &SimdType) -> Option<Dtype> {
     match &vector.dtype {
         SimdDtypeSlot::Known(dtype) => Some(dtype.0),
         SimdDtypeSlot::Address => None,
-        SimdDtypeSlot::Expr(key) => key.value(ctx).and_then(|value| dtype_value(ctx, value)),
+        SimdDtypeSlot::Expr(key) => dtype_value(ctx, *key),
     }
 }
 
 /// The dtype a closed `DType` value is.
-pub fn dtype_value(ctx: &Context, value: &PayloadValue) -> Option<Dtype> {
-    match struct_field(value, LangItem::DType)?.value(ctx)? {
+pub fn dtype_value(ctx: &Context, value: ParamKey) -> Option<Dtype> {
+    match struct_field(ctx, value, LangItem::DType)?.value(ctx)? {
         PayloadValue::Dtype(dtype) => Some(dtype.0),
         _ => None,
     }
@@ -498,13 +498,13 @@ pub fn is_string(ctx: &Context, ty: TypeHandle) -> bool {
 pub fn known_width(ctx: &Context, vector: &SimdType) -> Option<i64> {
     match &vector.width {
         SimdWidthSlot::Known(width) => Some(*width),
-        SimdWidthSlot::Expr(key) => key.value(ctx).and_then(|value| length_value(ctx, value)),
+        SimdWidthSlot::Expr(key) => length_value(ctx, *key),
     }
 }
 
 /// The lane count a closed `SIMDLength` value is.
-pub fn length_value(ctx: &Context, value: &PayloadValue) -> Option<i64> {
-    match struct_field(value, LangItem::SimdLength)?.as_scalar(ctx)? {
+pub fn length_value(ctx: &Context, value: ParamKey) -> Option<i64> {
+    match struct_field(ctx, value, LangItem::SimdLength)?.as_scalar(ctx)? {
         ScalarValue::Index(lanes) => Some(lanes),
         _ => None,
     }
@@ -542,8 +542,8 @@ fn struct_of(ctx: &Context, item: LangItem, field: &str, value: ParamKey) -> Par
 }
 
 /// The value of the one field of a closed `item` struct value.
-fn struct_field(value: &PayloadValue, item: LangItem) -> Option<ParamKey> {
-    match value {
+fn struct_field(ctx: &Context, value: ParamKey, item: LangItem) -> Option<ParamKey> {
+    match value.value(ctx)? {
         PayloadValue::Struct { name, fields } if name == item.linked() => match fields.as_slice() {
             [field] => Some(field.value),
             _ => None,

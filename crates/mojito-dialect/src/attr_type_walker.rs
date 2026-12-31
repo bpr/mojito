@@ -275,8 +275,8 @@ fn walk_constant<R: ParameterReplacer + ?Sized>(
         return Ok(());
     };
     let form = constant.form.as_ref().map(|form| &form.0);
-    if let Some(value) = constant.closed(ctx) {
-        walk.value(value)?;
+    if let Some(key) = constant.closed(ctx) {
+        walk.constant(key)?;
         if let Some(PayloadConstForm::FunctionInstance(OptionalType::Some(receiver))) = form {
             walk.ty(*receiver)?;
         }

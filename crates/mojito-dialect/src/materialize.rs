@@ -30,7 +30,8 @@ use crate::kgen::param::domain::{held_vector, is_bool_or_i1, is_function, is_str
 use crate::kgen::param::lane::CtLane;
 use crate::kgen::param::scalar::converted_lane;
 use crate::kgen::param::value::{
-    PayloadCell, PayloadLane, PayloadMemory, PayloadValue, PayloadValueField, nested, spelled_value,
+    PayloadCell, PayloadLane, PayloadMemory, PayloadValue, PayloadValueField, nested,
+    spelled_constant,
 };
 use crate::kgen::types::{DTypeType, PointerType, StringType, StructType, VariantType};
 use crate::layout::{LayoutCx, LayoutError, lane_layout};
@@ -96,15 +97,16 @@ impl Image {
         Ok(())
     }
 
-    /// Write `value` of `ty` at `offset`.
+    /// Write the constant `key` as a value of `ty` at `offset`.
     fn write(
         &mut self,
         ctx: &Context,
         cx: LayoutCx<'_>,
-        value: &PayloadValue,
+        key: ParamKey,
         ty: TypeHandle,
         offset: u64,
     ) -> Result<(), MaterializeError> {
+        let value = key.value(ctx).ok_or_else(|| not_constant(ctx, key))?;
         let layout = cx.layout_of(ctx, ty)?;
         // A zero-sized value holds nothing: a literal's value, a
         // `NoneType`'s, or a pack's list is its type's.
@@ -112,7 +114,7 @@ impl Image {
             return Ok(());
         }
         if let Some((dtype, width)) = lane_shape(ctx, ty) {
-            return self.write_lanes(ctx, value, ty, (dtype, width), offset);
+            return self.write_lanes(ctx, key, ty, (dtype, width), offset);
         }
         let pointer = cx.target.triple.pointer_size();
         match value {
@@ -144,7 +146,7 @@ impl Image {
                 for (index, slot) in slots.iter().enumerate() {
                     if let Some(slot) = slot.written() {
                         let at = element_layout.size * index as u64;
-                        memory.write_held(ctx, cx, slot, element, at)?;
+                        memory.write(ctx, cx, slot, element, at)?;
                     }
                 }
                 self.relocate(
@@ -163,7 +165,7 @@ impl Image {
             {
                 let element_layout = cx.layout_of(ctx, element)?;
                 let mut memory = Self::sized(element_layout.size);
-                memory.write_held(ctx, cx, *referent, element, 0)?;
+                memory.write(ctx, cx, *referent, element, 0)?;
                 self.relocate(
                     offset,
                     Target::Comptime {
@@ -179,15 +181,15 @@ impl Image {
             {
                 let alternatives = &alternatives.0;
                 let variant = cx.variant_layout(ctx, alternatives)?;
-                let tag = u32::try_from(*index).map_err(|_| no_image(ctx, value, ty))?;
+                let tag = u32::try_from(*index).map_err(|_| no_image(ctx, key, ty))?;
                 self.put(offset, &tag.to_le_bytes())?;
                 match (payload.first(), alternatives.get(tag as usize)) {
                     (Some(payload), Some(payload_ty)) => {
                         let at = offset + variant.payload_offset;
-                        self.write_held(ctx, cx, *payload, *payload_ty, at)
+                        self.write(ctx, cx, *payload, *payload_ty, at)
                     }
                     (None, _) => Ok(()),
-                    (Some(_), None) => Err(no_image(ctx, value, ty)),
+                    (Some(_), None) => Err(no_image(ctx, key, ty)),
                 }
             }
             PayloadValue::Tuple(elements) => self.write_elements(ctx, cx, elements, ty, offset),
@@ -204,22 +206,8 @@ impl Image {
                 self.put(offset + pointer, &(text.len() as u64).to_le_bytes())?;
                 self.put(offset + pointer + 8, &0u64.to_le_bytes())
             }
-            _ => self.write_struct(ctx, cx, value, ty, offset),
+            _ => self.write_struct(ctx, cx, key, ty, offset),
         }
-    }
-
-    /// Write the value an aggregate, a variant, or frozen memory holds as `key`
-    /// at `offset`, of the type `ty`.
-    fn write_held(
-        &mut self,
-        ctx: &Context,
-        cx: LayoutCx<'_>,
-        key: ParamKey,
-        ty: TypeHandle,
-        offset: u64,
-    ) -> Result<(), MaterializeError> {
-        let value = key.value(ctx).ok_or_else(|| not_constant(ctx, key))?;
-        self.write(ctx, cx, value, ty, offset)
     }
 
     /// Write the tuple of `elements` as a value of `ty`: an aggregate, a
@@ -266,11 +254,10 @@ impl Image {
         if is_variadic_list(ctx, ty)
             && let Some([span]) = cx.structs.declared_fields(ctx, ty)?.as_deref()
         {
-            let refused = || no_image(ctx, &PayloadValue::Tuple(elements.to_vec()), ty);
-            let fields = cx
-                .structs
-                .declared_fields(ctx, *span)?
-                .ok_or_else(refused)?;
+            let Some(fields) = cx.structs.declared_fields(ctx, *span)? else {
+                let tuple = held(ctx, PayloadValue::Tuple(elements.to_vec()))?;
+                return Err(no_image(ctx, tuple, ty));
+            };
             let cells = referenced()
                 .map(|reference| reference.map(PayloadCell::Written))
                 .collect::<Result<_, _>>()?;
@@ -279,7 +266,7 @@ impl Image {
                 offset: 0,
             };
             let addresses = held(ctx, addresses)?;
-            let length = held(ctx, PayloadValue::Int(elements.len() as i64))?;
+            let length = ParamKey::int(ctx, elements.len() as i64);
             let values: Vec<ParamKey> = fields
                 .iter()
                 .map(|field| {
@@ -292,8 +279,8 @@ impl Image {
                 .collect();
             return self.write_fields(ctx, cx, &values, &fields, offset);
         }
-        let value = PayloadValue::Tuple(elements.to_vec());
-        self.write_struct(ctx, cx, &value, ty, offset)
+        let tuple = held(ctx, PayloadValue::Tuple(elements.to_vec()))?;
+        self.write_struct(ctx, cx, tuple, ty, offset)
     }
 
     /// Write `elements` one after another, each of `element`.
@@ -307,33 +294,35 @@ impl Image {
     ) -> Result<(), MaterializeError> {
         let stride = cx.layout_of(ctx, element)?.size;
         elements.iter().enumerate().try_for_each(|(index, item)| {
-            self.write_held(ctx, cx, *item, element, offset + stride * index as u64)
+            self.write(ctx, cx, *item, element, offset + stride * index as u64)
         })
     }
 
-    /// Write `value` as a value of the declared struct `ty`.
+    /// Write the constant `key` as a value of the declared struct `ty`.
     fn write_struct(
         &mut self,
         ctx: &Context,
         cx: LayoutCx<'_>,
-        value: &PayloadValue,
+        key: ParamKey,
         ty: TypeHandle,
         offset: u64,
     ) -> Result<(), MaterializeError> {
         let fields = cx
             .structs
             .declared_fields(ctx, ty)?
-            .ok_or_else(|| no_image(ctx, value, ty))?;
-        match (value, &*fields) {
-            (PayloadValue::Struct { fields: values, .. }, _) if values.len() == fields.len() => {
+            .ok_or_else(|| no_image(ctx, key, ty))?;
+        match (key.value(ctx), &*fields) {
+            (Some(PayloadValue::Struct { fields: values, .. }), _)
+                if values.len() == fields.len() =>
+            {
                 let values: Vec<_> = values.iter().map(|field| field.value).collect();
                 self.write_fields(ctx, cx, &values, &fields, offset)
             }
             // A struct of one field holds a value of that field's type at its
             // own offset: a `Tuple`'s pack storage, a `DType`'s code, a held
             // scalar.
-            (_, [field]) => self.write(ctx, cx, value, *field, offset),
-            _ => Err(no_image(ctx, value, ty)),
+            (_, [field]) => self.write(ctx, cx, key, *field, offset),
+            _ => Err(no_image(ctx, key, ty)),
         }
     }
 
@@ -359,16 +348,16 @@ impl Image {
             .iter()
             .zip(types)
             .zip(&layout.offsets)
-            .try_for_each(|((value, ty), at)| self.write_held(ctx, cx, *value, *ty, offset + at))
+            .try_for_each(|((value, ty), at)| self.write(ctx, cx, *value, *ty, offset + at))
     }
 
-    /// Write `value`, of the lane type `ty`, as the lanes of `shape`, a dtype
+    /// Write the constant `key`, of the lane type `ty`, as the lanes of `shape`, a dtype
     /// and a width: a scalar splats to every lane, and a `bool` vector packs
     /// one bit per lane.
     fn write_lanes(
         &mut self,
         ctx: &Context,
-        value: &PayloadValue,
+        key: ParamKey,
         ty: TypeHandle,
         shape: (Dtype, usize),
         offset: u64,
@@ -377,33 +366,30 @@ impl Image {
         let unsupported = || {
             MaterializeError(format!(
                 "the value `{}` at `{}` has no lanes of `{}`",
-                spelled_value(ctx, value),
+                spelled_constant(ctx, key),
                 source(ctx, ty),
                 dtype.name()
             ))
         };
-        let one = |value: PayloadValue| {
-            converted_lane(ctx, held(ctx, value)?, dtype).ok_or_else(unsupported)
-        };
-        let lanes: Vec<CtLane> = match value {
+        let one = |key: ParamKey| converted_lane(ctx, key, dtype).ok_or_else(unsupported);
+        let lanes: Vec<CtLane> = match key.value(ctx).ok_or_else(|| not_constant(ctx, key))? {
             // A struct of one field over lanes (a `SIMD`'s storage) holds
             // the field's lanes.
             PayloadValue::Struct { fields, .. }
                 if let [PayloadValueField { value, .. }] = fields.as_slice() =>
             {
-                let value = value.value(ctx).ok_or_else(|| not_constant(ctx, *value))?;
-                return self.write_lanes(ctx, value, ty, shape, offset);
+                return self.write_lanes(ctx, *value, ty, shape, offset);
             }
             PayloadValue::Simd { lanes, .. } if lanes.len() == width && width > 1 => lanes
                 .iter()
                 .map(|lane| fit_lane(&lane.lane(), dtype))
                 .collect::<Option<_>>()
                 .ok_or_else(unsupported)?,
-            PayloadValue::Index(index) => vec![one(PayloadValue::Int(*index))?],
+            PayloadValue::Index(index) => vec![one(ParamKey::int(ctx, *index))?],
             PayloadValue::Dtype(code) if width == 1 => {
                 vec![CtLane::Int(i128::from(code.0.code()))]
             }
-            value => vec![one(value.clone())?],
+            value => vec![one(held(ctx, value.clone())?)?],
         };
         let lanes = match lanes.as_slice() {
             [lane] => vec![lane.clone(); width],
@@ -478,7 +464,7 @@ impl From<LayoutError> for MaterializeError {
     }
 }
 
-/// The image of `value` at `ty`.
+/// The image of the constant `key` at `ty`.
 ///
 /// A pointer whose frozen memory is all bytes (a string literal's address)
 /// addresses those bytes interned as read-only text, as a constant global
@@ -487,24 +473,24 @@ impl From<LayoutError> for MaterializeError {
 ///
 /// # Errors
 ///
-/// A value no image of `ty` holds, and a type with no layout.
+/// An expression, a value no image of `ty` holds, and a type with no layout.
 pub fn materialize(
     ctx: &Context,
     cx: LayoutCx<'_>,
-    value: &PayloadValue,
+    key: ParamKey,
     ty: TypeHandle,
 ) -> Result<Image, MaterializeError> {
     let mut image = Image::sized(cx.layout_of(ctx, ty)?.size);
-    if let PayloadValue::Pointer {
+    if let Some(PayloadValue::Pointer {
         memory: PayloadMemory::Slots(slots),
         offset,
-    } = value
+    }) = key.value(ctx)
         && address_parts(ctx, ty).is_some()
         && let Some(bytes) = frozen_bytes(ctx, slots)
     {
         image.relocate(0, Target::Text(bytes), *offset, cx)?;
     } else {
-        image.write(ctx, cx, value, ty, 0)?;
+        image.write(ctx, cx, key, ty, 0)?;
     }
     Ok(image)
 }
@@ -598,11 +584,11 @@ fn not_constant(ctx: &Context, key: ParamKey) -> MaterializeError {
     MaterializeError(format!("`{}` is no constant", source(ctx, key)))
 }
 
-/// The refusal of `value`, which no image of `ty` holds.
-fn no_image(ctx: &Context, value: &PayloadValue, ty: TypeHandle) -> MaterializeError {
+/// The refusal of the constant `key`, which no image of `ty` holds.
+fn no_image(ctx: &Context, key: ParamKey, ty: TypeHandle) -> MaterializeError {
     MaterializeError(format!(
         "the value `{}` at `{}` has no native image",
-        spelled_value(ctx, value),
+        spelled_constant(ctx, key),
         source(ctx, ty)
     ))
 }

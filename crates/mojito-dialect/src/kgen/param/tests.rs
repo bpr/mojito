@@ -37,7 +37,6 @@ use crate::mojito::param::{
     HoleAttr, ParamListContainsAttr, ParamListIndexOfAttr, ParamListSatisfiesAttr, PayloadHole,
     TypeIsTrivialAttr, UnqualifiedTypeNameAttr,
 };
-use crate::named_types;
 use crate::pop::attrs::{
     CastAttr, DTypeFromUI8Attr, DTypeToUI8Attr, FloatLiteralBinAttr, FloatLiteralCmpAttr,
     FloatLiteralConvertAttr, FloatLiteralIsaAttr, FloatToIntLiteralAttr, IntLiteralBinAttr,
@@ -45,12 +44,12 @@ use crate::pop::attrs::{
     SIMDReduceAndAttr, SIMDReduceOrAttr, SIMDSubAttr, StringConcatAttr, StringSizeAttr,
     VariadicToArrayAttr,
 };
-use crate::registered_context;
 use crate::samples::{
     self, applied, binder, function, held, infix, int, list, nested, plain, read, type_param,
     type_read,
 };
 use crate::types::PayloadTyArg;
+use crate::{named_types, registered_context};
 
 /// A class of expression: its name in the samples, and whether a key is one.
 type NodeClass = (&'static str, fn(ParamKey, &Context) -> bool);
@@ -364,7 +363,7 @@ fn a_generic_function_type_binds_what_it_declares() {
         trait_name: "Copyable".to_string(),
     };
     let positive = |owner| {
-        let zero = PayloadOperand::Value(PayloadValue::Int(0));
+        let zero = PayloadOperand::Value(int(ctx, 0));
         ConstraintPayload::Gt(PayloadOperand::Expr(n(owner)), zero)
     };
     let t = |owner| type_read(ctx, &binder(owner, 0, "T"), &[]);
@@ -431,12 +430,10 @@ fn a_dtype_and_a_length_read_back() {
     let ctx = &registered_context();
     for dtype in [Dtype::Int, Dtype::Float32, Dtype::Bool] {
         let built = domain::dtype_constant(ctx, dtype);
-        let built = built.value(ctx).expect("a constant");
         assert_eq!(domain::dtype_value(ctx, built), Some(dtype));
     }
     for lanes in [1, 8] {
         let built = domain::length_constant(ctx, lanes);
-        let built = built.value(ctx).expect("a constant");
         assert_eq!(domain::length_value(ctx, built), Some(lanes));
     }
 }

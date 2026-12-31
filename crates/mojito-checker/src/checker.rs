@@ -50,17 +50,16 @@ use mojito_dialect::kgen::param::order::{same, same_argument, same_origin, same_
 use mojito_dialect::kgen::param::param_op::ParamOp;
 use mojito_dialect::kgen::param::struct_value::apply;
 use mojito_dialect::kgen::param::type_value::type_shape;
-use mojito_dialect::kgen::param::value::{PayloadValue, spelled_value};
+use mojito_dialect::kgen::param::value::{PayloadValue, nested, spelled_constant};
 use mojito_dialect::kgen::param::{ParamKey, PayloadBinder};
 use mojito_dialect::kgen::param_list::{ParamList, Parameter};
 use mojito_dialect::kgen::pog::{
     ArgDefaultKey, ConstraintKey, ConstraintPayload, DeclExtra, OptionalBinder, OptionalType,
     PassingKind, PayloadOperand, PogDefault, VariadicKind,
 };
-use mojito_dialect::kgen::types::SimdType;
 use mojito_dialect::kgen::types::{
-    FuncType, GeneratorType, NeverType, ParamListType, ParamType, ParamTypeBody, SimdWidthSlot,
-    TypeType,
+    FuncType, GeneratorType, NeverType, ParamListType, ParamType, ParamTypeBody, SimdType,
+    SimdWidthSlot, TypeType,
 };
 use mojito_dialect::lit::application::{application, declared_application};
 use mojito_dialect::lit::origin::{OwnerId, cast_parts, coerces_to, unbound_origin};
@@ -1126,7 +1125,9 @@ impl<'c> Checker<'c> {
 
     /// The constant or placeholder `value` as an argument of an application.
     fn constant_argument(&self, value: PayloadValue) -> Result<PayloadTyArg, TypeError> {
-        PayloadTyArg::constant(self.ctx, value).map_err(param_error)
+        nested(self.ctx, value)
+            .and_then(|key| PayloadTyArg::constant(self.ctx, key))
+            .map_err(param_error)
     }
 
     /// The function `symbol` as an argument of an application.
@@ -2080,7 +2081,11 @@ impl<'c> Checker<'c> {
             else {
                 continue;
             };
-            let traits = match (bound.as_constant(self.ctx), bound.as_residual(self.ctx)) {
+            let constant = bound.as_constant(self.ctx);
+            let traits = match (
+                constant.and_then(|key| key.value(self.ctx)),
+                bound.as_residual(self.ctx),
+            ) {
                 (Some(PayloadValue::Trait(traits)), _) => traits.clone(),
                 (_, Some(key)) => match AstType(key.ty(self.ctx)).metatype_traits(self.ctx) {
                     Some(traits) => traits,
@@ -2778,7 +2783,7 @@ impl<'c> Checker<'c> {
                     found: from.display(self.printer()).to_string(),
                     context: format!(
                         "numeric literal materialization of '{}'",
-                        spelled_value(self.ctx, value)
+                        spelled_constant(self.ctx, value)
                     ),
                 });
             }
@@ -2913,7 +2918,7 @@ impl<'c> Checker<'c> {
                     found: from.display(self.printer()).to_string(),
                     context: format!(
                         "numeric literal materialization of '{}'",
-                        spelled_value(self.ctx, value)
+                        spelled_constant(self.ctx, value)
                     ),
                 });
             }
@@ -2985,14 +2990,14 @@ impl<'c> Checker<'c> {
     /// The literal `expression` folds to: a query of a run-time operand,
     /// which leaves no fact behind (a lifted application among them), as
     /// upstream evaluates nothing at compile time it was not asked to.
-    fn exact_literal_value(&self, expression: &Expr) -> Option<&'c PayloadValue> {
+    fn exact_literal_value(&self, expression: &Expr) -> Option<ParamKey> {
         let probing = self.probing_literal.replace(true);
         let value = self.probe(|| self.fold_ct_expr(expression));
         self.probing_literal.set(probing);
-        self.constant(value.ok()?).filter(|value| {
+        value.ok().filter(|value| {
             matches!(
-                value,
-                PayloadValue::IntLiteral(_) | PayloadValue::FloatLiteral(_)
+                value.value(self.ctx),
+                Some(PayloadValue::IntLiteral(_) | PayloadValue::FloatLiteral(_))
             )
         })
     }
@@ -3001,15 +3006,17 @@ impl<'c> Checker<'c> {
     /// one does at any lane (a `bool` one to whether it is nonzero), as
     /// upstream's unconstrained `SIMD.__init__(IntLiteral)` does. A literal's
     /// fit into a symbolic lane is the instantiation's to check.
-    fn literal_value_fits_target(&self, value: &PayloadValue, target: AstType) -> bool {
+    fn literal_value_fits_target(&self, value: ParamKey, target: AstType) -> bool {
         target.is_sized_vector(self.ctx)
-            && target.simd(self.ctx).is_some_and(|vector| match value {
-                PayloadValue::IntLiteral(_) => true,
-                PayloadValue::FloatLiteral(_) => {
-                    known_dtype(self.ctx, &vector).is_none_or(Dtype::is_float)
-                }
-                _ => false,
-            })
+            && target
+                .simd(self.ctx)
+                .is_some_and(|vector| match value.value(self.ctx) {
+                    Some(PayloadValue::IntLiteral(_)) => true,
+                    Some(PayloadValue::FloatLiteral(_)) => {
+                        known_dtype(self.ctx, &vector).is_none_or(Dtype::is_float)
+                    }
+                    _ => false,
+                })
     }
 
     /// Record that the value at `span` is of type `ty`.

@@ -108,13 +108,9 @@ impl<'c> ParameterEvaluator<'c> {
         calls.rebound_param(ctx, folded(ctx, self.rebound_param(ctx, key)?)?)
     }
 
-    /// The compile-time value `value` at the bound values.
-    pub fn rebound_value(
-        &self,
-        ctx: &Context,
-        value: &PayloadValue,
-    ) -> Result<PayloadValue, ParamError> {
-        Replacing::new(ctx, self).value(value)
+    /// The constant `key` at the bound values, still a constant.
+    pub fn rebound_constant(&self, ctx: &Context, key: ParamKey) -> Result<ParamKey, ParamError> {
+        Replacing::new(ctx, self).constant(key)
     }
 
     /// The parameter argument `argument` at the bound values.

@@ -1343,8 +1343,9 @@ package's checked syntax.
 | W7.22f | R3790 (landed 2026-12-30) | An origin is a payload, where upstream has `lit` classes. Landed as ten `lit` classes and four `mojito` ones, each with a verifier. What was found is below. | `OriginKey` and `OriginPayload` are gone. | W7.22o |
 | W7.22g | R3791 (landed 2026-12-30) | A constant's children are nested values. Landed as constant attributes, each with its own type, and a verifier that refuses any other child. What was found is below. | No `PayloadValue` holds another. | W7.22f |
 | W7.22h | R3792 (landed 2026-12-31) | A scalar constant is a variant of `PayloadValue`. Landed as folds that take and give typed constants. The classes are W7.22p to W7.22r. What was found is below. | No fold's signature names `PayloadValue`. | W7.22g |
-| W7.22p | R3847 | A closed value outside the folds is passed without its type. | No other signature names `PayloadValue`. | W7.22h |
-| W7.22q | R3848 | An `index`, `i1`, or `ui8` constant is a variant. | `Index` is gone. | W7.22p |
+| W7.22p | R3847 (landed 2026-12-31) | A closed value outside the folds is passed without its type. Landed for the dialects, the VM, the elaborator, both backends, the emitter, and a constraint's operand. The checker is W7.22s. What was found is below. | No signature below the checker names `PayloadValue`. | W7.22h |
+| W7.22s | R3850 | The checker passes a closed value without its type. | No other signature names `PayloadValue`. | W7.22p |
+| W7.22q | R3848 | An `index`, `i1`, or `ui8` constant is a variant. | `Index` is gone. | W7.22s |
 | W7.22r | R3849 | A lane constant is one of five variants. | The five are gone. | W7.22q |
 | W7.22i | R3793 | A literal, string, or target constant is a variant. | The variants are gone. | W7.22r |
 | W7.22j | R3794 | An aggregate constant is a variant. | The variants are gone. | W7.22i, R3074 (an aggregate is typed as its struct) |
@@ -3191,6 +3192,25 @@ package's checked syntax.
     an `Int`. Mojito cannot yet, since a constant struct is typed by its name (R3794).
   - `run` over 600 fixtures, `own` over 1,584 that are refused, and `emit-mir` over 200
     print what they did. The formats stay at 27.0 and 409.
+- What R3847 (W7.22p) found, on 2026-12-31:
+  - The work is two slices. The checker's own carriers are W7.22s (R3850).
+  - Each site keeps the type it gave before. A value once typed by itself on arrival is
+    now typed so where it is made (`value::{nested, self_typed}`), and any other keeps the
+    type of its attribute.
+  - A replacement answers for a constant with a constant
+    (`ParameterReplacer::try_replace_constant`), and its walk still rebuilds one from its
+    parts. A changed one is typed by its value alone, where upstream's keeps a declared
+    type (R3795 makes it one walk).
+  - Two rules ask about the value and not the attribute, since one value has several
+    types here: a price counts it once in a scope, and `==` over two closed operands
+    compares it. Upstream has one attribute for each.
+  - The display of a `DType` was keyed on the bare value. It is now `display::Held`'s,
+    the one display of a constant shown as its value.
+  - A constraint's operand was the one stored form with no type. It is typed by its value
+    alone, so a clause over an `Int` and one over its storage are one clause.
+  - `run` over 600 fixtures and `own` over 1,584 that are refused print what they did.
+    `emit-mir` over 200 differs only in an operand's spelling.
+  - The artifact is version 28.0 and the package format is 410.
 - What R3588 (W8.1) found, on 2026-12-30:
   - No inferred effect is needed. Each loan a call installs is in the
     destination's type already, or it is wrong, so W8.2 deletes the replay and

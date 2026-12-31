@@ -10,7 +10,6 @@ use mojito_ast::ast::DeclaredParam as SpelledParam;
 use mojito_ast::call::SpreadBinding;
 use mojito_ast::lang_items::LangItem;
 use mojito_dialect::kgen::declared_params::{holds_place, is_open, is_spread};
-use mojito_dialect::kgen::param::ParamKey;
 use mojito_dialect::kgen::param::attrs::{ParamListConcatAttr, UnknownAttr};
 use mojito_dialect::kgen::param::boolean::{cond, read_binder, truth};
 use mojito_dialect::kgen::param::conversion::constant_as;
@@ -19,7 +18,7 @@ use mojito_dialect::kgen::param::generator::bind_params;
 use mojito_dialect::kgen::param::type_attrs::BindParamsAttr;
 use mojito_dialect::kgen::param::type_value::resolve;
 use mojito_dialect::kgen::param::value::{constant, nested, spelled_constant};
-use mojito_dialect::kgen::param::{PayloadBinder, PayloadSlot, list, order};
+use mojito_dialect::kgen::param::{ParamKey, PayloadBinder, PayloadSlot, list, order};
 use mojito_dialect::kgen::parameter_evaluator::{ParameterEvaluator, parameter_references};
 use mojito_dialect::kgen::pog::{
     CallableDefaultKey, CallableDefaultPayload, DeclExtra, OptionalBinder, OptionalType,
@@ -7106,14 +7105,11 @@ impl Checker<'_> {
         };
         match default.get(ctx) {
             CallableDefaultPayload::Symbol { symbol, arguments } => {
-                let value = PayloadTyArg::constant(
-                    ctx,
-                    PayloadValue::FuncSymbol {
-                        symbol: symbol.clone(),
-                        arguments: arguments.clone(),
-                    },
-                )
-                .ok()?;
+                let symbol = PayloadValue::FuncSymbol {
+                    symbol: symbol.clone(),
+                    arguments: arguments.clone(),
+                };
+                let value = PayloadTyArg::Val(nested(ctx, symbol).ok()?);
                 (binds_every_read(ctx, params, &value, bound))
                     .then(|| rebound(value.as_key()?))
                     .flatten()

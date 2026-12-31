@@ -14,6 +14,17 @@ to evolve under the `0.x` compatibility rules.
   (R3287). No behavior changes yet. The three slices R751 asked for are R3593
   to R3595.
 
+- A closed compile-time value travels as its typed constant outside the folds too
+  (R3847), as upstream passes a `TypedAttr`. No program changes. In the library,
+  `Const::Value`, `PayloadOperand::Value`, `Constant::{of_value, closed}`,
+  `PayloadTyArg::{constant, as_constant}`, `materialize`, and the VM's boundary take
+  and give a `ParamKey`, where they took a `PayloadValue`, `func_symbols` and
+  `map_func_symbols` are `ParamKey`'s, and `Constant::closed_key`,
+  `PayloadTyArg::as_constant_key`, and `value::spelled_value` go. `Binding::value` in
+  the facade goes, and `Binding::text` shows the value. The artifact format is 28.0,
+  since a constraint's constant operand is written with its type, and the package
+  format is 410.
+
 - A compile-time fold takes and gives typed constants (R3792), as upstream's folds
   read and give a `SIMDAttr` or an `IntegerAttr`. No program changes, and neither
   format does. In the library, `kgen::param::scalar`'s folds, `FoldResult::constant`,

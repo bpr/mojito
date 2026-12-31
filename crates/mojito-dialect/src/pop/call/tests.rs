@@ -20,8 +20,8 @@ use crate::kgen::param::value::PayloadValue;
 use crate::kgen::types::StringType;
 use crate::lit::application::{application, scalar, static_pointer};
 use crate::print::tests::verifier_case;
-use crate::registered_context;
 use crate::rewriter::nested_ops;
+use crate::{registered_context, samples};
 
 /// An external call may do anything; an intrinsic call may only trap under a
 /// closed false flag, and is kept only under another.
@@ -55,16 +55,16 @@ fn an_intrinsic_calls_name_and_flag_are_set_back() {
     let (ctx, module) = verifier_case("pop/call");
     let call = intrinsic_calls(&ctx, module).remove(0);
     let string = StringType::get(&ctx).into();
-    let held = PayloadValue::KgenString("llvm.cttz".to_string());
-    let name = Constant::of_value(&ctx, string, held.clone());
+    let cttz = samples::held(&ctx, PayloadValue::KgenString("llvm.cttz".to_string()));
+    let name = Constant::of_value(&ctx, string, cttz);
     call.set_intrinsic(&ctx, &name);
     let i1 = IntegerType::get(&ctx, 1, Signedness::Signless).into();
     call.set_side_effect(
         &ctx,
-        &Constant::of_value(&ctx, i1, PayloadValue::Bool(true)),
+        &Constant::of_value(&ctx, i1, ParamKey::boolean(&ctx, true)),
     );
     let name = call.intrinsic(&ctx).unwrap();
-    assert_eq!(name.closed(&ctx), Some(&held));
+    assert_eq!(name.closed(&ctx), Some(cttz));
     assert_eq!(call.known_side_effect(&ctx), Some(true));
     verify_operation(module.get_operation(), &ctx).unwrap();
 }

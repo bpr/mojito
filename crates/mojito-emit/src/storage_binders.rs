@@ -17,7 +17,6 @@ use mojito_dialect::attr_type_replacer::Replacement;
 use mojito_dialect::kgen::param::error::ParamError;
 use mojito_dialect::kgen::param::generator::{declared_type, retaining, signature_of};
 use mojito_dialect::kgen::param::type_value::type_shape;
-use mojito_dialect::kgen::param::value::PayloadValue;
 use mojito_dialect::kgen::param::{ParamKey, PayloadBinder};
 use mojito_dialect::kgen::param_list::ParamList;
 use mojito_dialect::kgen::parameter_replacer::{
@@ -173,15 +172,8 @@ impl Replacement for StorageReplacement {
         Ok(self.walk(ctx).param(key).unwrap_or(key))
     }
 
-    fn value(
-        &self,
-        ctx: &Context,
-        value: &PayloadValue,
-    ) -> std::result::Result<PayloadValue, ParamError> {
-        Ok(self
-            .walk(ctx)
-            .value(value)
-            .unwrap_or_else(|_| value.clone()))
+    fn constant(&self, ctx: &Context, key: ParamKey) -> std::result::Result<ParamKey, ParamError> {
+        Ok(self.walk(ctx).constant(key).unwrap_or(key))
     }
 
     fn binder(&self, _: &Context, binder: &PayloadBinder) -> Option<PayloadBinder> {

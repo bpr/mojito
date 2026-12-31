@@ -12,7 +12,7 @@ use crate::declarations::Declarations;
 use crate::display::source;
 use crate::import::GeneratorModule;
 use crate::kgen::param::binder::ParamRef;
-use crate::kgen::param::value::PayloadValue;
+use crate::kgen::param::value::{PayloadValue, nested};
 use crate::kgen::param::{ParamKey, PayloadBinder, list as lists, type_value::resolve};
 use crate::kgen::param_list::Parameter;
 use crate::kgen::parameter_evaluator::type_pack_type;
@@ -26,14 +26,12 @@ use crate::lit::application::{pointer_over, static_pointer, vector};
 use crate::lit::origin::{mut_cast, static_at};
 use crate::lit::types::{MetaType, OriginMutSlot};
 use crate::mojito::IndexType;
-use crate::named_types;
-use crate::pop;
-use crate::registered_context;
 use crate::samples::{
     applied, binder, held, infix, int, origin, origin_argument, origin_param, own_origin, pack,
     plain, read, structure, traits, type_param, type_read, visible_pack,
 };
 use crate::types::{PayloadAddressSpace, PayloadDtype, PayloadTyArg};
+use crate::{named_types, pop, registered_context};
 
 fn over(ctx: &Context, name: &str, types: &[TypeHandle]) -> TypeHandle {
     applied(
@@ -288,11 +286,7 @@ fn a_field_is_read_at_the_struct_s_arguments() {
         let fields = asked.fields(counter(of, length));
         assert_eq!(fields, Some(vec![of, counted(ctx, length)]));
     }
-    let PayloadTyArg::Val(removed) = PayloadTyArg::constant(ctx, PayloadValue::RemovedArg)
-        .expect("a removed argument is a placeholder")
-    else {
-        panic!("a removed argument is a value");
-    };
+    let removed = nested(ctx, PayloadValue::RemovedArg).expect("a value has a type");
     assert_eq!(asked.fields(counter(int_type, removed)), None);
     assert_eq!(asked.fields(plain(ctx, "Undeclared")), None);
 }
@@ -476,9 +470,9 @@ fn a_row_is_judged_at_the_struct_s_arguments() {
         operand,
         trait_name: passed.to_string(),
     };
-    let flag = |value| PayloadOperand::Value(PayloadValue::Bool(value));
-    let count = |value| PayloadOperand::Value(PayloadValue::Int(value));
-    let open = || Clause::Lt(of(owned_flag()), flag(true));
+    let flag = |ctx: &Context, value| PayloadOperand::Value(ParamKey::boolean(ctx, value));
+    let count = |ctx: &Context, value| PayloadOperand::Value(int(ctx, value));
+    let open = |ctx: &Context| Clause::Lt(of(owned_flag()), flag(ctx, true));
     let key = |ctx: &Context, clause| ConstraintKey::new(ctx, clause);
     let cases: Vec<(Condition<'_>, [bool; 3])> = vec![
         (Box::new(|_| conforms(of(t()))), [true, false, true]),
@@ -487,14 +481,17 @@ fn a_row_is_judged_at_the_struct_s_arguments() {
             [false, true, false],
         ),
         (
-            Box::new(|_| Clause::Eq(of(owned_flag()), flag(true))),
+            Box::new(|ctx| Clause::Eq(of(owned_flag()), flag(ctx, true))),
             [false, true, true],
         ),
         (
-            Box::new(|_| Clause::Ne(of(owned_flag()), flag(true))),
+            Box::new(|ctx| Clause::Ne(of(owned_flag()), flag(ctx, true))),
             [true, false, false],
         ),
-        (Box::new(|_| Clause::Eq(count(2), count(2))), [true; 3]),
+        (
+            Box::new(|ctx| Clause::Eq(count(ctx, 2), count(ctx, 2))),
+            [true; 3],
+        ),
         (
             Box::new(|_| conforms(PayloadOperand::Values(vec![of(pack_types())]))),
             [true, true, false],
@@ -503,15 +500,15 @@ fn a_row_is_judged_at_the_struct_s_arguments() {
             Box::new(|ctx| conforms(PayloadOperand::Type(plain(ctx, "Owned")))),
             [false; 3],
         ),
-        (Box::new(|_| open()), [false; 3]),
-        (Box::new(|ctx| Clause::Not(key(ctx, open()))), [false; 3]),
+        (Box::new(|ctx| open(ctx)), [false; 3]),
+        (Box::new(|ctx| Clause::Not(key(ctx, open(ctx)))), [false; 3]),
         (
-            Box::new(|ctx| Clause::Or(key(ctx, open()), key(ctx, conforms(of(t()))))),
+            Box::new(|ctx| Clause::Or(key(ctx, open(ctx)), key(ctx, conforms(of(t()))))),
             [true, false, true],
         ),
         (
             Box::new(|ctx| {
-                let both = Clause::And(key(ctx, open()), key(ctx, conforms(of(t()))));
+                let both = Clause::And(key(ctx, open(ctx)), key(ctx, conforms(of(t()))));
                 Clause::Not(key(ctx, both))
             }),
             [false, true, false],

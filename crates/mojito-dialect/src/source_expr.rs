@@ -16,11 +16,12 @@ use mojito_ast::lang_items::LangItem;
 use mojito_common::literal::{FloatLiteral, IntLiteral};
 use mojito_common::token::Span;
 
-use crate::display::source;
 use crate::kgen::param::ParamKey;
 use crate::kgen::param::domain::{dtype_value, known, vector};
 use crate::kgen::param::lane::CtLane;
-use crate::kgen::param::value::{PayloadLane, PayloadValue, float_literal, int_literal};
+use crate::kgen::param::value::{
+    PayloadLane, PayloadValue, float_literal, int_literal, spelled_constant,
+};
 use crate::kgen::types::NoneType;
 use crate::library_names::LITERAL_VALUE_MEMBER;
 use crate::lit::types::StructType;
@@ -70,7 +71,7 @@ pub fn type_expr(ctx: &Context, ty: TypeHandle, span: Span) -> Option<Expr> {
                 .iter()
                 .map(|argument| match argument {
                     PayloadTyArg::Ty(ty) => type_operand(ctx, *ty, span),
-                    PayloadTyArg::Val(key) => value_expr(ctx, key.value(ctx)?, span),
+                    PayloadTyArg::Val(key) => value_expr(ctx, *key, span),
                     PayloadTyArg::Origin(_) => Some(named("_", span)),
                 })
                 .collect::<Option<Vec<_>>>()?,
@@ -109,11 +110,11 @@ pub fn type_call_head(
     }
 }
 
-/// The expression whose value is `value`. `None` for one that has no source
+/// The expression whose value is the constant `key`. `None` for one that has no source
 /// spelling: frozen memory, which a backend writes, a type, a trait, a
 /// function, or a collection holding one.
-pub fn value_expr(ctx: &Context, value: &PayloadValue, span: Span) -> Option<Expr> {
-    let held = |key: ParamKey| value_expr(ctx, key.value(ctx)?, span);
+pub fn value_expr(ctx: &Context, key: ParamKey, span: Span) -> Option<Expr> {
+    let held = |key: ParamKey| value_expr(ctx, key, span);
     let each = |values: &[ParamKey]| {
         values
             .iter()
@@ -137,7 +138,7 @@ pub fn value_expr(ctx: &Context, value: &PayloadValue, span: Span) -> Option<Exp
     // A literal's parameter read, `"text".value`, which folds to the value
     // again.
     let literal = |kind: ExprKind| member(expr(kind), LITERAL_VALUE_MEMBER);
-    Some(match value {
+    Some(match key.value(ctx)? {
         PayloadValue::Int(value) => expr(ExprKind::Int(IntLiteral::from(*value))),
         PayloadValue::UInt(value) => expr(ExprKind::Int(IntLiteral::from(*value))),
         PayloadValue::Float(bits) => float(*bits)?,
@@ -163,9 +164,11 @@ pub fn value_expr(ctx: &Context, value: &PayloadValue, span: Span) -> Option<Exp
         PayloadValue::PopIntLiteral(digits) => literal(ExprKind::Int(int_literal(digits).ok()?)),
         PayloadValue::PopFloatLiteral(text) => literal(ExprKind::Float(float_literal(text).ok()?)),
         PayloadValue::Dtype(_) | PayloadValue::MlirAttr(_) => {
-            attribute(&source(ctx, value).to_string())
+            attribute(&spelled_constant(ctx, key))
         }
-        PayloadValue::KgenTarget(_) => attribute(&format!("{} : !kgen.target", source(ctx, value))),
+        PayloadValue::KgenTarget(_) => {
+            attribute(&format!("{} : !kgen.target", spelled_constant(ctx, key)))
+        }
         // An array of any element but `index` is frozen data.
         PayloadValue::PopArray { element, elements }
             if isa::<IndexType>(ctx, *element)
@@ -176,7 +179,7 @@ pub fn value_expr(ctx: &Context, value: &PayloadValue, span: Span) -> Option<Exp
             let count = elements.len();
             attribute(&format!(
                 "{} : !pop.array<{count}, index>",
-                source(ctx, value)
+                spelled_constant(ctx, key)
             ))
         }
         // The construction `SIMD[DType.d, w](l0, l1, ...)`.
@@ -194,7 +197,7 @@ pub fn value_expr(ctx: &Context, value: &PayloadValue, span: Span) -> Option<Exp
             let slots = [dtype_expr(dtype.0, span), width].map(ParamArg::Value);
             call(LangItem::Simd.name(), slots.into(), lanes)
         }
-        PayloadValue::Struct { .. } if let Some(dtype) = dtype_value(ctx, value) => {
+        PayloadValue::Struct { .. } if let Some(dtype) = dtype_value(ctx, key) => {
             dtype_expr(dtype, span)
         }
         // The fieldwise construction.
@@ -306,7 +309,7 @@ mod tests {
     #[test]
     fn a_value_is_the_expression_that_has_it() {
         let ctx = &registered_context();
-        let spelled = |value: &PayloadValue| value_expr(ctx, value, SPAN);
+        let spelled = |value: &PayloadValue| value_expr(ctx, held(ctx, value.clone()), SPAN);
         let text = Expr::new(ExprKind::Str("ab".to_string()), SPAN);
         let dtype = dtype_constant(ctx, Dtype::Float32);
         let dtype = dtype.value(ctx).expect("a constant");

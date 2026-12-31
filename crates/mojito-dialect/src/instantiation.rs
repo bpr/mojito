@@ -575,8 +575,8 @@ impl Replacement for Instantiation<'_> {
     /// A compile-time application over a bound type pack (`Tuple.reverse`'s
     /// reversed element list) is applied to the bound list, which the
     /// elaborator evaluates in the caller's instance.
-    fn value(&self, ctx: &Context, value: &PayloadValue) -> Result<PayloadValue, ParamError> {
-        self.evaluator.rebound_value(ctx, value)
+    fn constant(&self, ctx: &Context, key: ParamKey) -> Result<ParamKey, ParamError> {
+        self.evaluator.rebound_constant(ctx, key)
     }
 
     /// An index into a bound pack's alternatives closes only through the

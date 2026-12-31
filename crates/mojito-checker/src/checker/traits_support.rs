@@ -6,11 +6,10 @@ use super::overload_support::explicit_parameter_names;
 use super::*;
 use mojito_checked::ast_type::{AstType, SignatureTypes, SpelledArgument, SpelledContract};
 use mojito_dialect::kgen::constraint::map_operands;
-use mojito_dialect::kgen::param::ParamKey;
 use mojito_dialect::kgen::param::attrs::ParamDeclRefAttr;
 use mojito_dialect::kgen::param::boolean::mutability_read;
 use mojito_dialect::kgen::param::generator::same_signature as declares_same_signature;
-use mojito_dialect::kgen::param::{PayloadBinder, order, scalar};
+use mojito_dialect::kgen::param::{ParamKey, PayloadBinder, order, scalar};
 use mojito_dialect::kgen::parameter_evaluator::ParameterEvaluator;
 use mojito_dialect::lit::origin::{
     PayloadSeg, binder_origin, cast_to, mut_cast, replace_origins, root_and_path,
@@ -123,8 +122,8 @@ pub(super) fn rebind_generator_result(
 /// compares them, and a value it does not compare (a tuple, a frozen struct)
 /// structurally.
 pub(super) fn ty_args_equal(ctx: &Context, left: &PayloadTyArg, right: &PayloadTyArg) -> bool {
-    (left.as_constant_key(ctx))
-        .zip(right.as_constant_key(ctx))
+    (left.as_constant(ctx))
+        .zip(right.as_constant(ctx))
         .and_then(|(left, right)| scalar::comparison_holds(ctx, InfixOp::Eq, left, right))
         .unwrap_or_else(|| same_argument(ctx, left, right))
 }

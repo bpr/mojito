@@ -36,7 +36,6 @@ use crate::kgen::ops::{ATTR_KEY_FUNCTION_TYPE, FunctionLikeInterface, GeneratorO
 use crate::kgen::param::error::ParamError;
 use crate::kgen::param::generator::declared_type;
 use crate::kgen::param::type_attrs::GetWitnessAttr;
-use crate::kgen::param::value::PayloadValue;
 use crate::kgen::param::{ParamDeclAttr, ParamKey, PayloadBinder};
 use crate::kgen::pog::OptionalType;
 use crate::kgen::types::GeneratorType;
@@ -68,12 +67,8 @@ pub trait Replacement {
     /// A parameter expression.
     fn param(&self, ctx: &Context, key: ParamKey) -> std::result::Result<ParamKey, ParamError>;
 
-    /// A closed constant's value.
-    fn value(
-        &self,
-        ctx: &Context,
-        value: &PayloadValue,
-    ) -> std::result::Result<PayloadValue, ParamError>;
+    /// A closed constant, typed as it was or by its new value alone.
+    fn constant(&self, ctx: &Context, key: ParamKey) -> std::result::Result<ParamKey, ParamError>;
 
     /// A variant op's index, an expression.
     fn variant_index(

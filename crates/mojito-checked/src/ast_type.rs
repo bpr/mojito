@@ -18,7 +18,6 @@ use mojito_ast::lang_items::LangItem;
 use mojito_common::literal::{FloatLiteral, IntLiteral};
 use mojito_dialect::bytecode::{decoded_type, encoded_type};
 use mojito_dialect::display::{PrinterContext, Source};
-use mojito_dialect::instantiation;
 use mojito_dialect::kgen::declared_params::{computed_spread, type_arguments};
 use mojito_dialect::kgen::param::binder::ParamId;
 use mojito_dialect::kgen::param::domain::{self, LiteralKind, is_struct};
@@ -40,16 +39,14 @@ use mojito_dialect::lit::type_decl_info;
 use mojito_dialect::lit::types::{
     MetaType, OriginSetType, RefPackType, RefType, StructType, TraitType,
 };
-use mojito_dialect::mangling;
-use mojito_dialect::mojito::IndexType;
-use mojito_dialect::mojito::{ComptimeListType, InferType, RuntimePackType, VariadicPackType};
-use mojito_dialect::named_types;
+use mojito_dialect::mojito::{
+    ComptimeListType, IndexType, InferType, RuntimePackType, VariadicPackType,
+};
 use mojito_dialect::pop::memory;
 use mojito_dialect::pop::types::{ArraySizeSlot, ArrayType, FloatLiteralType, IntLiteralType};
 use mojito_dialect::reflected_names::unqualified_type_name;
-use mojito_dialect::type_facts;
 use mojito_dialect::types::{PayloadAddressSpace, PayloadDtype, PayloadTyArg, dyn_cast, isa};
-use mojito_dialect::variadic_list;
+use mojito_dialect::{instantiation, mangling, named_types, type_facts, variadic_list};
 use pliron::builtin::types::{IntegerType, Signedness};
 use pliron::context::Context;
 use pliron::r#type::{Type, TypeHandle};
@@ -245,11 +242,11 @@ impl AstType {
         Self(InferType::get(ctx).into())
     }
 
-    /// The type of the numeric literal `value`. `None` for a value that is no
-    /// literal's.
+    /// The type of the numeric literal `value`. `None` for a constant that is no
+    /// literal's, and for an expression.
     #[must_use]
-    pub fn of_literal_value(ctx: &Context, value: &PayloadValue) -> Option<Self> {
-        Some(Self(match value {
+    pub fn of_literal_value(ctx: &Context, value: ParamKey) -> Option<Self> {
+        Some(Self(match value.value(ctx)? {
             PayloadValue::IntLiteral(digits) => named_types::int_literal_of(ctx, digits.clone()),
             PayloadValue::FloatLiteral(text) => named_types::float_literal_of(ctx, text.clone()),
             _ => return None,
@@ -559,7 +556,7 @@ impl AstType {
             .find(|family| names(&applied.symbol, family))?;
         match applied.args.as_slice() {
             [PayloadTyArg::Val(dtype)] => {
-                domain::dtype_value(ctx, dtype.value(ctx)?).map(|dtype| (family, dtype))
+                domain::dtype_value(ctx, *dtype).map(|dtype| (family, dtype))
             }
             _ => None,
         }

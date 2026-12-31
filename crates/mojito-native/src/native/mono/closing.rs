@@ -20,15 +20,14 @@ use super::*;
 use mojito_ast::lang_items::LangItem;
 use mojito_dialect::instantiation::default_literal;
 use mojito_dialect::kgen::declared_params::computed_spread;
-use mojito_dialect::kgen::param::ParamKey;
-use mojito_dialect::kgen::param::PayloadNode;
 use mojito_dialect::kgen::param::boolean::bool_constant;
 use mojito_dialect::kgen::param::conversion::bool_at;
 use mojito_dialect::kgen::param::domain::{BoolDomain, declared_struct, is_struct, literal_slot};
 use mojito_dialect::kgen::param::error::ParamError;
 use mojito_dialect::kgen::param::list::{elements, known_types, type_list};
 use mojito_dialect::kgen::param::type_value::{open_type, resolve};
-use mojito_dialect::kgen::param::value::constant_of;
+use mojito_dialect::kgen::param::value::{constant_of, self_typed};
+use mojito_dialect::kgen::param::{ParamKey, PayloadNode};
 use mojito_dialect::kgen::parameter_evaluator::parameter_references;
 use mojito_dialect::kgen::parameter_replacer::{
     ParameterReplacer, Replaced, Replacing, is_pack_value,
@@ -789,7 +788,7 @@ impl ParameterReplacer for OriginSlots<'_, '_> {
         }
         let value =
             evaluator::evaluate(ctx, key, self.0.bindings).map_err(|error| self.0.fail(error))?;
-        constant_of(ctx, value).map(Some)
+        self_typed(ctx, value).map(Some)
     }
 }
 

@@ -4,6 +4,7 @@
 //! Extracted from `checker.rs`; see `docs/symbol-map.md`.
 
 use super::scopes::ScopeValue;
+use mojito_dialect::display::Held;
 use mojito_dialect::lit::attrs::{LITStructAttr, StructExtractAttr};
 
 #[allow(clippy::wildcard_imports, reason = "page of one split module")]
@@ -26,7 +27,6 @@ use mojito_dialect::kgen::param::domain::{
     value_type,
 };
 use mojito_dialect::kgen::param::generator::{bind_params, generator_constant};
-use mojito_dialect::kgen::param::list;
 use mojito_dialect::kgen::param::order::same;
 use mojito_dialect::kgen::param::struct_value::{
     apply, bool_of_i1, field, i1_of_bool, int_of_index, scalar_from_storage,
@@ -38,10 +38,11 @@ use mojito_dialect::kgen::param::type_value::{
 };
 use mojito_dialect::kgen::param::value::{
     PayloadValueField, constant, constant_of, float_literal, int_literal, is_symbolic, nested,
-    origin_value,
+    nested_key, origin_value,
 };
 use mojito_dialect::kgen::param::{
-    PayloadBinder, PayloadNode, PayloadPackPredicate, PayloadSlot, operator, proposition, scalar,
+    PayloadBinder, PayloadNode, PayloadPackPredicate, PayloadSlot, list, operator, proposition,
+    scalar,
 };
 use mojito_dialect::kgen::parameter_evaluation_context::{
     ParameterEvaluationContext, QueryEvaluationContext,
@@ -96,13 +97,16 @@ pub(super) fn type_parameter_handle(
 /// Whether a module constant folded to `value` is that attribute wherever
 /// a body reads it: a closed parameter argument, a string, an untyped
 /// MLIR attribute, or a target attribute.
-pub(super) fn is_module_constant_attribute(ctx: &Context, value: &PayloadValue) -> bool {
+pub(super) fn is_module_constant_attribute(ctx: &Context, key: ParamKey) -> bool {
+    let Some(value) = key.value(ctx) else {
+        return false;
+    };
     value.is_closed_data(ctx)
         || matches!(
             value,
             PayloadValue::Str(_) | PayloadValue::MlirAttr(_) | PayloadValue::KgenTarget(_)
         )
-        || (matches!(value, PayloadValue::FuncSymbol { .. }) && !is_symbolic(ctx, value, false))
+        || (matches!(value, PayloadValue::FuncSymbol { .. }) && !is_symbolic(ctx, key, false))
 }
 
 /// The truth `Bool(value)` gives a closed compile-time scalar or string:
@@ -263,10 +267,9 @@ impl Checker<'_> {
             let _lifting = self.lifting_position();
             self.compile_dependent_ct_expr(value)
         });
-        folded.ok().filter(|folded| {
-            self.constant(*folded)
-                .is_some_and(|value| is_module_constant_attribute(self.ctx, value))
-        })
+        folded
+            .ok()
+            .filter(|folded| is_module_constant_attribute(self.ctx, *folded))
     }
 
     /// Classify a comptime-member annotation. In Mojo terms, `comptime
@@ -739,9 +742,10 @@ impl Checker<'_> {
         }
         self.check_raw_list_member(member, value, target)?;
         // A symbolic value converts where its instance closes it.
-        let symbolic = match self.constant(value) {
-            Some(constant) => is_symbolic(self.ctx, constant, false),
-            None => as_type(self.ctx, value).is_some(),
+        let symbolic = if value.is_constant(self.ctx) {
+            is_symbolic(self.ctx, value, false)
+        } else {
+            as_type(self.ctx, value).is_some()
         };
         if symbolic {
             return Ok(value);
@@ -967,9 +971,9 @@ impl Checker<'_> {
             found,
             context: "a compile-time value declared with a type".to_string(),
         };
-        if let Some(value) = self.constant(compiled) {
+        if compiled.is_constant(self.ctx) {
             return constant_as(self.ctx, compiled, ty.0)
-                .map_err(|_| mismatch(self.printer().source(value).to_string()));
+                .map_err(|_| mismatch(self.printer().source(Held(compiled)).to_string()));
         }
         // A type body converts through its metatype, which converts to no
         // value type.
@@ -1688,8 +1692,8 @@ impl Checker<'_> {
             return list::lane_count(self.ctx, operand).map_err(param_error);
         }
         let called = || self.called_application(expr);
-        match self.constant(operand) {
-            None => same_type(self.ctx, operand.ty(self.ctx), target.0)
+        if !operand.is_constant(self.ctx) {
+            return same_type(self.ctx, operand.ty(self.ctx), target.0)
                 .then_some(operand)
                 .or_else(called)
                 .ok_or_else(|| {
@@ -1697,16 +1701,16 @@ impl Checker<'_> {
                         "'{name}' conversion of a symbolic '{}' value",
                         self.spelled_kind(operand)
                     ))
-                }),
-            Some(value) => match materialized(self.ctx, operand, target.0) {
-                Some(converted) => self.ct_constant(converted),
-                None => called().ok_or_else(|| {
-                    TypeError::NotComptime(format!(
-                        "'{name}({})' is not a compile-time {name}",
-                        self.printer().source(value)
-                    ))
-                }),
-            },
+                });
+        }
+        match materialized(self.ctx, operand, target.0) {
+            Some(converted) => self.ct_constant(converted),
+            None => called().ok_or_else(|| {
+                TypeError::NotComptime(format!(
+                    "'{name}({})' is not a compile-time {name}",
+                    self.printer().source(Held(operand))
+                ))
+            }),
         }
     }
 
@@ -2129,7 +2133,7 @@ impl Checker<'_> {
             && let Some(index) = (params.params().iter())
                 .position(|param| param.pog.name == name && param.is_value())
             && let Some(bound) = params.source_argument(self.ctx, &arguments, index)
-            && (bound.as_constant_key(self.ctx).is_some()
+            && (bound.as_constant(self.ctx).is_some()
                 || bound.type_list_elements(self.ctx).is_some())
         {
             return Some(bound.clone());
@@ -2795,20 +2799,20 @@ impl Checker<'_> {
                 return Ok(value);
             }
             let shown = ty.display(self.printer());
-            match self.constant(value) {
-                Some(constant) => materialized(self.ctx, value, ty.0)
-                    .ok_or_else(|| TypeError::TypeMismatch {
-                        expected: shown.to_string(),
-                        found: self.printer().source(constant).to_string(),
-                        context: format!("compile-time operand of '{}'", op.symbol()),
-                    })
-                    .and_then(|value| self.ct_constant(value)),
-                None => Err(TypeError::NotComptime(format!(
+            if !value.is_constant(self.ctx) {
+                return Err(TypeError::NotComptime(format!(
                     "compile-time operand of '{}' converting a symbolic '{}' value to '{shown}'",
                     op.symbol(),
                     self.spelled_kind(value)
-                ))),
+                )));
             }
+            materialized(self.ctx, value, ty.0)
+                .ok_or_else(|| TypeError::TypeMismatch {
+                    expected: shown.to_string(),
+                    found: self.printer().source(Held(value)).to_string(),
+                    context: format!("compile-time operand of '{}'", op.symbol()),
+                })
+                .and_then(|value| self.ct_constant(value))
         };
         let condition = self.truth_value(op, left_expr, left)?;
         let take_right = |truth: bool| truth == (op == InfixOp::And);
@@ -5104,7 +5108,7 @@ impl Checker<'_> {
     pub(super) fn holding(&self, value: ParamKey) -> ConstraintKey {
         self.stated(ConstraintPayload::Eq(
             constant_operand(self.ctx, value),
-            PayloadOperand::Value(PayloadValue::Bool(true)),
+            PayloadOperand::Value(ParamKey::boolean(self.ctx, true)),
         ))
     }
 
@@ -5238,11 +5242,9 @@ impl Checker<'_> {
                 if let (PayloadOperand::Value(a), PayloadOperand::Value(b)) = (&left, &right)
                     && [a, b]
                         .iter()
-                        .any(|value| matches!(value, PayloadValue::KgenString(_)))
+                        .any(|key| matches!(key.value(self.ctx), Some(PayloadValue::KgenString(_))))
                 {
-                    let [a, b] = [a, b].map(|value| nested(self.ctx, value.clone()));
-                    a.and_then(|a| scalar::fold_infix(self.ctx, *op, a, b?))
-                        .map_err(param_error)?;
+                    scalar::fold_infix(self.ctx, *op, *a, *b).map_err(param_error)?;
                 }
                 match op {
                     InfixOp::Eq => ConstraintPayload::Eq(left, right),
@@ -6062,7 +6064,7 @@ impl Checker<'_> {
                     PayloadOperand::pack_length(PayloadOperand::Param(pack))
                 }
                 TypeListReceiver::Concrete(types) => {
-                    PayloadOperand::Value(PayloadValue::Int(types.len() as i64))
+                    PayloadOperand::Value(ParamKey::int(self.ctx, types.len() as i64))
                 }
                 TypeListReceiver::Derived(list) => PayloadOperand::Expr(
                     ParamListSizeAttr::get(self.ctx, list).map_err(param_error)?,
@@ -6104,10 +6106,14 @@ impl Checker<'_> {
                 PayloadOperand::Param(self.self_binder(field))
             }
             ExprKind::Int(value) => {
-                PayloadOperand::Value(PayloadValue::IntLiteral(value.to_string()))
+                let literal = PayloadValue::IntLiteral(value.to_string());
+                PayloadOperand::Value(nested(self.ctx, literal).map_err(param_error)?)
             }
-            ExprKind::Bool(value) => PayloadOperand::Value(PayloadValue::Bool(*value)),
-            ExprKind::Str(value) => PayloadOperand::Value(PayloadValue::Str(value.clone())),
+            ExprKind::Bool(value) => PayloadOperand::Value(ParamKey::boolean(self.ctx, *value)),
+            ExprKind::Str(value) => {
+                let text = PayloadValue::Str(value.clone());
+                PayloadOperand::Value(nested(self.ctx, text).map_err(param_error)?)
+            }
             // Arithmetic over value parameters (`n + 1`), an element of a
             // compile-time list (`XS[0]`), through the same builder a
             // dependent type argument uses. A name it cannot type — a
@@ -6733,8 +6739,8 @@ impl Checker<'_> {
         if residual_values(ctx, &left, &right) {
             return operator::infix(ctx, op, self.bound_key(&left)?, self.bound_key(&right)?);
         }
-        let holds = (left.as_constant_key(ctx))
-            .zip(right.as_constant_key(ctx))
+        let holds = (left.as_constant(ctx))
+            .zip(right.as_constant(ctx))
             .is_some_and(|(left, right)| {
                 scalar::comparison_holds(ctx, op, left, right).unwrap_or(false)
             });
@@ -6749,7 +6755,7 @@ impl Checker<'_> {
         let ctx = self.ctx;
         match operand {
             PayloadOperand::Param(binder) => environment.get(binder).cloned(),
-            PayloadOperand::Value(value) => PayloadTyArg::constant(ctx, value.clone()).ok(),
+            PayloadOperand::Value(value) => PayloadTyArg::constant(ctx, *value).ok(),
             // A type over the clause's binders is the type at their
             // arguments (`Scalar[dtype]` at `dtype = DType.int` is `Int`),
             // with its member reads on a now-concrete subject closed
@@ -6762,7 +6768,7 @@ impl Checker<'_> {
                 let types = self
                     .constraint_value(lists.first()?, environment)?
                     .type_list_elements(ctx)?;
-                PayloadTyArg::constant(ctx, PayloadValue::Int(types.len() as i64)).ok()
+                Some(PayloadTyArg::Val(ParamKey::int(ctx, types.len() as i64)))
             }
             PayloadOperand::Values(lists) => self.constraint_value(lists.first()?, environment),
             // Replacement binds the application's values and re-folds; what
@@ -7273,7 +7279,10 @@ impl Checker<'_> {
     /// The type of a type of the trait `argument` binds: the
     /// composition a closed trait value holds, and a plain type otherwise.
     fn trait_argument_type(&self, argument: &PayloadTyArg) -> TypeHandle {
-        match argument.as_constant(self.ctx) {
+        match argument
+            .as_constant(self.ctx)
+            .and_then(|key| key.value(self.ctx))
+        {
             Some(PayloadValue::Trait(set)) => {
                 TraitType::get(self.ctx, self.canonical_trait_set(set)).into()
             }
@@ -7666,11 +7675,13 @@ pub(super) fn read_operand(ctx: &Context, key: ParamKey) -> PayloadOperand {
     }
 }
 
-/// The operand the expression `key` is: a value when it is a constant.
+/// The operand the expression `key` is: a value when it is a constant, typed
+/// by its value alone.
 fn constant_operand(ctx: &Context, key: ParamKey) -> PayloadOperand {
-    match key.value(ctx) {
-        Some(value) => PayloadOperand::Value(value.clone()),
-        None => PayloadOperand::Expr(key),
+    if key.is_constant(ctx) {
+        PayloadOperand::Value(nested_key(ctx, key).unwrap_or(key))
+    } else {
+        PayloadOperand::Expr(key)
     }
 }
 

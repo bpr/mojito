@@ -30,7 +30,7 @@ use crate::kgen::param::domain::{
 use crate::kgen::param::generator::{contract_identity, declared_type, is_closed};
 use crate::kgen::param::list::known_types;
 use crate::kgen::param::type_value::open_type;
-use crate::kgen::param::value::{PayloadValue, constant, nested_type};
+use crate::kgen::param::value::{PayloadValue, constant, nested, nested_type, spelled_constant};
 use crate::kgen::param::{ParamKey, PayloadBinder};
 use crate::kgen::parameter_evaluator::{ParameterEvaluator, parameter_references};
 use crate::kgen::parameter_replacer::{ParameterReplacer, Replaced, Replacing, ScopedBinder};
@@ -51,10 +51,8 @@ pub fn instance_symbol(ctx: &Context, template: &str, arguments: &[PayloadTyArg]
         .map(|argument| match argument {
             PayloadTyArg::Ty(ty) => KeyArg::Ty(*ty),
             PayloadTyArg::Origin(_) => KeyArg::Origin,
-            PayloadTyArg::Val(key) => KeyArg::Value(key.value(ctx).map_or_else(
-                || KeyValue::Residual(*key),
-                |value| KeyValue::Known(value.clone()),
-            )),
+            PayloadTyArg::Val(key) if key.is_constant(ctx) => KeyArg::Value(KeyValue::Known(*key)),
+            PayloadTyArg::Val(key) => KeyArg::Value(KeyValue::Residual(*key)),
         })
         .collect();
     instance_name(&HandleForm(ctx), template, &arguments)
@@ -167,13 +165,15 @@ impl HandleForm<'_> {
             PayloadTyArg::Origin(_) => return KeyArg::Origin,
             PayloadTyArg::Val(key) => *key,
         };
-        let open = || open_type(ctx, key).map(PayloadValue::Type);
+        let open = || open_type(ctx, key).map(|ty| nested_type(ctx, ty));
         let listed = || {
             let types = known_types(ctx, key, None)?;
             let types = types.into_iter().map(|ty| nested_type(ctx, ty));
-            Some(PayloadValue::Tuple(types.collect()))
+            nested(ctx, PayloadValue::Tuple(types.collect())).ok()
         };
-        let known = (key.value(ctx).cloned()).or_else(open).or_else(listed);
+        let known = (key.is_constant(ctx).then_some(key))
+            .or_else(open)
+            .or_else(listed);
         KeyArg::Value(known.map_or(KeyValue::Residual(key), KeyValue::Known))
     }
 
@@ -252,7 +252,7 @@ impl HandleForm<'_> {
 
 impl KeyForm for HandleForm<'_> {
     type Ty = TypeHandle;
-    type Value = PayloadValue;
+    type Value = ParamKey;
     type Expr = ParamKey;
 
     fn node(&self, ty: &TypeHandle) -> KeyNode<Self> {
@@ -311,12 +311,12 @@ impl KeyForm for HandleForm<'_> {
             || erase_origin_arguments(self.0, *receiver) == erase_origin_arguments(self.0, *ty)
     }
 
-    fn value_text(&self, value: &PayloadValue) -> String {
-        source(self.0, value).to_string()
+    fn value_text(&self, value: &ParamKey) -> String {
+        spelled_constant(self.0, *value)
     }
 
-    fn erased_value_text(&self, value: &PayloadValue) -> String {
-        source(self.0, &erased_value(self.0, value)).to_string()
+    fn erased_value_text(&self, value: &ParamKey) -> String {
+        spelled_constant(self.0, erased_value(self.0, *value))
     }
 
     fn expression_text(&self, expression: &ParamKey) -> String {
@@ -447,21 +447,18 @@ fn over_slots(ctx: &Context, contract: &GeneratorType) -> TypeHandle {
     rebound(&packs, &evaluator, contract.body)
 }
 
-/// `value` with the origins of the types it is or lists erased.
-fn erased_value(ctx: &Context, value: &PayloadValue) -> PayloadValue {
-    match value {
-        PayloadValue::Type(ty) => PayloadValue::Type(erase_origins(ctx, *ty)),
-        PayloadValue::Tuple(elements) => PayloadValue::Tuple(
-            elements
-                .iter()
-                .map(|element| match element.value(ctx) {
-                    Some(value) => constant(ctx, element.ty(ctx), erased_value(ctx, value)),
-                    None => *element,
-                })
+/// The constant `key` with the origins of the types it is or lists erased.
+fn erased_value(ctx: &Context, key: ParamKey) -> ParamKey {
+    let erased = match key.value(ctx) {
+        Some(PayloadValue::Type(ty)) => PayloadValue::Type(erase_origins(ctx, *ty)),
+        Some(PayloadValue::Tuple(elements)) => PayloadValue::Tuple(
+            (elements.iter())
+                .map(|element| erased_value(ctx, *element))
                 .collect(),
         ),
-        value => value.clone(),
-    }
+        _ => return key,
+    };
+    constant(ctx, key.ty(ctx), erased)
 }
 
 /// Whether the elaborator answers an operator in `key`.

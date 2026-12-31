@@ -78,10 +78,9 @@ use pliron_llvm::ops::{FuncOp, LoadOp, SelectOp, UndefOp, XorOp};
 
 use mojito_ast::ast::InfixOp;
 use mojito_dialect::hlcf::interfaces::op_name;
-use mojito_dialect::index::PayloadIndexPred;
 use mojito_dialect::index::{
     AddOp as IndexAddOp, AndOp as IndexAndOp, CmpOp as IndexCmpOp, DivSOp as IndexDivSOp,
-    FloorDivSOp as IndexFloorDivSOp, MulOp as IndexMulOp, ShrSOp as IndexShrSOp,
+    FloorDivSOp as IndexFloorDivSOp, MulOp as IndexMulOp, PayloadIndexPred, ShrSOp as IndexShrSOp,
     SubOp as IndexSubOp,
 };
 use mojito_dialect::kgen::constant::{IsRunInComptimeInterpreterOp, ParamConstantOp};
@@ -99,12 +98,11 @@ use mojito_dialect::pop::memory::{
     ArrayGepOp, LoadOp as PopLoadOp, PointerBitcastOp, StackAllocLifetimeEndOp,
     StackAllocLifetimeStartOp, StackAllocationOp, StoreOp as PopStoreOp,
 };
-use mojito_dialect::pop::scalar::PayloadCmpPred;
 use mojito_dialect::pop::scalar::{
     AbsOp, AddOp, CastFromBuiltinOp, CastToBuiltinOp, CeilOp, CmpOp, DTypeFromUi8Op, DTypeToUi8Op,
-    DivOp, FloorDivOp, FloorOp, FmaOp, MaxOp, MinOp, MulOp, NegOp, OffsetOp, PointerToIndexOp,
-    RemOp, RoundOp, SelectOp as PopSelectOp, ShlOp, ShrOp, SimdAndOp, SimdOrOp, SimdXorOp,
-    StringAddressOp, StringSizeOp, SubOp, TruncOp, fastmath,
+    DivOp, FloorDivOp, FloorOp, FmaOp, MaxOp, MinOp, MulOp, NegOp, OffsetOp, PayloadCmpPred,
+    PointerToIndexOp, RemOp, RoundOp, SelectOp as PopSelectOp, ShlOp, ShrOp, SimdAndOp, SimdOrOp,
+    SimdXorOp, StringAddressOp, StringSizeOp, SubOp, TruncOp, fastmath,
 };
 use mojito_dialect::pop::simd::{
     BitcastOp, CastOp, ExtractElementOp, InsertElementOp, ReduceAndOp, ReduceOrOp, ShuffleOp,
@@ -584,7 +582,7 @@ impl Site<'_, '_> {
                 Ok(self.push(ctx, undef))
             }
             (LowerTy::Scalar(scalar), ConstantData::Value(value)) => {
-                let image = materialized(ctx, self.converter, &value, result)
+                let image = materialized(ctx, self.converter, value, result)
                     .map_err(|what| self.refuse(ctx, &what))?;
                 if !image.relocations.is_empty() {
                     return Err(self.refuse(ctx, "whose scalar holds an address"));

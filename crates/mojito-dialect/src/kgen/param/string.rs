@@ -31,11 +31,10 @@ impl StringConcatAttr {
     ///
     /// A constant that is no `!kgen.string`.
     pub fn get(ctx: &Context, lhs: ParamKey, rhs: ParamKey) -> Result<ParamKey, ParamError> {
-        match (lhs.value(ctx), rhs.value(ctx)) {
-            (Some(left), Some(right)) => {
-                constant_of(ctx, PayloadValue::KgenString(fold_concat(left, right)?))
-            }
-            _ => Ok(ParamKey::new(ctx, Self { lhs, rhs })),
+        if lhs.is_constant(ctx) && rhs.is_constant(ctx) {
+            constant_of(ctx, PayloadValue::KgenString(fold_concat(ctx, lhs, rhs)?))
+        } else {
+            Ok(ParamKey::new(ctx, Self { lhs, rhs }))
         }
     }
 }
@@ -48,10 +47,10 @@ impl StringSizeAttr {
     ///
     /// A constant that is no `!kgen.string`, or a string too long for an `Int`.
     pub fn get(ctx: &Context, string: ParamKey) -> Result<ParamKey, ParamError> {
-        let Some(value) = string.value(ctx) else {
+        if !string.is_constant(ctx) {
             return Ok(ParamKey::new(ctx, Self { string }));
-        };
-        let length = i64::try_from(string_text(value, "size")?.len())
+        }
+        let length = i64::try_from(string_text(ctx, string, "size")?.len())
             .map_err(|_| unsupported("'pop.string.size' reads a string too long for an 'Int'"))?;
         typed_constant(ctx, ParamKey::int(ctx, length), index_scalar(ctx))
     }
@@ -72,9 +71,10 @@ pub fn data_to_str(ctx: &Context, left: ParamKey, right: ParamKey) -> Result<Par
 /// is constant, and otherwise the node.
 pub fn string_address(ctx: &Context, string: ParamKey) -> Result<ParamKey, ParamError> {
     let ty = static_pointer(ctx, scalar(ctx, Dtype::UInt8));
-    match string.value(ctx) {
-        Some(value) => static_bytes(ctx, string_text(value, "address")?),
-        None => Ok(node(ctx, ty, ParamOp::StringAddress, vec![string])),
+    if string.is_constant(ctx) {
+        static_bytes(ctx, string_text(ctx, string, "address")?)
+    } else {
+        Ok(node(ctx, ty, ParamOp::StringAddress, vec![string]))
     }
 }
 
@@ -100,9 +100,9 @@ pub fn fold_data_to_str(
 }
 
 /// The text of the constant `value`, whose `read` is asked.
-fn string_text<'v>(value: &'v PayloadValue, read: &str) -> Result<&'v str, ParamError> {
-    match value {
-        PayloadValue::KgenString(text) => Ok(text),
+fn string_text<'c>(ctx: &'c Context, value: ParamKey, read: &str) -> Result<&'c str, ParamError> {
+    match value.value(ctx) {
+        Some(PayloadValue::KgenString(text)) => Ok(text),
         _ => Err(unsupported(&format!(
             "'pop.string.{read}' expects a compile-time '{KGEN_STRING_TYPE_SPELLING}'"
         ))),
@@ -120,9 +120,9 @@ fn static_bytes(ctx: &Context, text: &str) -> Result<ParamKey, ParamError> {
     constant_of(ctx, PayloadValue::Pointer { memory, offset: 0 })
 }
 
-fn fold_concat(left: &PayloadValue, right: &PayloadValue) -> Result<String, ParamError> {
-    match (left, right) {
-        (PayloadValue::KgenString(left), PayloadValue::KgenString(right)) => {
+fn fold_concat(ctx: &Context, left: ParamKey, right: ParamKey) -> Result<String, ParamError> {
+    match (left.value(ctx), right.value(ctx)) {
+        (Some(PayloadValue::KgenString(left)), Some(PayloadValue::KgenString(right))) => {
             Ok(format!("{left}{right}"))
         }
         _ => Err(unsupported(

@@ -199,7 +199,7 @@ pub fn fastmath_attr(ctx: &Context, fastmath: Option<&Constant>) -> FastmathFlag
     use mojito_dialect::mlir::FastMathFlags as Flags;
     use pliron_llvm::attributes::FastmathFlags as Llvm;
     let set = fastmath
-        .and_then(|flags| match flags.closed(ctx)? {
+        .and_then(|flags| match flags.closed(ctx)?.value(ctx)? {
             PayloadValue::MlirAttr(attribute) => Flags::parse(attribute),
             _ => None,
         })

@@ -30,7 +30,7 @@ use super::param::param_op::ParamOp;
 use super::param::struct_value::struct_value;
 use super::param::type_attrs::{GetWitnessAttr, TypeConformsToTraitAttr};
 use super::param::type_value::{ReflectionQuery, reflection_of, type_shape};
-use super::param::value::{PayloadValue, constant_of, is_symbolic, self_typed};
+use super::param::value::{PayloadValue, is_symbolic, self_typed};
 use super::param::{ParamKey, list};
 use super::parameter_replacer::Replaced;
 use super::types::{ParamType, ParamTypeBody};
@@ -130,11 +130,11 @@ pub type ReflectionAnswer<'q> = &'q dyn Fn(ParamKey, &ReflectionQuery) -> Replac
 
 /// The answer for an unevaluated application: its function, and its
 /// arguments.
-pub type ApplicationAnswer<'q> = &'q dyn Fn(&str, &[ParamKey]) -> Replaced<PayloadValue>;
+pub type ApplicationAnswer<'q> = &'q dyn Fn(&str, &[ParamKey]) -> Replaced<ParamKey>;
 
 /// The answer for a question about the target: its operator (`current_target`,
 /// `get_sizeof`, or `get_alignof`), and its operands.
-pub type TargetAnswer<'q> = &'q dyn Fn(ParamOp, &[ParamKey]) -> Replaced<PayloadValue>;
+pub type TargetAnswer<'q> = &'q dyn Fn(ParamOp, &[ParamKey]) -> Replaced<ParamKey>;
 
 /// The answer for a type's member read.
 pub type MemberAnswer<'q> = &'q dyn Fn(&GetWitnessAttr) -> Replaced<ParamKey>;
@@ -161,7 +161,7 @@ pub struct QueryEvaluationContext<'q> {
 impl ParameterEvaluationContext for QueryEvaluationContext<'_> {
     fn evaluate_context_specific(&self, ctx: &Context, key: ParamKey) -> Replaced<ParamKey> {
         let constant =
-            |value: Option<PayloadValue>| value.map(|value| constant_of(ctx, value)).transpose();
+            |answer: Option<ParamKey>| answer.map(|answer| self_typed(ctx, answer)).transpose();
         let holds = || {
             let holds = self.proposition.and_then(|answer| answer(key))?;
             Some(bool_constant(ctx, BoolDomain::Bool, holds))
@@ -216,10 +216,10 @@ impl ParameterEvaluationContext for QueryEvaluationContext<'_> {
 /// parameter (a generic struct's own `Self.T`), which no constant holds: that
 /// is the type itself, or the list of them.
 fn reflected(ctx: &Context, ty: TypeHandle, value: ParamKey) -> ParamKey {
-    if let Some(value) = value.value(ctx)
+    if let Some(held) = value.value(ctx)
         && is_symbolic(ctx, value, true)
     {
-        match value {
+        match held {
             PayloadValue::Type(field) => return type_shape(ctx, *field, ty),
             PayloadValue::Tuple(fields) => {
                 let fields: Option<Vec<_>> = (fields.iter())

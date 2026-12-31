@@ -10,7 +10,7 @@ use mojito_symbol::symbol_ref::SymbolRef;
 
 use crate::kgen::param::ParamKey;
 use crate::kgen::param::domain::holds_value;
-use crate::kgen::param::value::{PayloadValue, type_of};
+use crate::kgen::param::value::{PayloadValue, nested, nested_key};
 use crate::kgen::types::StructType;
 use crate::mojito::{ComptimeListType, RuntimePackType, VariadicPackType};
 use crate::type_facts::tuple_elements;
@@ -85,7 +85,7 @@ pub enum Const {
     Param(ParamKey),
     /// A closed typed value read as a runtime value: upstream's
     /// `kgen.param.constant` over a constant attribute.
-    Value(PayloadValue),
+    Value(ParamKey),
 }
 
 impl Const {
@@ -98,14 +98,16 @@ impl Const {
         let ty = match self {
             Self::Function(_) | Self::FunctionInstance { .. } => return function_ty,
             Self::Param(key) => Some(key.ty(ctx)),
-            closed => closed.closed().and_then(|value| type_of(ctx, &value).ok()),
+            Self::Value(key) => nested_key(ctx, *key).map(|key| key.ty(ctx)),
+            closed => closed.closed(ctx).map(|key| key.ty(ctx)),
         };
         ty.filter(|ty| holds_value(ctx, *ty))
     }
 
-    /// The value a closed constant is; `None` for a parameter expression.
-    pub fn closed(&self) -> Option<PayloadValue> {
-        Some(match self {
+    /// The typed constant a closed one is, one a body writes typed by its value
+    /// alone; `None` for a parameter expression.
+    pub fn closed(&self, ctx: &Context) -> Option<ParamKey> {
+        let value = match self {
             Self::Int(value) => PayloadValue::Int(*value),
             Self::Float(value) => PayloadValue::Float(value.to_bits()),
             Self::IntLiteral(value) => PayloadValue::IntLiteral(value.to_string()),
@@ -125,9 +127,10 @@ impl Const {
                 arguments: arguments.clone(),
             },
             Self::None => PayloadValue::None,
-            Self::Value(value) => value.clone(),
+            Self::Value(key) => return Some(*key),
             Self::Param(_) => return None,
-        })
+        };
+        nested(ctx, value).ok()
     }
 }
 

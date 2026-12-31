@@ -20,7 +20,6 @@ use pliron::builtin::types::{IntegerType, Signedness};
 use pliron::common_traits::Verify;
 use pliron::context::{Context, Ptr};
 use pliron::derive::{op_interface_impl, pliron_op};
-use pliron::input_err_noloc;
 use pliron::op::Op;
 use pliron::operation::Operation;
 use pliron::opts::dce::SideEffects;
@@ -29,7 +28,7 @@ use pliron::result::Result;
 use pliron::r#type::{TypeHandle, Typed};
 use pliron::utils::apint::APInt;
 use pliron::value::Value;
-use pliron::verify_err;
+use pliron::{input_err_noloc, verify_err};
 
 use mojito_ast::ast::Dtype;
 use mojito_ast::lang_items::LangItem;
@@ -42,7 +41,7 @@ use crate::hlcf::ops::new_op;
 use crate::kgen::constant::{Constant, ConstantAttr, constant_of, replace_constant};
 use crate::kgen::param::ParamKey;
 use crate::kgen::param::domain::{int_literal_slot, is_struct, known, spelled_type, vector};
-use crate::kgen::param::value::PayloadValue;
+use crate::kgen::param::value::{PayloadValue, ScalarValue};
 use crate::kgen::types::{NoneType, StringType, StructType};
 use crate::kgen::utils::is_parametric;
 use crate::lit::types as lit;
@@ -247,9 +246,9 @@ impl CallLlvmIntrinsicOp {
         let flag = has_side_effect
             .form
             .is_some()
-            .then(|| has_side_effect.closed(ctx))
+            .then(|| has_side_effect.closed(ctx)?.as_scalar(ctx))
             .flatten();
-        let Some(PayloadValue::Bool(flag)) = flag else {
+        let Some(ScalarValue::Bool(flag)) = flag else {
             replace_constant(
                 ctx,
                 operation,
@@ -261,7 +260,7 @@ impl CallLlvmIntrinsicOp {
         };
         let flag = IntegerAttr::new(
             i1,
-            APInt::from_u64(u64::from(*flag), std::num::NonZero::<usize>::MIN),
+            APInt::from_u64(u64::from(flag), std::num::NonZero::<usize>::MIN),
         );
         let attributes = &mut operation.deref_mut(ctx).attributes;
         attributes.0.remove(&ATTR_KEY_MOJITO_HAS_SIDE_EFFECTS_FORM);
@@ -289,8 +288,8 @@ impl CallLlvmIntrinsicOp {
                 &ATTR_KEY_HAS_SIDE_EFFECTS,
                 &ATTR_KEY_MOJITO_HAS_SIDE_EFFECTS_FORM,
             )?;
-            match constant.closed(ctx)? {
-                PayloadValue::Bool(flag) => Some(*flag),
+            match constant.closed(ctx)?.as_scalar(ctx)? {
+                ScalarValue::Bool(flag) => Some(flag),
                 _ => None,
             }
         })

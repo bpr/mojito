@@ -51,8 +51,7 @@ use crate::consumes::{
     ConsumeJudge, DestroyLowering, destroy_lowering, destroy_witness, untracked_reference_ty,
 };
 use crate::export::ordered_ops;
-use crate::fold::FoldAdaptor;
-use crate::fold::defined_by;
+use crate::fold::{FoldAdaptor, defined_by};
 use crate::import::import_pop_binary;
 use crate::kgen::aggregate::{StructConcatOp, StructCreateOp};
 use crate::kgen::call::{CallOp, CallParamOp};
@@ -60,7 +59,7 @@ use crate::kgen::constant::{ParamConstantOp, bool_scalar};
 use crate::kgen::module::KgenModule;
 use crate::kgen::ops::{FuncOp, GeneratorOp};
 use crate::kgen::param::ParamKey;
-use crate::kgen::param::value::PayloadValue;
+use crate::kgen::param::value::{PayloadValue, ScalarValue};
 use crate::library_names::MLIR_VALUE_FIELD;
 use crate::lit::ownership::{MarkDestroyedOp, MarkInitializedOp, OwnershipUseOp};
 use crate::lit::pack::{RefPackConcatOp, RefPackCreateOp};
@@ -498,8 +497,8 @@ pub(crate) fn erase_dead_steps(ctx: &mut Context, mut values: Vec<Value>) {
 /// consuming load lowers at.
 fn is_zero_index(ctx: &Context, index: Value) -> bool {
     defined_by::<ParamConstantOp>(ctx, index)
-        .and_then(|constant| constant.constant(ctx))
-        .is_some_and(|constant| matches!(constant.closed(ctx), Some(PayloadValue::Int(0))))
+        .and_then(|constant| constant.constant(ctx)?.closed(ctx)?.as_scalar(ctx))
+        == Some(ScalarValue::Int(0))
 }
 
 /// The `kgen.call_param` of `Deinitable.__deinit__`'s witness at `element` on

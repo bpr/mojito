@@ -50,7 +50,7 @@ use crate::kgen::constant::ParamConstantOp;
 use crate::kgen::module::KgenModule;
 use crate::kgen::param::ParamKey;
 use crate::kgen::param::order::same_lowered;
-use crate::kgen::param::value::PayloadValue;
+use crate::kgen::param::value::{PayloadValue, ScalarValue};
 use crate::kgen::pog::{OptionalNumber, OptionalType};
 use crate::kgen::types::{NoneType, PointerType};
 use crate::kgen::utils::is_parametric;
@@ -217,7 +217,7 @@ pub fn is_destroy_index(ctx: &Context, op: Ptr<Operation>) -> bool {
     else {
         return false;
     };
-    matches!(constant.closed(ctx), Some(PayloadValue::Int(0)))
+    constant.closed(ctx).and_then(|key| key.as_scalar(ctx)) == Some(ScalarValue::Int(0))
         && !is_parametric(ctx, witness.subject(ctx))
 }
 

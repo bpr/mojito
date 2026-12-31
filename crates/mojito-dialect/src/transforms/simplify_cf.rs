@@ -33,6 +33,7 @@
 //! inliner before elaboration leaves: upstream's inliners fold each
 //! single-exit scope `inlineRegion` reports (`foldTrivialLoop`).
 
+use crate::kgen::param::ParamKey;
 use pliron::basic_block::BasicBlock;
 use pliron::context::{Context, Ptr};
 use pliron::linked_list::ContainsLinkedList;
@@ -53,7 +54,6 @@ use crate::hlcf::ops::{
     BreakOp, ContinueOp, INLINED_CF_SCOPE, IfOp, LoopOp, ReturnOp, UnreachableOp, label,
 };
 use crate::kgen::constant::ParamConstantOp;
-use crate::kgen::param::value::PayloadValue;
 use crate::lit::ops::{ELSE_REGION, ErrorReturnOp, TRY_REGION, TryOp, TryRaiseOp, TryYieldOp};
 use crate::rewriter::{
     PatternRewriter, arguments, erase_ops_after, forget_removed_slots, nested_ops, operands,
@@ -336,7 +336,7 @@ impl Implication<'_, '_> {
         }
         let Some(constant) =
             self.rewriter
-                .constant_before(ctx, op, PayloadValue::Bool(value), cond)
+                .constant_before(ctx, op, ParamKey::boolean(ctx, value), cond)
         else {
             return;
         };

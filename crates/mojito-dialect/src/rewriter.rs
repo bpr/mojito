@@ -31,7 +31,6 @@ use crate::import::register_name;
 use crate::kgen::aggregate::StructCreateOp;
 use crate::kgen::constant::Constant;
 use crate::kgen::param::ParamKey;
-use crate::kgen::param::value::PayloadValue;
 use crate::lit::ops::{ELSE_REGION, FIRST_HANDLER_REGION, TryOp};
 use crate::location::{
     is_placed, value_location, with_unknown_span, with_unknown_span_at, without_arguments,
@@ -133,11 +132,11 @@ impl<'a> PatternRewriter<'a> {
         &mut self,
         ctx: &mut Context,
         op: Ptr<Operation>,
-        value: PayloadValue,
+        value: ParamKey,
         like: Value,
     ) -> Option<Value> {
         let location = self.location(ctx, op, vec![self.fresh_span(ctx, like)]);
-        let constant = ParamKey::constant(ctx, like.get_type(ctx), value);
+        let constant = value.retyped(ctx, like.get_type(ctx));
         let constant = materialize_constant(ctx, constant.into(), &mut |ctx, made| {
             made.deref_mut(ctx).set_loc(location.clone());
             made.insert_before(ctx, op);

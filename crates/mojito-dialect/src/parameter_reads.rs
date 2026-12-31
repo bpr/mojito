@@ -1049,8 +1049,8 @@ impl ParameterReplacer for Reader<'_, '_, '_> {
         match key.node(ctx) {
             None if let Some(binder) = key.decl_ref(ctx) => self.note(&binder.owner, binder.slot),
             None if key.isa::<HoleAttr>(ctx) => self.census.found.borrow_mut().reads_all = true,
-            Some(PayloadNode::Constant(value)) => {
-                walk.value(value)?;
+            Some(PayloadNode::Constant(_)) => {
+                walk.constant(key)?;
             }
             None if let Some(ty) = open_type(ctx, key) => {
                 walk.ty(ty)?;
@@ -1078,21 +1078,21 @@ impl ParameterReplacer for Reader<'_, '_, '_> {
         Ok(Some(key))
     }
 
-    fn try_replace_value(
+    fn try_replace_constant(
         &self,
         walk: &mut Replacing<'_, Self>,
-        value: &PayloadValue,
-    ) -> Replaced<PayloadValue> {
-        match value {
-            PayloadValue::FuncSymbol { symbol, arguments } => {
+        key: ParamKey,
+    ) -> Replaced<ParamKey> {
+        match key.value(walk.context()) {
+            Some(PayloadValue::FuncSymbol { symbol, arguments }) => {
                 self.census.refer(symbol)?;
                 self.arguments(arguments, |_| self.reading)?;
-                return Ok(Some(value.clone()));
+                return Ok(Some(key));
             }
-            PayloadValue::Struct { name, .. } => self.census.refer(name)?,
+            Some(PayloadValue::Struct { name, .. }) => self.census.refer(name)?,
             // The walk of a generator's parts enters its signature, not its
             // type, which declares its binders.
-            PayloadValue::Generator { ty, .. } => {
+            Some(PayloadValue::Generator { ty, .. }) => {
                 walk.ty(*ty)?;
             }
             _ => {}

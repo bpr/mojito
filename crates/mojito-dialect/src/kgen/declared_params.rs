@@ -8,6 +8,7 @@
 //!
 //! Every phase asks each of these here.
 
+use crate::kgen::param::value::nested;
 use std::borrow::Cow;
 use std::collections::HashSet;
 
@@ -21,7 +22,7 @@ use mojito_ast::lang_items::LangItem;
 use super::param::boolean::read_binder;
 use super::param::domain::{is_function, value_type};
 use super::param::list::{known_types, type_list};
-use super::param::value::{PayloadValue, constant, elaborated_constant, is_symbolic, origin_value};
+use super::param::value::{PayloadValue, constant, is_symbolic, origin_value};
 use super::param::{ParamKey, PayloadBinder};
 use super::parameter_evaluator::{
     ParameterEvaluator, parameter_references, spread_list, type_pack_type,
@@ -927,18 +928,19 @@ impl DeclaredParam<'_> {
     /// The value a pack's visible parameter always has: the field-less
     /// `ParameterList` or `TypeList` whose type carries the list. `None` for
     /// any other parameter.
-    pub fn pack_value(&self, ctx: &Context) -> Option<PayloadValue> {
+    pub fn pack_value(&self, ctx: &Context) -> Option<ParamKey> {
         self.pack_list(ctx)?;
         let list = dyn_cast::<StructType>(ctx, self.input)?;
-        Some(PayloadValue::Struct {
+        let value = PayloadValue::Struct {
             name: list.symbol.clone(),
             fields: Vec::new(),
-        })
+        };
+        nested(ctx, value).ok()
     }
 
     /// [`Self::pack_value`] as the argument that holds it.
     pub fn pack_argument(&self, ctx: &Context) -> Option<PayloadTyArg> {
-        elaborated_constant(ctx, self.pack_value(ctx)?).map(PayloadTyArg::Val)
+        self.pack_value(ctx).map(PayloadTyArg::Val)
     }
 
     /// The value a type pack's visible parameter holds, its `TypeList`.
@@ -1218,7 +1220,7 @@ pub fn holds_place(ctx: &Context, key: ParamKey) -> bool {
     match key.value(ctx) {
         None | Some(PayloadValue::Type(_)) => false,
         Some(PayloadValue::RemovedArg) => true,
-        Some(value) => is_symbolic(ctx, value, false),
+        Some(_) => is_symbolic(ctx, key, false),
     }
 }
 

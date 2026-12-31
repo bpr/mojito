@@ -7,12 +7,11 @@ use crate::kgen::param_list::Parameter;
 use crate::kgen::pog::{ConstraintPayload, PassingKind, PayloadOperand};
 use crate::lit::origin::{binder_origin, static_at};
 use crate::lit::types::{OriginMutSlot, OriginType};
-use crate::named_types;
-use crate::registered_context;
 use crate::samples::{
     applied, binder, function, held, int, list, list_type, origin, origin_argument, origin_param,
     pack, read, type_param, type_read, visible_pack,
 };
+use crate::{named_types, registered_context};
 
 fn id(slot: usize) -> ParamId {
     ParamId::new("S", slot)
@@ -356,7 +355,11 @@ fn a_list_answers_its_views() {
             assert_eq!(param.is_pack_list(), pack.is_some() && at == 0, "{name}");
             let value = pack.filter(|(visible, _)| *visible == at);
             let value = value.map(|(_, item)| visible(item));
-            assert_eq!(param.pack_value(ctx), value, "{name}");
+            assert_eq!(
+                param.pack_value(ctx),
+                value.map(|value| held(ctx, value)),
+                "{name}"
+            );
             let list_pack = declared.list_pack(ctx, param).map(place);
             let expected = pack.filter(|_| at == 0).map(|(visible, _)| visible);
             assert_eq!(list_pack, expected, "{name}");

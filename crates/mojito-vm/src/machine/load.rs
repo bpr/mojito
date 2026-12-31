@@ -20,9 +20,9 @@ use mojito_dialect::call_contract::{CalleeResults, CalleeSignature};
 use mojito_dialect::display::source;
 use mojito_dialect::kgen::aggregate::value_elements;
 use mojito_dialect::kgen::constant::{Constant, ConstantAttr};
+use mojito_dialect::kgen::param::ParamKey;
 use mojito_dialect::kgen::param::domain::{declared_struct, is_string, is_struct};
 use mojito_dialect::kgen::param::order::same_lowered;
-use mojito_dialect::kgen::param::value::PayloadValue;
 use mojito_dialect::kgen::types::{NeverType, PointerType, StructType, VariantType};
 use mojito_dialect::kgen::utils::is_elaborated_parametric;
 use mojito_dialect::layout::{Layout, LayoutCx, LayoutError};
@@ -397,7 +397,7 @@ pub(super) enum Op {
     /// A constant of a type with no native layout, held in the frame's
     /// attribute table, as upstream's interpreter holds an attribute: legal
     /// only under compile-time evaluation.
-    Attribute { dest: Reg, value: Box<PayloadValue> },
+    Attribute { dest: Reg, value: ParamKey },
     /// A constant's bytes, encoded when loaded.
     Const { dest: Slot, bytes: Box<[u8]> },
     /// A constant the materializer imaged when loaded: its bytes with
@@ -1047,10 +1047,7 @@ impl Loader<'_> {
         if let Some(value) = value
             && loaded.attributes[dest.0 as usize]
         {
-            return Ok(Op::Attribute {
-                dest,
-                value: Box::new(value.clone()),
-            });
+            return Ok(Op::Attribute { dest, value });
         }
         let slot = self.slot(dest, loaded)?;
         if slot.size == 0 {
@@ -1085,9 +1082,8 @@ impl Loader<'_> {
         loaded: &LoadedFunction,
     ) -> Result<Op, String> {
         let point = point.payload(self.ctx);
-        let value = point.value(self.ctx).ok_or("a source location no value")?;
         Ok(Op::Materialize {
-            image: Box::new(self.materialized(value, dest)?),
+            image: Box::new(self.materialized(point, dest)?),
             dest: self.slot(dest, loaded)?,
         })
     }
@@ -1105,7 +1101,7 @@ impl Loader<'_> {
             .and_then(|ty| crate::crossing::literal_value(self.ctx, ty))
             .ok_or_else(|| format!(" of {}", self.described(value)))?;
         Ok(Op::Materialize {
-            image: Box::new(self.materialized(&literal, dest)?),
+            image: Box::new(self.materialized(literal, dest)?),
             dest: self.slot(dest, loaded)?,
         })
     }
@@ -2190,8 +2186,8 @@ impl Loader<'_> {
         Ok((layout.offsets[position], types[position]))
     }
 
-    /// The image of `value` in `dest`, a register with a layout.
-    fn materialized(&self, value: &PayloadValue, dest: Reg) -> Result<Image, String> {
+    /// The image of the constant `value` in `dest`, a register with a layout.
+    fn materialized(&self, value: ParamKey, dest: Reg) -> Result<Image, String> {
         let ty = self
             .reg_type(dest)
             .ok_or_else(|| format!(" into {}", self.described(dest)))?;

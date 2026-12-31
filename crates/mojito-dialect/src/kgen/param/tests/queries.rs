@@ -230,8 +230,8 @@ fn applications_are_answered() {
     let keys = asked(ctx);
     let ctx = &*ctx;
     let context = QueryEvaluationContext {
-        application: Some(&|_, _| Ok(Some(PayloadValue::Int(5)))),
-        target: Some(&|_, _| Ok(Some(PayloadValue::Int(5)))),
+        application: Some(&|_, _| Ok(Some(int(ctx, 5)))),
+        target: Some(&|_, _| Ok(Some(int(ctx, 5)))),
         ..QueryEvaluationContext::default()
     };
     let text = answers(ctx, &keys, |key| answered(ctx, key, Some(&context)));
