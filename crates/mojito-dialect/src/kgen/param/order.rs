@@ -16,8 +16,8 @@ use pliron::r#type::TypeHandle;
 use mojito_common::literal::{FloatLiteral, IntLiteral};
 use mojito_symbol::symbol::struct_template;
 
-use super::value::{LiteralValue, PayloadCell, PayloadMemory, PayloadValue, int_literal};
-use super::{ParamKey, PayloadBinder, PayloadNode, PayloadPackPredicate};
+use super::value::{LiteralValue, int_literal};
+use super::{ParamKey, PayloadBinder, PayloadPackPredicate};
 use crate::kgen::param::attrs::UnknownAttr;
 use crate::kgen::pog::{
     CallableDefaultKey, CallableDefaultPayload, ConstraintKey, ConstraintOwner, ConstraintPayload,
@@ -148,20 +148,6 @@ pub fn ordered(ctx: &Context, left: ParamKey, right: ParamKey) -> (ParamKey, Par
         (right, left)
     } else {
         (left, right)
-    }
-}
-
-/// The place of `node`'s kind in the canonical order.
-pub const fn node_rank(node: &PayloadNode) -> u8 {
-    match node {
-        PayloadNode::Constant(_) => 0,
-    }
-}
-
-/// What tells `node` from another of its kind.
-pub fn node_terms(ctx: &Context, node: &PayloadNode) -> Vec<Term> {
-    match node {
-        PayloadNode::Constant(value) => vec![value_term(ctx, value)],
     }
 }
 
@@ -338,12 +324,12 @@ pub fn number(value: impl Into<i128>) -> Term {
 }
 
 /// `values`, each read by `term`, as one list.
-pub(super) fn list<T>(values: impl IntoIterator<Item = T>, term: impl FnMut(T) -> Term) -> Term {
+pub(crate) fn list<T>(values: impl IntoIterator<Item = T>, term: impl FnMut(T) -> Term) -> Term {
     Term::List(values.into_iter().map(term).collect())
 }
 
 /// An optional part, an absent one first.
-fn optional(value: Option<Term>) -> Term {
+pub(crate) fn optional(value: Option<Term>) -> Term {
     Term::List(value.into_iter().collect())
 }
 
@@ -374,7 +360,7 @@ fn types(handles: &[TypeHandle]) -> Term {
     list(handles, |handle| ty(*handle))
 }
 
-fn names(names: &[String]) -> Term {
+pub(crate) fn names(names: &[String]) -> Term {
     list(names, |name| text(name))
 }
 
@@ -398,7 +384,7 @@ pub(super) fn digits_term(digits: &str) -> Term {
 }
 
 /// What tells the constant `key` from another, its type aside.
-fn held_term(ctx: &Context, key: ParamKey) -> Term {
+pub(crate) fn held_term(ctx: &Context, key: ParamKey) -> Term {
     let expression = key.expression(ctx);
     match expression.terms(ctx).as_slice() {
         [term] if expression.is_constant(ctx) => term.clone(),
@@ -432,36 +418,7 @@ pub(crate) fn types_term(ctx: &Context, handle: TypeHandle) -> Term {
     held.map_or_else(|| ty(handle), |held| types(&held.0))
 }
 
-pub(crate) fn value_term(ctx: &Context, value: &PayloadValue) -> Term {
-    let nested = |key| held_term(ctx, key);
-    match value {
-        PayloadValue::Pointer { memory, offset } => form(
-            14,
-            [
-                optional(match memory {
-                    PayloadMemory::Dangling => None,
-                    PayloadMemory::Slots(cells) => Some(list(cells, |cell| {
-                        optional(match cell {
-                            PayloadCell::Written(value) => Some(nested(*value)),
-                            PayloadCell::Empty => None,
-                        })
-                    })),
-                }),
-                number(*offset),
-            ],
-        ),
-        PayloadValue::StoreToMem(referent) => form(15, [nested(*referent)]),
-        PayloadValue::Type(handle) => form(16, [ty(*handle)]),
-        PayloadValue::Trait(traits) => form(17, [names(traits)]),
-        PayloadValue::Generator { ty: held, body } => form(24, [param(*body), ty(*held)]),
-        PayloadValue::FuncSymbol { symbol, arguments } => {
-            form(25, symbol_parts(ctx, symbol, arguments))
-        }
-        PayloadValue::RemovedArg => form(26, []),
-    }
-}
-
-fn symbol_parts(ctx: &Context, symbol: &str, arguments: &[PayloadTyArg]) -> [Term; 2] {
+pub(crate) fn symbol_parts(ctx: &Context, symbol: &str, arguments: &[PayloadTyArg]) -> [Term; 2] {
     [text(symbol), arguments_term(ctx, arguments)]
 }
 
@@ -757,7 +714,7 @@ fn func_term(ctx: &Context, name: &str, func: &kgen::FuncType) -> Term {
 }
 
 /// A generator's declarations, each with the constraints stated on it.
-fn decls_term(ctx: &Context, generator: &kgen::GeneratorType) -> Term {
+pub(crate) fn decls_term(ctx: &Context, generator: &kgen::GeneratorType) -> Term {
     let decls = generator
         .inputs
         .iter()

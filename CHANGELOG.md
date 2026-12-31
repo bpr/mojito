@@ -14,6 +14,20 @@ to evolve under the `0.x` compatibility rules.
   (R3287). No behavior changes yet. The three slices R751 asked for are R3593
   to R3595.
 
+- A type, a trait, a generator, a function, a pointer, a stored reference, and a removed
+  argument are each a constant attribute of a class of their own (R3795), under
+  upstream's names: `kgen.type`, `kgen.gen`, `kgen.func_symbol`, `interp.memref`,
+  `interp.pointer`, `interp.store_to_mem`, and `interp.uninitmem`. A closed type and an
+  open one are one class, and so are a constant function and a call's callee. The
+  verifier refuses a function's symbol at a type that is no function's. No program's
+  output changes.
+
+  In the library, `PayloadValue`, `PayloadMemory`, `PayloadNode`, `ParamPayload`, and
+  `ParamNodeAttr` are gone, with `ParamKey::{constant, node, value}`,
+  `ParameterReplacer::try_replace_constant`, and `Replacement::constant`.
+  `FuncSymbolAttr` moves from `kgen::call` to `kgen::param::callable`, beside
+  `GeneratorAttr`. The artifact format is 35.0 and the package format is 417.
+
 - A frozen pointer, a stored reference, a function's symbol, and a removed argument each
   carry their type (R3073), as upstream's constants do, where each was typed by the
   placeholder `mojito.infer`. The verifier refuses such a constant at a type of another

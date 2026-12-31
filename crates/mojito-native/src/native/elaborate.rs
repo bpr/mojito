@@ -199,8 +199,8 @@ use mojito_dialect::hlcf::ops::{
 use mojito_dialect::import::{GeneratorModule, STD_PACKAGE, repick_pointer_conversion};
 use mojito_dialect::kgen::aggregate::StructExtractOp;
 use mojito_dialect::kgen::call::{
-    ATTR_KEY_CALLEE, CallIndirectOp, CallOp, CallOpInterface, CallParamOp, FuncSymbolAttr,
-    RaiseEdgeInterface, verify_recorded_members, verify_symbol_uses,
+    ATTR_KEY_CALLEE, CallIndirectOp, CallOp, CallOpInterface, CallParamOp, RaiseEdgeInterface,
+    verify_recorded_members, verify_symbol_uses,
 };
 use mojito_dialect::kgen::comptime::ParamAssertOp;
 use mojito_dialect::kgen::conformance::ATTR_KEY_VALUE;
@@ -213,6 +213,7 @@ use mojito_dialect::kgen::ops::{
     ExternGeneratorOp, FuncOp, GeneratorOp, Signature, concrete_signature, function_type,
 };
 use mojito_dialect::kgen::param::ParamKey;
+use mojito_dialect::kgen::param::callable::FuncSymbolAttr;
 use mojito_dialect::kgen::param::domain::{laneless_dtype, spelled_type};
 use mojito_dialect::kgen::param::generator::{applies, is_closed};
 use mojito_dialect::kgen::param::type_attrs::GetWitnessAttr;

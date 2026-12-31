@@ -10,6 +10,7 @@ use super::param::attrs::{
     ParamIndexRefAttr, ParamListAttr, ParamListConcatAttr, ParamListGetAttr, ParamListSizeAttr,
     ParamListTabulateAttr, ParamOperatorAttr, SIMDSplatAttr, UnknownAttr,
 };
+use super::param::callable::{FuncSymbolAttr, GeneratorAttr};
 use super::param::constants::{
     DTypeConstantAttr, DeferredAttr, NoneAttr, TargetInfo, TargetParamAttr,
 };
@@ -19,8 +20,7 @@ use super::param::type_attrs::{
     StructFieldIndexByNameAttr, StructFieldNamesAttr, StructFieldTypeByNameAttr,
     StructFieldTypesAttr, TypeConformsToTraitAttr, TypeParamAttr,
 };
-use super::param::value::{PayloadCell, PayloadMemory, PayloadValue};
-use super::param::{PayloadBinder, PayloadNode, PayloadOp, PayloadPackPredicate, PayloadSlot};
+use super::param::{PayloadBinder, PayloadOp, PayloadPackPredicate, PayloadSlot};
 use super::pog::{
     ArgDefaultPayload, BodyConstraint, CallableDefaultPayload, ConstraintOwner, ConstraintPayload,
     DeclExtra, OptionalBinder, OptionalNumber, OptionalType, PassingKind, PayloadOperand,
@@ -92,6 +92,8 @@ expressions! {
     0x9f DeferredAttr { attr },
     0xa0 StructAttr { values, ty },
     0xa1 VariantAttr { value, index, ty },
+    0xa2 FuncSymbolAttr { symbol, arguments, signature },
+    0xa3 GeneratorAttr { body, input_param_types, metadata, decls },
 }
 
 bytecode! {
@@ -163,24 +165,10 @@ bytecode! {
     enum OptionalBinder { 0 Absent, 1 Some(binder) }
     enum OptionalType { 0 Absent, 1 Some(ty) }
     enum OptionalNumber { 0 Absent, 1 Some(number) }
-    enum PayloadNode {
-        0 Constant(value),
-    }
     enum TrivialLifecycle { 0 Movable, 1 Copyable, 2 Deinitable }
     enum PayloadPackPredicate { 0 Trivial(lifecycle), 1 Alias(name) }
     enum PayloadSlot { 0 Bound(value), 1 Unbound }
-    enum PayloadValue {
-        15 Pointer { memory, offset },
-        16 StoreToMem(value),
-        17 Type(ty),
-        18 Trait(names),
-        25 Generator { ty, body },
-        26 FuncSymbol { symbol, arguments },
-        27 RemovedArg,
-    }
     enum PayloadLane { 0 Int(value), 1 Float(bits), 2 Bool(value) }
-    enum PayloadMemory { 0 Dangling, 1 Slots(cells) }
-    enum PayloadCell { 0 Written(value), 1 Empty }
     enum PayloadConvention {
         0 Unspelled,
         1 Imm,

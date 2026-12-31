@@ -25,6 +25,7 @@ W$mono$TAssoc$Int$Element$VIsTriviallyCopyable$5bT$5d
 # Buf[n + 1]
 W$mono$VBuf$5bn$20$2b$201$5d
 W$mono$TAssoc$Int$Element$VBuf$5bn$20$2b$201$5d
+W$mono$V$28Buf$5bn$20$2b$201$5d$29
 # ImmStaticOrigin
 W$mono$VImmStaticOrigin
 W$mono$TAssoc$Int$Element$VImmStaticOrigin

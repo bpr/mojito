@@ -191,7 +191,7 @@ builtin.module @main
       ^block38v1():
         r6_v7 = pop.stack_allocation () [] [count: builtin.integer <1: i64>, markedLifetimes: builtin.unit ]: <() -> (kgen.pointer <lit.struct <"Counter" []>, Known(0)>)> !6;
         pop.stack_alloc_lifetime_start (r6_v7) [] []: <(kgen.pointer <lit.struct <"Counter" []>, Known(0)>) -> ()> !7;
-        r7_v8 = kgen.call (r6_v7) [] [callee: kgen.func_symbol <"Counter.__init__", [] : kgen.generator <[], kgen.func <builtin.function <(lit.struct <"Counter" []>) -> (kgen.none )>, <[ByrefResult], <false, false>, <0, Default>>, <[<"self", Implicit, NotVararg, Absent>] {}>>, <[] {}>, []>>, mojito_call: mojito.call <Absent, Absent, []>]: <(kgen.pointer <lit.struct <"Counter" []>, Known(0)>) -> (kgen.none )> !8;
+        r7_v8 = kgen.call (r6_v7) [] [callee: kgen.func_symbol <"Counter.__init__", []> : kgen.generator <[], kgen.func <builtin.function <(lit.struct <"Counter" []>) -> (kgen.none )>, <[ByrefResult], <false, false>, <0, Default>>, <[<"self", Implicit, NotVararg, Absent>] {}>>, <[] {}>, []>, mojito_call: mojito.call <Absent, Absent, []>]: <(kgen.pointer <lit.struct <"Counter" []>, Known(0)>) -> (kgen.none )> !8;
         r5_v9 = pop.load (r6_v7) [] []: <(kgen.pointer <lit.struct <"Counter" []>, Known(0)>) -> (lit.struct <"Counter" []>)> !9;
         pop.stack_alloc_lifetime_end (r6_v7) [] []: <(kgen.pointer <lit.struct <"Counter" []>, Known(0)>) -> ()> !10;
         hlcf.return 

@@ -11,7 +11,7 @@ builtin.module @main
     {
       ^block3v1():
         s0_v0 = lit.var_decl () [] [mojito_var: mojito.var <"$error", false>]: <() -> (lit.ref <lit.struct <"Reg" []>, lit.origin_union [] : lit.origin <Known(true)>, Known(0)>)> !0;
-        r0_v1 = kgen.call () [] [callee: kgen.func_symbol <"Reg.__init__", [] : kgen.generator <[], kgen.func <builtin.function <() -> (lit.struct <"Reg" []>)>, <[], <false, false>, <0, Default>>, <[] {}>>, <[] {}>, []>>, mojito_call: mojito.call <Absent, Absent, []>]: <() -> (lit.struct <"Reg" []>)> !1;
+        r0_v1 = kgen.call () [] [callee: kgen.func_symbol <"Reg.__init__", []> : kgen.generator <[], kgen.func <builtin.function <() -> (lit.struct <"Reg" []>)>, <[], <false, false>, <0, Default>>, <[] {}>>, <[] {}>, []>, mojito_call: mojito.call <Absent, Absent, []>]: <() -> (lit.struct <"Reg" []>)> !1;
         lit.ref_store (r0_v1, s0_v0) [] [mojito_var_store: mojito.var_store <Some(lit.struct <"Reg" []>), false>]: <(lit.struct <"Reg" []>, lit.ref <lit.struct <"Reg" []>, lit.origin_union [] : lit.origin <Known(true)>, Known(0)>) -> ()>;
         lit.try_yield () [] []: <() -> ()>
     }

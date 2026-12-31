@@ -72,7 +72,7 @@ builtin.module @main
         pop.store (r9_v16, r24_v3) [] []: <(kgen.simd <Known(1), Known(uint)>, kgen.pointer <kgen.simd <Known(1), Known(uint)>, Known(0)>) -> ()>;
         r10_v17 = pop.load (r23_v2) [] []: <(kgen.pointer <kgen.simd <Known(1), Known(int)>, Known(0)>) -> (kgen.simd <Known(1), Known(int)>)> !17;
         pop.stack_alloc_lifetime_end (r23_v2) [] []: <(kgen.pointer <kgen.simd <Known(1), Known(int)>, Known(0)>) -> ()>;
-        r11_v18 = kgen.call (r10_v17) [] [callee: kgen.func_symbol <"print", [] : kgen.generator <[], kgen.func <builtin.function <(kgen.simd <Known(1), Known(int)>) -> (kgen.none )>, <[Unspelled], <false, false>, <0, Default>>, <[<"a0", PosOrKw, NotVararg, Absent>] {}>>, <[] {}>, []>>, mojito_call: mojito.call <Absent, Absent, []>]: <(kgen.simd <Known(1), Known(int)>) -> (kgen.none )> !18;
+        r11_v18 = kgen.call (r10_v17) [] [callee: kgen.func_symbol <"print", []> : kgen.generator <[], kgen.func <builtin.function <(kgen.simd <Known(1), Known(int)>) -> (kgen.none )>, <[Unspelled], <false, false>, <0, Default>>, <[<"a0", PosOrKw, NotVararg, Absent>] {}>>, <[] {}>, []>, mojito_call: mojito.call <Absent, Absent, []>]: <(kgen.simd <Known(1), Known(int)>) -> (kgen.none )> !18;
         r12_v19 = pop.load (r22_v1) [] []: <(kgen.pointer <kgen.simd <Known(1), Known(uint)>, Known(0)>) -> (kgen.simd <Known(1), Known(uint)>)> !19;
         r13_v20 = pop.load (r24_v3) [] []: <(kgen.pointer <kgen.simd <Known(1), Known(uint)>, Known(0)>) -> (kgen.simd <Known(1), Known(uint)>)> !20;
         pop.stack_alloc_lifetime_end (r24_v3) [] []: <(kgen.pointer <kgen.simd <Known(1), Known(uint)>, Known(0)>) -> ()>;

@@ -42,9 +42,10 @@ use mojito_common::timing;
 
 use super::symbol_uses::{ModuleSymbols, SymbolUses};
 use crate::effects::op_effects;
-use crate::kgen::call::{ATTR_KEY_CALLEE, CallOp, FuncSymbolAttr};
+use crate::kgen::call::{ATTR_KEY_CALLEE, CallOp};
 use crate::kgen::decl::{passes_byref_result, without_arguments};
 use crate::kgen::ops::{FuncOp, Signature};
+use crate::kgen::param::callable::FuncSymbolAttr;
 use crate::mojito::FnDeclAttr;
 
 #[cfg(doc)]

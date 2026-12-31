@@ -1011,9 +1011,11 @@ it an interface over a class per kind
      class a `kgen.call_param`'s callee is too, its subject a parameter and its
      trait part of its identity (R3808).
    - An origin is a class of its own kind (R3790, §Origin attributes).
-   - A constant has a class too, but for a type, a trait, a generator, a function,
-     and memory. Those are `PayloadNode` variants in one class, `mojito.param`, whose
-     documentation names the class each stands for (R3795).
+   - A constant has a class of its kind too. A type or a trait is `kgen.type`, closed
+     or not, a generator `kgen.gen`, and a function `kgen.func_symbol`, which a
+     `kgen.call` holds for its callee. A pointer is `interp.memref` or
+     `interp.pointer`, a stored reference `interp.store_to_mem`, and a removed
+     argument `interp.uninitmem` (R3795).
      What an aggregate holds is a constant attribute of its own (R3791).
      What hands a constant over hands this attribute (R3847, R3850). An `i1` or
      `ui8` constant is Pliron's `builtin.integer`, and an `index` one

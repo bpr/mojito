@@ -15,8 +15,8 @@ use super::declared_params::is_open;
 use super::param::boolean::as_bool;
 use super::param::domain::declared_struct;
 use super::param::generator::is_closed_application;
-use super::param::type_value::open_type;
-use super::param::value::{PayloadValue, is_symbolic};
+use super::param::type_value::as_type;
+use super::param::value::is_symbolic;
 use super::param::{ParamKey, PayloadBinder};
 use super::parameter_replacer::{ParameterReplacer, Replaced, Replacing, ScopedBinder};
 use super::types::{
@@ -63,7 +63,7 @@ pub(crate) fn is_parametric_argument(ctx: &Context, argument: &PayloadTyArg, key
     match argument {
         PayloadTyArg::Ty(ty) => parametric_in(ctx, *ty, keyed),
         PayloadTyArg::Val(key) if key.is_constant(ctx) => is_symbolic(ctx, *key, keyed),
-        PayloadTyArg::Val(key) => match open_type(ctx, *key) {
+        PayloadTyArg::Val(key) => match as_type(ctx, *key) {
             Some(ty) => parametric_in(ctx, ty, keyed),
             None => !(keyed && is_closed_application(ctx, *key)),
         },
@@ -387,14 +387,12 @@ fn origin_params(ctx: &Context, origin: ParamKey) -> Vec<ParamKey> {
 
 /// [`mentions`] of the types within the parameter `key`.
 fn param_mentions(ctx: &Context, key: ParamKey, holds: &dyn Fn(TypeHandle) -> bool) -> bool {
-    let held = match key.value(ctx) {
-        Some(PayloadValue::Type(ty)) => mentions(ctx, *ty, holds),
-        Some(_) => false,
+    let held = match as_type(ctx, key) {
+        Some(ty) => mentions(ctx, ty, holds),
         None if let Some(values) = key.as_sequence(ctx) => {
             (values.iter()).any(|value| param_mentions(ctx, *value, holds))
         }
-        None => (open_type(ctx, key).or_else(|| key.given_type(ctx)))
-            .is_some_and(|ty| mentions(ctx, ty, holds)),
+        None => (key.given_type(ctx)).is_some_and(|ty| mentions(ctx, ty, holds)),
     };
     held || key
         .operands(ctx)

@@ -6,6 +6,7 @@
 use super::scopes::ScopeValue;
 use mojito_dialect::display::Held;
 use mojito_dialect::kgen::param::aggregate::VariantAttr;
+use mojito_dialect::kgen::param::callable::{FuncSymbolAttr, GeneratorAttr};
 use mojito_dialect::kgen::param::constants::{DeferredAttr, TargetParamAttr};
 use mojito_dialect::lit::attrs::{LITStructAttr, PayloadField, StructExtractAttr};
 
@@ -104,8 +105,7 @@ pub(super) fn is_module_constant_attribute(ctx: &Context, key: ParamKey) -> bool
         || (key.is_constant(ctx) && is_string_list(ctx, key.ty(ctx)))
         || key.isa::<DeferredAttr>(ctx)
         || key.isa::<TargetParamAttr>(ctx)
-        || (matches!(key.value(ctx), Some(PayloadValue::FuncSymbol { .. }))
-            && !is_symbolic(ctx, key, false))
+        || (key.isa::<FuncSymbolAttr>(ctx) && !is_symbolic(ctx, key, false))
 }
 
 /// The truth `Bool(value)` gives a closed compile-time scalar or string:
@@ -1085,14 +1085,13 @@ impl Checker<'_> {
         Some((|| {
             let params = DeclaredParams::new(self.ctx, &list);
             let (arguments, unbound) = self.resolve_partial_use_params(&label, &params, args)?;
-            let generator = match generator.value(self.ctx) {
+            let generator = match generator.dyn_cast::<GeneratorAttr>(self.ctx) {
                 // The constant's own list, which its body reads, not its
                 // type's, whose parameters are named by position.
-                Some(PayloadValue::Generator { ty, body }) if unbound.any_open() => {
-                    let own = AstType(*ty).dyn_cast::<GeneratorType>(self.ctx);
-                    let own = own.as_deref().expect("a generator's type is one");
-                    let open = unbound_generator_params(self.ctx, own, &unbound);
-                    self.generator_constant(open, *body)?
+                Some(held) if unbound.any_open() => {
+                    let own = held.signature(self.ctx).map_err(param_error)?;
+                    let open = unbound_generator_params(self.ctx, &own, &unbound);
+                    self.generator_constant(open, held.body)?
                 }
                 _ => generator,
             };
@@ -7110,10 +7109,10 @@ impl Checker<'_> {
         }
         let (subject, trait_name) = proposition::conformance(ctx, key)?;
         if is_list(ctx, subject.ty(ctx)) {
-            let conforms = |ty: &TypeHandle| self.conforms_to(AstType(*ty), trait_name);
+            let conforms = |ty: &TypeHandle| self.conforms_to(AstType(*ty), &trait_name);
             return Some(closed_types(subject)?.iter().all(conforms));
         }
-        match self.conformance(closed(subject)?, trait_name) {
+        match self.conformance(closed(subject)?, &trait_name) {
             Conformance::Unknown => None,
             answer => Some(answer.is_proven()),
         }
@@ -7150,10 +7149,7 @@ impl Checker<'_> {
         // A function symbol, whose own signature a use solved the parameter
         // from, is read as a value of the declared callable type.
         if let Some(symbol) = argument.as_key()
-            && matches!(
-                symbol.value(self.ctx),
-                Some(PayloadValue::FuncSymbol { .. })
-            )
+            && symbol.isa::<FuncSymbolAttr>(self.ctx)
             && param.is_value()
             && !AstType(param.input).is_symbolic(self.ctx)
         {
@@ -7227,11 +7223,9 @@ impl Checker<'_> {
     fn trait_argument_type(&self, argument: &PayloadTyArg) -> TypeHandle {
         match argument
             .as_constant(self.ctx)
-            .and_then(|key| key.value(self.ctx))
+            .and_then(|key| key.as_traits(self.ctx))
         {
-            Some(PayloadValue::Trait(set)) => {
-                TraitType::get(self.ctx, self.canonical_trait_set(set)).into()
-            }
+            Some(set) => TraitType::get(self.ctx, self.canonical_trait_set(&set)).into(),
             _ => TypeType::get(self.ctx).into(),
         }
     }
@@ -7847,14 +7841,14 @@ pub(super) fn assoc_param_kind(param: &mojito_ast::ast::TypeParam) -> AssocParam
 /// The receiver a parameter list is: its closed elements, the pack it
 /// names, or the computed list itself.
 fn type_list_receiver(ctx: &Context, list: ParamKey) -> TypeListReceiver {
-    match list.node(ctx) {
-        None if let Some(pack) = list.decl_ref(ctx) => TypeListReceiver::Pack(pack.clone()),
-        _ if list.is_constant(ctx)
-            && let Some(types) = list::known_types(ctx, list, None) =>
-        {
-            TypeListReceiver::Concrete(types)
-        }
-        _ => TypeListReceiver::Derived(list),
+    if let Some(pack) = list.decl_ref(ctx) {
+        TypeListReceiver::Pack(pack.clone())
+    } else if list.is_constant(ctx)
+        && let Some(types) = list::known_types(ctx, list, None)
+    {
+        TypeListReceiver::Concrete(types)
+    } else {
+        TypeListReceiver::Derived(list)
     }
 }
 

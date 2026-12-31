@@ -233,60 +233,48 @@ pub fn image(
         let ty = domain_type(ctx, to);
         apply(ctx, SCALAR_FROM_STORAGE_FUNCTION, vec![storage], ty)
     };
-    match key.node(ctx) {
-        None if from == BoolDomain::Storage
-            && let Some((CmpPredicate::Ne, _, _)) = lane_comparison(ctx, key)
-            && let Some((_, [equal, _])) = key.operator(ctx) =>
-        {
-            unequal_lanes(ctx, *equal, spelling.unwrap_or_else(|| created(key)))
-        }
-        None if let Some((ParamOp::BitXor, operands)) = key.operator(ctx) => {
-            let operands = operands
-                .iter()
-                .map(|key| mapped(*key))
-                .collect::<Result<Vec<_>, _>>();
-            xor(ctx, &operands?)
-        }
-        None if let Some((op @ (ParamOp::BitAnd | ParamOp::BitOr), operands)) =
-            key.operator(ctx) =>
-        {
-            let operands = operands
-                .iter()
-                .map(|key| mapped(*key))
-                .collect::<Result<Vec<_>, _>>();
-            Ok(lattice(ctx, op, to, &operands?))
-        }
-        None if let Some((ParamOp::Cond, [condition, then_value, else_value])) =
-            key.operator(ctx) =>
-        {
-            cond(
-                ctx,
-                [*condition, mapped(*then_value)?, mapped(*else_value)?],
-            )
-        }
-        None if from == BoolDomain::Bool
-            && let Some(held) = key.dyn_cast::<LITStructAttr>(ctx)
-            && let Some(storage) = one_field(&held.fields)
-            && whole(storage) =>
-        {
-            Ok(storage)
-        }
-        None if from == BoolDomain::Storage
-            && let Some(base) = storage_read(ctx, key)
-            && whole(base) =>
-        {
-            Ok(base)
-        }
-        _ => {
-            let ty = domain_type(ctx, to);
-            Ok(match from {
-                BoolDomain::Bool => StructExtractAttr::unfolded(ctx, key, MLIR_VALUE_FIELD, ty),
-                BoolDomain::Storage => {
-                    let spelling = spelling.unwrap_or_else(|| created(key));
-                    creation(ctx, ty, key, spelling)
-                }
-            })
-        }
+    if from == BoolDomain::Storage
+        && let Some((CmpPredicate::Ne, _, _)) = lane_comparison(ctx, key)
+        && let Some((_, [equal, _])) = key.operator(ctx)
+    {
+        unequal_lanes(ctx, *equal, spelling.unwrap_or_else(|| created(key)))
+    } else if let Some((ParamOp::BitXor, operands)) = key.operator(ctx) {
+        let operands = operands
+            .iter()
+            .map(|key| mapped(*key))
+            .collect::<Result<Vec<_>, _>>();
+        xor(ctx, &operands?)
+    } else if let Some((op @ (ParamOp::BitAnd | ParamOp::BitOr), operands)) = key.operator(ctx) {
+        let operands = operands
+            .iter()
+            .map(|key| mapped(*key))
+            .collect::<Result<Vec<_>, _>>();
+        Ok(lattice(ctx, op, to, &operands?))
+    } else if let Some((ParamOp::Cond, [condition, then_value, else_value])) = key.operator(ctx) {
+        cond(
+            ctx,
+            [*condition, mapped(*then_value)?, mapped(*else_value)?],
+        )
+    } else if from == BoolDomain::Bool
+        && let Some(held) = key.dyn_cast::<LITStructAttr>(ctx)
+        && let Some(storage) = one_field(&held.fields)
+        && whole(storage)
+    {
+        Ok(storage)
+    } else if from == BoolDomain::Storage
+        && let Some(base) = storage_read(ctx, key)
+        && whole(base)
+    {
+        Ok(base)
+    } else {
+        let ty = domain_type(ctx, to);
+        Ok(match from {
+            BoolDomain::Bool => StructExtractAttr::unfolded(ctx, key, MLIR_VALUE_FIELD, ty),
+            BoolDomain::Storage => {
+                let spelling = spelling.unwrap_or_else(|| created(key));
+                creation(ctx, ty, key, spelling)
+            }
+        })
     }
 }
 

@@ -24,8 +24,8 @@ use pliron::utils::table::HMap;
 use crate::attr_type_walker::HeldPart;
 use crate::kgen::module::Callee;
 use crate::kgen::ops::Signature;
+use crate::kgen::param::callable::FuncSymbolAttr;
 use crate::kgen::param::error::ParamError;
-use crate::kgen::param::value::PayloadValue;
 use crate::kgen::parameter_replacer::{ParameterReplacer, Replaced, Replacing};
 use crate::kgen::pog::{
     ArgDefaultKey, ArgDefaultPayload, CallableDefaultKey, CallableDefaultPayload, OptionalType,
@@ -316,13 +316,13 @@ impl<F: Fn(&str)> ParameterReplacer for References<F> {
         Ok(None)
     }
 
-    fn try_replace_constant(
+    fn try_replace_param(
         &self,
         walk: &mut Replacing<'_, Self>,
         key: ParamKey,
     ) -> Replaced<ParamKey> {
-        match key.value(walk.context()) {
-            Some(PayloadValue::FuncSymbol { symbol, .. }) => self.refer(symbol),
+        match key.dyn_cast::<FuncSymbolAttr>(walk.context()) {
+            Some(held) => self.refer(&held.symbol),
             None if let Some(held) = key.as_struct(walk.context())
                 && let Some(symbol) = held.symbol(walk.context()) =>
             {

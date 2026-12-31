@@ -31,8 +31,8 @@ use crate::kgen::func::PayloadConvention;
 use crate::kgen::module::KgenModule;
 use crate::kgen::param::ParamKey;
 use crate::kgen::param::attrs::UnknownAttr;
+use crate::kgen::param::callable::FuncSymbolAttr;
 use crate::kgen::param::order::same_origin;
-use crate::kgen::param::value::PayloadValue;
 use crate::kgen::parameter_replacer::{ParameterReplacer, Replaced, Replacing};
 use crate::kgen::pog::{
     ArgDefaultKey, ConstraintOwner, PassingKind, PogDefault, PogList, PogMetadata, VariadicKind,
@@ -778,10 +778,8 @@ pub fn inflated_callee(ctx: &Context, ty: TypeHandle) -> Option<(String, Vec<Pay
     let Some(PayloadTyArg::Val(callee)) = applied.args.first() else {
         return None;
     };
-    match callee.value(ctx)? {
-        PayloadValue::FuncSymbol { symbol, arguments } => Some((symbol.clone(), arguments.clone())),
-        _ => None,
-    }
+    (callee.dyn_cast::<FuncSymbolAttr>(ctx))
+        .map(|held| (held.symbol.clone(), held.arguments.clone()))
 }
 
 /// Whether a call of `method`, resolved to `target`, on a receiver of

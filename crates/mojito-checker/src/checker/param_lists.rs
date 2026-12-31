@@ -106,7 +106,7 @@ impl Checker<'_> {
     }
 
     /// The value a value parameter bound to `argument` takes, or the error
-    /// [`constant_of`] gives where it has none.
+    /// [`PayloadTyArg::bound_value`] gives where it has none.
     pub(super) fn bound_key(&self, argument: &PayloadTyArg) -> Result<ParamKey, ParamError> {
         argument
             .bound_value(self.ctx)

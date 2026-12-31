@@ -3,10 +3,8 @@
 //! A [`ParamKey`] is the handle of any expression, and every child expression
 //! is a key too, so equal subexpressions are one attribute. Upstream has one
 //! attribute class per kind of expression, over one interface
-//! ([`ParameterAttr`]). The kinds here that are such a class are in [`attrs`]
-//! and [`type_attrs`] and in the other dialects' own modules, and the others are
-//! the variants of [`PayloadNode`], each naming the class it stands for, in one
-//! class of its own ([`ParamNodeAttr`]).
+//! ([`ParameterAttr`]), and so has Mojito. The classes are in [`attrs`],
+//! [`type_attrs`], and [`callable`], and in the other dialects' own modules.
 //!
 //! Identity is finer than the equality of parameters ([`order::same`]): a
 //! struct value's spelling and a binder's name are kept, so a node is spelled
@@ -46,7 +44,6 @@ use crate::kgen::attr_interfaces::{OperationAttr, ParameterAttr};
 use crate::kgen::param::attrs::{ParamDeclRefAttr, ParamOperatorAttr};
 use crate::kgen::param::binder::{ParamId, ParamRef, UNBOUND_BINDER_PREFIX};
 use crate::kgen::param::param_op::ParamOp;
-use crate::mojito::param::ParamNodeAttr;
 use crate::spelled::spelled_leaf;
 
 pub mod aggregate;
@@ -56,6 +53,7 @@ pub mod binary;
 pub mod binder;
 pub mod boolean;
 pub mod builtin_cast;
+pub mod callable;
 pub mod comparison;
 pub mod constants;
 pub mod conversion;
@@ -85,8 +83,6 @@ pub mod type_query;
 pub mod type_value;
 pub mod unary;
 pub mod value;
-
-use value::PayloadValue;
 
 /// A parameter expression in a Pliron context: the attribute that is it, which
 /// the context holds once.
@@ -120,11 +116,6 @@ impl ParamKey {
         attributes.0.insert(key.clone(), self.attribute(ctx));
     }
 
-    /// The constant `value` of the type `ty`.
-    pub fn constant(ctx: &Context, ty: TypeHandle, value: PayloadValue) -> Self {
-        value::constant(ctx, ty, value)
-    }
-
     /// The attribute itself, as an op holds it.
     pub fn attribute(self, ctx: &Context) -> AttrObj {
         self.0.get(ctx).clone()
@@ -138,13 +129,6 @@ impl ParamKey {
     /// Whether the attribute is of the class `A`.
     pub fn isa<A: Attribute>(self, ctx: &Context) -> bool {
         self.dyn_cast::<A>(ctx).is_some()
-    }
-
-    /// The expression's kind and its parts, when the kind has no class of its
-    /// own.
-    pub fn node(self, ctx: &Context) -> Option<&PayloadNode> {
-        self.dyn_cast::<ParamNodeAttr>(ctx)
-            .map(|attribute| attribute.node(ctx))
     }
 
     /// The parameter a reference to a declared one names.
@@ -174,7 +158,8 @@ impl ParamKey {
     /// class with one of its own ([`OperationAttr`]). `None` for one the
     /// elaborator answers, which no constructor folds.
     pub fn operation(self, ctx: &Context) -> Option<&dyn OperationAttr> {
-        attr_cast::<dyn OperationAttr>(&**self.0.get(ctx)).filter(|_| !self.is_elaborated(ctx))
+        attr_cast::<dyn OperationAttr>(&**self.0.get(ctx))
+            .filter(|operation| !operation.is_constant(ctx) && !self.is_elaborated(ctx))
     }
 
     /// The type an operation is given apart from its operands, as the `T` of a
@@ -189,11 +174,6 @@ impl ParamKey {
     /// Whether it is a constant ([`ParameterAttr::is_constant`]).
     pub fn is_constant(self, ctx: &Context) -> bool {
         self.expression(ctx).is_constant(ctx)
-    }
-
-    /// The value a constant is; `None` for an expression.
-    pub fn value(self, ctx: &Context) -> Option<&PayloadValue> {
-        self.node(ctx)?.as_constant()
     }
 
     /// The origin an origin's value is: itself, or the one the type of an
@@ -292,17 +272,6 @@ impl ParamDeclAttr {
     }
 }
 
-/// One node: its type and its kind.
-#[format("`<` $ty ` | ` $node `>`")]
-#[derive(Hash, PartialEq, Eq, Debug, Clone, CloneIntoContext, StableHash)]
-pub struct ParamPayload {
-    /// The node's meta-type: `kgen.type` for a
-    /// type, `kgen.param_list` for a parameter list, and a value domain's own
-    /// type.
-    pub ty: TypeHandle,
-    pub node: PayloadNode,
-}
-
 /// A binder by identity, its owning declaration and slot, with its source
 /// spelling.
 #[format("`<` $owner `, ` $slot `, ` $name `>`")]
@@ -355,24 +324,6 @@ impl From<&PayloadBinder> for ParamRef {
         Self {
             id: binder.param_id(),
             name: binder.name.as_str().into(),
-        }
-    }
-}
-
-/// The kinds of expression with no class of their own, each documented with the
-/// upstream attribute it stands for.
-#[format]
-#[derive(Hash, PartialEq, Eq, Debug, Clone, CloneIntoContext, StableHash)]
-pub enum PayloadNode {
-    /// The value's own attribute ([`PayloadValue`]).
-    Constant(PayloadValue),
-}
-
-impl PayloadNode {
-    /// The value this node is, when it is a constant.
-    pub const fn as_constant(&self) -> Option<&PayloadValue> {
-        match self {
-            Self::Constant(value) => Some(value),
         }
     }
 }

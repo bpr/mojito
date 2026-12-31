@@ -1,22 +1,12 @@
-//! The constant payload: one [`PayloadValue`] form per kind of compile-time
-//! value, each documented with the upstream attribute it stands for.
+//! Compile-time constants: what a constant holds, and the constant of a value.
 //!
-//! A value is held inline rather than uniqued: the constant node holding it
-//! is itself uniqued, so equal constants already share one key. A value an
-//! aggregate, a variant, or frozen memory holds is a constant of its own, as
-//! upstream's aggregates hold typed attributes.
-//!
-//! A type, a trait, and a generator say their own type ([`type_of`]). A frozen
-//! pointer, a stored reference, a function symbol, and a removed argument have the
-//! type they are made with ([`PayloadValue::is_typed_apart`]), as upstream's
-//! `#interp.memref`, `#interp.store_to_mem`, `#kgen.func.symbol`, and the
-//! `#interp.uninitmem` of a removed parameter do.
+//! Each kind of constant is an attribute of its own class. A value an aggregate, a
+//! variant, or frozen memory holds is a constant of its own, as upstream's
+//! aggregates hold typed attributes.
 
 use pliron::builtin::types::IntegerType;
 use pliron::context::Context;
-use pliron::derive::{CloneIntoContext, StableHash, format};
 use pliron::input_err_noloc;
-use pliron::printable::Printable;
 use pliron::result::Result;
 use pliron::r#type::TypeHandle;
 
@@ -25,13 +15,17 @@ use mojito_ast::lang_items::LangItem;
 use mojito_common::literal::{FloatLiteral, IntLiteral};
 
 use super::aggregate::VariantAttr;
+use super::callable::{FuncSymbolAttr, GeneratorAttr};
 use super::constants::{DTypeConstantAttr, DeferredAttr, NoneAttr};
 use super::domain::LiteralKind;
 use super::error::ParamError;
 use super::lane::CtLane;
 use super::simd::SIMDAttr;
-use super::{ParamKey, PayloadNode, domain, generator, spelled_param};
+use super::type_attrs::TypeParamAttr;
+use super::type_value::as_type;
+use super::{ParamKey, domain, spelled_param};
 use crate::display::{Held, source};
+use crate::interp::{MemRefAttr, PayloadCell, StoreToMemAttr, is_memory};
 use crate::kgen::types::{DTypeType, StringType, TypeType};
 use crate::kgen::utils::{is_parametric, is_parametric_argument, parametric_in};
 use crate::lit::application::simd;
@@ -39,67 +33,10 @@ use crate::lit::attrs::LITStructAttr;
 use crate::lit::origin::cast_to;
 use crate::lit::types::{MetaType, StructType, TraitType};
 use crate::mojito::integer::IntegerAttr;
-use crate::mojito::param::ParamNodeAttr;
 use crate::mojito::string::StringAttr;
 use crate::named_types;
 use crate::pop::attrs::ArrayAttr;
 use crate::types::{PayloadTyArg, dyn_cast, isa};
-
-/// A closed compile-time value.
-#[format]
-#[derive(Hash, PartialEq, Eq, Debug, Clone, CloneIntoContext, StableHash)]
-pub enum PayloadValue {
-    /// Frozen compile-time memory and a pointer's element offset into it, of the
-    /// pointer's type.
-    #[format("`<` $memory `, ` $offset `>`")]
-    Pointer { memory: PayloadMemory, offset: i64 },
-    /// `#interp.store_to_mem`: the referent, of the type of a reference or a
-    /// pointer to it.
-    StoreToMem(ParamKey),
-    /// `#kgen.type`.
-    Type(TypeHandle),
-    /// A trait or a `&` composition of traits (`!lit.trait`).
-    #[format("`[` vec($0, CharSpace(`,`)) `]`")]
-    Trait(Vec<String>),
-    /// `#kgen.gen<body> : !kgen.generator<…>`: the parameters live in the
-    /// generator type, as upstream's do. The type is built over the
-    /// value's parameters as they are, not re-owned, so its binders are the
-    /// ones the body names.
-    #[format("`<` $ty `, ` $body `>`")]
-    Generator { ty: TypeHandle, body: ParamKey },
-    /// `#kgen.func.symbol`, with the arguments its bracket bound, of the
-    /// function's type at them.
-    #[format("`<` $symbol ` [` vec($arguments, CharSpace(`,`)) `]>`")]
-    FuncSymbol {
-        symbol: String,
-        arguments: Vec<PayloadTyArg>,
-    },
-    /// Upstream's `_REMOVED_ARG`, of the type of the parameter whose argument it
-    /// stands for.
-    RemovedArg,
-}
-
-impl PayloadValue {
-    /// Whether the constant's type is its own, which the value does not say: a
-    /// pointer's, a stored reference's, a function symbol's, or a removed
-    /// argument's.
-    pub const fn is_typed_apart(&self) -> bool {
-        matches!(
-            self,
-            Self::Pointer { .. } | Self::StoreToMem(_) | Self::FuncSymbol { .. } | Self::RemovedArg
-        )
-    }
-
-    /// The constants directly below this one: a referent, or the written cells of
-    /// frozen memory.
-    pub(crate) fn held(&self) -> Vec<ParamKey> {
-        match self {
-            Self::StoreToMem(value) => vec![*value],
-            Self::Pointer { memory, .. } => memory.written().collect(),
-            _ => Vec::new(),
-        }
-    }
-}
 
 /// The scalar a constant is, as a fold tells one kind from another.
 #[derive(Debug, Clone, Copy, PartialEq)]
@@ -386,42 +323,35 @@ impl ParamKey {
                 .collect::<std::result::Result<_, E>>()?;
             return Ok(self.over_parts(ctx, mapped, self.ty(ctx)));
         }
-        let Some(value) = self.value(ctx) else {
+        let mut child = |key: Self| key.map_func_symbols(ctx, &mut *named);
+        if let Some(memory) = self.dyn_cast::<MemRefAttr>(ctx) {
+            let cells = memory.try_map(child)?;
+            return Ok(Self::new(
+                ctx,
+                MemRefAttr {
+                    cells,
+                    ..memory.clone()
+                },
+            ));
+        }
+        if let Some(referent) = self.as_stored(ctx) {
+            let value = child(referent)?;
+            let ty = self.ty(ctx);
+            return Ok(Self::new(ctx, StoreToMemAttr { value, ty }));
+        }
+        let Some(held) = self.dyn_cast::<FuncSymbolAttr>(ctx) else {
             return Ok(self);
         };
-        let mut child = |key: &Self| key.map_func_symbols(ctx, &mut *named);
-        let mapped = match value {
-            PayloadValue::FuncSymbol { symbol, arguments } => {
-                let (symbol, arguments) = named(symbol, arguments)?;
-                PayloadValue::FuncSymbol { symbol, arguments }
-            }
-            PayloadValue::StoreToMem(value) => PayloadValue::StoreToMem(child(value)?),
-            PayloadValue::Pointer {
-                memory: PayloadMemory::Slots(cells),
-                offset,
-            } => PayloadValue::Pointer {
-                memory: PayloadMemory::Slots(
-                    cells
-                        .iter()
-                        .map(|cell| match cell {
-                            PayloadCell::Written(value) => child(value).map(PayloadCell::Written),
-                            PayloadCell::Empty => Ok(PayloadCell::Empty),
-                        })
-                        .collect::<std::result::Result<_, E>>()?,
-                ),
-                offset: *offset,
-            },
-            _ => return Ok(self),
-        };
-        Ok(constant(ctx, self.ty(ctx), mapped))
+        let (symbol, arguments) = named(&held.symbol, &held.arguments)?;
+        Ok(FuncSymbolAttr::get(ctx, symbol, arguments, held.signature))
     }
 
     /// The function symbols this constant holds, in the order
     /// [`Self::map_func_symbols`] visits them.
     pub fn func_symbols(self, ctx: &Context) -> Vec<&str> {
-        match self.value(ctx) {
-            Some(PayloadValue::FuncSymbol { symbol, .. }) => vec![symbol],
-            _ => (self.below(ctx).into_iter())
+        match self.dyn_cast::<FuncSymbolAttr>(ctx) {
+            Some(held) => vec![held.symbol.as_str()],
+            None => (self.below(ctx).into_iter())
                 .flat_map(|key| key.func_symbols(ctx))
                 .collect(),
         }
@@ -437,13 +367,26 @@ impl ParamKey {
         named && (self.below(ctx).into_iter()).all(|key| key.all_structs(ctx, declared))
     }
 
-    /// The constant typed by its value alone, when its class or its type says
-    /// what that is: a lane's or a string's storage is of the library's type, a
-    /// `String` a `StringLiteral`, and any other constant itself. `None` for an
-    /// expression, and for a value [`type_of`] types.
+    /// The names of the trait or the composition of traits a constant is.
+    pub fn as_traits(self, ctx: &Context) -> Option<Vec<String>> {
+        let held = self.dyn_cast::<TypeParamAttr>(ctx)?;
+        let traits = dyn_cast::<TraitType>(ctx, held.type_value)?;
+        isa::<MetaType>(ctx, held.ty).then(|| traits.0.clone())
+    }
+
+    /// The value a frozen reference refers to.
+    pub fn as_stored(self, ctx: &Context) -> Option<Self> {
+        self.dyn_cast::<StoreToMemAttr>(ctx)
+            .filter(|_| self.is_constant(ctx))
+            .map(|held| held.value)
+    }
+
+    /// The constant typed by its value alone: a lane's or a string's storage is of
+    /// the library's type, a `String` a `StringLiteral`, a type a `!kgen.type`, and
+    /// any other constant itself. `None` for an expression.
     pub(super) fn owned(self, ctx: &Context) -> Option<Self> {
-        if let Some(value) = self.value(ctx) {
-            return value.is_typed_apart().then_some(self);
+        if let Some(ty) = as_type(ctx, self) {
+            return Some(nested_type(ctx, ty));
         }
         self.is_constant(ctx).then(|| {
             self.owned_lanes(ctx)
@@ -455,8 +398,13 @@ impl ParamKey {
     /// The constants directly below this one: an aggregate's parts, a referent, or
     /// the written cells of frozen memory.
     pub(crate) fn below(self, ctx: &Context) -> Vec<Self> {
-        self.value(ctx)
-            .map_or_else(|| self.parts(ctx), PayloadValue::held)
+        if let Some(memory) = self.dyn_cast::<MemRefAttr>(ctx) {
+            return memory.written().collect();
+        }
+        match self.as_stored(ctx) {
+            Some(referent) => vec![referent],
+            None => self.parts(ctx),
+        }
     }
 
     /// The elements of a frozen `Array`, `List`, `Set`, or `Dict` (its
@@ -476,13 +424,7 @@ impl ParamKey {
             let pointer = ["_storage", "_alloc", "_ptr"]
                 .into_iter()
                 .try_fold(self, |value, name| value.as_struct(ctx)?.field(name))?;
-            let PayloadValue::Pointer {
-                memory: PayloadMemory::Slots(cells),
-                offset,
-            } = pointer.value(ctx)?
-            else {
-                return None;
-            };
+            let MemRefAttr { cells, offset, .. } = pointer.dyn_cast(ctx)?;
             let start = usize::try_from(*offset).ok()?;
             let end = start.checked_add(usize::try_from(len).ok()?)?;
             cells
@@ -511,71 +453,6 @@ impl ParamKey {
     }
 }
 
-/// The memory of a frozen pointer: dangling, or one cell per slot.
-#[format]
-#[derive(Hash, PartialEq, Eq, Debug, Clone, CloneIntoContext, StableHash)]
-pub enum PayloadMemory {
-    Dangling,
-    #[format("`[` vec($0, CharSpace(`,`)) `]`")]
-    Slots(Vec<PayloadCell>),
-}
-
-impl PayloadMemory {
-    /// The value of each slot that holds one, in order.
-    pub fn written(&self) -> impl Iterator<Item = ParamKey> {
-        let cells = match self {
-            Self::Dangling => &[][..],
-            Self::Slots(cells) => cells,
-        };
-        cells.iter().filter_map(PayloadCell::written)
-    }
-}
-
-/// One slot of frozen memory: written, or never written or moved out.
-#[format]
-#[derive(Hash, PartialEq, Eq, Debug, Clone, CloneIntoContext, StableHash)]
-pub enum PayloadCell {
-    Written(ParamKey),
-    Empty,
-}
-
-impl PayloadCell {
-    /// The value the slot holds.
-    pub const fn written(&self) -> Option<ParamKey> {
-        match self {
-            Self::Written(value) => Some(*value),
-            Self::Empty => None,
-        }
-    }
-}
-
-/// The type of `value`, read off it.
-///
-/// # Errors
-///
-/// A value that is [typed apart](PayloadValue::is_typed_apart), and a generator
-/// of no generator type.
-pub fn type_of(ctx: &Context, value: &PayloadValue) -> Result<TypeHandle> {
-    Ok(match value {
-        PayloadValue::Pointer { .. }
-        | PayloadValue::StoreToMem(_)
-        | PayloadValue::FuncSymbol { .. }
-        | PayloadValue::RemovedArg => {
-            return input_err_noloc!("`{}` does not say its own type", value.disp(ctx));
-        }
-        PayloadValue::Type(_) => TypeType::get(ctx).into(),
-        PayloadValue::Trait(traits) => {
-            MetaType::get(ctx, TraitType::get(ctx, traits.clone()).into()).into()
-        }
-        // The value holds its parameters as declared, and its type owns them
-        // by position.
-        PayloadValue::Generator { ty, .. } => match generator::signature_of(ctx, *ty) {
-            Some(signature) => generator::generator_type(ctx, signature),
-            None => return input_err_noloc!("`{}` is no generator type", ty.disp(ctx)),
-        },
-    })
-}
-
 /// The integer literal whose decimal digits are `digits`.
 pub fn int_literal(digits: &str) -> Result<IntLiteral> {
     IntLiteral::parse_radix(digits, 10).map_or_else(
@@ -593,7 +470,7 @@ pub fn float_literal(text: &str) -> Result<FloatLiteral> {
 }
 
 /// The constant `key` of an elaborated parameter, typed by its value alone
-/// ([`type_of`]).
+/// ([`self_typed`]).
 ///
 /// It may hold a closed application unevaluated, as the arguments of a
 /// function symbol do. `None` for one that still names a parameter, an
@@ -609,78 +486,53 @@ pub fn elaborated_constant(ctx: &Context, key: ParamKey) -> Option<ParamKey> {
 /// type_of(AnyType)`). Any other constant is typed by its value alone.
 /// `None` for a constant that still names a parameter.
 pub fn elaborated_argument(ctx: &Context, key: ParamKey) -> Option<ParamKey> {
-    if !key.is_constant(ctx) || key.value(ctx).is_none() && !key.is_aggregate(ctx) {
+    if !key.is_constant(ctx) || !is_function_or_memory(ctx, key) && !key.is_aggregate(ctx) {
         return Some(key);
     }
-    if matches!(key.value(ctx), Some(PayloadValue::Type(_))) || is_parametric(ctx, key.ty(ctx)) {
+    if key.isa::<TypeParamAttr>(ctx) || is_parametric(ctx, key.ty(ctx)) {
         return elaborated_constant(ctx, key);
     }
     (!is_symbolic(ctx, key, true)).then_some(key)
 }
 
-/// The constant `value`, typed by [`type_of`]. One that names a parameter
-/// is refused, since a constant has none anywhere below it.
-pub fn constant_of(
-    ctx: &Context,
-    value: PayloadValue,
-) -> std::result::Result<ParamKey, ParamError> {
-    let key = nested(ctx, value)?;
-    if is_symbolic(ctx, key, false) {
-        return Err(ParamError::NotConstant(spelled_constant(ctx, key)));
-    }
-    Ok(key)
-}
-
-/// The constant an aggregate, a variant, or frozen memory holds for `value`,
-/// typed by [`type_of`].
-pub fn nested(ctx: &Context, value: PayloadValue) -> std::result::Result<ParamKey, ParamError> {
-    let ty = type_of(ctx, &value).map_err(|error| ParamError::Unsupported(error.to_string()))?;
-    Ok(constant(ctx, ty, value))
-}
-
-/// The constant `key` typed by its value alone ([`constant_of`]).
+/// The constant `key` typed by its value alone ([`nested_key`]).
 ///
 /// # Errors
 ///
 /// An expression, and a constant that names a parameter.
 pub fn self_typed(ctx: &Context, key: ParamKey) -> std::result::Result<ParamKey, ParamError> {
-    if let Some(owned) = key.owned(ctx) {
-        return if is_symbolic(ctx, owned, false) {
-            Err(ParamError::NotConstant(spelled_constant(ctx, owned)))
-        } else {
-            Ok(owned)
-        };
-    }
-    match key.value(ctx) {
-        Some(value) => constant_of(ctx, value.clone()),
+    match key.owned(ctx) {
+        Some(owned) if !is_symbolic(ctx, owned, false) => Ok(owned),
+        Some(owned) => Err(ParamError::NotConstant(spelled_constant(ctx, owned))),
         None => Err(ParamError::NotConstant(spelled_param(ctx, key))),
     }
 }
 
-/// The constant `key` as an aggregate holds it ([`nested`]). `None` for a key
-/// that is no constant.
+/// The constant `key` as an aggregate holds it. `None` for a key that is no
+/// constant.
 pub fn nested_key(ctx: &Context, key: ParamKey) -> Option<ParamKey> {
     key.owned(ctx)
-        .or_else(|| nested(ctx, key.value(ctx)?.clone()).ok())
 }
 
-/// The type `ty` as a list of types holds it ([`nested`]), closed or not.
+/// The type `ty` as a list of types holds it, closed or not.
 pub fn nested_type(ctx: &Context, ty: TypeHandle) -> ParamKey {
-    constant(ctx, TypeType::get(ctx).into(), PayloadValue::Type(ty))
+    TypeParamAttr::get(ctx, ty, TypeType::get(ctx).into())
 }
 
 /// Whether the constant `key` names a parameter, as any expression does; of an
 /// elaborated value when `keyed`
 /// ([`is_elaborated_parametric`](crate::kgen::utils::is_elaborated_parametric)).
 pub fn is_symbolic(ctx: &Context, key: ParamKey, keyed: bool) -> bool {
+    if let Some(held) = key.dyn_cast::<TypeParamAttr>(ctx) {
+        return parametric_in(ctx, held.type_value, keyed);
+    }
     if !key.is_constant(ctx) {
         return true;
     }
-    let own = match key.value(ctx) {
-        Some(PayloadValue::Type(ty)) => parametric_in(ctx, *ty, keyed),
-        Some(PayloadValue::FuncSymbol { arguments, .. }) => arguments
-            .iter()
-            .any(|argument| is_parametric_argument(ctx, argument, keyed)),
+    let own = match key.dyn_cast::<FuncSymbolAttr>(ctx) {
+        Some(held) => {
+            (held.arguments.iter()).any(|argument| is_parametric_argument(ctx, argument, keyed))
+        }
         None if key.isa::<ArrayAttr>(ctx) || key.isa::<VariantAttr>(ctx) => {
             parametric_in(ctx, key.ty(ctx), keyed)
         }
@@ -700,12 +552,6 @@ pub fn spelled_constant(ctx: &Context, key: ParamKey) -> String {
 pub fn literal_of_type(ctx: &Context, ty: TypeHandle) -> Option<ParamKey> {
     let (_, slot) = domain::literal_slot(ctx, ty)?;
     slot.is_constant(ctx).then(|| literal(ctx, ty))
-}
-
-/// The constant `value` of the type `ty`.
-pub fn constant(ctx: &Context, ty: TypeHandle, value: PayloadValue) -> ParamKey {
-    let node = PayloadNode::Constant(value);
-    ParamNodeAttr::get(ctx, ty, node)
 }
 
 /// The value of an origin parameter of the type `ty` bound to `origin`: the
@@ -753,6 +599,14 @@ pub fn typed_constant(
         return Ok(value.retyped(ctx, ty));
     }
     self_typed(ctx, value)
+}
+
+/// Whether the constant `key` is a type, a trait, a function, a generator, or memory.
+pub fn is_function_or_memory(ctx: &Context, key: ParamKey) -> bool {
+    key.is_constant(ctx) && key.isa::<TypeParamAttr>(ctx)
+        || key.isa::<FuncSymbolAttr>(ctx)
+        || key.isa::<GeneratorAttr>(ctx)
+        || is_memory(ctx, key)
 }
 
 /// The struct of no field a literal of the type `ty` is.

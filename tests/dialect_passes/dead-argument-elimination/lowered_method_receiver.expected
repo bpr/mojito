@@ -53,7 +53,7 @@ builtin.module @main
         r3_v2 = kgen.struct_create (r0_v1) [] []: <(kgen.simd <Known(1), Known(int)>) -> (lit.struct <"Box" []>)> !2;
         r1_v3 = pop.stack_allocation () [] [count: builtin.integer <1: i64>, markedLifetimes: builtin.unit ]: <() -> (kgen.pointer <lit.struct <"Box" []>, Known(0)>)> !3;
         pop.store (r3_v2, r1_v3) [] []: <(lit.struct <"Box" []>, kgen.pointer <lit.struct <"Box" []>, Known(0)>) -> ()>;
-        r2_v4 = kgen.call (r0_v1) [] [callee: kgen.func_symbol <"Box.get", [] : kgen.generator <[], kgen.func <builtin.function <(kgen.simd <Known(1), Known(int)>) -> (kgen.simd <Known(1), Known(int)>)>, <[Unspelled], <false, false>, <1, Default>>, <[<"n", PosOrKw, NotVararg, Absent>] {}>>, <[] {}>, []>>, mojito_call: mojito.call <Absent, Absent, []>]: <(kgen.simd <Known(1), Known(int)>) -> (kgen.simd <Known(1), Known(int)>)> !4;
+        r2_v4 = kgen.call (r0_v1) [] [callee: kgen.func_symbol <"Box.get", []> : kgen.generator <[], kgen.func <builtin.function <(kgen.simd <Known(1), Known(int)>) -> (kgen.simd <Known(1), Known(int)>)>, <[Unspelled], <false, false>, <1, Default>>, <[<"n", PosOrKw, NotVararg, Absent>] {}>>, <[] {}>, []>, mojito_call: mojito.call <Absent, Absent, []>]: <(kgen.simd <Known(1), Known(int)>) -> (kgen.simd <Known(1), Known(int)>)> !4;
         hlcf.return 
     };
     kgen.func () [] [builtin_sym_name: builtin.identifier __toplevel__, mojito_symbol: builtin.string "__toplevel__", funcTypeGenerator: builtin.type kgen.generator <[], kgen.func <builtin.function <() -> (kgen.none )>, <[], <false, false>, <0, Default>>, <[] {}>>, <[] {}>, []>, inlineLevel: builtin.integer <0: i32>, mojito_body: mojito.body <Absent, [], [], [], []>]: <() -> ()>

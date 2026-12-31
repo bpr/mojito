@@ -13,7 +13,7 @@ kgen.generator <[], kgen.func <builtin.function <(!Int) -> (!Int)>, <[Unspelled]
 kgen.param <Binder<<"g", 1, "F"> ["Copyable", "Movable"]; kgen.func <builtin.function <(!Int) -> (!Int)>, <[Unspelled], <false, false>, <0, Default>>, <[<"x", PosOrKw, NotVararg, Absent>] {}>>; <"g", 2, "Tr">>> // F
 kgen.param <Assoc<!T, "Element" []>> // T.Element
 kgen.param <Assoc<!T, "IteratorType" [Val(kgen.param_decl_ref <"f", 3, "mut"> : !Bool), Origin<mojito.self_origin  : lit.origin <Expr(kgen.param_decl_ref <"f", 3, "mut"> : !Bool)>>]>> // T.IteratorType[mut, origin_of(self)]
-kgen.param <Expr(kgen.param_list_get <kgen.param_list <mojito.param <kgen.type  | Constant(Type(!Int))>, mojito.param <kgen.type  | Constant(Type(!Bool))>> : kgen.param_list <kgen.type >, kgen.param_decl_ref <"f", 0, "n"> : !Int> : kgen.type )> // type_sequence[Int, Bool][n]
+kgen.param <Expr(kgen.param_list_get <kgen.param_list <kgen.type <!Int> : kgen.type , kgen.type <!Bool> : kgen.type > : kgen.param_list <kgen.type >, kgen.param_decl_ref <"f", 0, "n"> : !Int> : kgen.type )> // type_sequence[Int, Bool][n]
 kgen.param <SelfType> // Self
 !Int // Int
 lit.struct <"P" [Ty(!T), Val(kgen.param_decl_ref <"f", 0, "n"> : !Int), Origin<lit.origin_field <lit.static_origin  : lit.origin <Known(false)>, "__constants__"> : lit.origin <Known(false)>>, Origin<lit.origin_set [lit.origin_field <lit.static_origin  : lit.origin <Known(false)>, "__constants__"> : lit.origin <Known(false)>] : lit.origin_set >]> // P[T, n]

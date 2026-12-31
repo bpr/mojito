@@ -35,8 +35,8 @@ use pliron::verify_err;
 
 use crate::effects::{Effects, MemoryEffectsInterface, side_effects};
 use crate::hlcf::ops::new_op;
-use crate::kgen::call::FuncSymbolAttr;
 use crate::kgen::memory::{GepIndex, gep_index, set_gep_index};
+use crate::kgen::param::callable::FuncSymbolAttr;
 use crate::kgen::types::VariantType;
 use crate::kgen::variant::{selected, verify_selected};
 use crate::named_types;

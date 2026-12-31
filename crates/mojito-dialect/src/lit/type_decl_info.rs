@@ -29,6 +29,7 @@ use crate::conformance::{
     trivial_predicate_name, trivial_predicate_spelling,
 };
 use crate::declaration::{ExplicitDestroyObligation, TraitDeclaration};
+use crate::interp::UninitMemAttr;
 use crate::kgen::declared_params::DeclaredParams;
 use crate::kgen::module::KgenModule;
 use crate::kgen::param::attrs::ParamListGetAttr;
@@ -40,7 +41,6 @@ use crate::kgen::param::domain::{
 use crate::kgen::param::list::known_types;
 use crate::kgen::param::order::same_value;
 use crate::kgen::param::type_value::{reflection_of, type_shape};
-use crate::kgen::param::value::PayloadValue;
 use crate::kgen::param::{ParamKey, PayloadBinder};
 use crate::kgen::parameter_evaluator::{ParameterEvaluator, folded};
 use crate::kgen::parameter_replacer::{ParameterReplacer, Replaced, Replacing};
@@ -1219,7 +1219,7 @@ impl<'a> Judge<'a> {
                 match (param.decl, arguments.get(position)) {
                     (DeclExtra::Type { .. }, Some(PayloadTyArg::Ty(ty))) => Some(Bound::Type(*ty)),
                     (DeclExtra::Value { .. }, Some(PayloadTyArg::Val(key)))
-                        if !matches!(key.value(ctx), Some(PayloadValue::RemovedArg)) =>
+                        if !key.isa::<UninitMemAttr>(ctx) =>
                     {
                         Some(Bound::Value(*key))
                     }

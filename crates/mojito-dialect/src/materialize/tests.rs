@@ -1,5 +1,4 @@
 use super::*;
-use crate::kgen::param::value::{PayloadCell, PayloadMemory, constant};
 use crate::kgen::types::{StringType, VariantType};
 use crate::layout::StructFieldIndex;
 use crate::lit::application::{simd, static_pointer, untracked_pointer};
@@ -43,11 +42,7 @@ type Field = fn(&Context) -> TypeHandle;
 /// The address `offset` elements into frozen memory of `cells`, of the pointer
 /// type `ty`.
 fn address(ctx: &Context, ty: TypeHandle, cells: Vec<PayloadCell>, offset: i64) -> ParamKey {
-    let address = PayloadValue::Pointer {
-        memory: PayloadMemory::Slots(cells),
-        offset,
-    };
-    constant(ctx, ty, address)
+    ParamKey::new(ctx, MemRefAttr { cells, offset, ty })
 }
 
 #[test]

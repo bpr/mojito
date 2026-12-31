@@ -58,6 +58,7 @@ use crate::attr_type_walker::{HeldPart, held_parts};
 use crate::export::{body_removals, param_id};
 use crate::hlcf::interfaces::op_name;
 use crate::hlcf::ops::ComptimeForOp;
+use crate::interp::{MemRefAttr, PointerAttr};
 use crate::kgen::call::{callee_symbol, verify_symbol_uses};
 use crate::kgen::constant::{Constant, ConstantAttr};
 use crate::kgen::declared_params::{DeclaredParam, DeclaredParams, computed_spread, named_in};
@@ -65,6 +66,7 @@ use crate::kgen::module::{Callee, struct_decls, trait_decls};
 use crate::kgen::ops::{GeneratorOp, Signature};
 use crate::kgen::param::attrs::{ParamIndexRefAttr, ParamListTabulateAttr, UnknownAttr};
 use crate::kgen::param::binder::{COMPTIME_FOR_OWNER, ParamId};
+use crate::kgen::param::callable::FuncSymbolAttr;
 use crate::kgen::param::domain::{
     holds_value, is_trait_metatype, is_type, is_type_list, is_unresolved_struct, same_kind,
     spelled, vector,
@@ -73,7 +75,6 @@ use crate::kgen::param::order::same_type;
 use crate::kgen::param::struct_value::function_symbol;
 use crate::kgen::param::type_attrs::GetWitnessAttr;
 use crate::kgen::param::type_value::{as_type, open_type};
-use crate::kgen::param::value::PayloadValue;
 use crate::kgen::param::{ParamKey, PayloadBinder, canonical_operation, spelled_param};
 use crate::kgen::parameter_evaluator::ParameterEvaluator;
 use crate::kgen::pog::{
@@ -1127,23 +1128,23 @@ impl<'a> ParameterCollector<'a> {
     /// among them.
     fn value(&mut self, value: ParamKey) -> Held {
         let ctx = self.ctx;
-        match value.value(ctx) {
-            Some(PayloadValue::Type(ty)) => self.ty(*ty),
-            Some(PayloadValue::Pointer { .. } | PayloadValue::StoreToMem(_)) => {
-                self.ty(value.ty(ctx))
-            }
-            Some(PayloadValue::FuncSymbol { symbol, arguments }) => {
-                self.ty(value.ty(ctx))?;
-                self.function_symbol(symbol, arguments)
-            }
-            Some(_) => Ok(()),
-            None => {
-                if let Some(held) = value.as_struct(ctx) {
-                    self.struct_value(held)?;
-                }
-                (value.parts(ctx).into_iter()).try_for_each(|part| self.value(part))
-            }
+        if let Some(ty) = as_type(ctx, value) {
+            return self.ty(ty);
         }
+        if let Some(held) = value.dyn_cast::<FuncSymbolAttr>(ctx) {
+            self.ty(held.signature)?;
+            return self.function_symbol(&held.symbol, &held.arguments);
+        }
+        if value.isa::<MemRefAttr>(ctx)
+            || value.isa::<PointerAttr>(ctx)
+            || value.as_stored(ctx).is_some()
+        {
+            return self.ty(value.ty(ctx));
+        }
+        if let Some(held) = value.as_struct(ctx) {
+            self.struct_value(held)?;
+        }
+        (value.parts(ctx).into_iter()).try_for_each(|part| self.value(part))
     }
 
     /// The arguments the constant function `symbol` binds, each origin of the
@@ -1188,60 +1189,50 @@ impl<'a> ParameterCollector<'a> {
         verify_attr(&*value.attribute(ctx), ctx)
             .map_err(|error| format!("`{}`: {error}", spelled_param(ctx, value)))?;
         let ty = value.ty(ctx);
-        match value.node(ctx) {
-            None if let Some(held) = value.dyn_cast::<ParamListTabulateAttr>(ctx) => {
-                self.expression(held.count)?;
-                let index = Slot {
-                    id: None,
-                    ty: Some(named_types::int(ctx)),
-                };
-                return self.signature(vec![index], |uses| uses.expression(held.element));
-            }
-            None if let Some(binder) = value.decl_ref(ctx) => self.reference(binder, Some(ty))?,
-            None if let Some(read) = value.dyn_cast::<ParamIndexRefAttr>(ctx) => {
-                self.index_reference((read.depth, read.index), ty)?;
-            }
-            None if value.isa::<HoleAttr>(ctx) => {
-                return Err(format!(
-                    "`{}` holds an unbound hole",
-                    spelled_param(ctx, value)
-                ));
-            }
-            None if value.isa::<UnknownAttr>(ctx) => {
-                return Err(format!(
-                    "`{}` holds an unsolved parameter",
-                    spelled_param(ctx, value)
-                ));
-            }
+        if let Some(held) = value.dyn_cast::<ParamListTabulateAttr>(ctx) {
+            self.expression(held.count)?;
+            let index = Slot {
+                id: None,
+                ty: Some(named_types::int(ctx)),
+            };
+            return self.signature(vec![index], |uses| uses.expression(held.element));
+        } else if let Some(binder) = value.decl_ref(ctx) {
+            self.reference(binder, Some(ty))?;
+        } else if let Some(read) = value.dyn_cast::<ParamIndexRefAttr>(ctx) {
+            self.index_reference((read.depth, read.index), ty)?;
+        } else if value.isa::<HoleAttr>(ctx) {
+            return Err(format!(
+                "`{}` holds an unbound hole",
+                spelled_param(ctx, value)
+            ));
+        } else if value.isa::<UnknownAttr>(ctx) {
+            return Err(format!(
+                "`{}` holds an unsolved parameter",
+                spelled_param(ctx, value)
+            ));
+        } else if value.application(ctx).is_some() && !is_value_or_values(ctx, ty) {
             // A list of values is the sequence of a local display binding,
             // which an element or a length query reads.
-            None if value.application(ctx).is_some() && !is_value_or_values(ctx, ty) => {
-                return Err(format!(
-                    "`{}` applies to a `{}` result, not a value",
-                    spelled_param(ctx, value),
-                    spelled(ctx, ty)
-                ));
+            return Err(format!(
+                "`{}` applies to a `{}` result, not a value",
+                spelled_param(ctx, value),
+                spelled(ctx, ty)
+            ));
+        } else if value.origin(ctx).is_some() {
+            self.ty(ty)?;
+        } else if let Some(ty) = as_type(ctx, value) {
+            self.ty(ty)?;
+        } else if let Some(held) = value.dyn_cast::<LITStructAttr>(ctx) {
+            self.struct_value(held)?;
+        } else if let Some(read) = value.dyn_cast::<StructExtractAttr>(ctx) {
+            self.struct_field(read)?;
+        } else if let Some(witness) = value.dyn_cast::<GetWitnessAttr>(ctx) {
+            self.type_member(witness)?;
+        } else {
+            canonical_operation(ctx, value)?;
+            if let Some(given) = value.given_type(ctx) {
+                self.ty(given)?;
             }
-            _ if value.origin(ctx).is_some() => {
-                self.ty(ty)?;
-            }
-            _ if let Some(ty) = as_type(ctx, value) => self.ty(ty)?,
-            None if let Some(held) = value.dyn_cast::<LITStructAttr>(ctx) => {
-                self.struct_value(held)?;
-            }
-            None if let Some(read) = value.dyn_cast::<StructExtractAttr>(ctx) => {
-                self.struct_field(read)?;
-            }
-            None if let Some(witness) = value.dyn_cast::<GetWitnessAttr>(ctx) => {
-                self.type_member(witness)?;
-            }
-            None => {
-                canonical_operation(ctx, value)?;
-                if let Some(given) = value.given_type(ctx) {
-                    self.ty(given)?;
-                }
-            }
-            _ => {}
         }
         (value.operands(ctx).into_iter()).try_for_each(|operand| self.expression(operand))
     }

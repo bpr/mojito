@@ -93,7 +93,7 @@ builtin.module @main
     kgen.generator () [] [builtin_sym_name: builtin.identifier has, mojito_symbol: builtin.string "has", funcTypeGenerator: builtin.type kgen.generator <[], kgen.func <builtin.function <(lit.ref <lit.struct <"C" []>, lit.implicit_origin_ref <0, 0> : lit.origin <Known(false)>, Known(0)>) -> (lit.struct <"Bool" []>)>, <[Unspelled], <false, false>, <1, Default>>, <[<"c", PosOrKw, NotVararg, Absent>] {}>>, <[] {}>, []>, inlineLevel: builtin.integer <0: i32>, functionType: builtin.type builtin.function <(kgen.pointer <lit.struct <"C" []>, Known(0)>) -> (lit.struct <"Bool" []>)>, mojito_body: mojito.body <Absent, [], [], [0], []>, mojito_fn_decl: mojito.fn_decl <false, false, Absent, kgen.generator <[], kgen.none , <[] {}>, []>>]: <() -> ()>
     {
       ^block19v1(r5_v4: kgen.pointer <lit.struct <"C" []>, Known(0)>) !3:
-        r3_v5 = kgen.call () [] [callee: kgen.func_symbol <"C.__contains__$REMOVED$ARG", [] : kgen.generator <[], kgen.func <builtin.function <() -> (lit.struct <"Bool" []>)>, <[], <false, false>, <1, Default>>, <[] {}>>, <[] {}>, []>>, mojito_call: mojito.call <Some(lit.struct <"C" []>), Absent, []>]: <() -> (lit.struct <"Bool" []>)> !4;
+        r3_v5 = kgen.call () [] [callee: kgen.func_symbol <"C.__contains__$REMOVED$ARG", []> : kgen.generator <[], kgen.func <builtin.function <() -> (lit.struct <"Bool" []>)>, <[], <false, false>, <1, Default>>, <[] {}>>, <[] {}>, []>, mojito_call: mojito.call <Some(lit.struct <"C" []>), Absent, []>]: <() -> (lit.struct <"Bool" []>)> !4;
         hlcf.return r3_v5
     };
     kgen.generator () [] [builtin_sym_name: builtin.identifier C___contains___REMOVED_ARG, mojito_symbol: builtin.string "C.__contains__$REMOVED$ARG", funcTypeGenerator: builtin.type kgen.generator <[], kgen.func <builtin.function <() -> (lit.struct <"Bool" []>)>, <[], <false, false>, <1, Default>>, <[] {}>>, <[] {}>, []>, inlineLevel: builtin.integer <0: i32>, functionType: builtin.type builtin.function <() -> (lit.struct <"Bool" []>)>, mojito_body: mojito.body <Absent, [], [], [], []>, mojito_fn_decl: mojito.fn_decl <false, false, Absent, kgen.generator <[], kgen.none , <[] {}>, []>>]: <() -> ()>
@@ -105,7 +105,7 @@ builtin.module @main
     kgen.generator () [] [builtin_sym_name: builtin.identifier has_REMOVED_ARG, mojito_symbol: builtin.string "has$REMOVED$ARG", funcTypeGenerator: builtin.type kgen.generator <[], kgen.func <builtin.function <() -> (lit.struct <"Bool" []>)>, <[], <false, false>, <1, Default>>, <[] {}>>, <[] {}>, []>, inlineLevel: builtin.integer <0: i32>, functionType: builtin.type builtin.function <() -> (lit.struct <"Bool" []>)>, mojito_body: mojito.body <Absent, [], [], [], []>, mojito_fn_decl: mojito.fn_decl <false, false, Absent, kgen.generator <[], kgen.none , <[] {}>, []>>]: <() -> ()>
     {
       ^block21v1():
-        r3_v7 = kgen.call () [] [callee: kgen.func_symbol <"C.__contains__$REMOVED$ARG", [] : kgen.generator <[], kgen.func <builtin.function <() -> (lit.struct <"Bool" []>)>, <[], <false, false>, <1, Default>>, <[] {}>>, <[] {}>, []>>, mojito_call: mojito.call <Some(lit.struct <"C" []>), Absent, []>]: <() -> (lit.struct <"Bool" []>)> !6;
+        r3_v7 = kgen.call () [] [callee: kgen.func_symbol <"C.__contains__$REMOVED$ARG", []> : kgen.generator <[], kgen.func <builtin.function <() -> (lit.struct <"Bool" []>)>, <[], <false, false>, <1, Default>>, <[] {}>>, <[] {}>, []>, mojito_call: mojito.call <Some(lit.struct <"C" []>), Absent, []>]: <() -> (lit.struct <"Bool" []>)> !6;
         hlcf.return r3_v7
     }
 }

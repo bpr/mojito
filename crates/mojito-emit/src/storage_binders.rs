@@ -172,10 +172,6 @@ impl Replacement for StorageReplacement {
         Ok(self.walk(ctx).param(key).unwrap_or(key))
     }
 
-    fn constant(&self, ctx: &Context, key: ParamKey) -> std::result::Result<ParamKey, ParamError> {
-        Ok(self.walk(ctx).constant(key).unwrap_or(key))
-    }
-
     fn binder(&self, _: &Context, binder: &PayloadBinder) -> Option<PayloadBinder> {
         self.owned
             .get(&(binder.owner.clone(), binder.slot))

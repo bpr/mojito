@@ -51,15 +51,17 @@ use mojito_symbol::symbol::is_nominal_instance;
 use super::conformance::ATTR_KEY_VALUE;
 use super::param::ParamKey;
 use super::param::boolean::truth;
+use super::param::callable::{FuncSymbolAttr, GeneratorAttr};
 use super::param::domain::{LiteralKind, is_function, is_string, literal_slot};
-use super::param::value::{LiteralValue, PayloadValue, ScalarValue};
+use super::param::type_attrs::TypeParamAttr;
+use super::param::value::{LiteralValue, ScalarValue};
 use super::pog::OptionalType;
 use super::types::{GeneratorType, ParamListType, SimdType, StringType};
 use crate::attr_type_replacer::Replacement;
 use crate::effects::{Effects, MemoryEffectsInterface, side_effects};
 use crate::fold::{FoldAdaptor, FoldInterface, FoldResult, materialize_constant};
 use crate::hlcf::ops::{is_bool_scalar, is_condition, new_op};
-use crate::interp::UninitMemAttr;
+use crate::interp::{MemRefAttr, PointerAttr, StoreToMemAttr, UninitMemAttr};
 use crate::lit::types::StructType;
 use crate::location::SourcePoint;
 use crate::mojito::IndexType;
@@ -186,12 +188,8 @@ impl Constant {
             Some(PayloadConstForm::FunctionInstance(_)) => true,
             Some(_) => return None,
         };
-        match self.value.key()?.value(ctx)? {
-            PayloadValue::FuncSymbol { symbol, arguments } => {
-                Some((symbol, instance || !arguments.is_empty()))
-            }
-            _ => None,
-        }
+        let held = self.value.key()?.dyn_cast::<FuncSymbolAttr>(ctx)?;
+        Some((&held.symbol, instance || !held.arguments.is_empty()))
     }
 
     /// The type a parametric function's instance is read through, a static's
@@ -244,26 +242,29 @@ impl Constant {
     /// expression.
     pub fn reading(ctx: &Context, key: ParamKey, ty: TypeHandle) -> Option<Self> {
         let literal = |kind| literal_slot(ctx, ty).is_some_and(|(held, _)| held == kind);
-        let reads = match (key.as_literal(ctx), key.value(ctx)) {
-            (Some(LiteralValue::Int(_)), _) => literal(LiteralKind::Int),
-            (Some(LiteralValue::Float(_)), _) => literal(LiteralKind::Float),
-            (Some(LiteralValue::String(_)), _) => true,
-            (_, None) if key.as_kgen_string(ctx).is_some() => isa::<StringType>(ctx, ty),
-            (_, None) if key.isa::<DeferredAttr>(ctx) || key.isa::<TargetParamAttr>(ctx) => {
+        let reads = match key.as_literal(ctx) {
+            Some(LiteralValue::Int(_)) => literal(LiteralKind::Int),
+            Some(LiteralValue::Float(_)) => literal(LiteralKind::Float),
+            Some(LiteralValue::String(_)) => true,
+            None if key.as_kgen_string(ctx).is_some() => isa::<StringType>(ctx, ty),
+            None if key.isa::<DeferredAttr>(ctx) || key.isa::<TargetParamAttr>(ctx) => {
                 has_no_llvm_type(ctx, ty)
             }
-            (_, None) if key.isa::<IntLiteralAttr>(ctx) || key.isa::<FloatLiteralAttr>(ctx) => {
-                false
+            None if key.isa::<GeneratorAttr>(ctx) => {
+                isa::<GeneratorType>(ctx, ty) && !is_function(ctx, ty)
             }
-            (_, None) => key.is_constant(ctx) && !key.isa::<VariantAttr>(ctx),
-            (_, Some(value)) => match value {
-                PayloadValue::FuncSymbol { .. } => true,
-                PayloadValue::Generator { .. } => {
-                    isa::<GeneratorType>(ctx, ty) && !is_function(ctx, ty)
-                }
-                PayloadValue::Pointer { .. } => holds_reference(ctx, ty),
-                _ => false,
-            },
+            None if key.isa::<MemRefAttr>(ctx) || key.isa::<PointerAttr>(ctx) => {
+                holds_reference(ctx, ty)
+            }
+            None => {
+                key.is_constant(ctx)
+                    && !key.isa::<IntLiteralAttr>(ctx)
+                    && !key.isa::<FloatLiteralAttr>(ctx)
+                    && !key.isa::<VariantAttr>(ctx)
+                    && !key.isa::<TypeParamAttr>(ctx)
+                    && !key.isa::<StoreToMemAttr>(ctx)
+                    && !key.isa::<UninitMemAttr>(ctx)
+            }
         };
         let nominal = key.as_string(ctx).is_some() && is_string(ctx, ty);
         reads.then(|| Self {
@@ -306,7 +307,7 @@ impl Constant {
         };
         let form = self.form.as_ref().map(|form| &form.0);
         if let Some(key) = self.closed(ctx) {
-            let replaced = replacement.constant(ctx, key)?;
+            let replaced = replacement.param(ctx, key)?;
             let form = match form {
                 Some(PayloadConstForm::FunctionInstance(OptionalType::Some(receiver))) => {
                     let receiver = OptionalType::Some(replacement.ty(ctx, *receiver)?);
@@ -501,7 +502,7 @@ impl Verify for ParamConstantOp {
                 result.disp(ctx)
             );
         }
-        let generator = matches!(attr.value(ctx), Some(PayloadValue::Generator { .. }));
+        let generator = attr.isa::<GeneratorAttr>(ctx);
         if !generator || isa::<GeneratorType>(ctx, result) {
             return Ok(());
         }
@@ -854,9 +855,9 @@ pub(crate) fn constant_of(
     form_key: &Identifier,
 ) -> Option<Constant> {
     let op = op.deref(ctx);
-    let value = match ParamKey::held(ctx, &op.attributes, value_key) {
-        Some(attr) => ConstantAttr::Param(attr),
-        None => ConstantAttr::UninitMem(op.attributes.get::<UninitMemAttr>(value_key)?.clone()),
+    let value = match op.attributes.get::<UninitMemAttr>(value_key) {
+        Some(uninit) => ConstantAttr::UninitMem(uninit.clone()),
+        None => ConstantAttr::Param(ParamKey::held(ctx, &op.attributes, value_key)?),
     };
     Some(Constant {
         value,
@@ -870,7 +871,7 @@ fn closed_form(ctx: &Context, key: ParamKey) -> bool {
         || key.as_string(ctx).is_some()
         || key.as_dtype(ctx).is_some()
         || key.is_none(ctx)
-        || matches!(key.value(ctx), Some(PayloadValue::FuncSymbol { .. }))
+        || key.isa::<FuncSymbolAttr>(ctx)
 }
 
 /// Whether `ty` is an `Array[T, n]` application.

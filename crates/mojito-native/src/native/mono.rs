@@ -40,7 +40,7 @@ use mojito_dialect::import::GeneratorModule;
 use mojito_dialect::kgen::module::KgenModule;
 use mojito_dialect::kgen::param::ParamKey;
 use mojito_dialect::kgen::param::generator::names_no_parameter;
-use mojito_dialect::kgen::param::value::{PayloadValue, elaborated_argument, elaborated_constant};
+use mojito_dialect::kgen::param::value::{elaborated_argument, elaborated_constant};
 use mojito_dialect::kgen::parameter_replacer::Replaced;
 use mojito_dialect::layout::{DeclaredFields, LayoutCx, LayoutError, StructFieldIndex};
 use mojito_dialect::lit::structs::StructDeclOp;
@@ -308,7 +308,7 @@ pub(in crate::native) struct Bindings {
     /// generator removed, which stay bound for the forwarded arguments that
     /// still evaluate them, and those an erased struct instance's
     /// `_REMOVED_ARG` arguments leave unbound. A struct argument that
-    /// mentions one is erased ([`PayloadValue::RemovedArg`]), as upstream's
+    /// mentions one is erased ([`UninitMemAttr`](mojito_dialect::interp::UninitMemAttr)), as upstream's
     /// generator spells it, so one instance takes every struct agreeing on
     /// the kept arguments.
     removed: Vec<ParamRef>,

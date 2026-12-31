@@ -20,9 +20,10 @@ use mojito_ast::call::CompileTimeParam;
 use mojito_ast::lang_items::LangItem;
 
 use super::param::boolean::read_binder;
+use super::param::callable::FuncSymbolAttr;
 use super::param::domain::{is_function, value_type};
 use super::param::list::{known_types, type_list};
-use super::param::value::{PayloadValue, constant, is_symbolic, origin_value};
+use super::param::value::{is_symbolic, origin_value};
 use super::param::{ParamKey, PayloadBinder};
 use super::parameter_evaluator::{
     ParameterEvaluator, parameter_references, spread_list, type_pack_type,
@@ -33,6 +34,7 @@ use super::pog::{
     PogDefault, PogMetadata, VariadicKind,
 };
 use super::types::{GeneratorType, ParamListType, ParamType, ParamTypeBody, TypeType};
+use crate::interp::UninitMemAttr;
 use crate::kgen::param::attrs::{ParamDeclRefAttr, UnknownAttr};
 use crate::kgen::param::binder::{ParamId, ParamRef};
 use crate::kgen::param::boolean::bool_constant;
@@ -943,7 +945,7 @@ impl DeclaredParam<'_> {
     /// has.
     pub fn removed_argument(&self, ctx: &Context) -> PayloadTyArg {
         let ty = self.value_type(ctx);
-        PayloadTyArg::Val(constant(ctx, ty, PayloadValue::RemovedArg))
+        PayloadTyArg::Val(ParamKey::new(ctx, UninitMemAttr { ty }))
     }
 
     /// The value a type pack's visible parameter holds, its `TypeList`.
@@ -1216,12 +1218,8 @@ pub fn reads(ctx: &Context, argument: &PayloadTyArg, (owner, slot): (&str, u64))
 /// Whether the argument `key` is a placeholder's constant or a removed
 /// argument's, neither of which is a value.
 pub fn holds_place(ctx: &Context, key: ParamKey) -> bool {
-    match key.value(ctx) {
-        Some(PayloadValue::Type(_) | PayloadValue::FuncSymbol { .. }) => false,
-        Some(PayloadValue::RemovedArg) => true,
-        None if !key.is_constant(ctx) => false,
-        _ => is_symbolic(ctx, key, false),
-    }
+    let placeless = !key.is_constant(ctx) || key.isa::<FuncSymbolAttr>(ctx);
+    key.isa::<UninitMemAttr>(ctx) || !placeless && is_symbolic(ctx, key, false)
 }
 
 /// The types `arguments` are, when each is one.
@@ -1283,7 +1281,7 @@ pub fn bind_own_read(
 /// `_REMOVED_ARG`).
 pub fn is_removed(ctx: &Context, argument: &PayloadTyArg) -> bool {
     matches!(argument, PayloadTyArg::Val(key)
-        if matches!(key.value(ctx), Some(PayloadValue::RemovedArg)))
+        if key.isa::<UninitMemAttr>(ctx))
 }
 
 /// Whether `argument` is one the application leaves unsolved.

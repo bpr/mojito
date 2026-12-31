@@ -39,7 +39,7 @@ def flag[b: Bool]():
 # CHECK-NOT: "$comptime$shared_expression$
 # CHECK-LABEL: kgen.generator {{.*}}mojito_symbol: builtin.string "shared_expression"
 # CHECK: hlcf.comptime_if () [] [conds: builtin.vec [kgen.param_expr <[[CONDITION:lt, .*__module\$std\$math\$math\$abs.*]]{{\]\]}}: <() -> ()>
-# CHECK: kgen.call () [] [callee: kgen.func_symbol <"flag", [Val(kgen.param_expr <[[CONDITION]])] :
+# CHECK: kgen.call () [] [callee: kgen.func_symbol <"flag", [Val(kgen.param_expr <[[CONDITION]])]> :
 def shared_expression[n: Int]():
     comptime if abs(n) > 2:
         print("big")
@@ -57,8 +57,8 @@ def skip[T: Intable, //, h: Int](x: T):
 # Each compile-time argument is named by the declaration it binds, whether
 # written positionally or by keyword, in declaration order.
 # CHECK-LABEL: kgen.generator {{.*}}mojito_symbol: builtin.string "argument_names"
-# CHECK: kgen.call () [] [callee: kgen.func_symbol <"pair", [Val(kgen.simd <1 : {{.*}}>), Val(kgen.simd <2 : {{.*}}>)] {{.*}}[<Some("a"), false, Absent>, <Some("b"), false, Absent>]>]: <
-# CHECK: kgen.call () [] [callee: kgen.func_symbol <"pair", [Val(kgen.simd <3 : {{.*}}>), Val(kgen.simd <4 : {{.*}}>)] {{.*}}[<Some("a"), false, Absent>, <Some("b"), false, Absent>]>]: <
+# CHECK: kgen.call () [] [callee: kgen.func_symbol <"pair", [Val(kgen.simd <1 : {{.*}}>), Val(kgen.simd <2 : {{.*}}>)]> {{.*}}[<Some("a"), false, Absent>, <Some("b"), false, Absent>]>]: <
+# CHECK: kgen.call () [] [callee: kgen.func_symbol <"pair", [Val(kgen.simd <3 : {{.*}}>), Val(kgen.simd <4 : {{.*}}>)]> {{.*}}[<Some("a"), false, Absent>, <Some("b"), false, Absent>]>]: <
 # CHECK: kgen.call ({{.*}}) [] [callee: kgen.func_symbol <"skip", {{.*}}, [<Some("h"), false, Absent>]>]: <
 def argument_names():
     pair[1, 2]()
@@ -88,8 +88,8 @@ def binder_conditions[b: Bool, n: Int]():
 # CHECK-LABEL: kgen.generator {{.*}}mojito_symbol: builtin.string "$comptime$initials$c1"
 # CHECK-NOT: "$comptime$initials$
 # CHECK-LABEL: kgen.generator {{.*}}mojito_symbol: builtin.string "initials"
-# CHECK: hlcf.comptime_for () [] [initial: kgen.param_expr <apply, [{{.*}}FuncSymbol<"$comptime$initials$c0" []>)>]> : {{.*}}, hasNext:
-# CHECK: hlcf.comptime_for () [] [initial: kgen.param_expr <apply, [{{.*}}FuncSymbol<"$comptime$initials$c1" []>)>, kgen.param_decl_ref <"initials", 0, "n"> : {{.*}}]> : {{.*}}, hasNext:
+# CHECK: hlcf.comptime_for () [] [initial: kgen.param_expr <apply, [{{.*}}func_symbol <"$comptime$initials$c0", []> : {{.*}}]> : {{.*}}, hasNext:
+# CHECK: hlcf.comptime_for () [] [initial: kgen.param_expr <apply, [{{.*}}func_symbol <"$comptime$initials$c1", []> : {{.*}}, kgen.param_decl_ref <"initials", 0, "n"> : {{.*}}]> : {{.*}}, hasNext:
 def initials[n: Int]():
     comptime for i in range(3):
         print(i)

@@ -29,8 +29,8 @@ use super::param::generator::generator_as;
 use super::param::param_op::ParamOp;
 use super::param::struct_value::struct_value;
 use super::param::type_attrs::{GetWitnessAttr, TypeConformsToTraitAttr};
-use super::param::type_value::{ReflectionQuery, reflection_of, type_shape};
-use super::param::value::{PayloadValue, is_symbolic, self_typed};
+use super::param::type_value::{ReflectionQuery, as_type, reflection_of, type_shape};
+use super::param::value::{is_symbolic, self_typed};
 use super::param::{ParamKey, list};
 use super::parameter_replacer::Replaced;
 use super::types::{ParamType, ParamTypeBody};
@@ -166,46 +166,42 @@ impl ParameterEvaluationContext for QueryEvaluationContext<'_> {
             let holds = self.proposition.and_then(|answer| answer(key))?;
             Some(bool_constant(ctx, BoolDomain::Bool, holds))
         };
-        match key.node(ctx) {
-            None if key.isa::<TypeConformsToTraitAttr>(ctx)
-                || key.isa::<TypeIsTrivialAttr>(ctx)
-                || key.isa::<ParamListSatisfiesAttr>(ctx)
-                || key.isa::<ParamListContainsAttr>(ctx) =>
-            {
-                Ok(holds())
-            }
-            None if let Some((subject, query)) = reflection_of(ctx, key) => {
-                let Some(answer) = self.reflection else {
-                    return Ok(None);
-                };
-                Ok(answer(subject, &query)?.map(|value| reflected(ctx, key.ty(ctx), value)))
-            }
-            None if let Some(witness) = key.dyn_cast::<GetWitnessAttr>(ctx) => {
-                let Some(answer) = self.type_member else {
-                    return Ok(None);
-                };
-                answer(witness)?
-                    .map(|answer| {
-                        if !answer.is_constant(ctx) {
-                            return Ok(answer);
-                        }
-                        // The constant where the node is read, of its type.
-                        generator_as(ctx, answer, key.ty(ctx))
-                            .map_or_else(|| constant_as(ctx, answer, key.ty(ctx)), Ok)
-                            .or_else(|_| self_typed(ctx, answer))
-                    })
-                    .transpose()
-            }
-            None if let Some((function, args)) = key.application(ctx) => self
-                .application
-                .map_or(Ok(None), |answer| constant(answer(function, args)?)),
-            None if let Some((op, operands)) = key.operator(ctx)
-                && op.is_elaborated() =>
-            {
-                self.target
-                    .map_or(Ok(None), |answer| constant(answer(op, operands)?))
-            }
-            _ => refolded(ctx, key),
+        if key.isa::<TypeConformsToTraitAttr>(ctx)
+            || key.isa::<TypeIsTrivialAttr>(ctx)
+            || key.isa::<ParamListSatisfiesAttr>(ctx)
+            || key.isa::<ParamListContainsAttr>(ctx)
+        {
+            Ok(holds())
+        } else if let Some((subject, query)) = reflection_of(ctx, key) {
+            let Some(answer) = self.reflection else {
+                return Ok(None);
+            };
+            Ok(answer(subject, &query)?.map(|value| reflected(ctx, key.ty(ctx), value)))
+        } else if let Some(witness) = key.dyn_cast::<GetWitnessAttr>(ctx) {
+            let Some(answer) = self.type_member else {
+                return Ok(None);
+            };
+            answer(witness)?
+                .map(|answer| {
+                    if !answer.is_constant(ctx) {
+                        return Ok(answer);
+                    }
+                    // The constant where the node is read, of its type.
+                    generator_as(ctx, answer, key.ty(ctx))
+                        .map_or_else(|| constant_as(ctx, answer, key.ty(ctx)), Ok)
+                        .or_else(|_| self_typed(ctx, answer))
+                })
+                .transpose()
+        } else if let Some((function, args)) = key.application(ctx) {
+            self.application
+                .map_or(Ok(None), |answer| constant(answer(function, args)?))
+        } else if let Some((op, operands)) = key.operator(ctx)
+            && op.is_elaborated()
+        {
+            self.target
+                .map_or(Ok(None), |answer| constant(answer(op, operands)?))
+        } else {
+            refolded(ctx, key)
         }
     }
 }
@@ -216,21 +212,12 @@ impl ParameterEvaluationContext for QueryEvaluationContext<'_> {
 /// parameter (a generic struct's own `Self.T`), which no constant holds: that
 /// is the type itself, or the list of them.
 fn reflected(ctx: &Context, ty: TypeHandle, value: ParamKey) -> ParamKey {
-    if value.is_constant(ctx) && is_symbolic(ctx, value, true) {
-        match value.value(ctx) {
-            Some(PayloadValue::Type(field)) => return type_shape(ctx, *field, ty),
-            None if let Some(fields) = value.as_sequence(ctx) => {
-                let fields: Option<Vec<_>> = (fields.iter())
-                    .map(|field| match field.value(ctx)? {
-                        PayloadValue::Type(field) => Some(*field),
-                        _ => None,
-                    })
-                    .collect();
-                if let Some(fields) = fields {
-                    return list::type_list(ctx, &fields);
-                }
-            }
-            _ => {}
+    if is_symbolic(ctx, value, true) {
+        if let Some(field) = as_type(ctx, value) {
+            return type_shape(ctx, field, ty);
+        }
+        if let Some(fields) = list::held_types(ctx, value) {
+            return list::type_list(ctx, &fields);
         }
     }
     constant_as(ctx, value, ty).unwrap_or_else(|_| value.retyped(ctx, ty))

@@ -23,7 +23,7 @@ use mojito_ast::call::CompileTimeParam;
 use mojito_checked::ast_type::AstType;
 use mojito_dialect::kgen::declared_params::DeclaredParams;
 use mojito_dialect::kgen::param::ParamKey;
-use mojito_dialect::kgen::param::value::is_symbolic;
+use mojito_dialect::kgen::param::value::{is_function_or_memory, is_symbolic};
 use mojito_dialect::kgen::pog::DeclExtra;
 use mojito_dialect::kgen::types::GeneratorType;
 use mojito_dialect::types::PayloadTyArg;
@@ -751,14 +751,17 @@ fn index_parameter(
         .and_then(|own| instantiated.get(own + position))
         .and_then(PayloadTyArg::as_key);
     match argument {
-        Some(key) => match key.value(ctx) {
-            None if key.is_constant(ctx) && literal_index => IndexParameter::Rebuilt,
-            None if !key.is_aggregate(ctx) => IndexParameter::Solved(Some(key)),
-            _ if !literal_index && PayloadTyArg::Val(key).is_parameter_attribute(ctx) => {
+        Some(key) => {
+            if key.is_constant(ctx) && literal_index {
+                IndexParameter::Rebuilt
+            } else if !key.is_aggregate(ctx) && !is_function_or_memory(ctx, key) {
+                IndexParameter::Solved(Some(key))
+            } else if !literal_index && PayloadTyArg::Val(key).is_parameter_attribute(ctx) {
                 IndexParameter::Solved((!is_symbolic(ctx, key, false)).then_some(key))
+            } else {
+                IndexParameter::Rebuilt
             }
-            _ => IndexParameter::Rebuilt,
-        },
+        }
         None => IndexParameter::Rebuilt,
     }
 }

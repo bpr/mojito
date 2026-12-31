@@ -31,7 +31,6 @@ use mojito_dialect::kgen::declared_params::{DeclaredParams, computed_spread};
 use mojito_dialect::kgen::param::ParamKey;
 use mojito_dialect::kgen::param::list::known_types;
 use mojito_dialect::kgen::param::order::same;
-use mojito_dialect::kgen::param::value::PayloadValue;
 use mojito_dialect::kgen::parameter_evaluator::parameter_references;
 use mojito_dialect::kgen::parameter_replacer::spreads_pack;
 use mojito_dialect::kgen::types::{self as kgen, ParamType, ParamTypeBody};
@@ -375,9 +374,7 @@ fn reference_pack_at(
 /// The trait or composition `argument` is, when it is one.
 fn trait_value(ctx: &Context, argument: &PayloadTyArg) -> Option<ParamKey> {
     match argument {
-        PayloadTyArg::Val(key) if matches!(key.value(ctx), Some(PayloadValue::Trait(_))) => {
-            Some(*key)
-        }
+        PayloadTyArg::Val(key) => key.as_traits(ctx).map(|_| *key),
         _ => None,
     }
 }

@@ -19,6 +19,7 @@ use mojito_dialect::kgen::param::attrs::{
     ParamDeclRefAttr, ParamListAttr, ParamListGetAttr, ParamListSizeAttr,
 };
 use mojito_dialect::kgen::param::boolean::{self, bool_constant, read_binder, reads_binder, truth};
+use mojito_dialect::kgen::param::callable::{FuncSymbolAttr, GeneratorAttr};
 use mojito_dialect::kgen::param::constants::{DTypeConstantAttr, DeferredAttr, TargetParamAttr};
 use mojito_dialect::kgen::param::conversion::{constant_as, materialized};
 use mojito_dialect::kgen::param::domain::{
@@ -3942,16 +3943,17 @@ impl Checker<'_> {
     /// [`Self::applied_value`] of a closed value.
     pub(super) fn applied_closed(&self, value: ParamKey, ty: AstType) -> Option<ParamKey> {
         let ctx = self.ctx;
-        let argument = match value.value(ctx) {
-            None if !value.is_constant(ctx) => return None,
+        let argument = if !value.is_constant(ctx) {
+            return None;
+        } else if value.isa::<FuncSymbolAttr>(ctx) {
             // A function is a value of the function type it converts to.
-            Some(PayloadValue::FuncSymbol { .. }) => constant_as(ctx, value, ty.0).ok(),
+            constant_as(ctx, value, ty.0).ok()
+        } else if value.as_vector(ctx).is_some() && ty.storage_slots(ctx).is_some() {
             // A lane attribute is a value of the `!kgen.simd` storage it
             // types (a `ref` argument's `x_is_mut`).
-            None if value.as_vector(ctx).is_some() && ty.storage_slots(ctx).is_some() => {
-                constant_as(ctx, value, ty.0).ok()
-            }
-            _ => materialized(ctx, value, ty.0).and_then(|value| self_typed(ctx, value).ok()),
+            constant_as(ctx, value, ty.0).ok()
+        } else {
+            materialized(ctx, value, ty.0).and_then(|value| self_typed(ctx, value).ok())
         };
         let held = value_type(ctx, ty.0);
         if let Some(argument) = argument.filter(|argument| same_type(ctx, argument.ty(ctx), held)) {
@@ -4153,13 +4155,13 @@ impl Checker<'_> {
                             read.extend(named_in(self.ctx, &PayloadTyArg::Val(part)));
                             return;
                         }
-                        let embedded = match part.node(self.ctx) {
-                            None if let Some(binder) = part.decl_ref(self.ctx) => {
-                                read.insert(binder.param_id());
-                                return;
-                            }
-                            None if let Some((types, _)) = list::selection(self.ctx, part) => types,
-                            _ => (as_type(self.ctx, part).or_else(|| part.given_type(self.ctx)))
+                        if let Some(binder) = part.decl_ref(self.ctx) {
+                            read.insert(binder.param_id());
+                            return;
+                        }
+                        let embedded = match list::selection(self.ctx, part) {
+                            Some((types, _)) => types,
+                            None => (as_type(self.ctx, part).or_else(|| part.given_type(self.ctx)))
                                 .into_iter()
                                 .collect(),
                         };
@@ -4501,7 +4503,7 @@ impl Checker<'_> {
                 return Ok(true);
             }
             if let Ok(folded) = self.fold_ct_expr(value)
-                && let Some(PayloadValue::Generator { .. }) = folded.value(self.ctx)
+                && folded.isa::<GeneratorAttr>(self.ctx)
             {
                 self.module_values.insert(name.to_string(), folded.into());
                 return Ok(true);
@@ -5630,13 +5632,11 @@ impl Checker<'_> {
         let trait_value = self.type_pack_trait(pack)?;
         let constant = trait_value.as_constant(self.ctx);
         let element = match (
-            constant.and_then(|key| key.value(self.ctx)),
+            constant.and_then(|key| key.as_traits(self.ctx)),
             trait_value.as_residual(self.ctx),
         ) {
             (_, Some(reference)) => resolve(self.ctx, reference),
-            (Some(PayloadValue::Trait(set)), _) => {
-                TraitType::get(self.ctx, self.canonical_trait_set(set)).into()
-            }
+            (Some(set), _) => TraitType::get(self.ctx, self.canonical_trait_set(&set)).into(),
             _ => return None,
         };
         Some(AstType::param_list(self.ctx, AstType(element)))
@@ -6518,9 +6518,7 @@ impl Checker<'_> {
         let spelled = self.printer().source(read).to_string();
         for known in self.assumptions.borrow().iter().flatten() {
             let guaranteed = match proposition::conformance(self.ctx, *known) {
-                Some((subject, trait_name)) if same(self.ctx, subject, read) => {
-                    Some(trait_name.to_string())
-                }
+                Some((subject, trait_name)) if same(self.ctx, subject, read) => Some(trait_name),
                 _ => self
                     .binder_fact(*known)
                     .filter(|(id, _)| pack.is_some_and(|reference| reference.param_id() == *id))
@@ -6901,13 +6899,9 @@ fn constraint_is_closed(ctx: &Context, constraint: ConstraintKey) -> bool {
 /// Whether a constant names no parameter: no residual expression, and no
 /// symbolic type, an element of a type list included.
 fn value_is_closed(ctx: &Context, key: ParamKey) -> bool {
-    match key.value(ctx) {
-        Some(PayloadValue::Type(ty)) => !AstType(*ty).is_symbolic(ctx),
-        Some(_) => true,
-        None => match key.as_sequence(ctx) {
-            Some(elements) => (elements.iter()).all(|element| value_is_closed(ctx, *element)),
-            None => key.is_constant(ctx),
-        },
+    match key.as_sequence(ctx) {
+        Some(elements) => (elements.iter()).all(|element| value_is_closed(ctx, *element)),
+        None => key.is_constant(ctx),
     }
 }
 

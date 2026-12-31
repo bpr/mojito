@@ -16,10 +16,9 @@ use super::type_attrs::{
     StructFieldIndexByNameAttr, StructFieldNamesAttr, StructFieldTypeByNameAttr,
     StructFieldTypesAttr, TypeParamAttr,
 };
-use super::value::{PayloadValue, constant, nested_type};
+use super::value::nested_type;
 use crate::kgen::types::{ParamListType, ParamType, ParamTypeBody, StringType, TypeType};
-use crate::kgen::utils::is_parametric;
-use crate::lit::types::{StructType, TraitType};
+use crate::lit::types::StructType;
 use crate::mojito::param::UnqualifiedTypeNameAttr;
 use crate::types::dyn_cast;
 
@@ -75,48 +74,38 @@ pub enum TypeNameForm {
     Unqualified,
 }
 
-/// The type `ty` as a parameter of the type `kind`, `!kgen.type` or a trait:
-/// a constant once `ty` is closed, and a [`TypeParamAttr`] while it has a free
-/// parameter.
+/// The type `ty` as a parameter of the type `kind`, `!kgen.type` or a trait.
 pub fn type_shape(ctx: &Context, ty: TypeHandle, kind: TypeHandle) -> ParamKey {
-    if is_parametric(ctx, ty) {
-        let type_value = ty;
-        ParamKey::new(
-            ctx,
-            TypeParamAttr {
-                type_value,
-                ty: kind,
-            },
-        )
-    } else {
-        constant(ctx, kind, PayloadValue::Type(ty))
-    }
+    TypeParamAttr::get(ctx, ty, kind)
 }
 
 /// The type the parameter `key` denotes: the one it holds, a trait constant's
 /// trait, and otherwise the `!kgen.param` of `key`.
 pub fn resolve(ctx: &Context, key: ParamKey) -> TypeHandle {
-    as_type(ctx, key).unwrap_or_else(|| match key.value(ctx) {
-        Some(PayloadValue::Trait(traits)) => TraitType::get(ctx, traits.clone()).into(),
-        _ => ParamType::get(ctx, ParamTypeBody::Expr(key)).into(),
-    })
+    match key.dyn_cast::<TypeParamAttr>(ctx) {
+        Some(held) => held.type_value,
+        None => ParamType::get(ctx, ParamTypeBody::Expr(key)).into(),
+    }
 }
 
-/// The type the parameter `key` holds, closed or not: a type constant's or a
-/// [`TypeParamAttr`]'s. `None` for a value, and for an expression that computes
-/// a type.
+/// The type the parameter `key` holds, closed or not. `None` for a value, a
+/// trait among them, and for an expression that computes a type.
 pub fn as_type(ctx: &Context, key: ParamKey) -> Option<TypeHandle> {
-    match key.value(ctx) {
-        Some(PayloadValue::Type(ty)) => Some(*ty),
-        Some(_) => None,
-        None => open_type(ctx, key),
-    }
+    key.dyn_cast::<TypeParamAttr>(ctx)
+        .filter(|_| key.as_traits(ctx).is_none())
+        .map(|held| held.type_value)
 }
 
 /// The type the parameter `key` holds while a parameter occurs in it. `None`
 /// for a closed type.
 pub fn open_type(ctx: &Context, key: ParamKey) -> Option<TypeHandle> {
-    (key.dyn_cast::<TypeParamAttr>(ctx)).map(|held| held.type_value)
+    as_type(ctx, key).filter(|_| !key.is_constant(ctx))
+}
+
+/// The type the constant `key` holds. `None` for one a parameter occurs in, and
+/// for a value.
+pub fn closed_type(ctx: &Context, key: ParamKey) -> Option<TypeHandle> {
+    as_type(ctx, key).filter(|_| key.is_constant(ctx))
 }
 
 /// The parameter whose type value `ty` is, the inverse of [`resolve`]: a

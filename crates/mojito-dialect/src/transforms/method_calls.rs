@@ -47,8 +47,9 @@ use mojito_symbol::symbol::is_trait_dispatch_symbol;
 
 use crate::call_contract::{calls_bound_callee, method_witness};
 use crate::hlcf::ops::IfOp;
-use crate::kgen::call::{CallOp, CallOpInterface, CallParamOp, FuncSymbolAttr, RaiseEdgeInterface};
+use crate::kgen::call::{CallOp, CallOpInterface, CallParamOp, RaiseEdgeInterface};
 use crate::kgen::module::{Callee, KgenModule};
+use crate::kgen::param::callable::FuncSymbolAttr;
 use crate::kgen::param::type_attrs::GetWitnessAttr;
 use crate::kgen::param::type_value::type_expr;
 use crate::kgen::pog::{OptionalNumber, OptionalType};

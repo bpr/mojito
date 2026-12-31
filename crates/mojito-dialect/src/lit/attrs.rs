@@ -219,7 +219,7 @@ impl ParameterAttr for LITStructAttr {
         let Some(spelling) = self.spelling else {
             let values: Vec<_> = self.fields.iter().map(|field| field.value).collect();
             let replaced = (values.iter())
-                .map(|value| walk.constant(*value))
+                .map(|value| walk.param(*value))
                 .collect::<std::result::Result<Vec<_>, _>>()?;
             let ty = walk.declared(self.ty)?;
             return Ok(if replaced == values && ty == self.ty {

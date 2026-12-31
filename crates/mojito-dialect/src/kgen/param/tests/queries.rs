@@ -112,8 +112,8 @@ fn reflections_are_answered() {
                 ReflectionQuery::IsStruct => Some(ParamKey::boolean(ctx, true)),
                 ReflectionQuery::FieldCount => Some(int(ctx, 2)),
                 ReflectionQuery::FieldTypes => {
-                    let types = types.map(PayloadValue::Type);
-                    Some(StructAttr::get(ctx, nested(ctx, types)))
+                    let types = types.map(|ty| value::nested_type(ctx, ty));
+                    Some(StructAttr::get(ctx, types.to_vec()))
                 }
                 _ => None,
             })
@@ -146,7 +146,9 @@ fn a_reflection_over_a_parameter_is_open() {
         )
         .expect("answers")
     };
-    let fields = nested(ctx, [closed, open].map(PayloadValue::Type));
+    let fields = [closed, open]
+        .map(|ty| value::nested_type(ctx, ty))
+        .to_vec();
     assert_eq!(
         ask(
             ReflectionQuery::FieldTypes,

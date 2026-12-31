@@ -2,8 +2,8 @@
 
 use mojito_checked::ast_type::AstType;
 use mojito_dialect::kgen::param::ParamKey;
+use mojito_dialect::kgen::param::callable::FuncSymbolAttr;
 use mojito_dialect::kgen::param::order::same_argument;
-use mojito_dialect::kgen::param::value::{PayloadValue, constant};
 use mojito_dialect::types::PayloadTyArg;
 use pliron::context::Context;
 
@@ -27,22 +27,15 @@ impl FunctionSymbol {
 
     /// The function `value` is the symbol of. `None` for any other value.
     pub(super) fn of_constant(ctx: &Context, value: ParamKey) -> Option<Self> {
-        match value.value(ctx)? {
-            PayloadValue::FuncSymbol { symbol, arguments } => Some(Self {
-                symbol: symbol.clone(),
-                arguments: arguments.clone(),
-            }),
-            _ => None,
-        }
+        (value.dyn_cast::<FuncSymbolAttr>(ctx)).map(|held| Self {
+            symbol: held.symbol.clone(),
+            arguments: held.arguments.clone(),
+        })
     }
 
     /// This symbol as a constant of the function type `ty`.
     pub(super) fn constant(self, ctx: &Context, ty: AstType) -> ParamKey {
-        let value = PayloadValue::FuncSymbol {
-            symbol: self.symbol,
-            arguments: self.arguments,
-        };
-        constant(ctx, ty.0, value)
+        FuncSymbolAttr::get(ctx, self.symbol, self.arguments, ty.0)
     }
 
     /// Whether this names the function itself, at no argument.

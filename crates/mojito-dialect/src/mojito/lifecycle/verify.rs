@@ -17,9 +17,10 @@ use pliron::verify_err;
 
 use super::{DestroyOp, DropRegOp, PointerDestroyOp, ValueCopyOp, ValueMoveOp, destructor};
 use crate::hlcf::interfaces::op_name;
-use crate::kgen::call::{CallParamOp, FuncSymbolAttr, RaiseEdgeInterface};
+use crate::kgen::call::{CallParamOp, RaiseEdgeInterface};
 use crate::kgen::memory::{GepIndex, gep_index};
 use crate::kgen::ops::FuncOp;
+use crate::kgen::param::callable::FuncSymbolAttr;
 use crate::kgen::param::domain::{IntDomain, int_domain, spelled_type};
 use crate::kgen::pog::OptionalType;
 use crate::kgen::types::{NoneType, PointerType, VariantType};

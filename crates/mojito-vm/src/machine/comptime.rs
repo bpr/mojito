@@ -24,14 +24,15 @@ use mojito_ast::ast::{ArgConvention, Dtype};
 use mojito_ast::lang_items::LangItem;
 use mojito_dialect::call_bindings::entry_value;
 use mojito_dialect::display::source;
+use mojito_dialect::interp::{MemRefAttr, PayloadCell, PointerAttr, StoreToMemAttr};
 use mojito_dialect::kgen::param::ParamKey;
 use mojito_dialect::kgen::param::aggregate::{StructAttr, VariantAttr};
+use mojito_dialect::kgen::param::callable::FuncSymbolAttr;
 use mojito_dialect::kgen::param::constants::DTypeConstantAttr;
 use mojito_dialect::kgen::param::domain::{is_function, is_string, is_struct, literal_slot};
 use mojito_dialect::kgen::param::lane::CtLane;
 use mojito_dialect::kgen::param::memory::static_reference;
 use mojito_dialect::kgen::param::order::same_type;
-use mojito_dialect::kgen::param::value::{PayloadCell, PayloadMemory, PayloadValue, constant};
 use mojito_dialect::kgen::types::{DTypeType, NoneType, StringType, VariantType};
 use mojito_dialect::layout::{DeclaredFields, LayoutCx, StructFieldIndex};
 use mojito_dialect::lit::attrs::{LITStructAttr, PayloadField};
@@ -127,9 +128,7 @@ impl VmBackend {
                 .operands
                 .slot(slot)
                 .and_then(|(_, input)| input.convention);
-            if ArgConvention::is_reference(convention)
-                && !matches!(arg.value(ctx), Some(PayloadValue::StoreToMem(_)))
-            {
+            if ArgConvention::is_reference(convention) && arg.as_stored(ctx).is_none() {
                 return Err(RuntimeError::Unsupported(format!(
                     "compile-time application of '{name}' passes a value to its reference \
                      parameter {slot}"
@@ -314,15 +313,13 @@ impl VmBackend {
     ) -> Result<Bound, RuntimeError> {
         let (ctx, cx) = (values.ctx, values.layout());
         let image = |value: ParamKey, ty| materialize(ctx, cx, value, ty).map_err(unsupported);
-        let (value, ty) = match (binding, arg.value(ctx)) {
+        let (value, ty) = match (binding, arg.as_stored(ctx)) {
             (Binding::Value, _) => {
                 return Ok(Bound::Bytes(self.realize(&image(arg, ty)?, loaded)?));
             }
-            (Binding::Address, Some(PayloadValue::StoreToMem(referent)))
-                if referent.is_constant(ctx) =>
-            {
+            (Binding::Address, Some(referent)) => {
                 let held = dyn_cast::<RefType>(ctx, ty).map(|reference| reference.referent);
-                (*referent, held.unwrap_or(ty))
+                (referent, held.unwrap_or(ty))
             }
             (Binding::Address, _) => (arg, ty),
             (Binding::Out, _) => {
@@ -478,11 +475,8 @@ impl Freezer<'_> {
         let index = self.engine.function_at(invoke).ok_or_else(|| {
             RuntimeError::NotCallable("a function value addressing no function".to_string())
         })?;
-        let value = PayloadValue::FuncSymbol {
-            symbol: self.loaded.functions[index].name.clone(),
-            arguments: Vec::new(),
-        };
-        Ok(constant(self.values.ctx, ty, value))
+        let symbol = &self.loaded.functions[index].name;
+        Ok(FuncSymbolAttr::get(self.values.ctx, symbol, Vec::new(), ty))
     }
 
     /// The `Variant` of `alternatives` that `bytes` hold.
@@ -603,9 +597,9 @@ impl Freezer<'_> {
         }
         let size = self.size(ty)?;
         let held = self.engine.memory.read_held(address, size)?;
-        let referent = self.freeze(&held.bytes, &held.init, ty)?;
-        let value = PayloadValue::StoreToMem(referent);
-        Ok(constant(self.values.ctx, reference, value))
+        let value = self.freeze(&held.bytes, &held.init, ty)?;
+        let ty = reference;
+        Ok(ParamKey::new(self.values.ctx, StoreToMemAttr { value, ty }))
     }
 
     /// The frozen pointer of the type `ty` to `element`s at `address`: its allocation's
@@ -619,12 +613,9 @@ impl Freezer<'_> {
         ty: TypeHandle,
     ) -> Result<ParamKey, RuntimeError> {
         let ctx = self.values.ctx;
-        let pointer = |memory, offset| {
-            let value = PayloadValue::Pointer { memory, offset };
-            Ok(constant(ctx, ty, value))
-        };
+        let pointer = |cells, offset| Ok(ParamKey::new(ctx, MemRefAttr { cells, offset, ty }));
         if address >> 32 == 0 {
-            return pointer(PayloadMemory::Dangling, 0);
+            return Ok(ParamKey::new(ctx, PointerAttr { addr: 0, ty }));
         }
         let (kind, size) = self.engine.memory.extent(address).map_err(|_| {
             RuntimeError::Unsupported(
@@ -668,7 +659,7 @@ impl Freezer<'_> {
         let stride = self.size(element)?;
         // Zero-sized elements hold nothing.
         if stride == 0 {
-            return pointer(PayloadMemory::Slots(Vec::new()), 0);
+            return pointer(Vec::new(), 0);
         }
         if offset < start || !(offset - start).is_multiple_of(stride) {
             return Err(RuntimeError::Unsupported(format!(
@@ -698,10 +689,7 @@ impl Freezer<'_> {
             })
             .collect::<Result<Vec<_>, _>>()?;
         self.active.remove(&base);
-        pointer(
-            PayloadMemory::Slots(slots),
-            ((offset - start) / stride) as i64,
-        )
+        pointer(slots, ((offset - start) / stride) as i64)
     }
 
     /// The `!pop.array` of a value of `ty` that byte `offset` of it falls

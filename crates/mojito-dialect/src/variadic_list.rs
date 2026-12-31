@@ -24,7 +24,8 @@ use crate::kgen::param::ParamKey;
 use crate::kgen::param::boolean::bool_constant;
 use crate::kgen::param::domain::BoolDomain;
 use crate::kgen::param::list::{known_types, type_list};
-use crate::kgen::param::value::{PayloadValue, ScalarValue, constant};
+use crate::kgen::param::type_attrs::TypeParamAttr;
+use crate::kgen::param::value::ScalarValue;
 use crate::kgen::parameter_replacer::spreads_pack;
 use crate::kgen::types::{self as kgen, GeneratorType, ParamType, ParamTypeBody};
 use crate::lit::attrs::LITStructAttr;
@@ -202,7 +203,11 @@ pub fn pack_trait(ctx: &Context, element: TypeHandle) -> PayloadTyArg {
         _ => any(),
     };
     let bound = MetaType::get(ctx, TraitType::get(ctx, any()).into()).into();
-    PayloadTyArg::Val(constant(ctx, bound, PayloadValue::Trait(traits)))
+    PayloadTyArg::Val(TypeParamAttr::get(
+        ctx,
+        TraitType::get(ctx, traits).into(),
+        bound,
+    ))
 }
 
 /// Give a callee's parameters for its positional collector's origin the origin
@@ -347,12 +352,11 @@ mod tests {
     use crate::display::{ParameterType, source};
     use crate::kgen::param::PayloadBinder;
     use crate::kgen::param_list::Parameter;
-    use crate::named_types;
-    use crate::registered_context;
     use crate::samples::{
         applied, binder, list, list_type, origin_param, own_origin, plain, read, type_param,
         type_read,
     };
+    use crate::{named_types, registered_context};
 
     /// The parameters the library declares `collector` with.
     fn declared(ctx: &Context, collector: LangItem) -> GeneratorType {

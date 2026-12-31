@@ -27,7 +27,7 @@ builtin.module @main
         
         {
           ^block7v1():
-            r0_v0 = kgen.call () [] [callee: kgen.func_symbol <"g", [Ty(lit.struct <"Box" []>)] : kgen.generator <[lit.trait <"AnyType">], kgen.func <builtin.function <() -> (kgen.none )>, <[], <false, false>, <0, Default>>, <[] {}>>, <[<"T", PosOrKw, NotVararg, Absent>] {}>, [Type<"g", 0, Absent, Absent>]>>, mojito_call: mojito.call <Absent, Absent, []>]: <() -> (kgen.none )> !0;
+            r0_v0 = kgen.call () [] [callee: kgen.func_symbol <"g", [Ty(lit.struct <"Box" []>)]> : kgen.generator <[lit.trait <"AnyType">], kgen.func <builtin.function <() -> (kgen.none )>, <[], <false, false>, <0, Default>>, <[] {}>>, <[<"T", PosOrKw, NotVararg, Absent>] {}>, [Type<"g", 0, Absent, Absent>]>, mojito_call: mojito.call <Absent, Absent, []>]: <() -> (kgen.none )> !0;
             lit.try_yield () [] []: <() -> ()>
         };
         hlcf.return 

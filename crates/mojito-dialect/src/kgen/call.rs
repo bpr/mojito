@@ -37,16 +37,12 @@
 
 use std::collections::HashSet;
 
-use pliron::builtin::attr_interfaces::TypedAttrInterface;
 use pliron::builtin::attributes::TypeAttr;
 use pliron::builtin::op_interfaces::{NRegionsInterface, SingleBlockRegionInterface};
 use pliron::builtin::ops::ModuleOp;
 use pliron::common_traits::{Named, Verify};
 use pliron::context::{Context, Ptr};
-use pliron::derive::{
-    CloneAttributeIntoContext, CloneIntoContext, StableHash, attr_interface_impl, op_interface,
-    op_interface_impl, pliron_attr, pliron_op,
-};
+use pliron::derive::{op_interface, op_interface_impl, pliron_op};
 use pliron::linked_list::{ContainsLinkedList, LinkedList};
 use pliron::op::{Op, op_cast};
 use pliron::operation::Operation;
@@ -68,6 +64,7 @@ use crate::fold::{Canonicalize, FoldAdaptor, defined_by};
 use crate::hlcf::interfaces::op_name;
 use crate::hlcf::ops::{IfOp, is_condition, new_op};
 use crate::kgen::param::attrs::UnknownAttr;
+use crate::kgen::param::callable::FuncSymbolAttr;
 use crate::kgen::param::type_attrs::GetWitnessAttr;
 use crate::kgen::param::type_value::type_expr;
 use crate::lit::type_decl_info::TypeDeclInfo;
@@ -91,35 +88,6 @@ pliron::dict_key!(
     ATTR_KEY_CALLEE,
     "callee"
 );
-
-/// `kgen.func_symbol<symbol, [arguments] : signature>`: upstream's
-/// `FuncSymbolGenerator`, a function symbol and the compile-time arguments
-/// bound to it, typed by the callee's `!kgen.generator`.
-///
-/// The symbol is Mojito's string (the note's §Gaps, "Symbol names"), and the
-/// arguments are the call's `instantiated_args`. The type is the callee's
-/// declared signature, where upstream's is the signature its arguments
-/// instantiate.
-#[pliron_attr(
-    name = "kgen.func_symbol",
-    format = "`<` $symbol `, [` vec($arguments, CharSpace(`,`)) `] : ` $signature `>`",
-    verifier = "succ"
-)]
-#[derive(
-    Hash, PartialEq, Eq, Debug, Clone, CloneIntoContext, CloneAttributeIntoContext, StableHash,
-)]
-pub struct FuncSymbolAttr {
-    pub symbol: String,
-    pub arguments: Vec<PayloadTyArg>,
-    pub signature: TypeHandle,
-}
-
-#[attr_interface_impl]
-impl TypedAttrInterface for FuncSymbolAttr {
-    fn get_type(&self, _ctx: &Context) -> TypeHandle {
-        self.signature
-    }
-}
 
 /// A call op's operands, split as [the module docs](self) lay them out.
 #[derive(Debug, Clone, PartialEq, Eq)]

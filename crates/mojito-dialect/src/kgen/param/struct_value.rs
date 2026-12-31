@@ -8,6 +8,7 @@ use pliron::r#type::TypeHandle;
 
 use super::attrs::{CastFromBuiltinAttr, CastToBuiltinAttr};
 use super::boolean::{domain_type, image};
+use super::callable::FuncSymbolAttr;
 use super::domain::{
     BoolDomain, IntDomain, bool_domain, int_domain, literal_slot, spelled, vector,
 };
@@ -16,8 +17,7 @@ use super::operator::{closed_value, domain_name, machine_type, map_polynomial, n
 use super::param_op::ParamOp;
 use super::polynomial::{Polynomial, ZeroTerms};
 use super::value::{
-    PayloadValue, ScalarValue, constant, literal_of_type, nested_key, self_typed, spelled_constant,
-    typed_constant,
+    ScalarValue, literal_of_type, nested_key, self_typed, spelled_constant, typed_constant,
 };
 use super::{ParamKey, order, spelled_param};
 use crate::kgen::attr_interfaces::OperationAttr;
@@ -321,10 +321,7 @@ pub fn apply(ctx: &Context, function: &str, args: Vec<ParamKey>, ty: TypeHandle)
 
 /// The function the constant `key` is a symbol of.
 pub fn function_symbol(ctx: &Context, key: ParamKey) -> Option<&str> {
-    match key.value(ctx)? {
-        PayloadValue::FuncSymbol { symbol, .. } => Some(symbol),
-        _ => None,
-    }
+    (key.dyn_cast::<FuncSymbolAttr>(ctx)).map(|held| held.symbol.as_str())
 }
 
 /// The symbol of `function`, typed by the application of it to `args` that
@@ -350,11 +347,7 @@ fn callee(ctx: &Context, function: &str, args: &[ParamKey], result: TypeHandle) 
     let values = FunctionType::get(ctx, inputs, vec![result]).into();
     let function_type = FuncType::get(ctx, values, metadata, pogs()).into();
     let generator = GeneratorType::get(ctx, Vec::new(), function_type, pogs(), Vec::new());
-    let symbol = PayloadValue::FuncSymbol {
-        symbol: function.to_string(),
-        arguments: Vec::new(),
-    };
-    constant(ctx, generator.into(), symbol)
+    FuncSymbolAttr::get(ctx, function, Vec::new(), generator.into())
 }
 
 /// What a `Bool` or a `SIMD` created from its storage folds to, `None` for

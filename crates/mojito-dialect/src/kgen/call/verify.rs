@@ -37,8 +37,7 @@ use mojito_symbol::symbol::{
 };
 
 use super::{
-    CallIndirectOp, CallOp, CallOpInterface, CallOperands, CallParamOp, FuncSymbolAttr,
-    RaiseEdgeInterface,
+    CallIndirectOp, CallOp, CallOpInterface, CallOperands, CallParamOp, RaiseEdgeInterface,
 };
 use crate::call_bindings::{
     addressed_operand, by_address_parameter, by_address_receiver, signature_operand_parameters,
@@ -60,6 +59,7 @@ use crate::kgen::func::PayloadConvention;
 use crate::kgen::module::Callee;
 use crate::kgen::ops::{ExternGeneratorOp, FuncOp, GeneratorOp, Signature, signature_func};
 use crate::kgen::param::attrs::UnknownAttr;
+use crate::kgen::param::callable::FuncSymbolAttr;
 use crate::kgen::param::domain::{declared_struct, spelled_type};
 use crate::kgen::param::order::same_type;
 use crate::kgen::param::type_attrs::GetWitnessAttr;

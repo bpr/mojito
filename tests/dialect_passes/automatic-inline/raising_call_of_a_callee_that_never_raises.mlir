@@ -119,12 +119,12 @@ builtin.module @main
     {
       ^block22v1():
         r6_v11 = pop.stack_allocation () [] [count: builtin.integer <1: i64>, markedLifetimes: builtin.unit ]: <() -> (kgen.pointer <lit.struct <"Fail" []>, Known(0)>)> !10;
-        r0_v12 = kgen.call () [] [callee: kgen.func_symbol <"source", [] : kgen.generator <[], kgen.func <builtin.function <() -> (kgen.simd <Known(1), Known(int)>)>, <[], <false, false>, <0, Default>>, <[] {}>>, <[] {}>, []>>, mojito_call: mojito.call <Absent, Absent, []>]: <() -> (kgen.simd <Known(1), Known(int)>)> !11;
-        r2_v13, r1_v14 = kgen.call (r0_v12, r0_v12, r6_v11) [] [callee: kgen.func_symbol <"add", [] : kgen.generator <[], kgen.func <builtin.function <(kgen.simd <Known(1), Known(int)>, kgen.simd <Known(1), Known(int)>, lit.struct <"Fail" []>) -> (kgen.simd <Known(1), Known(int)>)>, <[Unspelled, Unspelled, ByrefError], <true, false>, <0, Default>>, <[<"a", PosOrKw, NotVararg, Absent>, <"b", PosOrKw, NotVararg, Absent>, <"__error__", Implicit, NotVararg, Absent>] {}>>, <[] {}>, []>>, mojito_call: mojito.call <Absent, Absent, []>]: <(kgen.simd <Known(1), Known(int)>, kgen.simd <Known(1), Known(int)>, kgen.pointer <lit.struct <"Fail" []>, Known(0)>) -> (lit.struct <"Bool" []>, kgen.simd <Known(1), Known(int)>)> !12;
+        r0_v12 = kgen.call () [] [callee: kgen.func_symbol <"source", []> : kgen.generator <[], kgen.func <builtin.function <() -> (kgen.simd <Known(1), Known(int)>)>, <[], <false, false>, <0, Default>>, <[] {}>>, <[] {}>, []>, mojito_call: mojito.call <Absent, Absent, []>]: <() -> (kgen.simd <Known(1), Known(int)>)> !11;
+        r2_v13, r1_v14 = kgen.call (r0_v12, r0_v12, r6_v11) [] [callee: kgen.func_symbol <"add", []> : kgen.generator <[], kgen.func <builtin.function <(kgen.simd <Known(1), Known(int)>, kgen.simd <Known(1), Known(int)>, lit.struct <"Fail" []>) -> (kgen.simd <Known(1), Known(int)>)>, <[Unspelled, Unspelled, ByrefError], <true, false>, <0, Default>>, <[<"a", PosOrKw, NotVararg, Absent>, <"b", PosOrKw, NotVararg, Absent>, <"__error__", Implicit, NotVararg, Absent>] {}>>, <[] {}>, []>, mojito_call: mojito.call <Absent, Absent, []>]: <(kgen.simd <Known(1), Known(int)>, kgen.simd <Known(1), Known(int)>, kgen.pointer <lit.struct <"Fail" []>, Known(0)>) -> (lit.struct <"Bool" []>, kgen.simd <Known(1), Known(int)>)> !12;
         hlcf.if (r2_v13) [] []: <(lit.struct <"Bool" []>) -> ()>
         {
           ^block23v1():
-            r5_v16 = kgen.call () [] [callee: kgen.func_symbol <"note", [] : kgen.generator <[], kgen.func <builtin.function <() -> (kgen.none )>, <[], <false, false>, <0, Default>>, <[] {}>>, <[] {}>, []>>, mojito_call: mojito.call <Absent, Absent, []>]: <() -> (kgen.none )> !13;
+            r5_v16 = kgen.call () [] [callee: kgen.func_symbol <"note", []> : kgen.generator <[], kgen.func <builtin.function <() -> (kgen.none )>, <[], <false, false>, <0, Default>>, <[] {}>>, <[] {}>, []>, mojito_call: mojito.call <Absent, Absent, []>]: <() -> (kgen.none )> !13;
             lit.error_return () [] []: <() -> ()>
         }
         
@@ -132,7 +132,7 @@ builtin.module @main
           ^block24v1():
             hlcf.yield () [] []: <() -> ()>
         };
-        r4_v15 = kgen.call (r1_v14) [] [callee: kgen.func_symbol <"print", [] : kgen.generator <[], kgen.func <builtin.function <(kgen.simd <Known(1), Known(int)>) -> (kgen.none )>, <[Unspelled], <false, false>, <0, Default>>, <[<"x", PosOrKw, NotVararg, Absent>] {}>>, <[] {}>, []>>, mojito_call: mojito.call <Absent, Absent, []>]: <(kgen.simd <Known(1), Known(int)>) -> (kgen.none )> !14;
+        r4_v15 = kgen.call (r1_v14) [] [callee: kgen.func_symbol <"print", []> : kgen.generator <[], kgen.func <builtin.function <(kgen.simd <Known(1), Known(int)>) -> (kgen.none )>, <[Unspelled], <false, false>, <0, Default>>, <[<"x", PosOrKw, NotVararg, Absent>] {}>>, <[] {}>, []>, mojito_call: mojito.call <Absent, Absent, []>]: <(kgen.simd <Known(1), Known(int)>) -> (kgen.none )> !14;
         hlcf.return 
     }
 }

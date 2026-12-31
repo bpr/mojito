@@ -343,9 +343,9 @@ The compile-time call of a callable is a key as well
 (`Checker::callable_application`), and so are a reflection and an op's
 attributes. A closed value is such a key too, a constant one, which keeps the
 type it was made with, as upstream's `TypedAttr` does. A module constant, a
-default, and an `__mlir_attr` are never a `PayloadValue` in the check, which
-matches on `ParamKey::value` only where a constant's kind decides. A fact holds
-the same key.
+default, and an `__mlir_attr` are such keys in the check, which asks for a
+constant's class (`ParamKey::{isa, dyn_cast}`) only where its kind decides. A
+fact holds the same key.
 
 A `where` clause's solver (`checker/constraints.rs`) and overload ranking
 (`checker/overload_support.rs`) ask what a type is of its handle as well, and
@@ -1687,7 +1687,7 @@ function stores each value it borrows — a local `comptime` binding, a
 materialized receiver or argument temporary — in the VM's compile-time memory
 (`mojito.store_to_mem`, upstream's `mojito.store_to_mem`), which is never
 destroyed, so a result that borrows it (a `d.keys()` iterator) freezes its
-reference as `PayloadValue::StoreToMem` rather than dangling. A local `comptime`
+reference as an `interp.store_to_mem` rather than dangling. A local `comptime`
 binding of such a display is a compile-time value with no runtime form,
 whatever reads it: the check types the name, records the display's sequence as
 the alias op's attribute (`CheckedStmtOp::Comptime`'s `display`, as upstream's
@@ -2061,7 +2061,7 @@ bracket argument over the binders (`f[n + 1]()`), which the check compiles
 without inferring its names, rides the call's instantiated arguments as that
 expression, with no register (below). A call of a callable binder by name calls
 through its parameter constant (`EnclosingBinders::callable`), which the
-elaborator closes to the bound function's symbol (`PayloadValue::FuncSymbol`
+elaborator closes to the bound function's symbol (a `FuncSymbolAttr`
 at the function type, read as `Const::Function`); the constant owns nothing, so no
 drop ends it. A pack of callables is a value pack: its list binder binds each
 bound function's symbol, typed at the element by `constant_as`, a
@@ -2347,46 +2347,50 @@ constructor call, and a local binding of either is kept for the check the same
 way, and so is a call of a builtin function the check types itself (`abs(-3)`).
 Any other closed constant — a scalar, a string, a `DType`, a vector, a closed
 tuple or struct — is a folded attribute (`Checker.module_values`, or the
-integer tables symbol spelling reads), its read a `PayloadNode::Constant` at the
+integer tables symbol spelling reads), its read a constant attribute at the
 declared type, and a read of one applies nothing. The toplevel lowers no
 `comptime` declaration, and the elaborator spells no module constant into a
 body.
 
-A closed compile-time value is a constant attribute of a class of its own, a
-list, a struct, a variant, or an array among them
-(`mojito_dialect::kgen::param::aggregate`). A type, a trait, a thin function's
-symbol (upstream's `#kgen.func.symbol`, part of the identity of a type that holds
-it), and memory are still a `PayloadValue` (`kgen::param::value`) in one class.
-What hands one over hands the attribute, a `ParamKey`, so the value never travels without its
-type.
-Four of these do not say their own type, so each is made with it
-(`PayloadValue::is_typed_apart`), as upstream's are: a frozen pointer's is a
-pointer's, a stored reference's a `!lit.ref`, a function symbol's the type of the
-function parameter it is bound to, and `_REMOVED_ARG`'s that of the parameter it
-stands for. The class's verifier refuses any other. `mojito.infer` is the type of no
-constant.
+A closed compile-time value is a constant attribute of the class upstream has for
+its kind. A list, a struct, a variant, or an array is an aggregate
+(`mojito_dialect::kgen::param::aggregate`). A type, a trait, or a composition of
+traits is a `TypeParamAttr`, the class of a type that names a parameter too, and is
+constant once its type names none. A thin function's symbol is a `FuncSymbolAttr`,
+part of the identity of a type that holds it, and the class a `kgen.call` holds its
+callee in. A generator is a `GeneratorAttr`, whose type is computed from its body and
+its parameters (both in `kgen::param::callable`). Memory is a class of `interp`:
+`MemRefAttr` points into frozen slots, `PointerAttr` is an address, as the null one
+is, `StoreToMemAttr` is a stored reference, and `UninitMemAttr` a removed argument,
+`_REMOVED_ARG`.
+What hands one over hands the attribute, a `ParamKey`, so the value never travels
+without its type.
+The type of a function's symbol is that of the function parameter it is bound to, and
+the type of `_REMOVED_ARG` is that of the parameter it stands for. The verifier of a
+function's symbol refuses a type that is no function's, and those of memory a type
+that is no pointer's or reference's.
+`ParameterReplacer` replaces the parts of a constant as it does any other
+parameter's, by its class's `ParameterAttr::replace_sub_elements`.
 An instance is keyed by its arguments at the types its parameters declare once closed
 (`native::mono::unify::declared_value`), so a function's symbol, a list, or a struct
 that two callers typed apart names one instance.
-An `index`, `i1`, or `ui8` constant is no `PayloadValue` but an integer
+An `index`, `i1`, or `ui8` constant is an integer
 attribute, upstream's `IntegerAttr`: Pliron's at `i1` and `ui8`
 (`kgen::param::integer`), and `mojito::integer::IntegerAttr` at `index`, a type
-Pliron does not have. Nor is any other constant of lanes, an `Int`, a `Float64`, a
-`Bool`, a vector, or the storage of one. It is a `kgen::param::simd::SIMDAttr`,
+Pliron does not have. Any other constant of lanes, an `Int`, a `Float64`, a
+`Bool`, a vector, or the storage of one, is a `kgen::param::simd::SIMDAttr`,
 upstream's, which holds as many values as its type has lanes, each of its dtype.
 `SIMDAttr::get` picks the class of a constant of lanes from its type.
-`ParamKey::value` answers `None` for each, so a reader that asks
-whether an attribute is a constant asks `ParamKey::is_constant`, and one that reads
-lanes asks `as_scalar`, `as_vector`, or `lanes`. A one-lane `bool` constant is a
+A reader that asks whether an attribute is a constant asks
+`ParamKey::is_constant`, and one that reads lanes asks `as_scalar`, `as_vector`, or `lanes`. A one-lane `bool` constant is a
 `Bool`, a `SIMD`, or storage by its type alone. `as_scalar` answers for all three, and
 `as_vector` for the last two. What an aggregate
 holds (a struct's field, an element of a list, a tuple's storage, an array, or
 a variant, a frozen pointer's slot, and a `StoreToMem`'s referent) is a
 `ParamKey`, a constant attribute of its own with a type of its own, as each
-element of upstream's aggregates is a typed attribute. `value::nested` makes one
-from a value and types it by that value (`type_of`), which refuses the four above. A replacement of parameters
-rebuilds a held constant from its replaced parts, or from its value if its kind
-has no class yet, and the verifier refuses one that holds what is no constant.
+element of upstream's aggregates is a typed attribute. `value::nested_key` types a
+constant by its value alone, and a class's verifier refuses one that holds what is
+no constant.
 
 A binder's own declaration reference (`ParamDeclRefAttr`,
 `DeclaredParam::deferred`) is its read inside its declaration, the node the
@@ -2402,9 +2406,9 @@ origins are. Every reader asks `ParamKey::isa::<UnknownAttr>` for it; no
 emitted type holds one, and the ops' verifiers' scope rule and call check
 reject one as they reject a hole.
 
-A residual parameter expression is never a `PayloadValue`: a type's value
-argument (`PayloadTyArg::Val`) holds a `ParamKey`, a closed value as its
-constant node, as upstream's type parameter is one typed attribute.
+A type's value argument (`PayloadTyArg::Val`) holds a `ParamKey`, a closed value
+or a residual expression alike, as upstream's type parameter is one typed
+attribute.
 
 ### Types
 
@@ -2471,9 +2475,8 @@ read of a struct's field a `StructExtractAttr`, a generator bound to some of its
 parameters a `BindParamsAttr`, and a conformance a `TypeConformsToTraitAttr`
 (`kgen::param::type_attrs`). Each reflection query is a class too: a field count
 is the `ParamListSizeAttr` of a `StructFieldTypesAttr`. A type's member is a
-`GetWitnessAttr`, the class a `kgen.call_param`'s callee is too. Every other kind,
-a constant or an origin, is a `PayloadNode` in
-`mojito::param::ParamNodeAttr` (R3587). A class answers for its operands, its
+`GetWitnessAttr`, the class a `kgen.call_param`'s callee is too. An origin
+(`lit::origin`, `mojito::origin`) and a constant are classes of their kinds. A class answers for its operands, its
 replacement, its place in the order, and its display. Two
 expressions the front end can prove equal are the same node, so type equality
 over value arguments is decided before any value is supplied. A value
@@ -3026,7 +3029,7 @@ the elaborator fold through `kgen::param::arithmetic`.
 Numeric source literals have dedicated compile-time types and representations.
 `IntLiteral` owns a `num_bigint::BigInt`; finite `FloatLiteral` owns a reduced
 `num_rational::BigRational` plus a negative-zero bit. Lexer tokens, AST nodes,
-`PayloadValue`, checked constants, the ops' constants, and VM CTFE bridges
+checked constants, the ops' constants, and VM CTFE bridges
 preserve those values without first passing through an `i64` or `f64`. Literal
 arithmetic is therefore exact, subject only to the compiler's explicit
 exponent/shift resource quota.
@@ -3894,16 +3897,16 @@ and are not part of lowering.
 
 Specialization values include nominal `LITStructAttr` constants (a
 `DType` among them, the struct over its `DTypeConstantAttr`),
-`PayloadValue::Trait` (a trait bound to a trait-valued parameter,
+traits (a trait bound to a trait-valued parameter,
 which has no run-time form, and which a type binder bounded by that
-parameter, `T: Tr`, is checked against at each use), and `PayloadValue::Pointer
-{ memory, offset }` leaves. A live pointer
+parameter, `T: Tr`, is checked against at each use), and `MemRefAttr`
+leaves. A live pointer
 freezes its allocation recursively; an absent slot remains uninitialized,
-`None` memory denotes a dangling pointer, and an empty allocation remains
-separate from a dangling pointer. Dead allocations and cycles reject
+the null pointer is a `PointerAttr`, and an empty allocation, a `MemRefAttr` of no
+slot, remains separate from it. Dead allocations and cycles reject
 explicitly. Each pointer freezes independently, so allocation aliasing is
-not preserved (R522). A `PayloadValue::StoreToMem` is a frozen reference into
-compile-time memory, upstream's `#lit.store_to_mem`: the constant it reads,
+not preserved (R522). A closed `StoreToMemAttr` is a frozen reference into
+compile-time memory, upstream's `#interp.store_to_mem`: the constant it reads,
 which thaw stores in fresh compile-time memory. Its run-time form is the
 materializer's: compile-time memory holding the referent, never freed
 (Pliron's private `mjcomptime_<n>` global).
@@ -3911,7 +3914,7 @@ A compile-time call of a callable returning a reference (a subscript
 `l[0]` spelled as its getter's application, `t.__getitem_param__[0]()`)
 is that application read by the parameter domain's `load_from_mem`
 (`ParamOp::LoadFromMem`); the elaborator freezes the reference the call
-returns, into compile-time memory or the heap, as a `PayloadValue::StoreToMem`,
+returns, into compile-time memory or the heap, as an `interp.store_to_mem`,
 over which the op folds to the referent.
 
 A `Const::Value` carries these values across the verified waist. The VM and
@@ -4438,7 +4441,7 @@ keys it on every binder but the origins (`DeclaredParams::instance_view`),
 its origin decides or a binder the instance binds (a member's receiver, or a
 declaration's own `mut=` binder beside an origin the instance erased), and
 erases one no binding decides, or one naming a binder the generator removed, to
-`_REMOVED_ARG` (`PayloadValue::RemovedArg`), as upstream's generator spells a
+`_REMOVED_ARG` (`interp::UninitMemAttr`), as upstream's generator spells a
 parameter it does not bind. A parameter typed by a struct with an unbound origin
 (`Span[T, _]`) declares that origin's binder pair, so its instance keys the
 slot. A closed instance still meets an erased one where a generator removed the
@@ -4796,7 +4799,7 @@ together with the contract they instantiate (`Emitter::value_target`), as
 Mojo's `#kgen.bind_params` does; the verifier rejects one that carries none.
 The caller's binders those arguments name stay bound in the instantiated
 contract. The checked call carries a closed argument as a parameter attribute
-(`CheckedParamArg::Attribute`, over `PayloadValue::is_parameter_attribute`), and the
+(`CheckedParamArg::Attribute`, over `PayloadTyArg::is_parameter_attribute`), and the
 emitter lowers no code for any argument. A construction's instantiated
 arguments are the struct's followed by the selected constructor's own, the
 layout its declaration restates them in (`Counter[4](1)` calls
@@ -6716,7 +6719,7 @@ compile-time parameter list:
   that parametric type directly and must use one of these compile-time forms.
 
 An omitted callable-value argument is represented by `CallableDefaultPayload`,
-not by `PayloadValue`. `Symbol` retains the checker-selected function
+not by a constant. `Symbol` retains the checker-selected function
 specialization, `Parameter` aliases an earlier reified callable, and `If`
 selects recursively between those plans using a dependent compile-time
 condition. The VM evaluates the plan in declaration order after preceding scalar
@@ -6859,7 +6862,7 @@ OriginSet, and explicit callable-value parameters remain on its signature, and
 their source arguments remain on the rewritten call. A scalar-controlled branch
 can therefore select code that later invokes a captured callback without asking
 the compile-time universe to own that callback. A function's symbol is a
-compile-time value, `PayloadValue::FuncSymbol` (upstream's `#kgen.func.symbol`):
+compile-time value, a `FuncSymbolAttr` (upstream's `#kgen.func.symbol`):
 the checker resolves a struct's or a `def`'s callable-value argument to it, or
 to an enclosing callable binder's reference, so `S[seven]` and `g[seven]` are
 instances of their own, the emitter carries the symbol as a parameter attribute
@@ -6915,7 +6918,7 @@ constant. VM compile-time execution freezes a function value back to its symbol
 holds), a closed constant may hold one as a leaf (`argument::is_closed_leaf`),
 and the elaborator and the native reachable set treat each such leaf as a
 function value the instance reaches (`ParamKey::func_symbols`).
-`PayloadValue` has no closure variant: this residualization is not arbitrary
+No constant is a closure: this residualization is not arbitrary
 callable CTFE, and it does not make closures escaping. A closure's storage does
 not convert to a run-time `def(...)` value or bind a compile-time callable value
 (matching current Mojo), while a closure-trait binder `F: def(...)` takes it as
@@ -10160,7 +10163,7 @@ verification refuses `mojito.scalar_truth`, and neither backend runs one.
   upstream's generator spells it `_REMOVED_ARG` (R976): `Bindings::removed`
   holds the template's removed binders, which stay bound for the forwards that
   still evaluate them, and `close_type`'s struct arm replaces each argument
-  naming one by `PayloadValue::RemovedArg`, erasing whole a value argument or a
+  naming one by an `UninitMemAttr`, erasing whole a value argument or a
   type argument that names it outside a struct type, while a struct type
   argument erases its own (`List[Box[n]]` is `List[Box[_REMOVED_ARG]]`). So one
   instance `fb$mono` takes `Box$mono$V$REMOVED$ARG` for every `Box[n]`. The
@@ -10936,7 +10939,7 @@ alike. Constants, interned literal text, function values, and
 compile-time arguments are written by the one materializer
 (`mojito_dialect::materialize`), whose byte images and relocations
 Pliron shares; a result leaves the VM frozen from its typed bytes
-(`Freezer`, `machine/comptime.rs`), a `PayloadValue` at its static type.
+(`Freezer`, `machine/comptime.rs`), a constant at its static type.
 
 Every diagnostic is a check on bytes. A checked load of a scalar or an
 address over a byte holding no value traps (`runtime::UNINIT_READ`); a

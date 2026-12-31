@@ -35,9 +35,10 @@ use crate::call_contract::{
 use crate::consumes::is_destroy_requirement;
 use crate::export::{binary_operator, ordered_ops};
 use crate::instantiation::witness_instantiation;
-use crate::kgen::call::{CallIndirectOp, CallOp, CallParamOp, FuncSymbolAttr};
+use crate::kgen::call::{CallIndirectOp, CallOp, CallParamOp};
 use crate::kgen::declared_params::DeclaredParams;
 use crate::kgen::module::Callee;
+use crate::kgen::param::callable::FuncSymbolAttr;
 use crate::kgen::pog::{OptionalNumber, OptionalType};
 use crate::kgen::types::{FuncType, GeneratorType};
 use crate::lit::type_decl_info::parameter_bounds;

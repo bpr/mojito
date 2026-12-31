@@ -1,7 +1,8 @@
 //! A parameter's identity, its text, and its order. What the constructors
 //! fold is recorded in [`folds`].
-
+use crate::interp::{MemRefAttr, PointerAttr, UninitMemAttr};
 use crate::kgen::param::aggregate::{StructAttr, VariantAttr};
+use crate::kgen::param::callable::{FuncSymbolAttr, GeneratorAttr};
 use crate::kgen::param::constants::{DTypeConstantAttr, DeferredAttr, NoneAttr, TargetParamAttr};
 use crate::kgen::param::value::{LiteralValue, nested_key};
 use crate::mojito::string::StringAttr;
@@ -54,8 +55,7 @@ use crate::pop::attrs::{
     StringSizeAttr, VariadicToArrayAttr,
 };
 use crate::samples::{
-    self, applied, binder, function, held, infix, int, list, nested, plain, read, type_param,
-    type_read,
+    self, applied, binder, function, infix, int, list, plain, read, type_param, type_read,
 };
 use crate::types::PayloadTyArg;
 use crate::{mojito, named_types, registered_context};
@@ -64,7 +64,7 @@ use crate::{mojito, named_types, registered_context};
 type NodeClass = (&'static str, fn(ParamKey, &Context) -> bool);
 
 /// Every class of expression, an application apart from the operators.
-const CLASSES: [NodeClass; 67] = [
+const CLASSES: [NodeClass; 74] = [
     ("Index", ParamKey::isa::<mojito::integer::IntegerAttr>),
     ("Integer", ParamKey::isa::<IntegerAttr>),
     ("Simd", ParamKey::isa::<super::simd::SIMDAttr>),
@@ -118,7 +118,14 @@ const CLASSES: [NodeClass; 67] = [
     ("FloatToIntLiteral", ParamKey::isa::<FloatToIntLiteralAttr>),
     ("SIMDNeg", ParamKey::isa::<SIMDNegAttr>),
     ("SIMDSub", ParamKey::isa::<SIMDSubAttr>),
+    ("StoredConstant", |key, ctx| key.as_stored(ctx).is_some()),
     ("StoreToMem", ParamKey::isa::<StoreToMemAttr>),
+    ("MemRef", ParamKey::isa::<MemRefAttr>),
+    ("Pointer", ParamKey::isa::<PointerAttr>),
+    ("UninitMem", ParamKey::isa::<UninitMemAttr>),
+    ("FuncSymbol", ParamKey::isa::<FuncSymbolAttr>),
+    ("Generator", ParamKey::isa::<GeneratorAttr>),
+    ("Trait", |key, ctx| key.as_traits(ctx).is_some()),
     ("TypeParam", ParamKey::isa::<TypeParamAttr>),
     ("BindParams", ParamKey::isa::<BindParamsAttr>),
     ("GetWitness", ParamKey::isa::<GetWitnessAttr>),
@@ -152,36 +159,17 @@ const CLASSES: [NodeClass; 67] = [
     ("Origin", ParamKey::is_origin),
 ];
 
-/// The kind of expression `key` is, by name; a new [`PayloadNode`] fails to
-/// compile here until a sample covers it.
+/// The kind of expression `key` is, by name.
 fn node_name(ctx: &Context, key: ParamKey) -> &'static str {
-    match key.node(ctx) {
-        Some(PayloadNode::Constant(_)) => "Constant",
-        None => (CLASSES.iter())
-            .find(|(_, is_class)| is_class(key, ctx))
-            .map_or_else(
-                || panic!("no sample names the class of {key:?}"),
-                |(name, _)| *name,
-            ),
-    }
+    (CLASSES.iter())
+        .find(|(_, is_class)| is_class(key, ctx))
+        .map_or_else(
+            || panic!("no sample names the class of {key:?}"),
+            |(name, _)| *name,
+        )
 }
 
-const NODES: usize = 68;
-
-/// Every [`PayloadValue`] form's name, as [`node_name`] for nodes.
-const fn form_name(value: &PayloadValue) -> &'static str {
-    match value {
-        PayloadValue::Pointer { .. } => "Pointer",
-        PayloadValue::StoreToMem(_) => "StoreToMem",
-        PayloadValue::Type(_) => "Type",
-        PayloadValue::Trait(_) => "Trait",
-        PayloadValue::Generator { .. } => "Generator",
-        PayloadValue::FuncSymbol { .. } => "FuncSymbol",
-        PayloadValue::RemovedArg => "RemovedArg",
-    }
-}
-
-const FORMS: usize = 7;
+const NODES: usize = 74;
 
 fn stable_hash(ctx: &Context, attr: &AttrObj) -> u64 {
     let mut state = FxHasher::default();
@@ -190,17 +178,13 @@ fn stable_hash(ctx: &Context, attr: &AttrObj) -> u64 {
 }
 
 #[test]
-fn samples_cover_every_node_and_form() {
+fn samples_cover_every_class() {
     let mut ctx = registered_context();
     let samples = samples::params(&mut ctx);
     let nodes: BTreeSet<_> = (samples.iter())
         .map(|sample| node_name(&ctx, sample.node))
         .collect();
     assert_eq!(nodes.len(), NODES, "{nodes:?}");
-    let forms: BTreeSet<_> = (samples.iter())
-        .filter_map(|sample| sample.node.value(&ctx).map(form_name))
-        .collect();
-    assert_eq!(forms.len(), FORMS, "{forms:?}");
 }
 
 /// Equal parameters share one key. Identity is finer than
@@ -300,10 +284,7 @@ fn parameters_have_one_order() {
     let types = samples::every_type(&mut ctx);
     let origins = samples::origins(&mut ctx);
     let ctx = &ctx;
-    keys.extend((types.iter()).map(|sample| {
-        let value = PayloadValue::Type(sample.node);
-        value::constant(ctx, TypeType::get(ctx).into(), value)
-    }));
+    keys.extend((types.iter()).map(|sample| value::nested_type(ctx, sample.node)));
     keys.extend((origins.iter()).map(|sample| sample.node));
     for left in &keys {
         for right in &keys {

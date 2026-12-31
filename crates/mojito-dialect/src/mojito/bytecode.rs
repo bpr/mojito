@@ -2,13 +2,11 @@
 //! hold what a declaration op has no upstream slot for: each one's fields, in
 //! the order they are written.
 
-use pliron::uniqued_any::Uniqued;
-
 use super::integer::IntegerAttr;
 use super::origin::{AnyIndexOriginAttr, LocalOriginAttr, OriginOfAttr, SelfOriginAttr};
 use super::param::{
-    HoleAttr, ParamListContainsAttr, ParamListIndexOfAttr, ParamListSatisfiesAttr, ParamNodeAttr,
-    PayloadHole, TypeIsTrivialAttr, UnqualifiedTypeNameAttr,
+    HoleAttr, ParamListContainsAttr, ParamListIndexOfAttr, ParamListSatisfiesAttr, PayloadHole,
+    TypeIsTrivialAttr, UnqualifiedTypeNameAttr,
 };
 use super::string::StringAttr;
 use super::{
@@ -17,8 +15,7 @@ use super::{
     PayloadProvidedDefault, RuntimePackType, StructDeclAttr, TraitDeclAttr, TraitFnAttr,
     VariadicPackType,
 };
-use crate::bytecode::{Bytecode, Reader, Writer, bytecode, expressions, types};
-use crate::kgen::param::ParamPayload;
+use crate::bytecode::{bytecode, expressions, types};
 
 types! {
     0 InferType {},
@@ -28,7 +25,6 @@ types! {
 }
 
 expressions! {
-    0x80 ParamNodeAttr { 0 },
     0x81 HoleAttr { kind, token, ty },
     0x82 ParamListSatisfiesAttr { param_list, predicate, all },
     0x83 ParamListContainsAttr { param_list, element },
@@ -50,7 +46,6 @@ bytecode! {
 }
 
 bytecode! {
-    struct ParamPayload { ty, node }
     struct FnDeclAttr { method, synthesized, enclosing, region_binders }
     struct TraitDeclAttr { module }
     struct TraitFnAttr { arity }
@@ -70,17 +65,4 @@ bytecode! {
     struct PayloadProvidedDefault { name, arity }
     struct PayloadAssociatedType { name, params, template }
     struct PayloadAssociatedValue { name, params, body }
-}
-
-/// The payload itself: the entry of the attribute that holds it is the one it
-/// has in a section.
-impl Bytecode for Uniqued<ParamPayload> {
-    fn write(&self, writer: &mut Writer<'_>) -> Result<(), String> {
-        self.get(writer.context()).write(writer)
-    }
-
-    fn read(reader: &mut Reader<'_>) -> Result<Self, String> {
-        let payload = Bytecode::read(reader)?;
-        Ok(Self::new(reader.context(), payload))
-    }
 }

@@ -260,9 +260,9 @@ mod tests {
     use super::*;
     use crate::kgen::param::aggregate::StructAttr;
     use crate::kgen::param::domain::dtype_constant;
-    use crate::kgen::param::value::PayloadValue;
+    use crate::kgen::param::value::nested_type;
     use crate::lit::application::simd;
-    use crate::samples::{frozen, held};
+    use crate::samples::frozen;
     use crate::{named_types, registered_context};
 
     const SPAN: Span = (0, 0);
@@ -373,8 +373,7 @@ mod tests {
         ] {
             assert_eq!(spelled(value), Some(expected));
         }
-        let ty = PayloadValue::Type(named_types::int(ctx));
-        let ty = held(ctx, ty);
+        let ty = nested_type(ctx, named_types::int(ctx));
         assert_eq!(spelled(ty), None);
         assert_eq!(spelled(StructAttr::get(ctx, vec![ty])), None);
     }

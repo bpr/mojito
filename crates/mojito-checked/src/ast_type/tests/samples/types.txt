@@ -62,7 +62,7 @@ lit.struct <"VariadicPack" [Val(kgen.simd <true : !Bool>), Ty(kgen.param <Binder
 lit.struct <"VariadicPack" [Val(kgen.simd <false : !Bool>)]> // VariadicPack[false]
 kgen.param <Expr(kgen.param_decl_ref <"f", 3, "Ts"> : kgen.param_list <kgen.type >)> // Ts
 kgen.param <Expr(kgen.param_list_get <kgen.param_decl_ref <"f", 3, "Ts"> : kgen.param_list <kgen.type >, kgen.param_decl_ref <"f", 1, "n"> : !Int> : kgen.type )> // Ts[n]
-kgen.param <Expr(kgen.param_expr <cond, [kgen.param_decl_ref <"f", 5, "b"> : !Bool, mojito.param <kgen.type  | Constant(Type(!Int))>, mojito.param <kgen.type  | Constant(Type(!Float64))>]> : kgen.type )> // Int if b else Float64
+kgen.param <Expr(kgen.param_expr <cond, [kgen.param_decl_ref <"f", 5, "b"> : !Bool, kgen.type <!Int> : kgen.type , kgen.type <!Float64> : kgen.type ]> : kgen.type )> // Int if b else Float64
 kgen.param_list <!Int> // KGENParamList[Int]
 lit.meta <lit.trait <"Copyable">> // AnyTrait[Copyable]
 lit.meta <!Int> // AnyStruct[Int]

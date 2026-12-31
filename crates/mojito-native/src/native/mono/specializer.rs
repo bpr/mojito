@@ -16,6 +16,7 @@ use mojito_dialect::declaration::SlotParameter;
 use mojito_dialect::kgen::declared_params::{DeclaredParam, DeclaredParams};
 use mojito_dialect::kgen::module::Callee;
 use mojito_dialect::kgen::param::aggregate::StructAttr;
+use mojito_dialect::kgen::param::callable::FuncSymbolAttr;
 use mojito_dialect::kgen::param::conversion::constant_as;
 use mojito_dialect::kgen::param::domain::{
     declared_struct, is_function, is_numeric_literal, known, vector,
@@ -316,7 +317,7 @@ impl<'a> Specializer<'a> {
     /// mutability, though no instance argument carries the binder. A kept
     /// binder the call's arguments leave undecided (an argument over an
     /// erased struct instance's `mut`) is erased
-    /// ([`PayloadValue::RemovedArg`]) and joins `bindings`' removed parameters,
+    /// ([`UninitMemAttr`](mojito_dialect::interp::UninitMemAttr)) and joins `bindings`' removed parameters,
     /// as [`owner_solution`] erases a struct's.
     pub(super) fn mutability_arguments(
         &self,
@@ -1186,16 +1187,12 @@ impl<'a> Specializer<'a> {
         // interpreter reaches `@inc` through the argument's symbol.
         let mut function_values = Vec::new();
         for value in &mut called {
-            if let Some(PayloadValue::FuncSymbol { symbol, arguments }) = value.value(ctx)
-                && arguments.is_empty()
-                && let Some(instance) = self.enqueue_function_value(ctx, symbol)?
+            if let Some(held) = value.dyn_cast::<FuncSymbolAttr>(ctx)
+                && held.arguments.is_empty()
+                && let Some(instance) = self.enqueue_function_value(ctx, &held.symbol)?
             {
                 function_values.push(instance.clone());
-                let named = PayloadValue::FuncSymbol {
-                    symbol: instance,
-                    arguments: Vec::new(),
-                };
-                *value = ParamKey::constant(ctx, value.ty(ctx), named);
+                *value = FuncSymbolAttr::get(ctx, instance, Vec::new(), held.signature);
             }
         }
         let removed = self.removed_params(function, false);

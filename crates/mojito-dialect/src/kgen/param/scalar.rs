@@ -2,7 +2,7 @@
 //! upstream's folds over `#kgen.simd`, `index`, and `#pop` literal attributes.
 //!
 //! A fold reads its operands' values, whatever types them, and gives a constant
-//! typed by its value alone ([`type_of`](super::value::type_of)), which its caller types. The
+//! typed by its value alone ([`self_typed`](super::value::self_typed)), which its caller types. The
 //! arithmetic is [`arithmetic`](super::arithmetic)'s. Only the choice of a rule
 //! by the operands' kinds is stated here. A kind no rule here takes is refused.
 
@@ -19,7 +19,8 @@ use super::domain::dtype_value;
 use super::error::ParamError;
 use super::lane::{CtLane, lane_compare};
 use super::param_op::ParamOp;
-use super::value::{LiteralValue, PayloadValue, ScalarValue};
+use super::type_value::closed_type;
+use super::value::{LiteralValue, ScalarValue};
 use super::{ParamKey, order};
 use crate::display::{KGEN_DEFERRED_TYPE_SPELLING, KGEN_STRING_TYPE_SPELLING};
 use crate::mlir::{SimdReduction, cast_lane, unary_lane};
@@ -412,7 +413,6 @@ fn fold_held(
     right: ParamKey,
 ) -> Option<Result<ParamKey, ParamError>> {
     use InfixOp::{Eq, Ne};
-    use PayloadValue::Type;
     let either = |holds: fn(ParamKey, &Context) -> bool| holds(left, ctx) || holds(right, ctx);
     if either(|key, ctx| key.as_kgen_string(ctx).is_some()) {
         return Some(Err(unimplemented_by(KGEN_STRING_TYPE_SPELLING, op)));
@@ -428,18 +428,14 @@ fn fold_held(
             _ => Err(unsupported("unsupported compile-time String operator")),
         });
     }
-    Some(match (left.value(ctx)?, right.value(ctx)?) {
-        (Type(a), Type(b)) => {
-            let equal = order::same_template(ctx, *a, *b);
-            match op {
-                Eq => Ok(ParamKey::boolean(ctx, equal)),
-                Ne => Ok(ParamKey::boolean(ctx, !equal)),
-                _ => Err(unsupported(
-                    "only == and != are defined for compile-time types",
-                )),
-            }
-        }
-        _ => return None,
+    let (left, right) = (closed_type(ctx, left)?, closed_type(ctx, right)?);
+    let equal = order::same_template(ctx, left, right);
+    Some(match op {
+        Eq => Ok(ParamKey::boolean(ctx, equal)),
+        Ne => Ok(ParamKey::boolean(ctx, !equal)),
+        _ => Err(unsupported(
+            "only == and != are defined for compile-time types",
+        )),
     })
 }
 

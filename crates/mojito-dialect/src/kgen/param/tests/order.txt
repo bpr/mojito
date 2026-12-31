@@ -19,84 +19,68 @@ LITStruct: L(#kgen.dtype.constant<f8e4m3fn> : !kgen.dtype)
 LITStruct: ImmStaticOrigin
 Variant: variant[0]
 Variant: variant[1](true)
-Constant: ptr(0, dangling)
-Constant: ptr(-1, [1, _])
-Constant: (5)
-Constant: __mlir_type.i1
-Constant: __mlir_type.ui8
-Constant: __mlir_type.`!kgen.deferred`
-Constant: __mlir_type.`!kgen.dtype`
-Constant: def() thin -> Int
-Constant: def(Int) -> Int
-Constant: def(Int, Int, Int) -> Int
-Constant: def(Int, Int, Int) thin raises -> Int
-Constant: def(Int, Int, Int) thin -> Int
-Constant: def(Int, Int, Int) thin -> Int
-Constant: def(Int, Int, Int) thin -> Int
-Constant: def(Int, Int, Int) thin -> Int
-Constant: def(Int, Int, Int) thin -> Int
-Constant: def(Int, Int, Int) thin -> Int
-Constant: def(Int, Int, Int) thin -> Int
-Constant: def(Int, Int, Int) thin -> Int
-Constant: def(Int, *Int, Int, Int) thin -> Int
-Constant: def(Int, Int, Int, *Int) thin -> Int
-Constant: def(Int, Int, Int, var *Int) thin -> Int
-Constant: def(Int, Int, Int, **Int) thin -> Int
-Constant: def(Int, Int, Int, Int, Int, *Bool, Int, Int, **Int) capturing[static, mut origin@2] raises -> Int
-Constant: def(Int) -> Int
-Constant: __generator_type Int
-Constant: __generator_type[T: Copyable & Movable] def[T: Copyable & Movable, n: Int, f: def() thin -> Int, o: LITOrigin[m], p: Origin[mut=True], s: OriginSet, Tr: AnyTrait[Copyable & Movable], flag: Bool, h: def() thin -> Int, m: Bool](Int, Int, Int, Int, Int, *Bool, Int, Int, **Int) capturing[static, mut origin@2] raises -> Int where (conforms_to(T.values, Copyable), "copy it") where True where TypeList[T.values]().all[IsTriviallyMovable]() where TypeList[T.values]().contains[Int]() where IsTriviallyCopyable[T] where TypeList[T.values]().length == n where 1 != 2 and 1 < 2 or not False where 1 <= 2 where 1 > 2 where 1 >= 2
-Constant: def[o: LITOrigin[m], p: Origin[mut=True], s: OriginSet](Int) thin -> Int
-Constant: def[T: Copyable & Movable, n: Int, f: def() thin -> Int, o: LITOrigin[m], p: Origin[mut=True], s: OriginSet, Tr: AnyTrait[Copyable & Movable], flag: Bool, h: def() thin -> Int, m: Bool](Int, Int, Int, Int, Int, *Bool, Int, Int, **Int) capturing[static, mut origin@2] raises -> Int where (conforms_to(T.values, Copyable), "copy it") where True where TypeList[T.values]().all[IsTriviallyMovable]() where TypeList[T.values]().contains[Int]() where IsTriviallyCopyable[T] where TypeList[T.values]().length == n where 1 != 2 and 1 < 2 or not False where 1 <= 2 where 1 > 2 where 1 >= 2
-Constant: __generator_type[T: Copyable & Movable, n: Int, f: def() thin -> Int, o: LITOrigin[m], p: Origin[mut=True], s: OriginSet, Tr: AnyTrait[Copyable & Movable], flag: Bool, h: def() thin -> Int, m: Bool] S
-Constant: Never
-Constant: None
-Constant: T
-Constant: F
-Constant: Self
-Constant: T.Element
-Constant: T.IteratorType[mut, origin_of(self)]
-Constant: type_sequence[Int, Bool][n]
-Constant: KGENParamList[T]
-Constant: __mlir_type.`!kgen.pointer<Int>`
-Constant: __mlir_type.`!kgen.simd<4, si32>`
-Constant: __mlir_type.`!kgen.simd<4, address>`
-Constant: __mlir_type.`!kgen.simd<?unbound1, dt>`
-Constant: __mlir_type.`!kgen.string`
-Constant: Tuple[Int, Bool]
-Constant: __mlir_type.`!kgen.target`
-Constant: __TypeOfAllTypes
-Constant: Variant[Int, Bool]
-Constant: AnyStruct[Int]
-Constant: AnyTrait[Copyable & Movable]
-Constant: LITMutOrigin
-Constant: LITOrigin[mut]
-Constant: LITOriginSet
-Constant: ref[ImmStaticOrigin, ?unbound2] T
-Constant: __mlir_type.`!lit.ref.pack<[Int, T], ImmStaticOrigin.unsafe_mut_cast[True]()>`
-Constant: P[T, n]
-Constant: Int
-Constant: Int
-Constant: Copyable
-Constant: __mlir_type.index
-Constant: _
-Constant: $pack[Int, Bool]
-Constant: $variadic[Int]
-Constant: !pop.array<3, Int>
-Constant: !pop.array<size, T>
-Constant: __mlir_type.`!pop.float_literal`
-Constant: __mlir_type.`!pop.int_literal`
-Constant: Copyable & Movable
+Pointer: ptr(0, dangling)
+MemRef: ptr(-1, [1, _])
+StoredConstant: (5)
+TypeParam: __mlir_type.i1
+TypeParam: __mlir_type.ui8
+TypeParam: __mlir_type.`!kgen.deferred`
+TypeParam: __mlir_type.`!kgen.dtype`
+TypeParam: def() thin -> Int
+TypeParam: def(Int) -> Int
+TypeParam: def(Int, Int, Int) -> Int
+TypeParam: def(Int, Int, Int) thin raises -> Int
+TypeParam: def(Int, Int, Int) thin -> Int
+TypeParam: def(Int, Int, Int) thin -> Int
+TypeParam: def(Int, Int, Int) thin -> Int
+TypeParam: def(Int, Int, Int) thin -> Int
+TypeParam: def(Int, Int, Int) thin -> Int
+TypeParam: def(Int, Int, Int) thin -> Int
+TypeParam: def(Int, Int, Int) thin -> Int
+TypeParam: def(Int, Int, Int) thin -> Int
+TypeParam: def(Int, *Int, Int, Int) thin -> Int
+TypeParam: def(Int, Int, Int, *Int) thin -> Int
+TypeParam: def(Int, Int, Int, var *Int) thin -> Int
+TypeParam: def(Int, Int, Int, **Int) thin -> Int
+TypeParam: def(Int, Int, Int, Int, Int, *Bool, Int, Int, **Int) capturing[static, mut origin@2] raises -> Int
+TypeParam: def(Int) -> Int
+TypeParam: __generator_type Int
+TypeParam: def[T: Copyable & Movable, n: Int, f: def() thin -> Int, o: LITOrigin[m], p: Origin[mut=True], s: OriginSet, Tr: AnyTrait[Copyable & Movable], flag: Bool, h: def() thin -> Int, m: Bool](Int, Int, Int, Int, Int, *Bool, Int, Int, **Int) capturing[static, mut origin@2] raises -> Int where (conforms_to(T.values, Copyable), "copy it") where True where TypeList[T.values]().all[IsTriviallyMovable]() where TypeList[T.values]().contains[Int]() where IsTriviallyCopyable[T] where TypeList[T.values]().length == n where 1 != 2 and 1 < 2 or not False where 1 <= 2 where 1 > 2 where 1 >= 2
+TypeParam: __generator_type[T: Copyable & Movable, n: Int, f: def() thin -> Int, o: LITOrigin[m], p: Origin[mut=True], s: OriginSet, Tr: AnyTrait[Copyable & Movable], flag: Bool, h: def() thin -> Int, m: Bool] S
+TypeParam: Never
+TypeParam: None
+TypeParam: __mlir_type.`!kgen.pointer<Int>`
+TypeParam: __mlir_type.`!kgen.simd<4, si32>`
+TypeParam: __mlir_type.`!kgen.simd<4, address>`
+TypeParam: __mlir_type.`!kgen.string`
+TypeParam: Tuple[Int, Bool]
+TypeParam: __mlir_type.`!kgen.target`
+TypeParam: __TypeOfAllTypes
+TypeParam: Variant[Int, Bool]
+TypeParam: AnyStruct[Int]
+TypeParam: AnyTrait[Copyable & Movable]
+TypeParam: LITMutOrigin
+TypeParam: LITOriginSet
+TypeParam: Int
+TypeParam: Int
+TypeParam: __mlir_type.index
+TypeParam: $pack[Int, Bool]
+TypeParam: $variadic[Int]
+TypeParam: !pop.array<3, Int>
+TypeParam: __mlir_type.`!pop.float_literal`
+TypeParam: __mlir_type.`!pop.int_literal`
+TypeParam: Copyable
+Trait: Copyable & Movable
 String: "Some"
 IntLiteral: -123456789012345678901234567890
 FloatLiteral: -0.0
 Deferred: #pop.fmf<fast>
 TargetParam: #kgen.target<triple = "x86_64-unknown-linux-gnu", stdlib_plugin = "default", arch = "x86-64", features = "+avx,-sse4a", data_layout = "e-m:e-i64:64", index_bit_width = 64, simd_bit_width = 256>
 Array: #pop.array<3, 2>
-Constant: __gen[y: Int] y
-Constant: __gen[x: Int] 2 * x
-Constant: twice[Int, n, {ImmStaticOrigin}]
-Constant: _REMOVED_ARG
+Generator: __gen[y: Int] y
+Generator: __gen[x: Int] 2 * x
+FuncSymbol: twice[Int, n, {ImmStaticOrigin}]
+UninitMem: _REMOVED_ARG
 DeclRef: n
 DeclRef: m
 DeclRef: o
@@ -131,7 +115,23 @@ Identical: n == k
 TypeConformsToTrait: conforms_to(T, Copyable)
 TypeConformsToTrait: conforms_to(Ts.values, Copyable)
 TypeIsTrivial: IsTriviallyCopyable[T]
+TypeParam: __generator_type[T: Copyable & Movable] def[T: Copyable & Movable, n: Int, f: def() thin -> Int, o: LITOrigin[m], p: Origin[mut=True], s: OriginSet, Tr: AnyTrait[Copyable & Movable], flag: Bool, h: def() thin -> Int, m: Bool](Int, Int, Int, Int, Int, *Bool, Int, Int, **Int) capturing[static, mut origin@2] raises -> Int where (conforms_to(T.values, Copyable), "copy it") where True where TypeList[T.values]().all[IsTriviallyMovable]() where TypeList[T.values]().contains[Int]() where IsTriviallyCopyable[T] where TypeList[T.values]().length == n where 1 != 2 and 1 < 2 or not False where 1 <= 2 where 1 > 2 where 1 >= 2
+TypeParam: def[o: LITOrigin[m], p: Origin[mut=True], s: OriginSet](Int) thin -> Int
+TypeParam: T
+TypeParam: F
+TypeParam: Self
+TypeParam: T.Element
+TypeParam: T.IteratorType[mut, origin_of(self)]
+TypeParam: type_sequence[Int, Bool][n]
+TypeParam: KGENParamList[T]
+TypeParam: __mlir_type.`!kgen.simd<?unbound1, dt>`
+TypeParam: LITOrigin[mut]
+TypeParam: ref[ImmStaticOrigin, ?unbound2] T
+TypeParam: __mlir_type.`!lit.ref.pack<[Int, T], ImmStaticOrigin.unsafe_mut_cast[True]()>`
 TypeParam: Buf[n + 1]
+TypeParam: P[T, n]
+TypeParam: _
+TypeParam: !pop.array<size, T>
 ParamListGet: type_sequence[Int, Bool][n]
 ParamListGet: Ts[n]
 IsStructType: reflect[T].is_struct()

@@ -28,11 +28,12 @@ use pliron::value::Value;
 
 use crate::attr_type_walker::{VARIANT_INDEXED, constant_keys, holds_no_part};
 use crate::hlcf::ops::{ATTR_KEY_CONDS, ComptimeForOp};
-use crate::kgen::call::{ATTR_KEY_CALLEE, FuncSymbolAttr};
+use crate::kgen::call::ATTR_KEY_CALLEE;
 use crate::kgen::conformance::ATTR_KEY_VALUE;
 use crate::kgen::constant::{ParamConstantOp, constant_bool, constant_of, replace_constant};
 use crate::kgen::memory::{ATTR_KEY_INDEX, StructGepOp};
 use crate::kgen::ops::{ATTR_KEY_FUNCTION_TYPE, FunctionLikeInterface, GeneratorOp};
+use crate::kgen::param::callable::FuncSymbolAttr;
 use crate::kgen::param::error::ParamError;
 use crate::kgen::param::generator::declared_type;
 use crate::kgen::param::type_attrs::GetWitnessAttr;
@@ -66,9 +67,6 @@ pub trait Replacement {
 
     /// A parameter expression.
     fn param(&self, ctx: &Context, key: ParamKey) -> std::result::Result<ParamKey, ParamError>;
-
-    /// A closed constant, typed as it was or by its new value alone.
-    fn constant(&self, ctx: &Context, key: ParamKey) -> std::result::Result<ParamKey, ParamError>;
 
     /// A variant op's index, an expression.
     fn variant_index(
@@ -391,6 +389,16 @@ impl<'r, R: Replacement> Replacer<'r, R> {
                 (replaced != subject).then(|| Box::new(witness.of_subject(ctx, replaced)) as _)
             );
         }
+        // A function an op names keeps its symbol and its declared signature.
+        if let Some(symbol) = attribute.downcast_ref::<FuncSymbolAttr>() {
+            let arguments = self.ty_args(ctx, &symbol.arguments);
+            return Ok((arguments != symbol.arguments).then(|| {
+                Box::new(FuncSymbolAttr {
+                    arguments,
+                    ..symbol.clone()
+                }) as _
+            }));
+        }
         if let Some(param) = ParamKey::of(ctx, attribute) {
             return Ok(self
                 .expression(ctx, param)
@@ -425,15 +433,6 @@ impl<'r, R: Replacement> Replacer<'r, R> {
                         ty: decl.ty,
                     }) as _
                 }));
-        }
-        if let Some(symbol) = attribute.downcast_ref::<FuncSymbolAttr>() {
-            let arguments = self.ty_args(ctx, &symbol.arguments);
-            return Ok((arguments != symbol.arguments).then(|| {
-                Box::new(FuncSymbolAttr {
-                    arguments,
-                    ..symbol.clone()
-                }) as _
-            }));
         }
         if let Some(call) = attribute.downcast_ref::<CallAttr>() {
             let replaced = CallAttr {

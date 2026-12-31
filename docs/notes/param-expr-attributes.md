@@ -16,7 +16,7 @@ keep them. The sections spell the types as they were when each was written:
 | In this note | Now, in `mojito-dialect` |
 |---|---|
 | `ParamExpr` | `kgen::param::ParamKey` |
-| `ParamKind` | The classes of `kgen::param::{attrs, type_attrs}`, `lit::attrs`, and `mojito::param`, with a `PayloadNode` for a constant and an origin, which have no class yet (R3587) |
+| `ParamKind` | The classes of `kgen::param::{attrs, type_attrs}`, `lit::attrs`, `lit::origin`, `mojito::param`, and `mojito::origin`, and a constant's own class |
 | `TypeShape`, `StructValue`, `Field`, `BindParams`, `Conforms`, `Trivial` | `TypeParamAttr`, `LITStructAttr`, `StructExtractAttr`, `BindParamsAttr`, `TypeConformsToTraitAttr`, `TypeIsTrivialAttr` (R3789) |
 | `Reflect`, `ReflectQuery` | A class per query (R3789), such as `StructFieldNamesAttr`; `kgen::param::type_value::ReflectionQuery` names one |
 | `ParamKind::Op`, `ParamKind::Apply` | `ParamOperatorAttr`, an application its opcode `apply` (R3787), and a class of `pop::attrs`, `kgen::param::attrs`, or `interp` for each operation upstream has one for (R3788, R3802) |
@@ -24,7 +24,7 @@ keep them. The sections spell the types as they were when each was written:
 | `param_expr::fold` | `kgen::param::scalar`, over the arithmetic of `kgen::param::arithmetic` |
 | `ParamBindings`, `ParamContext::{replace, evaluate}` | `kgen::parameter_evaluator::ParameterEvaluator` |
 | `MetaTy` | The attribute's own type, a `TypeHandle` |
-| `CtValue` | `kgen::param::value::PayloadValue`, but for an `i1` or `ui8` (Pliron's `IntegerAttr`), an `index` (`mojito::integer::IntegerAttr`), any other constant of lanes (`kgen::param::simd::SIMDAttr`), a literal, a string, a dtype, `None`, a target, or a deferred attribute (`pop::literal`, `mojito::string`, `kgen::param::constants`), and an aggregate (`kgen::param::aggregate`, `kgen::param::attrs::ParamListAttr`, `pop::attrs::ArrayAttr`, `lit::attrs::LITStructAttr`) |
+| `CtValue` | A class for each kind: a type or a trait (`kgen::param::type_attrs::TypeParamAttr`), a function or a generator (`kgen::param::callable`), memory (`interp`), an `i1` or `ui8` (Pliron's `IntegerAttr`), an `index` (`mojito::integer::IntegerAttr`), any other constant of lanes (`kgen::param::simd::SIMDAttr`), a literal, a string, a dtype, `None`, a target, or a deferred attribute (`pop::literal`, `mojito::string`, `kgen::param::constants`), and an aggregate (`kgen::param::aggregate`, `kgen::param::attrs::ParamListAttr`, `pop::attrs::ArrayAttr`, `lit::attrs::LITStructAttr`) |
 | `Ty`, `TyKind`, `TyArg` | `TypeHandle` over a dialect's type, `PayloadTyArg` |
 | `SimdDtype`, `SimdWidth` | `SimdDtypeSlot`, `SimdWidthSlot` |
 | `GenericConstraint`, `ParamConstraint`, `ConstraintVerdict` | `ConstraintKey`, with `kgen::constraint::Verdict` |
@@ -412,7 +412,7 @@ re-homing, not a redesign. R3046 landed its attribute half in
 
 | Here | Parametric dialect |
 |---|---|
-| `ParamKind` payloads | A `#[pliron_attr]` class that implements `ParameterAttr`, held by a `ParamKey` (Pliron 0.20.0's `Uniqued<AttrObj>`), children keys. A kind with no class yet is a `PayloadNode` variant (R3587). Identity is finer than `ParamExpr` equality: spellings and binder names are kept. |
+| `ParamKind` payloads | A `#[pliron_attr]` class that implements `ParameterAttr`, held by a `ParamKey` (Pliron 0.20.0's `Uniqued<AttrObj>`), children keys. Identity is finer than `ParamExpr` equality: spellings and binder names are kept. |
 | `uniquer::Unique::new` | `Uniqued::new(ctx, payload)` on import, which saves the node as it is. |
 | raw construction | `ParamContext::decode`, the exporter's raw builder, as upstream's generated parser has one beside the canonicalizing builder; an exported operator must be a fixed point of `kgen::param::operator::rebuild`. |
 | `Ty` inside a payload | A `TypeHandle`: the type's upstream-named Pliron type (`crates/mojito-dialect/src/types.rs`), a callable's `kgen.func` or `kgen.generator` among them. |

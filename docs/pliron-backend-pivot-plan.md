@@ -1349,7 +1349,7 @@ package's checked syntax.
 | W7.22r | R3849 (landed 2026-12-31) | A lane constant is one of five variants. Landed as `SIMDAttr`, with upstream's verifier. What was found is below. | The five are gone. | W7.22q |
 | W7.22i | R3793 (landed 2026-12-31) | A literal, string, or target constant is a variant. Landed as seven classes, and a library literal as the fieldless struct it is upstream. What was found is below. | The variants are gone. | W7.22r |
 | W7.22j | R3794 (landed 2026-12-31) | An aggregate constant is a variant. Landed as `ParamListAttr`, `StructAttr`, `VariantAttr`, `ArrayAttr`, and `LITStructAttr`. What was found is below. | The variants are gone. | W7.22i, R3074 (landed 2026-12-31: a list has one element type) |
-| W7.22k | R3795 | A type, function, or memory constant is a variant. | `PayloadValue`, `PayloadNode`, and `ParamNodeAttr` are gone, and operands sort by upstream's `compare`. | W7.22j, R3073 (landed 2026-12-31: each such constant carries its type) |
+| W7.22k | R3795 (landed 2026-12-31) | A type, function, or memory constant is a variant. Landed as `TypeParamAttr`, `FuncSymbolAttr`, `GeneratorAttr`, `MemRefAttr`, `PointerAttr`, `StoreToMemAttr`, and `UninitMemAttr`. The operand order is R3709. What was found is below. | `PayloadValue`, `PayloadNode`, and `ParamNodeAttr` are gone. | W7.22j, R3073 (landed 2026-12-31: each such constant carries its type) |
 
 #### W8: a body is final when its check ends
 
@@ -2988,8 +2988,7 @@ package's checked syntax.
     expression's own verifier, which Pliron runs for an op's direct attributes
     alone.
   - The order of a commutative operator's operands stays Mojito's own, a number
-    per kind. Upstream's `ParameterAttr::compare` waits for W7.22k, since it
-    compares classes that are still variants.
+    per kind. Upstream's `ParameterAttr::compare` compares classes, and is R3709.
   - The text changes, for the first time in W7. A class is spelled by its name
     wherever it stands, so the artifact is version 8.0 and the package format is
     388.
@@ -3045,7 +3044,7 @@ package's checked syntax.
     the type of a `rebind` and a `get_env` too, which R3787 had taken out of the
     operands.
   - The canonical order does not move: each class sorts where its opcode did.
-    Upstream's order waits for W7.22k.
+    Upstream's order is R3709.
   - No fixture reached the new verifiers with a type they refuse, in the smoke
     suites or in 345 programs run with a debug build, which verifies each pass.
   - The artifact is version 11.0 and the package format is 391.
@@ -3170,7 +3169,7 @@ package's checked syntax.
     in a list bound by a trait, for a generic struct's value, and for a lane of a
     folded struct. R3074 types a list's elements, and R3794 the rest (both landed 2026-12-31).
   - The replacer still rebuilds a held constant from its value, and never folds it as a
-    parameter (`Replacing::nested`). R3795 makes it one walk.
+    parameter (`Replacing::nested`). It is one walk since R3795 (2026-12-31).
   - No constructor held anything but a constant, and the verifier found no site to fix.
   - `run` over 3,890 fixtures prints what it did. The artifacts of 16 differ only in how
     a held constant is spelled, and each runs from its artifact.
@@ -3200,7 +3199,7 @@ package's checked syntax.
   - A replacement answers for a constant with a constant
     (`ParameterReplacer::try_replace_constant`), and its walk still rebuilds one from its
     parts. A changed one is typed by its value alone, where upstream's keeps a declared
-    type (R3795 makes it one walk).
+    type (one walk since R3795, 2026-12-31).
   - Two rules ask about the value and not the attribute, since one value has several
     types here: a price counts it once in a scope, and `==` over two closed operands
     compares it. Upstream has one attribute for each.
@@ -3325,6 +3324,32 @@ package's checked syntax.
     over 250 differs in how these constants are spelled and in the display's bodies,
     which are gone.
   - The artifact is version 33.0 and the package format is 415.
+- What R3795 (W7.22k) found, on 2026-12-31:
+  - A closed type and an open one are one class, `kgen.type`, and so is a trait, which
+    holds the `!lit.trait` type. A reader that asked for the class to find an open type
+    now finds a closed one too, so each asks `open_type`, `closed_type`, or `as_type`.
+  - The attribute that names a call's callee was already upstream's
+    `#kgen.func.symbol`, so a constant function and a callee are one class. Its verifier
+    refuses a type that is no function's, which three verifier cases had.
+  - A generator computes its type from its body and its parameters, as upstream's does,
+    where it stored it.
+  - A pointer was one variant, and is upstream's two classes: into memory
+    (`interp.memref`), and an address (`interp.pointer`). A removed argument is
+    `#interp.uninitmem`, as `RemoveUnusedParams.cpp` spells it. Upstream's checks no
+    type, so the rule against the type `_` is gone.
+  - No method replaces a constant apart from any other parameter. A constant op's type
+    is still no read of the parameters in it, which `parameter_reads` now says itself.
+  - The order of a commutative operator's operands did not move. R3709 owns it. In 18
+    probes the pin's diagnostics print the operands as they are written, so the order
+    shows only in stored text.
+  - Two of upstream's rules break programs here: a function's symbol is no constant when
+    its type names a parameter (R3860), and a generator never is one (R3861). Two parts
+    are left out: a type's second type (R3862), and memory as blobs of bytes (R3863).
+  - The corpus sweep missed one of the readers above, and a unit test of `type_facts`
+    caught it.
+  - `own` and `run` over the corpus print what they did, 4,004 commands, as do 111
+    fixtures natively, 195 through an artifact, and 1,442 programs in the Rust tests.
+  - The artifact is version 35.0 and the package format is 417.
 - What R3588 (W8.1) found, on 2026-12-30:
   - No inferred effect is needed. Each loan a call installs is in the
     destination's type already, or it is wrong, so W8.2 deletes the replay and

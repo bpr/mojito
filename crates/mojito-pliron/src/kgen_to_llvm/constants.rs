@@ -29,7 +29,8 @@ use mojito_dialect::kgen::constant::{
     Constant, ConstantAttr, IsRunInComptimeInterpreterOp, ParamConstantOp,
 };
 use mojito_dialect::kgen::param::ParamKey;
-use mojito_dialect::kgen::param::value::{PayloadValue, spelled_constant};
+use mojito_dialect::kgen::param::callable::FuncSymbolAttr;
+use mojito_dialect::kgen::param::value::spelled_constant;
 use mojito_dialect::materialize::{Image, materialize};
 use mojito_dialect::mojito::constant::PayloadConstForm;
 use mojito_dialect::pop::memory::GlobalConstantOp;
@@ -76,11 +77,9 @@ impl ConstantData {
             ConstantAttr::UninitMem(_) => return Ok(Self::Uninit),
             ConstantAttr::Param(attr) => *attr,
         };
-        match attr.value(ctx) {
-            None if !attr.is_constant(ctx) => Err(PARAMETER_CONSTANT.to_string()),
-            Some(PayloadValue::FuncSymbol { arguments, .. }) if !arguments.is_empty() => {
-                Err(UNELABORATED_INSTANCE.to_string())
-            }
+        match attr.dyn_cast::<FuncSymbolAttr>(ctx) {
+            _ if !attr.is_constant(ctx) => Err(PARAMETER_CONSTANT.to_string()),
+            Some(held) if !held.arguments.is_empty() => Err(UNELABORATED_INSTANCE.to_string()),
             _ => Ok(Self::Value(attr)),
         }
     }

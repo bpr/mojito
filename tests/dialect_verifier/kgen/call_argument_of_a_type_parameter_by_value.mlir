@@ -11,7 +11,7 @@ builtin.module @main
     {
       ^block10v1(s0_v35: lit.ref <lit.struct <"Reg" []>, lit.origin_union [] : lit.origin <Known(true)>, Known(0)>) !42:
         r0_v36 = lit.ref_load (s0_v35) [] [mojito_var_use: mojito.var_use <Copy, Absent>]: <(lit.ref <lit.struct <"Reg" []>, lit.origin_union [] : lit.origin <Known(true)>, Known(0)>) -> (lit.struct <"Reg" []>)> !43;
-        r1_v37 = kgen.call (r0_v36) [] [callee: kgen.func_symbol <"by_type", [Ty(lit.struct <"Reg" []>)] : kgen.generator <[lit.trait <"AnyType">], kgen.func <builtin.function <(lit.ref <kgen.param <Binder<<"by_type", 0, "T"> ["AnyType"]; ; >>, lit.implicit_origin_ref <0, 0> : lit.origin <Known(false)>, Known(0)>) -> (kgen.none )>, <[Unspelled], <false, false>, <1, Default>>, <[<"x", PosOrKw, NotVararg, Absent>] {}>>, <[<"T", PosOrKw, NotVararg, Absent>] {}>, [Type<"by_type", 0, Absent, Absent>]>>, mojito_call: mojito.call <Absent, Absent, []>]: <(lit.struct <"Reg" []>) -> (kgen.none )> !44;
+        r1_v37 = kgen.call (r0_v36) [] [callee: kgen.func_symbol <"by_type", [Ty(lit.struct <"Reg" []>)]> : kgen.generator <[lit.trait <"AnyType">], kgen.func <builtin.function <(lit.ref <kgen.param <Binder<<"by_type", 0, "T"> ["AnyType"]; ; >>, lit.implicit_origin_ref <0, 0> : lit.origin <Known(false)>, Known(0)>) -> (kgen.none )>, <[Unspelled], <false, false>, <1, Default>>, <[<"x", PosOrKw, NotVararg, Absent>] {}>>, <[<"T", PosOrKw, NotVararg, Absent>] {}>, [Type<"by_type", 0, Absent, Absent>]>, mojito_call: mojito.call <Absent, Absent, []>]: <(lit.struct <"Reg" []>) -> (kgen.none )> !44;
         hlcf.return 
     }
 }

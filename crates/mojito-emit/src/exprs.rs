@@ -52,10 +52,10 @@ use mojito_checked::checked::{
 };
 use mojito_dialect::import::pointer_conversion;
 use mojito_dialect::kgen::aggregate::StructCreateOp;
-use mojito_dialect::kgen::call::FuncSymbolAttr;
 use mojito_dialect::kgen::comptime::{ParamAssertOp, RebindOp};
 use mojito_dialect::kgen::constant::{Constant, IsRunInComptimeInterpreterOp, ParamConstantOp};
 use mojito_dialect::kgen::param::ParamKey;
+use mojito_dialect::kgen::param::callable::FuncSymbolAttr;
 use mojito_dialect::kgen::param::domain::{holds_value, is_numeric_literal, storage};
 use mojito_dialect::kgen::param::order::same_type;
 use mojito_dialect::library_names::MLIR_VALUE_FIELD;
@@ -707,23 +707,20 @@ impl<'a> Emitter<'a> {
     ) -> Result<Value, EmitError> {
         let location = node.location();
         let ty = dtype.ty(ctx);
-        match dtype.node(ctx) {
-            None if let Some(reference) = dtype.decl_ref(ctx) => {
-                let Some(ty) = self.binders.declared_type(ctx, reference) else {
-                    return self.refuse("dtype.unsupported");
-                };
-                self.param_constant_at(ctx, (&location, Some(ty)), dtype, None)
-            }
-            None if dtype.as_struct(ctx).is_some() => {
-                let typed = (Some(AstType::dtype(ctx).0), None);
-                self.constant_at(ctx, &location, typed, &Const::Value(dtype))
-            }
-            _ if (dtype.is_elaborated(ctx) || dtype.isa::<ParamListGetAttr>(ctx))
-                && holds_value(ctx, ty) =>
-            {
-                self.constant_at(ctx, &location, (Some(ty), None), &Const::Param(dtype))
-            }
-            _ => self.refuse("dtype.unsupported"),
+        if let Some(reference) = dtype.decl_ref(ctx) {
+            let Some(ty) = self.binders.declared_type(ctx, reference) else {
+                return self.refuse("dtype.unsupported");
+            };
+            self.param_constant_at(ctx, (&location, Some(ty)), dtype, None)
+        } else if dtype.as_struct(ctx).is_some() {
+            let typed = (Some(AstType::dtype(ctx).0), None);
+            self.constant_at(ctx, &location, typed, &Const::Value(dtype))
+        } else if (dtype.is_elaborated(ctx) || dtype.isa::<ParamListGetAttr>(ctx))
+            && holds_value(ctx, ty)
+        {
+            self.constant_at(ctx, &location, (Some(ty), None), &Const::Param(dtype))
+        } else {
+            self.refuse("dtype.unsupported")
         }
     }
 

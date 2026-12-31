@@ -13,7 +13,6 @@ use mojito_common::literal::{FloatLiteral, IntLiteral};
 use pliron::context::Context;
 use pliron::r#type::TypeHandle;
 
-use super::super::value::{PayloadCell, PayloadMemory};
 use super::super::{
     ParamKey, PayloadPackPredicate, TrivialLifecycle, boolean, comparison, domain, generator, list,
     memory, operator, proposition, scalar, struct_value, target, type_value, value,
@@ -23,7 +22,7 @@ use super::{
     ParamListIndexOfAttr, ParamListSatisfiesAttr, ParamListSizeAttr, ParamListTabulateAttr,
 };
 use crate::display::source;
-use crate::interp::StoreToMemAttr;
+use crate::interp::{MemRefAttr, PayloadCell, StoreToMemAttr};
 use crate::kgen::param::attrs::{
     CastFromBuiltinAttr, CastToBuiltinAttr, ParamIndexRefAttr, SIMDSplatAttr,
 };
@@ -33,13 +32,12 @@ use crate::kgen::param::lane::CtLane;
 use crate::kgen::param::param_op::ParamOp;
 use crate::kgen::param::target::{CompileTimeDefines, LayoutQuery, with_compile_time_defines};
 use crate::kgen::param::type_value::{ReflectionQuery, TypeNameForm};
-use crate::kgen::param::value::PayloadValue;
+use crate::kgen::param::value::nested_type;
 use crate::kgen::param_list::Parameter;
 use crate::kgen::types::{
     DTypeType, SimdDtypeSlot, SimdType, SimdWidthSlot, StringType, TargetType, TypeType,
 };
-use crate::lit::application::static_pointer;
-use crate::lit::application::{simd, vector};
+use crate::lit::application::{simd, static_pointer, vector};
 use crate::lit::attrs::PayloadField;
 use crate::mlir::{CmpPredicate, SimdReduction};
 use crate::mojito::IndexType;
@@ -57,8 +55,8 @@ use crate::pop::enums::{
 use crate::pop::literal::{FloatLiteralAttr, IntLiteralAttr};
 use crate::pop::types::{FloatLiteralType, IntLiteralType};
 use crate::samples::{
-    applied, binder, frozen, function, held, infix, int, list as declared, list_type, plain, read,
-    shown, traits,
+    applied, binder, frozen, function, infix, int, list as declared, list_type, plain, read, shown,
+    traits,
 };
 use crate::types::{PayloadDtype, PayloadTyArg};
 use crate::{named_types, registered_context};
@@ -297,7 +295,7 @@ fn values(ctx: &Context) -> Vec<ParamKey> {
         param(ctx, 9, "Ts", list_type(ctx, TypeType::get(ctx).into())),
         param(ctx, 10, "vs", list_type(ctx, named_types::int(ctx))),
         shape(ctx, named_types::int(ctx)),
-        held(ctx, PayloadValue::Type(named_types::bool(ctx))),
+        nested_type(ctx, named_types::bool(ctx)),
         StructAttr::get(ctx, [1, 2].map(|value| int(ctx, value)).to_vec()),
         int_and_bool(ctx),
     ]);
@@ -461,7 +459,7 @@ fn comparisons_and_reductions() {
     let texts = ["a", "b"].map(|text| ParamKey::string_literal(ctx, text));
     table.operators("StringLiteral", &COMPARISONS, &texts);
     let types = [named_types::int(ctx), plain(ctx, "Box")];
-    let types = types.map(|ty| held(ctx, PayloadValue::Type(ty)));
+    let types = types.map(|ty| nested_type(ctx, ty));
     table.operators("a type", &COMPARISONS, &types);
     let dtypes = [Dtype::Int, Dtype::Float32].map(|it| domain::dtype_constant(ctx, it));
     table.operators("DType", &COMPARISONS, &dtypes);
@@ -737,15 +735,8 @@ fn byte(ctx: &Context, value: u8) -> ParamKey {
 }
 
 fn pointer(ctx: &Context, cells: Vec<PayloadCell>, offset: i64) -> ParamKey {
-    let address = PayloadValue::Pointer {
-        memory: PayloadMemory::Slots(cells),
-        offset,
-    };
-    ParamKey::constant(
-        ctx,
-        static_pointer(ctx, simd(ctx, Dtype::UInt8, 1)),
-        address,
-    )
+    let ty = static_pointer(ctx, simd(ctx, Dtype::UInt8, 1));
+    ParamKey::new(ctx, MemRefAttr { cells, offset, ty })
 }
 
 /// A view of `length` of the `bytes`, from `offset`.

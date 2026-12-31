@@ -4,7 +4,7 @@ use mojito::dialect::call_contract::reference_contracts;
 use mojito::dialect::display::PrinterContext;
 use mojito::dialect::kgen::declared_params::{DeclaredParam, DeclaredParams};
 use mojito::dialect::kgen::param::boolean::read_binder;
-use mojito::dialect::kgen::param::value::PayloadValue;
+use mojito::dialect::kgen::param::callable::FuncSymbolAttr;
 use mojito::dialect::kgen::pog::{DeclExtra, OptionalBinder, PassingKind};
 use mojito::dialect::kgen::types::GeneratorType;
 use mojito::dialect::lit::origin::{
@@ -11869,16 +11869,16 @@ fn struct_callable_parameter_instance_carries_function_symbol() {
     let source = format!("{CALLABLE_STRUCT}def main():\n    var s = S[seven](1)\n");
     let program = checked_with_std(&source).expect("check");
     let (ctx, checked) = (program.context(), program.checked());
-    let seven = PayloadValue::FuncSymbol {
-        symbol: "seven".to_string(),
-        arguments: Vec::new(),
+    let is_seven = |key: ParamKey| {
+        (key.dyn_cast::<FuncSymbolAttr>(ctx))
+            .is_some_and(|held| held.symbol == "seven" && held.arguments.is_empty())
     };
     assert!(own_expressions(checked).any(|expression| {
         let instance = (expression.ty).and_then(|ty| ty.dyn_cast::<StructType>(ctx));
         instance.is_some_and(|instance| {
             instance.symbol == "S"
                 && matches!(instance.args.as_slice(), [argument]
-                    if argument.as_constant(ctx).and_then(|key| key.value(ctx)) == Some(&seven))
+                    if argument.as_constant(ctx).is_some_and(is_seven))
         })
     }));
     let e = err(&format!(

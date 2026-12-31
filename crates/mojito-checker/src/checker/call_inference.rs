@@ -3214,7 +3214,7 @@ impl Checker<'_> {
 
 /// The attributes of the bracket arguments `param_args` supplies to a
 /// non-variadic value parameter of `params` solved to a closed value
-/// ([`PayloadValue::is_parameter_attribute`]), each that value keyed by its
+/// ([`PayloadTyArg::is_parameter_attribute`]), each that value keyed by its
 /// declaration. `params` is the whole declared list and `arguments` the
 /// values its argument view's binders solved to. Mojo's call carries such
 /// an argument as a parameter attribute alone, so it has no run-time form

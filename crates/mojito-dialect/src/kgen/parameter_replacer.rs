@@ -28,11 +28,12 @@ use mojito_ast::lang_items::LangItem;
 use super::constraint;
 use super::func::FnMetadata;
 use super::param::boolean::truth;
+use super::param::callable::FuncSymbolAttr;
 use super::param::domain::{is_trait, value_type};
 use super::param::list::{self, array_size};
 use super::param::type_value::{as_type, resolve};
-use super::param::value::{PayloadCell, PayloadMemory, PayloadValue, constant, nested, nested_key};
-use super::param::{ParamKey, PayloadBinder, PayloadNode, generator};
+use super::param::value::nested_key;
+use super::param::{ParamKey, PayloadBinder, generator};
 use super::parameter_evaluation_context::Evaluation;
 use super::pog::{
     CallableDefaultKey, CallableDefaultPayload, ConstraintKey, DeclExtra, OptionalBinder,
@@ -79,15 +80,6 @@ pub trait ParameterReplacer {
         _walk: &mut Replacing<'_, Self>,
         _ty: TypeHandle,
     ) -> Replaced<TypeHandle> {
-        Ok(None)
-    }
-
-    /// The replacement of a constant.
-    fn try_replace_constant(
-        &self,
-        _walk: &mut Replacing<'_, Self>,
-        _key: ParamKey,
-    ) -> Replaced<ParamKey> {
         Ok(None)
     }
 
@@ -160,6 +152,11 @@ impl<'a, R: ParameterReplacer + ?Sized> Replacing<'a, R> {
         self.ctx
     }
 
+    /// What the walk replaces by.
+    pub const fn replacer(&self) -> &'a R {
+        self.replacer
+    }
+
     /// The number of parameter scopes around the part being walked.
     pub const fn depth(&self) -> u32 {
         self.depth
@@ -212,35 +209,6 @@ impl<'a, R: ParameterReplacer + ?Sized> Replacing<'a, R> {
         };
         self.memo.types.insert(at, replaced);
         Ok(replaced)
-    }
-
-    /// The constant `key` with its types, its symbols' arguments, and its
-    /// generators replaced: itself where nothing is, and otherwise one of its
-    /// type replaced when it is [typed apart](PayloadValue::is_typed_apart), and
-    /// typed by its value alone when not. It stays a constant, where
-    /// [`Self::param`] answers for a type with the type's own expression.
-    pub fn constant(&mut self, key: ParamKey) -> Result<ParamKey, ParamError> {
-        if !key.is_constant(self.ctx) {
-            return self.param(key);
-        }
-        let replacer = self.replacer;
-        if let Some(replaced) = replacer.try_replace_constant(self, key)? {
-            return Ok(replaced);
-        }
-        let Some(value) = key.value(self.ctx) else {
-            return key
-                .expression(self.ctx)
-                .replace_sub_elements(self.ctx, key, self);
-        };
-        let replaced = self.value_parts(value)?;
-        if value.is_typed_apart() {
-            let ty = self.declared(key.ty(self.ctx))?;
-            return Ok(constant(self.ctx, ty, replaced));
-        }
-        if replaced == *value {
-            return Ok(key);
-        }
-        nested(self.ctx, replaced)
     }
 
     /// The parameter argument `argument` with its parts replaced. An argument
@@ -551,8 +519,8 @@ impl<'a, R: ParameterReplacer + ?Sized> Replacing<'a, R> {
         let Ok(replaced) = replaced else {
             return (bounds.to_vec(), Some(binder.clone()));
         };
-        if let Some(PayloadValue::Trait(traits)) = replaced.value(ctx) {
-            return (traits.clone(), None);
+        if let Some(traits) = replaced.as_traits(ctx) {
+            return (traits, None);
         }
         let forwarded = replaced.decl_ref(ctx).unwrap_or(binder);
         (bounds.to_vec(), Some(forwarded.clone()))
@@ -699,17 +667,15 @@ impl<'a, R: ParameterReplacer + ?Sized> Replacing<'a, R> {
                 let Some(bound) = replacer.try_replace_binder(self, binder)? else {
                     return Ok(default);
                 };
-                match bound.node(ctx) {
-                    None if let Some(binder) = bound.decl_ref(ctx) => {
-                        CallableDefaultPayload::Parameter(binder.clone())
+                if let Some(binder) = bound.decl_ref(ctx) {
+                    CallableDefaultPayload::Parameter(binder.clone())
+                } else if let Some(held) = bound.dyn_cast::<FuncSymbolAttr>(ctx) {
+                    CallableDefaultPayload::Symbol {
+                        symbol: held.symbol.clone(),
+                        arguments: held.arguments.clone(),
                     }
-                    Some(PayloadNode::Constant(PayloadValue::FuncSymbol { symbol, arguments })) => {
-                        CallableDefaultPayload::Symbol {
-                            symbol: symbol.clone(),
-                            arguments: arguments.clone(),
-                        }
-                    }
-                    _ => return Ok(default),
+                } else {
+                    return Ok(default);
                 }
             }
             CallableDefaultPayload::Symbol { symbol, arguments } => {
@@ -735,7 +701,7 @@ impl<'a, R: ParameterReplacer + ?Sized> Replacing<'a, R> {
             PayloadOperand::Param(binder) => replacer
                 .try_replace_binder(self, binder)?
                 .map_or_else(|| operand.clone(), |bound| self.operand_of(bound)),
-            PayloadOperand::Value(key) => PayloadOperand::Value(self.constant(*key)?),
+            PayloadOperand::Value(key) => PayloadOperand::Value(self.param(*key)?),
             PayloadOperand::Type(ty) => PayloadOperand::Type(self.ty(*ty)?),
             PayloadOperand::PackLength(_) | PayloadOperand::Values(_) => {
                 operand.try_map(&mut |leaf| self.operand(leaf))?
@@ -819,41 +785,15 @@ impl<'a, R: ParameterReplacer + ?Sized> Replacing<'a, R> {
         self.each(types, Self::ty)
     }
 
-    /// The value `value` of a constant with its parts replaced.
-    fn value_parts(&mut self, value: &PayloadValue) -> Result<PayloadValue, ParamError> {
-        Ok(match value {
-            PayloadValue::StoreToMem(value) => PayloadValue::StoreToMem(self.constant(*value)?),
-            PayloadValue::Pointer {
-                memory: PayloadMemory::Slots(cells),
-                offset,
-            } => PayloadValue::Pointer {
-                memory: PayloadMemory::Slots(self.each_of(cells, |walk, cell| {
-                    Ok(match cell {
-                        PayloadCell::Written(value) => PayloadCell::Written(walk.constant(*value)?),
-                        PayloadCell::Empty => PayloadCell::Empty,
-                    })
-                })?),
-                offset: *offset,
-            },
-            PayloadValue::Type(ty) => PayloadValue::Type(self.ty(*ty)?),
-            PayloadValue::Generator { ty, body } => {
-                let own =
-                    generator::signature_of(self.ctx, *ty).ok_or_else(|| self.unlisted(*ty))?;
-                let (signature, body) = self.within(&own.decls, |walk| {
-                    Ok((walk.signature(&own)?, walk.param(*body)?))
-                })?;
-                PayloadValue::Generator {
-                    ty: generator::declared_type(self.ctx, signature),
-                    body,
-                }
-            }
-            PayloadValue::FuncSymbol { symbol, arguments } => {
-                let (symbol, arguments) = self.symbol(symbol, arguments)?;
-                PayloadValue::FuncSymbol { symbol, arguments }
-            }
-            PayloadValue::Pointer { .. } | PayloadValue::Trait(_) | PayloadValue::RemovedArg => {
-                value.clone()
-            }
+    /// The generator `list` declares over the parameter `body`, each with its
+    /// parts replaced.
+    fn generator(
+        &mut self,
+        list: &GeneratorType,
+        body: ParamKey,
+    ) -> Result<(GeneratorType, ParamKey), ParamError> {
+        self.within(&list.decls, |walk| {
+            Ok((walk.signature(list)?, walk.param(body)?))
         })
     }
 
@@ -947,8 +887,20 @@ impl<R: ParameterReplacer + ?Sized> SubElementReplacer for Replacing<'_, R> {
         self.declared(ty)
     }
 
-    fn constant(&mut self, key: ParamKey) -> Result<ParamKey, ParamError> {
-        self.constant(key)
+    fn symbol(
+        &mut self,
+        symbol: &str,
+        arguments: &[PayloadTyArg],
+    ) -> Result<(String, Vec<PayloadTyArg>), ParamError> {
+        self.symbol(symbol, arguments)
+    }
+
+    fn generator(
+        &mut self,
+        list: &GeneratorType,
+        body: ParamKey,
+    ) -> Result<(GeneratorType, ParamKey), ParamError> {
+        self.generator(list, body)
     }
 
     fn evaluation_context(&self) -> Evaluation<'_> {

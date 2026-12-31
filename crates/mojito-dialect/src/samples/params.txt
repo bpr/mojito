@@ -9,12 +9,12 @@ kgen.param_index_ref <0, 1> : !Int // $0.1
 kgen.param_expr <add, [kgen.param_decl_ref <"f", 0, "n"> : !Int, kgen.simd <1 : !Int>]> : !Int // n + 1
 kgen.param_expr <floor_div_s, [kgen.param_decl_ref <"f", 0, "n"> : !Int, kgen.param_decl_ref <"f", 1, "k"> : !Int]> : !Int // n // k
 kgen.param_identical <kgen.param_decl_ref <"f", 0, "n"> : !Int, kgen.param_decl_ref <"f", 1, "k"> : !Int> // n == k
-kgen.type_conforms_to_trait <kgen.param_decl_ref <"f", 2, "T"> : kgen.type , mojito.param <lit.meta <lit.trait <"Copyable">> | Constant(Trait["Copyable"])>> // conforms_to(T, Copyable)
+kgen.type_conforms_to_trait <kgen.param_decl_ref <"f", 2, "T"> : kgen.type , kgen.type <lit.trait <"Copyable">> : lit.meta <lit.trait <"Copyable">>> // conforms_to(T, Copyable)
 mojito.type_is_trivial <Copyable, kgen.param_decl_ref <"f", 2, "T"> : kgen.type > // IsTriviallyCopyable[T]
 kgen.type <lit.struct <"Buf" [Val(kgen.param_expr <add, [kgen.param_decl_ref <"f", 0, "n"> : !Int, kgen.simd <1 : !Int>]> : !Int)]>> : kgen.type  // Buf[n + 1]
 lit.origin_field <lit.static_origin  : lit.origin <Known(false)>, "__constants__"> : lit.origin <Known(false)> // ImmStaticOrigin
 lit.struct <[]> : lit.struct <"Origin" [Val(kgen.simd <false : !Bool>), Origin<lit.origin_field <lit.static_origin  : lit.origin <Known(false)>, "__constants__"> : lit.origin <Known(false)>>, Origin<lit.origin_field <lit.static_origin  : lit.origin <Known(false)>, "__constants__"> : lit.origin <Known(false)>>]> // ImmStaticOrigin
-kgen.param_list_get <kgen.param_list <mojito.param <kgen.type  | Constant(Type(!Int))>, mojito.param <kgen.type  | Constant(Type(!Bool))>> : kgen.param_list <kgen.type >, kgen.param_decl_ref <"f", 0, "n"> : !Int> : kgen.type  // type_sequence[Int, Bool][n]
+kgen.param_list_get <kgen.param_list <kgen.type <!Int> : kgen.type , kgen.type <!Bool> : kgen.type > : kgen.param_list <kgen.type >, kgen.param_decl_ref <"f", 0, "n"> : !Int> : kgen.type  // type_sequence[Int, Bool][n]
 kgen.param_list_get <kgen.param_decl_ref <"f", 3, "Ts"> : kgen.param_list <kgen.type >, kgen.param_decl_ref <"f", 0, "n"> : !Int> : kgen.type  // Ts[n]
 lit.struct_extract <kgen.param_decl_ref <"f", 5, "s"> : lit.struct <"L" []>, "v"> : !Int // s.v
 kgen.param_list_size <kgen.struct_field_types <kgen.param_decl_ref <"f", 2, "T"> : kgen.type > : kgen.param_list <kgen.type >> // reflect[T].field_count()
@@ -28,16 +28,16 @@ mojito.unqualified_type_name <kgen.param_decl_ref <"f", 2, "T"> : kgen.type > //
 kgen.get_type_name <kgen.param_decl_ref <"f", 2, "T"> : kgen.type , kgen.simd <true : !Bool>> // reflect[T].name[qualified_builtins=True]()
 kgen.get_witness <kgen.param_decl_ref <"f", 2, "T"> : kgen.type , "Tr", "K"> : !Int // T.K
 kgen.param_list_size <kgen.param_decl_ref <"f", 3, "Ts"> : kgen.param_list <kgen.type >> // TypeList[Ts.values]().length
-kgen.type_conforms_to_trait <kgen.param_decl_ref <"f", 3, "Ts"> : kgen.param_list <kgen.type >, mojito.param <lit.meta <lit.trait <"Copyable">> | Constant(Trait["Copyable"])>> // conforms_to(Ts.values, Copyable)
+kgen.type_conforms_to_trait <kgen.param_decl_ref <"f", 3, "Ts"> : kgen.param_list <kgen.type >, kgen.type <lit.trait <"Copyable">> : lit.meta <lit.trait <"Copyable">>> // conforms_to(Ts.values, Copyable)
 mojito.param_list_satisfies <kgen.param_decl_ref <"f", 3, "Ts"> : kgen.param_list <kgen.type >, Trivial(Movable), true> // TypeList[Ts.values]().all[IsTriviallyMovable]()
 mojito.param_list_contains <kgen.param_decl_ref <"f", 3, "Ts"> : kgen.param_list <kgen.type >, kgen.param_decl_ref <"f", 2, "T"> : kgen.type > // TypeList[Ts.values]().contains[T]()
 mojito.param_list_index_of <kgen.param_decl_ref <"f", 3, "Ts"> : kgen.param_list <kgen.type >, kgen.param_decl_ref <"f", 2, "T"> : kgen.type > // _get_type_index[T, *Ts]()
-kgen.param_expr <apply, [mojito.param <kgen.generator <[], kgen.func <builtin.function <(!Int, !Int) -> (!Int)>, <[Unspelled, Unspelled], <false, false>, <0, Default>>, <[] {}>>, <[] {}>, []> | Constant(FuncSymbol<"f" []>)>, kgen.param_decl_ref <"f", 0, "n"> : !Int, kgen.param_expr <add, [kgen.param_decl_ref <"f", 0, "n"> : !Int, kgen.simd <1 : !Int>]> : !Int]> : !Int // f(n, n + 1)
+kgen.param_expr <apply, [kgen.func_symbol <"f", []> : kgen.generator <[], kgen.func <builtin.function <(!Int, !Int) -> (!Int)>, <[Unspelled, Unspelled], <false, false>, <0, Default>>, <[] {}>>, <[] {}>, []>, kgen.param_decl_ref <"f", 0, "n"> : !Int, kgen.param_expr <add, [kgen.param_decl_ref <"f", 0, "n"> : !Int, kgen.simd <1 : !Int>]> : !Int]> : !Int // f(n, n + 1)
 kgen.param_list_tabulate <kgen.param_decl_ref <"f", 0, "n"> : !Int, kgen.param_index_ref <0, 0> : !Int> : kgen.param_list <!Int> // param_list.tabulate(n, [idx] $0.0)
 kgen.param_list_concat <kgen.param_list <kgen.param_decl_ref <"f", 4, "vs"> : kgen.param_list <!Int>, kgen.param_decl_ref <"f", 4, "vs"> : kgen.param_list <!Int>> : kgen.param_list <kgen.param_list <!Int>>> : kgen.param_list <!Int> // param_list.concat(vs, vs)
 kgen.param_list <kgen.param_decl_ref <"f", 0, "n"> : !Int, kgen.simd <1 : !Int>> : kgen.param_list <!Int> // (n, 1)
 kgen.bind_params <kgen.param_decl_ref <"g", 0, "G"> : !Int [Bound(kgen.param_decl_ref <"f", 0, "n"> : !Int), Unbound]> : !Int // G[n, _]
-lit.struct <["v": kgen.param_decl_ref <"f", 0, "n"> : !Int], spelling : kgen.param_expr <apply, [mojito.param <kgen.generator <[], kgen.func <builtin.function <(!Int, !Int) -> (lit.struct <"L" []>)>, <[Unspelled, Unspelled], <false, false>, <0, Default>>, <[] {}>>, <[] {}>, []> | Constant(FuncSymbol<"L.__init__$2" []>)>, kgen.param_decl_ref <"f", 0, "n"> : !Int, kgen.simd <0 : !Int>]> : lit.struct <"L" []>> : lit.struct <"L" []> // L(n, 0)
+lit.struct <["v": kgen.param_decl_ref <"f", 0, "n"> : !Int], spelling : kgen.param_expr <apply, [kgen.func_symbol <"L.__init__$2", []> : kgen.generator <[], kgen.func <builtin.function <(!Int, !Int) -> (lit.struct <"L" []>)>, <[Unspelled, Unspelled], <false, false>, <0, Default>>, <[] {}>>, <[] {}>, []>, kgen.param_decl_ref <"f", 0, "n"> : !Int, kgen.simd <0 : !Int>]> : lit.struct <"L" []>> : lit.struct <"L" []> // L(n, 0)
 kgen.unknown : !Bool // ?
 kgen.cast_to_builtin <kgen.param_decl_ref <"f", 13, "raw"> : kgen.simd <Known(1), Known(int)>> : mojito.index  // raw.__mlir_index__()
 kgen.cast_from_builtin <kgen.param_decl_ref <"f", 6, "i"> : mojito.index > : kgen.simd <Known(1), Known(int)> // Int(mlir_value=i)._mlir_value
@@ -84,18 +84,18 @@ kgen.simd <"0.5", "1.0" : lit.struct <"SIMD" [Val(lit.struct <["_mlir_value": kg
 lit.struct <["v": kgen.dtype_constant <float8_e4m3fn>]> : lit.struct <"L" []> // L(#kgen.dtype.constant<f8e4m3fn> : !kgen.dtype)
 kgen.variant <kgen.simd <true : !Bool>, 1> : kgen.variant <!Int, !Bool> // variant[1](true)
 kgen.variant <kgen.none , 0> : kgen.variant <kgen.none > // variant[0]
-mojito.param <kgen.pointer <!Int, Known(0)> | Constant(Pointer<Slots[Written(kgen.simd <1 : !Int>), Empty], -1>)> // ptr(-1, [1, _])
-mojito.param <kgen.pointer <!Int, Known(0)> | Constant(Pointer<Dangling, 0>)> // ptr(0, dangling)
-mojito.param <lit.ref <kgen.param_list <!Int>, lit.origin_field <lit.static_origin  : lit.origin <Known(false)>, "__constants__"> : lit.origin <Known(false)>, Known(0)> | Constant(StoreToMem(kgen.param_list <kgen.simd <5 : !Int>> : kgen.param_list <!Int>))> // (5)
-mojito.param <kgen.type  | Constant(Type(!Int))> // Int
-mojito.param <lit.meta <lit.trait <"Copyable", "Movable">> | Constant(Trait["Copyable", "Movable"])> // Copyable & Movable
+interp.memref <[Written(kgen.simd <1 : !Int>), Empty], -1> : kgen.pointer <!Int, Known(0)> // ptr(-1, [1, _])
+interp.pointer <0> : kgen.pointer <!Int, Known(0)> // ptr(0, dangling)
+interp.store_to_mem <kgen.param_list <kgen.simd <5 : !Int>> : kgen.param_list <!Int>> : lit.ref <kgen.param_list <!Int>, lit.origin_field <lit.static_origin  : lit.origin <Known(false)>, "__constants__"> : lit.origin <Known(false)>, Known(0)> // (5)
+kgen.type <!Int> : kgen.type  // Int
+kgen.type <lit.trait <"Copyable", "Movable">> : lit.meta <lit.trait <"Copyable", "Movable">> // Copyable & Movable
 mojito.string <"Some" : kgen.string > // "Some"
 pop.int_literal <-123456789012345678901234567890> // -123456789012345678901234567890
 pop.float_literal <neg_zero> // -0.0
 kgen.deferred <"#pop.fmf<fast>"> // #pop.fmf<fast>
 kgen.target <triple = "x86_64-unknown-linux-gnu", stdlib_plugin = "default", arch = "x86-64", features = "+avx,-sse4a", data_layout = "e-m:e-i64:64", index_bit_width = 64, simd_bit_width = 256> // #kgen.target<triple = "x86_64-unknown-linux-gnu", stdlib_plugin = "default", arch = "x86-64", features = "+avx,-sse4a", data_layout = "e-m:e-i64:64", index_bit_width = 64, simd_bit_width = 256>
 pop.array <mojito.integer <3: index>, mojito.integer <2: index>> : pop.array <Known(2), mojito.index > // #pop.array<3, 2>
-mojito.param <kgen.generator <[!Int], !Int, <[<"x", PosOrKw, NotVararg, Absent>] {}>, [Value<"$contract", 0>]> | Constant(Generator<kgen.generator <[!Int], !Int, <[<"x", PosOrKw, NotVararg, Absent>] {}>, [Value<"$contract", 0>]>, kgen.param_expr <mul, [kgen.simd <2 : !Int>, kgen.param_decl_ref <"$contract", 0, "x"> : !Int]> : !Int>)> // __gen[x: Int] 2 * x
-mojito.param <kgen.generator <[!Int], !Int, <[<"y", PosOrKw, NotVararg, Absent>] {}>, [Value<"$contract", 0>]> | Constant(Generator<kgen.generator <[!Int], !Int, <[<"y", PosOrKw, NotVararg, Absent>] {}>, [Value<"Twice", 0>]>, kgen.param_decl_ref <"Twice", 0, "y"> : !Int>)> // __gen[y: Int] y
-mojito.param <kgen.func <builtin.function <() -> (!Int)>, <[], <false, false>, <0, Thin>>, <[] {}>> | Constant(FuncSymbol<"twice" [Ty(!Int), Val(kgen.param_decl_ref <"f", 0, "n"> : !Int), Origin<lit.origin_set [lit.origin_field <lit.static_origin  : lit.origin <Known(false)>, "__constants__"> : lit.origin <Known(false)>] : lit.origin_set >]>)> // twice[Int, n, {ImmStaticOrigin}]
-mojito.param <!Int | Constant(RemovedArg)> // _REMOVED_ARG
+kgen.gen <kgen.param_expr <mul, [kgen.simd <2 : !Int>, kgen.param_decl_ref <"$contract", 0, "x"> : !Int]> : !Int, [!Int], <[<"x", PosOrKw, NotVararg, Absent>] {}>, [Value<"$contract", 0>]> // __gen[x: Int] 2 * x
+kgen.gen <kgen.param_decl_ref <"Twice", 0, "y"> : !Int, [!Int], <[<"y", PosOrKw, NotVararg, Absent>] {}>, [Value<"Twice", 0>]> // __gen[y: Int] y
+kgen.func_symbol <"twice", [Ty(!Int), Val(kgen.param_decl_ref <"f", 0, "n"> : !Int), Origin<lit.origin_set [lit.origin_field <lit.static_origin  : lit.origin <Known(false)>, "__constants__"> : lit.origin <Known(false)>] : lit.origin_set >]> : kgen.func <builtin.function <() -> (!Int)>, <[], <false, false>, <0, Thin>>, <[] {}>> // twice[Int, n, {ImmStaticOrigin}]
+interp.uninitmem <!Int> // _REMOVED_ARG

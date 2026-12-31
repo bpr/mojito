@@ -19,9 +19,9 @@ def renamed(y: Int = 4) -> Int:
 # CONCRETE-NOT: Declared<
 # CONCRETE-LABEL: kgen.func {{.*}}mojito_symbol: builtin.string "main"
 # CONCRETE-NOT: Declared<
-# CONCRETE: FuncSymbol<"use" []>
+# CONCRETE: func_symbol <"use", []>
 # CONCRETE-NOT: Declared<
-# CONCRETE: FuncSymbol<"renamed" []>
+# CONCRETE: func_symbol <"renamed", []>
 # CONCRETE-NOT: Declared<
 def main():
     var a = [use]

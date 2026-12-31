@@ -180,7 +180,7 @@ mod tests {
     use crate::kgen::param::domain::{is_struct, literal_slot, spelled_type};
 
     /// Each type reads as source spells it, and the ones a value alone types
-    /// are what [`type_of`] answers.
+    /// are what its constant has.
     #[test]
     fn a_named_type_is_the_one_its_value_has() {
         let mut ctx = Context::new();

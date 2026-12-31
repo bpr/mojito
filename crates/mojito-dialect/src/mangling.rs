@@ -29,8 +29,9 @@ use crate::kgen::param::domain::{
 };
 use crate::kgen::param::generator::{contract_identity, declared_type, is_closed};
 use crate::kgen::param::list::known_types;
-use crate::kgen::param::type_value::open_type;
-use crate::kgen::param::value::{PayloadValue, constant, nested_type, spelled_constant};
+use crate::kgen::param::type_attrs::TypeParamAttr;
+use crate::kgen::param::type_value::{closed_type, open_type};
+use crate::kgen::param::value::{nested_type, spelled_constant};
 use crate::kgen::param::{ParamKey, PayloadBinder};
 use crate::kgen::parameter_evaluator::{ParameterEvaluator, parameter_references};
 use crate::kgen::parameter_replacer::{ParameterReplacer, Replaced, Replacing, ScopedBinder};
@@ -454,11 +455,8 @@ fn erased_value(ctx: &Context, key: ParamKey) -> ParamKey {
         let elements = elements.iter().map(|element| erased_value(ctx, *element));
         return key.over_parts(ctx, elements.collect(), key.ty(ctx));
     }
-    let erased = match key.value(ctx) {
-        Some(PayloadValue::Type(ty)) => PayloadValue::Type(erase_origins(ctx, *ty)),
-        _ => return key,
-    };
-    constant(ctx, key.ty(ctx), erased)
+    let erased = closed_type(ctx, key).map(|ty| erase_origins(ctx, ty));
+    erased.map_or(key, |ty| TypeParamAttr::get(ctx, ty, key.ty(ctx)))
 }
 
 /// Whether the elaborator answers an operator in `key`.

@@ -16,8 +16,8 @@ builtin.module @main
     {
       ^block4v1():
         s0_v0 = lit.var_decl () [] [mojito_var: mojito.var <"mem", false>]: <() -> (lit.ref <lit.struct <"Mem" []>, lit.origin_union [] : lit.origin <Known(true)>, Known(0)>)> !0;
-        r0_v1 = kgen.call () [] [callee: kgen.func_symbol <"make", [] : kgen.generator <[], kgen.func <builtin.function <() -> (lit.struct <"Mem" []>)>, <[], <false, false>, <0, Default>>, <[] {}>>, <[] {}>, []>>, mojito_call: mojito.call <Absent, Absent, []>]: <() -> (lit.struct <"Mem" []>)> !1;
-        v99 = kgen.call () [] [callee: kgen.func_symbol <"make", [] : kgen.generator <[], kgen.func <builtin.function <() -> (lit.struct <"Mem" []>)>, <[], <false, false>, <0, Default>>, <[] {}>>, <[] {}>, []>>, mojito_call: mojito.call <Absent, Absent, []>]: <() -> (lit.struct <"Mem" []>)>;
+        r0_v1 = kgen.call () [] [callee: kgen.func_symbol <"make", []> : kgen.generator <[], kgen.func <builtin.function <() -> (lit.struct <"Mem" []>)>, <[], <false, false>, <0, Default>>, <[] {}>>, <[] {}>, []>, mojito_call: mojito.call <Absent, Absent, []>]: <() -> (lit.struct <"Mem" []>)> !1;
+        v99 = kgen.call () [] [callee: kgen.func_symbol <"make", []> : kgen.generator <[], kgen.func <builtin.function <() -> (lit.struct <"Mem" []>)>, <[], <false, false>, <0, Default>>, <[] {}>>, <[] {}>, []>, mojito_call: mojito.call <Absent, Absent, []>]: <() -> (lit.struct <"Mem" []>)>;
         lit.ref_store (r0_v1, s0_v0) [] [mojito_var_store: mojito.var_store <Some(lit.struct <"Mem" []>), true>]: <(lit.struct <"Mem" []>, lit.ref <lit.struct <"Mem" []>, lit.origin_union [] : lit.origin <Known(true)>, Known(0)>) -> ()> !2;
         r1_v2 = lit.load_consume (s0_v0) [] [mojito_var_use: mojito.var_use <Move, Absent>]: <(lit.ref <lit.struct <"Mem" []>, lit.origin_union [] : lit.origin <Known(true)>, Known(0)>) -> (lit.struct <"Mem" []>)> !3;
         hlcf.return r1_v2

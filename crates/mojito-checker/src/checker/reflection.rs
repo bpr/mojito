@@ -20,9 +20,7 @@ use mojito_dialect::kgen::param::list::{known_types, select};
 use mojito_dialect::kgen::param::type_value::{
     ReflectionQuery, TypeNameForm, as_type, reflect, reflection_of, reflection_value,
 };
-use mojito_dialect::kgen::param::value::{
-    LiteralValue, PayloadValue, ScalarValue, is_symbolic, self_typed,
-};
+use mojito_dialect::kgen::param::value::{LiteralValue, ScalarValue, is_symbolic, self_typed};
 use mojito_dialect::kgen::parameter_replacer::Replaced;
 use mojito_dialect::kgen::types::StringType;
 use mojito_dialect::lit::origin::static_at;
@@ -687,10 +685,10 @@ impl Checker<'_> {
                 };
                 let answer =
                     self.eval_reflection(subject, &ReflectionQuery::FieldNamed(name.clone()))?;
-                match answer.value(self.ctx) {
-                    Some(PayloadValue::Type(_)) => Ok(self.denoted_by(answer)),
-                    _ if !answer.is_constant(self.ctx) => Ok(self.denoted_by(answer)),
-                    _ => Err(TypeError::InvariantViolation(format!(
+                match as_type(self.ctx, answer) {
+                    Some(_) => Ok(self.denoted_by(answer)),
+                    None if !answer.is_constant(self.ctx) => Ok(self.denoted_by(answer)),
+                    None => Err(TypeError::InvariantViolation(format!(
                         "reflected field '{name}' answered '{}' rather than a type",
                         self.printer().source(answer)
                     ))),

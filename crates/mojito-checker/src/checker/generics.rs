@@ -1569,10 +1569,10 @@ impl Checker<'_> {
                 // (`Some[Self.Tr]`) is bounded by the trait the receiver
                 // binds it to.
                 if let OptionalBinder::Some(binder) = trait_param
-                    && let Some(PayloadValue::Trait(traits)) = receiver_argument(binder)
-                        .and_then(|argument| argument.as_constant(self.ctx)?.value(self.ctx))
+                    && let Some(traits) = receiver_argument(binder)
+                        .and_then(|argument| argument.as_constant(self.ctx)?.as_traits(self.ctx))
                 {
-                    at_receiver.input = TraitType::get(self.ctx, traits.clone()).into();
+                    at_receiver.input = TraitType::get(self.ctx, traits).into();
                     *trait_param = OptionalBinder::Absent;
                 }
                 if let OptionalType::Some(bound) = callable_bound {

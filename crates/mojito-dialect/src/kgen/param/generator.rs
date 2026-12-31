@@ -7,15 +7,16 @@ use pliron::context::Context;
 use pliron::r#type::TypeHandle;
 
 use super::binder::{CONTRACT_BINDER_OWNER, ParamId};
+use super::callable::{FuncSymbolAttr, GeneratorAttr};
 use super::conversion::constant_as;
-use super::domain::{is_type, spellable_type, spelled, value_type};
+use super::domain::{is_type, spelled, value_type};
 use super::error::ParamError;
 use super::order::same_type;
 use super::renaming::{Renamed, Renaming, positional_name};
 use super::type_attrs::BindParamsAttr;
 use super::type_value::{open_type, resolve};
-use super::value::{PayloadValue, constant, constant_of, is_symbolic, spelled_constant};
-use super::{ParamKey, PayloadNode, PayloadSlot};
+use super::value::{is_symbolic, spelled_constant};
+use super::{ParamKey, PayloadSlot};
 use crate::kgen::constraint::condition_and_message;
 use crate::kgen::parameter_evaluation_context::Evaluation;
 use crate::kgen::parameter_evaluator::{
@@ -88,75 +89,66 @@ pub fn bind_params(
         let bound = bindings.rebound_type(ctx, yielded(ctx, ty.body)?)?;
         outside_one_signature(ctx, bound)
     };
-    match (generator.node(ctx), &complete) {
-        (
-            Some(PayloadNode::Constant(PayloadValue::FuncSymbol { symbol, arguments })),
-            Some(complete),
-        ) if function && arguments.is_empty() && closed => {
-            let specialized = PayloadValue::FuncSymbol {
-                symbol: symbol.clone(),
-                arguments: complete.iter().map(|arg| argument(ctx, *arg)).collect(),
-            };
-            let instance = applied_type()?;
-            let specialized = constant(ctx, instance, specialized);
-            return if is_symbolic(ctx, specialized, false) {
-                Err(ParamError::NotConstant(spelled_constant(ctx, specialized)))
-            } else {
-                Ok(specialized)
-            };
+    if let Some(held) = generator.dyn_cast::<FuncSymbolAttr>(ctx)
+        && let Some(complete) = &complete
+        && function
+        && held.arguments.is_empty()
+        && closed
+    {
+        let arguments = complete.iter().map(|arg| argument(ctx, *arg)).collect();
+        let specialized = FuncSymbolAttr::get(ctx, &held.symbol, arguments, applied_type()?);
+        return if is_symbolic(ctx, specialized, false) {
+            Err(ParamError::NotConstant(spelled_constant(ctx, specialized)))
+        } else {
+            Ok(specialized)
+        };
+    }
+    if let Some(held) = generator.dyn_cast::<GeneratorAttr>(ctx) {
+        // The body names the value's own binders, where the type of the value
+        // declares the positional ones.
+        let own = held.signature(ctx)?;
+        let bindings = self::bindings(ctx, &own.decls, args, context);
+        let applied = || folded(ctx, bindings.rebound_param(ctx, held.body)?);
+        if complete.is_some() {
+            return applied();
         }
-        (Some(PayloadNode::Constant(PayloadValue::Generator { ty: own, body })), _) => {
-            // The body names the value's own binders, where the type of the
-            // value declares the positional ones.
-            let Some(own) = signature_of(ctx, *own) else {
-                return Err(mismatch("a generator".to_string(), spelled(ctx, *own)));
-            };
-            let bindings = self::bindings(ctx, &own.decls, args, context);
-            let applied = || folded(ctx, bindings.rebound_param(ctx, *body)?);
-            if complete.is_some() {
-                return applied();
-            }
-            // A partial binding over a parameter still unbound stays a node,
-            // so a later replacement reaches that argument.
-            if closed {
-                let rest = bindings.rebound_signature(ctx, &unbound(&own, args))?;
-                let ty = declared_type(ctx, rest);
-                let body = applied()?;
-                return constant_of(ctx, PayloadValue::Generator { ty, body });
-            }
+        // A partial binding over a parameter still unbound stays a node, so a
+        // later replacement reaches that argument.
+        if closed {
+            let rest = bindings.rebound_signature(ctx, &unbound(&own, args))?;
+            return Ok(GeneratorAttr::get(ctx, &rest, applied()?));
         }
-        _ if let Some(BindParamsAttr {
-            generator: inner,
-            params: bound,
-            ..
-        }) = generator.dyn_cast::<BindParamsAttr>(ctx) =>
-        {
-            // A bound slot may read an open one (`D[_]` over `D[a: Int, b:
-            // Int = a]` binds `b` to `a`), so what fills the open ones is
-            // replaced in it.
-            let mut open = args.iter();
-            let filled: Vec<PayloadSlot> = bound
-                .iter()
-                .map(|slot| match slot {
-                    PayloadSlot::Unbound => open.next().cloned().unwrap_or(PayloadSlot::Unbound),
-                    PayloadSlot::Bound(_) => PayloadSlot::Unbound,
-                })
-                .collect();
-            let fresh = signature_of(ctx, inner.ty(ctx))
-                .map_or_default(|inner| self::bindings(ctx, &inner.decls, &filled, context));
-            let merged = bound
-                .iter()
-                .zip(filled)
-                .map(|(slot, filled)| match slot {
-                    PayloadSlot::Bound(value) => {
-                        fresh.rebound_param(ctx, *value).map(PayloadSlot::Bound)
-                    }
-                    PayloadSlot::Unbound => Ok(filled),
-                })
-                .collect::<Result<Vec<_>, _>>()?;
-            return bind_params(ctx, *inner, &merged, context);
-        }
-        _ => {}
+    }
+    if let Some(BindParamsAttr {
+        generator: inner,
+        params: bound,
+        ..
+    }) = generator.dyn_cast::<BindParamsAttr>(ctx)
+    {
+        // A bound slot may read an open one (`D[_]` over `D[a: Int, b:
+        // Int = a]` binds `b` to `a`), so what fills the open ones is
+        // replaced in it.
+        let mut open = args.iter();
+        let filled: Vec<PayloadSlot> = bound
+            .iter()
+            .map(|slot| match slot {
+                PayloadSlot::Unbound => open.next().cloned().unwrap_or(PayloadSlot::Unbound),
+                PayloadSlot::Bound(_) => PayloadSlot::Unbound,
+            })
+            .collect();
+        let fresh = signature_of(ctx, inner.ty(ctx))
+            .map_or_default(|inner| self::bindings(ctx, &inner.decls, &filled, context));
+        let merged = bound
+            .iter()
+            .zip(filled)
+            .map(|(slot, filled)| match slot {
+                PayloadSlot::Bound(value) => {
+                    fresh.rebound_param(ctx, *value).map(PayloadSlot::Bound)
+                }
+                PayloadSlot::Unbound => Ok(filled),
+            })
+            .collect::<Result<Vec<_>, _>>()?;
+        return bind_params(ctx, *inner, &merged, context);
     }
     let ty = if complete.is_some() {
         value_type(ctx, applied_type()?)
@@ -175,21 +167,21 @@ pub fn bind_params(
 }
 
 /// The constant generator over the parameters `list` declares whose body is
-/// `body`, upstream's `#kgen.gen`. It yields its body's type, a type-valued
-/// body's `AnyType`.
+/// `body`.
+///
+/// # Errors
+///
+/// As [`GeneratorAttr::signature`].
 pub fn generator_constant(
     ctx: &Context,
     list: &GeneratorType,
     body: ParamKey,
 ) -> Result<ParamKey, ParamError> {
-    let yielded = spellable_type(ctx, body.ty(ctx))
-        .unwrap_or_else(|| TraitType::get(ctx, vec!["AnyType".to_string()]).into());
-    let ty = GeneratorType {
-        body: body_of(ctx, yielded)?,
-        ..list.clone()
-    };
-    let ty = declared_type(ctx, ty);
-    constant_of(ctx, PayloadValue::Generator { ty, body })
+    let key = GeneratorAttr::get(ctx, list, body);
+    let held = key
+        .dyn_cast::<GeneratorAttr>(ctx)
+        .map(|held| held.signature(ctx));
+    held.transpose().map(|_| key)
 }
 
 /// The constant generator `value` read where the generator type `declared` is.
@@ -198,15 +190,13 @@ pub fn generator_constant(
 /// of `comptime get[i: Int] = 8`, to the `Int` a trait's `get` yields. `None`
 /// for any other value, and for a body that is of that type or does not convert.
 pub fn generator_as(ctx: &Context, value: ParamKey, declared: TypeHandle) -> Option<ParamKey> {
-    let PayloadValue::Generator { ty, body } = value.value(ctx)? else {
-        return None;
-    };
-    let (own, declared) = (signature_of(ctx, *ty)?, signature_of(ctx, declared)?);
+    let held = value.dyn_cast::<GeneratorAttr>(ctx)?;
+    let (own, declared) = (held.signature(ctx).ok()?, signature_of(ctx, declared)?);
     let wanted = yielded(ctx, declared.body).ok()?;
-    if is_type(ctx, wanted) || same_type(ctx, body.ty(ctx), wanted) {
+    if is_type(ctx, wanted) || same_type(ctx, held.body.ty(ctx), wanted) {
         return None;
     }
-    let body = constant_as(ctx, *body, wanted).ok()?;
+    let body = constant_as(ctx, held.body, wanted).ok()?;
     generator_constant(ctx, &own, body).ok()
 }
 
@@ -526,9 +516,10 @@ fn origin_argument(ctx: &Context, origin: ParamKey, ty: TypeHandle) -> PayloadTy
 
 /// The parameter argument `value` is in a function symbol's bracket.
 fn argument(ctx: &Context, value: ParamKey) -> PayloadTyArg {
-    match value.node(ctx) {
-        _ if let Some(origin) = value.origin(ctx) => origin_argument(ctx, origin, value.ty(ctx)),
-        _ if is_type(ctx, value.ty(ctx)) => PayloadTyArg::Ty(resolve(ctx, value)),
-        _ => PayloadTyArg::Val(value),
+    let ty = value.ty(ctx);
+    match value.origin(ctx) {
+        Some(origin) => origin_argument(ctx, origin, ty),
+        None if is_type(ctx, ty) => PayloadTyArg::Ty(resolve(ctx, value)),
+        None => PayloadTyArg::Val(value),
     }
 }

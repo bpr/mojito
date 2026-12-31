@@ -25,11 +25,12 @@ use pliron::r#type::TypeHandle;
 
 use crate::hlcf::ops::ATTR_KEY_CONDS;
 use crate::index::CmpPredicateAttr;
-use crate::kgen::call::{ATTR_KEY_CALLEE, FuncSymbolAttr};
+use crate::kgen::call::ATTR_KEY_CALLEE;
 use crate::kgen::comptime::{ATTR_KEY_COND, ATTR_KEY_MESSAGE, ATTR_KEY_MOJITO_MESSAGE_FORM};
 use crate::kgen::conformance::ATTR_KEY_VALUE;
 use crate::kgen::constant::{ATTR_KEY_INLINE_COUNT, Constant, ConstantAttr, constant_of};
 use crate::kgen::memory::{ATTR_KEY_INDEX, StructGepOp};
+use crate::kgen::param::callable::FuncSymbolAttr;
 use crate::kgen::param::error::ParamError;
 use crate::kgen::param::type_attrs::GetWitnessAttr;
 use crate::kgen::param::{ParamDeclAttr, ParamKey, PayloadBinder};
@@ -178,7 +179,10 @@ pub fn held_parts(ctx: &Context, op: Ptr<Operation>) -> Result<Vec<HeldPart>> {
             parts.push(HeldPart::Witness(witness.clone()));
             continue;
         }
-        if let Some(value) = ParamKey::of(ctx, &**attribute) {
+        // A function an op names is read by its symbol and its arguments.
+        if !attribute.is::<FuncSymbolAttr>()
+            && let Some(value) = ParamKey::of(ctx, &**attribute)
+        {
             parts.push(if *key == ATTR_KEY_COND {
                 HeldPart::Condition(value)
             } else if indexed && *key == ATTR_KEY_INDEX {
@@ -276,7 +280,7 @@ fn walk_constant<R: ParameterReplacer + ?Sized>(
     };
     let form = constant.form.as_ref().map(|form| &form.0);
     if let Some(key) = constant.closed(ctx) {
-        walk.constant(key)?;
+        walk.param(key)?;
         if let Some(PayloadConstForm::FunctionInstance(OptionalType::Some(receiver))) = form {
             walk.ty(*receiver)?;
         }

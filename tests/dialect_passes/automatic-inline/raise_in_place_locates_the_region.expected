@@ -105,14 +105,14 @@ builtin.module @main
         r14_v4 = kgen.param_constant () [] [value: kgen.simd <9 : kgen.simd <Known(1), Known(int)>>]: <() -> (kgen.simd <Known(1), Known(int)>)> !4;
         r17_v5 = kgen.param_constant () [] [value: kgen.simd <2 : kgen.simd <Known(1), Known(int)>>]: <() -> (kgen.simd <Known(1), Known(int)>)> !5;
         r6_v6 = pop.stack_allocation () [] [count: builtin.integer <1: i64>, markedLifetimes: builtin.unit ]: <() -> (kgen.pointer <lit.struct <"Fail" []>, Known(0)>)> !6;
-        r0_v7 = kgen.call () [] [callee: kgen.func_symbol <"source", [] : kgen.generator <[], kgen.func <builtin.function <() -> (kgen.simd <Known(1), Known(int)>)>, <[], <false, false>, <0, Default>>, <[] {}>>, <[] {}>, []>>, mojito_call: mojito.call <Absent, Absent, []>]: <() -> (kgen.simd <Known(1), Known(int)>)> !7;
+        r0_v7 = kgen.call () [] [callee: kgen.func_symbol <"source", []> : kgen.generator <[], kgen.func <builtin.function <() -> (kgen.simd <Known(1), Known(int)>)>, <[], <false, false>, <0, Default>>, <[] {}>>, <[] {}>, []>, mojito_call: mojito.call <Absent, Absent, []>]: <() -> (kgen.simd <Known(1), Known(int)>)> !7;
         r9_v8 = pop.cmp (r0_v7, r8_v2) [] [pred: kgen.cmp_pred <Lt>]: <(kgen.simd <Known(1), Known(int)>, kgen.simd <Known(1), Known(int)>) -> (lit.struct <"Bool" []>)> !8;
         hlcf.if (r9_v8) [] []: <(lit.struct <"Bool" []>) -> ()>
         {
           ^block22v1():
             r12_v11 = kgen.struct_create (r11_v3) [] []: <(kgen.simd <Known(1), Known(int)>) -> (lit.struct <"Fail" []>)> !9;
             pop.store (r12_v11, r6_v6) [] []: <(lit.struct <"Fail" []>, kgen.pointer <lit.struct <"Fail" []>, Known(0)>) -> ()> !10;
-            r5_v12 = kgen.call () [] [callee: kgen.func_symbol <"note", [] : kgen.generator <[], kgen.func <builtin.function <() -> (kgen.none )>, <[], <false, false>, <0, Default>>, <[] {}>>, <[] {}>, []>>, mojito_call: mojito.call <Absent, Absent, []>]: <() -> (kgen.none )> !11;
+            r5_v12 = kgen.call () [] [callee: kgen.func_symbol <"note", []> : kgen.generator <[], kgen.func <builtin.function <() -> (kgen.none )>, <[], <false, false>, <0, Default>>, <[] {}>>, <[] {}>, []>, mojito_call: mojito.call <Absent, Absent, []>]: <() -> (kgen.none )> !11;
             lit.error_return () [] []: <() -> ()> !12
         }
         
@@ -126,7 +126,7 @@ builtin.module @main
           ^block24v1():
             r18_v13 = kgen.struct_create (r17_v5) [] []: <(kgen.simd <Known(1), Known(int)>) -> (lit.struct <"Fail" []>)> !16;
             pop.store (r18_v13, r6_v6) [] []: <(lit.struct <"Fail" []>, kgen.pointer <lit.struct <"Fail" []>, Known(0)>) -> ()> !17;
-            r22_v14 = kgen.call () [] [callee: kgen.func_symbol <"note", [] : kgen.generator <[], kgen.func <builtin.function <() -> (kgen.none )>, <[], <false, false>, <0, Default>>, <[] {}>>, <[] {}>, []>>, mojito_call: mojito.call <Absent, Absent, []>]: <() -> (kgen.none )> !18;
+            r22_v14 = kgen.call () [] [callee: kgen.func_symbol <"note", []> : kgen.generator <[], kgen.func <builtin.function <() -> (kgen.none )>, <[], <false, false>, <0, Default>>, <[] {}>>, <[] {}>, []>, mojito_call: mojito.call <Absent, Absent, []>]: <() -> (kgen.none )> !18;
             lit.error_return () [] []: <() -> ()> !19
         }
         
@@ -134,7 +134,7 @@ builtin.module @main
           ^block25v1():
             hlcf.yield () [] []: <() -> ()> !20
         } !21;
-        r4_v10 = kgen.call (r0_v7) [] [callee: kgen.func_symbol <"print", [] : kgen.generator <[], kgen.func <builtin.function <(kgen.simd <Known(1), Known(int)>) -> (kgen.none )>, <[Unspelled], <false, false>, <0, Default>>, <[<"x", PosOrKw, NotVararg, Absent>] {}>>, <[] {}>, []>>, mojito_call: mojito.call <Absent, Absent, []>]: <(kgen.simd <Known(1), Known(int)>) -> (kgen.none )> !22;
+        r4_v10 = kgen.call (r0_v7) [] [callee: kgen.func_symbol <"print", []> : kgen.generator <[], kgen.func <builtin.function <(kgen.simd <Known(1), Known(int)>) -> (kgen.none )>, <[Unspelled], <false, false>, <0, Default>>, <[<"x", PosOrKw, NotVararg, Absent>] {}>>, <[] {}>, []>, mojito_call: mojito.call <Absent, Absent, []>]: <(kgen.simd <Known(1), Known(int)>) -> (kgen.none )> !22;
         hlcf.return 
     }
 }

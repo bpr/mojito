@@ -46,8 +46,8 @@ builtin.module @main
     kgen.generator () [] [builtin_sym_name: builtin.identifier register, mojito_symbol: builtin.string "register", funcTypeGenerator: builtin.type kgen.generator <[], kgen.func <builtin.function <() -> (kgen.none )>, <[], <false, false>, <0, Default>>, <[] {}>>, <[] {}>, []>, inlineLevel: builtin.integer <0: i32>, functionType: builtin.type builtin.function <() -> (kgen.none )>, mojito_body: mojito.body <Absent, [], [], [], []>, mojito_fn_decl: mojito.fn_decl <false, false, Absent, kgen.generator <[], kgen.none , <[] {}>, []>>]: <() -> ()>
     {
       ^block10v1():
-        r0_v0 = kgen.call () [] [callee: kgen.func_symbol <"make", [] : kgen.generator <[], kgen.func <builtin.function <() -> (lit.struct <"Reg" []>)>, <[], <false, false>, <0, Default>>, <[] {}>>, <[] {}>, []>>, mojito_call: mojito.call <Absent, Absent, []>]: <() -> (lit.struct <"Reg" []>)> !0;
-        r1_v1 = kgen.call (r0_v0) [] [callee: kgen.func_symbol <"borrow", [] : kgen.generator <[], kgen.func <builtin.function <(lit.struct <"Reg" []>) -> (kgen.none )>, <[Unspelled], <false, false>, <1, Default>>, <[<"r", PosOrKw, NotVararg, Absent>] {}>>, <[] {}>, []>>, mojito_call: mojito.call <Absent, Absent, []>]: <(lit.struct <"Reg" []>) -> (kgen.none )> !1;
+        r0_v0 = kgen.call () [] [callee: kgen.func_symbol <"make", []> : kgen.generator <[], kgen.func <builtin.function <() -> (lit.struct <"Reg" []>)>, <[], <false, false>, <0, Default>>, <[] {}>>, <[] {}>, []>, mojito_call: mojito.call <Absent, Absent, []>]: <() -> (lit.struct <"Reg" []>)> !0;
+        r1_v1 = kgen.call (r0_v0) [] [callee: kgen.func_symbol <"borrow", []> : kgen.generator <[], kgen.func <builtin.function <(lit.struct <"Reg" []>) -> (kgen.none )>, <[Unspelled], <false, false>, <1, Default>>, <[<"r", PosOrKw, NotVararg, Absent>] {}>>, <[] {}>, []>, mojito_call: mojito.call <Absent, Absent, []>]: <(lit.struct <"Reg" []>) -> (kgen.none )> !1;
         hlcf.return 
     }
 }

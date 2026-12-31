@@ -17,6 +17,7 @@
 use super::*;
 use mojito_ast::lang_items::LangItem;
 use mojito_dialect::kgen::declared_params::{DeclaredParams, reads};
+use mojito_dialect::kgen::param::callable::GeneratorAttr;
 use mojito_dialect::kgen::param::constants::TargetParamAttr;
 use mojito_dialect::kgen::param::domain::{is_type, literal_slot};
 use mojito_dialect::kgen::param::error::ParamError;
@@ -26,7 +27,7 @@ use mojito_dialect::kgen::param::operator::closed_value;
 use mojito_dialect::kgen::param::order::same_value;
 use mojito_dialect::kgen::param::param_op::ParamOp;
 use mojito_dialect::kgen::param::struct_value::frozen;
-use mojito_dialect::kgen::param::type_attrs::{GetWitnessAttr, TypeParamAttr};
+use mojito_dialect::kgen::param::type_attrs::GetWitnessAttr;
 use mojito_dialect::kgen::param::type_value::{
     ReflectionQuery, as_type, open_type, reflection_value,
 };
@@ -141,7 +142,7 @@ pub(super) fn folded(
     propositions: Option<&PropositionAnswer<'_>>,
 ) -> Result<ParamKey, MonoError> {
     // A generator's body reads the parameters around it.
-    if key.is_constant(ctx) && !matches!(key.value(ctx), Some(PayloadValue::Generator { .. })) {
+    if key.is_constant(ctx) && !key.isa::<GeneratorAttr>(ctx) {
         return Ok(key);
     }
     let evaluated = |key, asked| {
@@ -484,7 +485,7 @@ impl InstanceContext<'_> {
         let args = args
             .iter()
             .map(|arg| {
-                if arg.isa::<TypeParamAttr>(ctx) {
+                if open_type(ctx, *arg).is_some() {
                     return closed_subject(ctx, *arg, self.bindings)
                         .and_then(|ty| elaborated_constant(ctx, nested_type(ctx, ty)));
                 }

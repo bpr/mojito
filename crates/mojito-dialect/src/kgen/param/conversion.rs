@@ -18,11 +18,12 @@ use super::domain::{
 use super::error::ParamError;
 use super::lane::CtLane;
 use super::scalar::cast_lanes;
-use super::value::{
-    PayloadValue, ScalarValue, nested_key, self_typed, spelled_constant, typed_constant,
-};
+use super::value::{ScalarValue, nested_key, self_typed, spelled_constant, typed_constant};
 use super::{ParamKey, order};
+use crate::interp::{UninitMemAttr, is_memory};
 use crate::kgen::param::aggregate::StructAttr;
+use crate::kgen::param::callable::{FuncSymbolAttr, GeneratorAttr};
+use crate::kgen::param::type_attrs::TypeParamAttr;
 use crate::kgen::types::{
     DTypeType, GeneratorType, NoneType, ParamListType, StructType as LiteralStructType,
 };
@@ -39,9 +40,7 @@ pub fn constant_as(ctx: &Context, value: ParamKey, ty: TypeHandle) -> Result<Par
     if let Some(list) = dyn_cast::<ParamListType>(ctx, ty)
         && is_function(ctx, list.0)
         && let Some(values) = value.as_sequence(ctx)
-        && values
-            .iter()
-            .all(|value| matches!(value.value(ctx), Some(PayloadValue::FuncSymbol { .. })))
+        && values.iter().all(|value| value.isa::<FuncSymbolAttr>(ctx))
     {
         return Ok(ParamListAttr::constant(ctx, values, list.0));
     }
@@ -65,14 +64,14 @@ pub fn constant_as(ctx: &Context, value: ParamKey, ty: TypeHandle) -> Result<Par
         return typed_constant(ctx, value, ty);
     }
     // A function's symbol is a value of the type over an open parameter too.
-    if matches!(value.value(ctx), Some(PayloadValue::FuncSymbol { .. })) {
+    if value.isa::<FuncSymbolAttr>(ctx) {
         return Ok(value.retyped(ctx, value_type(ctx, ty)));
     }
     let named = arguments_of(ctx, ty, LangItem::Tuple).is_some()
         || is_string(ctx, ty)
-        || value.value(ctx).is_some_and(PayloadValue::is_typed_apart)
+        || is_memory(ctx, value)
         || value.as_struct(ctx).is_some()
-        || matches!(value.value(ctx), Some(PayloadValue::Trait(_)));
+        || value.as_traits(ctx).is_some();
     let value = self_typed(ctx, value)?;
     Ok(if named {
         value.retyped(ctx, value_type(ctx, ty))
@@ -101,7 +100,6 @@ pub fn bool_at(ctx: &Context, value: ParamKey, to: TypeHandle) -> Result<ParamKe
 /// `value` as a value of the declared type `ty`, typed by itself: an exact
 /// literal converted, and a value `ty` already holds as it is.
 pub fn materialized(ctx: &Context, value: ParamKey, ty: TypeHandle) -> Option<ParamKey> {
-    use PayloadValue as Value;
     let vector = vector(ctx, ty).and_then(|vector| known(ctx, &vector));
     let literal = literal_slot(ctx, ty).map(|(kind, _)| kind);
     let each = |values: &[ParamKey], element: TypeHandle| {
@@ -183,18 +181,20 @@ pub fn materialized(ctx: &Context, value: ParamKey, ty: TypeHandle) -> Option<Pa
         };
         return Some(StructAttr::get(ctx, paired(values, &types)?));
     }
-    if value.value(ctx).is_none() && value.is_constant(ctx) {
-        return (value.ty(ctx) == value_type(ctx, ty)).then_some(value);
-    }
-    let holds = match value.value(ctx)? {
-        Value::Trait(_) => {
-            dyn_cast::<MetaType>(ctx, ty).is_some_and(|meta| isa::<TraitType>(ctx, meta.0))
-        }
-        Value::Type(_) => isa::<TraitType>(ctx, ty),
-        Value::Generator { .. } => isa::<GeneratorType>(ctx, ty) && !is_function(ctx, ty),
-        Value::FuncSymbol { .. } => is_function(ctx, ty),
-        Value::Pointer { .. } | Value::StoreToMem(_) => order::same_type(ctx, value.ty(ctx), ty),
-        Value::RemovedArg => false,
+    let holds = if value.as_traits(ctx).is_some() {
+        dyn_cast::<MetaType>(ctx, ty).is_some_and(|meta| isa::<TraitType>(ctx, meta.0))
+    } else if value.isa::<TypeParamAttr>(ctx) {
+        value.is_constant(ctx) && isa::<TraitType>(ctx, ty)
+    } else if value.isa::<GeneratorAttr>(ctx) {
+        isa::<GeneratorType>(ctx, ty) && !is_function(ctx, ty)
+    } else if value.isa::<FuncSymbolAttr>(ctx) {
+        is_function(ctx, ty)
+    } else if value.isa::<UninitMemAttr>(ctx) {
+        false
+    } else if is_memory(ctx, value) {
+        order::same_type(ctx, value.ty(ctx), ty)
+    } else {
+        value.is_constant(ctx) && value.ty(ctx) == value_type(ctx, ty)
     };
     holds.then(|| nested_key(ctx, value)).flatten()
 }

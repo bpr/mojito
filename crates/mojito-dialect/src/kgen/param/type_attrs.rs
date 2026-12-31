@@ -19,24 +19,24 @@ use super::domain::{
 };
 use super::error::ParamError;
 use super::generator::{self, bind_params};
-use super::order::{Term, form, optional_params, param, text, ty as type_term};
+use super::order::{Term, form, names, optional_params, param, text, ty as type_term};
 use super::type_query::{TypeQuery, type_queries, verify_type_value};
-use super::type_value::{ReflectionQuery, TypeNameForm, resolve, type_expr, type_shape};
-use super::value::PayloadValue;
+use super::type_value::{ReflectionQuery, TypeNameForm, resolve, type_expr};
 use super::{ParamKey, PayloadSlot, proposition};
 use crate::display::{PrinterContext, print_bind_params, print_conformance};
 use crate::kgen::attr_interfaces::{ParameterAttr, SubElementReplacer};
 use crate::kgen::constant::is_array;
 use crate::kgen::types::{GeneratorType, ParamListType, StringType};
 use crate::kgen::utils::is_parametric;
+use crate::lit::types::{MetaType, TraitType};
 use crate::named_types;
 use crate::types::{dyn_cast, isa};
 
-/// `#kgen.type`: a type that names a parameter, as a parameter of the type
-/// `ty`, `!kgen.type` or a trait.
+/// `#kgen.type`: the type `type_value`, or the trait or composition of traits it
+/// is, as a parameter of the type `ty`: `!kgen.type`, a trait, or a trait's
+/// metatype.
 ///
-/// A type that names none is a constant, where upstream has this class for it
-/// too. Upstream's class also holds the type's layout apart from its value
+/// Upstream's class also holds the type's layout apart from its value
 /// (`mlirType`), which nothing here has.
 #[pliron_attr(name = "kgen.type", format = "`<` $type_value `> : ` $ty")]
 #[derive(
@@ -47,22 +47,30 @@ pub struct TypeParamAttr {
     pub ty: TypeHandle,
 }
 
+impl TypeParamAttr {
+    /// The type `type_value` as a parameter of the type `ty`.
+    pub fn get(ctx: &Context, type_value: TypeHandle, ty: TypeHandle) -> ParamKey {
+        ParamKey::new(ctx, Self { type_value, ty })
+    }
+
+    /// The composition of the traits `traits`, a value of its own metatype.
+    pub fn of_traits(ctx: &Context, traits: Vec<String>) -> ParamKey {
+        let held = TraitType::get(ctx, traits).into();
+        Self::get(ctx, held, MetaType::get(ctx, held).into())
+    }
+}
+
 impl Verify for TypeParamAttr {
     fn verify(&self, ctx: &Context) -> Result<()> {
-        if !is_type(ctx, self.ty) {
-            return input_err_noloc!(
-                "the type `{}` is a value of type `{}`, not a metatype",
-                spelled_type(ctx, self.type_value),
-                spelled(ctx, self.ty)
-            );
+        let is_trait = isa::<TraitType>(ctx, self.type_value);
+        if is_type(ctx, self.ty) || is_trait && is_trait_metatype(ctx, self.ty) {
+            return Ok(());
         }
-        if !is_parametric(ctx, self.type_value) {
-            return input_err_noloc!(
-                "the type `{}` names no parameter, so it is a constant",
-                spelled_type(ctx, self.type_value)
-            );
-        }
-        Ok(())
+        input_err_noloc!(
+            "the type `{}` is a value of type `{}`, not a metatype",
+            spelled_type(ctx, self.type_value),
+            spelled(ctx, self.ty)
+        )
     }
 }
 
@@ -82,11 +90,15 @@ impl ParameterAttr for TypeParamAttr {
     }
 
     fn retyped(&self, ctx: &Context, ty: TypeHandle) -> ParamKey {
-        ParamKey::new(ctx, Self { ty, ..self.clone() })
+        Self::get(ctx, self.type_value, ty)
     }
 
-    fn is_closed(&self, _: &Context) -> bool {
-        false
+    fn is_constant(&self, ctx: &Context) -> bool {
+        !is_parametric(ctx, self.type_value)
+    }
+
+    fn is_closed(&self, ctx: &Context) -> bool {
+        self.is_constant(ctx)
     }
 
     fn replace_sub_elements(
@@ -99,16 +111,22 @@ impl ParameterAttr for TypeParamAttr {
         Ok(if (type_value, ty) == (self.type_value, self.ty) {
             key
         } else {
-            type_shape(ctx, type_value, ty)
+            Self::get(ctx, type_value, ty)
         })
     }
 
-    fn rank(&self, _: &Context) -> u8 {
-        7
+    fn rank(&self, ctx: &Context) -> u8 {
+        if self.is_constant(ctx) { 0 } else { 7 }
     }
 
-    fn terms(&self, _: &Context) -> Vec<Term> {
-        vec![type_term(self.type_value)]
+    fn terms(&self, ctx: &Context) -> Vec<Term> {
+        if !self.is_constant(ctx) {
+            return vec![type_term(self.type_value)];
+        }
+        vec![match dyn_cast::<TraitType>(ctx, self.type_value) {
+            Some(traits) => form(17, [names(&traits.0)]),
+            None => form(16, [type_term(self.type_value)]),
+        }]
     }
 
     fn print_display_value(
@@ -118,7 +136,10 @@ impl ParameterAttr for TypeParamAttr {
         _: ParamKey,
         _: u8,
     ) -> fmt::Result {
-        write!(f, "{}", printer.source(self.type_value))
+        match dyn_cast::<TraitType>(printer.ctx, self.type_value) {
+            Some(traits) => f.write_str(&traits.0.join(" & ")),
+            None => write!(f, "{}", printer.source(self.type_value)),
+        }
     }
 }
 
@@ -247,12 +268,9 @@ pub struct TypeConformsToTraitAttr {
 impl TypeConformsToTraitAttr {
     /// The name of the one trait asked of; `None` while `trait_type` is still a
     /// parameter.
-    pub fn trait_name<'c>(&self, ctx: &'c Context) -> Option<&'c str> {
-        match self.trait_type.value(ctx)? {
-            PayloadValue::Trait(names) => match names.as_slice() {
-                [name] => Some(name),
-                _ => None,
-            },
+    pub fn trait_name(&self, ctx: &Context) -> Option<String> {
+        match self.trait_type.as_traits(ctx)?.as_slice() {
+            [name] => Some(name.clone()),
             _ => None,
         }
     }
@@ -274,8 +292,8 @@ impl Verify for TypeConformsToTraitAttr {
                 spelled(ctx, ty)
             );
         }
-        match self.trait_type.value(ctx) {
-            Some(PayloadValue::Trait(names)) if names.len() != 1 => input_err_noloc!(
+        match self.trait_type.as_traits(ctx) {
+            Some(names) if names.len() != 1 => input_err_noloc!(
                 "a type is asked to conform to {} traits at once, not one",
                 names.len()
             ),
@@ -329,7 +347,7 @@ impl ParameterAttr for TypeConformsToTraitAttr {
 
     /// A trait is known by its name, a constant having no other part.
     fn terms(&self, ctx: &Context) -> Vec<Term> {
-        let named = self.trait_name(ctx).map(text);
+        let named = self.trait_name(ctx).map(|name| text(&name));
         vec![
             param(self.type_value),
             named.unwrap_or_else(|| param(self.trait_type)),

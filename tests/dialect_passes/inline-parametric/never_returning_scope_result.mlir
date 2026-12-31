@@ -40,7 +40,7 @@ builtin.module @main
           ^block8v1():
             hlcf.yield () [] []: <() -> ()>
         } !9;
-        r2_v4 = kgen.call () [] [callee: kgen.func_symbol <"fail", [] : kgen.generator <[], kgen.func <builtin.function <() -> (kgen.never )>, <[], <false, false>, <0, Default>>, <[] {}>>, <[] {}>, []>>, mojito_call: mojito.call <Absent, Absent, []>]: <() -> (kgen.never )> !10;
+        r2_v4 = kgen.call () [] [callee: kgen.func_symbol <"fail", []> : kgen.generator <[], kgen.func <builtin.function <() -> (kgen.never )>, <[], <false, false>, <0, Default>>, <[] {}>>, <[] {}>, []>, mojito_call: mojito.call <Absent, Absent, []>]: <() -> (kgen.never )> !10;
         hlcf.unreachable () [] []: <() -> ()>
     }
 }

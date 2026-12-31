@@ -33,10 +33,9 @@
 
 use mojito_dialect::call_contract::no_binders;
 use mojito_dialect::fold::defined_by;
-use mojito_dialect::kgen::call::{
-    CallIndirectOp, CallOperands, FuncSymbolAttr, RaiseEdgeInterface,
-};
+use mojito_dialect::kgen::call::{CallIndirectOp, CallOperands, RaiseEdgeInterface};
 use mojito_dialect::kgen::constant::ParamConstantOp;
+use mojito_dialect::kgen::param::callable::FuncSymbolAttr;
 use mojito_dialect::kgen::pog::OptionalType;
 use mojito_dialect::kgen::types::{GeneratorType, PointerType};
 use mojito_dialect::mojito::aggregate::ClosureMakeOp;

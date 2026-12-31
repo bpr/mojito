@@ -12,10 +12,10 @@ builtin.module @main
     {
       ^block3v1():
         s0_v0 = lit.var_decl () [] [mojito_var: mojito.var <"$call_result_tmp_r0", false>]: <() -> (lit.ref <lit.struct <"Mem" []>, lit.origin_union [] : lit.origin <Known(true)>, Known(0)>)> !0;
-        r0_v1 = kgen.call () [] [callee: kgen.func_symbol <"make", [] : kgen.generator <[], kgen.func <builtin.function <() -> (lit.struct <"Mem" []>)>, <[], <false, false>, <0, Default>>, <[] {}>>, <[] {}>, []>>, mojito_call: mojito.call <Absent, Absent, []>]: <() -> (lit.struct <"Mem" []>)> !1;
+        r0_v1 = kgen.call () [] [callee: kgen.func_symbol <"make", []> : kgen.generator <[], kgen.func <builtin.function <() -> (lit.struct <"Mem" []>)>, <[], <false, false>, <0, Default>>, <[] {}>>, <[] {}>, []>, mojito_call: mojito.call <Absent, Absent, []>]: <() -> (lit.struct <"Mem" []>)> !1;
         lit.ref_store (r0_v1, s0_v0) [] [mojito_var_store: mojito.var_store <Some(lit.struct <"Mem" []>), true>]: <(lit.struct <"Mem" []>, lit.ref <lit.struct <"Mem" []>, lit.origin_union [] : lit.origin <Known(true)>, Known(0)>) -> ()> !2;
         r1_v2 = mojito.ref_make (s0_v0) [] [mojito_place: mojito.place <Some(lit.struct <"Mem" []>), Some(lit.struct <"Mem" []>), Absent>]: <(lit.ref <lit.struct <"Mem" []>, lit.origin_union [] : lit.origin <Known(true)>, Known(0)>) -> (lit.ref <lit.struct <"Mem" []>, lit.origin_union [] : lit.origin <Known(true)>, Known(0)>)> !3;
-        r2_v3 = kgen.call (r0_v1) [] [callee: kgen.func_symbol <"Mem.finish", [] : kgen.generator <[], kgen.func <builtin.function <(lit.ref <kgen.param <SelfType>, lit.implicit_origin_ref <0, 0> : lit.origin <Known(true)>, Known(0)>) -> (kgen.none )>, <[DeinitMem], <false, false>, <1, Default>>, <[<"self", PosOrKw, NotVararg, Absent>] {}>>, <[] {}>, []>>, mojito_call: mojito.call <Absent, Absent, []>]: <(lit.struct <"Mem" []>) -> (kgen.none )> !4;
+        r2_v3 = kgen.call (r0_v1) [] [callee: kgen.func_symbol <"Mem.finish", []> : kgen.generator <[], kgen.func <builtin.function <(lit.ref <kgen.param <SelfType>, lit.implicit_origin_ref <0, 0> : lit.origin <Known(true)>, Known(0)>) -> (kgen.none )>, <[DeinitMem], <false, false>, <1, Default>>, <[<"self", PosOrKw, NotVararg, Absent>] {}>>, <[] {}>, []>, mojito_call: mojito.call <Absent, Absent, []>]: <(lit.struct <"Mem" []>) -> (kgen.none )> !4;
         hlcf.return 
     }
 }

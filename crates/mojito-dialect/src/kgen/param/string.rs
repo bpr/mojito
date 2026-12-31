@@ -13,12 +13,10 @@ use super::lane::CtLane;
 use super::operator::node;
 use super::param_op::ParamOp;
 use super::scalar::unsupported;
-use super::value::{
-    PayloadCell, PayloadMemory, PayloadValue, ScalarValue, constant, spelled_constant,
-    typed_constant,
-};
+use super::value::{ScalarValue, spelled_constant, typed_constant};
 use super::{ParamKey, spelled_param};
 use crate::display::KGEN_STRING_TYPE_SPELLING;
+use crate::interp::{MemRefAttr, PayloadCell};
 use crate::kgen::types::StringType;
 use crate::lit::application::{scalar, static_pointer};
 use crate::pop::attrs::{StringConcatAttr, StringSizeAttr};
@@ -116,8 +114,9 @@ fn static_bytes(ctx: &Context, text: &str, ty: TypeHandle) -> ParamKey {
         let lane = CtLane::Int(i128::from(byte));
         PayloadCell::Written(ParamKey::vector(ctx, Dtype::UInt8, &[lane]))
     };
-    let memory = PayloadMemory::Slots(text.bytes().chain([0]).map(cell).collect());
-    constant(ctx, ty, PayloadValue::Pointer { memory, offset: 0 })
+    let cells = text.bytes().chain([0]).map(cell).collect();
+    let offset = 0;
+    ParamKey::new(ctx, MemRefAttr { cells, offset, ty })
 }
 
 fn fold_concat(ctx: &Context, left: ParamKey, right: ParamKey) -> Result<String, ParamError> {
@@ -147,12 +146,13 @@ fn view_bytes(ctx: &Context, view: ParamKey) -> Result<Vec<u8>, ParamError> {
         return Err(malformed());
     };
     let (
-        Some(PayloadValue::Pointer {
-            memory: PayloadMemory::Slots(memory),
+        Some(MemRefAttr {
+            cells: memory,
             offset,
+            ..
         }),
         Some(ScalarValue::Int(length)),
-    ) = (pointer.value(ctx), length.as_scalar(ctx))
+    ) = (pointer.dyn_cast(ctx), length.as_scalar(ctx))
     else {
         return Err(malformed());
     };

@@ -12,7 +12,7 @@ builtin.module @main
     kgen.generator () [] [builtin_sym_name: builtin.identifier loops, mojito_symbol: builtin.string "loops", funcTypeGenerator: builtin.type kgen.generator <[], kgen.func <builtin.function <(lit.struct <"Bool" []>) -> (kgen.none )>, <[Unspelled], <false, false>, <0, Default>>, <[<"c", PosOrKw, NotVararg, Absent>] {}>>, <[] {}>, []>, inlineLevel: builtin.integer <0: i32>, functionType: builtin.type builtin.function <(lit.ref <lit.struct <"Bool" []>, lit.origin_union [] : lit.origin <Known(true)>, Known(0)>) -> (kgen.none )>, mojito_slots: mojito.slots <[<"c", false>]>, mojito_body: mojito.body <Absent, [], [], [], []>, mojito_fn_decl: mojito.fn_decl <false, false, Absent, kgen.generator <[], kgen.none , <[] {}>, []>>]: <() -> ()>
     {
       ^block3v1(s0_v0: lit.ref <lit.struct <"Bool" []>, lit.origin_union [] : lit.origin <Known(true)>, Known(0)>) !0:
-        r1_v1 = kgen.call () [] [callee: kgen.func_symbol <"make", [] : kgen.generator <[], kgen.func <builtin.function <() -> (lit.struct <"Token" []>)>, <[], <false, false>, <0, Default>>, <[] {}>>, <[] {}>, []>>, mojito_call: mojito.call <Absent, Absent, []>]: <() -> (lit.struct <"Token" []>)> !1;
+        r1_v1 = kgen.call () [] [callee: kgen.func_symbol <"make", []> : kgen.generator <[], kgen.func <builtin.function <() -> (lit.struct <"Token" []>)>, <[], <false, false>, <0, Default>>, <[] {}>>, <[] {}>, []>, mojito_call: mojito.call <Absent, Absent, []>]: <() -> (lit.struct <"Token" []>)> !1;
         hlcf.loop () [] [label: builtin.string "loop<0>"]: <() -> ()>
         {
           ^block4v1():
@@ -27,7 +27,7 @@ builtin.module @main
               ^block6v1():
                 hlcf.break () [] [label: builtin.string "loop<0>"]: <() -> ()>
             } !3;
-            r2_v3 = kgen.call (r1_v1) [] [callee: kgen.func_symbol <"take", [] : kgen.generator <[], kgen.func <builtin.function <(lit.struct <"Token" []>) -> (kgen.none )>, <[OwnedInMem], <false, false>, <0, Default>>, <[<"t", PosOrKw, NotVararg, Absent>] {}>>, <[] {}>, []>>, mojito_call: mojito.call <Absent, Absent, []>]: <(lit.struct <"Token" []>) -> (kgen.none )> !4;
+            r2_v3 = kgen.call (r1_v1) [] [callee: kgen.func_symbol <"take", []> : kgen.generator <[], kgen.func <builtin.function <(lit.struct <"Token" []>) -> (kgen.none )>, <[OwnedInMem], <false, false>, <0, Default>>, <[<"t", PosOrKw, NotVararg, Absent>] {}>>, <[] {}>, []>, mojito_call: mojito.call <Absent, Absent, []>]: <(lit.struct <"Token" []>) -> (kgen.none )> !4;
             hlcf.continue () [] [label: builtin.string "loop<0>"]: <() -> ()>
         } !5;
         hlcf.return 

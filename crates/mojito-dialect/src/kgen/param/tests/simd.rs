@@ -28,7 +28,6 @@ fn the_type_picks_the_class() {
     let flag = truth.retyped(ctx, i1);
     for held in [truth, mask, stored] {
         assert!(held.isa::<SIMDAttr>(ctx) && held.is_constant(ctx));
-        assert!(held.value(ctx).is_none());
         assert_eq!(held.retyped(ctx, i1), flag);
         assert_eq!(flag.retyped(ctx, held.ty(ctx)), held);
     }

@@ -30,7 +30,7 @@ landing, filing, or moving an entry edits that entry alone. The **Model:**
 bullet is an estimate, not a sort key. An entry marked *(standing)* is
 guidance kept in view, never scheduled.
 
-Next free ID: **R3860**.
+Next free ID: **R3864**.
 
 ## Ordered Work
 
@@ -1474,7 +1474,7 @@ node of a Rust type, parameter, value, or origin, or the reverse (R3784,
   partial binding, a conformance, and each reflection query have theirs since
   R3789 (2026-12-30), and a type's member, which now names the trait that
   declares it, since R3808 (2026-12-30), and an origin since R3790 (2026-12-30).
-  A constant is still a variant of `PayloadNode` in one class, `ParamNodeAttr`.
+  A constant has its own class since R3795 (2026-12-31).
 - An entry that adds or removes a class raises the artifact's and the package's
   version, since both spell each class by its name.
 - An origin is a class of its kind (R3790, 2026-12-30), the last entry of this
@@ -1485,35 +1485,14 @@ node of a Rust type, parameter, value, or origin, or the reverse (R3784,
 Track: `waist-w7d`.
 
 Stage W7 of `docs/pliron-backend-pivot-plan.md`, after its last part. A closed
-value is one `PayloadValue` of 22 kinds inside a constant node, where upstream
-has an attribute class for each. The track takes the kinds a family at a time.
+value is an attribute of the class upstream has for its kind since R3795
+(2026-12-31), the last entry of this part.
 
 - A class is as R3587 (2026-12-29) made the leaves: a struct that is a
   `ParameterAttr` (`crates/mojito-dialect/src/kgen/attr_interfaces.rs`), behind
   the handle `ParamKey`.
 - An entry that adds or removes a class raises the artifact's and the package's
   version, since both spell each class by its name.
-
-- [ ] **R3795 A type, function, or memory constant is one variant of
-  `PayloadValue`**
-
-  Slice W7.22k of `docs/pliron-backend-pivot-plan.md`, the last.
-  - Probe: `Type`, `Trait`, `Generator`, `FuncSymbol`, `Pointer`, `StoreToMem`,
-    and `RemovedArg`. `kgen.func_symbol` already names an op's attribute. Merge
-    the two.
-  - A closed type is a `Type` constant and an open one a `TypeParamAttr`, where
-    upstream has the one class for both, with a second type, `mlirType`, that
-    Mojito's leaves out.
-  - The order of a commutative operator's operands is Mojito's own numbering of
-    the classes (`ParameterAttr::rank`). Adopt upstream's
-    `ParameterAttr::compare` (`KGENAttrInterfaces.cpp`).
-  - Probe: `ParameterReplacer` rebuilds a held constant of one of these kinds
-    through its value (`Replacing::nested`), where upstream replaces any attribute
-    one way.
-  - Done when `PayloadValue`, `PayloadNode`, `ParamPayload`, and `ParamNodeAttr`
-    are gone and no program's output changes.
-  - Depends on R3073 (each such constant carries its type).
-  - Model: Opus, Planned.
 
 ### The Check Emits: Bodies And Statements
 
@@ -1539,7 +1518,7 @@ hands over tables, builds a region tree, and emits from that.
   - `closure_analysis` reads one body at a time.
   - Correct the entries of `waist-w9a`, `waist-w9b`, and `waist-w9c`.
   - Done when `emit_program` takes no whole `CheckedProgram`.
-  - Depends on R3795 (W7.22k), R3595 (W8.8), R626 and R627 (a losing overload
+  - Depends on R3595 (W8.8), R626 and R627 (a losing overload
     candidate leaves nothing behind).
   - Model: Opus, Planned.
 
@@ -3791,7 +3770,7 @@ Every catch-up track closes a gap between Mojito and the pinned Mojo. Within the
   `comptime r = Self.o._mlir_origin` over `struct S[o: ImmOrigin]` is
   rejected ("a raw origin of type 'LITImmOrigin' as a compile-time value
   (R2391)"), where the pin accepts it.
-  - `PayloadValue` has no form that holds an origin, so `X._mlir_origin` reads
+  - No constant is an origin, so `X._mlir_origin` reads
     only inside an origin slot, and a raw binder (`DeclExtra::Origin`'s
     `lit`) is a slot filler, not a value.
   - Lever: a value of type `LITOrigin[m]` whose node holds an `Origin`,
@@ -5895,7 +5874,7 @@ Within the track, an entry Mojito runs to a wrong result, or accepts where the p
   - `Checker::static_value_symbol` (`checker/declarations.rs`) answers
     `None` for a parametric owner, so the slot falls back to a deferred value
     and the elaborator has nothing to bind.
-  - `PayloadValue::FuncSymbol` has no receiver: it needs one, as
+  - `FuncSymbolAttr` has no receiver: it needs one, as
     `Const::FunctionInstance` holds (`static_value_receiver`), mapped
     through `Constant::of_param`, the specialization encoding's
     `C` code, and `substitute_func_ref`.
@@ -6998,8 +6977,7 @@ Within the track, an entry Mojito runs to a wrong result, or accepts where the p
     `def first[t: StaticTuple[SIMDLength, 2]]()` stops with "not an
     associated comptime expression", where the pin prints `4`. As an
     application's argument the pack must be one parameter expression, and
-    `value::constant` refuses a tuple holding the `SIMDLength(4)`
-    applications. The `Int` form and the forwarded `[*mask]` apply.
+    no constant tuple holds the `SIMDLength(4)` applications. The `Int` form and the forwarded `[*mask]` apply.
   - Found while planning R1671 (2026-10-30).
   - Depends on nothing.
   - Model: Opus, Not Planned.
@@ -7126,7 +7104,7 @@ Within the track, an entry Mojito runs to a wrong result, or accepts where the p
 - [ ] **R522 Aliasing inside a frozen value is not preserved**
 
   Two pointer fields into one compile-time allocation freeze as independent copies.
-  - `PayloadValue::Pointer` retains contents and offsets without allocation
+  - `MemRefAttr` retains contents and offsets without allocation
     identity.
   - Preserve an allocation graph when supporting materializable shared storage;
     cyclic memory currently rejects explicitly.
@@ -7340,7 +7318,7 @@ Within the track, an entry Mojito runs to a wrong result, or accepts where the p
   'type_sequence[Int, Float64][i]' does not conform to trait
   'Defaultable'", where the pin prints each field's default.
   - Source validation types the element of the closed list as a selection
-    (`PayloadNode::Select`), and `Checker::opaque_element`
+    (`ParamListGetAttr`), and `Checker::opaque_element`
     (`checker/comptime_validation.rs`) gives the arm's proof only to a pack
     element or a reflection over a parameter.
   - Past that, the AST unroller left `types[0]()` naming a dropped
@@ -7913,7 +7891,7 @@ Within the track, an entry Mojito runs to a wrong result, or accepts where the p
   reports "'S' value has no attribute 'f'", where the pin prints the
   result.
   - A member read is the associated-member path, which has no case for a
-    `PayloadValue::FuncSymbol` member: `var x = S.f` reports "cannot copy
+    `FuncSymbolAttr` member: `var x = S.f` reports "cannot copy
     non-Copyable type '_'".
   - A module or local binding of the same value works
     (`folded_function_callee`); the member path should fold to it too.
@@ -8464,8 +8442,8 @@ Within the track, an entry Mojito runs to a wrong result, or accepts where the p
   3]`, then `for x in materialize[it]():`, fails concrete verification with
   "parameter value constant `…(store_to_mem(…), 0)` is not a closed vector,
   struct, or tuple", where the pin prints `1`, `2`, `3`.
-  - The frozen iterator holds a `PayloadValue::StoreToMem`, which
-    `PayloadValue::is_closed_leaf`
+  - The frozen iterator holds a `StoreToMemAttr`, which
+    `ParamKey::is_closed_leaf`
     (`crates/mojito-dialect/src/kgen/argument.rs`) does
     not accept, and `crossing::ct_to_vm` refuses.
   - Its run-time form is a reference to fresh storage holding the
@@ -9658,7 +9636,7 @@ Track: `divergences`.
   - Done when the attribute holds a generator and no reader treats a tabulation
     as a scope of its own (`transforms/verify_parameters.rs`,
     `kgen/parameter_replacer.rs`).
-  - Depends on R3795 (a generator is an attribute class).
+  - Depends on nothing.
   - Model: Opus, Not Planned.
 
 - [ ] **R3801 An application lists its callee's compile-time parameters among its
@@ -12337,7 +12315,11 @@ Track: `divergences`.
   - The pin orders two operators by opcode name, then the one with more
     operands first. Mojito orders them by the operator's position in
     `ParamOp`, then operand by operand.
-  - The order is `mojito_dialect::kgen::param::order`.
+  - The order is `mojito_dialect::kgen::param::order`, over each class's
+    `ParameterAttr::rank` and `terms`.
+  - The pin's diagnostics print the operands as they are written (`S[(B + A)]`,
+    `S[(N + Int(1))]`, in 18 probes on 2026-12-31), so the pin shows its order only
+    in an emitted module. Mojito's diagnostics print the canonical order.
   - Found while landing R3542 (2026-12-26).
   - Depends on nothing.
   - Model: Opus, Not Planned.
@@ -12576,7 +12558,7 @@ deliberately not on this list; they are in [`docs/non-goals.md`](non-goals.md).
     scalar and its storage, is one.
   - Probe: a frozen pointer is one constant typed as the library's `Pointer`, where
     upstream's is a `#lit.struct` around a constant of type `!kgen.pointer<T>`
-    (`ParamNodeAttr`'s verifier takes either type).
+    (`MemRefAttr`'s verifier takes either type).
   - Done when `SIMDAttr`'s verifier takes `!kgen.simd` alone and no program's output
     changes.
   - Found while landing R3794 (2026-12-31).
@@ -12609,8 +12591,72 @@ deliberately not on this list; they are in [`docs/non-goals.md`](non-goals.md).
   - Done when `mojito.string` stands for a typed MLIR string alone and no program's
     output changes.
   - Found while landing R3794 (2026-12-31).
-  - Depends on R3795 (a pointer constant has its class).
+  - Depends on nothing.
   - Model: Opus, Planned.
+
+- [ ] **R3860 A function's symbol is a constant when its type still names a
+  parameter**
+
+  Upstream's `FuncSymbolAttr::isConstant` (`KGENAttrs.cpp`) answers true only when the
+  symbol's type names no parameter. Mojito's answers true always
+  (`crates/mojito-dialect/src/kgen/param/callable.rs`).
+  - With upstream's rule the bundled library no longer checks: "`$nested$…[dtype, W,
+    radix, digit_chars]` is not a compile-time constant here".
+  - Lever: a reader that asks `ParamKey::is_constant` of a nested function's symbol
+    needs `isa::<FuncSymbolAttr>` instead. Put the rule in place and list the sites the
+    library reaches first.
+  - The unit tests all pass with the rule, so judge it by a program.
+  - Done when `is_constant` is upstream's rule and no program's output changes.
+  - Found while landing R3795 (2026-12-31).
+  - Depends on nothing.
+  - Model: Opus, Planned.
+
+- [ ] **R3861 A generator is a constant**
+
+  Upstream's `GeneratorAttr::isConstant` (`KGENAttrs.cpp`) answers false, since a
+  generator has to be instantiated first. Mojito's answers true
+  (`crates/mojito-dialect/src/kgen/param/callable.rs`).
+  - With upstream's rule 5 of 31 programs stop at elaboration, because a
+    `kgen.param_constant` of a generator "stays open". Two of them are
+    `assets/ok/generator_type_valued.mojo` and
+    `assets/ok/trait_parameterized_value_requirement.mojo`.
+  - Probe: `native::mono::evaluator::folded` already sets a generator apart from the
+    other constants, since its body reads the parameters around it.
+  - Done when `is_constant` is upstream's rule and no program's output changes.
+  - Found while landing R3795 (2026-12-31).
+  - Depends on nothing.
+  - Model: Opus, Planned.
+
+- [ ] **R3862 A type constant leaves out the type its value has in memory**
+
+  Upstream's `#kgen.type` holds two types: `typeValue`, the type as a value, and
+  `mlirType`, the type of a value of it in memory. Mojito's `TypeParamAttr`
+  (`crates/mojito-dialect/src/kgen/param/type_attrs.rs`) holds the first alone.
+  - Mojito computes the second at the layout instead
+    (`crates/mojito-dialect/src/layout.rs`), so no reader has it to compare.
+  - Upstream leaves the second out of the text when the two are equal.
+  - Done when the class holds both, and a layout question of a type constant reads the
+    second.
+  - Found while landing R3795 (2026-12-31).
+  - Depends on nothing.
+  - Model: Opus, Not Planned.
+
+- [ ] **R3863 Compile-time memory is a list of typed slots, where upstream's is blobs
+  of bytes**
+
+  Upstream's `#interp.memref` holds a memory model of blobs, the index of one, and a
+  byte offset (`InterpreterAttrs.td`). Mojito's `MemRefAttr`
+  (`crates/mojito-dialect/src/interp.rs`) holds the typed value of each slot and an
+  offset in elements.
+  - Two pointers into one allocation are therefore two copies of it (R522).
+  - The VM reads the slots back from bytes (`Freezer`,
+    `crates/mojito-vm/src/machine/comptime.rs`), and the materializer writes them as
+    bytes again (`crates/mojito-dialect/src/materialize.rs`).
+  - Done when a `MemRefAttr` names a blob of a memory model, and no program's output
+    changes but for R522's.
+  - Found while landing R3795 (2026-12-31).
+  - Depends on nothing.
+  - Model: Opus, Not Planned.
 
 - [ ] **R3737 A function type keeps its argument list past `lower-lit`, where
   upstream's `LowerLIT` drops it**
@@ -15941,8 +15987,8 @@ follow-ups the landed producer stages filed come last.
 
   A type argument is a `PayloadTyArg::Ty`, a value a `Val`, and an origin an
   `Origin` (`crates/mojito-dialect/src/types.rs`). An origin is a `ParamKey` as a
-  value is, so the last two differ in nothing but the reader's question, and R3795
-  makes a type constant one.
+  value is, so the last two differ in nothing but the reader's question, and a
+  type is a `ParamKey` too (`TypeParamAttr`).
   - The evaluator keeps a second map for the origins it binds
     (`ParameterEvaluator::set_origin_binding`), where upstream's binds every
     parameter in one.
@@ -15951,7 +15997,7 @@ follow-ups the landed producer stages filed come last.
   - Done when a struct type holds `ParamKey`s, and the enum and
     `set_origin_binding` are deleted.
   - Found while landing R3790 (2026-12-30).
-  - Depends on R3795 (a type constant is an attribute class).
+  - Depends on nothing.
   - Model: Opus, Planned.
 
 - [ ] **R3820 A `def` type spelled without argument names does not take a
@@ -16183,6 +16229,11 @@ follow-ups the landed producer stages filed come last.
   - Lever: convert in the one constructor, `lit::application::application`,
     which needs the struct's declared parameters. Then `list::type_list` has
     no caller that knows a trait.
+  - Probe: `assets/ok/ctfe_serves_keyed_instances.mojo` compiled with no
+    pre-elaboration pass stops at `len[TypeList[Movable, (Int, Int)]]`, whose
+    instance symbol "collides with an existing declaration", since two sites type
+    the list differently. `compile_time_fragments_run_through_the_dialects`
+    (`tests/dialect_test.rs`) fails on it, and did before R3795.
   - Found while landing R3074 (2026-12-31).
   - Depends on nothing.
   - Model: Opus, Planned.
@@ -16664,8 +16715,7 @@ follow-ups the landed producer stages filed come last.
   - Probe: 585 `store_to_mem`s in 181 fixtures (`dialect_census
     --calls`).
   - Lever: when the stored register is a `const`, fold the pair into one
-    `const` of a `PayloadValue` spelling the stored value, and give the
-    dialect `#interp.store_to_mem`.
+    `const` of the `StoreToMemAttr` of the stored value.
   - Found while landing R3053 (2026-12-11).
   - Depends on nothing.
   - Model: Opus, Not Planned.
@@ -17995,8 +18045,8 @@ residue found inside a task moves to the task that owns its fix.
 - [ ] **R197 Compile-time Dict/Set key identity ignores a user struct's
   non-fieldwise `__eq__`**
 
-  Problem: compile-time Dict/Set key identity is structural `PayloadValue`
-  equality, which diverges from upstream for a user-struct key with a
+  Problem: compile-time Dict/Set key identity is structural equality of
+  constants, which diverges from upstream for a user-struct key with a
   non-fieldwise `__eq__`.
   - Structural equality is exact for every prelude key type.
   - Depends on nothing.

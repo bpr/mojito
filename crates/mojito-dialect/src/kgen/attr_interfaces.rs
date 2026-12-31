@@ -16,6 +16,9 @@ use pliron::derive::attr_interface;
 use pliron::result::Result;
 use pliron::r#type::TypeHandle;
 
+use crate::kgen::types::GeneratorType;
+use crate::types::PayloadTyArg;
+
 use super::param::ParamKey;
 use super::param::error::ParamError;
 use super::param::order::Term;
@@ -199,12 +202,29 @@ pub trait SubElementReplacer {
     /// As the replacer.
     fn declared(&mut self, ty: TypeHandle) -> std::result::Result<TypeHandle, ParamError>;
 
-    /// The constant `key` with its parts replaced, still a constant.
+    /// A reference to the function `symbol` at `arguments` with its parts
+    /// replaced.
+    ///
+    /// # Errors
+    ///
+    /// As the replacer, and arguments that no longer make the reference.
+    fn symbol(
+        &mut self,
+        symbol: &str,
+        arguments: &[PayloadTyArg],
+    ) -> std::result::Result<(String, Vec<PayloadTyArg>), ParamError>;
+
+    /// The parameters `list` declares and the parameter `body` in their scope,
+    /// each with its parts replaced.
     ///
     /// # Errors
     ///
     /// As the replacer.
-    fn constant(&mut self, key: ParamKey) -> std::result::Result<ParamKey, ParamError>;
+    fn generator(
+        &mut self,
+        list: &GeneratorType,
+        body: ParamKey,
+    ) -> std::result::Result<(GeneratorType, ParamKey), ParamError>;
 
     /// The context a fold that binds a scope's parameters evaluates in.
     fn evaluation_context(&self) -> Evaluation<'_>;

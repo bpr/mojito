@@ -41,6 +41,7 @@ use mojito_dialect::kgen::constraint::Verdict;
 use mojito_dialect::kgen::declared_params::{DeclaredParam, DeclaredParams, is_open};
 use mojito_dialect::kgen::param::binder::{ParamId, ParamRef};
 use mojito_dialect::kgen::param::boolean::bool_constant;
+use mojito_dialect::kgen::param::callable::GeneratorAttr;
 use mojito_dialect::kgen::param::domain::{
     BoolDomain, dtype_constant, holds_value, known_dtype, value_type,
 };
@@ -50,9 +51,7 @@ use mojito_dialect::kgen::param::order::{same, same_argument, same_origin, same_
 use mojito_dialect::kgen::param::param_op::ParamOp;
 use mojito_dialect::kgen::param::struct_value::apply;
 use mojito_dialect::kgen::param::type_value::type_shape;
-use mojito_dialect::kgen::param::value::{
-    LiteralValue, PayloadValue, ScalarValue, spelled_constant,
-};
+use mojito_dialect::kgen::param::value::{LiteralValue, ScalarValue, spelled_constant};
 use mojito_dialect::kgen::param::{ParamKey, PayloadBinder};
 use mojito_dialect::kgen::param_list::{ParamList, Parameter};
 use mojito_dialect::kgen::pog::{
@@ -1150,9 +1149,7 @@ impl<'c> Checker<'c> {
 
     /// Whether the module constant `name` folded to a generator.
     fn is_module_generator(&self, name: &str) -> bool {
-        (self.module_value(name)).is_some_and(|value| {
-            matches!(value.value(self.ctx), Some(PayloadValue::Generator { .. }))
-        })
+        (self.module_value(name)).is_some_and(|value| value.isa::<GeneratorAttr>(self.ctx))
     }
 
     /// The compile-time call of the function `symbol` over `arguments`, a value
@@ -2084,10 +2081,10 @@ impl<'c> Checker<'c> {
             };
             let constant = bound.as_constant(self.ctx);
             let traits = match (
-                constant.and_then(|key| key.value(self.ctx)),
+                constant.and_then(|key| key.as_traits(self.ctx)),
                 bound.as_residual(self.ctx),
             ) {
-                (Some(PayloadValue::Trait(traits)), _) => traits.clone(),
+                (Some(traits), _) => traits,
                 (_, Some(key)) => match AstType(key.ty(self.ctx)).metatype_traits(self.ctx) {
                     Some(traits) => traits,
                     None => continue,

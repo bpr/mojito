@@ -12,7 +12,7 @@ use crate::kgen::param::attrs::{
 };
 use crate::kgen::param::struct_value::{apply, struct_value};
 use crate::kgen::param::type_value::type_shape;
-use crate::kgen::param::value::{constant, nested_key};
+use crate::kgen::param::value::nested_key;
 use crate::kgen::param::{ParamKey, PayloadBinder, PayloadOp, boolean, comparison};
 use crate::library_names::MLIR_VALUE_FIELD;
 use crate::lit::application::{address_space_key, pointer_over, vector as vector_type};
@@ -115,8 +115,11 @@ fn held_constants_show_their_source() {
         let Some(value) = nested_key(ctx, sample.node) else {
             continue;
         };
-        let nested = PayloadValue::StoreToMem(StructAttr::get(ctx, vec![value]));
-        let nested = constant(ctx, value.ty(ctx), nested);
+        let nested = StoreToMemAttr {
+            value: StructAttr::get(ctx, vec![value]),
+            ty: value.ty(ctx),
+        };
+        let nested = ParamKey::new(ctx, nested);
         let argument = PayloadTyArg::Val(sample.node);
         let [argument, nested] = [argument, PayloadTyArg::Val(nested)]
             .map(|argument| source(ctx, &argument).to_string());

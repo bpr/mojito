@@ -9,7 +9,7 @@ use super::domain::{holds_value, spelled, value_type};
 use super::error::ParamError;
 use super::operator::node;
 use super::param_op::ParamOp;
-use super::value::{PayloadValue, constant, is_symbolic, nested_key, spelled_constant};
+use super::value::{is_symbolic, nested_key, spelled_constant};
 use crate::interp::StoreToMemAttr;
 use crate::lit::origin::static_at;
 use crate::lit::types::RefType;
@@ -28,7 +28,13 @@ impl StoreToMemAttr {
             return if is_symbolic(ctx, referent, false) {
                 Err(ParamError::NotConstant(spelled_constant(ctx, referent)))
             } else {
-                Ok(constant(ctx, ty, PayloadValue::StoreToMem(referent)))
+                Ok(ParamKey::new(
+                    ctx,
+                    Self {
+                        value: referent,
+                        ty,
+                    },
+                ))
             };
         }
         if !holds_value(ctx, value.ty(ctx)) {
@@ -47,9 +53,6 @@ impl StoreToMemAttr {
 /// by the reference's referent.
 pub fn load_from_mem(ctx: &Context, operand: ParamKey) -> Result<ParamKey, ParamError> {
     let op = ParamOp::LoadFromMem;
-    if let Some(PayloadValue::StoreToMem(referent)) = operand.value(ctx) {
-        return Ok(*referent);
-    }
     if let Some(stored) = operand.dyn_cast::<StoreToMemAttr>(ctx) {
         return Ok(stored.value);
     }
@@ -68,9 +71,6 @@ pub fn load_from_mem(ctx: &Context, operand: ParamKey) -> Result<ParamKey, Param
 /// `store_to_mem`, the constant a frozen reference stores, and any other
 /// parameter itself.
 pub fn referent(ctx: &Context, key: ParamKey) -> ParamKey {
-    if let Some(PayloadValue::StoreToMem(stored)) = key.value(ctx) {
-        return *stored;
-    }
     (key.dyn_cast::<StoreToMemAttr>(ctx)).map_or(key, |stored| stored.value)
 }
 

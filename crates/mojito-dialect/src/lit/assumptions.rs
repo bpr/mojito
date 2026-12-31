@@ -159,8 +159,7 @@ impl Assumptions {
             }
         } else if value {
             if let Some((subject, name)) = conformance(ctx, condition) {
-                self.conformances
-                    .push((Subject::of(ctx, subject), name.to_string()));
+                self.conformances.push((Subject::of(ctx, subject), name));
             } else if let Some(asked) = condition.dyn_cast::<TypeIsTrivialAttr>(ctx) {
                 self.conformances.push((
                     Subject::of(ctx, asked.type_value),

@@ -23,14 +23,14 @@ builtin.module @main
         s0_v0 = lit.var_decl () [] [mojito_var: mojito.var <"m", false>]: <() -> (lit.ref <lit.struct <"Mem" []>, lit.origin_union [] : lit.origin <Known(true)>, Known(0)>)> !0;
         s1_v1 = lit.var_decl () [] [mojito_var: mojito.var <"$try_error0", false>]: <() -> (lit.ref <lit.struct <"Token" []>, lit.origin_union [] : lit.origin <Known(true)>, Known(0)>)> !1;
         s2_v2 = lit.var_decl () [] [mojito_var: mojito.var <"$call_result_tmp_r1", false>]: <() -> (lit.ref <kgen.none , lit.origin_union [] : lit.origin <Known(true)>, Known(0)>)> !2;
-        r0_v3 = kgen.call () [] [callee: kgen.func_symbol <"make_mem", [] : kgen.generator <[], kgen.func <builtin.function <() -> (lit.struct <"Mem" []>)>, <[], <false, false>, <0, Default>>, <[] {}>>, <[] {}>, []>>, mojito_call: mojito.call <Absent, Absent, []>]: <() -> (lit.struct <"Mem" []>)> !3;
+        r0_v3 = kgen.call () [] [callee: kgen.func_symbol <"make_mem", []> : kgen.generator <[], kgen.func <builtin.function <() -> (lit.struct <"Mem" []>)>, <[], <false, false>, <0, Default>>, <[] {}>>, <[] {}>, []>, mojito_call: mojito.call <Absent, Absent, []>]: <() -> (lit.struct <"Mem" []>)> !3;
         lit.ref_store (r0_v3, s0_v0) [] [mojito_var_store: mojito.var_store <Some(lit.struct <"Mem" []>), true>]: <(lit.struct <"Mem" []>, lit.ref <lit.struct <"Mem" []>, lit.origin_union [] : lit.origin <Known(true)>, Known(0)>) -> ()> !4;
         mojito.var_declare (s1_v1) [] []: <(lit.ref <lit.struct <"Token" []>, lit.origin_union [] : lit.origin <Known(true)>, Known(0)>) -> ()> !5;
         lit.try () [] [label: builtin.string "try<0>", mojito_try_error_slots: mojito.try_error_slots <[Var(1)]>]: <() -> ()>
         {
           ^block5v1():
-            mojito.destroy (s0_v0) [] [mojito_destructor: kgen.func_symbol <"Mem.__deinit__", [] : kgen.generator <[], kgen.func <builtin.function <(lit.ref <kgen.param <SelfType>, lit.implicit_origin_ref <0, 0> : lit.origin <Known(true)>, Known(0)>) -> (kgen.none )>, <[DeinitMem], <false, false>, <1, Default>>, <[<"self", PosOrKw, NotVararg, Absent>] {}>>, <[] {}>, []>>]: <(lit.ref <lit.struct <"Mem" []>, lit.origin_union [] : lit.origin <Known(true)>, Known(0)>) -> ()>;
-            r2_v4, r1_v5 = kgen.call (s1_v1) [] [callee: kgen.func_symbol <"risky", [] : kgen.generator <[], kgen.func <builtin.function <(lit.struct <"Token" []>) -> (kgen.none )>, <[ByrefError], <true, false>, <0, Default>>, <[<"__error__", Implicit, NotVararg, Absent>] {}>>, <[] {}>, []>>, mojito_call: mojito.call <Absent, Absent, []>]: <(lit.ref <lit.struct <"Token" []>, lit.origin_union [] : lit.origin <Known(true)>, Known(0)>) -> (lit.struct <"Bool" []>, kgen.none )> !6;
+            mojito.destroy (s0_v0) [] [mojito_destructor: kgen.func_symbol <"Mem.__deinit__", []> : kgen.generator <[], kgen.func <builtin.function <(lit.ref <kgen.param <SelfType>, lit.implicit_origin_ref <0, 0> : lit.origin <Known(true)>, Known(0)>) -> (kgen.none )>, <[DeinitMem], <false, false>, <1, Default>>, <[<"self", PosOrKw, NotVararg, Absent>] {}>>, <[] {}>, []>]: <(lit.ref <lit.struct <"Mem" []>, lit.origin_union [] : lit.origin <Known(true)>, Known(0)>) -> ()>;
+            r2_v4, r1_v5 = kgen.call (s1_v1) [] [callee: kgen.func_symbol <"risky", []> : kgen.generator <[], kgen.func <builtin.function <(lit.struct <"Token" []>) -> (kgen.none )>, <[ByrefError], <true, false>, <0, Default>>, <[<"__error__", Implicit, NotVararg, Absent>] {}>>, <[] {}>, []>, mojito_call: mojito.call <Absent, Absent, []>]: <(lit.ref <lit.struct <"Token" []>, lit.origin_union [] : lit.origin <Known(true)>, Known(0)>) -> (lit.struct <"Bool" []>, kgen.none )> !6;
             hlcf.if (r2_v4) [] []: <(lit.struct <"Bool" []>) -> ()>
             {
               ^block6v1():
@@ -58,7 +58,7 @@ builtin.module @main
         
         {
           ^block10v1():
-            mojito.destroy (s0_v0) [] [mojito_destructor: kgen.func_symbol <"Mem.__deinit__", [] : kgen.generator <[], kgen.func <builtin.function <(lit.ref <kgen.param <SelfType>, lit.implicit_origin_ref <0, 0> : lit.origin <Known(true)>, Known(0)>) -> (kgen.none )>, <[DeinitMem], <false, false>, <1, Default>>, <[<"self", PosOrKw, NotVararg, Absent>] {}>>, <[] {}>, []>>]: <(lit.ref <lit.struct <"Mem" []>, lit.origin_union [] : lit.origin <Known(true)>, Known(0)>) -> ()>;
+            mojito.destroy (s0_v0) [] [mojito_destructor: kgen.func_symbol <"Mem.__deinit__", []> : kgen.generator <[], kgen.func <builtin.function <(lit.ref <kgen.param <SelfType>, lit.implicit_origin_ref <0, 0> : lit.origin <Known(true)>, Known(0)>) -> (kgen.none )>, <[DeinitMem], <false, false>, <1, Default>>, <[<"self", PosOrKw, NotVararg, Absent>] {}>>, <[] {}>, []>]: <(lit.ref <lit.struct <"Mem" []>, lit.origin_union [] : lit.origin <Known(true)>, Known(0)>) -> ()>;
             lit.try_yield () [] []: <() -> ()>
         } !10;
         hlcf.return 

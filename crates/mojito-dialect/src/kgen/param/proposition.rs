@@ -13,9 +13,8 @@ use super::domain::{BoolDomain, is_list, is_type, is_type_list, spelled};
 use super::error::ParamError;
 use super::list::known_types;
 use super::param_op::ParamOp;
-use super::type_attrs::TypeConformsToTraitAttr;
+use super::type_attrs::{TypeConformsToTraitAttr, TypeParamAttr};
 use super::type_value::type_shape;
-use super::value::{PayloadValue, constant_of};
 use super::{ParamKey, operator, order};
 use crate::conformance::TrivialLifecycle;
 use crate::kgen::parameter_evaluation_context::Evaluation;
@@ -53,7 +52,7 @@ pub fn conforms(
     trait_name: &str,
     context: Evaluation<'_>,
 ) -> Result<ParamKey, ParamError> {
-    let trait_type = constant_of(ctx, PayloadValue::Trait(vec![trait_name.to_string()]))?;
+    let trait_type = TypeParamAttr::of_traits(ctx, vec![trait_name.to_string()]);
     conforms_to(ctx, subject, trait_type, context)
 }
 
@@ -94,7 +93,7 @@ pub fn conforms_to(
 
 /// The type, or the list of types, the test `key` asks of, and the trait it asks
 /// for. `None` for any other parameter.
-pub fn conformance(ctx: &Context, key: ParamKey) -> Option<(ParamKey, &str)> {
+pub fn conformance(ctx: &Context, key: ParamKey) -> Option<(ParamKey, String)> {
     let asked = key.dyn_cast::<TypeConformsToTraitAttr>(ctx)?;
     Some((asked.type_value, asked.trait_name(ctx)?))
 }

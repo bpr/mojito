@@ -19,16 +19,16 @@ use mojito_dialect::declaration::{
     DeclaredCollector, DeclaredTrait, ExplicitDestroyObligation, FunctionTypes, ReceiverPassing,
     StructConformance, TraitDeclaration, TraitRequirement, Witness, WitnessTable,
 };
+use mojito_dialect::interp::UninitMemAttr;
 use mojito_dialect::kgen::constraint::{canonical, condition_and_message, conforms};
 use mojito_dialect::kgen::param::attrs::ParamListTabulateAttr;
 use mojito_dialect::kgen::param::conversion::{constant_as, materialized};
 use mojito_dialect::kgen::param::domain::{is_list, spellable_type};
-use mojito_dialect::kgen::param::generator::{
-    body_of, generator_constant, generator_type, same_signature, signature_of,
-};
+use mojito_dialect::kgen::param::generator::{body_of, generator_constant, same_signature};
 use mojito_dialect::kgen::param::proposition::conformance;
+use mojito_dialect::kgen::param::type_attrs::TypeParamAttr;
 use mojito_dialect::kgen::param::type_value::{as_type, open_type, resolve};
-use mojito_dialect::kgen::param::value::{is_symbolic, nested};
+use mojito_dialect::kgen::param::value::is_symbolic;
 use mojito_dialect::kgen::param::{PayloadBinder, order};
 use mojito_dialect::kgen::pog::DeclExtra;
 use mojito_dialect::kgen::types::{
@@ -197,13 +197,8 @@ impl Checker<'_> {
         }
         let reference = self.value_parameter_in_scope(name)?;
         let ty = self.value_type(reference)?.metatype_traits(self.ctx)?;
-        let PayloadValue::Trait(traits) = reference.value(self.ctx)? else {
-            return None;
-        };
-        Some(TraitValue {
-            traits: traits.clone(),
-            ty,
-        })
+        let traits = reference.as_traits(self.ctx)?;
+        Some(TraitValue { traits, ty })
     }
 
     /// Bind `comptime name: annotation = value` at `level` of the innermost
@@ -240,9 +235,9 @@ impl Checker<'_> {
             }
         };
         let metatype = AstType::trait_metatype(self.ctx, declared);
-        let constant = nested(self.ctx, PayloadValue::Trait(found.traits))
-            .and_then(|traits| constant_as(self.ctx, traits, metatype.0))
-            .map_err(super::annotations::param_error)?;
+        let traits = TypeParamAttr::of_traits(self.ctx, found.traits);
+        let constant =
+            constant_as(self.ctx, traits, metatype.0).map_err(super::annotations::param_error)?;
         self.local_comptime_parameters
             .last_mut()
             .ok_or_else(|| {
@@ -2897,10 +2892,7 @@ impl Checker<'_> {
     /// argument an instance removed, which is no value.
     pub(super) fn constant_value_ty(&self, value: ParamKey) -> Option<AstType> {
         let ctx = self.ctx;
-        let valued = !matches!(
-            value.value(ctx),
-            Some(PayloadValue::Type(_) | PayloadValue::RemovedArg)
-        );
+        let valued = as_type(ctx, value).is_none() && !value.isa::<UninitMemAttr>(ctx);
         (value.is_constant(ctx) && valued).then(|| AstType(value.ty(ctx)))
     }
 
@@ -3030,7 +3022,7 @@ impl Checker<'_> {
             _ => None,
         };
         if let Some((subject, trait_name)) = conformance(self.ctx, known) {
-            return Some((binder(subject)?, trait_name.to_string()));
+            return Some((binder(subject)?, trait_name));
         }
         let asked = known.dyn_cast::<TypeIsTrivialAttr>(self.ctx)?;
         let predicate = mojito_dialect::conformance::trivial_predicate_spelling(asked.lifecycle);
@@ -4901,16 +4893,10 @@ fn generator_witnesses(
 ) -> bool {
     let params = params.generator(ctx);
     let constant = generator_constant(ctx, &params, body).ok();
-    let Some(PayloadValue::Generator { ty: actual, .. }) =
-        constant.and_then(|constant| constant.value(ctx))
-    else {
+    // A requirement's parameters are its own by position, and so are its type's.
+    let Some(actual) = constant.map(|constant| AstType(constant.ty(ctx))) else {
         return false;
     };
-    // A requirement's parameters are its own by position, and so must these be.
-    let Some(actual) = signature_of(ctx, *actual) else {
-        return false;
-    };
-    let actual = AstType(generator_type(ctx, actual));
     if !body.is_constant(ctx) {
         return actual.generator_converts(ctx, expected);
     }

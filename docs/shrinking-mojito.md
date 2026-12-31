@@ -70,7 +70,7 @@ That observation shapes the plan below:
 
 1. **Moving onto Pliron without an ODS generator trades compact Rust enums for
    verbose hand-written dialect classes** — nearly 1-for-1 in line count — and
-   `waist-w7d` (constants as attribute classes) will add still more classes.
+   `waist-w7d` (constants as attribute classes) added still more classes.
 2. **You do not need to wait for Pliron bytecode or W10 to shrink Mojito
    dramatically.** In fact, the *largest* reductions (dialect code generation,
    `mojito-checker` consolidation, gap-dialect cleanup, and fixture-based tests)
@@ -82,11 +82,11 @@ That observation shapes the plan below:
 
 The plan is segmented around the exact boundary in [road-ahead.md](road-ahead.md):
 **Pliron bytecode**, which gates `waist-w5`, `waist-w9c`, `waist-w10a`,
-`waist-w10b`, and W10.12. Mojito is currently on `waist-w7d`.
+`waist-w10b`, and W10.12. Mojito is currently on `waist-w9a`.
 
 ```text
 Horizon 1 (Now — `docs/road-ahead.md` pre-bytecode block)
-  waist-w8 (landed) -> waist-w7d (next) -> waist-w9a -> waist-w9b
+  waist-w8, waist-w7d (landed) -> waist-w9a (next) -> waist-w9b
         |
         v
 Horizon 2 (Post-W9b — while waiting on Pliron bytecode for w5/w9c/w10)
@@ -113,8 +113,8 @@ carries bytecode are:
    - `crates/mojito-checker/src/explicit_destroy.rs` (**1.6k lines**), the
      passes that completed facts after the check, multi-round checking, and the
      body-inferred callee loan/effect replay are gone.
-2. **`waist-w7d`** — Compile-time constants become attribute classes:
-   - Structurally cleaner, but expect it to be **roughly line-neutral or
+2. **`waist-w7d`** *(landed)* — Compile-time constants are attribute classes:
+   - Structurally cleaner, but it was expected to be **roughly line-neutral or
      slightly additive** (+1k–3k lines) until `pliron-build` generates attribute
      boilerplate.
 3. **`waist-w9a`** — Checker emits statements directly:

@@ -62,10 +62,11 @@ use crate::call_bindings::{
 use crate::fold::FoldAdaptor;
 use crate::hlcf::ops::IfOp;
 use crate::kgen::call::{
-    CallIndirectOp, CallOp, CallOpInterface, CallOperands, FuncSymbolAttr, RaiseEdgeInterface,
+    CallIndirectOp, CallOp, CallOpInterface, CallOperands, RaiseEdgeInterface,
 };
 use crate::kgen::decl::passes_byref_result;
 use crate::kgen::ops::{FuncOp, Signature};
+use crate::kgen::param::callable::FuncSymbolAttr;
 use crate::kgen::pog::OptionalType;
 use crate::kgen::types::{NoneType, PointerType};
 use crate::lit::types::{OriginMutSlot, RefType};

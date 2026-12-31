@@ -24,13 +24,13 @@ use pliron::utils::table::HSet;
 use pliron::{input_err, input_error_noloc};
 
 use crate::attr_type_walker::{HeldPart, held_parts};
-use crate::kgen::call::{ATTR_KEY_CALLEE, CallIndirectOp, CallOp, FuncSymbolAttr, callee_symbol};
+use crate::kgen::call::{ATTR_KEY_CALLEE, CallIndirectOp, CallOp, callee_symbol};
 use crate::kgen::conformance::ATTR_KEY_VALUE;
 use crate::kgen::constant::{Constant, ConstantAttr, ParamConstantOp};
 use crate::kgen::module::Callee;
 use crate::kgen::ops::{FuncOp, Signature};
 use crate::kgen::param::ParamKey;
-use crate::kgen::param::value::PayloadValue;
+use crate::kgen::param::callable::FuncSymbolAttr;
 use crate::kgen::pog::OptionalType;
 use crate::kgen::variant::VariantCreateOp;
 use crate::lit::structs::StructDeclOp;
@@ -444,15 +444,16 @@ fn replace_constant(
     ) {
         return false;
     }
-    let Some(PayloadValue::FuncSymbol { symbol, arguments }) = attr.value(ctx) else {
+    let Some(held) = attr.dyn_cast::<FuncSymbolAttr>(ctx) else {
         return false;
     };
-    let Some(symbol) = replace(symbol) else {
+    let Some(symbol) = replace(&held.symbol) else {
         return false;
     };
-    let arguments = arguments.clone();
-    let named = PayloadValue::FuncSymbol { symbol, arguments };
-    let value = ParamKey::constant(ctx, attr.ty(ctx), named).attribute(ctx);
+    let value = Box::new(FuncSymbolAttr {
+        symbol,
+        ..held.clone()
+    });
     let op = constant.get_operation();
     op.deref_mut(ctx)
         .attributes

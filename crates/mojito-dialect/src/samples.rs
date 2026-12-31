@@ -20,7 +20,6 @@ use crate::kgen::param::attrs::{CastToBuiltinAttr, ParamDeclRefAttr};
 use crate::kgen::param::binder::{ParamId, ParamRef};
 use crate::kgen::param::error::ParamError;
 use crate::kgen::param::param_op::ParamOp;
-use crate::kgen::param::value::{self, PayloadValue};
 use crate::kgen::param::{ParamKey, PayloadBinder, operator, struct_value};
 use crate::kgen::param_list::{ParamList, Parameter};
 use crate::kgen::pog::{DeclExtra, PogDefault, VariadicKind};
@@ -104,11 +103,6 @@ pub fn type_read(ctx: &Context, binder: &ParamRef, bounds: &[&str]) -> TypeHandl
     ParamType::get(ctx, body).into()
 }
 
-/// The constant `value`, typed by itself.
-pub fn held(ctx: &Context, value: PayloadValue) -> ParamKey {
-    value::constant_of(ctx, value).expect("a constant names no parameter")
-}
-
 /// The constant struct `name` of the constants `fields`, typed by its name alone.
 pub fn frozen(ctx: &Context, name: &str, fields: Vec<(&str, ParamKey)>) -> ParamKey {
     let fields = (fields.into_iter())
@@ -118,13 +112,6 @@ pub fn frozen(ctx: &Context, name: &str, fields: Vec<(&str, ParamKey)>) -> Param
         })
         .collect();
     LITStructAttr::named(ctx, name, fields)
-}
-
-/// The constants an aggregate of `values` holds, one of an open type among them.
-pub fn nested(ctx: &Context, values: impl IntoIterator<Item = PayloadValue>) -> Vec<ParamKey> {
-    (values.into_iter())
-        .map(|value| value::nested(ctx, value).expect("a value has a type"))
-        .collect()
 }
 
 /// The `Int` constant `value`.

@@ -426,7 +426,7 @@ macro_rules! aggregate_constants {
                 ) -> std::result::Result<ParamKey, ParamError> {
                     let parts = self.parts();
                     let replaced = (parts.iter())
-                        .map(|part| walk.constant(*part))
+                        .map(|part| walk.param(*part))
                         .collect::<std::result::Result<Vec<_>, _>>()?;
                     let ty = walk.declared(self.constant_type())?;
                     Ok(if replaced == parts && ty == self.constant_type() {

@@ -16,6 +16,7 @@ use super::attrs::{
     CastToBuiltinAttr, ParamIndexRefAttr, ParamListAttr, ParamListConcatAttr, ParamListGetAttr,
     ParamListSizeAttr, ParamListTabulateAttr,
 };
+use super::callable::FuncSymbolAttr;
 use super::domain::{
     IntDomain, int_domain, is_function, is_simd_length, is_trait, is_type, is_type_list,
     is_unresolved_struct, spelled,
@@ -25,7 +26,7 @@ use super::operator::{closed_value, get};
 use super::param_op::ParamOp;
 use super::struct_value::{apply, field, int_of_index, struct_value};
 use super::type_value::{as_type, resolve, type_expr, type_shape};
-use super::value::{PayloadValue, is_symbolic, nested_type, spelled_constant};
+use super::value::{is_symbolic, nested_type, spelled_constant};
 use super::{ParamKey, order, spelled_param};
 use crate::kgen::parameter_evaluation_context::Evaluation;
 use crate::kgen::parameter_evaluator::{ParameterEvaluator, raised};
@@ -660,11 +661,8 @@ fn element_at(ctx: &Context, value: ParamKey, element: TypeHandle) -> ParamKey {
     if value.as_struct(ctx).is_some() && is_unresolved_struct(ctx, value.ty(ctx), element) {
         return value.retyped(ctx, element);
     }
-    let retypes = match value.value(ctx) {
-        Some(PayloadValue::Type(_)) => is_type(ctx, element),
-        Some(PayloadValue::FuncSymbol { .. }) => is_function(ctx, element),
-        _ => false,
-    };
+    let retypes = as_type(ctx, value).is_some() && is_type(ctx, element)
+        || value.isa::<FuncSymbolAttr>(ctx) && is_function(ctx, element);
     if retypes {
         value.retyped(ctx, element)
     } else {
@@ -723,10 +721,7 @@ fn one_type(ctx: &Context, types: &[TypeHandle]) -> Option<TypeHandle> {
 pub(crate) fn held_types(ctx: &Context, list: ParamKey) -> Option<Vec<TypeHandle>> {
     list.as_sequence(ctx)?
         .iter()
-        .map(|value| match value.value(ctx)? {
-            PayloadValue::Type(ty) => Some(*ty),
-            _ => None,
-        })
+        .map(|value| as_type(ctx, *value))
         .collect()
 }
 

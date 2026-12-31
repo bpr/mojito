@@ -61,8 +61,6 @@ use pliron::builtin::ops::ModuleOp;
 use pliron::builtin::type_interfaces::FunctionTypeInterface;
 use pliron::builtin::types::FunctionType;
 use pliron::context::{Context, Ptr};
-use pliron::input_err;
-use pliron::input_err_noloc;
 use pliron::linked_list::{ContainsLinkedList, LinkedList};
 use pliron::location::Location;
 use pliron::op::{Op, op_cast, op_impls};
@@ -70,6 +68,7 @@ use pliron::operation::Operation;
 use pliron::result::Result;
 use pliron::r#type::{TypeHandle, Typed};
 use pliron::value::Value;
+use pliron::{input_err, input_err_noloc};
 
 use crate::call_bindings::{
     ParameterBinding, addressed_operand, entry_value, parameter_bindings_of,
@@ -79,10 +78,11 @@ use crate::export::{chain_place, ordered_ops, slot_values, value_register};
 use crate::fold::FoldAdaptor;
 use crate::hlcf::ops::{ComptimeForOp, ComptimeIfOp};
 use crate::import::pointer_conversion;
-use crate::kgen::call::{CallIndirectOp, CallOp, CallParamOp, FuncSymbolAttr, RaiseEdgeInterface};
+use crate::kgen::call::{CallIndirectOp, CallOp, CallParamOp, RaiseEdgeInterface};
 use crate::kgen::constant::ParamConstantOp;
 use crate::kgen::ops::{FuncOp, GeneratorOp, Signature, function_type};
 use crate::kgen::param::ParamKey;
+use crate::kgen::param::callable::FuncSymbolAttr;
 use crate::kgen::param::domain::spelled_type;
 use crate::kgen::param::order::{same_lowered, same_type};
 use crate::kgen::pog::OptionalNumber;

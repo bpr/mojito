@@ -15,7 +15,6 @@
 
 use crate::kgen::attr_interfaces::replace_type;
 use crate::kgen::param::lane::CtLane;
-use crate::kgen::param::type_attrs::TypeParamAttr;
 use crate::kgen::param::type_value::{as_type, open_type};
 use std::cell::Cell;
 
@@ -39,7 +38,7 @@ use crate::kgen::param::list::known_types;
 use crate::kgen::param::order::{
     same, same_lowered, same_lowered_param, same_origin, same_type, same_value,
 };
-use crate::kgen::param::value::{PayloadValue, ScalarValue, nested_type, origin_value};
+use crate::kgen::param::value::{ScalarValue, is_function_or_memory, origin_value};
 use crate::kgen::param::{ParamKey, PayloadBinder};
 use crate::kgen::parameter_evaluator::parameter_references;
 use crate::kgen::parameter_replacer::{ParameterReplacer, Replaced, Replacing};
@@ -490,7 +489,7 @@ pub fn erased_instance_of(ctx: &Context, erased: TypeHandle, concrete: TypeHandl
 ///
 /// An instance whose
 /// generator removed a parameter takes the struct with each argument naming
-/// it erased ([`PayloadValue::RemovedArg`], upstream's `_REMOVED_ARG`), which the
+/// it erased ([`UninitMemAttr`](crate::interp::UninitMemAttr), upstream's `_REMOVED_ARG`), which the
 /// elaborator declares only where no field reads an erased argument, so it
 /// lays out as every instance agreeing on the kept ones. Origin arguments
 /// erase from the layout, and an instance that removed every parameter
@@ -889,7 +888,7 @@ pub fn same_space(
 }
 
 /// Whether a struct type in `ty`, itself or nested, has an argument its
-/// instance's generator erased ([`PayloadValue::RemovedArg`]).
+/// instance's generator erased ([`UninitMemAttr`](crate::interp::UninitMemAttr)).
 pub fn erases_an_argument(ctx: &Context, ty: TypeHandle) -> bool {
     mentions(ctx, ty, &|held| {
         dyn_cast::<crate::lit::types::StructType>(ctx, held)
@@ -977,7 +976,7 @@ impl ParameterReplacer for UnboundOrigins {
     ) -> Replaced<ParamKey> {
         let ctx = walk.context();
         if key.is_constant(ctx) {
-            walk.constant(key)?;
+            key.expression(ctx).replace_sub_elements(ctx, key, walk)?;
         } else if let Some(ty) = open_type(ctx, key) {
             walk.ty(ty)?;
         } else {
@@ -1110,19 +1109,18 @@ impl ParameterReplacer for ErasedOrigins {
         key: ParamKey,
     ) -> Replaced<ParamKey> {
         let ctx = walk.context();
-        match key.value(ctx) {
-            Some(PayloadValue::Type(_)) => Ok(None),
-            None if key.as_sequence(ctx).is_some() => Ok(None),
-            Some(_) => replace_type(ctx, key, walk).map(Some),
-            None if key.is_aggregate(ctx) => replace_type(ctx, key, walk).map(Some),
-            None if key.is_constant(ctx) => Ok(Some(key)),
-            None if key.origin(ctx).is_some() => {
-                let ty = walk.ty(key.ty(ctx))?;
-                let unbound = unbound_origin(ctx, ty);
-                Ok(Some(origin_value(ctx, unbound, ty)))
-            }
-            None if key.isa::<TypeParamAttr>(ctx) || key.is_elaborated(ctx) => Ok(None),
-            None => Ok(Some(key)),
+        if as_type(ctx, key).is_some() || key.as_sequence(ctx).is_some() {
+            Ok(None)
+        } else if is_function_or_memory(ctx, key) || key.is_aggregate(ctx) {
+            replace_type(ctx, key, walk).map(Some)
+        } else if key.is_constant(ctx) {
+            Ok(Some(key))
+        } else if key.origin(ctx).is_some() {
+            let ty = walk.ty(key.ty(ctx))?;
+            let unbound = unbound_origin(ctx, ty);
+            Ok(Some(origin_value(ctx, unbound, ty)))
+        } else {
+            Ok((!key.is_elaborated(ctx)).then_some(key))
         }
     }
 }
@@ -1397,13 +1395,11 @@ fn arguments_compatible(ctx: &Context, found: ParamKey, expected: ParamKey) -> b
             types_compatible(ctx, *found, *expected)
         });
     }
-    let spelled = |key: ParamKey| {
-        let open = || open_type(ctx, key).map(|ty| nested_type(ctx, ty));
-        Some(key).filter(|key| key.is_constant(ctx)).or_else(open)
-    };
-    match (spelled(found), spelled(expected)) {
-        (Some(found), Some(expected)) => values_compatible(ctx, found, expected),
-        _ => same_lowered_param(ctx, found, expected),
+    let spelled = |key: ParamKey| key.is_constant(ctx) || as_type(ctx, key).is_some();
+    if spelled(found) && spelled(expected) {
+        values_compatible(ctx, found, expected)
+    } else {
+        same_lowered_param(ctx, found, expected)
     }
 }
 
@@ -1413,10 +1409,8 @@ fn values_compatible(ctx: &Context, found: ParamKey, expected: ParamKey) -> bool
             arguments_compatible(ctx, *found, *expected)
         });
     }
-    match (found.value(ctx), expected.value(ctx)) {
-        (Some(PayloadValue::Type(found)), Some(PayloadValue::Type(expected))) => {
-            types_compatible(ctx, *found, *expected)
-        }
+    match (as_type(ctx, found), as_type(ctx, expected)) {
+        (Some(found), Some(expected)) => types_compatible(ctx, found, expected),
         _ => same_value(ctx, found, expected),
     }
 }
@@ -1489,7 +1483,7 @@ fn keeps_every_argument_of(ctx: &Context, erased: TypeHandle, concrete: TypeHand
 
 /// Whether a type is written into the parameter `key`, an operand's included.
 fn over_type_pattern(ctx: &Context, key: ParamKey) -> bool {
-    key.isa::<TypeParamAttr>(ctx)
+    open_type(ctx, key).is_some()
         || (key.given_type(ctx)).is_some_and(|ty| is_parametric(ctx, ty))
         || key
             .operands(ctx)
@@ -1521,7 +1515,7 @@ mod tests {
 
     use crate::kgen::param::struct_value::apply;
     use crate::kgen::param::type_value::type_expr;
-    use crate::kgen::param::value::PayloadValue;
+    use crate::kgen::param::value::nested_type;
     use crate::lit::origin::static_at;
     use crate::named_types;
     use crate::samples::{self, applied, binder, origin_argument, own_origin, read};
@@ -1584,8 +1578,8 @@ mod tests {
     #[test]
     fn an_unbound_origin_within_a_packs_element_is_nested() {
         assert!(nests(|ctx| {
-            let element = PayloadValue::Type(immutable(ctx, unbound(ctx)));
-            PayloadTyArg::Val(StructAttr::get(ctx, crate::samples::nested(ctx, [element])))
+            let element = nested_type(ctx, immutable(ctx, unbound(ctx)));
+            PayloadTyArg::Val(StructAttr::get(ctx, vec![element]))
         }));
     }
 

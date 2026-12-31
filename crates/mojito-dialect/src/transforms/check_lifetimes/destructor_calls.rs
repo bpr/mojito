@@ -43,7 +43,7 @@ use super::MODULE_INITIALIZER;
 use super::facts::{Slots, VarId};
 use crate::export::{chain_place, ordered_ops, value_register};
 use crate::import::place_reference;
-use crate::kgen::call::FuncSymbolAttr;
+use crate::kgen::param::callable::FuncSymbolAttr;
 use crate::kgen::pog::{OptionalNumber, OptionalType};
 use crate::lit::ownership::MarkDestroyedOp;
 use crate::lit::types::{OriginMutSlot, RefType};

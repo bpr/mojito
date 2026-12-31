@@ -22,6 +22,7 @@ use mojito_symbol::symbol_ref::member_owner;
 
 use crate::call_contract::value_types;
 use crate::conformance::{TYPE_OF_ALL_TYPES, trivial_predicate_spelling};
+use crate::interp::PayloadCell;
 use crate::kgen::declared_params::{DeclaredParam, DeclaredParams, is_spread};
 use crate::kgen::func::PayloadConvention;
 use crate::kgen::param::attrs::UnknownAttr;
@@ -42,12 +43,8 @@ use crate::kgen::param::struct_value::{
     SCALAR_FROM_STORAGE_FUNCTION, int_of_index, one_field, storage_read,
 };
 use crate::kgen::param::type_attrs::TypeConformsToTraitAttr;
-use crate::kgen::param::value::{
-    LiteralValue, PayloadCell, PayloadMemory, PayloadValue, ScalarValue,
-};
-use crate::kgen::param::{
-    ParamKey, PayloadBinder, PayloadNode, PayloadPackPredicate, PayloadSlot, order,
-};
+use crate::kgen::param::value::{LiteralValue, ScalarValue};
+use crate::kgen::param::{ParamKey, PayloadBinder, PayloadPackPredicate, PayloadSlot, order};
 use crate::kgen::parameter_replacer::is_pack_value;
 use crate::kgen::pog::{
     ConstraintKey, ConstraintOwner, ConstraintPayload, DeclExtra, PassingKind, PayloadOperand,
@@ -131,21 +128,6 @@ pub fn is_operand_verification_message(message: &str) -> bool {
 /// `part`, of `ctx`, as source spells it.
 pub const fn source<T>(ctx: &Context, part: T) -> Source<'_, T> {
     PrinterContext::new(ctx).source(part)
-}
-
-/// The expression of the kind `node`.
-pub(crate) fn print_node(
-    f: &mut Formatter<'_>,
-    printer: PrinterContext<'_>,
-    node: &PayloadNode,
-    key: ParamKey,
-) -> fmt::Result {
-    match node {
-        PayloadNode::Constant(PayloadValue::StoreToMem(referent)) => {
-            write!(f, "{}", printer.source(Held(*referent)))
-        }
-        PayloadNode::Constant(_) => write!(f, "{}", printer.source(Held(key))),
-    }
 }
 
 /// The struct value `held`, which `key` is, where an operator of precedence
@@ -919,39 +901,9 @@ impl Display for Source<'_, Held> {
             )?;
             return f.write_str(")");
         }
-        let Some(value) = key.value(ctx) else {
-            return write!(f, "{}", printer.source(key));
-        };
-        match value {
-            PayloadValue::StoreToMem(referent) => {
-                write!(f, "store_to_mem({})", printer.source(Held(*referent)))
-            }
-            PayloadValue::Pointer { memory, offset } => {
-                write!(f, "ptr({offset}, ")?;
-                match memory {
-                    PayloadMemory::Dangling => f.write_str("dangling")?,
-                    PayloadMemory::Slots(cells) => {
-                        f.write_str("[")?;
-                        write_list(f, cells.iter().map(|cell| printer.source(cell)))?;
-                        f.write_str("]")?;
-                    }
-                }
-                f.write_str(")")
-            }
-            PayloadValue::Type(ty) => write!(f, "{}", printer.source(*ty)),
-            PayloadValue::Trait(traits) => f.write_str(&traits.join(" & ")),
-            PayloadValue::Generator { ty, body } => {
-                f.write_str("__gen")?;
-                if let Some(generator) = dyn_cast::<kgen::GeneratorType>(ctx, *ty) {
-                    write_declarations(f, printer, &generator)?;
-                }
-                write!(f, " {}", printer.source(*body))
-            }
-            PayloadValue::FuncSymbol { symbol, arguments } => {
-                f.write_str(symbol)?;
-                write_brackets(f, arguments.iter().map(|argument| printer.source(argument)))
-            }
-            PayloadValue::RemovedArg => f.write_str("_REMOVED_ARG"),
+        match key.as_stored(ctx) {
+            Some(referent) => write!(f, "store_to_mem({})", printer.source(Held(referent))),
+            None => write!(f, "{}", printer.source(key)),
         }
     }
 }
@@ -1184,7 +1136,10 @@ fn write_separated(
     Ok(())
 }
 
-fn write_list(f: &mut Formatter<'_>, items: impl IntoIterator<Item = impl Display>) -> fmt::Result {
+pub(crate) fn write_list(
+    f: &mut Formatter<'_>,
+    items: impl IntoIterator<Item = impl Display>,
+) -> fmt::Result {
     write_separated(f, ", ", items)
 }
 
@@ -1197,7 +1152,7 @@ fn write_types(
 }
 
 /// `items` in brackets, or nothing for none.
-fn write_brackets(
+pub(crate) fn write_brackets(
     f: &mut Formatter<'_>,
     items: impl IntoIterator<Item = impl Display>,
 ) -> fmt::Result {
@@ -1470,7 +1425,7 @@ fn write_captured_origin(
 /// A generator's parameters as its source declares them, `[a: Int, T:
 /// Copyable]`, a pack's list and a collector's origin aside: nothing for one
 /// whose source declares none.
-fn write_declarations(
+pub(crate) fn write_declarations(
     f: &mut Formatter<'_>,
     printer: PrinterContext<'_>,
     generator: &kgen::GeneratorType,

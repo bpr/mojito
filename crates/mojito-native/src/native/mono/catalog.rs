@@ -4,6 +4,7 @@
 
 #[allow(clippy::wildcard_imports, reason = "page of one split module")]
 use super::*;
+use mojito_dialect::interp::UninitMemAttr;
 use mojito_dialect::kgen::declared_params::{DeclaredParam, DeclaredParams};
 use mojito_dialect::kgen::module::{Callee, KgenModule};
 use mojito_dialect::kgen::param::ParamKey;
@@ -66,7 +67,7 @@ impl StructCatalog {
     /// `mut=` argument closed: a known `Bool` stays, and any other slot is
     /// what `close` answers from the slot and the origin argument it
     /// governs (a member's `Self`, whose receiver bound the binder), or
-    /// erased ([`PayloadValue::RemovedArg`]) where it answers nothing, as
+    /// erased ([`UninitMemAttr`]) where it answers nothing, as
     /// upstream's generator spells a parameter it does not bind. An
     /// elaborated instance is keyed on the closed slot and on no origin.
     /// `arguments` as they stand when they hold no such slot.
@@ -92,7 +93,7 @@ impl StructCatalog {
         };
         let known = |key: &ParamKey| {
             matches!(key.as_scalar(ctx), Some(ScalarValue::Bool(_)))
-                || matches!(key.value(ctx), Some(PayloadValue::RemovedArg))
+                || key.isa::<UninitMemAttr>(ctx)
         };
         params
             .params()

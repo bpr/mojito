@@ -262,8 +262,9 @@ fn symbol_uses(
 /// whose signature names another type is refused.
 #[test]
 fn a_linked_callee_unlike_its_package_declaration_is_refused() {
-    use mojito::dialect::kgen::call::{ATTR_KEY_CALLEE, CallOp, FuncSymbolAttr};
+    use mojito::dialect::kgen::call::{ATTR_KEY_CALLEE, CallOp};
     use mojito::dialect::kgen::ops::{ExternGeneratorOp, GeneratorOp, Signature};
+    use mojito::dialect::kgen::param::callable::FuncSymbolAttr;
     use mojito::dialect::pliron::builtin::op_interfaces::SingleBlockRegionInterface;
     use mojito::dialect::pliron::linked_list::ContainsLinkedList;
     use mojito::dialect::pliron::op::Op;
@@ -439,7 +440,7 @@ fn a_lowering_module_keeps_its_locations_through_its_final_passes() {
 /// bodies joined to it, and holds each. Returns how many it reached.
 fn materializes_on_demand(path: &str, roots: impl FnOnce(Vec<String>) -> Vec<String>) -> usize {
     use mojito::dialect::import::GeneratorModule;
-    use mojito::dialect::kgen::call::FuncSymbolAttr;
+    use mojito::dialect::kgen::param::callable::FuncSymbolAttr;
     use mojito::dialect::pliron::op::Op;
     use mojito::dialect::pliron::operation::verify_operation;
     use mojito::dialect::pliron::printable::Printable;
@@ -1159,9 +1160,8 @@ fn elaborates_collections_many_without_w1_19_refusals() {
     assert_no_struct_instance_refusal(path, &elaborate_path_instances(path));
 }
 
-/// A reflected field-name list read whole at an `Array` is built by the
-/// list-literal initializer over its names: the instances the construction
-/// calls are demanded and accepted, and the program elaborates whole.
+/// A reflected field-name list read whole at an `Array` is a constant: no
+/// list-literal initializer is demanded for it, and the program elaborates whole.
 #[test]
 fn elaborates_a_reflected_name_list_read_whole() {
     let elaborated = elaborate_source_instances(
@@ -1170,17 +1170,13 @@ fn elaborates_a_reflected_name_list_read_whole() {
          \x20   var all = materialize[names]()\n    return len(all)\n\n\n\
          def main():\n    _ = count[Point]()\n",
     );
-    for instance in [
-        "VariadicList.__init__$mono$Vtrue$TString$V2",
-        "NoneType.__init__$ov$None",
-        "count$mono$TPoint",
-    ] {
-        assert!(
-            elaborated.accepted.iter().any(|name| name == instance),
-            "{instance} is accepted: {:?}",
-            elaborated.accepted
-        );
-    }
+    let accepted = |instance: &str| (elaborated.accepted.iter()).any(|name| name == instance);
+    assert!(accepted("count$mono$TPoint"), "{:?}", elaborated.accepted);
+    assert!(
+        !accepted("VariadicList.__init__$mono$Vtrue$TString$V2"),
+        "{:?}",
+        elaborated.accepted
+    );
     assert_eq!(elaborated.refused, Vec::new());
 }
 

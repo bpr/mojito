@@ -15,16 +15,15 @@ use mojito_dialect::display::Held;
 use mojito_dialect::kgen::declared_params::holds_place;
 use mojito_dialect::kgen::param::attrs::UnknownAttr;
 use mojito_dialect::kgen::param::boolean::{read_binder, reads_binder};
+use mojito_dialect::kgen::param::callable::GeneratorAttr;
 use mojito_dialect::kgen::param::conversion::{constant_as, materialized};
 use mojito_dialect::kgen::param::domain::{
     is_function, is_type_list, length_constant, length_value, spellable_type, value_type,
 };
-use mojito_dialect::kgen::param::generator::{
-    body_of, generator_constant, generator_converts, signature_of,
-};
+use mojito_dialect::kgen::param::generator::{body_of, generator_constant, generator_converts};
 use mojito_dialect::kgen::param::struct_value::{apply, scalar_from_storage};
 use mojito_dialect::kgen::param::type_attrs::BindParamsAttr;
-use mojito_dialect::kgen::param::type_value::as_type;
+use mojito_dialect::kgen::param::type_value::{as_type, closed_type};
 use mojito_dialect::kgen::param::value::LiteralValue;
 use mojito_dialect::kgen::param::{ParamKey, PayloadBinder, list, order};
 use mojito_dialect::kgen::parameter_evaluator::{folded, parameter_references};
@@ -825,19 +824,19 @@ impl Checker<'_> {
         expected: AstType,
     ) -> Result<ParamKey, TypeError> {
         let ctx = self.ctx;
-        let (Some(PayloadValue::Generator { ty, body }), Some(expected)) =
-            (generator.value(ctx), expected.value_generator(ctx))
-        else {
+        let (Some(held), Some(expected)) = (
+            generator.dyn_cast::<GeneratorAttr>(ctx),
+            expected.value_generator(ctx),
+        ) else {
             return Ok(generator);
         };
         let expected = expected.body;
+        let body = held.body;
         if !body.is_constant(ctx) || order::same_type(ctx, body.ty(ctx), expected) {
             return Ok(generator);
         }
-        let Some(params) = signature_of(ctx, *ty) else {
-            return Ok(generator);
-        };
-        let body = constant_as(ctx, *body, expected).map_err(param_error)?;
+        let params = held.signature(ctx).map_err(param_error)?;
+        let body = constant_as(ctx, body, expected).map_err(param_error)?;
         generator_constant(ctx, &params, body).map_err(param_error)
     }
 
@@ -2146,12 +2145,10 @@ impl Checker<'_> {
         let value = self.self_param_value(param)?;
         let constant = value.as_constant(self.ctx);
         match (
-            constant.and_then(|key| key.value(self.ctx)),
+            constant.and_then(|key| key.as_traits(self.ctx)),
             value.as_residual(self.ctx),
         ) {
-            (Some(PayloadValue::Trait(traits)), _) => {
-                Some(Ok(AstType::trait_type(self.ctx, traits.clone())))
-            }
+            (Some(traits), _) => Some(Ok(AstType::trait_type(self.ctx, traits))),
             (_, Some(key)) if value.is_trait_valued(self.ctx) => {
                 Some(Ok(AstType::denoted(self.ctx, key)))
             }
@@ -2717,9 +2714,9 @@ impl Checker<'_> {
         let substitution = SolvedTypes::of_instance(self.ctx, &params, &applied.args);
         let elements = values
             .iter()
-            .map(|value| match value.value(self.ctx) {
-                Some(PayloadValue::Type(ty)) => {
-                    let ty = substitution.rebound_type(self.ctx, AstType(*ty));
+            .map(|value| match as_type(self.ctx, *value) {
+                Some(ty) => {
+                    let ty = substitution.rebound_type(self.ctx, AstType(ty));
                     Ok(self.resolve_assoc_ty(ty))
                 }
                 _ => Err(TypeError::NotComptime(format!(
@@ -4435,10 +4432,10 @@ impl Checker<'_> {
             _ if let Some(LiteralValue::Int(literal)) = value.as_literal(self.ctx) => Err(
                 mismatch(format!("{}[{literal}]", ScalarKind::IntLiteral.name())),
             ),
-            found => Err(mismatch(match (value.value(self.ctx), found) {
+            found => Err(mismatch(match (closed_type(self.ctx, value), found) {
                 // A type's value is its metatype.
-                (Some(PayloadValue::Type(ty)), _) => {
-                    let ty = AstType(*ty);
+                (Some(ty), _) => {
+                    let ty = AstType(ty);
                     ty.type_binder_bounds(self.ctx).map_or_else(
                         || format!("AnyStruct[{}]", self.spelled_type(ty)),
                         |bounds| self.binder_metatype(&bounds),
@@ -4849,23 +4846,21 @@ impl Checker<'_> {
         let value = self.slot_value(arg)?;
         let attribute = bracket_attribute(self.ctx, arg, &self.value_argument(value));
         let unfit = || TypeError::BadSimdWidth(self.printer().source(value).to_string());
-        let length = match value.value(self.ctx) {
-            _ if value.as_struct(self.ctx).is_some() => value,
-            _ if !value.is_constant(self.ctx) => {
-                if (self.value_type(value)).is_some_and(|ty| ty.is_simd_length(self.ctx)) {
-                    value
-                } else if self.is_integer_value(value) {
-                    self.simd_length_of_lanes(value).ok_or_else(unfit)?
-                } else {
-                    return Err(unfit());
-                }
+        let length = if value.as_struct(self.ctx).is_some() {
+            value
+        } else if !value.is_constant(self.ctx) {
+            if (self.value_type(value)).is_some_and(|ty| ty.is_simd_length(self.ctx)) {
+                value
+            } else if self.is_integer_value(value) {
+                self.simd_length_of_lanes(value).ok_or_else(unfit)?
+            } else {
+                return Err(unfit());
             }
-            _ => {
-                let width = (value.as_integer(self.ctx))
-                    .and_then(|width| width.to_i64())
-                    .ok_or_else(unfit)?;
-                return Ok((positive_width(SimdWidthSlot::Known(width))?, attribute));
-            }
+        } else {
+            let width = (value.as_integer(self.ctx))
+                .and_then(|width| width.to_i64())
+                .ok_or_else(unfit)?;
+            return Ok((positive_width(SimdWidthSlot::Known(width))?, attribute));
         };
         let width = width_slot(self.ctx, length).map_err(param_error)?;
         Ok((positive_width(width)?, attribute))

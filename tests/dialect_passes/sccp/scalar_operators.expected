@@ -11,7 +11,7 @@ builtin.module @main
         lit.alias_decl () [] [paramDecl: kgen.param_decl <<"Bool", 3, "__unsafe_is_trivially_deinitable"> : lit.struct <"Bool" []>>, value: kgen.simd <true : lit.struct <"Bool" []>>]: <() -> ()>;
         lit.alias_decl () [] [paramDecl: kgen.param_decl <<"Bool", 4, "__unsafe_is_trivially_movable"> : lit.struct <"Bool" []>>, value: kgen.simd <true : lit.struct <"Bool" []>>]: <() -> ()>;
         lit.alias_decl () [] [paramDecl: kgen.param_decl <<"Bool", 5, "_enum_case_names"> : kgen.param_list <kgen.string >>, value: kgen.param_list <mojito.string <"False" : kgen.string >, mojito.string <"True" : kgen.string >> : kgen.param_list <kgen.string >]: <() -> ()>;
-        lit.alias_decl () [] [paramDecl: kgen.param_decl <<"Bool", 6, "_enum_case_types"> : kgen.param_list <lit.trait <"AnyType">>>, value: kgen.param_list <mojito.param <lit.trait <"AnyType"> | Constant(Type(lit.struct <"NoneType" []>))>, mojito.param <lit.trait <"AnyType"> | Constant(Type(lit.struct <"NoneType" []>))>> : kgen.param_list <lit.trait <"AnyType">>]: <() -> ()>;
+        lit.alias_decl () [] [paramDecl: kgen.param_decl <<"Bool", 6, "_enum_case_types"> : kgen.param_list <lit.trait <"AnyType">>>, value: kgen.param_list <kgen.type <lit.struct <"NoneType" []>> : lit.trait <"AnyType">, kgen.type <lit.struct <"NoneType" []>> : lit.trait <"AnyType">> : kgen.param_list <lit.trait <"AnyType">>]: <() -> ()>;
         lit.alias_decl () [] [paramDecl: kgen.param_decl <<"Bool", 7, "_enum_is_exhaustive"> : lit.struct <"Bool" []>>, value: kgen.simd <true : lit.struct <"Bool" []>>]: <() -> ()>;
         kgen.conformance () [] [traitSymbol: builtin.string "Copyable", constraint: mojito.conditions <[Bool(true)]>]: <() -> ()>
         {

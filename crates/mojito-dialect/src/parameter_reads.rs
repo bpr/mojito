@@ -42,9 +42,10 @@ use crate::attr_type_walker::HeldPart;
 use crate::call_contract::CalleeResults;
 use crate::kgen::declared_params::{DeclaredParam, DeclaredParams, is_removed};
 use crate::kgen::module::{Callee, KgenModule};
+use crate::kgen::param::callable::{FuncSymbolAttr, GeneratorAttr};
 use crate::kgen::param::domain::declared_struct;
 use crate::kgen::param::generator::{declared_type, retaining};
-use crate::kgen::param::value::PayloadValue;
+use crate::kgen::param::type_value::as_type;
 use crate::kgen::param::{ParamKey, PayloadBinder};
 use crate::kgen::parameter_evaluator::parameter_references;
 use crate::kgen::parameter_replacer::{ParameterReplacer, Replaced, Replacing};
@@ -727,6 +728,15 @@ impl<'d, 'a> Census<'d, 'a> {
             HeldPart::TypeArgs(arguments) => arguments
                 .iter()
                 .try_for_each(|argument| self.argument(reading, argument)),
+            HeldPart::Constant(constant)
+                if let Some(key) = constant.closed(self.structs.context()) =>
+            {
+                self.walk(reading, |walk| walk.replacer().constant(walk, key))?;
+                match constant.receiver() {
+                    Some(receiver) => self.ty(reading, receiver),
+                    None => Ok(()),
+                }
+            }
             _ => self.walk(reading, |walk| part.walk(walk)),
         }
     }
@@ -920,6 +930,29 @@ impl Reader<'_, '_, '_> {
         (self.census).ty(Reading::Erased, key.ty(self.census.structs.context()))
     }
 
+    /// Read the constant `key`. The type of a struct, a function, or memory is no
+    /// more read than the type of the value the op holds it for.
+    fn constant(
+        &self,
+        walk: &mut Replacing<'_, Self>,
+        key: ParamKey,
+    ) -> std::result::Result<(), ParamError> {
+        let ctx = walk.context();
+        if let Some(held) = key.dyn_cast::<FuncSymbolAttr>(ctx) {
+            self.census.refer(&held.symbol)?;
+            self.arguments(&held.arguments, |_| self.reading)?;
+            return self.type_of(key);
+        }
+        if let Some(symbol) = key.as_struct(ctx).and_then(|held| held.symbol(ctx)) {
+            self.census.refer(&symbol)?;
+        }
+        if as_type(ctx, key).is_some() || key.isa::<GeneratorAttr>(ctx) {
+            return (key.expression(ctx).replace_sub_elements(ctx, key, walk)).map(|_| ());
+        }
+        self.type_of(key)?;
+        (key.below(ctx).into_iter()).try_for_each(|part| self.constant(walk, part))
+    }
+
     /// Read `arguments`, each as `reading` says of its position.
     fn arguments(
         &self,
@@ -1050,78 +1083,34 @@ impl ParameterReplacer for Reader<'_, '_, '_> {
             return Ok(Some(key));
         }
         walk.ty(key.ty(ctx))?;
-        match key.node(ctx) {
-            None if let Some(binder) = key.decl_ref(ctx) => self.note(&binder.owner, binder.slot),
-            None if key.isa::<HoleAttr>(ctx) => self.census.found.borrow_mut().reads_all = true,
-            _ if key.is_constant(ctx) => {
-                walk.constant(key)?;
-            }
-            None if let Some(ty) = open_type(ctx, key) => {
-                walk.ty(ty)?;
-            }
-            None if let Some((function, args)) = key.application(ctx) => {
-                self.census.refer(function)?;
-                let kept = self.census.lifted_kept_positions(function, args)?;
-                for (position, arg) in args.iter().enumerate() {
-                    let read = kept
-                        .as_ref()
-                        .is_none_or(|kept| kept.get(position).copied().unwrap_or_default());
-                    if read {
-                        walk.param(*arg)?;
-                    } else {
-                        self.census.walk(Reading::Erased, |walk| walk.param(*arg))?;
-                    }
+        if let Some(binder) = key.decl_ref(ctx) {
+            self.note(&binder.owner, binder.slot);
+        } else if key.isa::<HoleAttr>(ctx) {
+            self.census.found.borrow_mut().reads_all = true;
+        } else if key.is_constant(ctx) {
+            self.constant(walk, key)?;
+            return Ok(Some(key));
+        } else if let Some(ty) = open_type(ctx, key) {
+            walk.ty(ty)?;
+        } else if let Some((function, args)) = key.application(ctx) {
+            self.census.refer(function)?;
+            let kept = self.census.lifted_kept_positions(function, args)?;
+            for (position, arg) in args.iter().enumerate() {
+                let read = kept
+                    .as_ref()
+                    .is_none_or(|kept| kept.get(position).copied().unwrap_or_default());
+                if read {
+                    walk.param(*arg)?;
+                } else {
+                    self.census.walk(Reading::Erased, |walk| walk.param(*arg))?;
                 }
-                return Ok(Some(key));
             }
-            _ => {}
+            return Ok(Some(key));
         }
         for operand in key.operands(ctx) {
             walk.param(operand)?;
         }
         Ok(Some(key))
-    }
-
-    fn try_replace_constant(
-        &self,
-        walk: &mut Replacing<'_, Self>,
-        key: ParamKey,
-    ) -> Replaced<ParamKey> {
-        match key.value(walk.context()) {
-            Some(PayloadValue::FuncSymbol { symbol, arguments }) => {
-                self.census.refer(symbol)?;
-                self.arguments(arguments, |_| self.reading)?;
-                self.type_of(key)?;
-                return Ok(Some(key));
-            }
-            // The type of a struct's constant is no more read than the type of the
-            // value the op holds it for.
-            None if let Some(held) = key.as_struct(walk.context())
-                && let Some(symbol) = held.symbol(walk.context()) =>
-            {
-                self.census.refer(&symbol)?;
-                self.type_of(key)?;
-                for part in key.parts(walk.context()) {
-                    walk.constant(part)?;
-                }
-                return Ok(Some(key));
-            }
-            // Nor is a pointer's, a stored reference's, or a removed argument's.
-            Some(value) if value.is_typed_apart() => {
-                self.type_of(key)?;
-                for part in key.below(walk.context()) {
-                    walk.constant(part)?;
-                }
-                return Ok(Some(key));
-            }
-            // The walk of a generator's parts enters its signature, not its
-            // type, which declares its binders.
-            Some(PayloadValue::Generator { ty, .. }) => {
-                walk.ty(*ty)?;
-            }
-            _ => {}
-        }
-        Ok(None)
     }
 
     fn try_replace_binder(

@@ -10,13 +10,14 @@ use pliron::context::Context;
 
 use super::*;
 use crate::display::source;
+use crate::interp::{PayloadCell, UninitMemAttr};
 use crate::kgen::param::ParamKey;
 use crate::kgen::param::aggregate::StructAttr;
 use crate::kgen::param::attrs::UnknownAttr;
 use crate::kgen::param::lane::CtLane;
 use crate::kgen::param::list::{type_list, value_list};
 use crate::kgen::param::type_value::{type_expr, type_shape};
-use crate::kgen::param::value::{PayloadCell, PayloadMemory, constant, constant_of};
+use crate::kgen::param::value::nested_type;
 use crate::kgen::types::{StringType, TypeType};
 use crate::lit::types::MetaType;
 use crate::samples::{
@@ -41,11 +42,8 @@ fn thin(ctx: &Context) -> TypeHandle {
 
 /// `f[T]`, a placeholder while `T` is open.
 fn applied_symbol(ctx: &Context) -> ParamKey {
-    let symbol = PayloadValue::FuncSymbol {
-        symbol: "f".to_string(),
-        arguments: vec![PayloadTyArg::Ty(parameter(ctx))],
-    };
-    constant(ctx, thin(ctx), symbol)
+    let arguments = vec![PayloadTyArg::Ty(parameter(ctx))];
+    FuncSymbolAttr::get(ctx, "f", arguments, thin(ctx))
 }
 
 /// Each argument the readers are asked of, closed and open.
@@ -53,8 +51,8 @@ fn arguments(ctx: &Context) -> Vec<PayloadTyArg> {
     let text = ParamKey::string_literal(ctx, "s");
     let (int, bool) = (named_types::int(ctx), named_types::bool(ctx));
     let types = [
-        PayloadValue::Trait(vec!["Writable".to_string()]),
-        PayloadValue::Type(int),
+        TypeParamAttr::of_traits(ctx, vec!["Writable".to_string()]),
+        nested_type(ctx, int),
     ];
     let aggregates = [
         StructAttr::get(
@@ -68,21 +66,16 @@ fn arguments(ctx: &Context) -> Vec<PayloadTyArg> {
     let thin = thin(ctx);
     let addressed = static_reference(ctx, text.ty(ctx));
     let typed_apart = [
-        (int, PayloadValue::RemovedArg),
-        (
-            addressed,
-            PayloadValue::Pointer {
-                memory: PayloadMemory::Slots(vec![PayloadCell::Empty, PayloadCell::Written(text)]),
+        ParamKey::new(ctx, UninitMemAttr { ty: int }),
+        ParamKey::new(
+            ctx,
+            MemRefAttr {
+                cells: vec![PayloadCell::Empty, PayloadCell::Written(text)],
                 offset: 0,
+                ty: addressed,
             },
         ),
-        (
-            thin,
-            PayloadValue::FuncSymbol {
-                symbol: "f".to_string(),
-                arguments: Vec::new(),
-            },
-        ),
+        FuncSymbolAttr::get(ctx, "f", Vec::new(), thin),
     ];
     let generic = list(ctx, [type_param(ctx, &binder("g", 0, "U"), &[])]);
     let n = read(ctx, "n", int);
@@ -112,16 +105,12 @@ fn arguments(ctx: &Context) -> Vec<PayloadTyArg> {
         value_list(ctx, vec![ParamKey::int(ctx, 1), ParamKey::int(ctx, 2)], int).expect("a list"),
         value_list(ctx, vec![text], text.ty(ctx)).expect("a list"),
     ];
-    let placed = |value: PayloadValue| {
-        let placed = constant_of(ctx, value.clone());
-        placed.unwrap_or_else(|_| constant(ctx, any, value))
-    };
     (scalars
         .into_iter()
         .chain([text, ParamKey::kgen_string(ctx, "s")])
-        .chain(types.map(placed))
+        .chain(types)
         .chain(aggregates)
-        .chain(typed_apart.map(|(ty, value)| constant(ctx, ty, value)))
+        .chain(typed_apart)
         .chain([applied_symbol(ctx)])
         .chain(open)
         .map(PayloadTyArg::Val))
@@ -209,7 +198,7 @@ fn a_built_argument_is_a_value_of_its_type() {
         PayloadTyArg::trait_value(ctx, writable(), vec!["Copyable".to_string()]),
     );
     let held = pack_trait.as_constant(ctx).expect("a constant");
-    assert_eq!(held.value(ctx), Some(&PayloadValue::Trait(writable())));
+    assert_eq!(held.as_traits(ctx), Some(writable()));
     let symbol = PayloadTyArg::constant(ctx, applied_symbol(ctx)).expect("a constant");
     assert_eq!(symbol.as_constant(ctx), Some(applied_symbol(ctx)));
     assert_eq!(symbol.bound_value(ctx), Some(applied_symbol(ctx)));

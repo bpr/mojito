@@ -9,8 +9,9 @@ use mojito_common::slot::VarId;
 use mojito_symbol::symbol_ref::SymbolRef;
 
 use crate::kgen::param::ParamKey;
+use crate::kgen::param::callable::FuncSymbolAttr;
 use crate::kgen::param::domain::holds_value;
-use crate::kgen::param::value::{PayloadValue, constant, nested_key};
+use crate::kgen::param::value::nested_key;
 use crate::kgen::types::StructType;
 use crate::mojito::{RuntimePackType, VariadicPackType};
 use crate::type_facts::tuple_elements;
@@ -115,8 +116,7 @@ impl Const {
             _ => return self.data(ctx),
         };
         let symbol = function.to_string();
-        let value = PayloadValue::FuncSymbol { symbol, arguments };
-        Some(constant(ctx, function_ty, value))
+        Some(FuncSymbolAttr::get(ctx, symbol, arguments, function_ty))
     }
 
     /// The typed constant a closed one but a function is.

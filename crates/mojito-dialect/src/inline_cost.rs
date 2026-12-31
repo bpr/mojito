@@ -151,7 +151,6 @@ pub fn constant_key(ctx: &Context, constant: &Constant) -> String {
             .collect();
         return format!("{spelled} {symbol:?} {index:?} {parts:?}");
     }
-    let closed = closed.and_then(|key| key.value(ctx));
     match (closed, &constant.value) {
         (Some(value), _) => format!("{spelled} {}", value.disp(ctx)),
         (None, ConstantAttr::Param(value)) => format!("{spelled} {}", value.disp(ctx)),
@@ -578,10 +577,9 @@ mod tests {
     use crate::kgen::param::aggregate::StructAttr;
     use crate::kgen::types::SimdType;
     use crate::mojito::IndexType;
-    use crate::named_types;
-    use crate::registered_context;
     use crate::samples::{applied, frozen, plain};
     use crate::types::PayloadTyArg;
+    use crate::{named_types, registered_context};
 
     /// A value is one price in a scope, whatever type each constant of it has.
     /// An `index` is another attribute, so another price.

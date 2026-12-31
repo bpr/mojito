@@ -6,6 +6,7 @@ use super::*;
 use mojito_ast::lang_items::LangItem;
 use mojito_dialect::kgen::declared_params::DeclaredParams;
 use mojito_dialect::kgen::param::domain::{declared_struct, is_string};
+use mojito_dialect::kgen::param::value::is_function_or_memory;
 use mojito_dialect::kgen::pog::DeclExtra;
 use mojito_dialect::lit::type_decl_info::parameter_bounds;
 use mojito_dialect::lit::types::StructType;
@@ -52,11 +53,10 @@ impl Specializer<'_> {
         if argument.as_string(ctx).is_some() {
             return read.is_some_and(|read| is_string(ctx, read));
         }
-        match argument.value(ctx) {
-            None if argument.is_aggregate(ctx) => argument.as_struct(ctx).is_some(),
-            None => argument.is_constant(ctx),
-            _ => false,
+        if argument.is_aggregate(ctx) {
+            return argument.as_struct(ctx).is_some();
         }
+        argument.is_constant(ctx) && !is_function_or_memory(ctx, *argument)
     }
 
     /// The member the receiver's template records in its witness table for

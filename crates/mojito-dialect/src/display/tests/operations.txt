@@ -320,5 +320,5 @@ i | i * i
 bit | bit * bit
 byte | byte * byte
 s | s * s
-True | True * True
+true | True * true
 -3 | -3 * -3

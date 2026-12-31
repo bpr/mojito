@@ -22,7 +22,7 @@ builtin.module @main
     {
       ^block5v1(r0_v0: mojito.index ):
         r2_v1 = pop.stack_allocation () [] [count: builtin.integer <1: i64>, markedLifetimes: builtin.unit ]: <() -> (kgen.pointer <lit.struct <"StopIteration" []>, Known(0)>)>;
-        r3_v2, r1_v3 = kgen.call (r0_v0, r2_v1) [] [callee: kgen.func_symbol <"g", [] : kgen.generator <[], kgen.func <builtin.function <(mojito.index , lit.struct <"StopIteration" []>) -> (mojito.index )>, <[Unspelled, ByrefError], <true, false>, <0, Default>>, <[<"x0", PosOrKw, NotVararg, Absent>, <"__error__", Implicit, NotVararg, Absent>] {}>>, <[] {}>, []>>, mojito_call: mojito.call <Absent, Absent, []>]: <(mojito.index , kgen.pointer <lit.struct <"StopIteration" []>, Known(0)>) -> (lit.struct <"Bool" []>, mojito.index )>;
+        r3_v2, r1_v3 = kgen.call (r0_v0, r2_v1) [] [callee: kgen.func_symbol <"g", []> : kgen.generator <[], kgen.func <builtin.function <(mojito.index , lit.struct <"StopIteration" []>) -> (mojito.index )>, <[Unspelled, ByrefError], <true, false>, <0, Default>>, <[<"x0", PosOrKw, NotVararg, Absent>, <"__error__", Implicit, NotVararg, Absent>] {}>>, <[] {}>, []>, mojito_call: mojito.call <Absent, Absent, []>]: <(mojito.index , kgen.pointer <lit.struct <"StopIteration" []>, Known(0)>) -> (lit.struct <"Bool" []>, mojito.index )>;
         hlcf.if (r3_v2) [] []: <(lit.struct <"Bool" []>) -> ()>
         {
           ^block6v1():

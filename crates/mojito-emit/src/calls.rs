@@ -64,6 +64,7 @@
 use mojito_checked::ast_type::AstType;
 use mojito_dialect::call_contract::{CallShape, no_binders};
 use mojito_dialect::kgen::module::Callee;
+use mojito_dialect::kgen::param::callable::FuncSymbolAttr;
 use mojito_dialect::kgen::param::type_attrs::GetWitnessAttr;
 use mojito_dialect::kgen::param::type_value::type_expr;
 use mojito_dialect::lit::origin::single_place;
@@ -87,7 +88,7 @@ use mojito_common::token::SourceSpan;
 use mojito_dialect::declaration::ResultConvention;
 use mojito_dialect::hlcf::ops::{IfOp, YieldOp, new_op};
 use mojito_dialect::import::pointer_conversion;
-use mojito_dialect::kgen::call::{CallIndirectOp, CallOp, CallParamOp, FuncSymbolAttr};
+use mojito_dialect::kgen::call::{CallIndirectOp, CallOp, CallParamOp};
 use mojito_dialect::kgen::declared_params::DeclaredParams;
 use mojito_dialect::kgen::pog::OptionalType;
 use mojito_dialect::kgen::types::{

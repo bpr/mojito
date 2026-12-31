@@ -4,6 +4,7 @@ use mojito_dialect::conformance::TrivialLifecycle;
 use mojito_dialect::declaration::TraitDeclaration;
 use mojito_dialect::export::{binary_operator, body_removals, ordered_ops};
 use mojito_dialect::hlcf::ops::{ComptimeForOp, ComptimeIfOp, IfOp};
+use mojito_dialect::interp::UninitMemAttr;
 use mojito_dialect::kgen::call::{CallIndirectOp, CallOp, CallOpInterface, CallParamOp};
 use mojito_dialect::kgen::constant::ParamConstantOp;
 use mojito_dialect::kgen::decl::undeclared_signature;
@@ -16,7 +17,8 @@ use mojito_dialect::kgen::param::domain::spelled_type;
 #[allow(clippy::wildcard_imports, reason = "page of one split module")]
 use mojito_dialect::kgen::param::list::type_list;
 use mojito_dialect::kgen::param::struct_value::apply;
-use mojito_dialect::kgen::param::value::{PayloadValue, ScalarValue};
+use mojito_dialect::kgen::param::type_attrs::TypeParamAttr;
+use mojito_dialect::kgen::param::value::ScalarValue;
 use mojito_dialect::kgen::param::{ParamKey, PayloadBinder, PayloadPackPredicate};
 use mojito_dialect::kgen::parameter_evaluator::parameter_references;
 use mojito_dialect::kgen::pog::{
@@ -658,7 +660,7 @@ fn a_binder_keeps_its_first_binding() {
     // A value binder keeps its first value too, unless that was an erased
     // argument, which names no value.
     let mut bindings = Bindings::default();
-    let removed = ParamKey::constant(&ctx, int(&ctx), PayloadValue::RemovedArg);
+    let removed = ParamKey::new(&ctx, UninitMemAttr { ty: int(&ctx) });
     let [two, three] = [2, 3].map(|value| ParamKey::int(&ctx, value));
     for argument in [removed, two, three, removed] {
         bind_value(&ctx, &test_binder("n"), argument, &mut bindings).unwrap();
@@ -1192,8 +1194,7 @@ fn a_constant_declared_at_two_types_demands_one_instance() {
     let named = ["Movable", "AnyType"].map(|bound| {
         let bound = TraitType::get(&program.ctx, vec![bound.into()]).into();
         let ty = MetaType::get(&program.ctx, bound).into();
-        let value = PayloadValue::Type(int(&program.ctx));
-        let argument = ParamKey::constant(&program.ctx, ty, value);
+        let argument = TypeParamAttr::get(&program.ctx, int(&program.ctx), ty);
         specializer
             .enqueue(
                 &program.ctx,
@@ -2187,10 +2188,9 @@ fn an_instance_erases_the_struct_argument_of_a_removed_parameter() {
     let callees = main_callees(&specialized, "fb");
     assert_eq!(callees, ["fb$mono", "fb$mono"], "one `fb` for both boxes");
     let ctx = &specialized.ctx;
-    let removed = vec![PayloadTyArg::Val(ParamKey::constant(
+    let removed = vec![PayloadTyArg::Val(ParamKey::new(
         ctx,
-        int(ctx),
-        PayloadValue::RemovedArg,
+        UninitMemAttr { ty: int(ctx) },
     ))];
     let erased = application(ctx, "Box$mono$V$5fREMOVED$5fARG", removed);
     assert_eq!(specialized.param_tys("fb$mono"), [erased]);

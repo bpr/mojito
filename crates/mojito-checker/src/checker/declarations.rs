@@ -12,14 +12,15 @@ use mojito_ast::lang_items::LangItem;
 use mojito_dialect::kgen::declared_params::{is_open, is_spread};
 use mojito_dialect::kgen::param::attrs::{ParamListConcatAttr, UnknownAttr};
 use mojito_dialect::kgen::param::boolean::{cond, read_binder, truth};
+use mojito_dialect::kgen::param::callable::FuncSymbolAttr;
 use mojito_dialect::kgen::param::conversion::constant_as;
 use mojito_dialect::kgen::param::domain::holds_value;
 use mojito_dialect::kgen::param::generator::bind_params;
 use mojito_dialect::kgen::param::operator::get_typed;
 use mojito_dialect::kgen::param::param_op::ParamOp;
-use mojito_dialect::kgen::param::type_attrs::BindParamsAttr;
+use mojito_dialect::kgen::param::type_attrs::{BindParamsAttr, TypeParamAttr};
 use mojito_dialect::kgen::param::type_value::resolve;
-use mojito_dialect::kgen::param::value::{constant, is_symbolic, nested, spelled_constant};
+use mojito_dialect::kgen::param::value::{is_symbolic, spelled_constant};
 use mojito_dialect::kgen::param::{ParamKey, PayloadBinder, PayloadSlot, list, order};
 use mojito_dialect::kgen::parameter_evaluator::{ParameterEvaluator, parameter_references};
 use mojito_dialect::kgen::pog::{
@@ -1688,9 +1689,8 @@ impl Checker<'_> {
         if !self.traits_satisfy(&value.ty, bound) {
             return Err(mismatch(self.spelled_type(metatype(value.ty))));
         }
-        nested(self.ctx, PayloadValue::Trait(value.traits))
-            .and_then(|value| constant_as(self.ctx, value, expected.0))
-            .map_err(param_error)
+        let value = TypeParamAttr::of_traits(self.ctx, value.traits);
+        constant_as(self.ctx, value, expected.0).map_err(param_error)
     }
 
     /// Lower a callable contract with its own `def[...]` binders. They open
@@ -7106,19 +7106,15 @@ impl Checker<'_> {
         };
         match default.get(ctx) {
             CallableDefaultPayload::Symbol { symbol, arguments } => {
-                let symbol = PayloadValue::FuncSymbol {
-                    symbol: symbol.clone(),
-                    arguments: arguments.clone(),
-                };
-                let value = PayloadTyArg::Val(constant(ctx, ty, symbol));
+                let value = FuncSymbolAttr::get(ctx, symbol, arguments.clone(), ty);
+                let value = PayloadTyArg::Val(value);
                 (binds_every_read(ctx, params, &value, bound))
                     .then(|| rebound(value.as_key()?))
                     .flatten()
             }
             CallableDefaultPayload::Parameter(earlier) => {
                 environment.get(&earlier.param_id()).filter(|value| {
-                    matches!(value.value(ctx), Some(PayloadValue::FuncSymbol { .. }))
-                        || read_binder(ctx, *value).is_some()
+                    value.isa::<FuncSymbolAttr>(ctx) || read_binder(ctx, *value).is_some()
                 })
             }
             CallableDefaultPayload::If {
@@ -7141,11 +7137,10 @@ impl Checker<'_> {
                         if !binds_every_read(ctx, params, &read, bound) {
                             return None;
                         }
-                        let operand = |value: ParamKey| match value.value(ctx) {
-                            Some(PayloadValue::FuncSymbol { symbol, arguments })
-                                if is_symbolic(ctx, value, false) =>
-                            {
-                                self.open_specialization(symbol, arguments)
+                        let operand = |value: ParamKey| match value.dyn_cast::<FuncSymbolAttr>(ctx)
+                        {
+                            Some(held) if is_symbolic(ctx, value, false) => {
+                                self.open_specialization(&held.symbol, &held.arguments)
                             }
                             _ if value.is_constant(ctx) => constant_as(ctx, value, ty).ok(),
                             _ => Some(value),
@@ -7180,11 +7175,8 @@ impl Checker<'_> {
                 (self.argument_expr(param, argument).ok()).map(PayloadSlot::Bound)
             })
             .collect::<Option<Vec<_>>>()?;
-        let symbol = PayloadValue::FuncSymbol {
-            symbol: symbol.to_string(),
-            arguments: Vec::new(),
-        };
-        bind_params(self.ctx, constant(self.ctx, ty.0, symbol), &args, None).ok()
+        let symbol = FuncSymbolAttr::get(self.ctx, symbol, Vec::new(), ty.0);
+        bind_params(self.ctx, symbol, &args, None).ok()
     }
 }
 

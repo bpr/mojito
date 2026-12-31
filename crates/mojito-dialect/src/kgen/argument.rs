@@ -9,13 +9,17 @@ use pliron::context::Context;
 use pliron::r#type::TypeHandle;
 
 use super::param::boolean::read_binder;
+use super::param::callable::{FuncSymbolAttr, GeneratorAttr};
 use super::param::domain::{holds_value, is_trait_metatype, is_type, is_type_list, vector};
-use super::param::value::{PayloadValue, ScalarValue, constant, nested_key};
+use super::param::type_attrs::TypeParamAttr;
+use super::param::type_value::as_type;
+use super::param::value::{ScalarValue, nested_key};
 use super::param::{ParamKey, PayloadBinder, list, spelled_param, type_value};
 use super::types::{
     DeferredType, FuncType, GeneratorType, ParamListType, StringType, TargetType, TypeType,
 };
 use super::utils::{is_parametric_argument, mentions};
+use crate::interp::{MemRefAttr, PointerAttr, is_memory};
 use crate::kgen::declared_params::holds_place;
 use crate::kgen::param::aggregate::VariantAttr;
 use crate::kgen::param::error::ParamError;
@@ -48,12 +52,9 @@ impl PayloadTyArg {
     ///
     /// An expression, and a value no type of the dialects has.
     pub fn constant(ctx: &Context, key: ParamKey) -> Result<Self, ParamError> {
-        match key.value(ctx) {
-            Some(PayloadValue::Type(ty)) => Ok(Self::type_value(ctx, *ty)),
-            _ => nested_key(ctx, key)
-                .map(Self::Val)
-                .ok_or_else(|| ParamError::NotConstant(spelled_param(ctx, key))),
-        }
+        nested_key(ctx, key)
+            .map(Self::Val)
+            .ok_or_else(|| ParamError::NotConstant(spelled_param(ctx, key)))
     }
 
     /// The value argument holding the type `ty`, closed or not.
@@ -66,7 +67,11 @@ impl PayloadTyArg {
     pub fn trait_value(ctx: &Context, traits: Vec<String>, bound: Vec<String>) -> Self {
         let bound = TraitType::get(ctx, bound).into();
         let ty = MetaType::get(ctx, bound).into();
-        Self::Val(constant(ctx, ty, PayloadValue::Trait(traits)))
+        Self::Val(TypeParamAttr::get(
+            ctx,
+            TraitType::get(ctx, traits).into(),
+            ty,
+        ))
     }
 
     /// The trait argument of a `type_of(AnyType)` slot: a type pack's
@@ -227,17 +232,14 @@ impl PayloadTyArg {
     /// Whether this value argument is a trait, or an expression whose value is
     /// one.
     pub fn is_trait_valued(&self, ctx: &Context) -> bool {
-        self.as_key().is_some_and(|key| match key.value(ctx) {
-            Some(value) => matches!(value, PayloadValue::Trait(_)),
-            None => is_trait_metatype(ctx, key.ty(ctx)),
-        })
+        self.as_key()
+            .is_some_and(|key| is_trait_metatype(ctx, key.ty(ctx)))
     }
 
     /// Whether this value argument is a trait or an open list of types.
     pub fn is_metatype_valued(&self, ctx: &Context) -> bool {
-        self.as_key().is_some_and(|key| match key.value(ctx) {
-            Some(value) => matches!(value, PayloadValue::Trait(_)),
-            None => !key.is_constant(ctx) && is_metatype_valued(ctx, key),
+        self.as_key().is_some_and(|key| {
+            key.as_traits(ctx).is_some() || !key.is_constant(ctx) && is_metatype_valued(ctx, key)
         })
     }
 
@@ -253,17 +255,16 @@ impl PayloadTyArg {
     /// constant holds whole, beside what is
     /// [compile-time only](Self::is_compile_time_only).
     pub fn is_parameter_attribute(&self, ctx: &Context) -> bool {
-        self.as_key().is_some_and(|key| match key.value(ctx) {
-            Some(PayloadValue::FuncSymbol { .. }) => true,
-            None if !key.is_constant(ctx) => {
-                isa::<FuncType>(ctx, key.ty(ctx)) || is_compile_time_only(ctx, key)
+        self.as_key().is_some_and(|key| {
+            if !key.is_constant(ctx) {
+                return isa::<FuncType>(ctx, key.ty(ctx)) || is_compile_time_only(ctx, key);
             }
-            None if !key.is_aggregate(ctx) => true,
-            _ => {
-                key.as_string(ctx).is_some()
-                    || is_compile_time_only(ctx, key)
-                    || key.is_closed_data(ctx)
-            }
+            let whole =
+                !key.is_aggregate(ctx) && as_type(ctx, key).is_none() && !is_memory(ctx, key);
+            whole
+                || key.as_string(ctx).is_some()
+                || is_compile_time_only(ctx, key)
+                || key.is_closed_data(ctx)
         })
     }
 
@@ -292,16 +293,17 @@ impl ParamKey {
         if self.is_aggregate(ctx) {
             return (self.parts(ctx).into_iter()).all(|part| part.is_closed_leaf(ctx));
         }
-        let Some(value) = self.value(ctx) else {
-            return self.is_constant(ctx) && !is_compile_time_only(ctx, self);
-        };
-        match value {
-            PayloadValue::FuncSymbol { arguments, .. } => arguments.is_empty(),
-            PayloadValue::Pointer { memory, .. } => {
-                (memory.written()).all(|slot| slot.is_frozen_memory_slot(ctx))
-            }
-            _ => false,
+        if let Some(function) = self.dyn_cast::<FuncSymbolAttr>(ctx) {
+            return function.arguments.is_empty();
         }
+        if let Some(memory) = self.dyn_cast::<MemRefAttr>(ctx) {
+            return (memory.written()).all(|slot| slot.is_frozen_memory_slot(ctx));
+        }
+        self.isa::<PointerAttr>(ctx)
+            || self.is_constant(ctx)
+                && as_type(ctx, self).is_none()
+                && !is_memory(ctx, self)
+                && !is_compile_time_only(ctx, self)
     }
 
     /// Whether this constant is a struct, a tuple, or a `#pop.array` whose
@@ -341,9 +343,7 @@ fn is_metatype_valued(ctx: &Context, key: ParamKey) -> bool {
 /// tuple holds, and what the type of any other says.
 fn is_compile_time_only(ctx: &Context, key: ParamKey) -> bool {
     let only = |key: &ParamKey| {
-        !key.is_constant(ctx)
-            || matches!(key.value(ctx), Some(PayloadValue::Type(_)))
-            || is_compile_time_only(ctx, *key)
+        !key.is_constant(ctx) || as_type(ctx, *key).is_some() || is_compile_time_only(ctx, *key)
     };
     if let Some(values) = key.as_sequence(ctx) {
         return values.iter().any(only);
@@ -351,11 +351,14 @@ fn is_compile_time_only(ctx: &Context, key: ParamKey) -> bool {
     if key.is_aggregate(ctx) {
         return false;
     }
-    if let Some(value) = key.value(ctx) {
-        return matches!(
-            value,
-            PayloadValue::Trait(_) | PayloadValue::Generator { .. }
-        );
+    if key.as_traits(ctx).is_some() || key.isa::<GeneratorAttr>(ctx) {
+        return true;
+    }
+    if as_type(ctx, key).is_some_and(|_| key.is_constant(ctx))
+        || key.isa::<FuncSymbolAttr>(ctx)
+        || is_memory(ctx, key)
+    {
+        return false;
     }
     let ty = key.ty(ctx);
     let only = |ty| {

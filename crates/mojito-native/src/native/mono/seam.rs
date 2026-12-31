@@ -28,10 +28,10 @@ use mojito_dialect::conformance::TrivialLifecycle;
 use mojito_dialect::construction::{InitializerConstruction, initializer_construction};
 use mojito_dialect::consumes::{ConsumeJudge, DestroyLowering, destroy_lowering};
 use mojito_dialect::hlcf::ops::ComptimeForSequence;
-use mojito_dialect::kgen::call::FuncSymbolAttr;
 use mojito_dialect::kgen::constant::{Constant, ConstantAttr};
 use mojito_dialect::kgen::declared_params::DeclaredParams;
 use mojito_dialect::kgen::module::KgenModule;
+use mojito_dialect::kgen::param::callable::FuncSymbolAttr;
 use mojito_dialect::kgen::param::domain::declared_struct;
 use mojito_dialect::kgen::param::list::known_types;
 use mojito_dialect::kgen::param::type_attrs::GetWitnessAttr;
@@ -620,9 +620,12 @@ impl Specializer<'_> {
             let Some(value) = k.closed(ctx) else {
                 return Ok(this.named_value(k.clone(), Vec::new(), None));
             };
-            if let (Some((_, instance)), Some(PayloadValue::FuncSymbol { symbol, arguments })) =
-                (k.function(ctx), value.value(ctx))
+            if let (Some((_, instance)), Some(held)) =
+                (k.function(ctx), value.dyn_cast::<FuncSymbolAttr>(ctx))
             {
+                let FuncSymbolAttr {
+                    symbol, arguments, ..
+                } = held;
                 let mut target = if instance {
                     let site = (symbol.as_str(), arguments.as_slice());
                     this.named_function_instance(ctx, owner, site, (ty, k.receiver()))?
@@ -635,11 +638,7 @@ impl Specializer<'_> {
                 let callable = target.to_string();
                 this.name_reached_body(ctx, &mut target)?;
                 let symbol = target.to_string();
-                let named = PayloadValue::FuncSymbol {
-                    symbol: symbol.clone(),
-                    arguments: Vec::new(),
-                };
-                let named = ParamKey::constant(ctx, value.ty(ctx), named);
+                let named = FuncSymbolAttr::get(ctx, &symbol, Vec::new(), held.signature);
                 return Ok(this.named_value(named.into(), vec![symbol], Some(callable)));
             }
             let value = this.name_value_symbols(ctx, owner, value)?;
@@ -1404,13 +1403,15 @@ fn variant_position(
     let (pack, element) = (asked.param_list, asked.element);
     // The pack is its binder, bound to the instance's runtime pack, or the
     // list of types a substitution above bound it to.
-    let alternatives = match pack.node(ctx) {
-        None if let Some(binder) = pack.decl_ref(ctx) => binder
+    let alternatives = if let Some(binder) = pack.decl_ref(ctx) {
+        binder
             .reference()
             .ok()
-            .and_then(|binder| pack_elements(ctx, *bindings.types.get(&binder)?)),
-        None if pack.is_constant(ctx) => known_types(ctx, pack, None),
-        _ => None,
+            .and_then(|binder| pack_elements(ctx, *bindings.types.get(&binder)?))
+    } else if pack.is_constant(ctx) {
+        known_types(ctx, pack, None)
+    } else {
+        None
     };
     let Some((alternatives, ty)) = alternatives.zip(as_type(ctx, element)) else {
         return Ok(None);
@@ -1447,7 +1448,7 @@ fn variant_position(
 fn bound_function(ctx: &Context, value: ParamKey, bindings: &Bindings) -> Option<ParamKey> {
     let binder = value.decl_ref(ctx)?;
     let bound = *bindings.values.get(&binder.reference().ok()?)?;
-    matches!(bound.value(ctx)?, PayloadValue::FuncSymbol { .. }).then_some(bound)
+    bound.isa::<FuncSymbolAttr>(ctx).then_some(bound)
 }
 
 /// The value of an origin read at run time at the `Origin` type `ty`, whose

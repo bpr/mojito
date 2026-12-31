@@ -34,11 +34,10 @@ use super::order::{
     OPERATION_RANK, Term, binder, form, number, operation, param, params, same_type, text,
 };
 use super::param_op::{OperationPlace, ParamOp};
-use super::struct_value::apply;
+use super::struct_value::{apply, function_symbol};
 use super::type_attrs::{StructFieldTypesAttr, TypeConformsToTraitAttr, write_reflection};
 use super::type_value::ReflectionQuery;
 use super::unary::{UnaryOperation, unary_operations, verify_operand, verify_result};
-use super::value::PayloadValue;
 use super::{ParamKey, PayloadBinder, PayloadOp, operator, proposition};
 use crate::display::{
     PackList, PrinterContext, print_cast_from_builtin, print_cast_to_builtin, print_conversion,
@@ -327,10 +326,7 @@ impl ParamOperatorAttr {
         else {
             return None;
         };
-        match callee.value(ctx)? {
-            PayloadValue::FuncSymbol { symbol, .. } => Some((symbol, args)),
-            _ => None,
-        }
+        Some((function_symbol(ctx, *callee)?, args))
     }
 
     /// Refuse a result of another type than `ty`, which the operands give.
@@ -556,15 +552,13 @@ impl ParameterAttr for ParamOperatorAttr {
     ) -> std::result::Result<ParamKey, ParamError> {
         let op = self.opcode.0;
         if let Some((function, args)) = self.application(ctx) {
-            let replaced = walk.constant(self.operands[0])?;
+            let replaced = walk.param(self.operands[0])?;
             let args = replaced_each(args, walk)?;
             let ty = walk.declared(self.ty)?;
             // The callee's type is that of the application, so its symbol alone
             // is replaced.
-            return Ok(match replaced.value(ctx) {
-                Some(PayloadValue::FuncSymbol { symbol, .. }) => apply(ctx, symbol, args, ty),
-                _ => apply(ctx, function, args, ty),
-            });
+            let symbol = function_symbol(ctx, replaced).unwrap_or(function);
+            return Ok(apply(ctx, symbol, args, ty));
         }
         let operands = replaced_each(&self.operands, walk)?;
         let ty = if op.is_typed_apart() {
@@ -849,7 +843,7 @@ impl ParameterAttr for ParamListAttr {
         let constant = self.is_constant(ctx);
         let values = if constant {
             (self.values.iter())
-                .map(|value| walk.constant(*value))
+                .map(|value| walk.param(*value))
                 .collect::<std::result::Result<_, _>>()?
         } else {
             replaced_each(&self.values, walk)?

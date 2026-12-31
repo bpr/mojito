@@ -13,6 +13,7 @@ use mojito_ast::ast::trait_entry_names;
 use mojito_checked::ast_type::{SignatureTypes, SpelledArgument, SpelledContract};
 use mojito_common::timing;
 use mojito_dialect::kgen::param::PayloadBinder;
+use mojito_dialect::kgen::param::callable::GeneratorAttr;
 use mojito_dialect::kgen::param::domain::is_type;
 use mojito_dialect::kgen::param::type_attrs::{BindParamsAttr, GetWitnessAttr};
 use mojito_dialect::kgen::param::value::LiteralValue;
@@ -640,7 +641,7 @@ impl Checker<'_> {
             if super::constraints::is_module_constant_attribute(self.ctx, folded) {
                 self.module_values.insert(name.clone(), folded.into());
                 self.infer(value).ok()
-            } else if matches!(folded.value(self.ctx), Some(PayloadValue::Generator { .. })) {
+            } else if folded.isa::<GeneratorAttr>(self.ctx) {
                 // A generator (`comptime g = Twice`) has no runtime form.
                 self.module_values.insert(name.clone(), folded.into());
                 None

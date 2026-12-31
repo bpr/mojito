@@ -24,15 +24,15 @@ use pliron::r#type::TypeHandle;
 use mojito_ast::ast::Dtype;
 
 use crate::display::source;
+use crate::interp::{MemRefAttr, PayloadCell, PointerAttr, StoreToMemAttr};
 use crate::kgen::param::ParamKey;
 use crate::kgen::param::aggregate::{StructAttr, VariantAttr};
 use crate::kgen::param::attrs::UnknownAttr;
+use crate::kgen::param::callable::FuncSymbolAttr;
 use crate::kgen::param::domain::{held_vector, is_bool_or_i1, is_function, is_string, known};
 use crate::kgen::param::lane::CtLane;
 use crate::kgen::param::scalar::converted_lane;
-use crate::kgen::param::value::{
-    PayloadCell, PayloadMemory, PayloadValue, constant, nested_key, spelled_constant,
-};
+use crate::kgen::param::value::{nested_key, spelled_constant};
 use crate::kgen::types::{DTypeType, PointerType, StringType, StructType, VariantType};
 use crate::layout::{LayoutCx, LayoutError, lane_layout};
 use crate::lit::origin::is_untracked;
@@ -157,61 +157,58 @@ impl Image {
         {
             return self.write_array(ctx, cx, elements, array.element, offset);
         }
-        let Some(value) = key.value(ctx) else {
+        // A function's symbol is the callable a bare function value is: its code,
+        // then a null environment.
+        if let Some(function) = key.dyn_cast::<FuncSymbolAttr>(ctx)
+            && function.arguments.is_empty()
+            && is_function(ctx, ty)
+        {
+            self.relocate(offset, Target::Function(function.symbol.clone()), 0, cx)?;
+            return self.put(offset + pointer, &vec![0; pointer as usize]);
+        }
+        let Some((element, _)) = address_parts(ctx, ty) else {
             return self.write_struct(ctx, cx, key, ty, offset);
         };
-        match value {
-            // A function's symbol is the callable a bare function value is:
-            // its code, then a null environment.
-            PayloadValue::FuncSymbol { symbol, arguments }
-                if arguments.is_empty() && is_function(ctx, ty) =>
-            {
-                self.relocate(offset, Target::Function(symbol.clone()), 0, cx)?;
-                self.put(offset + pointer, &vec![0; pointer as usize])
-            }
-            PayloadValue::Pointer { memory, offset: at }
-                if let Some((element, _)) = address_parts(ctx, ty) =>
-            {
-                let PayloadMemory::Slots(slots) = memory else {
-                    return self.put(offset, &vec![0; pointer as usize]);
-                };
-                let element_layout = cx.layout_of(ctx, element)?;
-                let mut memory = Self::sized(element_layout.size * slots.len() as u64);
-                for (index, slot) in slots.iter().enumerate() {
-                    if let Some(slot) = slot.written() {
-                        let at = element_layout.size * index as u64;
-                        memory.write(ctx, cx, slot, element, at)?;
-                    }
-                }
-                self.relocate(
-                    offset,
-                    Target::Memory {
-                        image: memory,
-                        align: element_layout.align,
-                        borrowed: borrows(ctx, ty),
-                    },
-                    at.wrapping_mul(element_layout.size as i64),
-                    cx,
-                )
-            }
-            PayloadValue::StoreToMem(referent)
-                if let Some((element, _)) = address_parts(ctx, ty) =>
-            {
-                let element_layout = cx.layout_of(ctx, element)?;
-                let mut memory = Self::sized(element_layout.size);
-                memory.write(ctx, cx, *referent, element, 0)?;
-                self.relocate(
-                    offset,
-                    Target::Comptime {
-                        image: memory,
-                        align: element_layout.align,
-                    },
-                    0,
-                    cx,
-                )
-            }
-            _ => self.write_struct(ctx, cx, key, ty, offset),
+        if let Some(address) = key.dyn_cast::<PointerAttr>(ctx) {
+            return self.put(offset, &address.addr.to_le_bytes()[..pointer as usize]);
         }
+        let element_layout = cx.layout_of(ctx, element)?;
+        if let Some(MemRefAttr {
+            cells, offset: at, ..
+        }) = key.dyn_cast(ctx)
+        {
+            let mut memory = Self::sized(element_layout.size * cells.len() as u64);
+            for (index, slot) in cells.iter().enumerate() {
+                if let Some(slot) = slot.written() {
+                    let at = element_layout.size * index as u64;
+                    memory.write(ctx, cx, slot, element, at)?;
+                }
+            }
+            return self.relocate(
+                offset,
+                Target::Memory {
+                    image: memory,
+                    align: element_layout.align,
+                    borrowed: borrows(ctx, ty),
+                },
+                at.wrapping_mul(element_layout.size as i64),
+                cx,
+            );
+        }
+        if let Some(referent) = key.as_stored(ctx) {
+            let mut memory = Self::sized(element_layout.size);
+            memory.write(ctx, cx, referent, element, 0)?;
+            return self.relocate(
+                offset,
+                Target::Comptime {
+                    image: memory,
+                    align: element_layout.align,
+                },
+                0,
+                cx,
+            );
+        }
+        self.write_struct(ctx, cx, key, ty, offset)
     }
 
     /// Write the tuple of `elements` as a value of `ty`: an aggregate, a
@@ -242,7 +239,7 @@ impl Image {
                 })
                 .collect();
             let references: Vec<_> = (elements.iter().zip(&pointers))
-                .map(|(element, ty)| constant(ctx, *ty, PayloadValue::StoreToMem(*element)))
+                .map(|(element, ty)| stored(ctx, *element, *ty))
                 .collect();
             return self.write_fields(ctx, cx, &references, &pointers, offset);
         }
@@ -266,15 +263,11 @@ impl Image {
                     let Some(address) = address_element(ctx, *field) else {
                         return length;
                     };
-                    let reference = |element: &ParamKey| {
-                        constant(ctx, address, PayloadValue::StoreToMem(*element))
-                    };
-                    let cells = elements.iter().map(reference).map(PayloadCell::Written);
-                    let addresses = PayloadValue::Pointer {
-                        memory: PayloadMemory::Slots(cells.collect()),
-                        offset: 0,
-                    };
-                    constant(ctx, *field, addresses)
+                    let cell =
+                        |element: &ParamKey| PayloadCell::Written(stored(ctx, *element, address));
+                    let cells = elements.iter().map(cell).collect();
+                    let (offset, ty) = (0, *field);
+                    ParamKey::new(ctx, MemRefAttr { cells, offset, ty })
                 })
                 .collect();
             return self.write_fields(ctx, cx, &values, &fields, offset);
@@ -491,10 +484,11 @@ pub fn materialize(
     ty: TypeHandle,
 ) -> Result<Image, MaterializeError> {
     let mut image = Image::sized(cx.layout_of(ctx, ty)?.size);
-    if let Some(PayloadValue::Pointer {
-        memory: PayloadMemory::Slots(slots),
+    if let Some(MemRefAttr {
+        cells: slots,
         offset,
-    }) = key.value(ctx)
+        ..
+    }) = key.dyn_cast(ctx)
         && address_parts(ctx, ty).is_some()
         && let Some(bytes) = frozen_bytes(ctx, slots)
     {
@@ -594,6 +588,11 @@ fn no_image(ctx: &Context, key: ParamKey, ty: TypeHandle) -> MaterializeError {
         spelled_constant(ctx, key),
         source(ctx, ty)
     ))
+}
+
+/// The frozen reference to `value`, of the address type `ty`.
+fn stored(ctx: &Context, value: ParamKey, ty: TypeHandle) -> ParamKey {
+    ParamKey::new(ctx, StoreToMemAttr { value, ty })
 }
 
 #[cfg(test)]

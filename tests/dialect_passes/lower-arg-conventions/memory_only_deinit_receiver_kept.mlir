@@ -52,7 +52,7 @@ builtin.module @main
     {
       ^block11v1(r2_v3: kgen.pointer <lit.struct <"M" []>, Known(0)>) !3:
         r0_v4 = mojito.pointer_convert (r2_v3) [] []: <(kgen.pointer <lit.struct <"M" []>, Known(0)>) -> (lit.ref <lit.struct <"M" []>, lit.origin_union [] : lit.origin <Known(true)>, Known(0)>)> !4;
-        r1_v5 = kgen.call (r0_v4) [] [callee: kgen.func_symbol <"M.consume", [] : kgen.generator <[], kgen.func <builtin.function <(lit.ref <kgen.param <SelfType>, lit.implicit_origin_ref <0, 0> : lit.origin <Known(true)>, Known(0)>) -> (kgen.simd <Known(1), Known(int)>)>, <[DeinitMem], <false, false>, <1, Default>>, <[<"self", PosOrKw, NotVararg, Absent>] {}>>, <[] {}>, []>>, mojito_call: mojito.call <Absent, Absent, []>]: <(lit.ref <lit.struct <"M" []>, lit.origin_union [] : lit.origin <Known(true)>, Known(0)>) -> (kgen.simd <Known(1), Known(int)>)> !5;
+        r1_v5 = kgen.call (r0_v4) [] [callee: kgen.func_symbol <"M.consume", []> : kgen.generator <[], kgen.func <builtin.function <(lit.ref <kgen.param <SelfType>, lit.implicit_origin_ref <0, 0> : lit.origin <Known(true)>, Known(0)>) -> (kgen.simd <Known(1), Known(int)>)>, <[DeinitMem], <false, false>, <1, Default>>, <[<"self", PosOrKw, NotVararg, Absent>] {}>>, <[] {}>, []>, mojito_call: mojito.call <Absent, Absent, []>]: <(lit.ref <lit.struct <"M" []>, lit.origin_union [] : lit.origin <Known(true)>, Known(0)>) -> (kgen.simd <Known(1), Known(int)>)> !5;
         hlcf.return r1_v5
     }
 }

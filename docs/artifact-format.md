@@ -1,4 +1,4 @@
-# Mojito Artifact Format, Version 34.0
+# Mojito Artifact Format, Version 35.0
 
 This document is the normative description of a Mojito artifact: what
 `mojito emit-mir` writes, and what `mojito exec` runs and `mojito opt`
@@ -15,7 +15,7 @@ own line:
 
 ```text
 builtin.module @main
-  [mojito_artifact_version: mojito.artifact_version <34, 0>]
+  [mojito_artifact_version: mojito.artifact_version <35, 0>]
 {
   ^block1v1():
     lit.trait_decl ...
@@ -135,6 +135,14 @@ Major 32 wrote an aggregate constant as a `mojito.param`
 `kgen.variant <value, 0>`, an array as `pop.array <…>`, and a struct as
 `lit.struct <["x": …]>`, each before its type. A struct value that still holds a
 parameter labels the text it is spelled by (`spelling : …`).
+Major 34 wrote a closed type, a trait, a generator, a function, and memory as a
+`mojito.param` (`mojito.param <kgen.type  | Constant(Type(T))>`), where 35 writes a
+type or a trait as `kgen.type <T> : …`, a generator as
+`kgen.gen <body, [types], names, [declarations]>`, a function as
+`kgen.func_symbol <f, [arguments]> : …`, a pointer into frozen memory as
+`interp.memref <[cells], offset> : …`, a pointer by its address as
+`interp.pointer <0> : …`, a stored reference as `interp.store_to_mem <value> : …`, and
+a removed argument as `interp.uninitmem <T>`. No text holds a `mojito.param`.
 A reader refuses a module without the attribute
 ("not an artifact"), another major, or a newer minor. A module without the
 attribute is plain dialect text, the form `mojito emit-dialect` and `mojito

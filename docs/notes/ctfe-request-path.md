@@ -158,7 +158,7 @@ evaluates by demanding a concrete instance and running it on the VM.**
   its `MonoError` so that a second demand reports the same error without
   running again. Elaboration still stops at the first failure; the state
   exists for the cache and for the cycle check.
-- The evaluation cache is `HashMap<InstanceKey, PayloadValue>` over thunk keys.
+- The evaluation cache is `HashMap<InstanceKey, ParamKey>` over thunk keys.
   A `Failed` thunk is a failed evaluation.
 
 ## Edges and cycles
@@ -211,7 +211,7 @@ evaluates by demanding a concrete instance and running it on the VM.**
   function in comptime initializer"), since the checker types the thunk
   body. The probe that finds it today goes.
 - `mojito-vm` owns the crossing. `VmBackend::freeze` retains live pointer
-  allocations as `PayloadValue::Pointer`; typed `thaw` allocates fresh memory
+  allocations as `MemRefAttr`s; typed `thaw` allocates fresh memory
   for VM constants and CTFE call arguments. Nominal collections use this same
   path as other pointer-owning structs, and Pliron materializes the frozen
   slots at their checked layouts. Dead or cyclic memory rejects; allocation

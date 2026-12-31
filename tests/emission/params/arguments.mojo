@@ -33,9 +33,9 @@ def flag[
 # binder's name and has no run-time value.
 # CHECK-LABEL: kgen.generator {{.*}}mojito_symbol: builtin.string "whole_lists"
 # CHECK: kgen.call ({{.*}}) [] [callee: kgen.func_symbol <"Holder.read", [Origin<lit.origin_mutcast <[[V:mojito.local_origin <[0-9]+> : lit.origin <Known\(true\)>]]> : lit.origin <Known(false)>>
-# CHECK-SAME: , Origin<lit.origin_mutcast <[[V]]> : lit.origin <Known(false)>>, Val(kgen.simd <3 : {{.*}}>)] : kgen.generator{{.*}}mojito.call <Absent, Absent, [<Some("n"), false, Absent>]>]: <
-# CHECK: kgen.call ({{.*}}) [] [callee: kgen.func_symbol <"free", [Origin<lit.origin_mutcast <[[V]]> : lit.origin <Known(false)>>, Origin<lit.origin_mutcast <[[V]]> : lit.origin <Known(false)>>, Val(kgen.simd <4 : {{.*}}>)] : kgen.generator{{.*}}mojito.call <Absent, Absent, [<Some("o"), false, Absent>, <Some("k"), false, Absent>]>]: <
-# CHECK: kgen.call ({{.*}}) [] [callee: kgen.func_symbol <"flag", [Val(kgen.simd <true : lit.struct <"Bool" []>>), Origin<[[V]]>, Origin<[[V]]>, Val(kgen.simd <4 : {{.*}}>)] : kgen.generator{{.*}}mojito.call <Absent, Absent, [<Some("k"), false, Absent>]>]: <
+# CHECK-SAME: , Origin<lit.origin_mutcast <[[V]]> : lit.origin <Known(false)>>, Val(kgen.simd <3 : {{.*}}>)]> : kgen.generator{{.*}}mojito.call <Absent, Absent, [<Some("n"), false, Absent>]>]: <
+# CHECK: kgen.call ({{.*}}) [] [callee: kgen.func_symbol <"free", [Origin<lit.origin_mutcast <[[V]]> : lit.origin <Known(false)>>, Origin<lit.origin_mutcast <[[V]]> : lit.origin <Known(false)>>, Val(kgen.simd <4 : {{.*}}>)]> : kgen.generator{{.*}}mojito.call <Absent, Absent, [<Some("o"), false, Absent>, <Some("k"), false, Absent>]>]: <
+# CHECK: kgen.call ({{.*}}) [] [callee: kgen.func_symbol <"flag", [Val(kgen.simd <true : lit.struct <"Bool" []>>), Origin<[[V]]>, Origin<[[V]]>, Val(kgen.simd <4 : {{.*}}>)]> : kgen.generator{{.*}}mojito.call <Absent, Absent, [<Some("k"), false, Absent>]>]: <
 def whole_lists():
     var v = 5
     var h = Holder(2)
@@ -79,12 +79,12 @@ def join(a: Int, sep: StringSpan = "--") -> Int:
 # conversion, never the parameter type's unbound `StringSpan[?, _]`.
 # CHECK-LABEL: kgen.generator {{.*}}mojito_symbol: builtin.string "conversions"
 # CHECK: kgen.call ({{.*}}) [] [callee: kgen.func_symbol <"StringSpan.__init__$ov$String", [Val(kgen.simd <false : lit.struct <"Bool" []>>), Origin<lit.origin_mutcast <lit.interior_origin <[[S:mojito.local_origin <[0-9]+> : lit.origin <Known\(true\)>]], Known("bytes")> : lit.origin <Known(true)>> : lit.origin <Known(false)>>
-# CHECK-SAME: , Origin<[[S]]>] : kgen.generator
-# CHECK: kgen.call ({{.*}}) [] [callee: kgen.func_symbol <"take", [Val(kgen.simd <false : lit.struct <"Bool" []>>), Origin<lit.origin_mutcast <lit.interior_origin <[[S]], Known("bytes")> : lit.origin <Known(true)>> : lit.origin <Known(false)>>, Origin<lit.origin_mutcast <lit.interior_origin <[[S]], Known("bytes")> : lit.origin <Known(true)>> : lit.origin <Known(false)>>] : kgen.generator
-# CHECK: kgen.call ({{.*}}) [] [callee: kgen.func_symbol <"StringSpan.__init__$ov$StringLiteral$V$value$lit", [Val(kgen.simd <false : lit.struct <"Bool" []>>), Origin<lit.origin_field <lit.static_origin  : lit.origin <Known(false)>, "__constants__"> : lit.origin <Known(false)>>, Origin<lit.origin_field <lit.static_origin  : lit.origin <Known(false)>, "__constants__"> : lit.origin <Known(false)>>, Val(mojito.string <"xy" : kgen.string >)] : kgen.generator
-# CHECK: kgen.call ({{.*}}) [] [callee: kgen.func_symbol <"take", [Val(kgen.simd <false : lit.struct <"Bool" []>>), Origin<lit.origin_field <lit.static_origin  : lit.origin <Known(false)>, "__constants__"> : lit.origin <Known(false)>>, Origin<lit.origin_field <lit.static_origin  : lit.origin <Known(false)>, "__constants__"> : lit.origin <Known(false)>>] : kgen.generator
-# CHECK: kgen.call ({{.*}}) [] [callee: kgen.func_symbol <"StringSpan.__init__$ov$StringLiteral$V$value$lit", [Val(kgen.simd <false : lit.struct <"Bool" []>>), Origin<lit.origin_field <lit.static_origin  : lit.origin <Known(false)>, "__constants__"> : lit.origin <Known(false)>>, Origin<lit.origin_field <lit.static_origin  : lit.origin <Known(false)>, "__constants__"> : lit.origin <Known(false)>>, Val(mojito.string <"--" : kgen.string >)] : kgen.generator
-# CHECK: kgen.call ({{.*}}) [] [callee: kgen.func_symbol <"join", [Val(kgen.simd <false : lit.struct <"Bool" []>>), Origin<lit.origin_field <lit.static_origin  : lit.origin <Known(false)>, "__constants__"> : lit.origin <Known(false)>>, Origin<lit.origin_field <lit.static_origin  : lit.origin <Known(false)>, "__constants__"> : lit.origin <Known(false)>>] : kgen.generator
+# CHECK-SAME: , Origin<[[S]]>]> : kgen.generator
+# CHECK: kgen.call ({{.*}}) [] [callee: kgen.func_symbol <"take", [Val(kgen.simd <false : lit.struct <"Bool" []>>), Origin<lit.origin_mutcast <lit.interior_origin <[[S]], Known("bytes")> : lit.origin <Known(true)>> : lit.origin <Known(false)>>, Origin<lit.origin_mutcast <lit.interior_origin <[[S]], Known("bytes")> : lit.origin <Known(true)>> : lit.origin <Known(false)>>]> : kgen.generator
+# CHECK: kgen.call ({{.*}}) [] [callee: kgen.func_symbol <"StringSpan.__init__$ov$StringLiteral$V$value$lit", [Val(kgen.simd <false : lit.struct <"Bool" []>>), Origin<lit.origin_field <lit.static_origin  : lit.origin <Known(false)>, "__constants__"> : lit.origin <Known(false)>>, Origin<lit.origin_field <lit.static_origin  : lit.origin <Known(false)>, "__constants__"> : lit.origin <Known(false)>>, Val(mojito.string <"xy" : kgen.string >)]> : kgen.generator
+# CHECK: kgen.call ({{.*}}) [] [callee: kgen.func_symbol <"take", [Val(kgen.simd <false : lit.struct <"Bool" []>>), Origin<lit.origin_field <lit.static_origin  : lit.origin <Known(false)>, "__constants__"> : lit.origin <Known(false)>>, Origin<lit.origin_field <lit.static_origin  : lit.origin <Known(false)>, "__constants__"> : lit.origin <Known(false)>>]> : kgen.generator
+# CHECK: kgen.call ({{.*}}) [] [callee: kgen.func_symbol <"StringSpan.__init__$ov$StringLiteral$V$value$lit", [Val(kgen.simd <false : lit.struct <"Bool" []>>), Origin<lit.origin_field <lit.static_origin  : lit.origin <Known(false)>, "__constants__"> : lit.origin <Known(false)>>, Origin<lit.origin_field <lit.static_origin  : lit.origin <Known(false)>, "__constants__"> : lit.origin <Known(false)>>, Val(mojito.string <"--" : kgen.string >)]> : kgen.generator
+# CHECK: kgen.call ({{.*}}) [] [callee: kgen.func_symbol <"join", [Val(kgen.simd <false : lit.struct <"Bool" []>>), Origin<lit.origin_field <lit.static_origin  : lit.origin <Known(false)>, "__constants__"> : lit.origin <Known(false)>>, Origin<lit.origin_field <lit.static_origin  : lit.origin <Known(false)>, "__constants__"> : lit.origin <Known(false)>>]> : kgen.generator
 def conversions():
     var s = String("abc")
     print(take(s))
@@ -103,14 +103,14 @@ struct View[view_mut: Bool, //, view_origin: Origin[mut=view_mut]]:
 # method's implicit `self_is_mut`. A `mut self` or a read `self` closes the
 # slot.
 # CHECK-LABEL: kgen.generator {{.*}}mojito_symbol: builtin.string "Box.view"
-# CHECK: kgen.call ({{.*}}) [] [callee: kgen.func_symbol <"View.__init__", [Val(lit.struct <["_mlir_value": kgen.param_decl_ref <"Box.view", 0, "$self_is_mut"> : kgen.simd <Known(1), Known(bool)>], spelling : kgen.param_expr <apply, [mojito.param <kgen.generator <[], kgen.func <builtin.function <(kgen.simd <Known(1), Known(bool)>) -> (lit.struct <"Bool" []>)>, <[Unspelled], <false, false>, <0, Default>>, <[] {}>>, <[] {}>, []> | Constant(FuncSymbol<"$scalar_from_storage" []>)>, kgen.param_decl_ref <"Box.view", 0, "$self_is_mut"> : kgen.simd <Known(1), Known(bool)>]> : lit.struct <"Bool" []>> : lit.struct <"Bool" []>), Origin<lit.origin_field <[[SELF:mojito.local_origin <[0-9]+>]] : lit.origin <Expr(
-# CHECK-SAME: {{.*}}kgen.param_decl_ref <"Box.view", 0, "$self_is_mut">{{.*}}, "items"> : lit.origin <Expr({{.*}}, Origin<lit.origin_field <[[SELF]] : lit.origin <Expr({{.*}}, "items"> : lit.origin <Expr({{.*}}] : kgen.generator
+# CHECK: kgen.call ({{.*}}) [] [callee: kgen.func_symbol <"View.__init__", [Val(lit.struct <["_mlir_value": kgen.param_decl_ref <"Box.view", 0, "$self_is_mut"> : kgen.simd <Known(1), Known(bool)>], spelling : kgen.param_expr <apply, [kgen.func_symbol <"$scalar_from_storage", []> : kgen.generator <[], kgen.func <builtin.function <(kgen.simd <Known(1), Known(bool)>) -> (lit.struct <"Bool" []>)>, <[Unspelled], <false, false>, <0, Default>>, <[] {}>>, <[] {}>, []>, kgen.param_decl_ref <"Box.view", 0, "$self_is_mut"> : kgen.simd <Known(1), Known(bool)>]> : lit.struct <"Bool" []>> : lit.struct <"Bool" []>), Origin<lit.origin_field <[[SELF:mojito.local_origin <[0-9]+>]] : lit.origin <Expr(
+# CHECK-SAME: {{.*}}kgen.param_decl_ref <"Box.view", 0, "$self_is_mut">{{.*}}, "items"> : lit.origin <Expr({{.*}}, Origin<lit.origin_field <[[SELF]] : lit.origin <Expr({{.*}}, "items"> : lit.origin <Expr({{.*}}]> : kgen.generator
 # CHECK-LABEL: kgen.generator {{.*}}mojito_symbol: builtin.string "Box.view_mut"
 # CHECK: kgen.call ({{.*}}) [] [callee: kgen.func_symbol <"View.__init__", [Val(kgen.simd <true : lit.struct <"Bool" []>>), Origin<lit.origin_field <[[SELF:mojito.local_origin <[0-9]+> : lit.origin <Known\(true\)>]], "items"> : lit.origin <Known(true)>>
-# CHECK-SAME: , Origin<lit.origin_field <[[SELF]], "items"> : lit.origin <Known(true)>>] : kgen.generator
+# CHECK-SAME: , Origin<lit.origin_field <[[SELF]], "items"> : lit.origin <Known(true)>>]> : kgen.generator
 # CHECK-LABEL: kgen.generator {{.*}}mojito_symbol: builtin.string "Box.view_read"
 # CHECK: kgen.call ({{.*}}) [] [callee: kgen.func_symbol <"View.__init__", [Val(kgen.simd <false : lit.struct <"Bool" []>>), Origin<lit.origin_field <[[SELF:mojito.local_origin <[0-9]+> : lit.origin <Known\(false\)>]], "items"> : lit.origin <Known(false)>>
-# CHECK-SAME: , Origin<lit.origin_field <[[SELF]], "items"> : lit.origin <Known(false)>>] : kgen.generator
+# CHECK-SAME: , Origin<lit.origin_field <[[SELF]], "items"> : lit.origin <Known(false)>>]> : kgen.generator
 struct Box:
     var items: List[Int]
 
@@ -151,15 +151,15 @@ def by[o: Origin](ref[o] s: S) -> ref[o] S:
 # CHECK-LABEL: kgen.generator {{.*}}mojito_symbol: builtin.string "receiver_origins"
 # CHECK: kgen.call ({{.*}}) [] [callee: kgen.func_symbol <"Pointer.__init__$ov${{.*}}$kw$to", [Val(kgen.simd <true : lit.struct <"Bool" []>>), Ty(lit.struct <"S" []>), Origin<[[S:mojito.local_origin <[0-9]+> : lit.origin <Known\(true\)>]]>
 # CHECK: kgen.call ({{.*}}) [] [callee: kgen.func_symbol <"S.peek", [Val(kgen.simd <false : lit.struct <"Bool" []>>), Origin<lit.origin_mutcast <[[TMP:mojito.local_origin <[0-9]+> : lit.origin <Known\(true\)>]]> : lit.origin <Known(false)>>
-# CHECK-SAME: , Origin<lit.origin_mutcast <[[TMP]]> : lit.origin <Known(false)>>] : kgen.generator
-# CHECK: kgen.call ({{.*}}) [] [callee: kgen.func_symbol <"S.peek", [Val(kgen.simd <true : lit.struct <"Bool" []>>), Origin<[[S]]>, Origin<[[S]]>] : kgen.generator
+# CHECK-SAME: , Origin<lit.origin_mutcast <[[TMP]]> : lit.origin <Known(false)>>]> : kgen.generator
+# CHECK: kgen.call ({{.*}}) [] [callee: kgen.func_symbol <"S.peek", [Val(kgen.simd <true : lit.struct <"Bool" []>>), Origin<[[S]]>, Origin<[[S]]>]> : kgen.generator
 # CHECK: kgen.call ({{.*}}) [] [callee: kgen.func_symbol <"S.peek", [Val(kgen.simd <false : lit.struct <"Bool" []>>), Origin<lit.origin_mutcast <[[TMP:mojito.local_origin <[0-9]+> : lit.origin <Known\(true\)>]]> : lit.origin <Known(false)>>
-# CHECK-SAME: , Origin<lit.origin_mutcast <[[TMP]]> : lit.origin <Known(false)>>] : kgen.generator
+# CHECK-SAME: , Origin<lit.origin_mutcast <[[TMP]]> : lit.origin <Known(false)>>]> : kgen.generator
 # CHECK: kgen.call ({{.*}}) [] [callee: kgen.func_symbol <"S.first", [Val(kgen.simd <false : lit.struct <"Bool" []>>), Origin<lit.origin_mutcast <[[TMP:mojito.local_origin <[0-9]+> : lit.origin <Known\(true\)>]]> : lit.origin <Known(false)>>
-# CHECK-SAME: , Origin<lit.origin_mutcast <[[TMP]]> : lit.origin <Known(false)>>] : kgen.generator
+# CHECK-SAME: , Origin<lit.origin_mutcast <[[TMP]]> : lit.origin <Known(false)>>]> : kgen.generator
 # CHECK: kgen.call ({{.*}}) [] [callee: kgen.func_symbol <"by", [Val(kgen.simd <false : lit.struct <"Bool" []>>), Origin<lit.origin_mutcast <[[TMP:mojito.local_origin <[0-9]+> : lit.origin <Known\(true\)>]]> : lit.origin <Known(false)>>
-# CHECK-SAME: , Origin<lit.origin_mutcast <[[TMP]]> : lit.origin <Known(false)>>] : kgen.generator
-# CHECK: kgen.call ({{.*}}) [] [callee: kgen.func_symbol <"by", [Val(kgen.simd <true : lit.struct <"Bool" []>>), Origin<[[S]]>, Origin<[[S]]>] : kgen.generator
+# CHECK-SAME: , Origin<lit.origin_mutcast <[[TMP]]> : lit.origin <Known(false)>>]> : kgen.generator
+# CHECK: kgen.call ({{.*}}) [] [callee: kgen.func_symbol <"by", [Val(kgen.simd <true : lit.struct <"Bool" []>>), Origin<[[S]]>, Origin<[[S]]>]> : kgen.generator
 def receiver_origins():
     var s = S(1)
     var p = Pointer(to=s)
@@ -198,9 +198,9 @@ def conditional[
 # the call's binding of them: `twice[k]` at `k = 5` is `twice[5]`, and a
 # conditional the call decides is its arm.
 # CHECK-LABEL: kgen.generator {{.*}}mojito_symbol: builtin.string "decided_defaults"
-# CHECK: kgen.call () [] [callee: kgen.func_symbol <"run_earlier", [Val(kgen.simd <5 : {{.*}}>), Val(mojito.param <{{[^|]*}} | Constant(FuncSymbol<"twice" [Val(kgen.simd <5 : {{.*}}>)]>)>)] : kgen.generator
-# CHECK: kgen.call ({{.*}}) [] [callee: kgen.func_symbol <"conditional", [Val(kgen.simd <false : {{[^|]*}}>), Val(mojito.param <{{[^|]*}} | Constant(FuncSymbol<"decrement" []>)>)] : kgen.generator
-# CHECK: kgen.call ({{.*}}) [] [callee: kgen.func_symbol <"conditional", [Val(kgen.simd <true : {{[^|]*}}>), Val(mojito.param <{{[^|]*}} | Constant(FuncSymbol<"increment" []>)>)] : kgen.generator
+# CHECK: kgen.call () [] [callee: kgen.func_symbol <"run_earlier", [Val(kgen.simd <5 : {{.*}}>), Val(kgen.func_symbol <"twice", [Val(kgen.simd <5 : {{.*}}>)]> : {{[^|]*}})]> : kgen.generator
+# CHECK: kgen.call ({{.*}}) [] [callee: kgen.func_symbol <"conditional", [Val(kgen.simd <false : {{[^|]*}}>), Val(kgen.func_symbol <"decrement", []> : {{[^|]*}})]> : kgen.generator
+# CHECK: kgen.call ({{.*}}) [] [callee: kgen.func_symbol <"conditional", [Val(kgen.simd <true : {{[^|]*}}>), Val(kgen.func_symbol <"increment", []> : {{[^|]*}})]> : kgen.generator
 def decided_defaults():
     print(run_earlier[5]())
     print(conditional(10))
@@ -209,15 +209,15 @@ def decided_defaults():
 
 # Over the caller's open `j`, `twice[k]` at `k = j + 1` is `twice[j + 1]`.
 # CHECK-LABEL: kgen.generator {{.*}}mojito_symbol: builtin.string "default_over_an_open_binder"
-# CHECK: kgen.call () [] [callee: kgen.func_symbol <"run_earlier", [Val(kgen.param_expr <[[SUM:add, \[.*kgen.param_decl_ref <"default_over_an_open_binder", 0, "j"> : .*kgen.simd <1 : .*>\]>]] : {{.*}}), Val(mojito.param <kgen.func <builtin.function <() -> {{[^|]*}} |
-# CHECK-SAME: Constant(FuncSymbol<"twice" [Val(kgen.param_expr <[[SUM]] : {{.*}})]>)>)] : kgen.generator
+# CHECK: kgen.call () [] [callee: kgen.func_symbol <"run_earlier", [Val(kgen.param_expr <[[SUM:add, \[.*kgen.param_decl_ref <"default_over_an_open_binder", 0, "j"> : .*kgen.simd <1 : .*>\]>]] : {{.*}}), Val(kgen.func_symbol <"twice", [
+# CHECK-SAME: Val(kgen.param_expr <[[SUM]] : {{.*}})]> : {{.*}})]> : kgen.generator
 def default_over_an_open_binder[j: Int]() -> Int:
     return run_earlier[j + 1]()
 
 
 # A conditional the call leaves open is a `cond` over the caller's parameter.
 # CHECK-LABEL: kgen.generator {{.*}}mojito_symbol: builtin.string "open_condition"
-# CHECK: kgen.call ({{.*}}) [] [callee: kgen.func_symbol <"conditional", [Val(kgen.param_decl_ref <"open_condition", 0, "e"> : {{.*}}), Val(kgen.param_expr <cond, [kgen.param_decl_ref <"open_condition", 0, "e"> : {{.*}}, mojito.param <{{.*}} | Constant(FuncSymbol<"increment" []>)>, mojito.param <{{.*}} | Constant(FuncSymbol<"decrement" []>)>]> : {{.*}})] : kgen.generator
+# CHECK: kgen.call ({{.*}}) [] [callee: kgen.func_symbol <"conditional", [Val(kgen.param_decl_ref <"open_condition", 0, "e"> : {{.*}}), Val(kgen.param_expr <cond, [kgen.param_decl_ref <"open_condition", 0, "e"> : {{.*}}, kgen.func_symbol <"increment", []> : {{.*}}, kgen.func_symbol <"decrement", []> : {{.*}}]> : {{.*}})]> : kgen.generator
 def open_condition[e: Bool]() -> Int:
     return conditional[e](10)
 
@@ -232,7 +232,7 @@ def pick[
 # `k = j`) is a `kgen.bind_params` of `twice`'s symbol, upstream's
 # `#kgen.bind_params`.
 # CHECK-LABEL: kgen.generator {{.*}}mojito_symbol: builtin.string "open_condition_over_binders"
-# CHECK: kgen.call () [] [callee: kgen.func_symbol <"pick", [{{.*}}kgen.param_expr <cond, [kgen.param_decl_ref <"open_condition_over_binders", 1, "b"> : {{.*}}, kgen.bind_params <{{.*}}"twice"{{.*}}kgen.param_decl_ref <"open_condition_over_binders", 0, "j">{{.*}}, mojito.param <{{.*}} | Constant(FuncSymbol<"twice" [Val(kgen.simd <0 : {{.*}}>)]>)>]> : {{.*}})] : kgen.generator
+# CHECK: kgen.call () [] [callee: kgen.func_symbol <"pick", [{{.*}}kgen.param_expr <cond, [kgen.param_decl_ref <"open_condition_over_binders", 1, "b"> : {{.*}}, kgen.bind_params <{{.*}}"twice"{{.*}}kgen.param_decl_ref <"open_condition_over_binders", 0, "j">{{.*}}, kgen.func_symbol <"twice", [Val(kgen.simd <0 : {{.*}}>)]> : {{.*}}]> : {{.*}})]> : kgen.generator
 def open_condition_over_binders[j: Int, b: Bool]() -> Int:
     return pick[j, b]()
 
@@ -261,10 +261,10 @@ comptime place_plus_six = by_place[_, 6]
 # origin the argument has, and the others the bracket's values.
 # CHECK-LABEL: kgen.generator {{.*}}mojito_symbol: builtin.string "alias_holes"
 # CHECK: kgen.call ({{.*}}) [] [callee: kgen.func_symbol <"plus", [Origin<lit.origin_mutcast <[[Y:mojito.local_origin <[0-9]+> : lit.origin <Known\(true\)>]]> : lit.origin <Known(false)>>
-# CHECK-SAME: , Origin<lit.origin_mutcast <[[Y]]> : lit.origin <Known(false)>>, Val(kgen.simd <6 : {{.*}}>)] : kgen.generator
-# CHECK: kgen.call ({{.*}}) [] [callee: kgen.func_symbol <"pair", [Origin<lit.origin_mutcast <[[Y]]> : lit.origin <Known(false)>>, Origin<lit.origin_mutcast <[[Y]]> : lit.origin <Known(false)>>, Val(kgen.simd <10 : {{.*}}>), Val(kgen.simd <3 : {{.*}}>)] : kgen.generator
-# CHECK: kgen.call ({{.*}}) [] [callee: kgen.func_symbol <"plus", [Origin<lit.origin_mutcast <[[Y]]> : lit.origin <Known(false)>>, Origin<lit.origin_mutcast <[[Y]]> : lit.origin <Known(false)>>, Val(kgen.simd <6 : {{.*}}>)] : kgen.generator
-# CHECK: kgen.call ({{.*}}) [] [callee: kgen.func_symbol <"by_place", [Origin<lit.origin_mutcast <[[Y]]> : lit.origin <Known(false)>>, Origin<lit.origin_mutcast <[[Y]]> : lit.origin <Known(false)>>, Val(kgen.simd <6 : {{.*}}>)] : kgen.generator
+# CHECK-SAME: , Origin<lit.origin_mutcast <[[Y]]> : lit.origin <Known(false)>>, Val(kgen.simd <6 : {{.*}}>)]> : kgen.generator
+# CHECK: kgen.call ({{.*}}) [] [callee: kgen.func_symbol <"pair", [Origin<lit.origin_mutcast <[[Y]]> : lit.origin <Known(false)>>, Origin<lit.origin_mutcast <[[Y]]> : lit.origin <Known(false)>>, Val(kgen.simd <10 : {{.*}}>), Val(kgen.simd <3 : {{.*}}>)]> : kgen.generator
+# CHECK: kgen.call ({{.*}}) [] [callee: kgen.func_symbol <"plus", [Origin<lit.origin_mutcast <[[Y]]> : lit.origin <Known(false)>>, Origin<lit.origin_mutcast <[[Y]]> : lit.origin <Known(false)>>, Val(kgen.simd <6 : {{.*}}>)]> : kgen.generator
+# CHECK: kgen.call ({{.*}}) [] [callee: kgen.func_symbol <"by_place", [Origin<lit.origin_mutcast <[[Y]]> : lit.origin <Known(false)>>, Origin<lit.origin_mutcast <[[Y]]> : lit.origin <Known(false)>>, Val(kgen.simd <6 : {{.*}}>)]> : kgen.generator
 def alias_holes():
     var y = 2
     print(plus_six(Pointer(to=y)))
@@ -296,16 +296,16 @@ def spelled[
 # immutably, `by_ref` twice.
 # CHECK-LABEL: kgen.generator {{.*}}mojito_symbol: builtin.string "raw_origins"
 # CHECK: kgen.call ({{.*}}) [] [callee: kgen.func_symbol <"by_ref", [Val(kgen.simd <true : lit.struct <"Bool" []>>), Origin<[[N:mojito.local_origin <[0-9]+> : lit.origin <Known\(true\)>]]>
-# CHECK-SAME: , Origin<[[N]]>] : kgen.generator
+# CHECK-SAME: , Origin<[[N]]>]> : kgen.generator
 # CHECK: kgen.call ({{.*}}) [] [callee: kgen.func_symbol <"by_ref", [Val(kgen.simd <false : lit.struct <"Bool" []>>), Origin<lit.origin_mutcast <[[TMP:mojito.local_origin <[0-9]+> : lit.origin <Known\(true\)>]]> : lit.origin <Known(false)>>
-# CHECK-SAME: , Origin<lit.origin_mutcast <[[TMP]]> : lit.origin <Known(false)>>] : kgen.generator
-# CHECK: kgen.call ({{.*}}) [] [callee: kgen.func_symbol <"by_ref", [Val(kgen.simd <true : lit.struct <"Bool" []>>), Origin<[[N]]>, Origin<[[N]]>] : kgen.generator
-# CHECK: kgen.call ({{.*}}) [] [callee: kgen.func_symbol <"by_ref", [Val(kgen.simd <false : lit.struct <"Bool" []>>), Origin<lit.origin_mutcast <[[N]]> : lit.origin <Known(false)>>, Origin<lit.origin_mutcast <[[N]]> : lit.origin <Known(false)>>] : kgen.generator
-# CHECK: kgen.call ({{.*}}) [] [callee: kgen.func_symbol <"by_pointer", [Val(kgen.simd <true : lit.struct <"Bool" []>>), Origin<[[N]]>, Origin<[[N]]>] : kgen.generator
-# CHECK: kgen.call ({{.*}}) [] [callee: kgen.func_symbol <"by_pointer", [Val(kgen.simd <false : lit.struct <"Bool" []>>), Origin<lit.origin_mutcast <[[N]]> : lit.origin <Known(false)>>, Origin<lit.origin_mutcast <[[N]]> : lit.origin <Known(false)>>] : kgen.generator
-# CHECK: kgen.call ({{.*}}) [] [callee: kgen.func_symbol <"spelled", [Val(kgen.simd <true : lit.struct <"Bool" []>>), Origin<[[N]]>, Origin<[[N]]>] : kgen.generator
+# CHECK-SAME: , Origin<lit.origin_mutcast <[[TMP]]> : lit.origin <Known(false)>>]> : kgen.generator
+# CHECK: kgen.call ({{.*}}) [] [callee: kgen.func_symbol <"by_ref", [Val(kgen.simd <true : lit.struct <"Bool" []>>), Origin<[[N]]>, Origin<[[N]]>]> : kgen.generator
+# CHECK: kgen.call ({{.*}}) [] [callee: kgen.func_symbol <"by_ref", [Val(kgen.simd <false : lit.struct <"Bool" []>>), Origin<lit.origin_mutcast <[[N]]> : lit.origin <Known(false)>>, Origin<lit.origin_mutcast <[[N]]> : lit.origin <Known(false)>>]> : kgen.generator
+# CHECK: kgen.call ({{.*}}) [] [callee: kgen.func_symbol <"by_pointer", [Val(kgen.simd <true : lit.struct <"Bool" []>>), Origin<[[N]]>, Origin<[[N]]>]> : kgen.generator
+# CHECK: kgen.call ({{.*}}) [] [callee: kgen.func_symbol <"by_pointer", [Val(kgen.simd <false : lit.struct <"Bool" []>>), Origin<lit.origin_mutcast <[[N]]> : lit.origin <Known(false)>>, Origin<lit.origin_mutcast <[[N]]> : lit.origin <Known(false)>>]> : kgen.generator
+# CHECK: kgen.call ({{.*}}) [] [callee: kgen.func_symbol <"spelled", [Val(kgen.simd <true : lit.struct <"Bool" []>>), Origin<[[N]]>, Origin<[[N]]>]> : kgen.generator
 # CHECK: kgen.call ({{.*}}) [] [callee: kgen.func_symbol <"spelled", [Val(kgen.simd <false : lit.struct <"Bool" []>>), Origin<lit.origin_mutcast <[[TMP:mojito.local_origin <[0-9]+> : lit.origin <Known\(true\)>]]> : lit.origin <Known(false)>>
-# CHECK-SAME: , Origin<lit.origin_mutcast <[[TMP]]> : lit.origin <Known(false)>>] : kgen.generator
+# CHECK-SAME: , Origin<lit.origin_mutcast <[[TMP]]> : lit.origin <Known(false)>>]> : kgen.generator
 def raw_origins():
     var n = 4
     print(by_ref(n))
@@ -329,7 +329,7 @@ struct Counter:
 
 # A generic method's inferred parameter is applied too.
 # CHECK-LABEL: kgen.generator {{.*}}mojito_symbol: builtin.string "method_parameters"
-# CHECK: kgen.call ({{.*}}) [] [callee: kgen.func_symbol <"Counter.size", [Ty(lit.struct <"SIMD" [{{.*}}kgen.dtype_constant <int>{{.*}}]>)] : kgen.generator
+# CHECK: kgen.call ({{.*}}) [] [callee: kgen.func_symbol <"Counter.size", [Ty(lit.struct <"SIMD" [{{.*}}kgen.dtype_constant <int>{{.*}}]>)]> : kgen.generator
 def method_parameters():
     var counter = Counter(10)
     print(counter.size(left=1, right=2))
@@ -348,7 +348,7 @@ def of_tuple[p: Tuple[Int, Closed]]():
 # elaborator evaluates. The caller builds none of it.
 # CHECK-LABEL: kgen.generator {{.*}}mojito_symbol: builtin.string "closed_aggregate"
 # CHECK-NOT: kgen.call (
-# CHECK: {{^ *r[0-9a-z_]+}} = kgen.call () [] [callee: kgen.func_symbol <"of_tuple", [Val(kgen.param_expr <apply, [{{.*}}FuncSymbol<"Tuple.__init__$ov${{.*}}kgen.param_expr <apply, [{{.*}}FuncSymbol<"Closed.__init__" []>)>, {{.*}}kgen.simd <8 : {{.*}}
+# CHECK: {{^ *r[0-9a-z_]+}} = kgen.call () [] [callee: kgen.func_symbol <"of_tuple", [Val(kgen.param_expr <apply, [{{.*}}func_symbol <"Tuple.__init__$ov${{.*}}kgen.param_expr <apply, [{{.*}}func_symbol <"Closed.__init__", []> : {{.*}}, {{.*}}kgen.simd <8 : {{.*}}
 # CHECK-NOT: kgen.call (
 # CHECK-NEXT: hlcf.return
 def closed_aggregate():
@@ -362,8 +362,8 @@ def of_trait[Tr: type_of(AnyType) = Movable]() -> Int:
 # A trait argument is of its parameter's type, whether the call spells it or
 # the default gives it, so the two calls name one instance.
 # CHECK-LABEL: kgen.generator {{.*}}mojito_symbol: builtin.string "trait_default"
-# CHECK: kgen.call () [] [callee: kgen.func_symbol <"of_trait", [Val(mojito.param <lit.meta <lit.trait <"AnyType">> | Constant(Trait["Movable"])>)] : kgen.generator
-# CHECK: kgen.call () [] [callee: kgen.func_symbol <"of_trait", [Val(mojito.param <lit.meta <lit.trait <"AnyType">> | Constant(Trait["Movable"])>)] : kgen.generator
+# CHECK: kgen.call () [] [callee: kgen.func_symbol <"of_trait", [Val(kgen.type <lit.trait <"Movable">> : lit.meta <lit.trait <"AnyType">>)]> : kgen.generator
+# CHECK: kgen.call () [] [callee: kgen.func_symbol <"of_trait", [Val(kgen.type <lit.trait <"Movable">> : lit.meta <lit.trait <"AnyType">>)]> : kgen.generator
 def trait_default():
     print(of_trait())
     print(of_trait[Movable]())
@@ -377,13 +377,13 @@ struct Sized[n: Int](Copyable, Movable):
 # An operator whose dunder is no builtin is a call of the dunder, over closed
 # operands too, where a builtin one folds to an operator or its value.
 # CHECK-LABEL: kgen.generator {{.*}}mojito_symbol: builtin.string "powered"
-# CHECK-SAME: Sized" [Val(kgen.param_expr <apply, [{{.*}}FuncSymbol<"SIMD.__pow__$ov$Self" []>{{.*}}kgen.param_decl_ref <"powered", 0, "n">
+# CHECK-SAME: Sized" [Val(kgen.param_expr <apply, [{{.*}}func_symbol <"SIMD.__pow__$ov$Self", []>{{.*}}kgen.param_decl_ref <"powered", 0, "n">
 def powered[n: Int](x: Sized[n**2]) -> Int:
     return 1
 
 
 # CHECK-LABEL: kgen.generator {{.*}}mojito_symbol: builtin.string "halved"
-# CHECK-SAME: Sized" [Val(kgen.param_expr <apply, [{{.*}}FuncSymbol<"SIMD.__floordiv__" []>{{.*}}kgen.simd <8 : {{.*}}>, kgen.simd <2 : {{.*}}>
+# CHECK-SAME: Sized" [Val(kgen.param_expr <apply, [{{.*}}func_symbol <"SIMD.__floordiv__", []>{{.*}}kgen.simd <8 : {{.*}}>, kgen.simd <2 : {{.*}}>
 def halved(x: Sized[Int(8) // 2]) -> Int:
     return 1
 

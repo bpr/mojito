@@ -21,9 +21,10 @@ use crate::effects::{Effects, op_effects};
 use crate::kgen::call::tests::first;
 use crate::kgen::param::ParamKey;
 use crate::kgen::param::attrs::ParamListAttr;
+use crate::kgen::param::callable::FuncSymbolAttr;
 use crate::kgen::param::constants::DTypeConstantAttr;
 use crate::kgen::param::type_value::{ReflectionQuery, reflect, type_expr};
-use crate::kgen::param::value::{PayloadValue, nested_key};
+use crate::kgen::param::value::nested_key;
 use crate::kgen::types::StringType;
 use crate::location::SourcePoint;
 use crate::lowering_detail::place_for_lowering;
@@ -104,13 +105,9 @@ fn the_form_gap_rides_only_where_the_value_reads_otherwise() {
 fn a_value_a_closed_form_spells_keeps_its_form() {
     let ctx = &registered_context();
     let function = samples::function(ctx, &[], named_types::int(ctx));
-    let symbol = PayloadValue::FuncSymbol {
-        symbol: "g".to_string(),
-        arguments: Vec::new(),
-    };
     for value in [
         DTypeConstantAttr::get(ctx, Dtype::Int8),
-        ParamKey::constant(ctx, function, symbol),
+        FuncSymbolAttr::get(ctx, "g", Vec::new(), function),
         ParamKey::none(ctx),
     ] {
         let k = Const::Value(value);

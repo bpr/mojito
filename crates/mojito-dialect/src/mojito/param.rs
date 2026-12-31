@@ -1,7 +1,6 @@
 //! The parameter expressions no upstream attribute class holds.
 //!
-//! [`ParamNodeAttr`] is every kind of expression that has no class of its own
-//! yet, one [`PayloadNode`] variant each. The others are gaps:
+//! Each is a gap:
 //!
 //! - [`HoleAttr`] is `#kgen.unknown` with an identity, which upstream's has
 //!   none of.
@@ -26,137 +25,21 @@ use pliron::derive::{
 };
 use pliron::input_err_noloc;
 use pliron::r#type::TypeHandle;
-use pliron::uniqued_any::Uniqued;
 
 use mojito_ast::lang_items::LangItem;
 
 use crate::conformance::{TrivialLifecycle, trivial_predicate_spelling};
-use crate::display::{PackList, PrinterContext, print_node, write_pack_elements, write_reduction};
+use crate::display::{PackList, PrinterContext, write_pack_elements, write_reduction};
 use crate::kgen::attr_interfaces::{ParameterAttr, SubElementReplacer, replace_type};
-use crate::kgen::param::domain::{is_function, is_type, is_type_list, spelled};
+use crate::kgen::param::domain::{is_type, is_type_list, spelled};
 use crate::kgen::param::error::ParamError;
-use crate::kgen::param::order::{self, Term, form, number, param, predicate};
+use crate::kgen::param::order::{Term, form, number, param, predicate};
 use crate::kgen::param::type_attrs::{REFLECTION_RANK, write_reflection};
 use crate::kgen::param::type_query::{TypeQuery, type_queries, verify_type_value};
-use crate::kgen::param::type_value::{ReflectionQuery, TypeNameForm, type_shape};
-use crate::kgen::param::value::{self, PayloadValue, nested_key};
-use crate::kgen::param::{
-    ParamKey, ParamPayload, PayloadNode, PayloadPackPredicate, generator, proposition,
-    spelled_param,
-};
+use crate::kgen::param::type_value::{ReflectionQuery, TypeNameForm};
+use crate::kgen::param::{ParamKey, PayloadPackPredicate, generator, proposition};
 use crate::kgen::types::StringType;
-use crate::mojito::InferType;
 use crate::named_types;
-use crate::pop::memory::address_element;
-use crate::types::isa;
-
-/// `mojito.param`: an expression whose kind is a [`PayloadNode`] variant.
-#[pliron_attr(name = "mojito.param", format = "$0")]
-#[derive(
-    Hash, PartialEq, Eq, Debug, Clone, Copy, CloneIntoContext, CloneAttributeIntoContext, StableHash,
-)]
-pub struct ParamNodeAttr(pub Uniqued<ParamPayload>);
-
-impl ParamNodeAttr {
-    /// The expression `node` of the type `ty`.
-    pub fn get(ctx: &Context, ty: TypeHandle, node: PayloadNode) -> ParamKey {
-        ParamKey::new(ctx, Self(Uniqued::new(ctx, ParamPayload { ty, node })))
-    }
-
-    /// The kind of expression it is, with its parts.
-    pub fn node<'c>(&self, ctx: &'c Context) -> &'c PayloadNode {
-        &self.0.get(ctx).node
-    }
-}
-
-/// Each value an aggregate, a variant, or frozen memory holds is a constant, and a
-/// value [typed apart](PayloadValue::is_typed_apart) has a type of its kind.
-///
-/// Upstream's aggregates hold any typed attribute, and one of them asks its own
-/// whether it is closed. A constant here is closed whatever it holds.
-impl Verify for ParamNodeAttr {
-    fn verify(&self, ctx: &Context) -> pliron::result::Result<()> {
-        let PayloadNode::Constant(value) = self.node(ctx);
-        if let Some(open) = value.held().into_iter().find(|held| !held.is_constant(ctx)) {
-            return input_err_noloc!(
-                "a constant holds `{}`, which is no constant",
-                spelled_param(ctx, open)
-            );
-        }
-        let ty = self.0.get(ctx).ty;
-        let (kind, holds) = match value {
-            PayloadValue::Pointer { .. } => ("a pointer", address_element(ctx, ty).is_some()),
-            PayloadValue::StoreToMem(_) => ("a reference", address_element(ctx, ty).is_some()),
-            PayloadValue::FuncSymbol { .. } => ("a function", is_function(ctx, ty)),
-            PayloadValue::RemovedArg => ("a parameter", !isa::<InferType>(ctx, ty)),
-            PayloadValue::Type(_) | PayloadValue::Trait(_) | PayloadValue::Generator { .. } => {
-                return Ok(());
-            }
-        };
-        if holds {
-            return Ok(());
-        }
-        input_err_noloc!(
-            "the constant `{}` has type `{}`, not {kind}'s",
-            spelled_param(ctx, ParamKey::new(ctx, *self)),
-            spelled(ctx, ty)
-        )
-    }
-}
-
-#[attr_interface_impl]
-impl TypedAttrInterface for ParamNodeAttr {
-    fn get_type(&self, ctx: &Context) -> TypeHandle {
-        self.0.get(ctx).ty
-    }
-}
-
-#[attr_interface_impl]
-impl ParameterAttr for ParamNodeAttr {
-    fn key(&self, ctx: &Context) -> ParamKey {
-        ParamKey::new(ctx, *self)
-    }
-
-    fn retyped(&self, ctx: &Context, ty: TypeHandle) -> ParamKey {
-        let PayloadNode::Constant(value) = self.node(ctx);
-        value::constant(ctx, ty, value.clone())
-    }
-
-    fn is_constant(&self, _: &Context) -> bool {
-        true
-    }
-
-    fn is_closed(&self, _: &Context) -> bool {
-        true
-    }
-
-    fn replace_sub_elements(
-        &self,
-        ctx: &Context,
-        key: ParamKey,
-        walk: &mut dyn SubElementReplacer,
-    ) -> Result<ParamKey, ParamError> {
-        replace_node(ctx, key, self.node(ctx), walk)
-    }
-
-    fn rank(&self, ctx: &Context) -> u8 {
-        order::node_rank(self.node(ctx))
-    }
-
-    fn terms(&self, ctx: &Context) -> Vec<Term> {
-        order::node_terms(ctx, self.node(ctx))
-    }
-
-    fn print_display_value(
-        &self,
-        f: &mut fmt::Formatter<'_>,
-        printer: PrinterContext<'_>,
-        key: ParamKey,
-        _: u8,
-    ) -> fmt::Result {
-        print_node(f, printer, self.node(printer.ctx), key)
-    }
-}
 
 /// `mojito.hole<kind, token>`: a value nothing is known of, equal to no other.
 ///
@@ -661,38 +544,4 @@ fn verify_lists_types(ctx: &Context, list: ParamKey) -> pliron::result::Result<(
         "a query of a list of types is asked of type `{}`",
         spelled(ctx, ty)
     )
-}
-
-/// `node` of the type `ty`, which `key` is, over its replaced parts.
-fn replace_node(
-    ctx: &Context,
-    key: ParamKey,
-    node: &PayloadNode,
-    walk: &mut dyn SubElementReplacer,
-) -> Result<ParamKey, ParamError> {
-    Ok(match node {
-        PayloadNode::Constant(_) => replace_constant(ctx, key, walk)?,
-    })
-}
-
-/// The constant `key` with its value and its type replaced. One typed by its
-/// value alone stays so.
-fn replace_constant(
-    ctx: &Context,
-    key: ParamKey,
-    walk: &mut dyn SubElementReplacer,
-) -> Result<ParamKey, ParamError> {
-    let replaced = walk.constant(key)?;
-    if replaced == key {
-        return replace_type(ctx, key, walk);
-    }
-    let ty = key.ty(ctx);
-    if let Some(PayloadValue::Type(held)) = replaced.value(ctx) {
-        return Ok(type_shape(ctx, *held, walk.declared(ty)?));
-    }
-    let own = nested_key(ctx, key).is_some_and(|own| order::same_type(ctx, own.ty(ctx), ty));
-    if own {
-        return Ok(replaced);
-    }
-    Ok(replaced.retyped(ctx, walk.declared(ty)?))
 }

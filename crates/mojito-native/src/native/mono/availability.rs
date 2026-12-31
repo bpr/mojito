@@ -163,9 +163,9 @@ impl Specializer<'_> {
         }
         if let Some((ty, trait_name)) = conformance(ctx, key) {
             if is_list(ctx, ty.ty(ctx)) {
-                return self.each_conforms(ctx, &types(ty)?, trait_name, visiting);
+                return self.each_conforms(ctx, &types(ty)?, &trait_name, visiting);
             }
-            return self.type_conforms(ctx, subject(ty)?, trait_name, visiting);
+            return self.type_conforms(ctx, subject(ty)?, &trait_name, visiting);
         }
         let asked = key.dyn_cast::<TypeIsTrivialAttr>(ctx)?;
         self.trivially(ctx, asked.lifecycle, subject(asked.type_value)?, visiting)
@@ -449,9 +449,9 @@ impl Specializer<'_> {
         let folded =
             evaluator::folded(ctx, key, bindings, Reach::Substituted, Some(&holds)).ok()?;
         let settled = evaluator::settled(ctx, folded)?;
-        match settled.value(ctx) {
-            Some(PayloadValue::Type(ty)) => Some(PayloadTyArg::Ty(*ty)),
-            _ => elaborated_constant(ctx, settled).map(PayloadTyArg::Val),
+        match as_type(ctx, settled) {
+            Some(ty) => Some(PayloadTyArg::Ty(ty)),
+            None => elaborated_constant(ctx, settled).map(PayloadTyArg::Val),
         }
     }
 }

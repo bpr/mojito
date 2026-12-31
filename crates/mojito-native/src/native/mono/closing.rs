@@ -9,7 +9,7 @@
 //! - A concrete application of a generic struct takes its instance symbol,
 //!   and a literal type among its arguments is the type it materializes to.
 //! - An argument naming a parameter the instance removed is erased
-//!   ([`PayloadValue::RemovedArg`]), as upstream's generator spells
+//!   ([`UninitMemAttr`]), as upstream's generator spells
 //!   `_REMOVED_ARG`, and so is an origin's `mut=` argument nothing decides.
 //!
 //! An instance's origin parameters stay unspecialized, as upstream keeps
@@ -19,15 +19,17 @@
 use super::*;
 use mojito_ast::lang_items::LangItem;
 use mojito_dialect::instantiation::default_literal;
+use mojito_dialect::interp::UninitMemAttr;
 use mojito_dialect::kgen::declared_params::{DeclaredParams, computed_spread};
+use mojito_dialect::kgen::param::ParamKey;
 use mojito_dialect::kgen::param::boolean::bool_constant;
+use mojito_dialect::kgen::param::callable::FuncSymbolAttr;
 use mojito_dialect::kgen::param::conversion::bool_at;
 use mojito_dialect::kgen::param::domain::{BoolDomain, declared_struct, is_struct, literal_slot};
 use mojito_dialect::kgen::param::error::ParamError;
 use mojito_dialect::kgen::param::list::{elements, known_types, type_list, type_list_like};
 use mojito_dialect::kgen::param::type_value::{open_type, resolve};
-use mojito_dialect::kgen::param::value::{constant_of, self_typed};
-use mojito_dialect::kgen::param::{ParamKey, PayloadNode};
+use mojito_dialect::kgen::param::value::{nested_type, self_typed};
 use mojito_dialect::kgen::parameter_evaluator::parameter_references;
 use mojito_dialect::kgen::parameter_replacer::{
     ParameterReplacer, Replaced, Replacing, is_pack_value,
@@ -643,41 +645,33 @@ impl<'b> InstanceTypes<'b> {
                 .collect::<Result<Vec<_>, _>>()?;
             return Ok(PayloadTyArg::Val(type_list_like(ctx, &types, key)));
         }
-        let closed = match key.node(ctx) {
-            None if let Some(ty) = open_type(ctx, key) => {
-                let ty = walk.ty(ty)?;
-                constant_of(ctx, PayloadValue::Type(ty))?
-            }
+        let closed = if let Some(ty) = open_type(ctx, key) {
+            let ty = walk.ty(ty)?;
+            self_typed(ctx, nested_type(ctx, ty))?
+        } else if let Some(held) = key.dyn_cast::<FuncSymbolAttr>(ctx) {
             // A specialization's arguments close under the instance too
             // (`twice[k]`).
-            Some(PayloadNode::Constant(PayloadValue::FuncSymbol { symbol, arguments })) => {
-                let ty = walk.ty(key.ty(ctx))?;
-                let arguments = arguments
-                    .iter()
-                    .map(|argument| self.argument(walk, argument))
-                    .collect::<Result<_, _>>()?;
-                let value = PayloadValue::FuncSymbol {
-                    symbol: symbol.clone(),
-                    arguments,
-                };
-                ParamKey::constant(ctx, ty, value)
-            }
-            Some(PayloadNode::Constant(_)) => key,
-            None if key.is_constant(ctx) => key,
+            let ty = walk.ty(held.signature)?;
+            let arguments = (held.arguments)
+                .iter()
+                .map(|argument| self.argument(walk, argument))
+                .collect::<Result<_, _>>()?;
+            FuncSymbolAttr::get(ctx, &held.symbol, arguments, ty)
+        } else if key.is_constant(ctx) {
+            key
+        } else if let Some(binder) = key.decl_ref(ctx)
+            && is_struct(ctx, key.ty(ctx), LangItem::Bool)
+            && binder
+                .reference()
+                .is_ok_and(|binder| !self.bindings.values.contains_key(&binder))
+        {
             // A `Bool` binder's read the instance leaves unbound (an origin's
             // `mut=` binder its key erases) stays the read, as the unbound
             // origin beside it does.
-            None if let Some(binder) = key.decl_ref(ctx)
-                && is_struct(ctx, key.ty(ctx), LangItem::Bool)
-                && binder
-                    .reference()
-                    .is_ok_and(|binder| !self.bindings.values.contains_key(&binder)) =>
-            {
-                key
-            }
-            _ => self
-                .closed_argument(ctx, key)
-                .map_err(|error| self.fail(error))?,
+            key
+        } else {
+            self.closed_argument(ctx, key)
+                .map_err(|error| self.fail(error))?
         };
         Ok(PayloadTyArg::Val(closed))
     }
@@ -828,7 +822,7 @@ fn removed_element(ctx: &Context, argument: &PayloadTyArg) -> PayloadTyArg {
     let ty = argument
         .as_key()
         .map_or_else(|| TypeType::get(ctx).into(), |key| key.ty(ctx));
-    PayloadTyArg::Val(ParamKey::constant(ctx, ty, PayloadValue::RemovedArg))
+    PayloadTyArg::Val(ParamKey::new(ctx, UninitMemAttr { ty }))
 }
 
 /// The arguments an instance applying `args` is keyed by, each value as an

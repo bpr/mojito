@@ -1,7 +1,7 @@
 builtin.module @main 
 {
   ^block1v1():
-    lit.struct_decl () [] [builtin_sym_name: builtin.identifier Bag, mojito_symbol: builtin.string "Bag", params: builtin.type kgen.generator <[lit.trait <"AnyType">, lit.struct <"TypeList" [Val(mojito.param <lit.meta <lit.trait <"AnyType">> | Constant(Trait["AnyType"])>), Val(kgen.param_decl_ref <"Bag", 0, "Ts"> : kgen.param_list <lit.trait <"AnyType">>)]>], kgen.none , <[<"Ts.values", Inferred, PackVararg, Absent>, <"*Ts", PosOrKw, PosVararg, Absent>] {}>, [Type<"Bag", 0, Absent, Absent>, Value<"Bag", 1>]>, canonicalTrait: builtin.type lit.trait <>, convention: lit.type_convention <MemoryOnly>, mojito_struct_decl: mojito.struct_decl <"pack_element", [], [], [], false, [], [], []>]: <() -> ()>
+    lit.struct_decl () [] [builtin_sym_name: builtin.identifier Bag, mojito_symbol: builtin.string "Bag", params: builtin.type kgen.generator <[lit.trait <"AnyType">, lit.struct <"TypeList" [Val(kgen.type <lit.trait <"AnyType">> : lit.meta <lit.trait <"AnyType">>), Val(kgen.param_decl_ref <"Bag", 0, "Ts"> : kgen.param_list <lit.trait <"AnyType">>)]>], kgen.none , <[<"Ts.values", Inferred, PackVararg, Absent>, <"*Ts", PosOrKw, PosVararg, Absent>] {}>, [Type<"Bag", 0, Absent, Absent>, Value<"Bag", 1>]>, canonicalTrait: builtin.type lit.trait <>, convention: lit.type_convention <MemoryOnly>, mojito_struct_decl: mojito.struct_decl <"pack_element", [], [], [], false, [], [], []>]: <() -> ()>
     {
       ^block2v1():
         

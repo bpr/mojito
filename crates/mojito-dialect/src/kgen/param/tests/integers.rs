@@ -5,8 +5,8 @@ use pliron::utils::apint::{APInt, bw};
 
 use super::*;
 use crate::kgen::param::lane::CtLane;
-use crate::kgen::param::value::{constant, nested_key, self_typed};
-use crate::kgen::parameter_replacer::{ParameterReplacer, Replaced, Replacing};
+use crate::kgen::param::value::{nested_key, self_typed};
+use crate::kgen::parameter_replacer::{ParameterReplacer, Replacing};
 use crate::mojito::IndexType;
 
 /// An `index`, an `i1`, and a `ui8`, each from the constant it converts.
@@ -20,15 +20,13 @@ fn a_constant_is_of_the_class_of_its_type() {
     assert_eq!(three.retyped(ctx, index), ParamKey::index(ctx, 3));
     for (from, at) in [(three, index), (truth, i1), (byte, ui8)] {
         let built = from.retyped(ctx, at);
-        assert!(built.is_constant(ctx) && built.value(ctx).is_none());
+        assert!(built.is_constant(ctx));
         assert_eq!(built.ty(ctx), at);
         assert_eq!(built.lanes(ctx), from.lanes(ctx));
         assert_eq!(built.retyped(ctx, from.ty(ctx)), from);
         assert_eq!(nested_key(ctx, built), Some(built));
         assert_eq!(self_typed(ctx, built), Ok(built));
     }
-    let other = constant(ctx, index, PayloadValue::RemovedArg);
-    assert!(other.isa::<ParamNodeAttr>(ctx));
 }
 
 /// Upstream's `Int` and `index` of one number are two attributes, so two
@@ -57,7 +55,7 @@ fn an_integer_of_another_width_is_a_constant_alone() {
         ParamKey::new(ctx, IntegerAttr::new(ty, value))
     };
     let five = of(64, Signedness::Signless, 5);
-    assert!(five.is_constant(ctx) && five.value(ctx).is_none());
+    assert!(five.is_constant(ctx));
     assert!(five.as_scalar(ctx).is_none());
     assert_eq!(five.lanes(ctx), None);
     assert!(!order::same(ctx, five, of(64, Signedness::Signless, 6)));
@@ -71,18 +69,10 @@ fn an_integer_of_another_width_is_a_constant_alone() {
     );
 }
 
-/// A replacer that hands every parameter to [`Replacing::constant`].
+/// A replacer that replaces nothing.
 struct Constants;
 
-impl ParameterReplacer for Constants {
-    fn try_replace_param(
-        &self,
-        walk: &mut Replacing<'_, Self>,
-        key: ParamKey,
-    ) -> Replaced<ParamKey> {
-        walk.constant(key).map(Some)
-    }
-}
+impl ParameterReplacer for Constants {}
 
 /// A constant with no parts is itself: the walk does not take it for an
 /// expression and ask the replacer again.

@@ -2,7 +2,7 @@ mod module_ops;
 
 use mojito::dialect::export::ordered_ops;
 use mojito::dialect::kgen::call::{CallOp, CallOpInterface};
-use mojito::dialect::kgen::param::value::PayloadValue;
+use mojito::dialect::kgen::param::callable::FuncSymbolAttr;
 use mojito::dialect::pliron::builtin::ops::ModuleOp;
 use mojito::dialect::pliron::context::Context;
 use mojito::dialect::pliron::operation::Operation;
@@ -67,7 +67,7 @@ fn nested_bodies_named(ctx: &Context, module: ModuleOp) -> usize {
                 value.decl_ref(ctx).is_none(),
                 "a nested body at `{callee}` stays undecided"
             );
-            let Some(PayloadValue::FuncSymbol { symbol, .. }) = value.value(ctx) else {
+            let Some(FuncSymbolAttr { symbol, .. }) = value.dyn_cast(ctx) else {
                 return false;
             };
             assert!(

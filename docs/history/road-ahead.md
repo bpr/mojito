@@ -2,6 +2,8 @@
 
 Moved here from `docs/road-ahead.md`, newest first.
 
+- **W7, constants** (`waist-w7d`): a closed value is an attribute of the class
+  upstream has for its kind, as an expression is. Landed 2026-12-31.
 - **W8** (`waist-w8`): a body is checked once and is then final, and
   `check-lifetimes` finds every value that must be explicitly destroyed and is
   not. Landed 2026-12-30.

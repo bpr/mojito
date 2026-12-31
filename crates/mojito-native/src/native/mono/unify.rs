@@ -10,6 +10,7 @@ use mojito_dialect::kgen::declared_params::{
     DeclaredParam, DeclaredParams, is_removed, type_arguments,
 };
 use mojito_dialect::kgen::param::attrs::ParamListAttr;
+use mojito_dialect::kgen::param::callable::FuncSymbolAttr;
 use mojito_dialect::kgen::param::conversion::{bool_at, materialized};
 use mojito_dialect::kgen::param::domain::int_literal_slot;
 use mojito_dialect::kgen::param::list::{elements, known_types, list_at, type_list};
@@ -42,7 +43,7 @@ pub(super) fn ordered_arguments(
 /// The argument an elaborated instance of a struct holds for its parameter
 /// `param` ([`DeclaredParams::instance_params`]) under `bindings`: an origin's
 /// `mut=` parameter no binding decides is erased
-/// ([`PayloadValue::RemovedArg`]), as upstream's generator spells a parameter
+/// ([`UninitMemAttr`](mojito_dialect::interp::UninitMemAttr)), as upstream's generator spells a parameter
 /// it does not bind, and any other is its [`bound_solution`].
 pub(super) fn owner_solution(
     ctx: &Context,
@@ -380,7 +381,7 @@ pub(super) fn declared_value(
     bindings: &Bindings,
 ) -> ParamKey {
     let is_list = value.as_list(ctx).is_some();
-    let is_function = matches!(value.value(ctx), Some(PayloadValue::FuncSymbol { .. }));
+    let is_function = value.isa::<FuncSymbolAttr>(ctx);
     if !is_list && !is_function && value.as_struct(ctx).is_none() {
         return bool_at(ctx, value, param.value_type(ctx)).unwrap_or(value);
     }
@@ -395,7 +396,7 @@ pub(super) fn declared_value(
 }
 
 /// Bind the value binder `binder` to `value`, unless `bindings` already bind
-/// it; an erased earlier binding ([`PayloadValue::RemovedArg`]) names no
+/// it; an erased earlier binding ([`UninitMemAttr`](mojito_dialect::interp::UninitMemAttr)) names no
 /// value, as upstream's `_REMOVED_ARG` keys nothing, so a value replaces it
 /// and never yields to it.
 pub(super) fn bind_value(
@@ -492,9 +493,8 @@ fn resolve_callable_default(
                 .iter()
                 .map(|argument| close_argument(ctx, argument, bindings))
                 .collect::<Result<_, _>>()?;
-            let symbol = symbol.clone();
-            let named = PayloadValue::FuncSymbol { symbol, arguments };
-            Ok(elaborated_constant(ctx, ParamKey::constant(ctx, ty, named)))
+            let named = FuncSymbolAttr::get(ctx, symbol, arguments, ty);
+            Ok(elaborated_constant(ctx, named))
         }
         CallableDefaultPayload::Parameter(parameter) => Ok(parameter
             .reference()

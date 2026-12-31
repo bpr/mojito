@@ -6,7 +6,7 @@
 //! [`unqualified_type_name`] is the one a diagnostic shows, which differs from
 //! reflection's in what it leaves out.
 
-use crate::kgen::param::value::{LiteralValue, PayloadValue, ScalarValue, spelled_constant};
+use crate::kgen::param::value::{LiteralValue, ScalarValue, spelled_constant};
 use pliron::context::Context;
 use pliron::r#type::TypeHandle;
 
@@ -21,7 +21,7 @@ use crate::kgen::param::domain::{
     LiteralKind, dtype_value, is_struct, known_dtype, literal_slot, vector,
 };
 use crate::kgen::param::list::known_types;
-use crate::kgen::param::type_value::{TypeNameForm, open_type};
+use crate::kgen::param::type_value::{TypeNameForm, as_type};
 use crate::kgen::parameter_replacer::is_pack_value;
 use crate::kgen::types::{NoneType, SimdDtypeSlot, SimdType, VariantType};
 use crate::kgen::utils::positional_elements;
@@ -214,14 +214,7 @@ impl TypeNameSpeller<'_> {
         if key.is_aggregate(self.ctx) {
             return spelled_constant(self.ctx, key);
         }
-        let Some(value) = key.value(self.ctx) else {
-            return open_type(self.ctx, key)
-                .map_or_else(|| source(self.ctx, key).to_string(), |ty| self.name(ty));
-        };
-        match value {
-            PayloadValue::Type(ty) => self.name(*ty),
-            _ => spelled_constant(self.ctx, key),
-        }
+        as_type(self.ctx, key).map_or_else(|| spelled_constant(self.ctx, key), |ty| self.name(ty))
     }
 
     /// The value a struct's field holds.
@@ -409,13 +402,7 @@ impl UnqualifiedSpeller<'_> {
             Some(LiteralValue::Float(value)) => return scalar(value, Dtype::Float64),
             Some(LiteralValue::String(_)) | None => {}
         }
-        let Some(value) = key.value(ctx) else {
-            return open_type(ctx, key).map_or_else(|| shown.to_string(), |ty| self.name(ty));
-        };
-        match value {
-            PayloadValue::Type(ty) => self.name(*ty),
-            _ => shown.to_string(),
-        }
+        as_type(ctx, key).map_or_else(|| shown.to_string(), |ty| self.name(ty))
     }
 }
 

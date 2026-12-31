@@ -207,11 +207,6 @@ fn a_bound_value_is_typed_by_its_parameter() {
     ];
     let literal = |value: i64| ParamKey::int_literal(ctx, &value.into());
     let lane = ParamKey::vector(ctx, Dtype::Float32, &vec![CtLane::Float(1f64.to_bits()); 4]);
-    let symbol = PayloadValue::FuncSymbol {
-        symbol: "twice".to_string(),
-        arguments: Vec::new(),
-    };
-    let traits = PayloadValue::Trait(vec!["Copyable".to_string()]);
     let values = [
         int(ctx, 3),
         literal(3),
@@ -226,9 +221,14 @@ fn a_bound_value_is_typed_by_its_parameter() {
         int_and_bool(ctx),
         StructAttr::get(ctx, vec![literal(1), literal(2)]),
         list::value_list(ctx, vec![int(ctx, 1)], int_type).expect("a list"),
-        held(ctx, PayloadValue::Type(int_type)),
-        held(ctx, traits),
-        ParamKey::constant(ctx, function(ctx, &[int_type], int_type), symbol),
+        value::nested_type(ctx, int_type),
+        TypeParamAttr::of_traits(ctx, vec!["Copyable".to_string()]),
+        FuncSymbolAttr::get(
+            ctx,
+            "twice",
+            Vec::new(),
+            function(ctx, &[int_type], int_type),
+        ),
         ParamKey::none(ctx),
         param(ctx, "v", 0, "n", int_type),
         param(ctx, "v", 1, "T", any),
@@ -274,11 +274,7 @@ fn generators(ctx: &Context) -> Vec<ParamKey> {
 
     let generic = list(ctx, [type_param(ctx, &t, &["Copyable"])]);
     let generic = generic.over(ctx, function(ctx, &[own], int_type));
-    let symbol = PayloadValue::FuncSymbol {
-        symbol: "identity".to_string(),
-        arguments: Vec::new(),
-    };
-    let symbol = ParamKey::constant(ctx, generic, symbol);
+    let symbol = FuncSymbolAttr::get(ctx, "identity", Vec::new(), generic);
     let [add, view] = [add, view].map(|made| made.expect("a constant"));
     let subject = shape(ctx, ParamType::get(ctx, ParamTypeBody::SelfType).into());
     let member = |ty| type_value::type_member(ctx, subject, ("Tr", "member"), ty);
@@ -527,15 +523,12 @@ fn an_outer_parameter_a_declaration_names_is_replaced() {
     let ctx = &registered_context();
     let int_type = named_types::int(ctx);
     let contract = function(ctx, &[int_type], int_type);
-    let twice = || PayloadValue::FuncSymbol {
-        symbol: "twice".to_string(),
-        arguments: Vec::new(),
-    };
+    let twice = || FuncSymbolAttr::get(ctx, "twice", Vec::new(), contract);
     let bound = bound(&[
         (("f", 0), shape(ctx, int_type)),
         (("f", 1), int(ctx, 3)),
         (("f", 2), ParamKey::boolean(ctx, true)),
-        (("f", 3), ParamKey::constant(ctx, contract, twice())),
+        (("f", 3), twice()),
     ]);
     let named =
         |name, slot| PayloadOperand::Param(PayloadBinder::from_ref(&binder("f", slot, name)));
@@ -605,7 +598,7 @@ fn a_constant_keeps_its_type_where_its_value_changes() {
     let ctx = &registered_context();
     let int_type = named_types::int(ctx);
     let bound = bound(&[(("f", 0), shape(ctx, int_type))]);
-    let held = |ty| StructAttr::get(ctx, nested(ctx, [PayloadValue::Type(ty)]));
+    let held = |ty| StructAttr::get(ctx, vec![value::nested_type(ctx, ty)]);
     let boxed = |ty, value| {
         let ty = applied(ctx, "Box", vec![PayloadTyArg::Ty(ty)]);
         let name = "value".to_string();
@@ -623,13 +616,13 @@ fn a_constant_keeps_its_type_where_its_value_changes() {
         (array(open, zero), array(int_type, zero)),
     ] {
         assert_ne!(open, closed);
-        assert_eq!(bound.rebound_constant(ctx, open), Ok(closed));
-        assert_eq!(bound.rebound_constant(ctx, closed), Ok(closed));
+        assert_eq!(bound.rebound_param(ctx, open), Ok(closed));
+        assert_eq!(bound.rebound_param(ctx, closed), Ok(closed));
     }
     let copyable = traits(ctx, &["Copyable"]);
     let listed = |ty| ParamListAttr::of_types(ctx, &[ty], copyable);
     let open = listed(type_read(ctx, &binder("f", 0, "T"), &[]));
-    assert_eq!(bound.rebound_constant(ctx, open), Ok(listed(int_type)));
+    assert_eq!(bound.rebound_param(ctx, open), Ok(listed(int_type)));
 }
 
 /// A pack bound to another pack, as `f[*Us]()` binds it, is that pack's

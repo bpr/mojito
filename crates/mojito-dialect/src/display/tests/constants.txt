@@ -1,3 +1,4 @@
+Buf[n + 1] | store_to_mem((Buf[n + 1]))
 Origin() | store_to_mem((Origin()))
 -3 | store_to_mem((-3))
 18446744073709551615u | store_to_mem((18446744073709551615u))

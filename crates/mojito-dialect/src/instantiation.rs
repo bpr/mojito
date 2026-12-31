@@ -35,11 +35,11 @@ use crate::kgen::declared_params::{
 use crate::kgen::module::{Callee, KgenModule};
 use crate::kgen::param::binder::ParamId;
 use crate::kgen::param::boolean::{bool_constant, read_binder};
+use crate::kgen::param::callable::FuncSymbolAttr;
 use crate::kgen::param::conversion::constant_as;
 use crate::kgen::param::domain::{BoolDomain, LiteralKind, is_function, literal_slot, spelled};
 use crate::kgen::param::error::ParamError;
 use crate::kgen::param::list::{known_types, type_list_like};
-use crate::kgen::param::value::PayloadValue;
 use crate::kgen::param::{ParamKey, PayloadBinder, spelled_param};
 use crate::kgen::parameter_evaluator::{ParameterEvaluator, parameter_references, spread_list};
 use crate::kgen::parameter_replacer::{ParameterReplacer, Replaced, Replacing};
@@ -457,7 +457,7 @@ impl<'d> Instantiation<'d> {
                 // under the binders bound before it (`def(var Int) -> Int` for
                 // `def(var T.Element) -> R`).
                 let symbol = Some(*key).filter(|key| {
-                    let is_symbol = matches!(key.value(ctx), Some(PayloadValue::FuncSymbol { .. }));
+                    let is_symbol = key.isa::<FuncSymbolAttr>(ctx);
                     !param.is_variadic() && is_symbol
                 })?;
                 let ty = self.ty(ctx, param.input).ok()?;
@@ -572,13 +572,6 @@ impl Replacement for Instantiation<'_> {
 
     fn param(&self, ctx: &Context, key: ParamKey) -> Result<ParamKey, ParamError> {
         self.evaluator.rebound_param(ctx, key)
-    }
-
-    /// A compile-time application over a bound type pack (`Tuple.reverse`'s
-    /// reversed element list) is applied to the bound list, which the
-    /// elaborator evaluates in the caller's instance.
-    fn constant(&self, ctx: &Context, key: ParamKey) -> Result<ParamKey, ParamError> {
-        self.evaluator.rebound_constant(ctx, key)
     }
 
     /// An index into a bound pack's alternatives closes only through the
