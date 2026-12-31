@@ -100,7 +100,7 @@ impl StructCatalog {
             .zip(arguments)
             .map(|(param, argument)| match argument {
                 PayloadTyArg::Val(key) if !known(key) && param.is_mutability => {
-                    close(argument, governed(param)).unwrap_or_else(|| removed_argument(ctx))
+                    close(argument, governed(param)).unwrap_or_else(|| param.removed_argument(ctx))
                 }
                 _ => argument.clone(),
             })

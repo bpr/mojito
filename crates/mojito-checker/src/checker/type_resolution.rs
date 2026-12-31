@@ -17,7 +17,7 @@ use mojito_dialect::kgen::param::attrs::UnknownAttr;
 use mojito_dialect::kgen::param::boolean::{read_binder, reads_binder};
 use mojito_dialect::kgen::param::conversion::{constant_as, materialized};
 use mojito_dialect::kgen::param::domain::{
-    is_type_list, length_constant, length_value, spellable_type, value_type,
+    is_function, is_type_list, length_constant, length_value, spellable_type, value_type,
 };
 use mojito_dialect::kgen::param::generator::{
     body_of, generator_constant, generator_converts, signature_of,
@@ -686,10 +686,22 @@ impl Checker<'_> {
         let ty = self.resolve_assoc_ty(ty);
         // An enclosing callable binder, or a bracket applying one (`f[4]`,
         // upstream's `#kgen.bind_params`), is a compile-time reference, in
-        // a signature as in a body, where no run-time binding names it.
-        if let Ok(binder) = self.fold_ct_expr(expr)
-            && (reads_binder(self.ctx, binder) || binder.isa::<BindParamsAttr>(self.ctx))
-            && let Some(actual) = self.value_type(binder)
+        // a signature as in a body, where no run-time binding names it. A
+        // local `comptime` of a function and a conditional over two are the
+        // value they fold to.
+        let folds = |value: ParamKey| {
+            matches!(expr.kind, ExprKind::IfExpr { .. })
+                || reads_binder(self.ctx, value)
+                || value.isa::<BindParamsAttr>(self.ctx)
+        };
+        let local = match &expr.kind {
+            ExprKind::Identifier(local) if self.is_local_binding(local) => (self
+                .local_comptime_expression(local))
+            .filter(|value| is_function(self.ctx, value.ty(self.ctx))),
+            _ => None,
+        };
+        if let Some(value) = local.or_else(|| self.fold_ct_expr(expr).ok().filter(|v| folds(*v)))
+            && let Some(actual) = self.value_type(value)
         {
             if !self.value_coerces(actual, ty) {
                 return Err(TypeError::TypeMismatch {
@@ -698,7 +710,8 @@ impl Checker<'_> {
                     context: format!("callable-value parameter '{name}'"),
                 });
             }
-            return Ok(self.value_argument(binder));
+            let value = constant_as(self.ctx, value, ty.0).unwrap_or(value);
+            return Ok(self.value_argument(value));
         }
         let actual = self.infer_toward(expr, Some(ty))?;
         // A capture-free generic lambda is its generator's symbol with its
@@ -717,7 +730,7 @@ impl Checker<'_> {
                     context: format!("callable-value parameter '{name}'"),
                 });
             }
-            return self.symbol_argument(symbol);
+            return self.symbol_argument(symbol, ty);
         }
         // A closure's storage is a run-time value, and so is a capturing
         // lambda's closure, as at the pin.
@@ -754,7 +767,7 @@ impl Checker<'_> {
         }
         let symbolic = ty.callable(self.ctx).is_some();
         if symbolic && let Some(symbol) = self.nested_callable_symbol(expr) {
-            return self.symbol_argument(symbol);
+            return self.symbol_argument(symbol, ty);
         }
         if let ExprKind::Identifier(local) = &expr.kind
             && self.is_local_binding(local)
@@ -767,7 +780,7 @@ impl Checker<'_> {
             }
         }
         if symbolic && let Some((_, symbol)) = self.callable_value_symbol(expr, ty)? {
-            return self.symbol_argument(symbol);
+            return self.symbol_argument(symbol, ty);
         }
         Ok(self.deferred_argument(param))
     }
@@ -3412,7 +3425,7 @@ impl Checker<'_> {
                     }
                     let actual = self
                         .member_value_type(expr)
-                        .or_else(|| self.argument_value_ty(value, slot))
+                        .or_else(|| self.argument_value_ty(value))
                         .ok_or_else(|| TypeError::TypeMismatch {
                             expected: self.elided_type(slot),
                             found: "a non-materializable compile-time value".to_string(),
@@ -4411,7 +4424,7 @@ impl Checker<'_> {
                 },
             },
         };
-        match self.param_expr_ty(value, AstType::error(self.ctx)) {
+        match self.param_expr_ty(value) {
             Some(ty) if let Some(traits) = ty.metatype_traits(self.ctx) => {
                 if self.traits_satisfy(&traits, bound) {
                     Ok(self.value_argument(value))
@@ -4944,17 +4957,12 @@ impl Checker<'_> {
             })
     }
 
-    /// The type of the parameter expression `argument` bound at a
-    /// parameter of the type `position`.
-    pub(super) fn argument_value_ty(
-        &self,
-        argument: ParamKey,
-        position: AstType,
-    ) -> Option<AstType> {
+    /// The type of the parameter expression `argument`, `None` for a type.
+    pub(super) fn argument_value_ty(&self, argument: ParamKey) -> Option<AstType> {
         if as_type(self.ctx, argument).is_some() {
             return None;
         }
-        self.param_expr_ty(argument, position)
+        self.param_expr_ty(argument)
     }
 
     /// The type an argument `expr`, valued `value` of type `actual`,

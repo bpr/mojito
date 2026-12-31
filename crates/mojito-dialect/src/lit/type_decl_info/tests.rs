@@ -12,7 +12,7 @@ use crate::declarations::Declarations;
 use crate::display::source;
 use crate::import::GeneratorModule;
 use crate::kgen::param::binder::ParamRef;
-use crate::kgen::param::value::{PayloadValue, nested};
+use crate::kgen::param::value::PayloadValue;
 use crate::kgen::param::{ParamKey, PayloadBinder, list as lists, type_value::resolve};
 use crate::kgen::param_list::Parameter;
 use crate::kgen::parameter_evaluator::type_pack_type;
@@ -286,7 +286,7 @@ fn a_field_is_read_at_the_struct_s_arguments() {
         let fields = asked.fields(counter(of, length));
         assert_eq!(fields, Some(vec![of, counted(ctx, length)]));
     }
-    let removed = nested(ctx, PayloadValue::RemovedArg).expect("a value has a type");
+    let removed = ParamKey::constant(ctx, int_type, PayloadValue::RemovedArg);
     assert_eq!(asked.fields(counter(int_type, removed)), None);
     assert_eq!(asked.fields(plain(ctx, "Undeclared")), None);
 }

@@ -16,7 +16,7 @@ use mojito_dialect::kgen::param::domain::spelled_type;
 #[allow(clippy::wildcard_imports, reason = "page of one split module")]
 use mojito_dialect::kgen::param::list::type_list;
 use mojito_dialect::kgen::param::struct_value::apply;
-use mojito_dialect::kgen::param::value::{PayloadValue, ScalarValue, constant_of};
+use mojito_dialect::kgen::param::value::{PayloadValue, ScalarValue};
 use mojito_dialect::kgen::param::{ParamKey, PayloadBinder, PayloadPackPredicate};
 use mojito_dialect::kgen::parameter_evaluator::parameter_references;
 use mojito_dialect::kgen::pog::{
@@ -415,10 +415,6 @@ fn over(ctx: &Context, name: &str, arguments: &[TypeHandle]) -> TypeHandle {
 }
 
 /// The argument that is the constant `value`.
-fn constant(ctx: &Context, value: PayloadValue) -> PayloadTyArg {
-    PayloadTyArg::Val(constant_of(ctx, value).expect("a constant names no parameter"))
-}
-
 /// The argument that reads the `Int` parameter `binder`.
 fn int_read(ctx: &Context, binder: &ParamRef) -> PayloadTyArg {
     PayloadTyArg::Val(ParamDeclRefAttr::get(
@@ -662,7 +658,7 @@ fn a_binder_keeps_its_first_binding() {
     // A value binder keeps its first value too, unless that was an erased
     // argument, which names no value.
     let mut bindings = Bindings::default();
-    let removed = constant_of(&ctx, PayloadValue::RemovedArg).expect("a constant");
+    let removed = ParamKey::constant(&ctx, int(&ctx), PayloadValue::RemovedArg);
     let [two, three] = [2, 3].map(|value| ParamKey::int(&ctx, value));
     for argument in [removed, two, three, removed] {
         bind_value(&ctx, &test_binder("n"), argument, &mut bindings).unwrap();
@@ -2191,7 +2187,11 @@ fn an_instance_erases_the_struct_argument_of_a_removed_parameter() {
     let callees = main_callees(&specialized, "fb");
     assert_eq!(callees, ["fb$mono", "fb$mono"], "one `fb` for both boxes");
     let ctx = &specialized.ctx;
-    let removed = vec![constant(ctx, PayloadValue::RemovedArg)];
+    let removed = vec![PayloadTyArg::Val(ParamKey::constant(
+        ctx,
+        int(ctx),
+        PayloadValue::RemovedArg,
+    ))];
     let erased = application(ctx, "Box$mono$V$5fREMOVED$5fARG", removed);
     assert_eq!(specialized.param_tys("fb$mono"), [erased]);
     let fields = specialized.fields("Box$mono$V$5fREMOVED$5fARG");

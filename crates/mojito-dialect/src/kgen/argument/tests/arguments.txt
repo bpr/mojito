@@ -15,13 +15,13 @@ true: attribute, bool, bound
 "s": compile time, attribute, bound
 Writable: trait, metatype, compile time, attribute, bound
 Int: bound
-_REMOVED_ARG:
 (1, false): attribute, bound
 ("s", 1): attribute, bound
 P("s"): attribute, bound
+_REMOVED_ARG:
 ptr(0, [_, "s"]): attribute, bound
 f: attribute, bound
-f[T]: attribute, symbolic
+f[T]: attribute, symbolic, bound
 n: symbolic, bound, binder
 b: symbolic, bound, binder
 s: compile time, attribute, symbolic, bound, binder

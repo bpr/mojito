@@ -228,7 +228,7 @@ fn a_bound_value_is_typed_by_its_parameter() {
         list::value_list(ctx, vec![int(ctx, 1)], int_type).expect("a list"),
         held(ctx, PayloadValue::Type(int_type)),
         held(ctx, traits),
-        held(ctx, symbol),
+        ParamKey::constant(ctx, function(ctx, &[int_type], int_type), symbol),
         ParamKey::none(ctx),
         param(ctx, "v", 0, "n", int_type),
         param(ctx, "v", 1, "T", any),
@@ -278,8 +278,8 @@ fn generators(ctx: &Context) -> Vec<ParamKey> {
         symbol: "identity".to_string(),
         arguments: Vec::new(),
     };
-    let symbol = conversion::constant_as(ctx, held(ctx, symbol), generic);
-    let [add, view, symbol] = [add, view, symbol].map(|made| made.expect("a constant"));
+    let symbol = ParamKey::constant(ctx, generic, symbol);
+    let [add, view] = [add, view].map(|made| made.expect("a constant"));
     let subject = shape(ctx, ParamType::get(ctx, ParamTypeBody::SelfType).into());
     let member = |ty| type_value::type_member(ctx, subject, ("Tr", "member"), ty);
     vec![
@@ -535,10 +535,7 @@ fn an_outer_parameter_a_declaration_names_is_replaced() {
         (("f", 0), shape(ctx, int_type)),
         (("f", 1), int(ctx, 3)),
         (("f", 2), ParamKey::boolean(ctx, true)),
-        (
-            ("f", 3),
-            conversion::constant_as(ctx, held(ctx, twice()), contract).expect("a symbol"),
-        ),
+        (("f", 3), ParamKey::constant(ctx, contract, twice())),
     ]);
     let named =
         |name, slot| PayloadOperand::Param(PayloadBinder::from_ref(&binder("f", slot, name)));

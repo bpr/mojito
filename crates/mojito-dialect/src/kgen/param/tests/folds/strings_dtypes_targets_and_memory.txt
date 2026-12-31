@@ -3,8 +3,8 @@ string_size(text) = text : __mlir_type.`!kgen.scalar<index>`
 string_size("") = 0 : __mlir_type.`!kgen.scalar<index>`
 string_size("é") = 2 : __mlir_type.`!kgen.scalar<index>`
 string_address(text) = text : Pointer[UInt8, ImmStaticOrigin]
-string_address("") = ptr(0, [[0] : SIMD[DType.uint8, 1]]) : _
-string_address("é") = ptr(0, [[195] : SIMD[DType.uint8, 1], [169] : SIMD[DType.uint8, 1], [0] : SIMD[DType.uint8, 1]]) : _
+string_address("") = ptr(0, [[0] : SIMD[DType.uint8, 1]]) : Pointer[UInt8, ImmStaticOrigin]
+string_address("é") = ptr(0, [[195] : SIMD[DType.uint8, 1], [169] : SIMD[DType.uint8, 1], [0] : SIMD[DType.uint8, 1]]) : Pointer[UInt8, ImmStaticOrigin]
 
 # strings
 string_concat(text, text) = text pop.string_concat text : __mlir_type.`!kgen.string`
@@ -68,7 +68,7 @@ get_env[__mlir_type.i1](text) = get_env[__mlir_type.i1](text) : __mlir_type.i1
 
 # memory
 store_to_mem(n) = n : ref[ImmStaticOrigin] Int
-store_to_mem(5) = 5 : _
+store_to_mem(5) = 5 : ref[ImmStaticOrigin] Int
 store_to_mem(dt) = dt : ref[ImmStaticOrigin] __mlir_type.`!kgen.dtype`
 load_from_mem(r) = (load_from_mem r) : Int
 referent(r) = r : ref[ImmStaticOrigin] Int

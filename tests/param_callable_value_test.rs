@@ -89,8 +89,8 @@ fn nested_callable_symbol_is_named_wherever_declared() {
         .expect("emit nested callable symbols");
     assert_eq!(
         nested_bodies_named(&imported.ctx, imported.module),
-        4,
-        "`spelled_twice`, `in_lambda`, `in_closure`, `lifted`"
+        3,
+        "`spelled_twice`, `in_lambda`, `in_closure`; `lifted` applies `apply` at compile time"
     );
 }
 

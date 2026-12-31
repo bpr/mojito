@@ -3944,8 +3944,7 @@ impl Checker<'_> {
         let ctx = self.ctx;
         let argument = match value.value(ctx) {
             None if !value.is_constant(ctx) => return None,
-            // A function's symbol carries no signature: it is a value of
-            // the function type it materializes at.
+            // A function is a value of the function type it converts to.
             Some(PayloadValue::FuncSymbol { .. }) => constant_as(ctx, value, ty.0).ok(),
             // A lane attribute is a value of the `!kgen.simd` storage it
             // types (a `ref` argument's `x_is_mut`).
@@ -3959,7 +3958,7 @@ impl Checker<'_> {
             return Some(argument);
         }
         let source = self
-            .constant_value_ty(value, ty)
+            .constant_value_ty(value)
             .filter(|source| !source.is_equal_canon(ctx, ty))?;
         self.implicit_parameter_application(source, ty, |slot| self.applied_closed(value, slot))
             .ok()

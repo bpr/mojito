@@ -44,7 +44,7 @@ use crate::kgen::declared_params::{DeclaredParam, DeclaredParams, is_removed};
 use crate::kgen::module::{Callee, KgenModule};
 use crate::kgen::param::domain::declared_struct;
 use crate::kgen::param::generator::{declared_type, retaining};
-use crate::kgen::param::value::{PayloadValue, constant};
+use crate::kgen::param::value::PayloadValue;
 use crate::kgen::param::{ParamKey, PayloadBinder};
 use crate::kgen::parameter_evaluator::parameter_references;
 use crate::kgen::parameter_replacer::{ParameterReplacer, Replaced, Replacing};
@@ -56,10 +56,10 @@ use crate::kgen::types::{GeneratorType, ParamListType, ParamType, ParamTypeBody}
 use crate::kgen::utils::space_expr;
 use crate::lit::application::application;
 use crate::lit::types::{RefPackType, RefType, StructType};
+use crate::mojito::VariadicPackType;
 use crate::mojito::call::{OptionalParam, PayloadParamArg};
 use crate::mojito::param::HoleAttr;
 use crate::mojito::slot::referent;
-use crate::mojito::{InferType, VariadicPackType};
 use crate::parameter_rules::{
     Removals, UnreadParameters, is_lifecycle_constructor_call, method_struct,
     supplied_parameter_arguments,
@@ -541,8 +541,7 @@ pub fn drop_receiver_arguments(
     let mut erased = false;
     for (param, argument) in declared.params().iter().zip(&mut arguments) {
         if !param.is_origin() && param.is_among(ids) && !is_removed(ctx, argument) {
-            let ty = InferType::get(ctx).into();
-            *argument = PayloadTyArg::Val(constant(ctx, ty, PayloadValue::RemovedArg));
+            *argument = param.removed_argument(ctx);
             erased = true;
         }
     }
@@ -916,6 +915,11 @@ impl Reader<'_, '_, '_> {
         }
     }
 
+    /// Read the bodies the type of the constant `key` names, and no binder.
+    fn type_of(&self, key: ParamKey) -> std::result::Result<(), ParamError> {
+        (self.census).ty(Reading::Erased, key.ty(self.census.structs.context()))
+    }
+
     /// Read `arguments`, each as `reading` says of its position.
     fn arguments(
         &self,
@@ -1087,6 +1091,7 @@ impl ParameterReplacer for Reader<'_, '_, '_> {
             Some(PayloadValue::FuncSymbol { symbol, arguments }) => {
                 self.census.refer(symbol)?;
                 self.arguments(arguments, |_| self.reading)?;
+                self.type_of(key)?;
                 return Ok(Some(key));
             }
             // The type of a struct's constant is no more read than the type of the
@@ -1095,10 +1100,16 @@ impl ParameterReplacer for Reader<'_, '_, '_> {
                 && let Some(symbol) = held.symbol(walk.context()) =>
             {
                 self.census.refer(&symbol)?;
-                self.census.walk(Reading::Erased, |walk| {
-                    walk.ty(key.ty(walk.context())).map(drop)
-                })?;
+                self.type_of(key)?;
                 for part in key.parts(walk.context()) {
+                    walk.constant(part)?;
+                }
+                return Ok(Some(key));
+            }
+            // Nor is a pointer's, a stored reference's, or a removed argument's.
+            Some(value) if value.is_typed_apart() => {
+                self.type_of(key)?;
+                for part in key.below(walk.context()) {
                     walk.constant(part)?;
                 }
                 return Ok(Some(key));

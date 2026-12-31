@@ -121,7 +121,7 @@ reduce_or(mask)
 Int pop.variadic_to_array vs
   closed: #pop.array<1, 2> : !pop.array<2, Int>
 n
-  closed: 1 : _
+  closed: 1 : ref[ImmStaticOrigin] Int
   open: j : ref[ImmStaticOrigin] Int
 ?unknown0
 ?
@@ -159,8 +159,8 @@ Copyable & Movable
 __gen[x: Int] 2 * x
 __gen[y: Int] y
 twice[Int, n, {ImmStaticOrigin}]
-  closed: twice[Int, 1, {ImmStaticOrigin}] : _
-  open: twice[Int, j, {ImmStaticOrigin}] : _
+  closed: twice[Int, 1, {ImmStaticOrigin}] : def() thin -> Int
+  open: twice[Int, j, {ImmStaticOrigin}] : def() thin -> Int
 _REMOVED_ARG
 T
   bound: Int

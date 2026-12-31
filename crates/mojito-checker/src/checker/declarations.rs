@@ -9,7 +9,7 @@ use super::*;
 use mojito_ast::ast::DeclaredParam as SpelledParam;
 use mojito_ast::call::SpreadBinding;
 use mojito_ast::lang_items::LangItem;
-use mojito_dialect::kgen::declared_params::{holds_place, is_open, is_spread};
+use mojito_dialect::kgen::declared_params::{is_open, is_spread};
 use mojito_dialect::kgen::param::attrs::{ParamListConcatAttr, UnknownAttr};
 use mojito_dialect::kgen::param::boolean::{cond, read_binder, truth};
 use mojito_dialect::kgen::param::conversion::constant_as;
@@ -19,7 +19,7 @@ use mojito_dialect::kgen::param::operator::get_typed;
 use mojito_dialect::kgen::param::param_op::ParamOp;
 use mojito_dialect::kgen::param::type_attrs::BindParamsAttr;
 use mojito_dialect::kgen::param::type_value::resolve;
-use mojito_dialect::kgen::param::value::{constant, nested, spelled_constant};
+use mojito_dialect::kgen::param::value::{constant, is_symbolic, nested, spelled_constant};
 use mojito_dialect::kgen::param::{ParamKey, PayloadBinder, PayloadSlot, list, order};
 use mojito_dialect::kgen::parameter_evaluator::{ParameterEvaluator, parameter_references};
 use mojito_dialect::kgen::pog::{
@@ -5253,10 +5253,10 @@ impl Checker<'_> {
                 self.unify(pat, act, &mut subst)?;
             }
         }
-        self.solve_binders_from_values(params, &mut subst, |index, declared| {
+        self.solve_binders_from_values(params, &mut subst, |index| {
             value_solutions
                 .get(&params.params()[index].param_id())
-                .and_then(|value| self.argument_value_ty(value, declared))
+                .and_then(|value| self.argument_value_ty(value))
         })?;
         unify_through_callable_bounds(self, params, &mut subst)?;
         let mut inferred_packs: HashMap<String, Vec<TypeHandle>> = HashMap::new();
@@ -5597,7 +5597,7 @@ impl Checker<'_> {
         &self,
         params: &DeclaredParams<'_>,
         subst: &mut SolvedTypes,
-        value_ty: impl Fn(usize, AstType) -> Option<AstType>,
+        value_ty: impl Fn(usize) -> Option<AstType>,
     ) -> Result<(), TypeError> {
         for (index, param) in params.params().iter().enumerate() {
             let Some(ty) = (param.element_type(self.ctx))
@@ -5614,12 +5614,12 @@ impl Checker<'_> {
             if open.is_empty() {
                 continue;
             }
-            let Some(actual) = value_ty(index, ty).or_else(|| {
+            let Some(actual) = value_ty(index).or_else(|| {
                 let PogDefault::Value(default) = &param.pog.default else {
                     return None;
                 };
                 let value = (ParameterEvaluator::new().evaluated_param(self.ctx, *default)).ok()?;
-                self.constant_value_ty(value, ty)
+                self.constant_value_ty(value)
             }) else {
                 continue;
             };
@@ -5670,7 +5670,7 @@ impl Checker<'_> {
         &self,
         params: &DeclaredParams<'_>,
         open: impl Fn(usize) -> bool,
-        value_ty: impl Fn(usize, AstType) -> Option<AstType>,
+        value_ty: impl Fn(usize) -> Option<AstType>,
     ) -> Result<SolvedValues, TypeError> {
         let mut solutions = SolvedValues::default();
         let plain = |param: &DeclaredParam<'_>| param.is_value() && !param.is_variadic();
@@ -5700,7 +5700,7 @@ impl Checker<'_> {
             if solutions.get(&binder.param_id()).is_some() {
                 continue;
             }
-            let Some(actual) = value_ty(index, declared) else {
+            let Some(actual) = value_ty(index) else {
                 continue;
             };
             let solved = (actual.param_list_element(ctx))
@@ -5759,7 +5759,7 @@ impl Checker<'_> {
             let Some(expected) = self.bound_generator_type(params, bound, declared) else {
                 continue;
             };
-            let Some(actual) = self.bound_value_ty(&bound[index], declared) else {
+            let Some(actual) = self.bound_value_ty(&bound[index]) else {
                 continue;
             };
             let (Some(expected), Some(actual)) =
@@ -5834,14 +5834,9 @@ impl Checker<'_> {
         evaluator.rebound_type(ctx, declared.0).ok().map(AstType)
     }
 
-    /// The type of the value the first bracket argument bound to a
-    /// parameter declared `declared` spells: a forwarded value pack's element
-    /// type, else the value as [`Self::resolve_param_arg`] types it.
-    fn bound_value_ty(
-        &self,
-        arguments: &[(usize, &mojito_ast::ast::ParamArg)],
-        declared: AstType,
-    ) -> Option<AstType> {
+    /// The type of the value the first bracket argument spells: a forwarded
+    /// value pack's element type, else the value's own.
+    fn bound_value_ty(&self, arguments: &[(usize, &mojito_ast::ast::ParamArg)]) -> Option<AstType> {
         let (_, argument) = arguments.first()?;
         if let Some(spread) = self.parameter_list_spread(argument) {
             return spread.ok().map(|(element, _)| element);
@@ -5851,7 +5846,7 @@ impl Checker<'_> {
                 .map(|list| list.0)
                 .filter(|element| holds_value(self.ctx, *element))
                 .map(AstType),
-            None => self.param_arg_value_ty(argument, declared),
+            None => self.param_arg_value_ty(argument),
         }
     }
 
@@ -5866,32 +5861,25 @@ impl Checker<'_> {
     ) {
         for (param, arguments) in params.params().iter().zip(bound) {
             if let Some(declared) = param.element_type(self.ctx).map(AstType)
-                && let Some(actual) = self.bound_value_ty(arguments, declared)
+                && let Some(actual) = self.bound_value_ty(arguments)
             {
                 solve_value_args(self.ctx, declared, actual, solutions);
             }
         }
     }
 
-    /// The type of the compile-time value a bracket argument spells, typed as
-    /// [`Self::resolve_param_arg`] types it against `declared`.
-    fn param_arg_value_ty(
-        &self,
-        argument: &mojito_ast::ast::ParamArg,
-        declared: AstType,
-    ) -> Option<AstType> {
+    /// The type of the compile-time value a bracket argument spells.
+    fn param_arg_value_ty(&self, argument: &mojito_ast::ast::ParamArg) -> Option<AstType> {
         match argument {
             mojito_ast::ast::ParamArg::Value(expr) => self
                 .member_value_type(expr)
                 .or_else(|| {
                     self.fold_ct_expr(expr)
                         .ok()
-                        .and_then(|value| self.param_expr_ty(value, declared))
+                        .and_then(|value| self.param_expr_ty(value))
                 })
                 .or_else(|| self.infer(expr).ok()),
-            mojito_ast::ast::ParamArg::Named { value, .. } => {
-                self.param_arg_value_ty(value, declared)
-            }
+            mojito_ast::ast::ParamArg::Named { value, .. } => self.param_arg_value_ty(value),
         }
     }
 
@@ -7122,7 +7110,7 @@ impl Checker<'_> {
                     symbol: symbol.clone(),
                     arguments: arguments.clone(),
                 };
-                let value = PayloadTyArg::Val(nested(ctx, symbol).ok()?);
+                let value = PayloadTyArg::Val(constant(ctx, ty, symbol));
                 (binds_every_read(ctx, params, &value, bound))
                     .then(|| rebound(value.as_key()?))
                     .flatten()
@@ -7155,7 +7143,7 @@ impl Checker<'_> {
                         }
                         let operand = |value: ParamKey| match value.value(ctx) {
                             Some(PayloadValue::FuncSymbol { symbol, arguments })
-                                if holds_place(ctx, value) =>
+                                if is_symbolic(ctx, value, false) =>
                             {
                                 self.open_specialization(symbol, arguments)
                             }
@@ -7313,13 +7301,13 @@ impl Checker<'_> {
             }
         }
         unify_through_callable_bounds(self, params, &mut subst)?;
-        self.solve_binders_from_values(params, &mut subst, |index, declared| {
-            self.bound_value_ty(&bound[index], declared)
+        self.solve_binders_from_values(params, &mut subst, |index| {
+            self.bound_value_ty(&bound[index])
         })?;
         let mut trait_solutions = self.solve_trait_binders_from_lists(
             params,
             |index| bound[index].is_empty() && !open(index),
-            |index, declared| self.bound_value_ty(&bound[index], declared),
+            |index| self.bound_value_ty(&bound[index]),
         )?;
         self.solve_trait_binders_from_generators(
             params,

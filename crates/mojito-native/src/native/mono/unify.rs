@@ -10,9 +10,9 @@ use mojito_dialect::kgen::declared_params::{
     DeclaredParam, DeclaredParams, is_removed, type_arguments,
 };
 use mojito_dialect::kgen::param::attrs::ParamListAttr;
-use mojito_dialect::kgen::param::conversion::bool_at;
+use mojito_dialect::kgen::param::conversion::{bool_at, materialized};
 use mojito_dialect::kgen::param::domain::int_literal_slot;
-use mojito_dialect::kgen::param::list::{elements, known_types, type_list};
+use mojito_dialect::kgen::param::list::{elements, known_types, list_at, type_list};
 use mojito_dialect::kgen::param::type_value::as_type;
 use mojito_dialect::kgen::param::value::{LiteralValue, ScalarValue};
 use mojito_dialect::kgen::parameter_replacer::is_pack_value;
@@ -23,7 +23,6 @@ use mojito_dialect::kgen::types::{GeneratorType, TypeType};
 use mojito_dialect::kgen::utils::is_elaborated_parametric;
 use mojito_dialect::lit::application::application;
 use mojito_dialect::mangling::instance_symbol;
-use mojito_dialect::mojito::InferType;
 use std::cell::Ref;
 
 /// The arguments `bindings` give each of `params`, parameters of `target`.
@@ -52,7 +51,7 @@ pub(super) fn owner_solution(
     target: &str,
 ) -> Result<PayloadTyArg, MonoError> {
     if param.is_mutability && !bindings.values.contains_key(&param.reference()) {
-        return Ok(removed_argument(ctx));
+        return Ok(param.removed_argument(ctx));
     }
     bound_solution(ctx, param, bindings, target)
 }
@@ -74,7 +73,7 @@ pub(super) fn bound_solution(
         DeclExtra::Value { .. } => bindings
             .values
             .get(&param.reference())
-            .map(|value| declared_value(ctx, param, *value))
+            .map(|value| declared_value(ctx, param, *value, bindings))
             .or_else(|| param.pack_value(ctx))
             .map(PayloadTyArg::Val),
         DeclExtra::Origin { .. } => None,
@@ -155,7 +154,8 @@ pub(super) fn apply_defaults(
                 bindings.values.insert(binder, bound);
             }
             PogDefault::Callable(default) if !bindings.values.contains_key(&binder) => {
-                if let Some(callable) = resolve_callable_default(ctx, *default, bindings)? {
+                let ty = close_type(ctx, param.input, bindings)?;
+                if let Some(callable) = resolve_callable_default(ctx, (*default, ty), bindings)? {
                     bindings.values.insert(binder, callable);
                 }
             }
@@ -290,7 +290,7 @@ pub(super) fn bind_ty_args(
                 bind_type(ctx, &param.reference(), *ty, bindings)?;
             }
             (DeclExtra::Value { .. }, PayloadTyArg::Val(value)) => {
-                let value = declared_value(ctx, param, *value);
+                let value = declared_value(ctx, param, *value, bindings);
                 bind_value(ctx, &param.reference(), value, bindings)?;
             }
             (_, PayloadTyArg::Origin(_)) => {}
@@ -366,15 +366,32 @@ pub(super) fn bind_type(
     Ok(())
 }
 
-/// `value` at the type the value parameter `param` declares: a `Bool` bound to
-/// a raw `!kgen.scalar<bool>` parameter (a `ref` argument's `x_is_mut`) is its
-/// storage ([`bool_at`]), so every call keys the instance alike.
+/// `value` at the type the value parameter `param` declares under `bindings`,
+/// so every call keys the instance alike.
+///
+/// A `Bool` bound to a raw `!kgen.scalar<bool>` parameter (a `ref` argument's
+/// `x_is_mut`) is its storage ([`bool_at`]). A function's symbol, a list, and
+/// a struct are of the type the parameter declares, whatever type their
+/// caller gave them.
 pub(super) fn declared_value(
     ctx: &Context,
     param: &DeclaredParam<'_>,
     value: ParamKey,
+    bindings: &Bindings,
 ) -> ParamKey {
-    bool_at(ctx, value, param.value_type(ctx)).unwrap_or(value)
+    let is_list = value.as_list(ctx).is_some();
+    let is_function = matches!(value.value(ctx), Some(PayloadValue::FuncSymbol { .. }));
+    if !is_list && !is_function && value.as_struct(ctx).is_none() {
+        return bool_at(ctx, value, param.value_type(ctx)).unwrap_or(value);
+    }
+    let Ok(ty) = close_type(ctx, param.input, bindings) else {
+        return value;
+    };
+    if is_list {
+        list_at(ctx, value, ty)
+    } else {
+        materialized(ctx, value, ty).map_or(value, |held| held.retyped(ctx, ty))
+    }
 }
 
 /// Bind the value binder `binder` to `value`, unless `bindings` already bind
@@ -407,13 +424,6 @@ pub(super) fn bind_value(
 /// The elements of the runtime pack `ty`; `None` for any other type.
 pub(super) fn pack_elements(ctx: &Context, ty: TypeHandle) -> Option<Vec<TypeHandle>> {
     dyn_cast::<RuntimePackType>(ctx, ty).map(|pack| pack.0.clone())
-}
-
-/// The argument of a parameter the instance's identity does not hold,
-/// upstream's `_REMOVED_ARG`.
-pub(super) fn removed_argument(ctx: &Context) -> PayloadTyArg {
-    let placeholder = ParamKey::constant(ctx, InferType::get(ctx).into(), PayloadValue::RemovedArg);
-    PayloadTyArg::Val(placeholder)
 }
 
 /// Bind each origin's `mut=` parameter of `params`, a struct's whole declared
@@ -467,10 +477,11 @@ fn unresolved(param: &DeclaredParam<'_>, target: &str) -> MonoError {
 
 /// The callable a callable parameter's default names under `bindings`: a
 /// function symbol, an earlier callable parameter's binding, or the arm a
-/// compile-time condition selects. `None` leaves the slot unresolved.
+/// compile-time condition selects, of the parameter's type `ty`. `None` leaves
+/// the slot unresolved.
 fn resolve_callable_default(
     ctx: &Context,
-    default: CallableDefaultKey,
+    (default, ty): (CallableDefaultKey, TypeHandle),
     bindings: &Bindings,
 ) -> Result<Option<ParamKey>, MonoError> {
     match default.get(ctx) {
@@ -483,8 +494,7 @@ fn resolve_callable_default(
                 .collect::<Result<_, _>>()?;
             let symbol = symbol.clone();
             let named = PayloadValue::FuncSymbol { symbol, arguments };
-            let named = nested(ctx, named).ok();
-            Ok(named.and_then(|named| elaborated_constant(ctx, named)))
+            Ok(elaborated_constant(ctx, ParamKey::constant(ctx, ty, named)))
         }
         CallableDefaultPayload::Parameter(parameter) => Ok(parameter
             .reference()
@@ -495,8 +505,12 @@ fn resolve_callable_default(
             then_value,
             else_value,
         } => match evaluator::evaluate(ctx, *condition, bindings)?.as_scalar(ctx) {
-            Some(ScalarValue::Bool(true)) => resolve_callable_default(ctx, *then_value, bindings),
-            Some(ScalarValue::Bool(false)) => resolve_callable_default(ctx, *else_value, bindings),
+            Some(ScalarValue::Bool(true)) => {
+                resolve_callable_default(ctx, (*then_value, ty), bindings)
+            }
+            Some(ScalarValue::Bool(false)) => {
+                resolve_callable_default(ctx, (*else_value, ty), bindings)
+            }
             _ => Ok(None),
         },
     }

@@ -5939,23 +5939,6 @@ Within the track, an entry Mojito runs to a wrong result, or accepts where the p
   - Depends on nothing.
   - Model: Opus, Planned.
 
-- [ ] **R2143 A struct's generic callable parameter applied in its methods
-  is not constant at elaboration**
-
-  `var g = Self.f[3]` in a static method of `struct S[f: def[n: Int]()
-  thin -> Int]` stops elaboration with "unsupported monomorphizing
-  receiver for `S.get`: solution for `f` is not constant", where the pin
-  prints `6` for `S[twice].get()`.
-  - The check binds the bracket as a `#kgen.bind_params` over the
-    struct's binder, as `f[4]` over a function's binder.
-  - The static's instance does not carry the struct instance's callable
-    binding, so the elaborator cannot fold the application.
-  - Probe: the program above over `def twice[n: Int]() -> Int: return n
-    * 2`.
-  - Found while landing R2111 (2026-11-12).
-  - Depends on nothing.
-  - Model: Opus, Not Planned.
-
 - [ ] **R2155 A nested `def` reading a capture-free sibling `def` as a
   value takes it for a captured local**
 
@@ -5973,28 +5956,6 @@ Within the track, an entry Mojito runs to a wrong result, or accepts where the p
     inner[7]` over `def inner[m: Int](y: Int) -> Int`) fails the same
     way, where the pin prints `9`; the call `inner[7](y)` already runs.
   - Found while landing R71 (2026-11-12).
-  - Depends on nothing.
-  - Model: Opus, Not Planned.
-
-- [ ] **R2086 A struct's callable default naming a function fails at the
-  struct's declaration**
-
-  `struct S[f: def() thin -> Int = seven]` stops with "'seven' has type
-  undefined and is not callable", where the pin keys `S()` as `S[seven]`.
-  - Cause: `check_struct_shell` (`checker/traits.rs`) classifies a
-    struct's parameters before function signatures are in scope, and
-    `deferred_defaults` defers a call or an alias default but not a
-    callable default naming a function, so `compile_callable_default`
-    finds no function.
-  - A `def`'s callable default naming the same function runs.
-  - Probe: `take(S(1))` over `def take(s: S[seven, seven])` and
-    `struct S[f: def() thin -> Int = seven, g: def() thin -> Int = f]`;
-    the pin prints `1`. Once the default resolves,
-    `omitted_callable_value` (`checker/declarations.rs`) already keys it
-    by the symbol.
-  - Probe: `S[4].go()` over `struct S[k: Int, f: def() thin -> Int =
-    twice[k]]` returning `Self.f()` fails the same way; once it resolves,
-    `omitted_callable_value` records `twice[4]`, as for a `def`.
   - Depends on nothing.
   - Model: Opus, Not Planned.
 
@@ -7928,27 +7889,6 @@ Within the track, an entry Mojito runs to a wrong result, or accepts where the p
   - Found while landing R1704 (2026-11-12).
   - Depends on nothing.
   - Model: Opus, Planned.
-
-- [ ] **R2152 A function symbol over a binder is no parameter expression**
-
-  `comptime h = twice[m]` inside `def k[m: Int]()`, then `h()`, reports
-  "'twice[m]' is not a compile-time constant here", where the pin prints
-  `6` for `k[3]()`.
-  - `value::constant` (`mojito-dialect/src/kgen/param/value.rs`) rejects a
-    `PayloadValue::FuncSymbol` whose arguments are still symbolic, and no
-    `PayloadNode` spells `#kgen.func.symbol<@twice<m>>` over a binder.
-  - `Checker::function_specialization_symbol` forms the reference; the
-    elaborator already names a dependent symbol's instance
-    (`substitute_func_ref`).
-  - Probe: `var h = twice[m]` then `h()` runs; only the `comptime`
-    binding fails.
-  - A value argument holds such a symbol as a constant node until then
-    (`value::hole`, R2768), which this entry replaces with
-    the symbol's own node.
-  - Found while landing R452 (2026-11-12).
-  - Depends on R2768 (a symbolic symbol becomes a parameter-expression
-    argument).
-  - Model: Opus, Not Planned.
 
 - [ ] **R3851 A local `comptime` bound to a module constant that is a
   function cannot be called at run time**
@@ -12634,6 +12574,9 @@ deliberately not on this list; they are in [`docs/non-goals.md`](non-goals.md).
     (`crates/mojito-dialect/src/lit/attrs.rs`), so the class is there.
   - Count the sites first: each reader of a scalar, and each retyping between a
     scalar and its storage, is one.
+  - Probe: a frozen pointer is one constant typed as the library's `Pointer`, where
+    upstream's is a `#lit.struct` around a constant of type `!kgen.pointer<T>`
+    (`ParamNodeAttr`'s verifier takes either type).
   - Done when `SIMDAttr`'s verifier takes `!kgen.simd` alone and no program's output
     changes.
   - Found while landing R3794 (2026-12-31).
@@ -16219,32 +16162,6 @@ follow-ups the landed producer stages filed come last.
     `mojito.struct_decl`'s `declared`, where upstream's `constraint` is
     one `#kgen.constraint` and its `!lit.trait` one constraint per
     symbol.
-  - Depends on nothing.
-  - Model: Opus, Not Planned.
-
-- [ ] **R3073 A frozen pointer, a stored reference, a function symbol, and
-  a removed argument do not carry their types**
-
-  Upstream types each of these constants, but `PayloadValue::Pointer`,
-  `StoreToMem`, `FuncSymbol`, and `RemovedArg` hold no type, so
-  `value::type_of` types their constant attribute by the gap type
-  `mojito.infer` (`crates/mojito-dialect/src/mojito.rs`).
-  - Probe: a frozen pointer is upstream's `!kgen.pointer<T>`, but the
-    pointer keeps its memory and offset, not its element type.
-  - Probe: `#interp.store_to_mem<value>` is a `!lit.ref<T, …>`, but
-    `StoreToMem` keeps only the referent's value.
-  - Probe: `#kgen.func.symbol<@f>` is typed by `f`'s function type
-    (`param_list<(!kgen.pointer<i8>) -> ()> = <[@impl]>` in the pin's
-    `elaborate.mlir`), but `PayloadValue::FuncSymbol` keeps no signature.
-  - Probe: `_REMOVED_ARG` is typed by the slot it stands in, but
-    `RemovedArg` stands in value and type slots alike.
-  - Probe: `var g = f[Int]` then `g(1)`, in a function over `f: def[T:
-    AnyType](T) thin -> None`, stops with "stays open in the instance",
-    where the pin runs it. The function bound to `f` has no generator type
-    for the bracket to bind. `comptime g = f[Int]` stops alike, and
-    `f[Int](1)` runs.
-  - Probe: a pointer, stored reference, or function symbol that an aggregate
-    holds is a constant of its own, typed `mojito.infer` too.
   - Depends on nothing.
   - Model: Opus, Not Planned.
 

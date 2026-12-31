@@ -38,6 +38,7 @@ use crate::kgen::param_list::Parameter;
 use crate::kgen::types::{
     DTypeType, SimdDtypeSlot, SimdType, SimdWidthSlot, StringType, TargetType, TypeType,
 };
+use crate::lit::application::static_pointer;
 use crate::lit::application::{simd, vector};
 use crate::lit::attrs::PayloadField;
 use crate::mlir::{CmpPredicate, SimdReduction};
@@ -735,18 +736,23 @@ fn byte(ctx: &Context, value: u8) -> ParamKey {
     lanes(ctx, Dtype::UInt8, &[CtLane::Int(value.into())])
 }
 
-fn pointer(cells: Vec<PayloadCell>, offset: i64) -> PayloadValue {
-    PayloadValue::Pointer {
+fn pointer(ctx: &Context, cells: Vec<PayloadCell>, offset: i64) -> ParamKey {
+    let address = PayloadValue::Pointer {
         memory: PayloadMemory::Slots(cells),
         offset,
-    }
+    };
+    ParamKey::constant(
+        ctx,
+        static_pointer(ctx, simd(ctx, Dtype::UInt8, 1)),
+        address,
+    )
 }
 
 /// A view of `length` of the `bytes`, from `offset`.
 fn view(ctx: &Context, bytes: &[u8], offset: i64, length: i64) -> ParamKey {
     let cells = (bytes.iter()).map(|it| PayloadCell::Written(byte(ctx, *it)));
     let fields = vec![
-        ("_data", held(ctx, pointer(cells.collect(), offset))),
+        ("_data", pointer(ctx, cells.collect(), offset)),
         ("_len", int(ctx, length)),
     ];
     frozen(ctx, "View", fields)
@@ -757,7 +763,7 @@ fn frozen_list(ctx: &Context, cells: Vec<PayloadCell>, length: i64) -> ParamKey 
     let thin = frozen(
         ctx,
         "ThinAllocation",
-        vec![("_ptr", held(ctx, pointer(cells, 0)))],
+        vec![("_ptr", pointer(ctx, cells, 0))],
     );
     let storage = frozen(ctx, "Allocation", vec![("_alloc", thin)]);
     let fields = vec![("_storage", storage), ("_len", int(ctx, length))];
@@ -854,7 +860,7 @@ fn strings_dtypes_targets_and_memory() {
     for operand in [n, int(ctx, 5), dtype] {
         table.class(("store_to_mem", StoreToMemAttr::get), operand);
     }
-    let kept = held(ctx, PayloadValue::StoreToMem(int(ctx, 5)));
+    let kept = StoreToMemAttr::get(ctx, int(ctx, 5)).expect("a reference");
     for operand in [reference, stored, kept, n] {
         table.operator(ParamOp::LoadFromMem, &[operand]);
         let what = format!("referent({})", source(ctx, operand));

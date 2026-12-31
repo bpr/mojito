@@ -33,7 +33,7 @@
 #
 # Lifting a mask moves a row to another family rather than closing it: the pin
 # reports one complaint at a time.
-# swept-count	1671
+# swept-count	1672
 assets/type_error/address_space_unknown_leading_dot.mojo	compile-reject	agree	error: function instantiation failed
 assets/type_error/address_space_unknown_name.mojo	compile-reject	agree	error: function instantiation failed
 assets/type_error/array_literal_constructor_length_mismatch.mojo	compile-reject	agree	error: no matching function in initialization
@@ -101,6 +101,7 @@ assets/type_error/literal_comparison_swapped.mojo	compile-reject	agree	error: in
 assets/type_error/local_comptime_param_list_annotation_mismatch.mojo	compile-reject	agree	error: can not convert 'KGENParamList[AnyType]' to 'KGENParamList[Copyable]'
 assets/type_error/local_comptime_param_list_call_element_mismatch.mojo	compile-reject	agree	error: 'TypeList' parameter 'values' has 'KGENParamList[Copyable]' type, but value has type 'KGENParamList[AnyType]'
 assets/type_error/local_comptime_read_outside_its_body.mojo	compile-reject	agree	error: use of unknown declaration 'N'
+assets/type_error/local_function_constant_argument_type.mojo	compile-reject	agree	error: invalid call to 'app': 'app' parameter 'f' has 'def(Int) thin -> Int' type, but value has type 'def two(x: Int, y: Int) thin -> Int'
 assets/type_error/match_enum_case_missing_payload.mojo	compile-reject	agree	error: enum case 'some' requires a payload pattern inside the parentheses
 assets/type_error/match_enum_case_two_payloads.mojo	compile-reject	agree	error: expected 1 subpattern for enum case 'some', found 2
 assets/type_error/match_optional_none_payload_pattern.mojo	compile-reject	agree	error: enum case 'none' has no associated value

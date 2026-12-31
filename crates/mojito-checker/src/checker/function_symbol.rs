@@ -1,9 +1,9 @@
 //! A function read as a compile-time value.
 
+use mojito_checked::ast_type::AstType;
 use mojito_dialect::kgen::param::ParamKey;
 use mojito_dialect::kgen::param::order::same_argument;
 use mojito_dialect::kgen::param::value::{PayloadValue, constant};
-use mojito_dialect::mojito::InferType;
 use mojito_dialect::types::PayloadTyArg;
 use pliron::context::Context;
 
@@ -36,13 +36,13 @@ impl FunctionSymbol {
         }
     }
 
-    /// This symbol as a constant, which types it by no signature.
-    pub(super) fn constant(self, ctx: &Context) -> ParamKey {
+    /// This symbol as a constant of the function type `ty`.
+    pub(super) fn constant(self, ctx: &Context, ty: AstType) -> ParamKey {
         let value = PayloadValue::FuncSymbol {
             symbol: self.symbol,
             arguments: self.arguments,
         };
-        constant(ctx, InferType::get(ctx).into(), value)
+        constant(ctx, ty.0, value)
     }
 
     /// Whether this names the function itself, at no argument.

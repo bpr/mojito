@@ -602,6 +602,7 @@ assets/ok/function_bracket_fixed_mutability_binder.mojo	main	exe-differential	sa
 assets/ok/function_bracket_ref_field_owner_origin.mojo	main	exe-differential	sanitized
 assets/ok/function_bracket_unbound_origin_inferred.mojo	main	exe-differential	sanitized
 assets/ok/function_bracket_unbound_origin_marker.mojo	main	exe-differential	sanitized
+assets/ok/function_symbol_types.mojo	main	exe-differential	sanitized
 assets/ok/function_type_trait_composition.mojo	main	exe-differential	sanitized
 assets/ok/function_type_where_bound.mojo	main	exe-differential	sanitized
 assets/ok/function_type_where_unconstrained_actual.mojo	main	exe-differential	sanitized

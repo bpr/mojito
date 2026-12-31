@@ -33,7 +33,7 @@ use mojito_ast::lang_items::LangItem;
 use crate::conformance::{TrivialLifecycle, trivial_predicate_spelling};
 use crate::display::{PackList, PrinterContext, print_node, write_pack_elements, write_reduction};
 use crate::kgen::attr_interfaces::{ParameterAttr, SubElementReplacer, replace_type};
-use crate::kgen::param::domain::{is_type, is_type_list, spelled};
+use crate::kgen::param::domain::{is_function, is_type, is_type_list, spelled};
 use crate::kgen::param::error::ParamError;
 use crate::kgen::param::order::{self, Term, form, number, param, predicate};
 use crate::kgen::param::type_attrs::{REFLECTION_RANK, write_reflection};
@@ -45,7 +45,10 @@ use crate::kgen::param::{
     spelled_param,
 };
 use crate::kgen::types::StringType;
+use crate::mojito::InferType;
 use crate::named_types;
+use crate::pop::memory::address_element;
+use crate::types::isa;
 
 /// `mojito.param`: an expression whose kind is a [`PayloadNode`] variant.
 #[pliron_attr(name = "mojito.param", format = "$0")]
@@ -66,7 +69,8 @@ impl ParamNodeAttr {
     }
 }
 
-/// Each value an aggregate, a variant, or frozen memory holds is a constant.
+/// Each value an aggregate, a variant, or frozen memory holds is a constant, and a
+/// value [typed apart](PayloadValue::is_typed_apart) has a type of its kind.
 ///
 /// Upstream's aggregates hold any typed attribute, and one of them asks its own
 /// whether it is closed. A constant here is closed whatever it holds.
@@ -79,7 +83,24 @@ impl Verify for ParamNodeAttr {
                 spelled_param(ctx, open)
             );
         }
-        Ok(())
+        let ty = self.0.get(ctx).ty;
+        let (kind, holds) = match value {
+            PayloadValue::Pointer { .. } => ("a pointer", address_element(ctx, ty).is_some()),
+            PayloadValue::StoreToMem(_) => ("a reference", address_element(ctx, ty).is_some()),
+            PayloadValue::FuncSymbol { .. } => ("a function", is_function(ctx, ty)),
+            PayloadValue::RemovedArg => ("a parameter", !isa::<InferType>(ctx, ty)),
+            PayloadValue::Type(_) | PayloadValue::Trait(_) | PayloadValue::Generator { .. } => {
+                return Ok(());
+            }
+        };
+        if holds {
+            return Ok(());
+        }
+        input_err_noloc!(
+            "the constant `{}` has type `{}`, not {kind}'s",
+            spelled_param(ctx, ParamKey::new(ctx, *self)),
+            spelled(ctx, ty)
+        )
     }
 }
 

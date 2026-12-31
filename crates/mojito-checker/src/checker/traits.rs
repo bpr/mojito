@@ -32,8 +32,8 @@ use mojito_dialect::kgen::param::value::{is_symbolic, nested};
 use mojito_dialect::kgen::param::{PayloadBinder, order};
 use mojito_dialect::kgen::pog::DeclExtra;
 use mojito_dialect::kgen::types::{
-    DeferredType, FuncType, GeneratorType, NeverType, NoneType, ParamType, ParamTypeBody,
-    StringType, StructType as LiteralStructType, TargetType, VariantType,
+    DeferredType, GeneratorType, NeverType, NoneType, ParamType, ParamTypeBody, StringType,
+    StructType as LiteralStructType, TargetType, VariantType,
 };
 use mojito_dialect::kgen::utils::positional_elements;
 use mojito_dialect::lit::application::application;
@@ -2473,7 +2473,7 @@ impl Checker<'_> {
                     member: member.clone(),
                 }
             })?;
-            if !self.ct_member_satisfies(got.key(), req, self_ty, conformance_assumption) {
+            if !self.ct_member_satisfies(got.key(), req, conformance_assumption) {
                 return Err(TypeError::TraitComptimeMemberMismatch {
                     struct_name: name.to_string(),
                     trait_name: tr.to_string(),
@@ -2724,14 +2724,13 @@ impl Checker<'_> {
         &self,
         value: ParamKey,
         req: &CtMemberReq,
-        self_ty: AstType,
         conformance_assumption: Option<ConstraintKey>,
     ) -> bool {
         match req {
             // A literal witnesses the type it materializes as (`comptime
             // NAME = "a"` for `comptime NAME: String`).
             CtMemberReq::Value(expected) => {
-                let actual = self.param_expr_ty(value, self_ty);
+                let actual = self.param_expr_ty(value);
                 actual.is_some_and(|actual| {
                     actual.generator_converts(self.ctx, *expected)
                         || self.converts_by_origins(actual, *expected)
@@ -2885,44 +2884,24 @@ impl Checker<'_> {
     /// The value type of a folded compile-time expression: a constant's
     /// ([`Self::constant_value_ty`]), or a symbolic value's own, a type pack's
     /// raw list included.
-    pub(super) fn param_expr_ty(&self, value: ParamKey, self_ty: AstType) -> Option<AstType> {
+    pub(super) fn param_expr_ty(&self, value: ParamKey) -> Option<AstType> {
         if value.is_constant(self.ctx) {
-            return self.constant_value_ty(value, self_ty);
+            return self.constant_value_ty(value);
         }
         spellable_type(self.ctx, value.ty(self.ctx))
             .map(AstType)
             .or_else(|| self.type_pack_list_ty(value))
     }
 
-    /// The type of the constant `value`, its own but for a function symbol with
-    /// no signature, which the position's type `self_ty` tells.
-    pub(super) fn constant_value_ty(&self, value: ParamKey, self_ty: AstType) -> Option<AstType> {
+    /// The type of the constant `value`, its own. `None` for a type, and for an
+    /// argument an instance removed, which is no value.
+    pub(super) fn constant_value_ty(&self, value: ParamKey) -> Option<AstType> {
         let ctx = self.ctx;
-        let ty = AstType(value.ty(ctx));
-        let Some(held_value) = value.value(ctx) else {
-            return value.is_constant(ctx).then_some(ty);
-        };
-        match held_value {
-            PayloadValue::FuncSymbol { .. } if ty.isa::<FuncType>(ctx) => Some(ty),
-            // A symbol typed by no signature: a bare one has the type
-            // of the module function or static it names, so a slot's open
-            // binders solve from it (`[inc]` or `[S.triple]` at `f: def(var
-            // Int) thin -> R` binds `R`), and any other the callable type of
-            // the slot it binds.
-            PayloadValue::FuncSymbol { symbol, arguments } => arguments
-                .is_empty()
-                .then(|| self.function_symbol_signature(symbol))
-                .flatten()
-                .filter(|ty| ty.isa::<FuncType>(ctx))
-                .or_else(|| self_ty.callable(ctx).map(|_| self_ty)),
-            // A residual is typed by [`Self::param_expr_ty`].
-            PayloadValue::Pointer { .. }
-            | PayloadValue::StoreToMem(_)
-            | PayloadValue::Type(_)
-            | PayloadValue::RemovedArg => None,
-            // Any other says its type itself.
-            _ => Some(ty),
-        }
+        let valued = !matches!(
+            value.value(ctx),
+            Some(PayloadValue::Type(_) | PayloadValue::RemovedArg)
+        );
+        (value.is_constant(ctx) && valued).then(|| AstType(value.ty(ctx)))
     }
 
     /// Whether `ty` is proven to conform to trait `tr`, as upstream's

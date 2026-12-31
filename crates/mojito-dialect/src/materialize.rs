@@ -31,7 +31,7 @@ use crate::kgen::param::domain::{held_vector, is_bool_or_i1, is_function, is_str
 use crate::kgen::param::lane::CtLane;
 use crate::kgen::param::scalar::converted_lane;
 use crate::kgen::param::value::{
-    PayloadCell, PayloadMemory, PayloadValue, nested, nested_key, spelled_constant,
+    PayloadCell, PayloadMemory, PayloadValue, constant, nested_key, spelled_constant,
 };
 use crate::kgen::types::{DTypeType, PointerType, StringType, StructType, VariantType};
 use crate::layout::{LayoutCx, LayoutError, lane_layout};
@@ -224,11 +224,6 @@ impl Image {
         ty: TypeHandle,
         offset: u64,
     ) -> Result<(), MaterializeError> {
-        let referenced = || {
-            elements
-                .iter()
-                .map(|element| held(ctx, PayloadValue::StoreToMem(*element)))
-        };
         let types = dyn_cast::<StructType>(ctx, ty)
             .map(|held| held.0.clone())
             .or_else(|| Some(dyn_cast::<RuntimePackType>(ctx, ty)?.0.clone()));
@@ -239,13 +234,15 @@ impl Image {
         // a `*args: *Ts` collector: each element in fresh compile-time memory,
         // and the pack its addresses.
         if let Some(pack) = dyn_cast::<RefPackType>(ctx, ty) {
-            let references = referenced().collect::<Result<Vec<_>, _>>()?;
             let pointers: Vec<TypeHandle> = pack
                 .elements
                 .iter()
                 .map(|element| {
                     PointerType::get(ctx, *element, PayloadAddressSpace::Known(0)).into()
                 })
+                .collect();
+            let references: Vec<_> = (elements.iter().zip(&pointers))
+                .map(|(element, ty)| constant(ctx, *ty, PayloadValue::StoreToMem(*element)))
                 .collect();
             return self.write_fields(ctx, cx, &references, &pointers, offset);
         }
@@ -262,23 +259,22 @@ impl Image {
                 let tuple = StructAttr::get(ctx, elements.to_vec());
                 return Err(no_image(ctx, tuple, ty));
             };
-            let cells = referenced()
-                .map(|reference| reference.map(PayloadCell::Written))
-                .collect::<Result<_, _>>()?;
-            let addresses = PayloadValue::Pointer {
-                memory: PayloadMemory::Slots(cells),
-                offset: 0,
-            };
-            let addresses = held(ctx, addresses)?;
             let length = ParamKey::int(ctx, elements.len() as i64);
             let values: Vec<ParamKey> = fields
                 .iter()
                 .map(|field| {
-                    if address_element(ctx, *field).is_some() {
-                        addresses
-                    } else {
-                        length
-                    }
+                    let Some(address) = address_element(ctx, *field) else {
+                        return length;
+                    };
+                    let reference = |element: &ParamKey| {
+                        constant(ctx, address, PayloadValue::StoreToMem(*element))
+                    };
+                    let cells = elements.iter().map(reference).map(PayloadCell::Written);
+                    let addresses = PayloadValue::Pointer {
+                        memory: PayloadMemory::Slots(cells.collect()),
+                        offset: 0,
+                    };
+                    constant(ctx, *field, addresses)
                 })
                 .collect();
             return self.write_fields(ctx, cx, &values, &fields, offset);
@@ -584,11 +580,6 @@ fn frozen_bytes(ctx: &Context, slots: &[PayloadCell]) -> Option<Vec<u8>> {
             _ => None,
         })
         .collect()
-}
-
-/// The constant `value` as an aggregate holds it.
-fn held(ctx: &Context, value: PayloadValue) -> Result<ParamKey, MaterializeError> {
-    nested(ctx, value).map_err(|error| MaterializeError(error.to_string()))
 }
 
 /// The refusal of `key`, which an aggregate holds and is no constant.

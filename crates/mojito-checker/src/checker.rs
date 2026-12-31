@@ -1125,9 +1125,14 @@ impl<'c> Checker<'c> {
         PayloadTyArg::value(self.ctx, value)
     }
 
-    /// The function `symbol` as an argument of an application.
-    fn symbol_argument(&self, symbol: FunctionSymbol) -> Result<PayloadTyArg, TypeError> {
-        PayloadTyArg::constant(self.ctx, symbol.constant(self.ctx)).map_err(param_error)
+    /// The function `symbol`, of the function type `ty`, as an argument of an
+    /// application.
+    fn symbol_argument(
+        &self,
+        symbol: FunctionSymbol,
+        ty: AstType,
+    ) -> Result<PayloadTyArg, TypeError> {
+        PayloadTyArg::constant(self.ctx, symbol.constant(self.ctx, ty)).map_err(param_error)
     }
 
     /// The integer the closed compile-time value `value` is.

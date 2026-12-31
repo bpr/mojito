@@ -38,7 +38,7 @@ use super::struct_value::apply;
 use super::type_attrs::{StructFieldTypesAttr, TypeConformsToTraitAttr, write_reflection};
 use super::type_value::ReflectionQuery;
 use super::unary::{UnaryOperation, unary_operations, verify_operand, verify_result};
-use super::value::{PayloadValue, nested};
+use super::value::PayloadValue;
 use super::{ParamKey, PayloadBinder, PayloadOp, operator, proposition};
 use crate::display::{
     PackList, PrinterContext, print_cast_from_builtin, print_cast_to_builtin, print_conversion,
@@ -556,11 +556,7 @@ impl ParameterAttr for ParamOperatorAttr {
     ) -> std::result::Result<ParamKey, ParamError> {
         let op = self.opcode.0;
         if let Some((function, args)) = self.application(ctx) {
-            let callee = PayloadValue::FuncSymbol {
-                symbol: function.to_string(),
-                arguments: Vec::new(),
-            };
-            let replaced = walk.constant(nested(ctx, callee)?)?;
+            let replaced = walk.constant(self.operands[0])?;
             let args = replaced_each(args, walk)?;
             let ty = walk.declared(self.ty)?;
             // The callee's type is that of the application, so its symbol alone

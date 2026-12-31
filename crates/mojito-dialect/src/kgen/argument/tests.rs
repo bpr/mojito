@@ -1,6 +1,7 @@
 //! What an argument answers. The answers over each argument are recorded in
 //! `tests/arguments.txt`.
 
+use crate::kgen::param::memory::static_reference;
 use std::fmt::Write as _;
 
 use expect_test::expect_file;
@@ -19,7 +20,7 @@ use crate::kgen::param::value::{PayloadCell, PayloadMemory, constant, constant_o
 use crate::kgen::types::{StringType, TypeType};
 use crate::lit::types::MetaType;
 use crate::samples::{
-    self, binder, frozen, function, list, list_type, nested, origin_argument, own_origin, traits,
+    self, binder, frozen, function, list, list_type, origin_argument, own_origin, traits,
     type_param, type_read,
 };
 use crate::{named_types, registered_context};
@@ -33,13 +34,18 @@ fn parameter(ctx: &Context) -> TypeHandle {
     type_read(ctx, &binder("S", 1, "T"), &[])
 }
 
+/// A `def() thin -> Int`.
+fn thin(ctx: &Context) -> TypeHandle {
+    function(ctx, &[], named_types::int(ctx))
+}
+
 /// `f[T]`, a placeholder while `T` is open.
 fn applied_symbol(ctx: &Context) -> ParamKey {
     let symbol = PayloadValue::FuncSymbol {
         symbol: "f".to_string(),
         arguments: vec![PayloadTyArg::Ty(parameter(ctx))],
     };
-    nested(ctx, [symbol])[0]
+    constant(ctx, thin(ctx), symbol)
 }
 
 /// Each argument the readers are asked of, closed and open.
@@ -49,7 +55,6 @@ fn arguments(ctx: &Context) -> Vec<PayloadTyArg> {
     let types = [
         PayloadValue::Trait(vec!["Writable".to_string()]),
         PayloadValue::Type(int),
-        PayloadValue::RemovedArg,
     ];
     let aggregates = [
         StructAttr::get(
@@ -59,18 +64,26 @@ fn arguments(ctx: &Context) -> Vec<PayloadTyArg> {
         StructAttr::get(ctx, vec![text, ParamKey::int(ctx, 1)]),
         frozen(ctx, "P", vec![("x", text)]),
     ];
-    let references = [
-        PayloadValue::Pointer {
-            memory: PayloadMemory::Slots(vec![PayloadCell::Empty, PayloadCell::Written(text)]),
-            offset: 0,
-        },
-        PayloadValue::FuncSymbol {
-            symbol: "f".to_string(),
-            arguments: Vec::new(),
-        },
-    ];
     let any: TypeHandle = TypeType::get(ctx).into();
-    let thin = function(ctx, &[], int);
+    let thin = thin(ctx);
+    let addressed = static_reference(ctx, text.ty(ctx));
+    let typed_apart = [
+        (int, PayloadValue::RemovedArg),
+        (
+            addressed,
+            PayloadValue::Pointer {
+                memory: PayloadMemory::Slots(vec![PayloadCell::Empty, PayloadCell::Written(text)]),
+                offset: 0,
+            },
+        ),
+        (
+            thin,
+            PayloadValue::FuncSymbol {
+                symbol: "f".to_string(),
+                arguments: Vec::new(),
+            },
+        ),
+    ];
     let generic = list(ctx, [type_param(ctx, &binder("g", 0, "U"), &[])]);
     let n = read(ctx, "n", int);
     let open = [
@@ -103,18 +116,13 @@ fn arguments(ctx: &Context) -> Vec<PayloadTyArg> {
         let placed = constant_of(ctx, value.clone());
         placed.unwrap_or_else(|_| constant(ctx, any, value))
     };
-    let symbol = constant(
-        ctx,
-        any,
-        applied_symbol(ctx).value(ctx).expect("a constant").clone(),
-    );
     (scalars
         .into_iter()
         .chain([text, ParamKey::kgen_string(ctx, "s")])
         .chain(types.map(placed))
         .chain(aggregates)
-        .chain(references.map(placed))
-        .chain([symbol])
+        .chain(typed_apart.map(|(ty, value)| constant(ctx, ty, value)))
+        .chain([applied_symbol(ctx)])
         .chain(open)
         .map(PayloadTyArg::Val))
     .chain([
@@ -185,8 +193,8 @@ fn a_type_is_bound_as_a_plain_type() {
     assert_eq!(PayloadTyArg::value(ctx, read), PayloadTyArg::Val(read));
 }
 
-/// A pack's trait is a value of the trait type every trait refines, and an
-/// open function symbol is bound to nothing.
+/// A pack's trait is a value of the trait type every trait refines, and a
+/// function symbol over an open parameter is a value as a closed one is.
 #[test]
 fn a_built_argument_is_a_value_of_its_type() {
     let ctx = &registered_context();
@@ -202,9 +210,9 @@ fn a_built_argument_is_a_value_of_its_type() {
     );
     let held = pack_trait.as_constant(ctx).expect("a constant");
     assert_eq!(held.value(ctx), Some(&PayloadValue::Trait(writable())));
-    let placed = PayloadTyArg::constant(ctx, applied_symbol(ctx)).expect("a placeholder");
-    assert_eq!(placed.as_constant(ctx), Some(applied_symbol(ctx)));
-    assert_eq!(placed.bound_value(ctx), None);
+    let symbol = PayloadTyArg::constant(ctx, applied_symbol(ctx)).expect("a constant");
+    assert_eq!(symbol.as_constant(ctx), Some(applied_symbol(ctx)));
+    assert_eq!(symbol.bound_value(ctx), Some(applied_symbol(ctx)));
 }
 
 /// A type held at a trait it conforms to is one argument with the type itself.

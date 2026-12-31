@@ -60,7 +60,7 @@ use crate::hlcf::interfaces::op_name;
 use crate::hlcf::ops::ComptimeForOp;
 use crate::kgen::call::{callee_symbol, verify_symbol_uses};
 use crate::kgen::constant::{Constant, ConstantAttr};
-use crate::kgen::declared_params::{DeclaredParam, DeclaredParams, computed_spread};
+use crate::kgen::declared_params::{DeclaredParam, DeclaredParams, computed_spread, named_in};
 use crate::kgen::module::{Callee, struct_decls, trait_decls};
 use crate::kgen::ops::{GeneratorOp, Signature};
 use crate::kgen::param::attrs::{ParamIndexRefAttr, ParamListTabulateAttr, UnknownAttr};
@@ -70,6 +70,7 @@ use crate::kgen::param::domain::{
     spelled, vector,
 };
 use crate::kgen::param::order::same_type;
+use crate::kgen::param::struct_value::function_symbol;
 use crate::kgen::param::type_attrs::GetWitnessAttr;
 use crate::kgen::param::type_value::{as_type, open_type};
 use crate::kgen::param::value::PayloadValue;
@@ -92,6 +93,7 @@ use crate::lit::structs::StructDeclOp;
 use crate::lit::traits::TraitDeclOp;
 use crate::lit::types::{MetaType, OriginMutSlot, OriginType, RefPackType, RefType, StructType};
 use crate::lit::var::VarDeclOp;
+use crate::mangling::canonical_generic_callable;
 use crate::mojito::call::OptionalParam;
 use crate::mojito::constant::PayloadConstForm;
 use crate::mojito::param::HoleAttr;
@@ -376,16 +378,65 @@ fn origin_argument(
     ))
 }
 
-/// Whether each origin among `args`, those a function symbol of the type
-/// `signature` binds, is of the type its parameter has at them
-/// ([`origin_argument`]).
-fn origin_arguments(ctx: &Context, signature: TypeHandle, args: &[PayloadTyArg]) -> Held {
+/// Whether each origin and each function among `args`, those a function symbol
+/// of the type `signature` binds, is of the type its parameter has at them
+/// ([`origin_argument`], [`function_argument`]).
+fn typed_arguments(ctx: &Context, signature: TypeHandle, args: &[PayloadTyArg]) -> Held {
     let Some(generator) = dyn_cast::<GeneratorType>(ctx, signature) else {
         return Ok(());
     };
-    (args.iter().enumerate())
-        .filter_map(|(position, argument)| Some((position, argument.as_origin()?.ty(ctx))))
-        .try_for_each(|at| origin_argument(ctx, &generator, args, at))
+    (args.iter().enumerate()).try_for_each(|(position, argument)| match argument {
+        PayloadTyArg::Origin(origin) => {
+            origin_argument(ctx, &generator, args, (position, origin.ty(ctx)))
+        }
+        PayloadTyArg::Val(value) if function_symbol(ctx, *value).is_some() => {
+            function_argument(ctx, &generator, args, (position, *value))
+        }
+        _ => Ok(()),
+    })
+}
+
+/// Whether the function `value` at `position` of `args`, one argument for each
+/// parameter `generator` declares, is of the type its parameter has at them.
+fn function_argument(
+    ctx: &Context,
+    generator: &GeneratorType,
+    args: &[PayloadTyArg],
+    (position, value): (usize, ParamKey),
+) -> Held {
+    if generator.params.pogs.len() != args.len() {
+        return Ok(());
+    }
+    ArgumentTypes::new(ctx, generator, args).function(ctx, (position, value))
+}
+
+/// Whether the function `value` is of the function type `expected`, whichever
+/// declaration owns the parameters of a generic one.
+fn function_fits(ctx: &Context, value: ParamKey, expected: TypeHandle) -> Held {
+    let [held, declared] = [value.ty(ctx), expected].map(|ty| canonical_generic_callable(ctx, ty));
+    if same_type(ctx, held, declared) {
+        return Ok(());
+    }
+    fits(ctx, "value argument", value, &[expected])
+}
+
+/// Whether `value`, in a type's or an argument's `slot`, has one of the types
+/// `accepted`.
+fn fits(ctx: &Context, slot: &str, value: ParamKey, accepted: &[TypeHandle]) -> Held {
+    let ty = value.ty(ctx);
+    let fits = |expected: &TypeHandle| {
+        same_kind(ctx, ty, *expected)
+            || (is_trait_metatype(ctx, ty) && is_trait_metatype(ctx, *expected))
+    };
+    if accepted.iter().any(fits) {
+        return Ok(());
+    }
+    Err(format!(
+        "{slot} `{}` has type `{}`, not `{}`",
+        spelled_param(ctx, value),
+        spelled(ctx, ty),
+        spelled(ctx, accepted[0])
+    ))
 }
 
 /// An origin parameter of `generator` whose `_mlir_origin=` names a raw
@@ -558,7 +609,7 @@ impl GeneratorVerifier<'_> {
         self.held(op, self.part(part, callee.as_ref().unwrap_or(scope)))?;
         match (part, callee_symbol(self.ctx, op)) {
             (HeldPart::TypeArgs(arguments), Some(callee)) => {
-                self.held(op, origin_arguments(self.ctx, callee.signature, arguments))
+                self.held(op, typed_arguments(self.ctx, callee.signature, arguments))
             }
             _ => Ok(()),
         }
@@ -1024,10 +1075,13 @@ impl<'a> ParameterCollector<'a> {
             PayloadTyArg::Ty(ty) => computed_spread(ctx, *ty),
             _ => None,
         };
-        let open = |argument: &PayloadTyArg| matches!(argument, PayloadTyArg::Val(value) if !value.is_constant(ctx));
+        let typed = |argument: &PayloadTyArg| {
+            matches!(argument, PayloadTyArg::Val(value)
+                if !value.is_constant(ctx) || function_symbol(ctx, *value).is_some())
+        };
         let types = declared
             .filter(|_| !args.iter().any(|argument| spread(argument).is_some()))
-            .filter(|_| args.iter().any(open))
+            .filter(|_| args.iter().any(typed))
             .map(|declared| ArgumentTypes::new(ctx, declared, args));
         for (position, argument) in args.iter().enumerate() {
             if let Some(list) = spread(argument) {
@@ -1040,6 +1094,12 @@ impl<'a> ParameterCollector<'a> {
                     self.origin(*origin)?;
                     if let Some(declared) = declared {
                         origin_argument(ctx, declared, args, (position, origin.ty(ctx)))?;
+                    }
+                }
+                PayloadTyArg::Val(value) if function_symbol(ctx, *value).is_some() => {
+                    self.value(*value)?;
+                    if let Some(types) = &types {
+                        types.function(ctx, (position, *value))?;
                     }
                 }
                 PayloadTyArg::Val(value) => {
@@ -1062,13 +1122,18 @@ impl<'a> ParameterCollector<'a> {
         }
     }
 
-    /// The uses in a constant: a type, a function's arguments, and those in the
-    /// parts of an aggregate, a struct's fields among them.
+    /// The uses in a constant: a type, an address's type, a function's type and
+    /// arguments, and those in the parts of an aggregate, a struct's fields
+    /// among them.
     fn value(&mut self, value: ParamKey) -> Held {
         let ctx = self.ctx;
         match value.value(ctx) {
             Some(PayloadValue::Type(ty)) => self.ty(*ty),
+            Some(PayloadValue::Pointer { .. } | PayloadValue::StoreToMem(_)) => {
+                self.ty(value.ty(ctx))
+            }
             Some(PayloadValue::FuncSymbol { symbol, arguments }) => {
+                self.ty(value.ty(ctx))?;
                 self.function_symbol(symbol, arguments)
             }
             Some(_) => Ok(()),
@@ -1089,7 +1154,7 @@ impl<'a> ParameterCollector<'a> {
         let callee =
             (self.types.module().callee(ctx, symbol)).map_err(|error| error.to_string())?;
         callee.map_or(Ok(()), |callee| {
-            origin_arguments(ctx, callee.signature, arguments)
+            typed_arguments(ctx, callee.signature, arguments)
         })
     }
 
@@ -1110,20 +1175,7 @@ impl<'a> ParameterCollector<'a> {
     /// A trait-valued parameter forwards to one whose bound its own refines
     /// (`g[Tr=Tr2]` over `Tr2: type_of(Copyable)`), which the checker proved.
     fn slot(&mut self, slot: &str, value: ParamKey, accepted: &[TypeHandle]) -> Held {
-        let ctx = self.ctx;
-        let ty = value.ty(ctx);
-        let fits = |expected: &TypeHandle| {
-            same_kind(ctx, ty, *expected)
-                || (is_trait_metatype(ctx, ty) && is_trait_metatype(ctx, *expected))
-        };
-        if !accepted.iter().any(fits) {
-            return Err(format!(
-                "{slot} `{}` has type `{}`, not `{}`",
-                spelled_param(ctx, value),
-                spelled(ctx, ty),
-                spelled(ctx, accepted[0])
-            ));
-        }
+        fits(self.ctx, slot, value, accepted)?;
         self.expression(value)
     }
 
@@ -1437,5 +1489,23 @@ impl<'g> ArgumentTypes<'g> {
         }
         let ty = self.evaluator.rebound_type(ctx, param.input);
         Some(ty.unwrap_or(param.input))
+    }
+
+    /// Whether the function `value` is of the type of the parameter at
+    /// `position`.
+    ///
+    /// The type may name a parameter the list does not declare, which the
+    /// arguments do not bind: a method's struct's, or that of the body whose
+    /// function an inflated struct's callee is.
+    fn function(&self, ctx: &Context, (position, value): (usize, ParamKey)) -> Held {
+        let params = self.declared.params();
+        let binds = |ty| {
+            (named_in(ctx, &PayloadTyArg::Ty(ty)).iter())
+                .all(|id| params.iter().any(|param| param.has_id(id)))
+        };
+        let bound = params.get(position).is_some_and(|param| binds(param.input));
+        self.at(ctx, position)
+            .filter(|_| bound)
+            .map_or(Ok(()), |expected| function_fits(ctx, value, expected))
     }
 }

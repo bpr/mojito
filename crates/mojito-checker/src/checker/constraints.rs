@@ -55,10 +55,10 @@ use mojito_dialect::kgen::types::{
     StructType as LiteralStructType, TargetType, TypeType, VariantType,
 };
 use mojito_dialect::lit::types::{OriginType, StructType, TraitType};
+use mojito_dialect::mojito::IndexType;
 use mojito_dialect::mojito::param::{
     HoleAttr, ParamListContainsAttr, ParamListSatisfiesAttr, PayloadHole, TypeIsTrivialAttr,
 };
-use mojito_dialect::mojito::{IndexType, InferType};
 use mojito_dialect::pop::attrs::{
     FloatLiteralBinAttr, FloatLiteralCmpAttr, FloatLiteralConvertAttr, FloatLiteralIsaAttr,
     FloatToIntLiteralAttr, IntLiteralBinAttr, IntLiteralCmpAttr, IntLiteralConvertAttr,
@@ -525,10 +525,7 @@ impl Checker<'_> {
                                     .then(|| self.call_result_type(&member.value))
                                     .flatten()
                             })
-                            .or_else(|| {
-                                let open = AstType(InferType::get(self.ctx).into());
-                                self.param_expr_ty(value, open)
-                            })
+                            .or_else(|| self.param_expr_ty(value))
                             .filter(|ty| ty.isa::<ParamListType>(self.ctx)),
                     };
                     // A later member reads an earlier one through `Self`
@@ -805,7 +802,7 @@ impl Checker<'_> {
         declared: AstType,
     ) -> Result<(), TypeError> {
         let Some(actual) = self
-            .param_expr_ty(value, declared)
+            .param_expr_ty(value)
             .filter(|actual| actual.isa::<ParamListType>(self.ctx))
         else {
             return Ok(());
@@ -1303,15 +1300,6 @@ impl Checker<'_> {
             .is_some_and(|ty| ty.is_bool(self.ctx))
     }
 
-    /// The function `symbol` names, as a value of the function type `ty`.
-    fn function_symbol_constant(
-        &self,
-        symbol: FunctionSymbol,
-        ty: AstType,
-    ) -> Result<ParamKey, TypeError> {
-        constant_as(self.ctx, symbol.constant(self.ctx), ty.0).map_err(param_error)
-    }
-
     /// The type of the compile-time value `value` as a diagnostic shows it.
     pub(super) fn spelled_kind(&self, value: ParamKey) -> String {
         spelled(self.ctx, value.ty(self.ctx))
@@ -1740,15 +1728,20 @@ impl Checker<'_> {
     /// `None` for any other binding, and for a name an inner binding
     /// shadows.
     pub(super) fn local_comptime_application(&self, name: &str) -> Option<ParamKey> {
-        let scope = self.binding_scope(name)?;
-        if scope == 0 || self.function_bases.is_empty() {
+        if self.binding_scope(name)? == 0 || self.function_bases.is_empty() {
             return None;
         }
+        self.local_comptime_expression(name)
+            .filter(|expression| applies_through_fields(self.ctx, *expression))
+    }
+
+    /// The parameter expression the innermost binding of `name` holds, a
+    /// `comptime` one's. `None` for any other binding.
+    pub(super) fn local_comptime_expression(&self, name: &str) -> Option<ParamKey> {
         self.local_comptime_parameters
-            .get(scope)?
+            .get(self.binding_scope(name)?)?
             .get(name)
             .map(|(_, expression)| *expression)
-            .filter(|expression| applies_through_fields(self.ctx, *expression))
     }
 
     /// The reference a read of the value binder `name` is, upstream's
@@ -1812,12 +1805,9 @@ impl Checker<'_> {
     /// (`comptime h = sq`, `comptime g = twice[4]`): a call of `name` calls
     /// it.
     pub(super) fn folded_function_callee(&self, name: &str) -> Option<FunctionSymbol> {
-        let expression = self.module_constant_value(name).or_else(|| {
-            self.local_comptime_parameters
-                .get(self.binding_scope(name)?)?
-                .get(name)
-                .map(|(_, expression)| *expression)
-        })?;
+        let expression = self
+            .module_constant_value(name)
+            .or_else(|| self.local_comptime_expression(name))?;
         FunctionSymbol::of_constant(self.ctx, expression)
     }
 
@@ -2329,7 +2319,7 @@ impl Checker<'_> {
             // symbol (`twice[4]`), a value of the instance's function type.
             _ if let Some(specialized) = self.function_specialization_symbol(expr) => {
                 let (ty, symbol) = specialized?;
-                self.function_symbol_constant(symbol, ty)
+                Ok(symbol.constant(self.ctx, ty))
             }
             _ if let Some(applied) = self.type_application_value(expr) => {
                 let (ty, attributes) = applied?;
@@ -3316,10 +3306,13 @@ impl Checker<'_> {
         if !signature.is_function(self.ctx) {
             return Ok(None);
         }
-        let inflated = self.applied(
-            &inflated_function_name(self.ctx, signature.0),
-            vec![self.symbol_argument(callee)?],
-        );
+        // Functions of one signature share the type the first of them declared,
+        // whatever each names its arguments.
+        let name = inflated_function_name(self.ctx, signature.0);
+        let declared = (self.structs.get(&name))
+            .and_then(|info| info.callable_conformance)
+            .unwrap_or(signature);
+        let inflated = self.applied(&name, vec![self.symbol_argument(callee, declared)?]);
         if !nested && inflated.is_symbolic(self.ctx) {
             return Ok(None);
         }
@@ -3342,7 +3335,7 @@ impl Checker<'_> {
         match self.lookup_value(name)? {
             ScopeValue::Value(ty) if ty.isa::<FuncType>(self.ctx) => {
                 let symbol = FunctionSymbol::bare(name);
-                Some(self.function_symbol_constant(symbol, *ty))
+                Some(Ok(symbol.constant(self.ctx, *ty)))
             }
             ScopeValue::Value(_) => None,
             ScopeValue::Overloads(_) => Some(Err(TypeError::OverloadedReference(name.to_string()))),
@@ -3358,9 +3351,7 @@ impl Checker<'_> {
             return self.function_symbol_value(name);
         }
         self.function_specialization_symbol(value)
-            .map(|specialized| {
-                specialized.and_then(|(ty, symbol)| self.function_symbol_constant(symbol, ty))
-            })
+            .map(|specialized| specialized.map(|(ty, symbol)| symbol.constant(self.ctx, ty)))
     }
 
     /// [`Self::function_value`] at the declared function type of a
@@ -3393,7 +3384,7 @@ impl Checker<'_> {
                             context: "comptime initializer".to_string(),
                         });
                     }
-                    self.function_symbol_constant(symbol, expected)
+                    Ok(symbol.constant(self.ctx, expected))
                 }),
         )
     }
@@ -7156,8 +7147,8 @@ impl Checker<'_> {
         let deferred = is_open(self.ctx, argument)
             .then(|| self.deferred_mutability_value(&params, arguments, param))
             .flatten();
-        // A function symbol holds no signature: it is a value of the
-        // parameter's declared callable type.
+        // A function symbol, whose own signature a use solved the parameter
+        // from, is read as a value of the declared callable type.
         if let Some(symbol) = argument.as_key()
             && matches!(
                 symbol.value(self.ctx),

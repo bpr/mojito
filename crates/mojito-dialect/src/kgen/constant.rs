@@ -117,7 +117,7 @@ impl Constant {
             }
             _ => None,
         };
-        let value = k.closed(ctx).unwrap_or_else(|| ParamKey::none(ctx));
+        let value = k.closed(ctx, ty).unwrap_or_else(|| ParamKey::none(ctx));
         Self {
             value: ConstantAttr::Param(value.retyped(ctx, ty)),
             form: form.map(ConstFormAttr),

@@ -138,7 +138,7 @@ Each slice is one roadmap entry in the `dialect` track, chained by Depends.
 | Types | R3047 (landed 2026-12-11) | A Pliron type per `TyKind`, named after upstream's (§Types mapping); the callable kinds stayed on an interim carrier. |
 | Callable types | R3065 (landed 2026-12-11) | `kgen.func` and `kgen.generator` with upstream's argument and parameter lists and function metadata (§Callable types); deleted the carrier. |
 | Builtin `index` | R3066 (landed 2026-12-11) | Pliron's `builtin.index` on the owner's branch `builtin-index-type`, and `TyKind::Index` on it. On 2026-12-12 `TyKind::Index` moved to `mojito.index`, so Mojito builds against Pliron 0.20.0 (R3109). |
-| Typed parameter attribute | R3067 (landed 2026-12-11) | A canonical `MetaTy`, `mojito` gap types for its aggregates, and `ParamAttr` as a `TypedAttrInterface`; the untyped constants and the aggregates' upstream structs are filed as R3073 and R3074 (landed 2026-12-31). |
+| Typed parameter attribute | R3067 (landed 2026-12-11) | A canonical `MetaTy`, `mojito` gap types for its aggregates, and `ParamAttr` as a `TypedAttrInterface`; the untyped constants and the aggregates' upstream structs are filed as R3073 and R3074 (both landed 2026-12-31). |
 | Module, functions, declarations | R3048 (landed 2026-12-11) | `kgen.generator`, `kgen.extern_generator`, and `hlcf.return`; function declarations as generator signatures; locations from MIR spans; the closed registry; the importer, exporter, and round-trip driver, green on `benchmarks/compile/empty.mojo` (§Module and functions). |
 | Struct declarations | R3077 (landed 2026-12-11) | `lit.struct_decl`, its `lit.struct_field`s and `lit.alias_decl`s, and its `kgen.conformance` tables of `kgen.witness` entries (§Struct declarations). |
 | Trait declarations | R3078 (landed 2026-12-11) | `lit.trait_decl` and its bodiless `lit.fn` requirements (§Trait declarations). |
@@ -455,7 +455,7 @@ MIR form.
 | `mojito.value_copy` | the value, or a call of `__copyinit__` through the bound's witness | `value.copy` naming no member, left by drop elaboration (`copy_calls.rs`) and named per instance (`by_type_copies.rs`). 298 in 168. `std`: 21 | R3123; tuple and `Variant` storage R3124 |
 | `mojito.value_move` | the value, or a call of `__moveinit__` through the witness | `value.move` naming no member (`copy_calls.rs`, `lower_memory.rs::lower_parametric_use`). 397 in 199. `std`: 85 | R3123 |
 | `mojito.drop_reg` | a call of `__deinit__` through the witness | `drop.reg` naming no member (`drop_calls.rs`, `lower_memory.rs::lower_drop`, `by_type_drops.rs`). 5 in 4. `std`: 13 | R3123; R3142 adds the consuming loads |
-| `mojito.infer` | the constant's own type | a constant `MetaTy::of_value` cannot type: a frozen pointer (4,966 `Const::Value(Pointer)`s in 1,030), a stored reference, a function symbol, a removed argument | R3073 |
+| `mojito.infer` | the constant's own type | a constant `MetaTy::of_value` could not type: a frozen pointer (4,966 `Const::Value(Pointer)`s in 1,030), a stored reference, a function symbol, a removed argument | none: closed by R3073 (landed 2026-12-31), and the type is only that of a slot an argument has yet to decide |
 | `mojito.index` | MLIR's `builtin.index` | `TyKind::Index`: 11,363 in 1,437. `std`: 1,279 registers | R3109 (a Pliron release) |
 | `mojito.unrealized_conversion_cast` | MLIR's `builtin.unrealized_conversion_cast` | no MIR form: no import builds one; a lowering pass bridges a value it converted to a user a later pass converts, and `reconcile-unrealized-casts` (`reconcile_unrealized_casts.rs`) removes it. A value has one cast to each type its readers need, where it is defined, and a reader whose lowering needs only the value's LLVM type or scalar has none (R3220), where MLIR's driver casts for each | none: closed if a Pliron release carries a builtin cast ([`pliron-future.md`](../pliron-future.md), item 3) |
 | `mojito.trap_if` (`mojito_trap_category`) | none: upstream's library asserts what the VM traps on, or leaves it undefined | no MIR form: no import builds one; the passes of the lowering to LLVM write each run-time check as one, of a pointer, a zero divisor, a lane index, or a variant's tag, and `lower-control-flow` lowers it to a branch into the function's trap block for its category (R3219) | none: the VM's traps are the lowering's contract |
@@ -506,8 +506,8 @@ and a resolved `binary` (§Scalars).
 
 Three types are gaps too, in the `mojito` dialect (§Types mapping):
 `mojito.runtime_pack` (`TyKind::RuntimePack`), `mojito.variadic_pack`
-(`VariadicPack`), and `mojito.infer` (`Infer`, the meta-type `MetaTy::of_value` gives a constant
-that does not carry its type, R3073). A compile-time list is a
+(`VariadicPack`), and `mojito.infer` (`Infer`, the type of a slot an
+argument has yet to decide; no constant has it since R3073). A compile-time list is a
 `!kgen.param_list` of one element type, as upstream's is (R3074). A compile-time dictionary or set is a
 frozen struct over its storage, typed as its struct. `mojito.index` stands in for MLIR's builtin `index`
 until a Pliron release carries `builtin.index` (R3109), and `mojito.integer` for

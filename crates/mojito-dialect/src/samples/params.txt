@@ -84,9 +84,9 @@ kgen.simd <"0.5", "1.0" : lit.struct <"SIMD" [Val(lit.struct <["_mlir_value": kg
 lit.struct <["v": kgen.dtype_constant <float8_e4m3fn>]> : lit.struct <"L" []> // L(#kgen.dtype.constant<f8e4m3fn> : !kgen.dtype)
 kgen.variant <kgen.simd <true : !Bool>, 1> : kgen.variant <!Int, !Bool> // variant[1](true)
 kgen.variant <kgen.none , 0> : kgen.variant <kgen.none > // variant[0]
-mojito.param <mojito.infer  | Constant(Pointer<Slots[Written(kgen.simd <1 : !Int>), Empty], -1>)> // ptr(-1, [1, _])
-mojito.param <mojito.infer  | Constant(Pointer<Dangling, 0>)> // ptr(0, dangling)
-mojito.param <mojito.infer  | Constant(StoreToMem(kgen.param_list <kgen.simd <5 : !Int>> : kgen.param_list <!Int>))> // (5)
+mojito.param <kgen.pointer <!Int, Known(0)> | Constant(Pointer<Slots[Written(kgen.simd <1 : !Int>), Empty], -1>)> // ptr(-1, [1, _])
+mojito.param <kgen.pointer <!Int, Known(0)> | Constant(Pointer<Dangling, 0>)> // ptr(0, dangling)
+mojito.param <lit.ref <kgen.param_list <!Int>, lit.origin_field <lit.static_origin  : lit.origin <Known(false)>, "__constants__"> : lit.origin <Known(false)>, Known(0)> | Constant(StoreToMem(kgen.param_list <kgen.simd <5 : !Int>> : kgen.param_list <!Int>))> // (5)
 mojito.param <kgen.type  | Constant(Type(!Int))> // Int
 mojito.param <lit.meta <lit.trait <"Copyable", "Movable">> | Constant(Trait["Copyable", "Movable"])> // Copyable & Movable
 mojito.string <"Some" : kgen.string > // "Some"
@@ -97,5 +97,5 @@ kgen.target <triple = "x86_64-unknown-linux-gnu", stdlib_plugin = "default", arc
 pop.array <mojito.integer <3: index>, mojito.integer <2: index>> : pop.array <Known(2), mojito.index > // #pop.array<3, 2>
 mojito.param <kgen.generator <[!Int], !Int, <[<"x", PosOrKw, NotVararg, Absent>] {}>, [Value<"$contract", 0>]> | Constant(Generator<kgen.generator <[!Int], !Int, <[<"x", PosOrKw, NotVararg, Absent>] {}>, [Value<"$contract", 0>]>, kgen.param_expr <mul, [kgen.simd <2 : !Int>, kgen.param_decl_ref <"$contract", 0, "x"> : !Int]> : !Int>)> // __gen[x: Int] 2 * x
 mojito.param <kgen.generator <[!Int], !Int, <[<"y", PosOrKw, NotVararg, Absent>] {}>, [Value<"$contract", 0>]> | Constant(Generator<kgen.generator <[!Int], !Int, <[<"y", PosOrKw, NotVararg, Absent>] {}>, [Value<"Twice", 0>]>, kgen.param_decl_ref <"Twice", 0, "y"> : !Int>)> // __gen[y: Int] y
-mojito.param <mojito.infer  | Constant(FuncSymbol<"twice" [Ty(!Int), Val(kgen.param_decl_ref <"f", 0, "n"> : !Int), Origin<lit.origin_set [lit.origin_field <lit.static_origin  : lit.origin <Known(false)>, "__constants__"> : lit.origin <Known(false)>] : lit.origin_set >]>)> // twice[Int, n, {ImmStaticOrigin}]
-mojito.param <mojito.infer  | Constant(RemovedArg)> // _REMOVED_ARG
+mojito.param <kgen.func <builtin.function <() -> (!Int)>, <[], <false, false>, <0, Thin>>, <[] {}>> | Constant(FuncSymbol<"twice" [Ty(!Int), Val(kgen.param_decl_ref <"f", 0, "n"> : !Int), Origin<lit.origin_set [lit.origin_field <lit.static_origin  : lit.origin <Known(false)>, "__constants__"> : lit.origin <Known(false)>] : lit.origin_set >]>)> // twice[Int, n, {ImmStaticOrigin}]
+mojito.param <!Int | Constant(RemovedArg)> // _REMOVED_ARG

@@ -22,7 +22,7 @@ use mojito_ast::lang_items::LangItem;
 use super::param::boolean::read_binder;
 use super::param::domain::{is_function, value_type};
 use super::param::list::{known_types, type_list};
-use super::param::value::{PayloadValue, is_symbolic, origin_value};
+use super::param::value::{PayloadValue, constant, is_symbolic, origin_value};
 use super::param::{ParamKey, PayloadBinder};
 use super::parameter_evaluator::{
     ParameterEvaluator, parameter_references, spread_list, type_pack_type,
@@ -939,6 +939,13 @@ impl DeclaredParam<'_> {
         self.pack_value(ctx).map(PayloadTyArg::Val)
     }
 
+    /// Upstream's `_REMOVED_ARG` in this parameter's place, of the type its value
+    /// has.
+    pub fn removed_argument(&self, ctx: &Context) -> PayloadTyArg {
+        let ty = self.value_type(ctx);
+        PayloadTyArg::Val(constant(ctx, ty, PayloadValue::RemovedArg))
+    }
+
     /// The value a type pack's visible parameter holds, its `TypeList`.
     pub fn visible_pack(&self, ctx: &Context) -> PayloadTyArg {
         PayloadTyArg::Val(LITStructAttr::constant(ctx, self.input, Vec::new()))
@@ -1210,7 +1217,7 @@ pub fn reads(ctx: &Context, argument: &PayloadTyArg, (owner, slot): (&str, u64))
 /// argument's, neither of which is a value.
 pub fn holds_place(ctx: &Context, key: ParamKey) -> bool {
     match key.value(ctx) {
-        Some(PayloadValue::Type(_)) => false,
+        Some(PayloadValue::Type(_) | PayloadValue::FuncSymbol { .. }) => false,
         Some(PayloadValue::RemovedArg) => true,
         None if !key.is_constant(ctx) => false,
         _ => is_symbolic(ctx, key, false),

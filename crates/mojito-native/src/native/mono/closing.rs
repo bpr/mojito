@@ -19,7 +19,7 @@
 use super::*;
 use mojito_ast::lang_items::LangItem;
 use mojito_dialect::instantiation::default_literal;
-use mojito_dialect::kgen::declared_params::computed_spread;
+use mojito_dialect::kgen::declared_params::{DeclaredParams, computed_spread};
 use mojito_dialect::kgen::param::boolean::bool_constant;
 use mojito_dialect::kgen::param::conversion::bool_at;
 use mojito_dialect::kgen::param::domain::{BoolDomain, declared_struct, is_struct, literal_slot};
@@ -36,7 +36,7 @@ use mojito_dialect::kgen::pog::{
     ArgDefaultKey, ArgDefaultPayload, DeclExtra, OptionalType, PogDefault, PogList,
 };
 use mojito_dialect::kgen::types::{
-    FuncType, GeneratorType, NoneType, ParamType, ParamTypeBody, PointerType,
+    FuncType, GeneratorType, NoneType, ParamType, ParamTypeBody, PointerType, TypeType,
 };
 use mojito_dialect::kgen::utils::{function, is_elaborated_parametric, positional_elements};
 use mojito_dialect::library_names::binds_pack_elementwise;
@@ -533,7 +533,7 @@ impl<'b> InstanceTypes<'b> {
                     return None;
                 };
                 if self.erases_whole(ctx, argument) {
-                    return Some(removed_argument(ctx));
+                    return None;
                 }
                 if let Some(mutable) = origin.and_then(|origin| static_mutability(ctx, origin)) {
                     let mutable = bool_constant(ctx, BoolDomain::Bool, mutable);
@@ -549,14 +549,28 @@ impl<'b> InstanceTypes<'b> {
                 self.closed_argument(ctx, *key).ok().map(PayloadTyArg::Val)
             },
         );
-        slotted
-            .into_iter()
-            .map(|argument| {
-                if self.erases_whole(ctx, &argument) {
-                    removed_argument(ctx)
-                } else {
-                    argument
+        if !slotted.iter().any(|held| self.erases_whole(ctx, held)) {
+            return slotted;
+        }
+        let generator = self.bindings.structs.params(ctx, &held.symbol);
+        let params = generator
+            .as_deref()
+            .map(|generator| DeclaredParams::new(ctx, generator));
+        // An elementwise pack's arguments are its elements, which no parameter
+        // of its own declares.
+        let declared: Vec<_> = params
+            .as_ref()
+            .map_or_default(|params| params.aligned(&slotted));
+        let declared = (declared.len() == slotted.len()).then_some(declared);
+        (slotted.iter().enumerate())
+            .map(|(position, argument)| {
+                if !self.erases_whole(ctx, argument) {
+                    return argument.clone();
                 }
+                (declared.as_ref()).map_or_else(
+                    || removed_element(ctx, argument),
+                    |declared| declared[position].0.removed_argument(ctx),
+                )
             })
             .collect()
     }
@@ -637,6 +651,7 @@ impl<'b> InstanceTypes<'b> {
             // A specialization's arguments close under the instance too
             // (`twice[k]`).
             Some(PayloadNode::Constant(PayloadValue::FuncSymbol { symbol, arguments })) => {
+                let ty = walk.ty(key.ty(ctx))?;
                 let arguments = arguments
                     .iter()
                     .map(|argument| self.argument(walk, argument))
@@ -645,7 +660,7 @@ impl<'b> InstanceTypes<'b> {
                     symbol: symbol.clone(),
                     arguments,
                 };
-                ParamKey::constant(ctx, key.ty(ctx), value)
+                ParamKey::constant(ctx, ty, value)
             }
             Some(PayloadNode::Constant(_)) => key,
             None if key.is_constant(ctx) => key,
@@ -805,6 +820,15 @@ fn pointer(
         .map(|argument| walk.ty_arg(argument))
         .collect::<Result<_, _>>()?;
     Ok(application(ctx, &held.symbol, args))
+}
+
+/// Upstream's `_REMOVED_ARG` in the place of `argument`, an element of a pack,
+/// of the type its value has.
+fn removed_element(ctx: &Context, argument: &PayloadTyArg) -> PayloadTyArg {
+    let ty = argument
+        .as_key()
+        .map_or_else(|| TypeType::get(ctx).into(), |key| key.ty(ctx));
+    PayloadTyArg::Val(ParamKey::constant(ctx, ty, PayloadValue::RemovedArg))
 }
 
 /// The arguments an instance applying `args` is keyed by, each value as an

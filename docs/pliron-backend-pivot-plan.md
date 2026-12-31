@@ -1349,7 +1349,7 @@ package's checked syntax.
 | W7.22r | R3849 (landed 2026-12-31) | A lane constant is one of five variants. Landed as `SIMDAttr`, with upstream's verifier. What was found is below. | The five are gone. | W7.22q |
 | W7.22i | R3793 (landed 2026-12-31) | A literal, string, or target constant is a variant. Landed as seven classes, and a library literal as the fieldless struct it is upstream. What was found is below. | The variants are gone. | W7.22r |
 | W7.22j | R3794 (landed 2026-12-31) | An aggregate constant is a variant. Landed as `ParamListAttr`, `StructAttr`, `VariantAttr`, `ArrayAttr`, and `LITStructAttr`. What was found is below. | The variants are gone. | W7.22i, R3074 (landed 2026-12-31: a list has one element type) |
-| W7.22k | R3795 | A type, function, or memory constant is a variant. | `PayloadValue`, `PayloadNode`, and `ParamNodeAttr` are gone, and operands sort by upstream's `compare`. | W7.22j, R3073 (each such constant carries its type) |
+| W7.22k | R3795 | A type, function, or memory constant is a variant. | `PayloadValue`, `PayloadNode`, and `ParamNodeAttr` are gone, and operands sort by upstream's `compare`. | W7.22j, R3073 (landed 2026-12-31: each such constant carries its type) |
 
 #### W8: a body is final when its check ends
 
@@ -3219,8 +3219,8 @@ package's checked syntax.
     trait constant is named by its declared type, and a specialization (`tw[4]`) solves
     the result type of the function type it binds.
   - `Checker::constant_value_ty` still types a tuple and a list by a rule of its own,
-    since each listed a type per element, which R3074 ended. It still looks up a function symbol
-    with no signature (R3073).
+    since each listed a type per element, which R3074 ended. A function symbol
+    had no signature, which R3073 gave it.
   - A match that took "no value" for an expression now asks `is_constant` first in the
     checker, which R3848 needs.
   - `own` over 3,919 fixtures, `run` over 600, and `emit-mir` over 250 print what they

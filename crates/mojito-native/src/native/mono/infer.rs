@@ -240,7 +240,7 @@ impl Specializer<'_> {
                 .instance_params()
                 .map(|param| {
                     if param.is_among(&erased) {
-                        Ok(removed_argument(ctx))
+                        Ok(param.removed_argument(ctx))
                     } else {
                         owner_solution(ctx, param, bindings, template)
                     }
@@ -376,7 +376,7 @@ impl Specializer<'_> {
                     let Some(closed) = self.closed_value(ctx, *value) else {
                         continue;
                     };
-                    let closed = declared_value(ctx, param, closed);
+                    let closed = declared_value(ctx, param, closed, bindings);
                     bind_value(ctx, &param.reference(), closed, bindings).map_err(failed)?;
                 }
                 // A type pack's solution is the element list the checker

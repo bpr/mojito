@@ -4,8 +4,13 @@
 //! A value is held inline rather than uniqued: the constant node holding it
 //! is itself uniqued, so equal constants already share one key. A value an
 //! aggregate, a variant, or frozen memory holds is a constant of its own, as
-//! upstream's aggregates hold typed attributes. [`nested`] makes each, typed by
-//! its value, so two aggregates of equal values are one value.
+//! upstream's aggregates hold typed attributes.
+//!
+//! A type, a trait, and a generator say their own type ([`type_of`]). A frozen
+//! pointer, a stored reference, a function symbol, and a removed argument have the
+//! type they are made with ([`PayloadValue::is_typed_apart`]), as upstream's
+//! `#interp.memref`, `#interp.store_to_mem`, `#kgen.func.symbol`, and the
+//! `#interp.uninitmem` of a removed parameter do.
 
 use pliron::builtin::types::IntegerType;
 use pliron::context::Context;
@@ -33,7 +38,6 @@ use crate::lit::application::simd;
 use crate::lit::attrs::LITStructAttr;
 use crate::lit::origin::cast_to;
 use crate::lit::types::{MetaType, StructType, TraitType};
-use crate::mojito::InferType;
 use crate::mojito::integer::IntegerAttr;
 use crate::mojito::param::ParamNodeAttr;
 use crate::mojito::string::StringAttr;
@@ -45,10 +49,12 @@ use crate::types::{PayloadTyArg, dyn_cast, isa};
 #[format]
 #[derive(Hash, PartialEq, Eq, Debug, Clone, CloneIntoContext, StableHash)]
 pub enum PayloadValue {
-    /// Frozen compile-time memory and a pointer's element offset into it.
+    /// Frozen compile-time memory and a pointer's element offset into it, of the
+    /// pointer's type.
     #[format("`<` $memory `, ` $offset `>`")]
     Pointer { memory: PayloadMemory, offset: i64 },
-    /// `#interp.store_to_mem`: the referent.
+    /// `#interp.store_to_mem`: the referent, of the type of a reference or a
+    /// pointer to it.
     StoreToMem(ParamKey),
     /// `#kgen.type`.
     Type(TypeHandle),
@@ -61,17 +67,29 @@ pub enum PayloadValue {
     /// ones the body names.
     #[format("`<` $ty `, ` $body `>`")]
     Generator { ty: TypeHandle, body: ParamKey },
-    /// `#kgen.func.symbol`, with the arguments its bracket bound.
+    /// `#kgen.func.symbol`, with the arguments its bracket bound, of the
+    /// function's type at them.
     #[format("`<` $symbol ` [` vec($arguments, CharSpace(`,`)) `]>`")]
     FuncSymbol {
         symbol: String,
         arguments: Vec<PayloadTyArg>,
     },
-    /// Upstream's `_REMOVED_ARG`.
+    /// Upstream's `_REMOVED_ARG`, of the type of the parameter whose argument it
+    /// stands for.
     RemovedArg,
 }
 
 impl PayloadValue {
+    /// Whether the constant's type is its own, which the value does not say: a
+    /// pointer's, a stored reference's, a function symbol's, or a removed
+    /// argument's.
+    pub const fn is_typed_apart(&self) -> bool {
+        matches!(
+            self,
+            Self::Pointer { .. } | Self::StoreToMem(_) | Self::FuncSymbol { .. } | Self::RemovedArg
+        )
+    }
+
     /// The constants directly below this one: a referent, or the written cells of
     /// frozen memory.
     pub(crate) fn held(&self) -> Vec<ParamKey> {
@@ -424,8 +442,8 @@ impl ParamKey {
     /// `String` a `StringLiteral`, and any other constant itself. `None` for an
     /// expression, and for a value [`type_of`] types.
     pub(super) fn owned(self, ctx: &Context) -> Option<Self> {
-        if self.value(ctx).is_some() {
-            return None;
+        if let Some(value) = self.value(ctx) {
+            return value.is_typed_apart().then_some(self);
         }
         self.is_constant(ctx).then(|| {
             self.owned_lanes(ctx)
@@ -532,13 +550,19 @@ impl PayloadCell {
 }
 
 /// The type of `value`, read off it.
+///
+/// # Errors
+///
+/// A value that is [typed apart](PayloadValue::is_typed_apart), and a generator
+/// of no generator type.
 pub fn type_of(ctx: &Context, value: &PayloadValue) -> Result<TypeHandle> {
     Ok(match value {
-        // A function symbol does not carry its signature.
         PayloadValue::Pointer { .. }
         | PayloadValue::StoreToMem(_)
         | PayloadValue::FuncSymbol { .. }
-        | PayloadValue::RemovedArg => InferType::get(ctx).into(),
+        | PayloadValue::RemovedArg => {
+            return input_err_noloc!("`{}` does not say its own type", value.disp(ctx));
+        }
         PayloadValue::Type(_) => TypeType::get(ctx).into(),
         PayloadValue::Trait(traits) => {
             MetaType::get(ctx, TraitType::get(ctx, traits.clone()).into()).into()

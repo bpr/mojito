@@ -1,0 +1,2 @@
+Compilation error: invalid input program.
+the constant `ptr(1, [1, _])` has type `Int`, not a pointer's

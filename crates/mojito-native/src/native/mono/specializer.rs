@@ -930,7 +930,7 @@ impl<'a> Specializer<'a> {
                 let erasable =
                     param.is_among(&removed) || (param.is_mutability && reads_erased(argument));
                 if erasable && close_argument(ctx, argument, &probe).is_err() {
-                    *argument = removed_argument(ctx);
+                    *argument = param.removed_argument(ctx);
                 }
             }
         };
@@ -1248,6 +1248,12 @@ impl<'a> Specializer<'a> {
                     return Err(self.unresolved_argument(ctx, template, function, (what, *arg)));
                 }
                 continue;
+            };
+            let argument = match argument {
+                PayloadTyArg::Val(value) => {
+                    PayloadTyArg::Val(declared_value(ctx, param, value, &instance_bindings))
+                }
+                argument => argument,
             };
             match &argument {
                 // A type pack binds its element tuple too, which the

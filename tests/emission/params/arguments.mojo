@@ -209,7 +209,7 @@ def decided_defaults():
 
 # Over the caller's open `j`, `twice[k]` at `k = j + 1` is `twice[j + 1]`.
 # CHECK-LABEL: kgen.generator {{.*}}mojito_symbol: builtin.string "default_over_an_open_binder"
-# CHECK: kgen.call () [] [callee: kgen.func_symbol <"run_earlier", [Val(kgen.param_expr <[[SUM:add, \[.*kgen.param_decl_ref <"default_over_an_open_binder", 0, "j"> : .*kgen.simd <1 : .*>\]>]] : {{.*}}), Val(mojito.param <mojito.infer  |
+# CHECK: kgen.call () [] [callee: kgen.func_symbol <"run_earlier", [Val(kgen.param_expr <[[SUM:add, \[.*kgen.param_decl_ref <"default_over_an_open_binder", 0, "j"> : .*kgen.simd <1 : .*>\]>]] : {{.*}}), Val(mojito.param <kgen.func <builtin.function <() -> {{[^|]*}} |
 # CHECK-SAME: Constant(FuncSymbol<"twice" [Val(kgen.param_expr <[[SUM]] : {{.*}})]>)>)] : kgen.generator
 def default_over_an_open_binder[j: Int]() -> Int:
     return run_earlier[j + 1]()

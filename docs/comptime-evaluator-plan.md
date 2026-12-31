@@ -480,7 +480,7 @@ stored it, through `ParamExpr::into_held_value`, which D7 deleted
     - `AddressSpaceSlot` reads and writes only a `TyArg`
       (`of_argument`, `argument`).
     - `ct_bindings` still leaves out a constant holding an application
-      unevaluated, as `ParamContext::constant` rejects it, until R2152.
+      unevaluated, as `ParamContext::constant` rejects it.
     - `AssociatedMember::values` and `bind_mutability_reads`' bound list
       hold a `TyArg`, as the checker's maps do; R2766 (2026-12-01) makes
       them `ParamExpr`.

@@ -29,8 +29,9 @@ use mojito_dialect::kgen::param::aggregate::{StructAttr, VariantAttr};
 use mojito_dialect::kgen::param::constants::DTypeConstantAttr;
 use mojito_dialect::kgen::param::domain::{is_function, is_string, is_struct, literal_slot};
 use mojito_dialect::kgen::param::lane::CtLane;
+use mojito_dialect::kgen::param::memory::static_reference;
 use mojito_dialect::kgen::param::order::same_type;
-use mojito_dialect::kgen::param::value::{PayloadCell, PayloadMemory, PayloadValue, nested};
+use mojito_dialect::kgen::param::value::{PayloadCell, PayloadMemory, PayloadValue, constant};
 use mojito_dialect::kgen::types::{DTypeType, NoneType, StringType, VariantType};
 use mojito_dialect::layout::{DeclaredFields, LayoutCx, StructFieldIndex};
 use mojito_dialect::lit::attrs::{LITStructAttr, PayloadField};
@@ -165,7 +166,8 @@ impl VmBackend {
             .results
             .is_some_and(|results| results.returns_reference)
         {
-            freezer.referent(word(held(&result.bytes, &result.init)?), ty)?
+            let address = word(held(&result.bytes, &result.init)?);
+            freezer.referent(address, ty, static_reference(ctx, ty))?
         } else {
             freezer.freeze(&result.bytes, &result.init, ty)?
         };
@@ -394,10 +396,10 @@ impl Freezer<'_> {
         }
         let referent = dyn_cast::<RefType>(ctx, ty).map(|reference| reference.referent);
         if let Some(referent) = referent {
-            return self.referent(word(held(bytes, init)?), referent);
+            return self.referent(word(held(bytes, init)?), referent, ty);
         }
         if let Some((element, _)) = address_parts(ctx, ty) {
-            return self.pointer(word(held(bytes, init)?), element);
+            return self.pointer(word(held(bytes, init)?), element, ty);
         }
         if is_string(ctx, ty) {
             held(bytes, init)?;
@@ -426,7 +428,7 @@ impl Freezer<'_> {
             return self.string(held(bytes, init)?);
         }
         if is_function(ctx, ty) {
-            return self.function(held(bytes, init)?);
+            return self.function(held(bytes, init)?, ty);
         }
         if let Some(types) = literal_elements(ctx, ty) {
             let elements = self.fields(bytes, init, &types)?;
@@ -451,11 +453,6 @@ impl Freezer<'_> {
         self.structure(bytes, init, (name, ty))
     }
 
-    /// The constant `value`, typed by the value alone.
-    fn constant(&self, value: PayloadValue) -> Result<ParamKey, RuntimeError> {
-        nested(self.values.ctx, value).map_err(unsupported)
-    }
-
     /// The text of the `!kgen.string` whose descriptor `bytes` hold.
     fn string(&self, bytes: &[u8]) -> Result<ParamKey, RuntimeError> {
         let (data, len) = (word(&bytes[..8]), word(&bytes[8..16]));
@@ -470,8 +467,8 @@ impl Freezer<'_> {
         Ok(ParamKey::kgen_string(self.values.ctx, text))
     }
 
-    /// The function whose callable `bytes` hold.
-    fn function(&self, bytes: &[u8]) -> Result<ParamKey, RuntimeError> {
+    /// The function of the type `ty` whose callable `bytes` hold.
+    fn function(&self, bytes: &[u8], ty: TypeHandle) -> Result<ParamKey, RuntimeError> {
         let (invoke, env) = (word(&bytes[..8]), word(&bytes[8..16]));
         if env != 0 {
             return Err(RuntimeError::Unsupported(
@@ -481,10 +478,11 @@ impl Freezer<'_> {
         let index = self.engine.function_at(invoke).ok_or_else(|| {
             RuntimeError::NotCallable("a function value addressing no function".to_string())
         })?;
-        self.constant(PayloadValue::FuncSymbol {
+        let value = PayloadValue::FuncSymbol {
             symbol: self.loaded.functions[index].name.clone(),
             arguments: Vec::new(),
-        })
+        };
+        Ok(constant(self.values.ctx, ty, value))
     }
 
     /// The `Variant` of `alternatives` that `bytes` hold.
@@ -588,10 +586,15 @@ impl Freezer<'_> {
             .collect()
     }
 
-    /// The frozen reference to the `ty` at `address`: its referent, in
-    /// memory a compile-time value may designate (compile-time memory, the
-    /// heap, constant data).
-    fn referent(&mut self, address: u64, ty: TypeHandle) -> Result<ParamKey, RuntimeError> {
+    /// The frozen reference of the type `reference` to the `ty` at `address`: its
+    /// referent, in memory a compile-time value may designate (compile-time
+    /// memory, the heap, constant data).
+    fn referent(
+        &mut self,
+        address: u64,
+        ty: TypeHandle,
+        reference: TypeHandle,
+    ) -> Result<ParamKey, RuntimeError> {
         let (kind, _) = self.engine.memory.extent(address)?;
         if matches!(kind, AllocationKind::Stack | AllocationKind::Code) {
             return Err(RuntimeError::Unsupported(
@@ -601,19 +604,27 @@ impl Freezer<'_> {
         let size = self.size(ty)?;
         let held = self.engine.memory.read_held(address, size)?;
         let referent = self.freeze(&held.bytes, &held.init, ty)?;
-        self.constant(PayloadValue::StoreToMem(referent))
+        let value = PayloadValue::StoreToMem(referent);
+        Ok(constant(self.values.ctx, reference, value))
     }
 
-    /// The frozen pointer to `element`s at `address`: its allocation's
+    /// The frozen pointer of the type `ty` to `element`s at `address`: its allocation's
     /// every element slot, empty where it holds no value, and its offset
     /// in elements. A pointer to the one element of compile-time memory is
     /// the reference to it.
-    fn pointer(&mut self, address: u64, element: TypeHandle) -> Result<ParamKey, RuntimeError> {
+    fn pointer(
+        &mut self,
+        address: u64,
+        element: TypeHandle,
+        ty: TypeHandle,
+    ) -> Result<ParamKey, RuntimeError> {
+        let ctx = self.values.ctx;
+        let pointer = |memory, offset| {
+            let value = PayloadValue::Pointer { memory, offset };
+            Ok(constant(ctx, ty, value))
+        };
         if address >> 32 == 0 {
-            return self.constant(PayloadValue::Pointer {
-                memory: PayloadMemory::Dangling,
-                offset: 0,
-            });
+            return pointer(PayloadMemory::Dangling, 0);
         }
         let (kind, size) = self.engine.memory.extent(address).map_err(|_| {
             RuntimeError::Unsupported(
@@ -644,7 +655,7 @@ impl Freezer<'_> {
                     Some((start, end, held)) if self.size(held)? == self.size(element)? => {
                         (start, end, held)
                     }
-                    _ => return self.referent(address, element),
+                    _ => return self.referent(address, element, ty),
                 }
             }
             // An element type the elaborator erased (a zero-sized pointee)
@@ -657,10 +668,7 @@ impl Freezer<'_> {
         let stride = self.size(element)?;
         // Zero-sized elements hold nothing.
         if stride == 0 {
-            return self.constant(PayloadValue::Pointer {
-                memory: PayloadMemory::Slots(Vec::new()),
-                offset: 0,
-            });
+            return pointer(PayloadMemory::Slots(Vec::new()), 0);
         }
         if offset < start || !(offset - start).is_multiple_of(stride) {
             return Err(RuntimeError::Unsupported(format!(
@@ -690,10 +698,10 @@ impl Freezer<'_> {
             })
             .collect::<Result<Vec<_>, _>>()?;
         self.active.remove(&base);
-        self.constant(PayloadValue::Pointer {
-            memory: PayloadMemory::Slots(slots),
-            offset: ((offset - start) / stride) as i64,
-        })
+        pointer(
+            PayloadMemory::Slots(slots),
+            ((offset - start) / stride) as i64,
+        )
     }
 
     /// The `!pop.array` of a value of `ty` that byte `offset` of it falls

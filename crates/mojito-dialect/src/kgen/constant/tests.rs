@@ -33,7 +33,7 @@ use crate::mojito::constant::{
 };
 use crate::print::tests::verifier_case;
 use crate::rewriter::nested_ops;
-use crate::samples::{applied, held, plain};
+use crate::samples::{self, applied, plain};
 use crate::types::PayloadTyArg;
 use crate::value::Const;
 use crate::{named_types, registered_context};
@@ -103,13 +103,14 @@ fn the_form_gap_rides_only_where_the_value_reads_otherwise() {
 #[test]
 fn a_value_a_closed_form_spells_keeps_its_form() {
     let ctx = &registered_context();
+    let function = samples::function(ctx, &[], named_types::int(ctx));
     let symbol = PayloadValue::FuncSymbol {
         symbol: "g".to_string(),
         arguments: Vec::new(),
     };
     for value in [
         DTypeConstantAttr::get(ctx, Dtype::Int8),
-        held(ctx, symbol),
+        ParamKey::constant(ctx, function, symbol),
         ParamKey::none(ctx),
     ] {
         let k = Const::Value(value);

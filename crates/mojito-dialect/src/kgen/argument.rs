@@ -42,7 +42,7 @@ impl PayloadTyArg {
     }
 
     /// The value argument holding the constant `key`, typed by its value alone.
-    /// A placeholder, a function symbol over a parameter among them, is one.
+    /// A placeholder is one.
     ///
     /// # Errors
     ///

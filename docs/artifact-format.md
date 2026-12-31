@@ -1,4 +1,4 @@
-# Mojito Artifact Format, Version 33.0
+# Mojito Artifact Format, Version 34.0
 
 This document is the normative description of a Mojito artifact: what
 `mojito emit-mir` writes, and what `mojito exec` runs and `mojito opt`
@@ -15,7 +15,7 @@ own line:
 
 ```text
 builtin.module @main
-  [mojito_artifact_version: mojito.artifact_version <33, 0>]
+  [mojito_artifact_version: mojito.artifact_version <34, 0>]
 {
   ^block1v1():
     lit.trait_decl ...

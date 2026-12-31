@@ -601,6 +601,7 @@ assets/ok/function_bracket_fixed_mutability_binder.mojo	-	ineligible	no-scalar-e
 assets/ok/function_bracket_ref_field_owner_origin.mojo	-	ineligible	no-scalar-entry-shape
 assets/ok/function_bracket_unbound_origin_inferred.mojo	-	ineligible	no-scalar-entry-shape
 assets/ok/function_bracket_unbound_origin_marker.mojo	-	ineligible	no-scalar-entry-shape
+assets/ok/function_symbol_types.mojo	-	ineligible	no-scalar-entry-shape
 assets/ok/function_type_trait_composition.mojo	-	ineligible	no-scalar-entry-shape
 assets/ok/function_type_where_bound.mojo	-	ineligible	no-scalar-entry-shape
 assets/ok/function_type_where_unconstrained_actual.mojo	-	ineligible	no-scalar-entry-shape

@@ -64,9 +64,13 @@ pub fn constant_as(ctx: &Context, value: ParamKey, ty: TypeHandle) -> Result<Par
     if isa::<DTypeType>(ctx, ty) || is_byte(ctx, ty) {
         return typed_constant(ctx, value, ty);
     }
+    // A function's symbol is a value of the type over an open parameter too.
+    if matches!(value.value(ctx), Some(PayloadValue::FuncSymbol { .. })) {
+        return Ok(value.retyped(ctx, value_type(ctx, ty)));
+    }
     let named = arguments_of(ctx, ty, LangItem::Tuple).is_some()
         || is_string(ctx, ty)
-        || is_function(ctx, ty)
+        || value.value(ctx).is_some_and(PayloadValue::is_typed_apart)
         || value.as_struct(ctx).is_some()
         || matches!(value.value(ctx), Some(PayloadValue::Trait(_)));
     let value = self_typed(ctx, value)?;
@@ -189,7 +193,8 @@ pub fn materialized(ctx: &Context, value: ParamKey, ty: TypeHandle) -> Option<Pa
         Value::Type(_) => isa::<TraitType>(ctx, ty),
         Value::Generator { .. } => isa::<GeneratorType>(ctx, ty) && !is_function(ctx, ty),
         Value::FuncSymbol { .. } => is_function(ctx, ty),
-        _ => false,
+        Value::Pointer { .. } | Value::StoreToMem(_) => order::same_type(ctx, value.ty(ctx), ty),
+        Value::RemovedArg => false,
     };
     holds.then(|| nested_key(ctx, value)).flatten()
 }

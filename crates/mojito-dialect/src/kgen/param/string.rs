@@ -3,6 +3,7 @@
 //! of `ParamOperatorAttr::get`.
 
 use pliron::context::Context;
+use pliron::r#type::TypeHandle;
 
 use mojito_ast::ast::Dtype;
 
@@ -13,7 +14,7 @@ use super::operator::node;
 use super::param_op::ParamOp;
 use super::scalar::unsupported;
 use super::value::{
-    PayloadCell, PayloadMemory, PayloadValue, ScalarValue, constant_of, spelled_constant,
+    PayloadCell, PayloadMemory, PayloadValue, ScalarValue, constant, spelled_constant,
     typed_constant,
 };
 use super::{ParamKey, spelled_param};
@@ -72,7 +73,7 @@ pub fn data_to_str(ctx: &Context, left: ParamKey, right: ParamKey) -> Result<Par
 pub fn string_address(ctx: &Context, string: ParamKey) -> Result<ParamKey, ParamError> {
     let ty = static_pointer(ctx, scalar(ctx, Dtype::UInt8));
     if string.is_constant(ctx) {
-        static_bytes(ctx, string_text(ctx, string, "address")?)
+        Ok(static_bytes(ctx, string_text(ctx, string, "address")?, ty))
     } else {
         Ok(node(ctx, ty, ParamOp::StringAddress, vec![string]))
     }
@@ -108,15 +109,15 @@ fn string_text<'c>(ctx: &'c Context, value: ParamKey, read: &str) -> Result<&'c 
     })
 }
 
-/// The pointer to the bytes of `text` and their nul terminator, frozen as
-/// the memory a literal's static bytes are.
-fn static_bytes(ctx: &Context, text: &str) -> Result<ParamKey, ParamError> {
+/// The pointer of the type `ty` to the bytes of `text` and their nul
+/// terminator, frozen as the memory a literal's static bytes are.
+fn static_bytes(ctx: &Context, text: &str, ty: TypeHandle) -> ParamKey {
     let cell = |byte: u8| {
         let lane = CtLane::Int(i128::from(byte));
         PayloadCell::Written(ParamKey::vector(ctx, Dtype::UInt8, &[lane]))
     };
     let memory = PayloadMemory::Slots(text.bytes().chain([0]).map(cell).collect());
-    constant_of(ctx, PayloadValue::Pointer { memory, offset: 0 })
+    constant(ctx, ty, PayloadValue::Pointer { memory, offset: 0 })
 }
 
 fn fold_concat(ctx: &Context, left: ParamKey, right: ParamKey) -> Result<String, ParamError> {

@@ -31,7 +31,7 @@ use super::param::boolean::truth;
 use super::param::domain::{is_trait, value_type};
 use super::param::list::{self, array_size};
 use super::param::type_value::{as_type, resolve};
-use super::param::value::{PayloadCell, PayloadMemory, PayloadValue, nested, nested_key};
+use super::param::value::{PayloadCell, PayloadMemory, PayloadValue, constant, nested, nested_key};
 use super::param::{ParamKey, PayloadBinder, PayloadNode, generator};
 use super::parameter_evaluation_context::Evaluation;
 use super::pog::{
@@ -215,9 +215,10 @@ impl<'a, R: ParameterReplacer + ?Sized> Replacing<'a, R> {
     }
 
     /// The constant `key` with its types, its symbols' arguments, and its
-    /// generators replaced: itself where nothing is, and otherwise one typed by
-    /// its value alone. It stays a constant, where [`Self::param`] answers for a
-    /// type with the type's own expression.
+    /// generators replaced: itself where nothing is, and otherwise one of its
+    /// type replaced when it is [typed apart](PayloadValue::is_typed_apart), and
+    /// typed by its value alone when not. It stays a constant, where
+    /// [`Self::param`] answers for a type with the type's own expression.
     pub fn constant(&mut self, key: ParamKey) -> Result<ParamKey, ParamError> {
         if !key.is_constant(self.ctx) {
             return self.param(key);
@@ -232,6 +233,10 @@ impl<'a, R: ParameterReplacer + ?Sized> Replacing<'a, R> {
                 .replace_sub_elements(self.ctx, key, self);
         };
         let replaced = self.value_parts(value)?;
+        if value.is_typed_apart() {
+            let ty = self.declared(key.ty(self.ctx))?;
+            return Ok(constant(self.ctx, ty, replaced));
+        }
         if replaced == *value {
             return Ok(key);
         }

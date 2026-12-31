@@ -1,10 +1,10 @@
 use super::*;
-use crate::kgen::param::value::{PayloadCell, PayloadMemory};
+use crate::kgen::param::value::{PayloadCell, PayloadMemory, constant};
 use crate::kgen::types::{StringType, VariantType};
 use crate::layout::StructFieldIndex;
 use crate::lit::application::{simd, static_pointer, untracked_pointer};
 use crate::named_types::{bool, int};
-use crate::samples::{frozen, held, int as constant_int, plain, storage};
+use crate::samples::{frozen, int as constant_int, plain, storage};
 use crate::types::PayloadAddressSpace;
 use mojito_native_core::target::{NativeTarget, Triple};
 
@@ -15,12 +15,7 @@ struct Program<'a> {
 }
 
 impl Program<'_> {
-    fn materialize(&self, value: &PayloadValue, ty: TypeHandle) -> Result<Image, MaterializeError> {
-        let key = nested(self.ctx, value.clone()).expect("a value has a type");
-        self.materialize_key(key, ty)
-    }
-
-    fn materialize_key(&self, key: ParamKey, ty: TypeHandle) -> Result<Image, MaterializeError> {
+    fn materialize(&self, key: ParamKey, ty: TypeHandle) -> Result<Image, MaterializeError> {
         materialize(self.ctx, self.layout, key, ty)
     }
 }
@@ -45,12 +40,14 @@ fn with_cx<R>(extra: &[(&str, &[Field])], run: impl FnOnce(Program<'_>) -> R) ->
 /// A field's type by its constructor.
 type Field = fn(&Context) -> TypeHandle;
 
-/// The address `offset` elements into frozen memory of `cells`.
-const fn address(cells: Vec<PayloadCell>, offset: i64) -> PayloadValue {
-    PayloadValue::Pointer {
+/// The address `offset` elements into frozen memory of `cells`, of the pointer
+/// type `ty`.
+fn address(ctx: &Context, ty: TypeHandle, cells: Vec<PayloadCell>, offset: i64) -> ParamKey {
+    let address = PayloadValue::Pointer {
         memory: PayloadMemory::Slots(cells),
         offset,
-    }
+    };
+    constant(ctx, ty, address)
 }
 
 #[test]
@@ -61,7 +58,7 @@ fn a_struct_lays_its_fields_out_with_padding_holding_no_value() {
             ("b", ParamKey::int(cx.ctx, -2)),
         ];
         let image = cx
-            .materialize_key(frozen(cx.ctx, "P", fields), plain(cx.ctx, "P"))
+            .materialize(frozen(cx.ctx, "P", fields), plain(cx.ctx, "P"))
             .unwrap();
         assert_eq!(image.bytes[0], 1);
         assert_eq!(&image.bytes[8..], &(-2i64).to_le_bytes());
@@ -77,7 +74,7 @@ fn a_struct_lays_its_fields_out_with_padding_holding_no_value() {
 fn a_kgen_string_is_a_descriptor_over_interned_text() {
     with_cx(&[], |cx| {
         let image = cx
-            .materialize_key(
+            .materialize(
                 ParamKey::kgen_string(cx.ctx, "abc"),
                 StringType::get(cx.ctx).into(),
             )
@@ -102,8 +99,13 @@ fn a_frozen_pointer_addresses_fresh_memory_or_interned_bytes() {
             PayloadCell::Written(constant_int(cx.ctx, 4)),
             PayloadCell::Empty,
         ];
-        let boxed = frozen(cx.ctx, "Box", vec![("p", held(cx.ctx, address(memory, 1)))]);
-        let image = cx.materialize_key(boxed, plain(cx.ctx, "Box")).unwrap();
+        let to_int = static_pointer(cx.ctx, int(cx.ctx));
+        let boxed = frozen(
+            cx.ctx,
+            "Box",
+            vec![("p", address(cx.ctx, to_int, memory, 1))],
+        );
+        let image = cx.materialize(boxed, plain(cx.ctx, "Box")).unwrap();
         let [relocation] = image.relocations.as_slice() else {
             panic!("one relocation");
         };
@@ -124,9 +126,9 @@ fn a_frozen_pointer_addresses_fresh_memory_or_interned_bytes() {
             let byte = CtLane::Int(i128::from(b));
             PayloadCell::Written(ParamKey::vector(cx.ctx, Dtype::UInt8, &[byte]))
         };
-        let literal = address(vec![byte(b'h'), byte(b'i')], 0);
         let bytes = static_pointer(cx.ctx, simd(cx.ctx, Dtype::UInt8, 1));
-        let text = cx.materialize(&literal, bytes).unwrap();
+        let literal = address(cx.ctx, bytes, vec![byte(b'h'), byte(b'i')], 0);
+        let text = cx.materialize(literal, bytes).unwrap();
         assert_eq!(text.relocations[0].target, Target::Text(b"hi".to_vec()));
     });
 }
@@ -135,8 +137,9 @@ fn a_frozen_pointer_addresses_fresh_memory_or_interned_bytes() {
 fn an_untracked_pointer_owns_its_memory() {
     with_cx(&[], |cx| {
         let owned = untracked_pointer(cx.ctx, int(cx.ctx), &PayloadAddressSpace::GENERIC);
-        let storage = address(vec![PayloadCell::Written(constant_int(cx.ctx, 4))], 0);
-        let image = cx.materialize(&storage, owned).unwrap();
+        let cells = vec![PayloadCell::Written(constant_int(cx.ctx, 4))];
+        let storage = address(cx.ctx, owned, cells, 0);
+        let image = cx.materialize(storage, owned).unwrap();
         assert!(matches!(
             image.relocations[0].target,
             Target::Memory {
@@ -153,7 +156,7 @@ fn a_variant_is_its_tag_and_payload() {
         let alternatives = vec![bool(cx.ctx), int(cx.ctx)];
         let ty = VariantType::get(cx.ctx, alternatives.clone()).into();
         let value = VariantAttr::get(cx.ctx, constant_int(cx.ctx, 7), 1, alternatives);
-        let image = cx.materialize_key(value, ty).unwrap();
+        let image = cx.materialize(value, ty).unwrap();
         assert_eq!(&image.bytes[..4], &1u32.to_le_bytes());
         assert_eq!(&image.bytes[8..], &7i64.to_le_bytes());
     });

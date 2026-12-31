@@ -396,8 +396,8 @@ struct InstanceContext<'b> {
 impl InstanceContext<'_> {
     /// The evaluator over the instance's bindings that asks this context.
     ///
-    /// A constant still holding an application unevaluated is left out
-    /// (R2152), and so is a type still symbolic.
+    /// A constant still holding an application unevaluated is left out,
+    /// and so is a type still symbolic.
     fn evaluator(&self, ctx: &Context) -> ParameterEvaluator<'_> {
         let Bindings { types, values, .. } = self.bindings;
         let mut evaluator = ParameterEvaluator::new();

@@ -2358,7 +2358,17 @@ list, a struct, a variant, or an array among them
 symbol (upstream's `#kgen.func.symbol`, part of the identity of a type that holds
 it), and memory are still a `PayloadValue` (`kgen::param::value`) in one class.
 What hands one over hands the attribute, a `ParamKey`, so the value never travels without its
-type. An `index`, `i1`, or `ui8` constant is no `PayloadValue` but an integer
+type.
+Four of these do not say their own type, so each is made with it
+(`PayloadValue::is_typed_apart`), as upstream's are: a frozen pointer's is a
+pointer's, a stored reference's a `!lit.ref`, a function symbol's the type of the
+function parameter it is bound to, and `_REMOVED_ARG`'s that of the parameter it
+stands for. The class's verifier refuses any other. `mojito.infer` is the type of no
+constant.
+An instance is keyed by its arguments at the types its parameters declare once closed
+(`native::mono::unify::declared_value`), so a function's symbol, a list, or a struct
+that two callers typed apart names one instance.
+An `index`, `i1`, or `ui8` constant is no `PayloadValue` but an integer
 attribute, upstream's `IntegerAttr`: Pliron's at `i1` and `ui8`
 (`kgen::param::integer`), and `mojito::integer::IntegerAttr` at `index`, a type
 Pliron does not have. Nor is any other constant of lanes, an `Int`, a `Float64`, a
@@ -2374,7 +2384,7 @@ holds (a struct's field, an element of a list, a tuple's storage, an array, or
 a variant, a frozen pointer's slot, and a `StoreToMem`'s referent) is a
 `ParamKey`, a constant attribute of its own with a type of its own, as each
 element of upstream's aggregates is a typed attribute. `value::nested` makes one
-from a value and types it by that value (`type_of`). A replacement of parameters
+from a value and types it by that value (`type_of`), which refuses the four above. A replacement of parameters
 rebuilds a held constant from its replaced parts, or from its value if its kind
 has no class yet, and the verifier refuses one that holds what is no constant.
 
@@ -6253,7 +6263,8 @@ no program a command runs.
 `VerifyParameters`: it checks that each parameter a body, a struct, or a trait
 names is declared around it at the type it is used with, that no hole or
 unsolved parameter is left, that a struct type holds one argument per
-parameter in place, and that nothing reads a parameter or an argument
+parameter in place, that a function bound to a parameter has the parameter's type,
+and that nothing reads a parameter or an argument
 `mojito.body` records as removed, then each symbol use. Debug builds run it
 where upstream's pipeline does: after `lower-semantic-cf`, after `lower-lit`,
 after each `inline-parametric`, and after the last pass. Every build runs it on

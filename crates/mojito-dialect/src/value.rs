@@ -10,7 +10,7 @@ use mojito_symbol::symbol_ref::SymbolRef;
 
 use crate::kgen::param::ParamKey;
 use crate::kgen::param::domain::holds_value;
-use crate::kgen::param::value::{PayloadValue, nested, nested_key};
+use crate::kgen::param::value::{PayloadValue, constant, nested_key};
 use crate::kgen::types::StructType;
 use crate::mojito::{RuntimePackType, VariadicPackType};
 use crate::type_facts::tuple_elements;
@@ -96,38 +96,42 @@ impl Const {
             Self::Function(_) | Self::FunctionInstance { .. } => return function_ty,
             Self::Param(key) => Some(key.ty(ctx)),
             Self::Value(key) => nested_key(ctx, *key).map(|key| key.ty(ctx)),
-            closed => closed.closed(ctx).map(|key| key.ty(ctx)),
+            closed => closed.data(ctx).map(|key| key.ty(ctx)),
         };
         ty.filter(|ty| holds_value(ctx, *ty))
     }
 
-    /// The typed constant a closed one is, one a body writes typed by its value
-    /// alone; `None` for a parameter expression.
-    pub fn closed(&self, ctx: &Context) -> Option<ParamKey> {
-        let value = match self {
-            Self::Int(value) => return Some(ParamKey::int(ctx, *value)),
-            Self::Float(value) => return Some(ParamKey::float64(ctx, *value)),
-            Self::IntLiteral(value) => return Some(ParamKey::int_literal(ctx, value)),
-            Self::FloatLiteral(value) => return Some(ParamKey::float_literal(ctx, value)),
-            Self::Bool(value) => return Some(ParamKey::boolean(ctx, *value)),
-            Self::Str(value) => return Some(ParamKey::string_literal(ctx, value)),
-            Self::Function(symbol) => PayloadValue::FuncSymbol {
-                symbol: symbol.to_string(),
-                arguments: Vec::new(),
-            },
+    /// The typed constant a closed one is: a function's symbol of the type
+    /// `function_ty`, and any other a body writes typed by its value alone. `None`
+    /// for a parameter expression.
+    pub fn closed(&self, ctx: &Context, function_ty: TypeHandle) -> Option<ParamKey> {
+        let (function, arguments) = match self {
+            Self::Function(function) => (function, Vec::new()),
             Self::FunctionInstance {
                 function,
                 arguments,
                 ..
-            } => PayloadValue::FuncSymbol {
-                symbol: function.to_string(),
-                arguments: arguments.clone(),
-            },
-            Self::None => return Some(ParamKey::none(ctx)),
-            Self::Value(key) => return Some(*key),
-            Self::Param(_) => return None,
+            } => (function, arguments.clone()),
+            _ => return self.data(ctx),
         };
-        nested(ctx, value).ok()
+        let symbol = function.to_string();
+        let value = PayloadValue::FuncSymbol { symbol, arguments };
+        Some(constant(ctx, function_ty, value))
+    }
+
+    /// The typed constant a closed one but a function is.
+    fn data(&self, ctx: &Context) -> Option<ParamKey> {
+        Some(match self {
+            Self::Int(value) => ParamKey::int(ctx, *value),
+            Self::Float(value) => ParamKey::float64(ctx, *value),
+            Self::IntLiteral(value) => ParamKey::int_literal(ctx, value),
+            Self::FloatLiteral(value) => ParamKey::float_literal(ctx, value),
+            Self::Bool(value) => ParamKey::boolean(ctx, *value),
+            Self::Str(value) => ParamKey::string_literal(ctx, value),
+            Self::None => ParamKey::none(ctx),
+            Self::Value(key) => *key,
+            Self::Function(_) | Self::FunctionInstance { .. } | Self::Param(_) => return None,
+        })
     }
 }
 

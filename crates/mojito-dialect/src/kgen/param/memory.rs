@@ -9,23 +9,27 @@ use super::domain::{holds_value, spelled, value_type};
 use super::error::ParamError;
 use super::operator::node;
 use super::param_op::ParamOp;
-use super::value::{PayloadValue, constant_of, nested_key};
+use super::value::{PayloadValue, constant, is_symbolic, nested_key, spelled_constant};
 use crate::interp::StoreToMemAttr;
 use crate::lit::origin::static_at;
 use crate::lit::types::RefType;
 use crate::types::{PayloadAddressSpace, dyn_cast};
 
 impl StoreToMemAttr {
-    /// The frozen reference to `value` once it is constant, and otherwise the
-    /// node, an immutable reference into compile-time memory, whose origin is
-    /// the static one.
+    /// The immutable reference to `value` into compile-time memory, whose origin
+    /// is the static one: a constant once `value` is, and otherwise the node.
     ///
     /// # Errors
     ///
     /// A `value` that is a type or a compile-time aggregate.
     pub fn get(ctx: &Context, value: ParamKey) -> Result<ParamKey, ParamError> {
+        let ty = static_reference(ctx, value.ty(ctx));
         if let Some(referent) = nested_key(ctx, value) {
-            return constant_of(ctx, PayloadValue::StoreToMem(referent));
+            return if is_symbolic(ctx, referent, false) {
+                Err(ParamError::NotConstant(spelled_constant(ctx, referent)))
+            } else {
+                Ok(constant(ctx, ty, PayloadValue::StoreToMem(referent)))
+            };
         }
         if !holds_value(ctx, value.ty(ctx)) {
             return Err(ParamError::TypeMismatch {
@@ -34,7 +38,6 @@ impl StoreToMemAttr {
                 found: spelled(ctx, value.ty(ctx)),
             });
         }
-        let ty = static_reference(ctx, value.ty(ctx));
         Ok(ParamKey::new(ctx, Self { value, ty }))
     }
 }
@@ -71,8 +74,8 @@ pub fn referent(ctx: &Context, key: ParamKey) -> ParamKey {
     (key.dyn_cast::<StoreToMemAttr>(ctx)).map_or(key, |stored| stored.value)
 }
 
-/// The immutable reference to a `referent` in static memory.
-fn static_reference(ctx: &Context, referent: TypeHandle) -> TypeHandle {
+/// The type of an immutable reference to a `referent` in static memory.
+pub fn static_reference(ctx: &Context, referent: TypeHandle) -> TypeHandle {
     RefType::get(
         ctx,
         referent,

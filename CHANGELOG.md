@@ -14,6 +14,26 @@ to evolve under the `0.x` compatibility rules.
   (R3287). No behavior changes yet. The three slices R751 asked for are R3593
   to R3595.
 
+- A frozen pointer, a stored reference, a function's symbol, and a removed argument each
+  carry their type (R3073), as upstream's constants do, where each was typed by the
+  placeholder `mojito.infer`. The verifier refuses such a constant at a type of another
+  kind, and a function bound to a parameter of another function type. These programs,
+  which the check or elaboration refused, now run as at the pin:
+
+  - `var g = f[Int]` and `comptime g = f[Int]` over a generic callable parameter `f`;
+  - a call that solves a callable parameter from a struct's argument, as
+    `solve(Applied[Int](7))` does over `f` in `s: Applied[T, f]`;
+  - a function's bracket over an open parameter as a `comptime` or an argument
+    (`comptime h = twice[m]`, R2152);
+  - a local `comptime` of a function, and a selection between two, as an argument.
+
+  An instance is keyed by each argument at its parameter's closed type, a list and a
+  struct among them. Two calls that gave one list different types stopped with "collides
+  with an existing declaration", as `v.shuffle[mask=rev]()` beside `v.reversed()` did.
+
+  R2086 and R2143 already ran, and their entries are gone. The artifact format is 34.0
+  and the package format is 416.
+
 - A constant list, a tuple's storage, a variant, an array, and a struct are each a
   constant attribute of a class of their own (R3794), under upstream's names:
   `kgen.param_list`, `kgen.struct`, `kgen.variant`, `pop.array`, and `lit.struct`. What

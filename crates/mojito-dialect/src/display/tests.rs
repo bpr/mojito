@@ -116,7 +116,7 @@ fn held_constants_show_their_source() {
             continue;
         };
         let nested = PayloadValue::StoreToMem(StructAttr::get(ctx, vec![value]));
-        let nested = constant(ctx, kgen::TypeType::get(ctx).into(), nested);
+        let nested = constant(ctx, value.ty(ctx), nested);
         let argument = PayloadTyArg::Val(sample.node);
         let [argument, nested] = [argument, PayloadTyArg::Val(nested)]
             .map(|argument| source(ctx, &argument).to_string());

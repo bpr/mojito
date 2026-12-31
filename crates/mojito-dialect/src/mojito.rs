@@ -115,9 +115,6 @@ pliron::dict_key!(
 );
 
 /// `mojito.infer`: the type of a slot an argument has yet to decide.
-///
-/// It is also the type of a constant whose value does not carry its own (a frozen pointer, a stored reference, a function
-/// symbol, a removed argument). Upstream types each of these constants.
 #[pliron_type(name = "mojito.infer", format, generate_get = true, verifier = "succ")]
 #[derive(Hash, PartialEq, Eq, Debug, Clone, CloneIntoContext, CloneTypeIntoContext, StableHash)]
 pub struct InferType;

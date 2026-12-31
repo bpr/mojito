@@ -1,0 +1,2 @@
+[fused[fused<mojito.span <818, 842, Absent>>["origin_arguments.mojo": line: 26, column: 23], fused<mojito.span <818, 842, Absent>>["origin_arguments.mojo": line: 26, column: 23]]] Compilation error: invalid input program.
+`View.over`: `kgen.call`: value argument `marked[mut, p, p]` has type `def() thin -> Bool`, not `def() thin -> None`
