@@ -205,7 +205,7 @@ impl Checker<'_> {
         then_branch: &Expr,
         else_branch: &Expr,
     ) -> Option<RefType> {
-        let ctx = self.ctx;
+        let ctx = &*self.ctx;
         let arm = |arm: &Expr| {
             self.outlives_conditional(arm)
                 .then(|| self.reference_actual(arm).ok())

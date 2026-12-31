@@ -477,7 +477,7 @@ impl Checker<'_> {
         mask: &[usize],
         count: Option<usize>,
     ) -> Result<(), String> {
-        let ctx = self.ctx;
+        let ctx = &*self.ctx;
         let slots = |position: &str, ty: AstType| {
             ty.storage_slots(ctx).ok_or_else(|| {
                 format!(
@@ -561,7 +561,7 @@ impl Checker<'_> {
         operands: &[AstType],
         target: AstType,
     ) -> Result<AstType, PopTypeError> {
-        let (ctx, operand) = (self.ctx, operands[0]);
+        let (ctx, operand) = (&*self.ctx, operands[0]);
         let outside = || {
             PopTypeError::Subset(format!(
                 "from '{}' to '{}' is outside the subset: Mojito admits the casts between \
@@ -615,7 +615,7 @@ impl Checker<'_> {
     /// dtype, and a `!kgen.scalar<index>` and gives the vector's type; and `reduce_and` and
     /// `reduce_or` take integer or `bool` lanes and give one lane of them.
     fn lane_op_result(&self, op: MlirOp, operands: &[AstType]) -> Result<AstType, String> {
-        let ctx = self.ctx;
+        let ctx = &*self.ctx;
         let vector = |position: usize| {
             operands[position].storage_slots(ctx).ok_or_else(|| {
                 format!(
@@ -694,7 +694,7 @@ impl Checker<'_> {
         operands: &[AstType],
         result_type: Option<AstType>,
     ) -> Result<AstType, PopTypeError> {
-        let ctx = self.ctx;
+        let ctx = &*self.ctx;
         if let Some((position, operand)) = operands
             .iter()
             .enumerate()

@@ -26,6 +26,7 @@ use mojito_ast::lang_items::LangItem;
 
 use mojito_checker::checker::InstalledInterfaces;
 use mojito_common::token::Span;
+use pliron::context::Context;
 use std::borrow::Cow;
 use std::collections::{HashMap, HashSet};
 
@@ -79,6 +80,14 @@ pub fn prepare(program: Vec<Stmt>) -> Result<Vec<Stmt>, ComptimeError> {
     prepare_importing(program, None)
 }
 
+/// The declaration interfaces of the package a program imports, with the
+/// compile's context, which a lookup decodes their records into.
+#[derive(Clone, Copy)]
+pub struct Imported<'a> {
+    pub ctx: &'a Context,
+    pub interfaces: &'a InstalledInterfaces,
+}
+
 /// [`prepare`] a program's own statements, `own`, beside the package it
 /// imports.
 ///
@@ -87,7 +96,7 @@ pub fn prepare(program: Vec<Stmt>) -> Result<Vec<Stmt>, ComptimeError> {
 /// declaration is read or rewritten.
 pub fn prepare_importing(
     mut own: Vec<Stmt>,
-    installed: Option<&InstalledInterfaces>,
+    installed: Option<Imported<'_>>,
 ) -> Result<Vec<Stmt>, ComptimeError> {
     pack_qualification::qualify_struct_packs(&mut own)?;
     synthesize_copyable_copy(&mut own, installed);

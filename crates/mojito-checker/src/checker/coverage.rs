@@ -241,7 +241,7 @@ impl Checker<'_> {
         let Some(applied) = ty.non_pointer_struct(self.ctx) else {
             return Ok(false);
         };
-        let Some(info) = self.structs.get(applied.symbol.as_str()) else {
+        let Some(info) = self.structs.get(self.ctx, applied.symbol.as_str()) else {
             return Ok(false);
         };
         for (field, field_ty) in &info.fields {
@@ -269,7 +269,7 @@ impl Checker<'_> {
         let Some(applied) = ty.dyn_cast::<StructType>(self.ctx) else {
             return Ok(None);
         };
-        let flag = match self.structs.get(applied.symbol.as_str()) {
+        let flag = match self.structs.get(self.ctx, applied.symbol.as_str()) {
             Some(info) => self
                 .struct_value_member(info, &applied.args, "_enum_is_exhaustive")
                 .transpose()?,

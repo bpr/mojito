@@ -109,7 +109,7 @@ use pliron::uniqued_any::Uniqued;
 /// Type-check a whole program, in a Pliron context of its own. Convenience
 /// wrapper over [`Checker`].
 pub fn check(stmts: &[Stmt]) -> Result<(), TypeError> {
-    check_program(&mojito_dialect::registered_context(), stmts).map(|_| ())
+    check_program(&mut mojito_dialect::registered_context(), stmts).map(|_| ())
 }
 
 /// Type-check and retain the semantic facts consumed by lowering/backends.
@@ -117,7 +117,7 @@ pub fn check(stmts: &[Stmt]) -> Result<(), TypeError> {
 /// `ctx` is the compilation's one Pliron context, its dialects registered,
 /// which the emitter then builds the program's module in.
 pub fn check_program(
-    ctx: &Context,
+    ctx: &mut Context,
     stmts: &[Stmt],
 ) -> Result<mojito_checked::checked::CheckedProgram, TypeError> {
     check_program_in(ctx, stmts, None, &mut CheckContext::default())
@@ -126,12 +126,13 @@ pub fn check_program(
 /// [`check_program`] in a compilation's [`CheckContext`].
 ///
 /// The check reads the declarations of `installed`, the package modules the
-/// program's link reached, which the program does not declare again. Its rows
-/// hold nodes of `ctx`.
+/// program's link reached, which the program does not declare again. Their
+/// rows decode into `ctx`, so any lookup before the check must have passed it
+/// too.
 pub fn check_program_in(
-    ctx: &Context,
+    ctx: &mut Context,
     stmts: &[Stmt],
-    installed: Option<&InstalledInterfaces<'_>>,
+    installed: Option<&InstalledInterfaces>,
     context: &mut CheckContext,
 ) -> Result<mojito_checked::checked::CheckedProgram, TypeError> {
     let handoff = check_to_handoff(ctx, stmts, installed, context)?;
@@ -190,9 +191,9 @@ impl Default for CheckContext {
 
 /// [`check_program_in`], returning the checked handoff.
 fn check_to_handoff(
-    ctx: &Context,
+    ctx: &mut Context,
     stmts: &[Stmt],
-    installed: Option<&InstalledInterfaces<'_>>,
+    installed: Option<&InstalledInterfaces>,
     context: &mut CheckContext,
 ) -> Result<HandoffStores, TypeError> {
     let mut expanded = stmts.to_vec();
@@ -296,10 +297,11 @@ pub(crate) fn is_unbound_generic_function(ctx: &Context, ty: AstType) -> bool {
 )]
 pub struct Checker<'c> {
     /// The compilation's one Pliron context, its dialects registered, as
-    /// upstream's `SharedState` holds the parse's `MLIRContext`. It is
-    /// borrowed: the driver makes it, and the emitter builds in it after the
-    /// check.
-    ctx: &'c Context,
+    /// upstream's `SharedState` holds the parse's `MLIRContext`. The driver
+    /// makes it, and the check borrows it mutably, since building an op
+    /// takes `&mut Context`. Nothing else the check holds keeps a context: a
+    /// lookup in an installed table is passed this one.
+    ctx: &'c mut Context,
     /// Lexical scope chain, innermost last. Starts with the global scope.
     scopes: Vec<HashMap<String, scopes::ScopeValue>>,
     /// How many of `scopes` are signature scopes
@@ -365,14 +367,14 @@ pub struct Checker<'c> {
     /// Explicit capture policy for each nested function body being checked.
     capture_contexts: RefCell<Vec<CapturePolicy>>,
     /// Defined structs, by name (a separate namespace from value bindings).
-    structs: declaration_table::DeclarationTable<'c, StructInfo>,
+    structs: declaration_table::DeclarationTable<StructInfo>,
     /// The declaration site of each closure storage struct `structs`
     /// registers (`register_closure_storage`), by its nested name.
     closure_sites: HashMap<String, SourceSpan>,
     /// Top-level struct symbols in the checked program, collected before body
     /// checking. Concrete Tuple types can therefore select their generated
     /// implementation independent of declaration order.
-    declared_structs: declaration_table::DeclarationSet<'c>,
+    declared_structs: declaration_table::DeclarationSet,
     /// The program's overloaded top-level names, so an overloaded `def` owns
     /// its binders under its declaration-relative owner and is named by the
     /// signature-qualified symbol the emitter names it by: its own, and an
@@ -451,7 +453,7 @@ pub struct Checker<'c> {
     /// removes each entry instead of re-registering.
     predeclared_traits: HashSet<String>,
     /// Defined traits, by name (their method requirements).
-    traits: declaration_table::DeclarationTable<'c, TraitInfo>,
+    traits: declaration_table::DeclarationTable<TraitInfo>,
     /// The parameter scopes of the enclosing declarations, innermost last;
     /// interior so that resolving a type that spells its own parameter list
     /// (`def[d: DType](Scalar[d]) thin -> Scalar[d]`) opens that list in
@@ -510,7 +512,7 @@ pub struct Checker<'c> {
     /// The package interfaces the check resolves its misses from, and the
     /// first of the owners reserved for their module bindings, which bind
     /// below the module scope ([`Self::installed_binding`]).
-    installed: Option<(InstalledInterfaces<'c>, u32)>,
+    installed: Option<(InstalledInterfaces, u32)>,
     /// How many type or parameter arguments, or local `comptime` values,
     /// the check is evaluating: an `Int` or `Bool` expression there that
     /// compiles to no parameter expression is lifted as a function
@@ -542,11 +544,11 @@ pub struct Checker<'c> {
     /// declaration is checked, since a field type or a signature may call
     /// one declared below it.
     applicable_functions:
-        declaration_table::DeclarationTable<'c, Vec<comptime_validation::ApplicableFunction>>,
+        declaration_table::DeclarationTable<Vec<comptime_validation::ApplicableFunction>>,
     /// The package's builtin callables' folded bodies, by symbol
     /// ([`comptime_validation::FoldedBuiltin`]), as upstream's package
     /// keeps a builtin's folded body.
-    folded_builtins: declaration_table::DeclarationTable<'c, comptime_validation::FoldedBuiltin>,
+    folded_builtins: declaration_table::DeclarationTable<comptime_validation::FoldedBuiltin>,
     /// The entry of each package callable a compile-time call named, by
     /// symbol, built from its lowered declaration on first use
     /// ([`Self::imported_applicable`]); `None` for one no call applies.
@@ -579,7 +581,7 @@ pub struct Checker<'c> {
     /// The declared result of each non-generic module `def` that declares
     /// one, the first declaration's under an overloaded name: what a module
     /// constant applying it denotes ([`Self::applied_constant_expr`]).
-    module_def_results: declaration_table::DeclarationTable<'c, Expr>,
+    module_def_results: declaration_table::DeclarationTable<Expr>,
     /// The expressions lifted so far, each with the application it denotes.
     lifted_applications: RefCell<FactLog<comptime_validation::LiftedApplication>>,
     /// The hidden slot each temporary materialized as, by its source span,
@@ -665,7 +667,7 @@ pub struct Checker<'c> {
     /// Each function's positional collector's parameter name, by function
     /// name, for the argument exclusivity rule's diagnostics. A name whose
     /// overloads disagree is absent.
-    collector_names: declaration_table::DeclarationTable<'c, String>,
+    collector_names: declaration_table::DeclarationTable<String>,
     /// Per-scope compile-time bindings of a validated body: `comptime for`
     /// variables and the declaration's value parameters. The elaborator
     /// substitutes each as a literal, so a nested function or lambda reading
@@ -695,20 +697,20 @@ pub struct Checker<'c> {
     trait_self_comptime: Vec<HashMap<String, TraitMember>>,
     /// Exact integer module constants declared by `comptime NAME = value`. A
     /// body's own is in its scope alone ([`Self::local_comptime_parameters`]).
-    comptimes: declaration_table::DeclarationTable<'c, mojito_common::literal::IntLiteral>,
+    comptimes: declaration_table::DeclarationTable<mojito_common::literal::IntLiteral>,
     /// Module constants declared by `comptime NAME = <literal>`, which a
     /// trait requirement's default folds to (`Float`, `Bool`, string).
-    comptime_literals: declaration_table::DeclarationTable<'c, Expr>,
+    comptime_literals: declaration_table::DeclarationTable<Expr>,
     /// Module constants whose initializer folds to a closed attribute
     /// (`comptime D = DType.int16`, `comptime T = (1, 2)`, `comptime K =
     /// Int32(4)`, a string, a vector of literal lanes): the value a body's
     /// read denotes (decision D3).
-    module_values: declaration_table::DeclarationTable<'c, TableParam>,
+    module_values: declaration_table::DeclarationTable<TableParam>,
     /// Module constants whose initializer applies a function (`comptime B =
     /// f(A)`, `comptime S = size_of[T]()`), as the symbolic application the
     /// pin keeps through the check (decision D3,
     /// `docs/notes/ctfe-request-path.md`).
-    comptime_applied: declaration_table::DeclarationTable<'c, TableParam>,
+    comptime_applied: declaration_table::DeclarationTable<TableParam>,
     /// Dtypes declared by `comptime NAME = <dtype>`, for SIMD element-type
     /// arguments, one map per lexical scope: a binding is visible to the
     /// rest of its block. Each is the `DType` value it was bound to: a constant,
@@ -717,11 +719,11 @@ pub struct Checker<'c> {
     comptime_dtypes: Vec<HashMap<String, ParamKey>>,
     /// Generic top-level type aliases declared by `comptime NAME[params] = Type`,
     /// expanded per application during type resolution. See [`ComptimeAlias`].
-    comptime_aliases: declaration_table::DeclarationTable<'c, ComptimeAlias>,
+    comptime_aliases: declaration_table::DeclarationTable<ComptimeAlias>,
     /// The module `comptime` declarations whose value is an origin, as
     /// upstream's `std.origin` declares its named origins: what
     /// [`Checker::named_origin_value`] reads a use of one from.
-    origin_values: declaration_table::DeclarationTable<'c, OriginValueDecl>,
+    origin_values: declaration_table::DeclarationTable<OriginValueDecl>,
     /// Whether `self` is writable in the method body being checked — set while
     /// checking a `mut self` method's body (so `self.x = e` is allowed there).
     self_mutable: bool,
@@ -902,7 +904,9 @@ pub struct Checker<'c> {
 
 impl<'c> Checker<'c> {
     /// A checker over `ctx`, whose dialects are registered.
-    pub fn new(ctx: &'c Context) -> Self {
+    pub fn new(ctx: &'c mut Context) -> Self {
+        let empty_params = TableParams::empty(ctx);
+        let classifying_params = std::cell::RefCell::new(ParamList::new(ctx));
         Self {
             ctx,
             scopes: vec![HashMap::new()],
@@ -949,7 +953,7 @@ impl<'c> Checker<'c> {
             traits: declaration_table::DeclarationTable::default(),
             param_scopes: RefCell::new(ParamScopes::default()),
             pack_element_views: RefCell::new(FactMap::default()),
-            self_params: TableParams::empty(ctx),
+            self_params: empty_params.clone(),
             assumptions: RefCell::new(Vec::new()),
             local_type_aliases: vec![HashMap::new()],
             local_type_alias_values: vec![HashMap::new()],
@@ -999,8 +1003,8 @@ impl<'c> Checker<'c> {
             compile_time_bindings: vec![HashSet::new()],
             comptime_positions: std::rc::Rc::default(),
             enclosing_type_params: Vec::new(),
-            enclosing_params: TableParams::empty(ctx),
-            classifying_params: std::cell::RefCell::new(ParamList::new(ctx)),
+            enclosing_params: empty_params,
+            classifying_params,
             self_ty: None,
             trait_self_comptime: Vec::new(),
             comptimes: declaration_table::DeclarationTable::default(),
@@ -1145,7 +1149,9 @@ impl<'c> Checker<'c> {
     /// The constant the module constant `name` folded to
     /// (`Checker::module_values`).
     fn module_value(&self, name: &str) -> Option<ParamKey> {
-        self.module_values.get(name).map(|value| value.key())
+        self.module_values
+            .get(self.ctx, name)
+            .map(|value| value.key())
     }
 
     /// Whether the module constant `name` folded to a generator.
@@ -1251,7 +1257,7 @@ impl<'c> Checker<'c> {
         if arguments
             .iter()
             .any(|argument| argument.as_origin().is_some())
-            && let Some(info) = self.structs.get(name)
+            && let Some(info) = self.structs.get(self.ctx, name)
         {
             let params = info.params.generator(self.ctx);
             DeclaredParams::new(self.ctx, &params).convert_origins(self.ctx, arguments);
@@ -1573,7 +1579,7 @@ impl<'c> Checker<'c> {
     /// closure's storage.
     fn is_callable_struct(&self, ty: AstType) -> bool {
         ty.non_pointer_struct(self.ctx)
-            .and_then(|applied| self.structs.get(applied.symbol.as_str()))
+            .and_then(|applied| self.structs.get(self.ctx, applied.symbol.as_str()))
             .is_some_and(|info| info.callable_conformance.is_some())
     }
 
@@ -1700,7 +1706,7 @@ impl<'c> Checker<'c> {
         if !mojito_symbol::symbol::is_inflated_function_name(&applied.symbol) {
             return None;
         }
-        let info = self.structs.get(applied.symbol.as_str())?;
+        let info = self.structs.get(self.ctx, applied.symbol.as_str())?;
         info.callable_conformance
     }
 
@@ -1744,7 +1750,7 @@ impl<'c> Checker<'c> {
     /// immutable one only through a converting constructor, as upstream's
     /// `Span` view does.
     fn defer_bound_mutability(&self, from: AstType, to: AstType) -> (AstType, AstType) {
-        let ctx = self.ctx;
+        let ctx = &*self.ctx;
         if let Some(to) = member_with_open_mutability(ctx, from, to) {
             return (from, to);
         }
@@ -1756,8 +1762,8 @@ impl<'c> Checker<'c> {
         if held.symbol != expected.symbol || held.args.len() != expected.args.len() {
             return (from, to);
         }
-        let generator =
-            (self.structs.get(held.symbol.as_str())).map(|info| info.params.generator(ctx));
+        let generator = (self.structs.get(self.ctx, held.symbol.as_str()))
+            .map(|info| info.params.generator(ctx));
         let declared = generator
             .as_ref()
             .map(|generator| DeclaredParams::new(ctx, generator));
@@ -1880,7 +1886,7 @@ impl<'c> Checker<'c> {
     }
 
     fn unrefined_value_coerces(&self, from: AstType, to: AstType) -> bool {
-        let ctx = self.ctx;
+        let ctx = &*self.ctx;
         if self.converts_by_origins(from, to) || self.inflates_to(from, to) {
             return true;
         }
@@ -1967,7 +1973,7 @@ impl<'c> Checker<'c> {
         if let Some(applied) = callable.non_pointer_struct(self.ctx) {
             return self
                 .structs
-                .get(applied.symbol.as_str())
+                .get(self.ctx, applied.symbol.as_str())
                 .and_then(|info| info.callable_target.clone());
         }
         contract_target(self.ctx, callable.0)
@@ -1984,7 +1990,7 @@ impl<'c> Checker<'c> {
             return Some(bound);
         }
         let applied = actual.non_pointer_struct(self.ctx)?;
-        let info = self.structs.get(applied.symbol.as_str())?;
+        let info = self.structs.get(self.ctx, applied.symbol.as_str())?;
         let contract = info.callable_conformance.as_ref()?;
         let params = info.params.generator(self.ctx);
         let params = DeclaredParams::new(self.ctx, &params);
@@ -2248,10 +2254,14 @@ impl<'c> Checker<'c> {
         else {
             return Vec::new();
         };
-        let Some(info) = self.structs.get(applied.symbol.as_str()).filter(|_| {
-            mojito_symbol::symbol::lifecycle_constructor(&selected.target)
-                .is_some_and(|(_, method)| method == "__init__")
-        }) else {
+        let Some(info) = self
+            .structs
+            .get(self.ctx, applied.symbol.as_str())
+            .filter(|_| {
+                mojito_symbol::symbol::lifecycle_constructor(&selected.target)
+                    .is_some_and(|(_, method)| method == "__init__")
+            })
+        else {
             return Vec::new();
         };
         let constructed = match (&selected.borrowed_origin, source) {
@@ -2318,7 +2328,7 @@ impl<'c> Checker<'c> {
         (id, origin): (&ParamRef, ParamKey),
         lent: Option<&OriginMutSlot>,
     ) -> AstType {
-        let ctx = self.ctx;
+        let ctx = &*self.ctx;
         let Some(applied) = (instance.dyn_cast::<StructType>(ctx))
             .filter(|applied| applied.args.len() == params.len(ctx))
         else {
@@ -2362,7 +2372,7 @@ impl<'c> Checker<'c> {
         origins: &crate::checker::origins::ConstructorOriginBindings,
         to: AstType,
     ) -> AstType {
-        let ctx = self.ctx;
+        let ctx = &*self.ctx;
         let (Some(refined), Some(instance)) = (&sig.refined_self, self.self_instance_ty(name))
         else {
             return to;
@@ -2395,7 +2405,7 @@ impl<'c> Checker<'c> {
             && let Some(lent) = origins.bound_mutability(self.ctx, &id)
             && let Some(origin) = origins.tail(ctx, &id)
         {
-            let params = self.structs.get(name).map(|info| &info.params);
+            let params = self.structs.get(self.ctx, name).map(|info| &info.params);
             let params = params.map(|params| params.generator(ctx));
             let params = (params.as_ref()).map(|params| DeclaredParams::new(ctx, params));
             for (param, argument) in (params.iter())
@@ -2442,7 +2452,7 @@ impl<'c> Checker<'c> {
         else {
             return false;
         };
-        let params = self.structs.get(name).map(|info| &info.params);
+        let params = self.structs.get(self.ctx, name).map(|info| &info.params);
         let params = params.map(|params| params.generator(self.ctx));
         let params = (params.as_ref()).map(|params| DeclaredParams::new(self.ctx, params));
         // The `mut=` value `to` holds beside its origin at `index`: an
@@ -2493,7 +2503,7 @@ impl<'c> Checker<'c> {
             return Ok(None);
         };
         let (name, args) = (&applied.symbol, applied.args.as_slice());
-        let Some(info) = self.structs.get(name) else {
+        let Some(info) = self.structs.get(self.ctx, name) else {
             return Ok(None);
         };
         // The declared binders form the argument prefix; an origin tail may
@@ -2942,7 +2952,7 @@ impl<'c> Checker<'c> {
                 && from.is_float_literal(self.ctx)
                 && self
                     .structs
-                    .get(LangItem::Simd.linked())
+                    .get(self.ctx, LangItem::Simd.linked())
                     .is_some_and(|info| info.methods.contains_key("__init__"))
                 && let Some(selected) = self.implicit_conversion_constructor(from, to)?
             {
@@ -3104,7 +3114,7 @@ impl<'c> Checker<'c> {
         let params = params.generator(self.ctx);
         let origin = DeclaredParams::new(self.ctx, &params).collector_origin(self.ctx, name);
         let declared = |item: LangItem| {
-            let info = self.structs.get(item.linked())?;
+            let info = self.structs.get(self.ctx, item.linked())?;
             Some(info.params.generator(self.ctx).clone())
         };
         let collector = variadic_list::variadic_collector_type(
@@ -3272,13 +3282,17 @@ impl PrinterDeclarations for Checker<'_> {
         if !is_closure_storage_name(symbol) && !is_inflated_function_name(symbol) {
             return None;
         }
-        let info = self.structs.get(symbol)?;
+        let info = self.structs.get(self.ctx, symbol)?;
         Some(info.callable_conformance.as_ref()?.0)
     }
 
     fn infer_only_parameters(&self, symbol: &str) -> Option<Vec<bool>> {
         use mojito_ast::call::CompileTimeParam;
-        let params = self.structs.get(symbol)?.params.generator(self.ctx);
+        let params = self
+            .structs
+            .get(self.ctx, symbol)?
+            .params
+            .generator(self.ctx);
         let declared = DeclaredParams::new(self.ctx, &params);
         let params = declared.params();
         (!params.iter().any(CompileTimeParam::variadic))
@@ -4830,7 +4844,7 @@ impl MethodInstantiation {
     /// `origin_of` of the receiver's origin
     /// ([`origins::mark_implicit_origin_of`]).
     fn bound_result(&self, checker: &Checker, ty: AstType) -> AstType {
-        let ctx = checker.ctx;
+        let ctx = &*checker.ctx;
         let ty = origins::mark_implicit_origin_of(checker.ctx, ty, &self.implicit_origins);
         let ty = generics::bind_struct_origins(ctx, ty, &self.bracket_origins);
         match &self.origin_bindings {
@@ -4861,7 +4875,7 @@ impl MethodInstantiation {
         }
         let bracket = |id| self.bracket_origins.get(&id).copied();
         let open = |id| !self.bracket_origins.contains_key(&id);
-        let ctx = checker.ctx;
+        let ctx = &*checker.ctx;
         let references = origins::CallReferences::of_method(ctx, sig, &open, &bracket);
         match &self.origin_bindings {
             Some(bindings) => references.binding(ctx, &|id| bindings.operand(&id)),

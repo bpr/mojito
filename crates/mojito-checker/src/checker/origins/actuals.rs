@@ -863,7 +863,7 @@ impl Checker<'_> {
                 }
                 let inferred = self.infer(object).ok()?;
                 let applied = inferred.non_pointer_struct(self.ctx)?;
-                let info = self.structs.get(applied.symbol.as_str())?;
+                let info = self.structs.get(self.ctx, applied.symbol.as_str())?;
                 let signature = info
                     .methods
                     .get(method)?
@@ -978,7 +978,7 @@ impl Checker<'_> {
         operand: &Expr,
         litref: AstType,
     ) -> Option<RefType> {
-        let ctx = self.ctx;
+        let ctx = &*self.ctx;
         let reference = litref.dyn_cast::<RefType>(ctx)?.clone();
         let held = reference.origin;
         let parts = (held.uncast(ctx), held.mutability(ctx)?);
@@ -1021,7 +1021,7 @@ impl Checker<'_> {
         let Some(applied) = self.nominal_struct(inferred) else {
             return origin;
         };
-        let Some(info) = self.structs.get(applied.symbol.as_str()) else {
+        let Some(info) = self.structs.get(self.ctx, applied.symbol.as_str()) else {
             return origin;
         };
         // The receiver type's own origin tail binds the struct's binders
@@ -1216,7 +1216,7 @@ impl Checker<'_> {
         let applied = inferred.non_pointer_struct(self.ctx)?;
         let name = applied.symbol.as_str();
         let (method, qualifier) = mojito_symbol::symbol::method_of_symbol(name, target)?;
-        let info = self.structs.get(name)?;
+        let info = self.structs.get(self.ctx, name)?;
         let signature = (info.methods.get(method)?.iter())
             .find(|signature| signature.overload.as_deref() == qualifier)?;
         let declared = signature.references_at(self.ctx, &info.params, &applied.args);
@@ -1246,7 +1246,7 @@ impl Checker<'_> {
             return ty;
         };
         let name = applied.symbol.as_str();
-        let Some(info) = self.structs.get(name) else {
+        let Some(info) = self.structs.get(self.ctx, name) else {
             return ty;
         };
         let mut arguments = applied.args.clone();

@@ -91,7 +91,7 @@ fn compiled(source: &str) -> String {
 fn lowered_names(source: &str) -> Vec<String> {
     let program = elaborate(parse(source).expect("parse error")).expect("elaborate");
     let mut ctx = registered_context();
-    let checked = mojito::check_program(&ctx, &program).expect("type error");
+    let checked = mojito::check_program(&mut ctx, &program).expect("type error");
     module_ops::emitted_names(&mut ctx, &checked)
 }
 

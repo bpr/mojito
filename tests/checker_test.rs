@@ -11219,7 +11219,7 @@ fn an_installed_declaration_that_does_not_decode_is_reported_where_named() {
     building.record_interfaces();
     let mut ctx = registered_context();
     let checked =
-        check_program_in(&ctx, &library, None, &mut building).expect("the library checks");
+        check_program_in(&mut ctx, &library, None, &mut building).expect("the library checks");
     let lowered = module_ops::declared(&mut ctx, &checked);
     let interfaces = building.take_interfaces().expect("the library exports");
     let declarations =
@@ -11239,17 +11239,17 @@ fn an_installed_declaration_that_does_not_decode_is_reported_where_named() {
             Ok(records)
         })
         .expect("the records encode");
-    let ctx = importing_context(&declarations);
+    let mut ctx = importing_context(&declarations);
     let package = std::sync::Arc::new(DeclarationInterfaces::new(std::sync::Arc::new(
         declarations,
     )));
-    let installed = InstalledInterfaces::reaching(&ctx, &package, [0]);
+    let installed = InstalledInterfaces::reaching(&package, [0]);
     let own = parse("def main():\n    var n: Int = double(2)\n").expect("parse error");
-    check_program_in(&ctx, &own, Some(&installed), &mut CheckContext::new())
+    check_program_in(&mut ctx, &own, Some(&installed), &mut CheckContext::new())
         .expect("an undecodable record nobody names is unread");
     assert_eq!(installed.failures(), [] as [std::string::String; 0]);
     let own = parse("def main():\n    var n: Int = WIDTH\n").expect("parse error");
-    let _ = check_program_in(&ctx, &own, Some(&installed), &mut CheckContext::new());
+    let _ = check_program_in(&mut ctx, &own, Some(&installed), &mut CheckContext::new());
     let failures = installed.failures();
     assert!(
         failures.iter().any(|failure| failure.contains("`WIDTH`")),
@@ -11275,7 +11275,7 @@ fn overloaded_requirement_package(
     let mut building = mojito::checker::CheckContext::new();
     building.record_interfaces();
     let mut ctx = registered_context();
-    let checked = mojito::checker::check_program_in(&ctx, &library, None, &mut building)
+    let checked = mojito::checker::check_program_in(&mut ctx, &library, None, &mut building)
         .expect("the library checks");
     let mut lowered = module_ops::declared(&mut ctx, &checked);
     edit(&mut lowered.traits);
@@ -11367,7 +11367,7 @@ fn an_installed_module_interface_checks_like_its_statements() {
     building.record_interfaces();
     let mut ctx = registered_context();
     let checked =
-        check_program_in(&ctx, &library, None, &mut building).expect("the library checks");
+        check_program_in(&mut ctx, &library, None, &mut building).expect("the library checks");
     let lowered = module_ops::declared(&mut ctx, &checked);
     let interfaces = building.take_interfaces().expect("the library exports");
     let declarations =
@@ -11381,11 +11381,11 @@ fn an_installed_module_interface_checks_like_its_statements() {
             )
         })
         .expect("the records encode");
-    let ctx = importing_context(&declarations);
+    let mut ctx = importing_context(&declarations);
     let package = std::sync::Arc::new(DeclarationInterfaces::new(std::sync::Arc::new(
         declarations,
     )));
-    let reaching = || InstalledInterfaces::reaching(&ctx, &package, [0]);
+    let reaching = || InstalledInterfaces::reaching(&package, [0]);
     assert_eq!(
         reaching().decoded(),
         0,
@@ -11397,7 +11397,7 @@ fn an_installed_module_interface_checks_like_its_statements() {
     )
     .expect("parse error");
     let installed = reaching();
-    check_program_in(&ctx, &own, Some(&installed), &mut CheckContext::new())
+    check_program_in(&mut ctx, &own, Some(&installed), &mut CheckContext::new())
         .expect("the importer checks against the interface");
     assert_eq!(installed.failures(), [] as [std::string::String; 0]);
     assert!(
@@ -11406,8 +11406,13 @@ fn an_installed_module_interface_checks_like_its_statements() {
     );
     let wrong = parse("def main():\n    var n: Int = double(Square(1))\n").expect("parse error");
     let whole = check(&[library.clone(), wrong.clone()].concat()).expect_err("rejected whole");
-    let installed = check_program_in(&ctx, &wrong, Some(&reaching()), &mut CheckContext::new())
-        .expect_err("rejected installed");
+    let installed = check_program_in(
+        &mut ctx,
+        &wrong,
+        Some(&reaching()),
+        &mut CheckContext::new(),
+    )
+    .expect_err("rejected installed");
     assert_eq!(installed.to_string(), whole.to_string());
 }
 
@@ -11429,7 +11434,8 @@ fn module_integer_constants_fold_once_as_at_the_pin() {
     // `IntLiteral.__truediv__`'s `FloatLiteral`, folds no integer.
     let program =
         mojito::parse("comptime A = 7 // -2\ncomptime B = 1 << 3\n").expect("parse error");
-    let checked = mojito::checker::check_program(&registered_context(), &program).expect("checks");
+    let checked =
+        mojito::checker::check_program(&mut registered_context(), &program).expect("checks");
     let constants = checked.constants();
     assert_eq!(constants.get("A"), Some(mojito::IntLiteral::from(-4_i64)));
     assert_eq!(constants.get("B"), Some(mojito::IntLiteral::from(8_i64)));

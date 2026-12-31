@@ -201,15 +201,17 @@ impl InterfaceExport {
 /// A declaration's record decodes the first time a lookup asks for one of
 /// its keys, once per compilation, since the expressions it holds are
 /// stamped with the path its importer reached the module by.
+///
+/// It holds no context, since the checker borrows the compile's mutably. A
+/// lookup that may decode takes one, and every lookup must pass the same: a
+/// decoded record is kept, and the types it holds are nodes of the context it
+/// decoded into.
 #[derive(Clone)]
-pub struct InstalledInterfaces<'c> {
+pub struct InstalledInterfaces {
     installed: Arc<Installed>,
-    /// The context a record's types are read into, the compile's one: the
-    /// rows a record decodes to hold handles of its nodes.
-    ctx: &'c Context,
 }
 
-impl std::fmt::Debug for InstalledInterfaces<'_> {
+impl std::fmt::Debug for InstalledInterfaces {
     fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         write!(
             formatter,
@@ -219,14 +221,13 @@ impl std::fmt::Debug for InstalledInterfaces<'_> {
     }
 }
 
-impl<'c> InstalledInterfaces<'c> {
+impl InstalledInterfaces {
     /// The interfaces of `modules`, positions in the package's module table
     /// in the order the link reached them, from `package`. Nothing decodes
     /// here: a declaration's record decodes the first time a lookup names
-    /// one of its keys, its types into `ctx`, which holds a table of the
-    /// package's section by then.
+    /// one of its keys, its types into the lookup's context, which holds a
+    /// table of the package's section by then.
     pub fn reaching(
-        ctx: &'c Context,
         package: &Arc<DeclarationInterfaces>,
         modules: impl IntoIterator<Item = u32>,
     ) -> Self {
@@ -259,13 +260,7 @@ impl<'c> InstalledInterfaces<'c> {
                 failures: Mutex::new(Vec::new()),
                 reached_failures: mojito_dialect::package_declarations::ReachedFailures::default(),
             }),
-            ctx,
         }
-    }
-
-    /// The context a record's types are read into.
-    pub const fn ctx(&self) -> &'c Context {
-        self.ctx
     }
 
     /// Whether a reached module declares struct `name`, decoding nothing.
@@ -276,14 +271,14 @@ impl<'c> InstalledInterfaces<'c> {
     /// The type the reached module's zero-parameter type alias `name`
     /// names, read off the check's `Aliases` row, decoding its
     /// declaration's record on first use.
-    pub fn type_alias(&self, name: &str) -> Option<TypeHandle> {
-        let aliases = &self.declaration(Table::Aliases, name)?.aliases;
+    pub fn type_alias(&self, ctx: &Context, name: &str) -> Option<TypeHandle> {
+        let aliases = &self.declaration(ctx, Table::Aliases, name)?.aliases;
         let position = aliases
             .binary_search_by(|(alias, _)| alias.as_str().cmp(name))
             .ok()?;
         let alias = &aliases[position].1;
         match &alias.body {
-            AliasBody::Type(ty) if alias.params.is_empty(self.ctx) => Some(ty.0),
+            AliasBody::Type(ty) if alias.params.is_empty(ctx) => Some(ty.0),
             _ => None,
         }
     }
@@ -291,8 +286,8 @@ impl<'c> InstalledInterfaces<'c> {
     /// The struct whose generator the reached module's alias `name` names
     /// unapplied (`comptime StringSlice = StringSpan`), decoding its
     /// declaration's record on first use.
-    pub fn generator_alias(&self, name: &str) -> Option<&str> {
-        let aliases = &self.declaration(Table::Aliases, name)?.aliases;
+    pub fn generator_alias(&self, ctx: &Context, name: &str) -> Option<&str> {
+        let aliases = &self.declaration(ctx, Table::Aliases, name)?.aliases;
         let position = aliases
             .binary_search_by(|(alias, _)| alias.as_str().cmp(name))
             .ok()?;
@@ -309,27 +304,28 @@ impl<'c> InstalledInterfaces<'c> {
     /// Decodes its declaration's record on first use.
     pub fn alias_application(
         &self,
+        ctx: &Context,
         name: &str,
     ) -> Option<(String, Vec<mojito_ast::ast::ParamArg>)> {
-        let aliases = &self.declaration(Table::Aliases, name)?.aliases;
+        let aliases = &self.declaration(ctx, Table::Aliases, name)?.aliases;
         let position = aliases
             .binary_search_by(|(alias, _)| alias.as_str().cmp(name))
             .ok()?;
         let alias = &aliases[position].1;
         let (name, args) = alias.value.bracket_application()?;
         let struct_params = self
-            .declaration(Table::Structs, name)
+            .declaration(ctx, Table::Structs, name)
             .and_then(|declaration| {
                 declaration
                     .structs
                     .iter()
                     .find(|(struct_name, _)| struct_name == name)
             })
-            .map(|(_, info)| info.params.generator(self.ctx));
-        let struct_params = (struct_params.as_deref())
-            .map_or_default(|params| DeclaredParams::new(self.ctx, params));
-        let params = alias.params.generator(self.ctx);
-        let params = DeclaredParams::new(self.ctx, &params);
+            .map(|(_, info)| info.params.generator(ctx));
+        let struct_params =
+            (struct_params.as_deref()).map_or_default(|params| DeclaredParams::new(ctx, params));
+        let params = alias.params.generator(ctx);
+        let params = DeclaredParams::new(ctx, &params);
         let defaulted_as_struct = |argument: &mojito_ast::ast::ParamArg| {
             let mojito_ast::ast::ParamArg::Named {
                 name: keyword,
@@ -361,8 +357,8 @@ impl<'c> InstalledInterfaces<'c> {
 
     /// The parents the reached trait `name` declares, decoding its
     /// declaration's record on first use.
-    pub fn trait_parents(&self, name: &str) -> Option<&[String]> {
-        self.declaration(Table::Traits, name)?
+    pub fn trait_parents(&self, ctx: &Context, name: &str) -> Option<&[String]> {
+        self.declaration(ctx, Table::Traits, name)?
             .traits
             .iter()
             .find(|(trait_name, _)| trait_name == name)
@@ -372,33 +368,41 @@ impl<'c> InstalledInterfaces<'c> {
     /// The compile-time parameters the reached struct `name` declares, as
     /// its check resolved them, decoding its declaration's record on first
     /// use.
-    pub fn struct_parameters(&self, name: &str) -> Option<Ref<'c, GeneratorType>> {
+    pub fn struct_parameters<'c>(
+        &self,
+        ctx: &'c Context,
+        name: &str,
+    ) -> Option<Ref<'c, GeneratorType>> {
         let (_, info) = self
-            .declaration(Table::Structs, name)?
+            .declaration(ctx, Table::Structs, name)?
             .structs
             .iter()
             .find(|(struct_name, _)| struct_name == name)?;
-        Some(info.params.generator(self.ctx))
+        Some(info.params.generator(ctx))
     }
 
     /// Whether the reached module alias `name` declares compile-time
     /// parameters ([`Self::parametric_alias_parameters`]).
-    pub fn is_parametric_alias(&self, name: &str) -> bool {
-        (self.alias_params(name)).is_some_and(|params| !params.is_empty(self.ctx))
+    pub fn is_parametric_alias(&self, ctx: &Context, name: &str) -> bool {
+        (self.alias_params(ctx, name)).is_some_and(|params| !params.is_empty(ctx))
     }
 
     /// The compile-time parameters the reached module alias `name`
     /// declares, as its check resolved them (`comptime ImmPointer[T:
     /// AnyType, …] = …`); `None` for an alias without parameters. Decodes
     /// its declaration's record on first use.
-    pub fn parametric_alias_parameters(&self, name: &str) -> Option<Ref<'c, GeneratorType>> {
-        let params = (self.alias_params(name)).filter(|params| !params.is_empty(self.ctx))?;
-        Some(params.generator(self.ctx))
+    pub fn parametric_alias_parameters<'c>(
+        &self,
+        ctx: &'c Context,
+        name: &str,
+    ) -> Option<Ref<'c, GeneratorType>> {
+        let params = (self.alias_params(ctx, name)).filter(|params| !params.is_empty(ctx))?;
+        Some(params.generator(ctx))
     }
 
     /// The parameter list of the reached module alias `name`.
-    fn alias_params(&self, name: &str) -> Option<&TableParams> {
-        let aliases = &self.declaration(Table::Aliases, name)?.aliases;
+    fn alias_params(&self, ctx: &Context, name: &str) -> Option<&TableParams> {
+        let aliases = &self.declaration(ctx, Table::Aliases, name)?.aliases;
         let position = aliases
             .binary_search_by(|(alias, _)| alias.as_str().cmp(name))
             .ok()?;
@@ -444,14 +448,19 @@ impl<'c> InstalledInterfaces<'c> {
     /// The record of the declaration `table`'s `key` belongs to, decoded on
     /// first use; `None` when no reached module declares the key, or its
     /// record does not decode (a failure [`Self::failures`] reports).
-    pub(super) fn declaration(&self, table: Table, key: &str) -> Option<&DeclarationInterface> {
-        self.decoded_at(self.position(table, key)?)
+    pub(super) fn declaration(
+        &self,
+        ctx: &Context,
+        table: Table,
+        key: &str,
+    ) -> Option<&DeclarationInterface> {
+        self.decoded_at(ctx, self.position(table, key)?)
     }
 
     /// The record of the declaration at `position` of the package's
     /// directory, decoded on first use; `None` for one that does not decode
     /// (a failure [`Self::failures`] reports).
-    fn decoded_at(&self, position: usize) -> Option<&DeclarationInterface> {
+    fn decoded_at(&self, ctx: &Context, position: usize) -> Option<&DeclarationInterface> {
         self.installed.decoded[position]
             .get_or_init(|| {
                 let package = &self.installed.package.package;
@@ -467,7 +476,7 @@ impl<'c> InstalledInterfaces<'c> {
                     .section()
                     .ok_or_else(|| "its package holds no section of types".to_string())
                     .and_then(|section| {
-                        mojito_dialect::bytecode::decoding(self.ctx, section, decode)
+                        mojito_dialect::bytecode::decoding(ctx, section, decode)
                             .map_err(|error| error.to_string())
                     })
                     .and_then(|mut record| {
@@ -475,12 +484,12 @@ impl<'c> InstalledInterfaces<'c> {
                             .lowered(position)
                             .ok_or_else(|| "its lowered declarations do not decode".to_string())?;
                         let keys: Vec<_> = directory.declaration_keys(position).collect();
-                        let forms = package.forms_at(self.ctx, position)?;
+                        let forms = package.forms_at(ctx, position)?;
                         let lowered = Lowered {
                             declarations: lowered,
                             forms: &forms,
                         };
-                        record.join(self.ctx, &keys, lowered)?;
+                        record.join(ctx, &keys, lowered)?;
                         Ok(Box::new(record))
                     })
                     .map_err(|error| {
@@ -505,18 +514,16 @@ impl<'c> InstalledInterfaces<'c> {
     }
 
     /// The types [`Self::function_declaration`]'s signature holds.
-    pub(super) fn function_types(&self, symbol: &str) -> Option<FunctionTypes> {
+    pub(super) fn function_types(&self, ctx: &Context, symbol: &str) -> Option<FunctionTypes> {
         let package = &self.installed.package.package;
-        package
-            .function_types(self.ctx, symbol)
-            .unwrap_or_else(|error| {
-                self.installed
-                    .failures
-                    .lock()
-                    .unwrap_or_else(std::sync::PoisonError::into_inner)
-                    .push(error);
-                None
-            })
+        package.function_types(ctx, symbol).unwrap_or_else(|error| {
+            self.installed
+                .failures
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner)
+                .push(error);
+            None
+        })
     }
 
     /// The symbols of the package callables a compile-time call spelling
@@ -593,7 +600,7 @@ impl<'c> InstalledInterfaces<'c> {
     /// The module binding `name` and its ordinal among the reached
     /// modules' bindings: by module in the order the link reached them,
     /// then by name.
-    pub(super) fn binding(&self, name: &str) -> Option<(u32, &ModuleBinding)> {
+    pub(super) fn binding(&self, ctx: &Context, name: &str) -> Option<(u32, &ModuleBinding)> {
         let directory = self.installed.package.package.directory();
         let declaration = directory.key_declaration(Table::Bindings, name)?;
         let module = directory.declaration(declaration as usize)?.module as usize;
@@ -604,7 +611,7 @@ impl<'c> InstalledInterfaces<'c> {
             .get(module)
             .copied()
             .flatten()?;
-        let bindings = &self.declaration(Table::Bindings, name)?.bindings;
+        let bindings = &self.declaration(ctx, Table::Bindings, name)?.bindings;
         let found = bindings
             .binary_search_by(|binding| binding.name.as_str().cmp(name))
             .ok()?;
@@ -767,15 +774,19 @@ pub(super) struct ModuleBinding {
     pub(super) compile_time: bool,
 }
 
-impl<'c> Checker<'c> {
+impl Checker<'_> {
     /// The interface of every library declaration `program` makes, from
-    /// this checker's tables after it checked `program` whole.
+    /// this checker's own entries after it checked `program` whole: a package
+    /// build attaches no installed interface.
     ///
     /// # Errors
     ///
     /// A module-scope fact the interface cannot carry, a name two modules
     /// declare, or a table that holds a binding owner or a hole, naming it.
-    pub(super) fn export_interfaces(&self, program: &[Stmt]) -> Result<InterfaceExport, String> {
+    pub(super) fn export_interfaces(
+        &mut self,
+        program: &[Stmt],
+    ) -> Result<InterfaceExport, String> {
         let modules = DeclaringModules::of(program)?;
         let builtin = Checker::new(self.ctx);
         let mut declarations: BTreeMap<String, (DeclarationInterface, Vec<(Table, String)>)> =
@@ -800,7 +811,7 @@ impl<'c> Checker<'c> {
                 export_map!($source, $builtin, $table, $field, Clone::clone)
             };
             ($source:expr, $builtin:expr, $table:expr, $field:ident, $row:expr) => {
-                for (name, value) in $source.iter() {
+                for (name, value) in $source {
                     if let Some(declaration) = place(name, $builtin.contains_key(name)) {
                         let (record, keys) = declarations.entry(declaration).or_default();
                         record.$field.push((name.clone(), $row(value)));
@@ -826,43 +837,43 @@ impl<'c> Checker<'c> {
             ($source:expr, $builtin:expr, $table:expr, $field:ident, $row:expr) => {
                 let source = module_scope(&$source);
                 let builtin_scope = module_scope(&$builtin);
-                export_map!(source, builtin_scope, $table, $field, $row);
+                export_map!(&source, builtin_scope, $table, $field, $row);
             };
         }
-        export_map!(self.structs, builtin.structs, Table::Structs, structs);
-        export_map!(self.traits, builtin.traits, Table::Traits, traits);
+        export_map!(self.structs.own(), builtin.structs, Table::Structs, structs);
+        export_map!(self.traits.own(), builtin.traits, Table::Traits, traits);
         export_map!(
-            self.comptime_aliases,
+            self.comptime_aliases.own(),
             builtin.comptime_aliases,
             Table::Aliases,
             aliases
         );
         export_map!(
-            self.comptimes,
+            self.comptimes.own(),
             builtin.comptimes,
             Table::Comptimes,
             comptimes
         );
         export_map!(
-            self.comptime_literals,
+            self.comptime_literals.own(),
             builtin.comptime_literals,
             Table::ComptimeLiterals,
             comptime_literals
         );
         export_map!(
-            self.module_values,
+            self.module_values.own(),
             builtin.module_values,
             Table::ModuleValues,
             module_values
         );
         export_map!(
-            self.origin_values,
+            self.origin_values.own(),
             builtin.origin_values,
             Table::OriginValues,
             origin_values
         );
         export_map!(
-            self.comptime_applied,
+            self.comptime_applied.own(),
             builtin.comptime_applied,
             Table::ComptimeApplied,
             comptime_applied
@@ -875,19 +886,19 @@ impl<'c> Checker<'c> {
             .filter_map(comptime_validation::ApplicableFunction::packaged)
             .collect();
         export_map!(
-            folded_builtins,
+            &folded_builtins,
             BTreeMap::<String, comptime_validation::FoldedBuiltin>::new(),
             Table::FoldedBuiltins,
             folded_builtins
         );
         export_map!(
-            self.module_def_results,
+            self.module_def_results.own(),
             builtin.module_def_results,
             Table::DefResults,
             def_results
         );
         export_map!(
-            self.collector_names,
+            self.collector_names.own(),
             builtin.collector_names,
             Table::CollectorNames,
             collector_names
@@ -966,7 +977,7 @@ impl<'c> Checker<'c> {
     /// The checker's binding identities run out.
     pub(super) fn attach_interfaces(
         &mut self,
-        installed: &InstalledInterfaces<'c>,
+        installed: &InstalledInterfaces,
     ) -> Result<(), TypeError> {
         self.structs
             .attach(installed, Table::Structs, |record| &record.structs);
@@ -1022,7 +1033,7 @@ impl<'c> Checker<'c> {
         method: &'a str,
     ) -> impl Iterator<Item = (&'a String, &'a StructInfo)> {
         self.structs
-            .iter_selected(|installed| installed.structs_declaring(method))
+            .iter_selected(self.ctx, |installed| installed.structs_declaring(method))
             .filter(move |(_, info)| info.methods.contains_key(method))
     }
 
@@ -1075,7 +1086,7 @@ impl<'c> Checker<'c> {
         select: impl FnOnce(&DeclarationInterface) -> &Vec<(String, V)>,
     ) -> Option<&V> {
         let (installed, _) = self.installed.as_ref()?;
-        let entries = select(installed.declaration(table, name)?);
+        let entries = select(installed.declaration(self.ctx, table, name)?);
         entries
             .binary_search_by(|(entry, _)| entry.as_str().cmp(name))
             .ok()

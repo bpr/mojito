@@ -115,7 +115,7 @@ impl Checker<'_> {
         let has_iter = iterable.isa::<VariadicPackType>(self.ctx)
             || iterable
                 .non_pointer_struct(self.ctx)
-                .and_then(|applied| self.structs.get(&applied.symbol))
+                .and_then(|applied| self.structs.get(self.ctx, &applied.symbol))
                 .is_some_and(|info| info.methods.contains_key("__iter__"));
         if !has_iter {
             return Err(TypeError::Unsupported(format!(
@@ -211,7 +211,7 @@ impl Checker<'_> {
     /// spells its element types as the elaborator does for the same program,
     /// any other type its own spelling.
     fn iterable_spelling(&self, ty: AstType) -> String {
-        let ctx = self.ctx;
+        let ctx = &*self.ctx;
         let elements = ty
             .dyn_cast::<LiteralStructType>(ctx)
             .map(|storage| storage.0.iter().copied().map(AstType).collect())
@@ -244,7 +244,7 @@ impl Checker<'_> {
     /// The element spelling of a materialized compile-time tuple: a literal
     /// element is named by the type it materializes to.
     fn materialized_element_spelling(&self, element: AstType) -> String {
-        let ctx = self.ctx;
+        let ctx = &*self.ctx;
         let materialized = if element.is_int_literal(ctx) {
             LangItem::Int
         } else if element.is_float_literal(ctx) {

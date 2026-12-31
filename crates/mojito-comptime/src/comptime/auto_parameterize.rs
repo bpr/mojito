@@ -72,7 +72,7 @@ mod parameters;
 /// `addImplicitTypeParams` declares the raw `x_is_mut` and `x_is_origin`.
 pub(super) fn parameterize_unbound_arguments(
     program: &mut [Stmt],
-    installed: Option<&InstalledInterfaces>,
+    installed: Option<Imported<'_>>,
 ) {
     let mut declared = Declared::of(program, installed);
     mojito_ast::visit::walk_block_mut(&mut declared, program);
@@ -98,11 +98,11 @@ struct Declared<'a> {
     /// (`comptime ImmOrigin = Origin[mut=False]`), as the struct and its
     /// arguments.
     applied_aliases: HashMap<String, (String, Vec<ParamArg>)>,
-    installed: Option<&'a InstalledInterfaces<'a>>,
+    installed: Option<Imported<'a>>,
 }
 
 impl<'a> Declared<'a> {
-    fn of(program: &[Stmt], installed: Option<&'a InstalledInterfaces<'a>>) -> Self {
+    fn of(program: &[Stmt], installed: Option<Imported<'a>>) -> Self {
         let mut declared = Self {
             structs: HashMap::new(),
             parametric_aliases: HashMap::new(),
@@ -175,11 +175,11 @@ impl<'a> Declared<'a> {
         if self.others.contains(name) {
             return None;
         }
-        let installed = self.installed?;
-        installed
-            .struct_parameters(name)
-            .or_else(|| installed.parametric_alias_parameters(name))
-            .map(|list| Cow::Owned(Parameter::of_checked(installed.ctx(), &list, span)))
+        let Imported { ctx, interfaces } = self.installed?;
+        interfaces
+            .struct_parameters(ctx, name)
+            .or_else(|| interfaces.parametric_alias_parameters(ctx, name))
+            .map(|list| Cow::Owned(Parameter::of_checked(ctx, &list, span)))
     }
 
     /// The struct whose generator the alias `name` names: the program's own
@@ -192,7 +192,8 @@ impl<'a> Declared<'a> {
         if self.structs.contains_key(name) || self.others.contains(name) {
             return None;
         }
-        self.installed?.generator_alias(name).map(str::to_string)
+        let Imported { ctx, interfaces } = self.installed?;
+        interfaces.generator_alias(ctx, name).map(str::to_string)
     }
 
     /// The struct and arguments the partial alias `name` applies: the
@@ -209,11 +210,11 @@ impl<'a> Declared<'a> {
         // An alias with compile-time parameters of its own
         // (`comptime MutPointer[T, origin: MutOrigin, …] = Pointer[…]`)
         // binds them, as the program's own does ([`Self::parameters`]).
-        let installed = self.installed?;
-        if installed.is_parametric_alias(name) {
+        let Imported { ctx, interfaces } = self.installed?;
+        if interfaces.is_parametric_alias(ctx, name) {
             return None;
         }
-        let (applied, args) = installed.alias_application(name)?;
+        let (applied, args) = interfaces.alias_application(ctx, name)?;
         args.iter()
             .any(|argument| hole(argument).is_some())
             .then_some((applied, args))
@@ -256,11 +257,11 @@ impl<'a> Declared<'a> {
         if self.structs.contains_key(name) || self.others.contains(name) {
             return None;
         }
-        let installed = self.installed?;
-        if installed.is_parametric_alias(name) {
+        let Imported { ctx, interfaces } = self.installed?;
+        if interfaces.is_parametric_alias(ctx, name) {
             return None;
         }
-        let (applied, args) = installed.alias_application(name)?;
+        let (applied, args) = interfaces.alias_application(ctx, name)?;
         args.iter()
             .all(|argument| hole(argument).is_none())
             .then_some((applied, args))

@@ -81,13 +81,13 @@ impl Checker<'_> {
         if let Some(applied) = obj_ty.non_pointer_struct(self.ctx)
             && self
                 .structs
-                .get(applied.symbol.as_str())
+                .get(self.ctx, applied.symbol.as_str())
                 .is_some_and(|info| info.methods.contains_key("__getitem_param__"))
         {
             return Some(SubscriptGetter::Param);
         }
         self.member_struct(obj_ty, "__getitem__")
-            .and_then(|applied| self.structs.get(applied.symbol.as_str()))
+            .and_then(|applied| self.structs.get(self.ctx, applied.symbol.as_str()))
             .is_some_and(|info| info.methods.contains_key("__getitem__"))
             .then_some(SubscriptGetter::Call)
     }
@@ -139,7 +139,7 @@ impl Checker<'_> {
             }
             ExprKind::Member { object, field } => self.infer(object).ok().and_then(|base| {
                 let applied = base.non_pointer_struct(self.ctx)?;
-                let info = self.structs.get(applied.symbol.as_str())?;
+                let info = self.structs.get(self.ctx, applied.symbol.as_str())?;
                 let (_, field_ty) = info
                     .fields
                     .iter()
@@ -531,7 +531,7 @@ impl Checker<'_> {
             return Ok(None);
         };
         let name = applied.symbol.as_str();
-        let Some(info) = self.structs.get(name) else {
+        let Some(info) = self.structs.get(self.ctx, name) else {
             return Ok(None);
         };
         let has_getter = info.methods.contains_key("__getitem__");
@@ -1324,7 +1324,7 @@ impl Checker<'_> {
         match ty.non_pointer_struct(self.ctx) {
             Some(applied) if self.conforms_to(ty, LangItem::Indexer.linked()) => {
                 let name = applied.symbol.as_str();
-                let info = self.structs.get(name)?;
+                let info = self.structs.get(self.ctx, name)?;
                 let params = info.params.generator(self.ctx);
                 let params = DeclaredParams::new(self.ctx, &params);
                 let substitution = SolvedTypes::of_instance(self.ctx, &params, &applied.args);
@@ -1578,7 +1578,7 @@ impl Checker<'_> {
         if let Some(applied) = nominal {
             let sname = applied.symbol.as_str();
             let targs = applied.args.as_slice();
-            let info = self.structs.get(sname).ok_or_else(|| {
+            let info = self.structs.get(self.ctx, sname).ok_or_else(|| {
                 TypeError::InvariantViolation(format!("struct '{sname}' was not registered"))
             })?;
             // A closure's storage keeps its captures out of member access.
@@ -1646,14 +1646,14 @@ impl Checker<'_> {
         let subject = subject.metatype_instance(self.ctx).unwrap_or(subject);
         let hooked = if let Some(bounds) = subject.type_binder_bounds(self.ctx) {
             let declared = bounds.iter().any(|bound| {
-                self.traits.get(bound).is_some_and(|info| {
+                self.traits.get(self.ctx, bound).is_some_and(|info| {
                     info.methods.contains_key(field) || info.comptime_members.contains_key(field)
                 })
             });
             !declared && !self.lookup_trait_methods(&bounds[..], HOOK).is_empty()
         } else {
             let applied = self.nominal_struct(subject)?;
-            let info = self.structs.get(applied.symbol.as_str())?;
+            let info = self.structs.get(self.ctx, applied.symbol.as_str())?;
             !info.declares_member(self.ctx, field) && info.methods.contains_key(HOOK)
         };
         hooked.then(|| {
@@ -1835,7 +1835,7 @@ impl Checker<'_> {
                 .is_some_and(|length| self.value_type(length).is_some()),
             _ => ty
                 .non_pointer_struct(self.ctx)
-                .and_then(|applied| self.structs.get(applied.symbol.as_str()))
+                .and_then(|applied| self.structs.get(self.ctx, applied.symbol.as_str()))
                 .is_some_and(|info| {
                     (info.params.generator(self.ctx).params.pogs.iter())
                         .any(|pog| pog.name == field)
@@ -2061,7 +2061,7 @@ impl Checker<'_> {
         })?;
         let applied = base_ty.non_pointer_struct(self.ctx)?;
         self.structs
-            .get(applied.symbol.as_str())?
+            .get(self.ctx, applied.symbol.as_str())?
             .associated
             .get(field)
             .is_some_and(|member| as_type(self.ctx, member.key()).is_some())
@@ -2101,7 +2101,7 @@ impl Checker<'_> {
                 let name = applied.symbol.as_str();
                 let self_ty = self.self_instance_ty(name);
                 self.structs
-                    .get(name)
+                    .get(self.ctx, name)
                     .and_then(|info| info.methods.get(accessor))
                     .into_iter()
                     .flatten()
@@ -2234,7 +2234,7 @@ impl Checker<'_> {
         };
         let name = applied.symbol.as_str();
         let arguments = applied.args.as_slice();
-        let Some(info) = self.structs.get(name) else {
+        let Some(info) = self.structs.get(self.ctx, name) else {
             return Ok(false);
         };
         let Some(constructors) = info.methods.get("__init__") else {

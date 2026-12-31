@@ -206,19 +206,24 @@ impl Checker<'_> {
         &mut self,
         params: &TableParams,
     ) -> Result<(), TypeError> {
-        let ctx = self.ctx;
+        let ctx = &*self.ctx;
         let params = params.generator(ctx);
-        (DeclaredParams::new(ctx, &params).params().iter())
+        let values: Vec<_> = (DeclaredParams::new(ctx, &params).params().iter())
             // A pack's list is read through its visible parameter's type.
             .filter(|param| !param.is_pack_list())
-            .try_for_each(|param| {
+            .filter_map(|param| {
                 let ty = match param.decl {
                     DeclExtra::Value { .. } => param.input,
                     DeclExtra::Origin { .. } => param.value_type(ctx),
-                    DeclExtra::Type { .. } => return Ok(()),
+                    DeclExtra::Type { .. } => return None,
                 };
-                self.declare_value_parameter(param.pog.name.trim_start_matches('*'), AstType(ty))
+                Some((param.pog.name.clone(), AstType(ty)))
             })
+            .collect();
+        drop(params);
+        (values.into_iter()).try_for_each(|(name, ty)| {
+            self.declare_value_parameter(name.trim_start_matches('*'), ty)
+        })
     }
 
     /// Resolve a signature inside its own value scope, as upstream's
@@ -707,7 +712,7 @@ impl Checker<'_> {
         name: &str,
     ) -> Option<(OwnerId, &interface::ModuleBinding)> {
         let (installed, base) = self.installed.as_ref()?;
-        let (ordinal, binding) = installed.binding(name)?;
+        let (ordinal, binding) = installed.binding(self.ctx, name)?;
         Some((OwnerId(base + ordinal), binding))
     }
 

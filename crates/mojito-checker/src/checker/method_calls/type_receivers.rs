@@ -68,7 +68,7 @@ impl Checker<'_> {
             && let Some(instance) = self.self_type()
             && self
                 .structs
-                .get(&owner)
+                .get(self.ctx, &owner)
                 .and_then(|info| info.methods.get(method))
                 .is_some_and(|sigs| sigs.iter().any(|sig| !sig.has_self))
         {
@@ -106,7 +106,7 @@ impl Checker<'_> {
                         .map_or(true, |bracket| bracket.origin.is_none()));
             let signatures = self
                 .structs
-                .get(name)
+                .get(self.ctx, name)
                 .filter(|_| !pointer_rule)
                 .and_then(|info| info.methods.get(method));
             if signatures.is_some_and(|sigs| sigs.iter().any(|sig| !sig.has_self)) {
@@ -293,7 +293,7 @@ impl Checker<'_> {
                 }
             }
         };
-        let info = self.structs.get(&owner)?;
+        let info = self.structs.get(self.ctx, &owner)?;
         let parametric = info.params.takes_arguments(self.ctx)
             || !matches!(object.kind, ExprKind::Identifier(_));
         (info.methods.contains_key(method)
@@ -323,7 +323,7 @@ impl Checker<'_> {
     /// Struct `owner`'s row, when `method` names the `__init__` it
     /// synthesizes ([`Self::fieldwise_initializer_sig`]).
     fn synthesizes_initializer(&self, owner: &str, method: &str) -> Option<&StructInfo> {
-        self.structs.get(owner).filter(|info| {
+        self.structs.get(self.ctx, owner).filter(|info| {
             method == "__init__" && info.fieldwise_init && !info.methods.contains_key(method)
         })
     }
@@ -364,7 +364,7 @@ impl Checker<'_> {
         let name = applied.symbol.as_str();
         let signatures = self
             .structs
-            .get(name)
+            .get(self.ctx, name)
             .and_then(|info| info.methods.get(method))
             .ok_or_else(no_such_method)?;
         if signatures.iter().any(|sig| !sig.has_self) {
@@ -416,7 +416,7 @@ impl Checker<'_> {
             parameterized_syntax,
             ..
         } = call;
-        let Some(info) = self.structs.get(sname) else {
+        let Some(info) = self.structs.get(self.ctx, sname) else {
             return Ok(None);
         };
         let Some(signatures) = info.methods.get(method) else {
@@ -665,7 +665,7 @@ impl Checker<'_> {
             return Ok(applied.args.clone());
         }
         Err(TypeError::ParametricRuntimeClosure {
-            unbound: self.structs.get(owner).and_then(|info| {
+            unbound: self.structs.get(self.ctx, owner).and_then(|info| {
                 let params = info.params.generator(self.ctx);
                 let params = DeclaredParams::new(self.ctx, &params).argument_view();
                 first_unbound(self.printer(), &params)

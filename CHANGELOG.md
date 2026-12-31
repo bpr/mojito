@@ -14,6 +14,12 @@ to evolve under the `0.x` compatibility rules.
   (R3287). No behavior changes yet. The three slices R751 asked for are R3593
   to R3595.
 
+- The checker borrows the compile's Pliron context mutably (R3865), as building an op
+  requires, where it held it shared. `checker::check_program` and
+  `check_program_in` take `&mut Context`. `InstalledInterfaces` holds no context, and each
+  of its lookups that may decode a record takes one. `comptime::prepare_importing` takes
+  a `comptime::Imported`, the interfaces with that context. No program's output changes.
+
 - The emitter takes a program one body at a time (R3596), where it read the whole
   checked program. Each body's own declarations are made when it is emitted, as
   upstream's parser declares a closure where it stands, and the bodies may come in any

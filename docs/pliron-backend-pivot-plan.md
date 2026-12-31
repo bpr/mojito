@@ -1372,7 +1372,7 @@ package's checked syntax.
 |---|---|---|---|---|
 | W9.1 | R3596 (landed 2026-12-31) | The emitter runs after the whole program is checked. Landed as an emitter that takes one body at a time, in any order. What was found is below, and W9.1b to W9.1f are the rest. | The emitter takes no whole `CheckedProgram`. | W7.22k, W8.8, R626 and R627 (a losing overload candidate leaves nothing behind) |
 | W9.1b | R3864 | A method's or a requirement's parameter defaults are checked with its body. | No body's check checks a parameter default. | W9.1 |
-| W9.1c | R3865 | The checker borrows its context as `&Context`. | `Checker` holds `&mut Context` and no table holds a context. | W9.1 |
+| W9.1c | R3865 (landed 2026-12-31) | The checker borrows its context as `&Context`. Landed, with every lookup of an installed table taking the context. What was found is below. | `Checker` holds `&mut Context` and no table holds a context. | W9.1 |
 | W9.1d | R3866 | The closures of every body are typed after the last body's check. | `CheckedProgram::new` rewrites nothing. | W9.1 |
 | W9.1e | R3867 | Every body is sealed after the last body's check. | A body's nodes can be read before the next body is checked. | W9.1b, W9.1d |
 | W9.1f | R3868 | The check hands no body to the emitter. | Compiling a source program emits each body before the next is checked. | W9.1c, W9.1e |
@@ -3576,6 +3576,21 @@ package's checked syntax.
     builds that op. W9.2 to W9.6 therefore keep emitting at the body's end, and
     W9.7b moves every kind of statement at once.
   - Compile time and memory did not move.
+- What R3865 (W9.1c) found, on 2026-12-31:
+  - The compiler reported 104 errors with the field changed, not 21. Of these, 96
+    copied the context out of the checker, and now reborrow it.
+  - The larger part was the lookups. A record decodes on its first lookup, so 260
+    calls over twelve tables, and nine readers of `InstalledInterfaces`, take
+    the context as an argument.
+  - Every lookup must pass the compile's one context, since a decoded record is
+    kept. No type says so now, where a lifetime did in part.
+  - A parameter list read through a `Ref` cannot be held across the check of a
+    body. Three places did: a wrapper's assumptions, a folded construction's
+    slots, and the declaration of value parameters.
+  - A package build's export made a second checker beside the first. It now reads
+    the first one's own entries, as a build attaches no package.
+  - Trial reborrows of the context placed where a body's check ends compile, so
+    W9.1f can lend it to the emitter there.
 - Not yet known of W6 to W10, and the entry that asks:
   - how many of the 184 `record_at` calls write to a node whose check has
     ended (W9.9).

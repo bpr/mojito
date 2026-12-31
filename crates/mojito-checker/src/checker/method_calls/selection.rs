@@ -194,7 +194,7 @@ impl Checker<'_> {
         rebase_origins: bool,
     ) -> AstType {
         let rule = StructArguments(|name: &str, mut arguments: Vec<PayloadTyArg>| {
-            let Some(info) = self.structs.get(name) else {
+            let Some(info) = self.structs.get(self.ctx, name) else {
                 return Ok(arguments);
             };
             if arguments.len() != info.params.len(self.ctx) {

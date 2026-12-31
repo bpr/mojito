@@ -652,9 +652,12 @@ impl Checker<'_> {
                 .local_type_aliases
                 .iter()
                 .any(|scope| scope.contains_key(name))
-            && self.comptime_aliases.get(name).is_some_and(|alias| {
-                !alias.params.is_empty(self.ctx) && matches!(alias.body, AliasBody::Type(_))
-            })
+            && self
+                .comptime_aliases
+                .get(self.ctx, name)
+                .is_some_and(|alias| {
+                    !alias.params.is_empty(self.ctx) && matches!(alias.body, AliasBody::Type(_))
+                })
     }
 
     /// The construction of `expected` from `receiver`, of type `actual`,
@@ -698,7 +701,7 @@ impl Checker<'_> {
         else {
             return self
                 .comptime_aliases
-                .get(name)
+                .get(self.ctx, name)
                 .filter(|alias| alias.params.is_empty(self.ctx))
                 .and_then(|alias| match &alias.body {
                     AliasBody::Type(ty) => Some((*ty, &alias.value)),
@@ -772,7 +775,7 @@ impl Checker<'_> {
         param_args: &[mojito_ast::ast::ParamArg],
     ) -> Option<(String, Vec<mojito_ast::ast::ParamArg>)> {
         use mojito_ast::ast::ParamArg;
-        let alias = self.comptime_aliases.get(name)?;
+        let alias = self.comptime_aliases.get(self.ctx, name)?;
         let (callee, applied) = alias.value.bracket_application()?;
         let params = alias.params.generator(self.ctx);
         let declared = DeclaredParams::new(self.ctx, &params);
@@ -964,7 +967,7 @@ impl Checker<'_> {
         let Some((name, arguments)) = spelling.bracket_application() else {
             return spelling;
         };
-        let Some(info) = self.structs.get(name) else {
+        let Some(info) = self.structs.get(self.ctx, name) else {
             return spelling;
         };
         let params = info.params.generator(self.ctx);
@@ -1026,7 +1029,7 @@ impl Checker<'_> {
             return None;
         };
         let applied = self.nominal_struct(owner)?;
-        let info = self.structs.get(&applied.symbol)?;
+        let info = self.structs.get(self.ctx, &applied.symbol)?;
         if info.methods.contains_key(field)
             || info
                 .associated
@@ -1135,7 +1138,7 @@ impl Checker<'_> {
                 .or_else(|| object.bracket_application().map(|(name, _)| name))
                 .filter(|name| !self.binds(name))?
         };
-        let owner = self.structs.get(owner)?;
+        let owner = self.structs.get(self.ctx, owner)?;
         if !owner.parameterized_associated.contains_key(field) || owner.methods.contains_key(field)
         {
             return None;
@@ -1159,7 +1162,7 @@ impl Checker<'_> {
         kwargs: &[mojito_ast::ast::KwArg],
     ) -> Option<Result<AstType, TypeError>> {
         let owner = self.self_type()?.dyn_cast::<StructType>(self.ctx)?;
-        let info = self.structs.get(&owner.symbol)?;
+        let info = self.structs.get(self.ctx, &owner.symbol)?;
         if info.methods.contains_key(alias) {
             return None;
         }
@@ -1222,9 +1225,9 @@ impl Checker<'_> {
         {
             if name == "Self" {
                 let owner = self.self_type()?.dyn_cast::<StructType>(self.ctx)?;
-                self.structs.get(&owner.symbol)?;
+                self.structs.get(self.ctx, &owner.symbol)?;
             } else {
-                self.structs.get(name)?;
+                self.structs.get(self.ctx, name)?;
             }
         }
         let construction = derived_construction(
@@ -1272,7 +1275,7 @@ impl Checker<'_> {
     ) -> Option<(String, Vec<mojito_ast::ast::ParamArg>)> {
         use mojito_ast::ast::ParamArg;
         let instance = ty.non_pointer_struct(self.ctx)?;
-        let info = self.structs.get(instance.symbol.as_str())?;
+        let info = self.structs.get(self.ctx, instance.symbol.as_str())?;
         let params = info.params.generator(self.ctx);
         let params = DeclaredParams::new(self.ctx, &params);
         let declared = params.argument_view();
@@ -1383,7 +1386,7 @@ impl Checker<'_> {
         args: Vec<Expr>,
         kwargs: Vec<KwArg>,
     ) -> Option<Expr> {
-        let ctx = self.ctx;
+        let ctx = &*self.ctx;
         let name = if let Some(applied) = instance.non_pointer_struct(ctx) {
             applied.symbol.clone()
         } else if instance.is_simd(ctx) {

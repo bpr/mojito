@@ -109,7 +109,7 @@ impl Checker<'_> {
         found: AstType,
         declared: AstType,
     ) -> Result<AstType, TypeError> {
-        let ctx = self.ctx;
+        let ctx = &*self.ctx;
         let Some(Some((annotation, generated))) = self.return_annotations.last() else {
             return Ok(found);
         };
@@ -192,7 +192,7 @@ impl Checker<'_> {
     }
 
     pub(in crate::checker) fn aggregate_origin_escapes(&self, origin: ParamKey) -> bool {
-        let ctx = self.ctx;
+        let ctx = &*self.ctx;
         let Some((base, allowed)) = self.aggregate_escape_contexts.last() else {
             return false;
         };
@@ -242,7 +242,7 @@ impl Checker<'_> {
         call: &CallArguments<'_>,
         references: &CallReferences,
     ) -> Result<(Vec<Option<ArgConvention>>, CallOrigins), TypeError> {
-        let ctx = self.ctx;
+        let ctx = &*self.ctx;
         let mut effective = call.conventions.to_vec();
         // The declaration convention, not the effective alias-checking
         // convention below, determines whether execution needs the caller's
@@ -353,7 +353,7 @@ impl Checker<'_> {
         mut origins: CallOrigins,
         receiver: Option<CallReceiver<'_>>,
     ) -> Result<Option<RefType>, TypeError> {
-        let ctx = self.ctx;
+        let ctx = &*self.ctx;
         let Some(result) = &references.result else {
             return Ok(None);
         };
@@ -498,7 +498,7 @@ impl Checker<'_> {
         (argument, reference): (CalleeArgument, &RefType),
         (expression, actual): (&Expr, &RefType),
     ) -> Result<(), TypeError> {
-        let ctx = self.ctx;
+        let ctx = &*self.ctx;
         if references.inferred_by(ctx, argument, reference).is_some() {
             return Ok(());
         }
@@ -587,7 +587,7 @@ impl Checker<'_> {
                 },
             )
         }
-        let ctx = self.ctx;
+        let ctx = &*self.ctx;
         if implicit_origins(ctx, origin).is_empty() {
             return self.printed_origin_key(origin);
         }
@@ -706,7 +706,7 @@ impl Checker<'_> {
         demands: &[(String, ParamKey)],
         actuals: &[ParamKey],
     ) -> Result<(), TypeError> {
-        let ctx = self.ctx;
+        let ctx = &*self.ctx;
         for (parameter, demand) in demands {
             let demand = *demand;
             if is_static(ctx, demand) {

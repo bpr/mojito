@@ -38,7 +38,7 @@ impl Checker<'_> {
         let mut owner = (self.self_ty?.non_pointer_struct(self.ctx)?.symbol).clone();
         let mut current: Option<Vec<(ParamRef, ParamRef)>> = None;
         for field in &fields {
-            let info = self.structs.get(&owner)?;
+            let info = self.structs.get(self.ctx, &owner)?;
             let hop = info.field_origin_arguments.get(field)?.clone();
             let composed: Vec<(ParamRef, ParamRef)> = hop
                 .into_iter()
@@ -118,7 +118,7 @@ impl Checker<'_> {
                 )));
             };
             let name = applied.symbol.as_str();
-            let Some(info) = self.structs.get(name) else {
+            let Some(info) = self.structs.get(self.ctx, name) else {
                 return Err(TypeError::UndefinedVariable(name.to_string()));
             };
             let Some((_, field_ty)) =
@@ -137,7 +137,7 @@ impl Checker<'_> {
             ));
         };
         let (callee_struct, receiver_args) = (applied.symbol.as_str(), applied.args.as_slice());
-        let Some(info) = self.structs.get(callee_struct) else {
+        let Some(info) = self.structs.get(self.ctx, callee_struct) else {
             return Err(TypeError::UndefinedVariable(callee_struct.to_string()));
         };
         let candidates: Vec<_> = info
@@ -474,7 +474,7 @@ impl Checker<'_> {
         if !self.is_library_origin(head) {
             return None;
         }
-        let info = self.structs.get(head)?;
+        let info = self.structs.get(self.ctx, head)?;
         let params = info.params.generator(self.ctx);
         let params = DeclaredParams::new(self.ctx, &params);
         let mut_slot = (params.params().iter()).position(|param| param.pog.name == "mut")?;
@@ -763,7 +763,8 @@ impl Checker<'_> {
     ) -> Option<(ParamKey, Option<OriginMutSlot>)> {
         let ty = self.lookup(name)?;
         let applied = ty.non_pointer_struct(self.ctx)?;
-        let params = (self.structs.get(applied.symbol.as_str())?.params).generator(self.ctx);
+        let params =
+            (self.structs.get(self.ctx, applied.symbol.as_str())?.params).generator(self.ctx);
         let params = DeclaredParams::new(self.ctx, &params);
         let (slot, _) = raw_origin_param(&params)?;
         let origin = (params.source_argument(self.ctx, &applied.args, slot)?).as_origin()?;
@@ -933,7 +934,7 @@ impl Checker<'_> {
             _ => annotation.bracket_application(),
         };
         if let Some((name, args)) = application.filter(|(name, _)| *name != "Self") {
-            let info = self.structs.get(name)?;
+            let info = self.structs.get(self.ctx, name)?;
             let params = info.params.generator(self.ctx);
             let params = DeclaredParams::new(self.ctx, &params);
             let explicit: Vec<_> = explicit_params(&params).collect();
@@ -1123,7 +1124,7 @@ impl Checker<'_> {
         };
         let (decls, body) = match &object.kind {
             ExprKind::Identifier(name) => {
-                let alias = self.comptime_aliases.get(name)?;
+                let alias = self.comptime_aliases.get(self.ctx, name)?;
                 match &alias.body {
                     AliasBody::Value(body) => (&alias.params, body),
                     _ => return None,
@@ -1134,7 +1135,7 @@ impl Checker<'_> {
                 let applied = subject.non_pointer_struct(self.ctx)?;
                 let member = self
                     .structs
-                    .get(applied.symbol.as_str())?
+                    .get(self.ctx, applied.symbol.as_str())?
                     .parameterized_associated
                     .get(field)?;
                 match &member.template {
@@ -1165,7 +1166,7 @@ impl Checker<'_> {
         if depth > MAX_DEPTH || self.enclosing_origin_type_param(name).is_some() {
             return None;
         }
-        let decl = self.origin_values.get(name)?;
+        let decl = self.origin_values.get(self.ctx, name)?;
         Some((|| {
             let unapplied = || TypeError::TypeMismatch {
                 expected: "an Origin value".to_string(),

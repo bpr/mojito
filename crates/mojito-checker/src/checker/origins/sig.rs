@@ -557,7 +557,7 @@ impl Checker<'_> {
         else {
             return;
         };
-        let Some(info) = self.structs.get(name) else {
+        let Some(info) = self.structs.get(self.ctx, name) else {
             return;
         };
         let params = info.params.generator(self.ctx);

@@ -78,7 +78,7 @@ pub fn parse_diagnostics(source: &str, max_errors: usize) -> ParseReport {
 /// root-owned because it needs the checker.
 pub fn check_ownership(program: &[ast::Stmt]) -> Result<(), error::OwnershipError> {
     let mut ctx = dialect::registered_context();
-    let checked = checker::check_program(&ctx, program)
+    let checked = checker::check_program(&mut ctx, program)
         .map_err(|error| error::OwnershipError::InvalidInput(error.to_string()))?;
     let invalid = |errors: Vec<String>| error::OwnershipError::InvalidInput(errors.join("; "));
     let signatures = emit::declare_signatures(&mut ctx, &checked, None).map_err(invalid)?;

@@ -341,7 +341,7 @@ impl Checker<'_> {
         let lookup = |name: &str| {
             own.get(name).cloned().or_else(|| {
                 self.traits
-                    .get(name)
+                    .get(self.ctx, name)
                     .map(|info| (info.refines.clone(), info.defaults.clone()))
             })
         };
@@ -402,12 +402,13 @@ impl Checker<'_> {
             TypeError::InvariantViolation(format!("struct '{name}' is not in scope"))
         })?;
         // The struct's own members, which its registered wrappers follow.
-        let spelled: HashMap<String, usize> = self.structs.get(name).map_or_default(|info| {
-            info.methods
-                .iter()
-                .map(|(method, own)| (method.clone(), own.len()))
-                .collect()
-        });
+        let spelled: HashMap<String, usize> =
+            self.structs.get(self.ctx, name).map_or_default(|info| {
+                info.methods
+                    .iter()
+                    .map(|(method, own)| (method.clone(), own.len()))
+                    .collect()
+            });
         let mut ids = None;
         let mut survivors: Vec<(String, String, MethodSig)> = Vec::new();
         let mut suppressed = Vec::new();
@@ -513,7 +514,7 @@ impl Checker<'_> {
                 };
                 let symbol = self
                     .traits
-                    .get(name)
+                    .get(self.ctx, name)
                     .and_then(|info| {
                         info.defaults
                             .iter()
@@ -548,7 +549,7 @@ impl Checker<'_> {
     ) -> Option<(&'s str, &MethodSig)> {
         let (trait_name, _) = symbol.split_once('.')?;
         self.traits
-            .get(trait_name)?
+            .get(self.ctx, trait_name)?
             .defaults
             .iter()
             .find(|default| default.member.as_deref() == Some(symbol))?
@@ -661,7 +662,7 @@ impl Checker<'_> {
             Some(gate) => self.conformance_availability(name, gate)?,
             None => None,
         };
-        let Some(info) = self.structs.get(name) else {
+        let Some(info) = self.structs.get(self.ctx, name) else {
             return Ok(false);
         };
         let want = self.requirement_at(&self.default_requirement(wrapper)?, self_ty);
@@ -683,7 +684,7 @@ impl Checker<'_> {
     fn default_requirement(&self, wrapper: &DefaultWrapper) -> Result<MethodSig, TypeError> {
         let method = wrapper.shape.method.as_str();
         self.traits
-            .get(&wrapper.trait_name)
+            .get(self.ctx, &wrapper.trait_name)
             .and_then(|info| {
                 info.methods
                     .get(&wrapper.shape.method)?
@@ -722,7 +723,7 @@ impl Checker<'_> {
             let plain = method_lowered_name(self.ctx, name, method, &sig, instance);
             sig.generated = self
                 .structs
-                .get(name)
+                .get(self.ctx, name)
                 .and_then(|info| info.methods.get(method))
                 .is_some_and(|own| {
                     own.iter().any(|own| {
@@ -907,7 +908,7 @@ impl Checker<'_> {
     /// `wrapper`'s default as its trait registered it, its member named.
     fn registered_default(&self, wrapper: &DefaultWrapper) -> Result<&DefaultShape, TypeError> {
         self.traits
-            .get(&wrapper.trait_name)
+            .get(self.ctx, &wrapper.trait_name)
             .and_then(|info| {
                 info.defaults
                     .iter()
@@ -934,7 +935,7 @@ impl Checker<'_> {
         let method = wrapper.shape.method.as_str();
         let signature = self
             .structs
-            .get(declaration)
+            .get(self.ctx, declaration)
             .and_then(|info| info.methods.get(method))
             .and_then(|methods| methods.get(overload_index))
             .cloned()
@@ -954,10 +955,11 @@ impl Checker<'_> {
         for gate in &signature.availability {
             self.guaranteed_facts(*gate, &mut assumptions);
         }
-        let declared = signature.declared.generator(self.ctx);
-        let declared = DeclaredParams::new(self.ctx, &declared);
+        let generator = signature.declared.generator(self.ctx);
+        let declared = DeclaredParams::new(self.ctx, &generator);
         assumptions
             .extend(self.method_propositions(&signature.availability, &declared.argument_view()));
+        drop(generator);
         self.push_assumptions(assumptions);
         let result = self.check_default_wrapper_body(self_ty, wrapper, &signature);
         self.pop_assumptions();

@@ -1527,22 +1527,6 @@ and the last one hands it over there.
   - Depends on nothing.
   - Model: Opus, Planned.
 
-- [ ] **R3865 The checker borrows its context as `&Context`**
-
-  Slice W9.1c of `docs/pliron-backend-pivot-plan.md`. Building an op needs
-  `&mut Context`.
-  - `InstalledInterfaces` and `DeclarationTable` each hold the context to decode
-    a record on lookup, and would alias a mutable one. Have the lookup take it.
-    `Index` cannot, so its uses become `get`.
-  - Then `Checker::ctx` is `&mut Context`, and so is the context of
-    `check_program_in` and the other entry points, whose callers are the driver,
-    `mojito-comptime`, and the tests.
-  - With the field alone changed, the compiler reports 21 errors in
-    `mojito-checker`.
-  - Done when `Checker` holds `&mut Context` and no table holds a context.
-  - Depends on nothing.
-  - Model: Opus, Planned.
-
 - [ ] **R3866 The closures of every body are typed after the last body's check**
 
   Slice W9.1d of `docs/pliron-backend-pivot-plan.md`. `closure_uses.rs` collects

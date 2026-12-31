@@ -180,7 +180,7 @@ fn generic_function_value_rejects_contextual_specialization() {
     )
     .expect("parse");
     assert!(matches!(
-        check_program(&registered_context(), &program),
+        check_program(&mut registered_context(), &program),
         Err(TypeError::GeneratorConversion { .. })
     ));
 }
@@ -321,7 +321,7 @@ fn arity_mismatch_is_an_error() {
     let program =
         parse("def f(x: Int) -> Int:\n    return x\n\nvar a: Int = f(1, 2)\n").expect("parse");
     assert!(matches!(
-        check_program(&registered_context(), &program),
+        check_program(&mut registered_context(), &program),
         Err(TypeError::ArityMismatch { .. })
     ));
 }
@@ -330,7 +330,7 @@ fn arity_mismatch_is_an_error() {
 fn type_mismatch_in_arithmetic_is_an_error() {
     let program = parse("var a: Int = 1 + True\n").expect("parse");
     assert!(matches!(
-        check_program(&registered_context(), &program),
+        check_program(&mut registered_context(), &program),
         Err(TypeError::BadOperator { .. })
     ));
 }

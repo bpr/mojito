@@ -402,7 +402,8 @@ declarations, and its one module, as `check-lifetimes` left it
 `Mutex`, since a `Context` is `Send` and not `Sync`). A compile has one such
 context, as upstream's tools make one `MLIRContext`: the driver makes it
 before the check (`mojito_dialect::registered_context`), the checker borrows it
-(`Checker`'s `ctx`, upstream's `SharedState::getContext`), and the emitter, the
+mutably (`Checker`'s `ctx`, upstream's `SharedState::getContext`), as building an op
+takes `&mut Context`, and the emitter, the
 passes, and the elaborator then build and run in it. An imported package's
 bodies are still finished in a context of their own (roadmap R3522). A consumer
 takes the module and runs passes on it (`CompiledProgram::checked_module`), so
@@ -556,8 +557,9 @@ import (every compilation that links the bundled library):
   joins it with the lowered part and the forms (`DeclarationInterface::join`). A
   residue refers to each type of its rows by its entry in the type section, so
   the build encodes the residues inside `bytecode::encoding`, and an importer
-  decodes one inside `bytecode::decoding`, into the one context its `InstalledInterfaces` is made
-  for, which is the context `join` reads the forms in.
+  decodes one inside `bytecode::decoding`, into the compile's one context, which
+  every lookup of its `InstalledInterfaces` passes, and which `join` reads the
+  forms in.
 - **The declarations** are attached, never copied
   (`mojito_dialect::declarations::link_declarations`): the importer's
   `Declarations` holds
@@ -649,8 +651,10 @@ import (every compilation that links the bundled library):
   `resolveDeclFromBytecode`). The process indexes the declaration directory
   once (`checker::DeclarationInterfaces`); each compilation marks the modules
   its link reached and decodes no record
-  (`checker::InstalledInterfaces::reaching`), whose rows are nodes of its own
-  context. The checker's declaration-keyed
+  (`checker::InstalledInterfaces::reaching`). The rows of a decoded record are
+  nodes of the compile's context, which no table holds, since the checker's
+  borrow of it is mutable: each lookup that may decode takes it as an argument.
+  The checker's declaration-keyed
   tables (`checker::DeclarationTable`, `DeclarationSet`) hold the program's own
   entries over that handle: a lookup the own entries miss finds its key's
   declaration in the directory and decodes that residue the first time, once
@@ -1542,7 +1546,7 @@ Entry points:
 
 ```rust
 comptime::prepare(program: Vec<Stmt>) -> Result<Vec<Stmt>, ComptimeError>
-comptime::prepare_importing(own: Vec<Stmt>, installed: Option<&InstalledInterfaces>) -> Result<Vec<Stmt>, ComptimeError>
+comptime::prepare_importing(own: Vec<Stmt>, installed: Option<Imported<'_>>) -> Result<Vec<Stmt>, ComptimeError>
 comptime::elaborate_prepared(prepared: &[Stmt]) -> Result<Vec<Stmt>, ComptimeError>
 comptime::elaborate(program: Vec<Stmt>) -> Result<Vec<Stmt>, ComptimeError>
 ```
@@ -3594,12 +3598,12 @@ Entry point:
 
 ```rust
 checker::check(program: &[Stmt]) -> Result<(), TypeError>
-checker::check_program(ctx: &Context, program: &[Stmt]) -> Result<CheckedProgram, TypeError>
-checker::check_program_in(ctx, program, context) -> Result<CheckedProgram, TypeError>
+checker::check_program(ctx: &mut Context, program: &[Stmt]) -> Result<CheckedProgram, TypeError>
+checker::check_program_in(ctx: &mut Context, program, installed, context) -> Result<CheckedProgram, TypeError>
 ```
 
 `ctx` is the compile's one Pliron context, its dialects registered, which the
-caller keeps for the emitter. `check` returns no program and makes its own.
+caller lends to the check and keeps for the emitter. `check` returns no program and makes its own.
 
 `check` is the compatibility validation wrapper, and `check_program` the
 whole-handoff entry phase tests and direct clients use, in a default

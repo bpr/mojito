@@ -126,7 +126,7 @@ impl Checker<'_> {
             return Some(dtype);
         }
         if self.lookup_tparam(name).is_none()
-            && let Some(value) = self.module_values.get(name)
+            && let Some(value) = self.module_values.get(self.ctx, name)
             && let Some(dtype) = dtype_value(self.ctx, value.key())
         {
             return Some(self.dtype_key(dtype));
@@ -192,7 +192,7 @@ impl Checker<'_> {
         owner: &str,
         declared: &mut TableParams,
     ) -> Result<AstType, TypeError> {
-        let ctx = self.ctx;
+        let ctx = &*self.ctx;
         let unattached = |ty: AstType| {
             let held = ty.dyn_cast::<ParamType>(ctx)?;
             let ParamTypeBody::Binder { binder, .. } = &held.0 else {

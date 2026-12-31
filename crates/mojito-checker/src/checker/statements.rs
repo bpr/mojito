@@ -1017,7 +1017,7 @@ impl Checker<'_> {
         let has_method = match operand_ty.non_pointer_struct(self.ctx) {
             Some(applied) => self
                 .structs
-                .get(applied.symbol.as_str())
+                .get(self.ctx, applied.symbol.as_str())
                 .is_some_and(|info| info.methods.contains_key(dunder)),
             None => {
                 self.declared_receiver_member(operand_ty, dunder).is_some()
@@ -1211,7 +1211,7 @@ impl Checker<'_> {
         vt.tuple_elements(self.ctx)?;
         let [accessor] = self
             .structs
-            .get(&applied.symbol)?
+            .get(self.ctx, &applied.symbol)?
             .methods
             .get("__getitem_param__")?
             .as_slice()
@@ -3028,7 +3028,10 @@ impl Checker<'_> {
         if !driver.begin(Demand::Header(name.to_string())) {
             return Err(TypeError::RecursiveReference(name.to_string()));
         }
-        let params = self.structs.get(name).map(|info| info.params.clone());
+        let params = self
+            .structs
+            .get(self.ctx, name)
+            .map(|info| info.params.clone());
         let reset = |this: &mut Self| {
             if let (Some(params), Some(info)) = (&params, this.structs.get_mut(name)) {
                 info.params.clone_from(params);
@@ -3059,7 +3062,7 @@ impl Checker<'_> {
         let name = declaration.name;
         if self
             .structs
-            .get(name)
+            .get(self.ctx, name)
             .is_some_and(|info| info.member_registered(&member.name))
         {
             return Ok(());
@@ -4821,7 +4824,7 @@ impl Checker<'_> {
         (type_params.is_empty()
             && self
                 .structs
-                .get(name)
+                .get(self.ctx, name)
                 .is_some_and(|info| !info.params.is_empty(self.ctx)))
         .then(|| name.clone())
     }

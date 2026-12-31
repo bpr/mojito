@@ -3,7 +3,7 @@
 use crate::backend::BackendKind;
 use crate::checked::CheckedProgram;
 use crate::checker::{CheckContext, InstalledInterfaces};
-use crate::comptime::{ComptimeError, elaborate_prepared, prepare_importing};
+use crate::comptime::{ComptimeError, Imported, elaborate_prepared, prepare_importing};
 use crate::dialect::kgen::module::{KgenModule, elaboration_roots};
 use crate::dialect::lowering_detail::PlacementFor;
 use crate::dialect::transforms::finish::ConcretePipeline;
@@ -996,12 +996,15 @@ impl Compiler {
         let installed = package.as_ref().map(|reached| {
             let _decode = timing::span("package.interfaces");
             let modules = reached.modules.iter().copied();
-            InstalledInterfaces::reaching(&ctx, &reached.package.checked, modules)
+            InstalledInterfaces::reaching(&reached.package.checked, modules)
         });
         let prepared = {
             let _prepare = timing::span("prepare");
-            prepare_importing(linked.to_vec(), installed.as_ref())
-                .map_err(CompilerError::Comptime)?
+            let imported = installed.as_ref().map(|interfaces| Imported {
+                ctx: &ctx,
+                interfaces,
+            });
+            prepare_importing(linked.to_vec(), imported).map_err(CompilerError::Comptime)?
         };
         // One elaboration and one check: every body is checked once with every
         // `comptime if` arm and `comptime for` body open and its binders
@@ -1017,7 +1020,7 @@ impl Compiler {
         let package = package.map(|reached| reached.package);
         let checked = {
             let _check = timing::span("check");
-            crate::checker::check_program_in(&ctx, &own, installed.as_ref(), context)
+            crate::checker::check_program_in(&mut ctx, &own, installed.as_ref(), context)
         };
         // A package declaration whose record does not decode is missing from
         // every lookup, so its failure outranks the check's verdict.

@@ -101,7 +101,7 @@ impl Checker<'_> {
         }
         self.nominal_struct(ty).filter(|applied| {
             self.structs
-                .get(applied.symbol.as_str())
+                .get(self.ctx, applied.symbol.as_str())
                 .is_some_and(|info| info.methods.contains_key(method))
         })
     }
@@ -131,7 +131,7 @@ impl Checker<'_> {
         // channel.
         if !parameterized_syntax
             && let Some(applied) = obj_ty.non_pointer_struct(self.ctx)
-            && let Some(info) = self.structs.get(applied.symbol.as_str())
+            && let Some(info) = self.structs.get(self.ctx, applied.symbol.as_str())
             && let Some((_, field_ty)) = info.fields.iter().find(|(fname, _)| fname == method)
         {
             let field_ty = self.substitute_at(*field_ty, info, &applied.args);
@@ -142,7 +142,7 @@ impl Checker<'_> {
         if let Some(ty) = obj_ty.metatype_instance(self.ctx) {
             let type_name = ty.display(self.printer()).to_string();
             if let Some(applied) = ty.non_pointer_struct(self.ctx)
-                && let Some(info) = self.structs.get(applied.symbol.as_str())
+                && let Some(info) = self.structs.get(self.ctx, applied.symbol.as_str())
                 && info
                     .conforms
                     .iter()
@@ -219,7 +219,7 @@ impl Checker<'_> {
         availability_failure: &mut Option<String>,
     ) -> Result<MethodSelection, TypeError> {
         let sname = applied.symbol.as_str();
-        let info = self.structs.get(sname).ok_or_else(|| {
+        let info = self.structs.get(self.ctx, sname).ok_or_else(|| {
             TypeError::InvariantViolation(format!("struct '{sname}' was not registered"))
         })?;
         let Some(sigs) = info.methods.get(site.method) else {
@@ -257,7 +257,7 @@ impl Checker<'_> {
             parameterized_syntax,
             ..
         } = call;
-        let info = self.structs.get(sname).ok_or_else(|| {
+        let info = self.structs.get(self.ctx, sname).ok_or_else(|| {
             TypeError::InvariantViolation(format!("struct '{sname}' was not registered"))
         })?;
         let overloaded = sigs.len() > 1;

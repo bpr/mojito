@@ -188,7 +188,7 @@ impl Checker<'_> {
         let Some(applied) = inferred.non_pointer_struct(self.ctx) else {
             return HashMap::new();
         };
-        let Some(info) = self.structs.get(applied.symbol.as_str()) else {
+        let Some(info) = self.structs.get(self.ctx, applied.symbol.as_str()) else {
             return HashMap::new();
         };
         let mut result: HashMap<String, Vec<ParamKey>> = HashMap::new();
@@ -229,7 +229,7 @@ impl Checker<'_> {
             _ => None,
         });
         self.structs
-            .get(applied.symbol.as_str())
+            .get(self.ctx, applied.symbol.as_str())
             .and_then(|info| {
                 let params = info.params.generator(self.ctx);
                 (DeclaredParams::new(self.ctx, &params).origin_references())
@@ -325,7 +325,7 @@ impl Checker<'_> {
             ExprKind::Call {
                 name, args, kwargs, ..
             } => {
-                let Some(info) = self.structs.get(name) else {
+                let Some(info) = self.structs.get(self.ctx, name) else {
                     return self.call_result_field_origins(expression);
                 };
                 let fields = info.fields.to_vec();

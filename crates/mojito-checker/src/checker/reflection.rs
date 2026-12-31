@@ -318,7 +318,9 @@ impl Checker<'_> {
             fields.as_deref(),
             &|ty, form| {
                 reflected_type_name(self.ctx, ty, form, &|name| {
-                    self.structs.get(name).map(|info| info.module.clone())
+                    self.structs
+                        .get(self.ctx, name)
+                        .map(|info| info.module.clone())
                 })
             },
         )
@@ -338,7 +340,7 @@ impl Checker<'_> {
     /// declaration.
     fn reflected_struct(&self, ty: AstType) -> Option<(StructType, &StructInfo)> {
         let applied = ty.dyn_cast::<StructType>(self.ctx)?.clone();
-        let info = self.structs.get(&applied.symbol)?;
+        let info = self.structs.get(self.ctx, &applied.symbol)?;
         Some((applied, info))
     }
 
@@ -360,7 +362,7 @@ impl Checker<'_> {
         let owner = LangItem::StringSpan.linked();
         let initializer = self
             .structs
-            .get(owner)
+            .get(self.ctx, owner)
             .and_then(|info| info.methods.get("__init__"))
             .and_then(|overloads| {
                 overloads.iter().find(|sig| {
@@ -390,7 +392,7 @@ impl Checker<'_> {
     /// `StringSpan`'s declared list at the static origin, its implicit
     /// `_mlir_origin` included, and its `mut` the immutable one.
     fn static_string_ty(&self) -> AstType {
-        let params = (self.structs.get(LangItem::StringSpan.linked()))
+        let params = (self.structs.get(self.ctx, LangItem::StringSpan.linked()))
             .map_or_else(|| TableParams::empty(self.ctx), |info| info.params.clone());
         let storage = static_at(self.ctx, false).uncast(self.ctx);
         let origins = super::origins::declared_origin_binders(self.ctx, &params);

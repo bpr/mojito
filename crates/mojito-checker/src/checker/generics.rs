@@ -413,7 +413,7 @@ impl Checker<'_> {
         info: &StructInfo,
         targs: &[PayloadTyArg],
     ) -> AstType {
-        let ctx = self.ctx;
+        let ctx = &*self.ctx;
         let params = info.params.generator(ctx);
         let params = DeclaredParams::new(ctx, &params);
         let pack = ty.type_binder(ctx).and_then(|binder| {
@@ -455,7 +455,7 @@ impl Checker<'_> {
         info: &StructInfo,
         targs: &[PayloadTyArg],
     ) -> AstType {
-        let ctx = self.ctx;
+        let ctx = &*self.ctx;
         let view = info.view_arguments(ctx, targs);
         let origins = info.instance_substitution(ctx, targs);
         let declared = info.params.generator(ctx);
@@ -1238,7 +1238,7 @@ impl Checker<'_> {
             let applied = self.nominal_struct(receiver_ty);
             let owner = applied
                 .as_ref()
-                .and_then(|applied| Some((applied, self.structs.get(&applied.symbol)?)));
+                .and_then(|applied| Some((applied, self.structs.get(self.ctx, &applied.symbol)?)));
             let at_receiver = owner.map_or(declared, |(applied, info)| {
                 self.substitute_at(declared, info, &applied.args)
             });
@@ -1792,7 +1792,7 @@ impl Checker<'_> {
         let synthesized;
         let signatures = if let Some(signatures) = self
             .structs
-            .get(owner)
+            .get(self.ctx, owner)
             .and_then(|info| info.methods.get(method))
         {
             signatures
@@ -1805,7 +1805,7 @@ impl Checker<'_> {
         // instance method's receiver is its first parameter.
         let instance = self.applied(owner, receiver.to_vec());
         let statics = signatures.iter().collect::<Vec<_>>();
-        let info = self.structs.get(owner);
+        let info = self.structs.get(self.ctx, owner);
         let mut types = statics
             .iter()
             .map(|sig| {

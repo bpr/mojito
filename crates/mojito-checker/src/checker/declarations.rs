@@ -143,7 +143,7 @@ pub(super) fn unify_through_callable_bounds(
     params: &DeclaredParams<'_>,
     subst: &mut SolvedTypes,
 ) -> Result<(), TypeError> {
-    let ctx = checker.ctx;
+    let ctx = &*checker.ctx;
     for param in params.params() {
         let DeclExtra::Type {
             callable_bound: OptionalType::Some(bound),
@@ -848,7 +848,8 @@ impl Checker<'_> {
         if own.symbol != applied.symbol {
             return Err(not_an_instance());
         }
-        let params = (self.structs.get(&own.symbol)).map(|info| info.params.generator(self.ctx));
+        let params =
+            (self.structs.get(self.ctx, &own.symbol)).map(|info| info.params.generator(self.ctx));
         let params =
             (params.as_ref()).map_or_default(|params| DeclaredParams::new(self.ctx, params));
         let (own, arguments) = (params.view(&own.args), params.view(&applied.args));
@@ -1311,7 +1312,7 @@ impl Checker<'_> {
     /// The generator type an unparameterized alias names (`comptime Gen =
     /// __generator_type[Idx: Int] Int`). `None` for any other name.
     fn generator_type_alias(&self, name: &str) -> Option<AstType> {
-        let alias = self.comptime_aliases.get(name)?;
+        let alias = self.comptime_aliases.get(self.ctx, name)?;
         match &alias.body {
             AliasBody::Type(ty)
                 if alias.params.is_empty(self.ctx) && ty.value_generator(self.ctx).is_some() =>
@@ -1399,7 +1400,7 @@ impl Checker<'_> {
         let Some(resolved) = self.binder_annotation_type(tp) else {
             return Ok(None);
         };
-        let ctx = self.ctx;
+        let ctx = &*self.ctx;
         let origin = |slot: OriginMutSlot| OriginType::get(ctx, slot).into();
         let ty = match resolved {
             Ok(ty) => ty,
@@ -1533,7 +1534,7 @@ impl Checker<'_> {
     /// The declaration of `std.origin`'s `Origin`, when the program links it.
     pub(in crate::checker) fn library_origin(&self) -> Option<&StructInfo> {
         self.structs
-            .get(LangItem::Origin.linked())
+            .get(self.ctx, LangItem::Origin.linked())
             .filter(|info| info.module == LangItem::Origin.module())
     }
 
@@ -1647,7 +1648,7 @@ impl Checker<'_> {
     /// Whether `ty` itself names one of the origin binders `among`: a pointer
     /// or a reference over it, or a struct one of whose origins it is.
     fn names_origin_among(&self, ty: AstType, among: &dyn Fn(&ParamRef) -> bool) -> bool {
-        let ctx = self.ctx;
+        let ctx = &*self.ctx;
         if let Some(reference) = ty.pointer_lit_ref(ctx) {
             return binder_projection(ctx, reference.origin.uncast(ctx))
                 .is_some_and(|(id, _)| among(&id));
@@ -2081,7 +2082,7 @@ impl Checker<'_> {
     ) -> Result<String, TypeError> {
         let signature = self
             .structs
-            .get(declaration)
+            .get(self.ctx, declaration)
             .and_then(|info| info.methods.get(method_name))
             .and_then(|methods| methods.get(overload_index))
             .ok_or_else(|| {
@@ -2110,7 +2111,7 @@ impl Checker<'_> {
         let owner = self.method_binder_owner(declaration, method_index, m);
         let signature = self
             .structs
-            .get(declaration)
+            .get(self.ctx, declaration)
             .and_then(|info| info.methods.get(lifecycle_method_name(m)))
             .and_then(|methods| methods.get(overload_index))
             .cloned()
@@ -2856,7 +2857,7 @@ impl Checker<'_> {
             .filter(|declared| declared.is_pack_spread(self.ctx))
             .map(|declared| {
                 let applied = constructed.instance.dyn_cast::<StructType>(self.ctx)?;
-                let info = self.structs.get(&applied.symbol)?;
+                let info = self.structs.get(self.ctx, &applied.symbol)?;
                 self.substitute_variadic_at(*declared, info, &applied.args)
                     .runtime_pack_elements(self.ctx)
             });
@@ -3046,7 +3047,7 @@ impl Checker<'_> {
         param_args: &[mojito_ast::ast::ParamArg],
         tyargs: &[PayloadTyArg],
     ) {
-        if self.structs.get(name).is_some_and(|info| {
+        if self.structs.get(self.ctx, name).is_some_and(|info| {
             self.inferred_construction_pack(name, &info.params, param_args)
                 .is_some()
         }) {
@@ -3126,7 +3127,7 @@ impl Checker<'_> {
         (arguments, own_declared): (&[PayloadTyArg], &[PayloadTyArg]),
     ) {
         let empty = TableParams::empty(self.ctx);
-        let struct_params = (self.structs.get(name)).map_or(&empty, |info| &info.params);
+        let struct_params = (self.structs.get(self.ctx, name)).map_or(&empty, |info| &info.params);
         if struct_params.is_empty(self.ctx) && own.is_empty(self.ctx) {
             return;
         }
@@ -3186,7 +3187,10 @@ impl Checker<'_> {
             func: name.to_string(),
             reason: "no matching constructor for a call with no arguments".to_string(),
         };
-        let info = self.structs.get(name).ok_or_else(no_constructor)?;
+        let info = self
+            .structs
+            .get(self.ctx, name)
+            .ok_or_else(no_constructor)?;
         let sigs = info.methods.get("__init__").ok_or_else(no_constructor)?;
         let params = info.params.generator(self.ctx);
         let params = DeclaredParams::new(self.ctx, &params);
@@ -3504,7 +3508,7 @@ impl Checker<'_> {
         (own, own_origins): (&TableParams, &HashMap<ParamRef, ParamKey>),
         arguments: &[PayloadTyArg],
     ) -> Vec<PayloadTyArg> {
-        let Some(info) = self.structs.get(name) else {
+        let Some(info) = self.structs.get(self.ctx, name) else {
             return arguments.to_vec();
         };
         let declared = self.joined_params(&info.params, own);
@@ -3519,7 +3523,7 @@ impl Checker<'_> {
     /// `constructed` instance's arguments, origins and their `mut=` binders
     /// included ([`Self::constructed_prefix`]).
     fn bind_constructed_origins(&self, span: &SourceSpan, name: &str, constructed: AstType) {
-        let Some(info) = self.structs.get(name) else {
+        let Some(info) = self.structs.get(self.ctx, name) else {
             return;
         };
         let origins = self.constructed_origins(info, name, constructed);
@@ -3614,7 +3618,7 @@ impl Checker<'_> {
         args: &[Expr],
         kwargs: &[mojito_ast::ast::KwArg],
     ) -> Result<AstType, TypeError> {
-        let info = self.structs.get(name).ok_or_else(|| {
+        let info = self.structs.get(self.ctx, name).ok_or_else(|| {
             TypeError::InvariantViolation(format!("constructor target '{name}' is not registered"))
         })?;
         let declared = info.params.generator(self.ctx);
@@ -5540,7 +5544,7 @@ impl Checker<'_> {
             .zip(actuals)
             .find_map(|(pattern, actual)| {
                 let applied = pattern.dyn_cast::<StructType>(self.ctx)?;
-                let info = self.structs.get(&applied.symbol)?;
+                let info = self.structs.get(self.ctx, &applied.symbol)?;
                 let params = info.params.generator(self.ctx);
                 let params = DeclaredParams::new(self.ctx, &params);
                 let (declared, _) = (params.arguments_params())
@@ -5663,7 +5667,7 @@ impl Checker<'_> {
             if !plain(param) {
                 continue;
             }
-            let ctx = self.ctx;
+            let ctx = &*self.ctx;
             let declared = AstType(param.input);
             let Some(read) =
                 (declared.param_list_element(ctx)).and_then(|element| element.expression(ctx))
@@ -5726,7 +5730,7 @@ impl Checker<'_> {
         open: impl Fn(usize) -> bool,
         solutions: &mut SolvedValues,
     ) {
-        let ctx = self.ctx;
+        let ctx = &*self.ctx;
         let open_trait_binder = |binder: &PayloadBinder| {
             (params.params().iter().enumerate())
                 .find(|(_, sibling)| sibling.is(binder))
@@ -5802,7 +5806,7 @@ impl Checker<'_> {
         bound: &[Vec<(usize, &mojito_ast::ast::ParamArg)>],
         declared: AstType,
     ) -> Option<AstType> {
-        let ctx = self.ctx;
+        let ctx = &*self.ctx;
         if declared.value_generator(ctx).is_some() {
             return Some(declared);
         }
@@ -6079,7 +6083,7 @@ impl Checker<'_> {
         kwargs: &[mojito_ast::ast::KwArg],
     ) -> Result<BoundConstructorParams, TypeError> {
         let empty = TableParams::empty(self.ctx);
-        let struct_params = (self.structs.get(name)).map_or(&empty, |info| &info.params);
+        let struct_params = (self.structs.get(self.ctx, name)).map_or(&empty, |info| &info.params);
         let struct_binder = |id: &ParamRef| {
             super::origins::declared_origin_binders(self.ctx, struct_params).any(|own| own == *id)
         };
@@ -6387,7 +6391,7 @@ impl Checker<'_> {
         let unregistered = || {
             TypeError::InvariantViolation(format!("refined initializer of unregistered '{name}'"))
         };
-        let info = self.structs.get(name).ok_or_else(unregistered)?;
+        let info = self.structs.get(self.ctx, name).ok_or_else(unregistered)?;
         let declared = info.params.generator(self.ctx);
         let declared = DeclaredParams::new(self.ctx, &declared);
         let params = declared.argument_view();
@@ -7017,7 +7021,7 @@ impl Checker<'_> {
         default: ParamKey,
         environment: &SolvedValues,
     ) -> Result<PayloadTyArg, TypeError> {
-        let ctx = self.ctx;
+        let ctx = &*self.ctx;
         let context = || format!("default for parameter '{}'", param.pog.name);
         let bound = environment.evaluator(ctx);
         let evaluated = bound.evaluated_param(ctx, default).ok();
@@ -7079,7 +7083,7 @@ impl Checker<'_> {
         (default, ty): (CallableDefaultKey, TypeHandle),
         (environment, subst): (&SolvedValues, &SolvedTypes),
     ) -> Option<ParamKey> {
-        let ctx = self.ctx;
+        let ctx = &*self.ctx;
         let bound = (environment, subst);
         let rebound = |value: ParamKey| {
             let solved = Solutions {

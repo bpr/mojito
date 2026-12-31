@@ -380,7 +380,7 @@ impl Checker<'_> {
         let Some(applied) = ty.dyn_cast::<StructType>(self.ctx) else {
             return Ok(None);
         };
-        let Some(info) = self.structs.get(applied.symbol.as_str()) else {
+        let Some(info) = self.structs.get(self.ctx, applied.symbol.as_str()) else {
             return Ok(None);
         };
         let Some(list) = self
@@ -1495,14 +1495,16 @@ impl Checker<'_> {
                 .map(|applied| applied.symbol.clone())
         };
         let owner_family = match &owner.kind {
-            ExprKind::Identifier(name) => {
-                self.structs.get(name).map(|_| name.clone()).or_else(|| {
+            ExprKind::Identifier(name) => self
+                .structs
+                .get(self.ctx, name)
+                .map(|_| name.clone())
+                .or_else(|| {
                     self.comptime_type_operand(owner)
                         .ok()
                         .flatten()
                         .and_then(family)
-                })
-            }
+                }),
             _ => self
                 .comptime_type_operand(owner)
                 .ok()
@@ -1573,7 +1575,7 @@ impl Checker<'_> {
     /// bounds the declaration states. Folding the case types reads the
     /// parameter only by its declaration.
     fn subject_binder(&self, payload: AstType, subject: AstType) -> AstType {
-        let ctx = self.ctx;
+        let ctx = &*self.ctx;
         let read = (payload.expression(ctx)).and_then(|key| key.decl_ref(ctx));
         let (Some(read), Some(subject)) = (read, subject.non_pointer_struct(ctx)) else {
             return payload;

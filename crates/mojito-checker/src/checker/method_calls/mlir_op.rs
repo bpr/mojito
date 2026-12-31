@@ -286,7 +286,7 @@ impl Checker<'_> {
                 operand_ty = operand_ty.display(self.printer())
             ))
         };
-        let ctx = self.ctx;
+        let ctx = &*self.ctx;
         let elements = self
             .literal_struct_elements(operand_ty)
             .ok_or_else(not_pointers)?;
@@ -517,7 +517,7 @@ impl Checker<'_> {
             return Err(invalid("op requires attribute '_type'"));
         };
         let result = self.mlir_result_type(result)?;
-        let ctx = self.ctx;
+        let ctx = &*self.ctx;
         let is_location = result.tuple_elements(ctx).is_some_and(|elements| {
             matches!(elements.as_slice(), [line, column, file]
                     if line.isa::<IndexType>(ctx)

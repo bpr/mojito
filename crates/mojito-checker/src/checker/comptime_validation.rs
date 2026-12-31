@@ -947,7 +947,10 @@ impl Checker<'_> {
             return;
         }
         let name = format!("{}.{method}", declaration.name);
-        let ordinal = self.applicable_functions.get(&name).map_or(0, Vec::len);
+        let ordinal = self
+            .applicable_functions
+            .get(self.ctx, &name)
+            .map_or(0, Vec::len);
         let function = ApplicableFunction {
             owner: mojito_symbol::symbol::applicable_owner(&name, ordinal),
             site: Some(mojito_checked::checked::GenericSite::Method {
@@ -1503,7 +1506,7 @@ impl Checker<'_> {
             if let Some(construction) = &spelled {
                 self.record_spelled_construction(message, construction.clone(), ty)?;
             }
-            let (ctx, given) = (self.ctx, ty);
+            let (ctx, given) = (&*self.ctx, ty);
             let stringish = given.is_string_literal(ctx)
                 || given.isa::<StringType>(ctx)
                 || given.is_nominal_string(ctx)
@@ -1639,7 +1642,7 @@ impl Checker<'_> {
             ExprKind::Int(_) | ExprKind::Bool(_) => true,
             ExprKind::Identifier(_) | ExprKind::Member { .. } => {
                 self.parameter_value_ty(operand).is_some_and(|ty| {
-                    let (ctx, ty) = (self.ctx, ty);
+                    let (ctx, ty) = (&*self.ctx, ty);
                     ty.is_bool(ctx)
                         || ty.is_int_literal(ctx)
                         || ty
@@ -2322,7 +2325,7 @@ impl Checker<'_> {
         if raised {
             return None;
         }
-        let (ctx, ty) = (self.ctx, ty.ok()?);
+        let (ctx, ty) = (&*self.ctx, ty.ok()?);
         let scalar = ty.is_numeric_literal(ctx)
             || ty.is_int(ctx)
             || ty.is_uint(ctx)
@@ -2603,7 +2606,7 @@ impl Checker<'_> {
         // memory's, immutable, as the pin types the converted value
         // (`Span[Float64, ComptimeOrigin]`).
         let instance = match conversion.borrowed_origin.filter(|_| by_reference) {
-            Some(id) => match self.structs.get(owner) {
+            Some(id) => match self.structs.get(self.ctx, owner) {
                 Some(info) => {
                     let origin = static_at(self.ctx, false).uncast(self.ctx);
                     self.instance_with_origin(
@@ -2768,14 +2771,14 @@ impl Checker<'_> {
     ) -> Vec<ApplicableDeclaration<'a>> {
         let mut declarations = applicable_declarations(stmts, &*self.overload_sets);
         for declaration in &mut declarations {
-            if let Some(listed) =
-                self.applicable_functions
-                    .get(&declaration.name)
-                    .and_then(|overloads| {
-                        overloads.iter().find(|function| {
-                            function.site.is_some() && function.site == declaration.function.site
-                        })
+            if let Some(listed) = self
+                .applicable_functions
+                .get(self.ctx, &declaration.name)
+                .and_then(|overloads| {
+                    overloads.iter().find(|function| {
+                        function.site.is_some() && function.site == declaration.function.site
                     })
+                })
             {
                 declaration.function = listed.clone();
             }
@@ -2788,7 +2791,7 @@ impl Checker<'_> {
     pub(super) fn listed_symbol(&self, declaration: &ApplicableDeclaration<'_>) -> Option<String> {
         declaration.function.symbol.clone().or_else(|| {
             self.applicable_functions
-                .get(&declaration.name)?
+                .get(self.ctx, &declaration.name)?
                 .iter()
                 .find(|function| {
                     function.site.is_some() && function.site == declaration.function.site
@@ -3109,7 +3112,10 @@ impl Checker<'_> {
         let instance_struct =
             instance.and_then(|instance| instance.dyn_cast::<StructType>(self.ctx));
         let owner = instance_struct.as_deref().and_then(|applied| {
-            Some((self.structs.get(&applied.symbol)?, applied.args.as_slice()))
+            Some((
+                self.structs.get(self.ctx, &applied.symbol)?,
+                applied.args.as_slice(),
+            ))
         });
         let at_owner = |ty: AstType| {
             owner.as_ref().map_or(ty, |(info, instance_args)| {
@@ -3209,7 +3215,12 @@ impl Checker<'_> {
         member
             .into_iter()
             .chain(std::iter::once(base.to_string()))
-            .find_map(|listed| self.applicable_functions.get(&listed)?.iter().find(named))
+            .find_map(|listed| {
+                self.applicable_functions
+                    .get(self.ctx, &listed)?
+                    .iter()
+                    .find(named)
+            })
             .or_else(|| self.nested_applications.values().flatten().find(named))
             .or_else(|| self.imported_applicable(target))
     }
@@ -3219,7 +3230,7 @@ impl Checker<'_> {
     /// else the package's callables of that family
     /// ([`Self::imported_applicable`]).
     pub(super) fn listed_overloads(&self, name: &str) -> Vec<&ApplicableFunction> {
-        if let Some(own) = self.applicable_functions.get(name) {
+        if let Some(own) = self.applicable_functions.get(self.ctx, name) {
             return own.iter().collect();
         }
         let Some((interfaces, _)) = self.installed.as_ref() else {
@@ -3250,14 +3261,17 @@ impl Checker<'_> {
             let declaration = interfaces.function_declaration(symbol)?;
             let method = mojito_symbol::symbol::split_method_symbol(overload_base(symbol))
                 .and_then(|(owner, method)| {
-                    Some((method, !self.structs.get(owner)?.params.is_empty(self.ctx)))
+                    Some((
+                        method,
+                        !self.structs.get(self.ctx, owner)?.params.is_empty(self.ctx),
+                    ))
                 });
-            let types = interfaces.function_types(symbol)?;
+            let types = interfaces.function_types(self.ctx, symbol)?;
             ApplicableFunction::imported(
                 self.ctx,
                 (declaration, &types),
                 method,
-                self.folded_builtins.get(symbol),
+                self.folded_builtins.get(self.ctx, symbol),
             )
         });
         self.imported_applicables
@@ -3361,7 +3375,8 @@ impl Checker<'_> {
         let function = self
             .listed_callee(&symbol)
             .filter(|function| function.constructs());
-        let (Some(function), Some(info)) = (function, self.structs.get(name.as_str())) else {
+        let (Some(function), Some(info)) = (function, self.structs.get(self.ctx, name.as_str()))
+        else {
             return Some(Err(TypeError::Unsupported(format!(
                 "a display whose literal constructor '{symbol}' no compile-time call applies"
             ))));
@@ -3609,7 +3624,7 @@ impl Checker<'_> {
     /// the elaborator runs and materializes: a vector, a struct that is no
     /// pointer, `None`, a builtin scalar, or an attribute.
     fn applies_to(&self, ty: AstType) -> bool {
-        let ctx = self.ctx;
+        let ctx = &*self.ctx;
         ty.is_simd(ctx)
             || ty.non_pointer_struct(ctx).is_some()
             || ty.isa::<NoneType>(ctx)
@@ -3731,7 +3746,7 @@ impl Checker<'_> {
         // dunders a literal construction (`type_of(exp)()`) applies; a
         // vector is `SIMD`'s, whose builtin members fold (`v.lt(w)`) and
         // whose others the elaborator runs (`v.reduce_add()`).
-        let ctx = self.ctx;
+        let ctx = &*self.ctx;
         // A literal whose struct declares no such dunder is its default type's
         // value (`3` in `n % 3` over `n: SIMDLength` is `Int(3)`), as
         // `infer_operator_call` types it.
@@ -3942,7 +3957,7 @@ impl Checker<'_> {
 
     /// [`Self::applied_value`] of a closed value.
     pub(super) fn applied_closed(&self, value: ParamKey, ty: AstType) -> Option<ParamKey> {
-        let ctx = self.ctx;
+        let ctx = &*self.ctx;
         let argument = if !value.is_constant(ctx) {
             return None;
         } else if value.isa::<FuncSymbolAttr>(ctx) {
@@ -4234,7 +4249,7 @@ impl Checker<'_> {
     /// backend materializes as a closed constant, or constructs where a
     /// string leaf makes it no constant.
     fn parameter_aggregate_element(&self, element: AstType) -> bool {
-        let ctx = self.ctx;
+        let ctx = &*self.ctx;
         let leaf = |ty: AstType| {
             is_display_scalar(ctx, ty)
                 || ty.is_string_literal(ctx)
@@ -4246,12 +4261,15 @@ impl Checker<'_> {
         }
         element.non_pointer_struct(ctx).is_some_and(|applied| {
             applied.args.is_empty()
-                && self.structs.get(&applied.symbol).is_some_and(|info| {
-                    info.fieldwise_init
-                        && !info.params.takes_arguments(self.ctx)
-                        && !info.fields.is_empty()
-                        && info.fields.iter().all(|(_, ty)| leaf(*ty))
-                })
+                && self
+                    .structs
+                    .get(self.ctx, &applied.symbol)
+                    .is_some_and(|info| {
+                        info.fieldwise_init
+                            && !info.params.takes_arguments(self.ctx)
+                            && !info.fields.is_empty()
+                            && info.fields.iter().all(|(_, ty)| leaf(*ty))
+                    })
         })
     }
 
@@ -5382,7 +5400,7 @@ impl Checker<'_> {
                 }
             })
             .filter(|ty| {
-                let ctx = self.ctx;
+                let ctx = &*self.ctx;
                 self.lookup(name)
                     .is_some_and(|declared| declared.is_equal_canon(ctx, *ty))
                     && (ty.list_element(ctx).is_some()
@@ -5439,7 +5457,7 @@ impl Checker<'_> {
             _ if let Some((name, _)) = self.parameter_application(expr)
                 && (self
                     .comptime_aliases
-                    .get(name)
+                    .get(self.ctx, name)
                     .is_some_and(|alias| !matches!(alias.body, super::AliasBody::Type(_)))
                     || mojito_dialect::conformance::trivial_predicate_name(name).is_some()) =>
             {
@@ -6057,7 +6075,12 @@ impl Checker<'_> {
     /// one name that disagree leave the name unrecorded.
     pub(super) fn record_positional_collector(&mut self, name: &str, collector: Option<&str>) {
         if let Some(parameter) = collector {
-            record_agreed(&mut self.collector_names, name, parameter.to_string());
+            record_agreed(
+                self.ctx,
+                &mut self.collector_names,
+                name,
+                parameter.to_string(),
+            );
         }
     }
 
@@ -6692,7 +6715,7 @@ impl Checker<'_> {
     /// (a fixed-size array of literals here) at their default type. `None`
     /// for any other value.
     fn display_listed_element(&self, value: &Expr) -> Option<AstType> {
-        let ctx = self.ctx;
+        let ctx = &*self.ctx;
         let display = self.infer(value).ok()?;
         display
             .dict_elements(ctx)
@@ -6807,7 +6830,7 @@ impl Checker<'_> {
     /// `Array[Int, Int(2)]`, a set `Set[Int]`, a dictionary `Dict[String,
     /// Int]`.
     fn materialized_collection_spelling(&self, ty: AstType) -> String {
-        let ctx = self.ctx;
+        let ctx = &*self.ctx;
         let scalar = |element| self.collection_element_spelling(element);
         if let Some((key, value)) = ty.dict_elements(ctx) {
             return format!(
@@ -6841,7 +6864,7 @@ impl Checker<'_> {
     /// The spelling of an element's type in a materialized collection's: a
     /// literal type as the type it materializes to.
     fn collection_element_spelling(&self, element: AstType) -> String {
-        let ctx = self.ctx;
+        let ctx = &*self.ctx;
         let scalar = if element.is_int(ctx) || element.is_int_literal(ctx) {
             Some(ScalarKind::Int)
         } else if element.is_float64(ctx) || element.is_float_literal(ctx) {
@@ -7296,11 +7319,12 @@ fn is_display_scalar(ctx: &Context, ty: AstType) -> bool {
 /// Record `value` for `name` unless a different value is already recorded,
 /// in which case the disagreement leaves `name` unrecorded.
 fn record_agreed<V: PartialEq>(
+    ctx: &Context,
     recorded: &mut declaration_table::DeclarationTable<V>,
     name: &str,
     value: V,
 ) {
-    match recorded.get(name) {
+    match recorded.get(ctx, name) {
         Some(known) if *known != value => {
             recorded.remove(name);
         }

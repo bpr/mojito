@@ -28,7 +28,7 @@ fn linked_program(src: &str) -> Vec<mojito::Stmt> {
 fn resolved_callables(
     program: &[mojito::Stmt],
 ) -> std::collections::HashMap<mojito::SourceSpan, String> {
-    mojito::check_program(&registered_context(), program)
+    mojito::check_program(&mut registered_context(), program)
         .expect("check error")
         .expressions()
         .iter()
@@ -47,7 +47,7 @@ fn lowered_names(src: &str) -> HashSet<String> {
 /// The names of the functions the emitter emits for `program`.
 fn emitted_names(program: &[mojito::Stmt]) -> HashSet<String> {
     let mut ctx = registered_context();
-    let checked = mojito::check_program(&ctx, program).expect("type error");
+    let checked = mojito::check_program(&mut ctx, program).expect("type error");
     module_ops::emitted_names(&mut ctx, &checked)
         .into_iter()
         .collect()

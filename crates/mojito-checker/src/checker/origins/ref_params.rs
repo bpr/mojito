@@ -285,7 +285,7 @@ impl Checker<'_> {
             seen: &mut HashSet<TypeHandle>,
             out: &mut Vec<PayloadCapture>,
         ) {
-            let ctx = checker.ctx;
+            let ctx = &*checker.ctx;
             if let Some(reference) = ty.dyn_cast::<RefType>(ctx) {
                 out.push(PayloadCapture::read(reference.origin.uncast(ctx)));
             } else if let Some(reference) = ty.pointer_lit_ref(ctx) {
@@ -355,7 +355,7 @@ impl Checker<'_> {
             pointer_loans: bool,
             seen: &mut HashSet<TypeHandle>,
         ) -> bool {
-            let ctx = checker.ctx;
+            let ctx = &*checker.ctx;
             if ty.isa::<RefType>(ctx) {
                 return true;
             }
@@ -382,7 +382,7 @@ impl Checker<'_> {
 
     /// Whether a value of `ty` holds a pointer of an unsafe-any origin.
     pub(in crate::checker) fn type_contains_unsafe_any_pointer(&self, ty: AstType) -> bool {
-        let ctx = self.ctx;
+        let ctx = &*self.ctx;
         if let Some(reference) = ty.pointer_lit_ref(ctx) {
             return reference.origin.uncast(ctx).isa::<AnyOriginAttr>(ctx)
                 || self.type_contains_unsafe_any_pointer(AstType(reference.referent));
@@ -489,7 +489,7 @@ impl Checker<'_> {
                     return origins;
                 }
                 let mut result = Vec::new();
-                if let Some(info) = self.structs.get(name) {
+                if let Some(info) = self.structs.get(self.ctx, name) {
                     if info.fieldwise_init {
                         for argument in args.iter().take(info.fields.len()) {
                             append_unique(&mut result, self.aggregate_origins(argument));
@@ -793,8 +793,8 @@ impl Checker<'_> {
     /// ([`DeclaredParams::application`]), each as declared where the arguments
     /// leave a parameter it names open.
     fn applied_fields(&self, symbol: &str, arguments: &[PayloadTyArg]) -> Vec<AstType> {
-        let ctx = self.ctx;
-        self.structs.get(symbol).map_or_default(|info| {
+        let ctx = &*self.ctx;
+        self.structs.get(self.ctx, symbol).map_or_default(|info| {
             let generator = info.params.generator(ctx);
             let application =
                 DeclaredParams::new(ctx, &generator).application(ctx, symbol, arguments);

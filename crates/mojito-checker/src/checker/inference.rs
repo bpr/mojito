@@ -835,7 +835,7 @@ impl Checker<'_> {
                     && self.declared_callable_contract(callable).is_none()
                     && self
                         .structs
-                        .get(applied.symbol.as_str())
+                        .get(self.ctx, applied.symbol.as_str())
                         .is_some_and(|info| info.methods.contains_key("__getitem__"))
                 {
                     let indices: Vec<Expr> = param_args
@@ -1358,7 +1358,7 @@ impl Checker<'_> {
     pub(super) fn type_keyed_accessor_receiver(&self, name: &str) -> bool {
         self.lookup(name)
             .and_then(|ty| ty.non_pointer_struct(self.ctx))
-            .and_then(|applied| self.structs.get(applied.symbol.as_str()))
+            .and_then(|applied| self.structs.get(self.ctx, applied.symbol.as_str()))
             .and_then(|info| info.methods.get("__getitem_param__"))
             .is_some_and(|sigs| {
                 sigs.iter()
@@ -1934,7 +1934,7 @@ impl Checker<'_> {
     /// construction calls it (`Tuple(a, b)`).
     pub(super) fn collector_constructor(&self, name: &str) -> Option<String> {
         self.structs
-            .get(name)
+            .get(self.ctx, name)
             .and_then(|info| info.methods.get("__init__"))
             .and_then(|sigs| sigs.iter().find(|sig| sig.variadic.is_some()))
             .map(|sig| self.method_symbol(name, "__init__", sig))
@@ -1980,7 +1980,7 @@ impl Checker<'_> {
     ) -> Option<(String, Result<(), TypeError>)> {
         let applied = target.non_pointer_struct(self.ctx)?;
         let name = applied.symbol.as_str();
-        let info = self.structs.get(name)?;
+        let info = self.structs.get(self.ctx, name)?;
         let sig = info
             .methods
             .get("__init__")?
@@ -2011,7 +2011,7 @@ impl Checker<'_> {
     /// that initializer.
     pub(super) fn set_literal_constructs(&self, ty: AstType) -> bool {
         ty.non_pointer_struct(self.ctx)
-            .and_then(|applied| self.structs.get(applied.symbol.as_str()))
+            .and_then(|applied| self.structs.get(self.ctx, applied.symbol.as_str()))
             .and_then(|info| info.methods.get("__init__"))
             .is_some_and(|sigs| {
                 sigs.iter().any(|sig| {
@@ -2037,10 +2037,10 @@ impl Checker<'_> {
     /// for a vector) declares that initializer.
     pub(super) fn list_literal_constructs(&self, ty: AstType) -> bool {
         let info = if ty.is_simd(self.ctx) {
-            self.structs.get(LangItem::Simd.linked())
+            self.structs.get(self.ctx, LangItem::Simd.linked())
         } else {
             ty.non_pointer_struct(self.ctx)
-                .and_then(|applied| self.structs.get(applied.symbol.as_str()))
+                .and_then(|applied| self.structs.get(self.ctx, applied.symbol.as_str()))
         };
         info.and_then(|info| info.methods.get("__init__"))
             .is_some_and(|sigs| {
@@ -2066,7 +2066,8 @@ impl Checker<'_> {
         target: AstType,
     ) -> Option<BoundParameters> {
         let instance = target.non_pointer_struct(self.ctx)?;
-        let refined = self.substitute_at(refined, self.structs.get(name)?, &instance.args);
+        let refined =
+            self.substitute_at(refined, self.structs.get(self.ctx, name)?, &instance.args);
         let bound = self
             .resolve_use_params(name, own, &[], &[refined], &[target])
             .ok()?;

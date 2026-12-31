@@ -675,7 +675,9 @@ mod tests {
     /// `*[0,1]` is the storage of `y`, where a view result's names `x`.
     #[test]
     fn a_contracts_implicit_root_is_the_storage_of_the_argument_it_belongs_to() {
-        let ctx = &Context::new();
+        let mut ctx = Context::new();
+        let checker = Checker::new(&mut ctx);
+        let ctx = &*checker.ctx;
         let int = AstType::int(ctx).0;
         let over = |origin, mutable| RefType {
             referent: int,
@@ -704,7 +706,6 @@ mod tests {
             own: vec![(owner_origin(ctx, owner, mutable()), true)],
             ..ArgumentAccess::default()
         });
-        let checker = Checker::new(ctx);
         let below = |origin| step(ctx, origin, PayloadSeg::Field("items".to_string()));
         for (index, owner) in [(0, OwnerId(1)), (1, OwnerId(3))] {
             let root = implicit(index);

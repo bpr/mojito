@@ -209,7 +209,7 @@ impl Checker<'_> {
     /// for a callee no declaration names.
     pub(in crate::checker) fn collector_name(&self, callee: &str) -> &str {
         self.collector_names
-            .get(callee)
+            .get(self.ctx, callee)
             .map_or("args", String::as_str)
     }
 
@@ -468,7 +468,7 @@ impl Checker<'_> {
         if self.is_owned_subscript(argument) {
             return Vec::new();
         }
-        let ctx = self.ctx;
+        let ctx = &*self.ctx;
         let place = match self.place_origin(argument) {
             Ok(place) if place_owner(ctx, place).is_some() => place,
             Ok(origin) => return places(ctx, origin),
@@ -668,7 +668,7 @@ impl Checker<'_> {
                 self.record_carried_places(access, AstType(*inner), slots);
             }
         }
-        let Some(info) = self.structs.get(&applied.symbol) else {
+        let Some(info) = self.structs.get(self.ctx, &applied.symbol) else {
             return;
         };
         // Upstream's `StringSpan[origin: ImmOrigin]` only ever reads what it

@@ -357,7 +357,7 @@ impl Checker<'_> {
                 .filter(|symbol| spelled(&comptime_validation::listed_name(symbol)))
                 .any(|symbol| {
                     self.folded_builtins
-                        .get(symbol)
+                        .get(self.ctx, symbol)
                         .is_some_and(comptime_validation::FoldedBuiltin::asserts)
                 });
         self.asserting_builtin_spellings
@@ -510,7 +510,7 @@ impl Checker<'_> {
                 (Some(statement), Some(method)) => {
                     let group = super::calls::lifecycle_method_name(method);
                     overload_support::struct_declaration(statement)
-                        .and_then(|declared| self.structs.get(declared.name))
+                        .and_then(|declared| self.structs.get(self.ctx, declared.name))
                         .map(|info| info.methods.get(group));
                 }
                 _ => self.demand_function(&declaration.name),
@@ -701,7 +701,7 @@ impl Checker<'_> {
             .iter()
             .filter_map(|(owner, family)| {
                 self.applicable_functions
-                    .get(family)?
+                    .get(self.ctx, family)?
                     .iter()
                     .find(|function| function.is_local() && function.owner() == owner)?
                     .symbol()
@@ -856,7 +856,7 @@ impl Checker<'_> {
         let method = target.as_deref().and_then(|target| {
             let (owner, _) = mojito_symbol::symbol::split_method_symbol(target)?;
             let (method, qualifier) = mojito_symbol::symbol::method_of_symbol(owner, target)?;
-            let overloads = self.structs.get(owner)?.methods.get(method)?;
+            let overloads = self.structs.get(self.ctx, owner)?.methods.get(method)?;
             let self_ty = self.self_instance_ty(owner);
             overloads
                 .iter()
@@ -1222,7 +1222,7 @@ impl Checker<'_> {
             return Some((refined, fields.collect()));
         }
         let applied = refined.dyn_cast::<StructType>(self.ctx)?;
-        let info = self.structs.get(&applied.symbol)?;
+        let info = self.structs.get(self.ctx, &applied.symbol)?;
         let params = info.params.generator(self.ctx);
         let params = DeclaredParams::new(self.ctx, &params);
         let subst = SolvedTypes::of_instance(self.ctx, &params, &applied.args);
@@ -1342,8 +1342,8 @@ impl Checker<'_> {
         let (constructed, declared) = self.constructed_fields(declaration)?;
         let symbol = self.listed_symbol(declaration)?;
         let declared_slots = self.registered_slots(declaration, Some(self_ty))?;
-        let declared_slots = declared_slots.generator(self.ctx);
-        let declared_slots = DeclaredParams::new(self.ctx, &declared_slots);
+        let generator = declared_slots.generator(self.ctx);
+        let declared_slots = DeclaredParams::new(self.ctx, &generator);
         let mut slots: Vec<ParamKey> = (declared_slots.params().iter())
             .map(|slot| match slot.decl {
                 DeclExtra::Type { .. } => Some(self.shape(self.type_parameter(slot)?)),
@@ -1351,6 +1351,7 @@ impl Checker<'_> {
                 DeclExtra::Origin { .. } => None,
             })
             .collect::<Option<_>>()?;
+        drop(generator);
         if !self.enclosing_type_params.is_empty() {
             slots.insert(0, self.shape(self_ty));
         }
@@ -1447,7 +1448,7 @@ impl Checker<'_> {
     /// `Bool.__and__` becomes its `Bool`; a conversion whose initializer
     /// has not folded yet folds nothing, and the body waits for it.
     fn builtin_value(&self, value: &Expr, ty: AstType) -> Option<ParamKey> {
-        let ctx = self.ctx;
+        let ctx = &*self.ctx;
         // The vector a `!kgen.simd` stores, whose constants are the storage's.
         let vector = (ty.storage_slots(ctx))
             .and_then(|slots| AstType::vector(ctx, &slots.dtype, &slots.width))

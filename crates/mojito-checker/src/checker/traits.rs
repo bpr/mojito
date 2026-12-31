@@ -320,7 +320,7 @@ impl Checker<'_> {
     /// (`KGENParamList[Copyable]` to `KGENParamList[AnyType]`): the element
     /// is the same, or `to` is a trait every type of `from` conforms to.
     pub(super) fn param_list_converts(&self, from: AstType, to: AstType) -> bool {
-        let ctx = self.ctx;
+        let ctx = &*self.ctx;
         let Some((from, to)) = from.param_list_element(ctx).zip(to.param_list_element(ctx)) else {
             return false;
         };
@@ -384,7 +384,7 @@ impl Checker<'_> {
         for parent in refines.iter().filter(|parent| !is_lifecycle_trait(parent)) {
             // A parent this module declares that has not registered is a
             // demand, served before the trait is checked again.
-            let inherited = self.traits.get(parent).ok_or_else(|| {
+            let inherited = self.traits.get(self.ctx, parent).ok_or_else(|| {
                 if self.traits.is_pending(parent) {
                     TypeError::UnknownTrait(parent.clone())
                 } else {
@@ -471,7 +471,13 @@ impl Checker<'_> {
             let mut default_overloads = Vec::new();
             let mut requirements = Vec::new();
             for parent in refines.iter().filter(|parent| !is_lifecycle_trait(parent)) {
-                let inherited = &self.traits[parent].methods;
+                let inherited = &(self.traits.get(self.ctx, parent))
+                    .ok_or_else(|| {
+                        TypeError::InvariantViolation(format!(
+                            "trait '{parent}' was not registered"
+                        ))
+                    })?
+                    .methods;
                 for (method, parent_sigs) in inherited {
                     let overloads = sigs.entry(method.clone()).or_default();
                     for sig in parent_sigs {
@@ -729,7 +735,7 @@ impl Checker<'_> {
                 .collect::<Vec<_>>();
             let ret = match &m.ret {
                 Some(t) => this.emit_expr_type(t)?,
-                None => AstType::none(self.ctx),
+                None => AstType::none(this.ctx),
             };
             let error = this.declared_error(m.raises, m.raises_type.as_ref())?;
             // The pin rejects a requirement's `where` clause.
@@ -743,7 +749,7 @@ impl Checker<'_> {
                 m.ret_reference.as_ref(),
                 &m.params,
                 &all_types,
-                Some((m.self_convention, AstType::self_type(self.ctx))),
+                Some((m.self_convention, AstType::self_type(this.ctx))),
             )?;
             let collectors = Collectors::of(&m.params, m.keyword_only, &all_types);
             if let Some(index) = m
@@ -817,7 +823,7 @@ impl Checker<'_> {
                 overload: None,
                 generated: false,
             };
-            let sig = this.with_reference_types(sig, &clauses, AstType::self_type(self.ctx))?;
+            let sig = this.with_reference_types(sig, &clauses, AstType::self_type(this.ctx))?;
             Ok((sig, all_types))
         });
         self.pop_param_scope();
@@ -1005,7 +1011,7 @@ impl Checker<'_> {
         name: &str,
         report: bool,
     ) -> Result<(), TypeError> {
-        let Some(info) = self.structs.get(name) else {
+        let Some(info) = self.structs.get(self.ctx, name) else {
             return Ok(());
         };
         let pending: Vec<(String, Expr)> = info
@@ -1059,7 +1065,7 @@ impl Checker<'_> {
     ) -> Result<Option<ConstraintKey>, TypeError> {
         self.compile_header_conditions(name, true)?;
         self.structs
-            .get(name)
+            .get(self.ctx, name)
             .and_then(|info| info.conformance_conditions.get(trait_name))
             .map(HeaderCondition::compiled)
             .transpose()
@@ -1125,7 +1131,7 @@ impl Checker<'_> {
         declaration: &StructDeclaration<'_>,
     ) -> Result<(AstType, SavedStructScope), TypeError> {
         let name = declaration.name;
-        let info = self.structs.get(name).ok_or_else(|| {
+        let info = self.structs.get(self.ctx, name).ok_or_else(|| {
             TypeError::InvariantViolation(format!(
                 "struct '{name}' was not registered before member resolution"
             ))
@@ -1259,7 +1265,7 @@ impl Checker<'_> {
         if declaration.where_clauses.is_empty() {
             return Ok(());
         }
-        let declared = self.structs.get(name).ok_or_else(|| {
+        let declared = self.structs.get(self.ctx, name).ok_or_else(|| {
             TypeError::InvariantViolation(format!(
                 "struct '{name}' was not registered before applying its where clauses"
             ))
@@ -1282,7 +1288,7 @@ impl Checker<'_> {
         }
         let updated = self
             .structs
-            .get(name)
+            .get(self.ctx, name)
             .expect("struct existence checked above")
             .params
             .handle();
@@ -1318,17 +1324,17 @@ impl Checker<'_> {
         member: &StructComptime,
         default: bool,
     ) -> Result<(), TypeError> {
-        let conditions = self
-            .structs
-            .get(declaration.name)
-            .map_or_else(Vec::new, |info| {
-                info.conformance_conditions
-                    .iter()
-                    .filter_map(|(trait_name, condition)| {
-                        Some((trait_name.clone(), condition.compiled().ok()?))
-                    })
-                    .collect::<Vec<_>>()
-            });
+        let conditions =
+            self.structs
+                .get(self.ctx, declaration.name)
+                .map_or_else(Vec::new, |info| {
+                    info.conformance_conditions
+                        .iter()
+                        .filter_map(|(trait_name, condition)| {
+                            Some((trait_name.clone(), condition.compiled().ok()?))
+                        })
+                        .collect::<Vec<_>>()
+                });
         self.check_struct_member(declaration.name, member, default, &conditions)
     }
 
@@ -1372,7 +1378,7 @@ impl Checker<'_> {
         };
         if self
             .structs
-            .get(declaration.name)
+            .get(self.ctx, declaration.name)
             .is_none_or(|info| info.materializes_to.is_some())
         {
             return Ok(());
@@ -1549,7 +1555,7 @@ impl Checker<'_> {
         if declaration.fieldwise_init
             && self
                 .structs
-                .get(name)
+                .get(self.ctx, name)
                 .is_some_and(|i| i.methods.contains_key("__init__"))
         {
             return Err(TypeError::ConflictingConstructor(name.to_string()));
@@ -1607,7 +1613,7 @@ impl Checker<'_> {
         let name = declaration.name;
         self.generated_declaration.set(name.contains('$'));
         let groups = method_groups(declaration);
-        let table = self.declared_methods_mut(name)?;
+        let table = declared_methods_mut(&mut self.structs, name)?;
         let unregistered: Vec<String> = groups
             .iter()
             .filter(|group| !table.registered(group))
@@ -1617,19 +1623,9 @@ impl Checker<'_> {
         let registered = groups
             .iter()
             .try_for_each(|group| self.resolve_method_group(declaration, group, driver));
-        self.declared_methods_mut(name)?.settle_all();
+        declared_methods_mut(&mut self.structs, name)?.settle_all();
         registered?;
         self.register_default_wrappers(declaration)
-    }
-
-    /// The method table of registered struct `name`.
-    fn declared_methods_mut(&mut self, name: &str) -> Result<&mut MethodTable, TypeError> {
-        self.structs
-            .get_mut(name)
-            .map(|info| &mut info.methods)
-            .ok_or_else(|| {
-                TypeError::InvariantViolation(format!("struct '{name}' was not registered"))
-            })
     }
 
     /// Registers every overload of method `group` of struct `declaration`,
@@ -1641,9 +1637,7 @@ impl Checker<'_> {
         group: &str,
         driver: &mut DemandDriver<'_>,
     ) -> Result<(), TypeError> {
-        if !self
-            .declared_methods_mut(declaration.name)?
-            .is_pending(group)
+        if !declared_methods_mut(&mut self.structs, declaration.name)?.is_pending(group)
             || !driver.begin(Demand::Methods {
                 owner: declaration.name.to_string(),
                 group: group.to_string(),
@@ -1661,7 +1655,7 @@ impl Checker<'_> {
             });
         driver.end();
         registered?;
-        self.declared_methods_mut(declaration.name)?.settle(group);
+        declared_methods_mut(&mut self.structs, declaration.name)?.settle(group);
         Ok(())
     }
 
@@ -1688,9 +1682,8 @@ impl Checker<'_> {
             );
             Ok(())
         })?;
-        let ctx = self.ctx;
-        let overloads = self
-            .declared_methods_mut(name)?
+        let ctx = &*self.ctx;
+        let overloads = declared_methods_mut(&mut self.structs, name)?
             .entry(method_name.to_string())
             .or_default();
         if let Some(existing) = overloads.iter().find(|existing| {
@@ -2096,13 +2089,13 @@ impl Checker<'_> {
         }
         if let Some(expected) = self
             .structs
-            .get(name)
+            .get(self.ctx, name)
             .and_then(|info| info.callable_conformance)
         {
             let contract = expected.display(self.printer()).to_string();
             let Some(call_methods) = self
                 .structs
-                .get(name)
+                .get(self.ctx, name)
                 .and_then(|info| info.methods.get("__call__"))
             else {
                 return Err(TypeError::MissingTraitMethod {
@@ -2186,7 +2179,7 @@ impl Checker<'_> {
             if !visiting.insert(current_name.to_string()) {
                 return Ok(());
             }
-            let Some(info) = checker.structs.get(current_name) else {
+            let Some(info) = checker.structs.get(checker.ctx, current_name) else {
                 return Ok(());
             };
             let params = info.params.generator(checker.ctx);
@@ -2210,7 +2203,7 @@ impl Checker<'_> {
             }
             visit_struct(checker, root, ty, visiting)
         }
-        let Some(info) = self.structs.get(name) else {
+        let Some(info) = self.structs.get(self.ctx, name) else {
             return Ok(());
         };
         let mut visiting = HashSet::new();
@@ -2237,10 +2230,10 @@ impl Checker<'_> {
         if self.answers_structurally(tr) {
             return Ok(None);
         }
-        let Some(trait_info) = self.traits.get(tr) else {
+        let Some(trait_info) = self.traits.get(self.ctx, tr) else {
             return Ok(None);
         };
-        let struct_info = self.structs.get(name).ok_or_else(|| {
+        let struct_info = self.structs.get(self.ctx, name).ok_or_else(|| {
             TypeError::InvariantViolation(format!(
                 "struct '{name}' was not registered before conformance checking"
             ))
@@ -2573,7 +2566,7 @@ impl Checker<'_> {
     /// conformer's `where` premise is available even though its type remains
     /// symbolic.
     fn is_copyable_under_assumption(&self, ty: AstType, assumption: Option<ConstraintKey>) -> bool {
-        let ctx = self.ctx;
+        let ctx = &*self.ctx;
         let copies = |ty: TypeHandle| self.is_copyable_under_assumption(AstType(ty), assumption);
         if let Some(elements) = positional_elements(ctx, ty.0) {
             return elements.into_iter().all(copies);
@@ -2597,7 +2590,7 @@ impl Checker<'_> {
         let Some(applied) = ty.non_pointer_struct(ctx) else {
             return !ty.isa::<InferType>(ctx) && self.is_copyable(ty);
         };
-        let Some(info) = self.structs.get(&applied.symbol) else {
+        let Some(info) = self.structs.get(self.ctx, &applied.symbol) else {
             // A compatibility spelling may produce an opaque nominal
             // type without registering its declaration. That is not a
             // Copyable proof strong enough to change a method ABI.
@@ -2685,7 +2678,7 @@ impl Checker<'_> {
     ) -> Result<(), TypeError> {
         let assumption = self
             .structs
-            .get(name)
+            .get(self.ctx, name)
             .and_then(|info| info.conformance_conditions.get(tr))
             .map(HeaderCondition::compiled)
             .transpose()?;
@@ -2773,26 +2766,35 @@ impl Checker<'_> {
         if !visiting.insert(key.clone()) {
             return false;
         }
-        let result = self.structs.get(&applied.symbol).is_some_and(|info| {
-            info.conforms.iter().any(|declared| {
-                if declared != required && !self.trait_refines(declared, required) {
-                    return false;
-                }
-                let Some(condition) = info.conformance_conditions.get(declared) else {
-                    return true;
-                };
-                let Ok(condition) = condition.compiled() else {
-                    return false;
-                };
-                let params = info.params.generator(self.ctx);
-                let params = DeclaredParams::new(self.ctx, &params);
-                let own = params.argument_view();
-                let args = positional_pack_arguments(self.ctx, &own, &params.view(&applied.args))
-                    .into_owned();
-                let environment = ConstraintEnvironment::declared(&own, &args);
-                self.eval_constraint_under_assumption(condition, &environment, assumption, visiting)
-            })
-        });
+        let result = self
+            .structs
+            .get(self.ctx, &applied.symbol)
+            .is_some_and(|info| {
+                info.conforms.iter().any(|declared| {
+                    if declared != required && !self.trait_refines(declared, required) {
+                        return false;
+                    }
+                    let Some(condition) = info.conformance_conditions.get(declared) else {
+                        return true;
+                    };
+                    let Ok(condition) = condition.compiled() else {
+                        return false;
+                    };
+                    let params = info.params.generator(self.ctx);
+                    let params = DeclaredParams::new(self.ctx, &params);
+                    let own = params.argument_view();
+                    let args =
+                        positional_pack_arguments(self.ctx, &own, &params.view(&applied.args))
+                            .into_owned();
+                    let environment = ConstraintEnvironment::declared(&own, &args);
+                    self.eval_constraint_under_assumption(
+                        condition,
+                        &environment,
+                        assumption,
+                        visiting,
+                    )
+                })
+            });
         visiting.remove(&key);
         result
     }
@@ -2891,7 +2893,7 @@ impl Checker<'_> {
     /// The type of the constant `value`, its own. `None` for a type, and for an
     /// argument an instance removed, which is no value.
     pub(super) fn constant_value_ty(&self, value: ParamKey) -> Option<AstType> {
-        let ctx = self.ctx;
+        let ctx = &*self.ctx;
         let valued = as_type(ctx, value).is_none() && !value.isa::<UninitMemAttr>(ctx);
         (value.is_constant(ctx) && valued).then(|| AstType(value.ty(ctx)))
     }
@@ -2910,7 +2912,7 @@ impl Checker<'_> {
     /// and a library trait as the upstream struct it stands in for
     /// declares.
     pub(super) fn conformance(&self, ty: AstType, tr: &str) -> Conformance {
-        let ctx = self.ctx;
+        let ctx = &*self.ctx;
         if let Some(element) = self.opaque_element(ty) {
             return self.conformance(element, tr);
         }
@@ -2928,11 +2930,14 @@ impl Checker<'_> {
         let declared = self.traits.contains_key(tr);
         if let Some(applied) = ty.dyn_cast::<StructType>(ctx)
             && struct_trait_rule(tr, declared) == StructTraitRule::Declared
-            && self.structs.get(&applied.symbol).is_some_and(|info| {
-                info.conforms
-                    .iter()
-                    .any(|declared| self.trait_implies(declared, tr))
-            })
+            && self
+                .structs
+                .get(self.ctx, &applied.symbol)
+                .is_some_and(|info| {
+                    info.conforms
+                        .iter()
+                        .any(|declared| self.trait_implies(declared, tr))
+                })
         {
             return self.struct_conformance(&applied.symbol, &applied.args, tr);
         }
@@ -2957,7 +2962,7 @@ impl Checker<'_> {
 
     /// How the type expression `ty`, still open, conforms to `tr`.
     fn expression_conformance(&self, ty: AstType, tr: &str) -> Conformance {
-        let ctx = self.ctx;
+        let ctx = &*self.ctx;
         // A spread of a tabulated list (`variadic_ptr_map` of a pack)
         // conforms as its every element does.
         if let Some(list) = ty.list_spread(ctx)
@@ -3036,10 +3041,10 @@ impl Checker<'_> {
     /// and what its values owe where it is not `Deinitable`. A package
     /// struct's declaration carries the same facts.
     fn state_struct_conformances(&mut self, name: &str) {
-        let Some(info) = self.structs.get(name) else {
+        let Some(info) = self.structs.get(self.ctx, name) else {
             return;
         };
-        let ctx = self.ctx;
+        let ctx = &*self.ctx;
         let lifecycle = LIFECYCLE_TRAITS
             .iter()
             .filter_map(|required| {
@@ -3205,7 +3210,7 @@ impl Checker<'_> {
             seen.push(trait_name);
             repeat
         });
-        let Some(info) = self.structs.get(declaration.name) else {
+        let Some(info) = self.structs.get(self.ctx, declaration.name) else {
             return Ok(());
         };
         let params = self.argument_params(&info.params);
@@ -3413,7 +3418,7 @@ impl Checker<'_> {
     /// declared conformances: a declared trait that is `required` or refines
     /// it, under that declaration's condition.
     fn struct_conformance(&self, name: &str, args: &[PayloadTyArg], required: &str) -> Conformance {
-        let Some(info) = self.structs.get(name) else {
+        let Some(info) = self.structs.get(self.ctx, name) else {
             return Conformance::Refuted;
         };
         info.conforms
@@ -3455,7 +3460,7 @@ impl Checker<'_> {
     }
 
     pub(super) fn trait_refines(&self, candidate: &str, required: &str) -> bool {
-        refines_trait(&self.traits, candidate, required)
+        refines_trait(self.ctx, &self.traits, candidate, required)
     }
 
     /// Whether the declared trait `candidate` is the lang trait `item` or
@@ -3476,7 +3481,7 @@ impl Checker<'_> {
                 continue;
             }
             owners.push(owner);
-            if let Some(info) = self.traits.get(name) {
+            if let Some(info) = self.traits.get(self.ctx, name) {
                 pending.extend(info.refines.iter().map(String::as_str));
             }
         }
@@ -3566,7 +3571,7 @@ impl Checker<'_> {
                 continue;
             }
             seen.push(name);
-            let Some(info) = self.traits.get(name) else {
+            let Some(info) = self.traits.get(self.ctx, name) else {
                 continue;
             };
             if let Some(init) = info
@@ -3632,7 +3637,7 @@ impl Checker<'_> {
     pub(super) fn trait_failure_reason(&self, ty: AstType, tr: &str) -> Option<String> {
         let applied = ty.non_pointer_struct(self.ctx)?;
         let name = applied.symbol.as_str();
-        let info = self.structs.get(name)?;
+        let info = self.structs.get(self.ctx, name)?;
         for declared in &info.conforms {
             if declared != tr && !self.trait_refines(declared, tr) {
                 continue;
@@ -3745,7 +3750,7 @@ impl Checker<'_> {
         if let Some(element) = self.opaque_element(ty) {
             return self.is_trivial_register_passable(element);
         }
-        let (ctx, required) = (self.ctx, LangItem::TrivialRegisterPassable);
+        let (ctx, required) = (&*self.ctx, LangItem::TrivialRegisterPassable);
         let conforms = |applied: &StructType| self.struct_conformance_applies(applied, required);
         if ty.is_numeric(ctx) || ty.is_string_literal(ctx) || ty.is_simd_valued(ctx) {
             return true;
@@ -3781,7 +3786,7 @@ impl Checker<'_> {
         if let Some(element) = self.opaque_element(ty) {
             return self.register_passability(element);
         }
-        let ctx = self.ctx;
+        let ctx = &*self.ctx;
         // An MLIR type upstream holds as a register value.
         let in_register = || {
             ty.isa::<NoneType>(ctx)
@@ -3809,12 +3814,15 @@ impl Checker<'_> {
             if self.struct_conformance_applies(&applied, required) {
                 return Proven;
             }
-            let conditional = self.structs.get(&applied.symbol).is_some_and(|info| {
-                info.conforms.iter().any(|declared| {
-                    self.trait_implies(declared, required.linked())
-                        && info.conformance_conditions.contains_key(declared)
-                })
-            });
+            let conditional = self
+                .structs
+                .get(self.ctx, &applied.symbol)
+                .is_some_and(|info| {
+                    info.conforms.iter().any(|declared| {
+                        self.trait_implies(declared, required.linked())
+                            && info.conformance_conditions.contains_key(declared)
+                    })
+                });
             return if conditional { Possible } else { Excluded };
         }
         // A thin function is a bare pointer.
@@ -3860,7 +3868,7 @@ impl Checker<'_> {
         // The general `conforms_to` holds the trait for every leaf type, so
         // consult only a declared conformance or a parameter bound;
         // primitives already prove triviality structurally below.
-        let ctx = self.ctx;
+        let ctx = &*self.ctx;
         let applied = ty.non_pointer_struct(ctx);
         let trp = LangItem::TrivialRegisterPassable;
         let trp_conforms = applied.as_ref().map_or_else(
@@ -3902,7 +3910,7 @@ impl Checker<'_> {
             // value itself is trivial.
             return true;
         }
-        let result = self.structs.get(name).is_some_and(|info| {
+        let result = self.structs.get(self.ctx, name).is_some_and(|info| {
             // A declared hook decides the facet at these arguments.
             if let Some(hook) = info
                 .associated
@@ -3982,7 +3990,7 @@ impl Checker<'_> {
         name: &str,
         assumption: Option<ConstraintKey>,
     ) -> bool {
-        let Some(info) = self.structs.get(name) else {
+        let Some(info) = self.structs.get(self.ctx, name) else {
             return false;
         };
         info.methods.contains_key("__copyinit__")
@@ -4003,7 +4011,7 @@ impl Checker<'_> {
         name: &str,
         assumption: Option<ConstraintKey>,
     ) -> bool {
-        let Some(info) = self.structs.get(name) else {
+        let Some(info) = self.structs.get(self.ctx, name) else {
             return false;
         };
         info.methods.contains_key("__copyinit__")
@@ -4040,7 +4048,7 @@ impl Checker<'_> {
     /// `Deinitable` or it is a callable's, whose closure storage destroys as
     /// upstream's does; or a `Tuple` spreading a pack whose bounds do not.
     fn undestroyable_field_type(&self, ty: AstType) -> Option<String> {
-        let ctx = self.ctx;
+        let ctx = &*self.ctx;
         let undestroyable = |ty: AstType| {
             ty.type_binder_bounds(ctx)
                 .is_some_and(|bounds| !self.bounds_prove_deinitable(&bounds))
@@ -4089,7 +4097,7 @@ impl Checker<'_> {
         cases: &[mojito_ast::ast::EnumCase],
         conforms: &[String],
     ) -> Result<(), TypeError> {
-        let Some(info) = self.structs.get(name) else {
+        let Some(info) = self.structs.get(self.ctx, name) else {
             return Ok(());
         };
         let Some(storage) = info
@@ -4356,7 +4364,7 @@ impl Checker<'_> {
         for bound in bounds {
             let Some(signatures) = self
                 .traits
-                .get(bound)
+                .get(self.ctx, bound)
                 .and_then(|info| info.methods.get(method))
             else {
                 continue;
@@ -4379,7 +4387,7 @@ impl Checker<'_> {
     ) -> Option<Vec<String>> {
         bounds
             .iter()
-            .filter_map(|b| self.traits.get(b))
+            .filter_map(|b| self.traits.get(self.ctx, b))
             .find_map(
                 |info| match &info.comptime_members.get(member)?.requirement {
                     CtMemberReq::Type { bounds, .. } => Some(bounds.clone()),
@@ -4457,7 +4465,7 @@ impl Checker<'_> {
     ) -> Option<Vec<mojito_ast::ast::TypeParam>> {
         bounds
             .iter()
-            .filter_map(|b| self.traits.get(b))
+            .filter_map(|b| self.traits.get(self.ctx, b))
             .find_map(
                 |info| match &info.comptime_members.get(member)?.requirement {
                     CtMemberReq::Type { params, .. } if !params.is_empty() => Some(params.clone()),
@@ -4480,7 +4488,12 @@ impl Checker<'_> {
     ) -> Option<(String, AstType)> {
         bounds
             .iter()
-            .filter_map(|bound| self.traits.get(bound)?.comptime_members.get(member))
+            .filter_map(|bound| {
+                self.traits
+                    .get(self.ctx, bound)?
+                    .comptime_members
+                    .get(member)
+            })
             .filter_map(|member| Some((&member.declared_by, member.value_type()?)))
             .max_by_key(|(declared_by, _)| self.trait_symbol_path(declared_by))
             .map(|(declared_by, ty)| (declared_by.clone(), ty))
@@ -4535,10 +4548,14 @@ impl Checker<'_> {
                     };
                     self.found |= owner.is_some_and(|owner| {
                         self.checker.declared_structs.contains(owner)
-                            && !self.checker.structs.get(owner).is_some_and(|info| {
-                                info.associated.contains_key(field)
-                                    || info.methods.contains_key(field)
-                            })
+                            && !self
+                                .checker
+                                .structs
+                                .get(self.checker.ctx, owner)
+                                .is_some_and(|info| {
+                                    info.associated.contains_key(field)
+                                        || info.methods.contains_key(field)
+                                })
                     });
                 }
             }
@@ -4558,14 +4575,14 @@ impl Checker<'_> {
     /// as its synthesized members decide: a struct copies through its copy
     /// initializer, and moves and destroys unless it declares otherwise.
     fn struct_trait_conformance(&self, ty: AstType, applied: &StructType, tr: &str) -> Conformance {
-        let ctx = self.ctx;
+        let ctx = &*self.ctx;
         let (name, args) = (applied.symbol.as_str(), applied.args.as_slice());
         match struct_trait_rule(tr, self.traits.contains_key(tr)) {
             StructTraitRule::Always => Conformance::Proven,
             StructTraitRule::Declared => self.struct_conformance(name, args, tr),
             // A struct not registered here (the focused checker's unlinked
             // nominal spelling) keeps the compatibility answer.
-            StructTraitRule::Lifecycle => match (tr, self.structs.get(name)) {
+            StructTraitRule::Lifecycle => match (tr, self.structs.get(self.ctx, name)) {
                 ("ImplicitlyCopyable", None) => (ty.list_element(ctx).is_none()
                     && ty.dict_elements(ctx).is_none()
                     && ty.set_element(ctx).is_none()
@@ -4714,7 +4731,7 @@ impl Checker<'_> {
         let requirement = copyable_copy_requirement(self.ctx);
         let own = self
             .structs
-            .get(name)
+            .get(self.ctx, name)
             .and_then(|info| info.methods.get("copy"))
             .and_then(|copies| {
                 copies
@@ -4815,6 +4832,7 @@ impl Checker<'_> {
 /// Whether the declared trait `candidate` refines `required`, directly or
 /// through its parents (`Comparable` refines `Equatable`).
 pub(super) fn refines_trait(
+    ctx: &Context,
     traits: &declaration_table::DeclarationTable<TraitInfo>,
     candidate: &str,
     required: &str,
@@ -4822,12 +4840,24 @@ pub(super) fn refines_trait(
     mojito_dialect::conformance::refines(
         &|name| {
             traits
-                .get(name)
+                .get(ctx, name)
                 .map(|info| std::borrow::Cow::Borrowed(info.refines.as_slice()))
         },
         candidate,
         required,
     )
+}
+
+/// The method table of the registered struct `name`, for in-place
+/// registration.
+fn declared_methods_mut<'t>(
+    structs: &'t mut declaration_table::DeclarationTable<StructInfo>,
+    name: &str,
+) -> Result<&'t mut MethodTable, TypeError> {
+    structs
+        .get_mut(name)
+        .map(|info| &mut info.methods)
+        .ok_or_else(|| TypeError::InvariantViolation(format!("struct '{name}' was not registered")))
 }
 
 /// The symbol path of the trait `name` in the module of the path `module`: the

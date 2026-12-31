@@ -106,7 +106,7 @@ impl SuppliedOrigins<'_> {
     /// field's origin is its holder's but an owner's interior storage is
     /// not its owner's ([`origin_converts_to`]).
     fn admits(&self, actual: ParamKey, allowed: ParamKey) -> bool {
-        let ctx = self.checker.ctx;
+        let ctx = &*self.checker.ctx;
         let here = |origin: ParamKey| {
             self.checker
                 .clause_binders_in_body(self.receiver.map_or(origin, |receiver| {
@@ -627,7 +627,7 @@ impl Checker<'_> {
             return ty;
         }
         let rule = StructArguments(|name: &str, arguments: Vec<PayloadTyArg>| {
-            let Some(info) = self.structs.get(name) else {
+            let Some(info) = self.structs.get(self.ctx, name) else {
                 return Ok(arguments);
             };
             let params = info.params.generator(self.ctx);
@@ -733,7 +733,9 @@ impl Checker<'_> {
     pub(in crate::checker) fn self_struct_params(&self) -> Option<&TableParams> {
         let self_ty = self.self_type()?;
         let owner = self_ty.dyn_cast::<StructType>(self.ctx)?;
-        self.structs.get(&owner.symbol).map(|info| &info.params)
+        self.structs
+            .get(self.ctx, &owner.symbol)
+            .map(|info| &info.params)
     }
 
     /// [`Self::own_origin_mutabilities`] as solved values, each binder the
@@ -786,7 +788,7 @@ impl Checker<'_> {
         bracket: &super::super::type_resolution::StructBracket,
         bindings: &ConstructorOriginBindings,
     ) -> Result<AstType, TypeError> {
-        let arguments = match self.structs.get(name) {
+        let arguments = match self.structs.get(self.ctx, name) {
             Some(info) => {
                 let params = info.params.generator(self.ctx);
                 let params = DeclaredParams::new(self.ctx, &params);
@@ -1007,7 +1009,9 @@ impl Checker<'_> {
         application: StructApplication<'_>,
         bindings: &mut ConstructorOriginBindings,
     ) -> Result<(), TypeError> {
-        let (Some(refined), Some(info)) = (&sig.refined_self, self.structs.get(struct_name)) else {
+        let (Some(refined), Some(info)) =
+            (&sig.refined_self, self.structs.get(self.ctx, struct_name))
+        else {
             return Ok(());
         };
         let refined = refined
@@ -1187,7 +1191,7 @@ impl Checker<'_> {
         bound: &[(usize, AstType)],
         binders: &CalleeBinders,
     ) -> Result<HashMap<ParamRef, ParamKey>, TypeError> {
-        let ctx = self.ctx;
+        let ctx = &*self.ctx;
         let mut bindings: HashMap<ParamRef, ParamKey> = HashMap::new();
         let origin_of =
             |ty: AstType| (ty.pointer_or_lit_ref(ctx)).map(|reference| reference.origin);
@@ -1457,7 +1461,7 @@ impl Checker<'_> {
         explicit: SuppliedOrigins<'_>,
         bindings: &mut ConstructorOriginBindings,
     ) -> Result<(), TypeError> {
-        let ctx = explicit.checker.ctx;
+        let ctx = &*explicit.checker.ctx;
         let slot_of = |id: &ParamRef| params.declaring(&id.id);
         if let Some((declared, reference)) = pattern.matching_pointer_parts(ctx, actual)
             && let Some((id, projection)) = binder_projection(ctx, declared.origin.uncast(ctx))

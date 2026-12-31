@@ -10,16 +10,16 @@ use mojito::{check_program, parse};
 /// Check a module-scope snippet and lower its statements to a CFG.
 fn checked_cfg(src: &str) -> Cfg {
     let program = parse(src).expect("parse error");
-    let ctx = registered_context();
-    let checked = check_program(&ctx, &program).expect("type error");
+    let mut ctx = registered_context();
+    let checked = check_program(&mut ctx, &program).expect("type error");
     Cfg::build_checked_fn(&ctx, checked.tables(), &[], checked.tables().roots())
 }
 
 /// Lower one named function body through the checked HIR handoff.
 fn checked_function_cfg(src: &str, function: &str) -> Cfg {
     let program = parse(src).expect("parse error");
-    let ctx = registered_context();
-    let checked = check_program(&ctx, &program).expect("type error");
+    let mut ctx = registered_context();
+    let checked = check_program(&mut ctx, &program).expect("type error");
     let (params, body) = function_body(&checked, function);
     Cfg::build_checked_fn(&ctx, checked.tables(), &params, &body)
 }
@@ -27,12 +27,12 @@ fn checked_function_cfg(src: &str, function: &str) -> Cfg {
 /// [`checked_function_cfg`] with the bundled library linked and elaborated,
 /// for a snippet naming its declarations (`print`, `Bool`, `range`).
 fn linked_function_cfg(src: &str, function: &str) -> Cfg {
-    linked_function_cfg_in(&registered_context(), src, function)
+    linked_function_cfg_in(&mut registered_context(), src, function)
 }
 
 /// [`linked_function_cfg`] checked in `ctx`, which holds the types the graph
 /// names.
-fn linked_function_cfg_in(ctx: &Context, src: &str, function: &str) -> Cfg {
+fn linked_function_cfg_in(ctx: &mut Context, src: &str, function: &str) -> Cfg {
     let linked = mojito::link_source(src, std::path::Path::new("hir_test.mojo")).expect("link");
     let program = mojito::elaborate(linked).expect("elaborate");
     let checked = check_program(ctx, &program).expect("type error");
@@ -509,8 +509,8 @@ fn checked_hir_retains_semantic_identity_and_type() {
         "@fieldwise_init\nstruct V(ImplicitlyCopyable):\n    var x: Int\n    def __add__(self, o: Self) -> Self:\n        return o\n\ndef f(v: V) -> V:\n    return v\n\ndef main(a: V):\n    var y: V = f(a + a)\n",
     )
     .expect("parse");
-    let ctx = registered_context();
-    let checked = check_program(&ctx, &body).expect("check");
+    let mut ctx = registered_context();
+    let checked = check_program(&mut ctx, &body).expect("check");
     let main_body = root_def_body(&checked, 2);
     let cfg = Cfg::build_checked_fn(&ctx, checked.tables(), &[], &main_body);
     let expression = cfg
@@ -557,8 +557,8 @@ fn checked_hir_places_use_owner_identity_and_typed_projections() {
     let program = mojito::parse(
         "@fieldwise_init\nstruct Cell:\n    var value: Int\n\ndef read(cell: Cell) -> Int:\n    return cell.value\n",
     ).expect("parse");
-    let ctx = registered_context();
-    let checked = check_program(&ctx, &program).expect("check");
+    let mut ctx = registered_context();
+    let checked = check_program(&mut ctx, &program).expect("check");
     let body = root_def_body(&checked, 1);
     let cfg = Cfg::build_checked_fn(&ctx, checked.tables(), &["cell".to_string()], &body);
     let expression = cfg
@@ -584,8 +584,8 @@ fn checked_hir_retains_distinct_comprehension_binding_owners() {
     )
     .expect("link");
     let program = mojito::elaborate(linked).expect("elaborate");
-    let ctx = registered_context();
-    let checked = check_program(&ctx, &program).expect("check");
+    let mut ctx = registered_context();
+    let checked = check_program(&mut ctx, &program).expect("check");
     let (_, body) = function_body(&checked, "main");
     let cfg = Cfg::build_checked_fn(&ctx, checked.tables(), &[], &body);
     let expression = cfg
@@ -618,8 +618,8 @@ fn comprehension_targets_are_declared_apart_from_parameters() {
     )
     .expect("link");
     let program = mojito::elaborate(linked).expect("elaborate");
-    let ctx = registered_context();
-    let checked = check_program(&ctx, &program).expect("check");
+    let mut ctx = registered_context();
+    let checked = check_program(&mut ctx, &program).expect("check");
     let (_, body) = function_body(&checked, "f");
     let params = ["a".to_string(), "l".to_string()];
     let cfg = Cfg::build_checked_fn(&ctx, checked.tables(), &params, &body);
@@ -645,8 +645,8 @@ fn checked_hir_carries_nested_declaration_and_call_binding_identity() {
         "def main():\n    if True:\n        def choose() -> Int:\n            return 1\n        choose()\n    if True:\n        def choose(x: Int) -> Int:\n            return x\n        choose(42)\n",
     )
     .expect("parse");
-    let ctx = registered_context();
-    let checked = check_program(&ctx, &program).expect("check");
+    let mut ctx = registered_context();
+    let checked = check_program(&mut ctx, &program).expect("check");
     let body = root_def_body(&checked, 0);
     let cfg = Cfg::build_checked_fn(&ctx, checked.tables(), &[], &body);
 
@@ -722,8 +722,8 @@ fn checked_hir_next_retains_a_shadowed_loop_binder_identity() {
 #[test]
 fn checked_hir_raising_iterator_has_explicit_exhaustion_result() {
     let source = "@fieldwise_init\nstruct StopIteration:\n    var marker: Int\n\n@fieldwise_init\nstruct I:\n    var current: Int\n    var end: Int\n    def __next__(mut self) raises StopIteration -> Int:\n        if self.current >= self.end:\n            raise StopIteration(0)\n        var result = self.current\n        self.current += 1\n        return result\n\n@fieldwise_init\nstruct C:\n    var end: Int\n    def __iter__(self) -> I:\n        return I(0, self.end)\n\ndef main():\n    for value in C(2):\n        print(value)\n";
-    let ctx = registered_context();
-    let cfg = linked_function_cfg_in(&ctx, source, "main");
+    let mut ctx = registered_context();
+    let cfg = linked_function_cfg_in(&mut ctx, source, "main");
     let operations: Vec<_> = cfg
         .g
         .node_weights()

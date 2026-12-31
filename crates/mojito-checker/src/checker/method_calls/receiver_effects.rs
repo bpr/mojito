@@ -187,7 +187,7 @@ impl Checker<'_> {
             && let Some(applied) = obj_ty.non_pointer_struct(self.ctx)
             && self
                 .structs
-                .get(applied.symbol.as_str())
+                .get(self.ctx, applied.symbol.as_str())
                 .is_some_and(|info| info.explicit_destructors.contains_key(method))
         {
             self.record_at(object.source_span()).destroyed_transfer = true;
@@ -276,7 +276,7 @@ impl Checker<'_> {
         // declared signature (`Self`, `RefBox[Self.o]`), whose slots fix
         // their own mutability; type parameters stay abstract there.
         let instance = obj_ty.non_pointer_struct(self.ctx).and_then(|applied| {
-            let info = self.structs.get(applied.symbol.as_str())?;
+            let info = self.structs.get(self.ctx, applied.symbol.as_str())?;
             Some((applied, info))
         });
         let (tail_bindings, self_declared) = match instance {

@@ -26,10 +26,7 @@ use mojito_dialect::types::isa;
 /// the method: its provenance names the conformance, whose compiled header
 /// condition is the method's availability. Structs that already spell `copy`
 /// keep their own (the self-hosted collections predate this synthesis).
-pub(super) fn synthesize_copyable_copy(
-    program: &mut [Stmt],
-    installed: Option<&InstalledInterfaces>,
-) {
+pub(super) fn synthesize_copyable_copy(program: &mut [Stmt], installed: Option<Imported<'_>>) {
     let declared = declared_trait_parents(program);
     let copyable =
         |conformance: &str| conformance_reaches(&declared, installed, conformance, "Copyable");
@@ -399,7 +396,7 @@ fn declared_trait_parents(program: &[Stmt]) -> HashMap<String, Vec<String>> {
 /// package's.
 fn conformance_reaches(
     declared: &HashMap<String, Vec<String>>,
-    installed: Option<&InstalledInterfaces>,
+    installed: Option<Imported<'_>>,
     conformance: &str,
     required: &str,
 ) -> bool {
@@ -407,7 +404,10 @@ fn conformance_reaches(
         declared
             .get(name)
             .map(Vec::as_slice)
-            .or_else(|| installed?.trait_parents(name))
+            .or_else(|| {
+                let Imported { ctx, interfaces } = installed?;
+                interfaces.trait_parents(ctx, name)
+            })
             .map(std::borrow::Cow::Borrowed)
     };
     conformance == required || mojito_dialect::conformance::refines(&parents, conformance, required)
@@ -420,16 +420,13 @@ fn conformance_reaches(
 /// annotations and constructions fold through the ordinary alias machinery.
 /// An imported package's aliases, as its build elaborated them, bound
 /// `program`'s parameters too, each looked up by the bound's name.
-pub(super) fn fold_simd_alias_bounds(
-    program: &mut [Stmt],
-    installed: Option<&InstalledInterfaces>,
-) {
+pub(super) fn fold_simd_alias_bounds(program: &mut [Stmt], installed: Option<Imported<'_>>) {
     let imported = |name: &str| {
         let installed = installed?;
-        let ty = installed.type_alias(name)?;
+        let ty = installed.interfaces.type_alias(installed.ctx, name)?;
         // `Int`, `UInt`, and `Float64` spell their own alias, which value
         // parameter classification reads by name.
-        type_call_head(installed.ctx(), ty, mojito_common::token::DUMMY_SPAN)
+        type_call_head(installed.ctx, ty, mojito_common::token::DUMMY_SPAN)
             .and_then(|(name, args)| (name == LangItem::Simd.linked()).then_some(args))
     };
     let aliases: HashMap<&str, &Expr> = program
@@ -551,7 +548,7 @@ fn simd_positional_args(args: Vec<ParamArg>) -> Option<Vec<ParamArg>> {
 /// as a trait bound.
 pub(super) fn fold_kgen_type_parameters(
     program: &mut [Stmt],
-    installed: Option<&InstalledInterfaces>,
+    installed: Option<Imported<'_>>,
 ) -> Result<(), ComptimeError> {
     let module_aliases: HashMap<String, Option<KgenType>> = program
         .iter()
@@ -634,8 +631,11 @@ impl KgenType {
     }
 
     /// The type the `installed` package's module alias `name` names.
-    fn aliased(installed: &InstalledInterfaces, name: &str) -> Option<Self> {
-        let (ctx, ty) = (installed.ctx(), installed.type_alias(name)?);
+    fn aliased(installed: Imported<'_>, name: &str) -> Option<Self> {
+        let (ctx, ty) = (
+            installed.ctx,
+            installed.interfaces.type_alias(installed.ctx, name)?,
+        );
         if isa::<TypeType>(ctx, ty) {
             Some(Self::Type)
         } else {
@@ -650,7 +650,7 @@ struct KgenTypeFold<'a> {
     /// Each module alias of the program without parameters, which hides a
     /// package's.
     module_aliases: &'a HashMap<String, Option<KgenType>>,
-    installed: Option<&'a InstalledInterfaces<'a>>,
+    installed: Option<Imported<'a>>,
     members: &'a HashMap<String, HashMap<String, KgenType>>,
     own: Option<&'a HashMap<String, KgenType>>,
     /// The span of the top-level statement being walked, where a folded

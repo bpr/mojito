@@ -586,7 +586,7 @@ impl Checker<'_> {
         if !params.is_empty() || !args.iter().any(|arg| unbound_slot(arg).is_some()) {
             return Ok(None);
         }
-        let Some(info) = self.structs.get(struct_name) else {
+        let Some(info) = self.structs.get(self.ctx, struct_name) else {
             return Ok(None);
         };
         let declared = &info.source_params;
@@ -844,7 +844,7 @@ impl Checker<'_> {
         trait_name: &str,
         out: &mut Vec<StructComptime>,
     ) {
-        let Some(info) = self.traits.get(trait_name) else {
+        let Some(info) = self.traits.get(self.ctx, trait_name) else {
             return;
         };
         for parent in &info.refines {
@@ -861,7 +861,7 @@ impl Checker<'_> {
     /// Whether `trait_name` (or a trait it refines) declares the comptime
     /// member `member` — the member a conditional conformance to it requires.
     fn trait_requires_comptime_member(&self, trait_name: &str, member: &str) -> bool {
-        let Some(info) = self.traits.get(trait_name) else {
+        let Some(info) = self.traits.get(self.ctx, trait_name) else {
             return false;
         };
         info.comptime_members.contains_key(member)
@@ -1111,7 +1111,7 @@ impl Checker<'_> {
         if self.binds(name) || self.value_parameter_in_scope(name).is_some() {
             return None;
         }
-        let alias = self.comptime_aliases.get(name)?;
+        let alias = self.comptime_aliases.get(self.ctx, name)?;
         let params = alias.params.generator(self.ctx);
         let params = DeclaredParams::new(self.ctx, &params);
         let body = match &alias.body {
@@ -1165,7 +1165,7 @@ impl Checker<'_> {
         if self.binds(name) {
             return None;
         }
-        let alias = self.comptime_aliases.get(name)?;
+        let alias = self.comptime_aliases.get(self.ctx, name)?;
         if alias.params.is_empty(self.ctx) {
             return None;
         }
@@ -1184,9 +1184,12 @@ impl Checker<'_> {
             return false;
         };
         !self.binds(name)
-            && self.comptime_aliases.get(name).is_some_and(|alias| {
-                matches!(alias.body, AliasBody::Value(_) | AliasBody::OriginValue)
-            })
+            && self
+                .comptime_aliases
+                .get(self.ctx, name)
+                .is_some_and(|alias| {
+                    matches!(alias.body, AliasBody::Value(_) | AliasBody::OriginValue)
+                })
     }
 
     /// The parameterized member `field` of the struct `object` names, its
@@ -1225,7 +1228,7 @@ impl Checker<'_> {
         } else {
             self.struct_application(subject)?
         };
-        let info = self.structs.get(&name)?;
+        let info = self.structs.get(self.ctx, &name)?;
         let member = info.parameterized_associated.get(field)?;
         let MemberTemplate::Value { decls, body } = &member.template else {
             return Some(
@@ -1563,7 +1566,7 @@ impl Checker<'_> {
         let own = self.self_type()?;
         let applied = own.dyn_cast::<StructType>(self.ctx)?;
         self.structs
-            .get(applied.symbol.as_str())?
+            .get(self.ctx, applied.symbol.as_str())?
             .associated
             .get(field)
             .map(|member| member.key())
@@ -1768,7 +1771,7 @@ impl Checker<'_> {
         if self.binding_scope(name)? != 0 {
             return None;
         }
-        if let Some(applied) = self.comptime_applied.get(name) {
+        if let Some(applied) = self.comptime_applied.get(self.ctx, name) {
             return Some(applied.key());
         }
         // A constant whose initializer the check lifted (a display that
@@ -1818,10 +1821,10 @@ impl Checker<'_> {
             return None;
         }
         self.comptime_applied
-            .get(name)
+            .get(self.ctx, name)
             .map(|applied| ModuleConstant::Applied(applied.key()))
             .or_else(|| {
-                let literal = self.comptimes.get(name)?;
+                let literal = self.comptimes.get(self.ctx, name)?;
                 Some(ModuleConstant::Value(ParamKey::int_literal(
                     self.ctx, literal,
                 )))
@@ -1829,7 +1832,7 @@ impl Checker<'_> {
             .or_else(|| self.module_value(name).map(ModuleConstant::Value))
             .or_else(|| {
                 self.comptime_literals
-                    .get(name)
+                    .get(self.ctx, name)
                     .map(ModuleConstant::Literal)
             })
     }
@@ -1853,7 +1856,7 @@ impl Checker<'_> {
             return None;
         }
         self.comptimes
-            .get(name)
+            .get(self.ctx, name)
             .map(|literal| ParamKey::int_literal(self.ctx, literal))
             .or_else(|| {
                 (self.module_value(name))
@@ -1869,9 +1872,11 @@ impl Checker<'_> {
     pub(super) fn applied_constant_expr(&self, expr: &Expr) -> Option<ParamKey> {
         match &expr.kind {
             ExprKind::Int(n) => Some(ParamKey::int_literal(self.ctx, n)),
-            ExprKind::Identifier(name) => self
-                .module_comptime(name)
-                .or_else(|| self.comptime_applied.get(name).map(|applied| applied.key())),
+            ExprKind::Identifier(name) => self.module_comptime(name).or_else(|| {
+                self.comptime_applied
+                    .get(self.ctx, name)
+                    .map(|applied| applied.key())
+            }),
             ExprKind::Prefix(PrefixOp::Neg, operand) => {
                 let operand = self.applied_constant_expr(operand)?;
                 operator::negation(self.ctx, operand).ok()
@@ -1893,7 +1898,7 @@ impl Checker<'_> {
                 if !param_args.is_empty() {
                     return None;
                 }
-                let result = self.module_def_results.get(name)?;
+                let result = self.module_def_results.get(self.ctx, name)?;
                 let ty = value_type(self.ctx, self.ty_from_anno(result).ok()?.0);
                 let args = args
                     .iter()
@@ -2237,7 +2242,7 @@ impl Checker<'_> {
         let self_ty = self.self_ty?;
         let applied = self_ty.non_simd_struct(self.ctx)?;
         self.structs
-            .get(applied.symbol.as_str())
+            .get(self.ctx, applied.symbol.as_str())
             .is_some_and(|info| info.declared_field_names.iter().any(|f| f == field))
             .then(|| TypeError::InstanceFieldWithoutInstance {
                 field: field.to_string(),
@@ -2275,7 +2280,7 @@ impl Checker<'_> {
     /// The parameter expression of `expr`, built by the arm its shape
     /// selects ([`Self::build_ct`]).
     fn build_ct_expr(&self, expr: &Expr, recording: Recording) -> Result<ParamKey, TypeError> {
-        let ctx = self.ctx;
+        let ctx = &*self.ctx;
         let record = recording == Recording::Record;
         let build = |expr: &Expr| self.build_ct(expr, recording);
         match &expr.kind {
@@ -2962,7 +2967,7 @@ impl Checker<'_> {
         expr: &Expr,
         recording: Recording,
     ) -> Option<Result<ParamKey, TypeError>> {
-        let ctx = self.ctx;
+        let ctx = &*self.ctx;
         match &expr.kind {
             _ if let Some((ty, operand)) = super::builtin_fold::kgen_rebind_op(expr) => {
                 let ty = self.mlir_result_type(ty).ok()?.0;
@@ -3308,7 +3313,7 @@ impl Checker<'_> {
         // Functions of one signature share the type the first of them declared,
         // whatever each names its arguments.
         let name = inflated_function_name(self.ctx, signature.0);
-        let declared = (self.structs.get(&name))
+        let declared = (self.structs.get(self.ctx, &name))
             .and_then(|info| info.callable_conformance)
             .unwrap_or(signature);
         let inflated = self.applied(&name, vec![self.symbol_argument(callee, declared)?]);
@@ -3694,9 +3699,12 @@ impl Checker<'_> {
             return Ok(None);
         };
         if self.binds(name)
-            || !self.comptime_aliases.get(name).is_some_and(|alias| {
-                matches!(alias.body, AliasBody::Type(_) | AliasBody::Predicate(_))
-            })
+            || !self
+                .comptime_aliases
+                .get(self.ctx, name)
+                .is_some_and(|alias| {
+                    matches!(alias.body, AliasBody::Type(_) | AliasBody::Predicate(_))
+                })
         {
             return Ok(None);
         }
@@ -3714,7 +3722,7 @@ impl Checker<'_> {
 
     /// [`Self::denotation`] with the type of the built type.
     fn typed_denotation(&self, expr: &Expr) -> Result<Option<(AstType, TypeHandle)>, TypeError> {
-        let ctx = self.ctx;
+        let ctx = &*self.ctx;
         let built = self
             .evaluating(|| self.build_ct(expr, Recording::Silent))
             .map_err(|error| self.missing_type_member(expr).unwrap_or(error))?;
@@ -3806,7 +3814,7 @@ impl Checker<'_> {
         let applied = self.nominal_struct(subject)?;
         (!self
             .structs
-            .get(applied.symbol.as_str())?
+            .get(self.ctx, applied.symbol.as_str())?
             .registered_member(self.ctx, field))
         .then(|| TypeError::NoTypeAttribute {
             type_name: self.spelled_type(subject),
@@ -3850,7 +3858,7 @@ impl Checker<'_> {
         &self,
         proposition: ConstraintKey,
     ) -> Result<ParamKey, TypeError> {
-        let ctx = self.ctx;
+        let ctx = &*self.ctx;
         let unsupported =
             || TypeError::Unsupported("a pack proposition over no pack parameter".to_string());
         let pack = |operand: &PayloadOperand| match operand {
@@ -4087,7 +4095,7 @@ impl Checker<'_> {
         if operands.is_empty() {
             return super::comptime_validation::mlir_attribute_expr(self.ctx, &text);
         }
-        let ctx = self.ctx;
+        let ctx = &*self.ctx;
         let shape: String = text.split_whitespace().collect();
         match (shape.as_str(), operands.as_slice()) {
             ("#kgen.param_list.size<:{}{}>:index", [list_type, list]) => {
@@ -4382,7 +4390,7 @@ impl Checker<'_> {
         let Some((name, info)) = self
             .struct_application(ty)
             .filter(|(_, args)| args.is_empty())
-            .and_then(|(name, _)| self.structs.get(&name).map(|info| (name, info)))
+            .and_then(|(name, _)| self.structs.get(self.ctx, &name).map(|info| (name, info)))
         else {
             return Err(TypeError::TypeMismatch {
                 expected: "a non-generic struct type".to_string(),
@@ -4596,7 +4604,7 @@ impl Checker<'_> {
         base: ParamKey,
         field: &str,
     ) -> Option<Result<ParamKey, TypeError>> {
-        let ctx = self.ctx;
+        let ctx = &*self.ctx;
         if let Some(held) = base.dyn_cast::<LITStructAttr>(ctx) {
             // A name no stored field holds is a struct parameter, read off
             // the value's type ([`Self::value_type_argument`]): `self.value`
@@ -4612,7 +4620,7 @@ impl Checker<'_> {
         // The value's type arguments bind the field's declared type
         // (`_array` of an `Array[SIMDLength, n]`), as a run-time
         // read does.
-        let field_ty = self.structs.get(&owner).and_then(|info| {
+        let field_ty = self.structs.get(self.ctx, &owner).and_then(|info| {
             info.fields
                 .iter()
                 .find(|(name, _)| name == field)
@@ -4645,7 +4653,7 @@ impl Checker<'_> {
     fn value_type_argument(&self, base: ParamKey, field: &str) -> Option<ParamKey> {
         let ty = self.value_type(base)?;
         let applied = ty.dyn_cast::<StructType>(self.ctx)?;
-        let info = self.structs.get(&applied.symbol)?;
+        let info = self.structs.get(self.ctx, &applied.symbol)?;
         let params = info.params.generator(self.ctx);
         let (_, argument) = (DeclaredParams::new(self.ctx, &params).aligned(&applied.args))
             .into_iter()
@@ -4686,7 +4694,7 @@ impl Checker<'_> {
             }
             let declared = bounds
                 .iter()
-                .filter_map(|b| self.traits.get(b))
+                .filter_map(|b| self.traits.get(self.ctx, b))
                 .any(|info| {
                     info.comptime_members.contains_key(field) || info.methods.contains_key(field)
                 });
@@ -4718,7 +4726,7 @@ impl Checker<'_> {
         let applied = self.nominal_struct(subject)?;
         let name = applied.symbol.as_str();
         let arguments = applied.args.as_slice();
-        let info = self.structs.get(name)?;
+        let info = self.structs.get(self.ctx, name)?;
         // A type member is no value, but read through a generator it
         // is first rejected for depending on the unbound parameters.
         if let ExprKind::Identifier(base) = &object.kind
@@ -4820,7 +4828,7 @@ impl Checker<'_> {
             return self.trait_self_value_member(field).map(|(_, ty)| ty);
         }
         let (name, arguments) = self.non_simd_application(subject)?;
-        self.declared_member_value_ty(self.structs.get(&name)?, &arguments, field)
+        self.declared_member_value_ty(self.structs.get(self.ctx, &name)?, &arguments, field)
     }
 
     /// The result type of the call `expr` spells (`f(x)`, `f[T](x)`,
@@ -4863,7 +4871,9 @@ impl Checker<'_> {
         pack: ParamKey,
         field: &str,
     ) -> Option<Result<ParamKey, TypeError>> {
-        let info = self.structs.get(LangItem::ParameterList.linked())?;
+        let info = self
+            .structs
+            .get(self.ctx, LangItem::ParameterList.linked())?;
         let element = dyn_cast::<ParamListType>(self.ctx, pack.ty(self.ctx))?.0;
         if !holds_value(self.ctx, element) {
             return None;
@@ -4878,7 +4888,7 @@ impl Checker<'_> {
     fn type_list_member(&self, pack: ParamKey, field: &str) -> Option<Result<ParamKey, TypeError>> {
         let type_list = self.type_pack_type_list(pack)?;
         let (name, arguments) = self.struct_application(type_list)?;
-        self.struct_value_member(self.structs.get(&name)?, &arguments, field)
+        self.struct_value_member(self.structs.get(self.ctx, &name)?, &arguments, field)
     }
 
     /// The value `field` names on the struct application `arguments`: a
@@ -4955,7 +4965,7 @@ impl Checker<'_> {
                 let applied = self.nominal_struct(subject)?;
                 let member = self
                     .structs
-                    .get(applied.symbol.as_str())?
+                    .get(self.ctx, applied.symbol.as_str())?
                     .parameterized_associated
                     .get(field)?;
                 Some(
@@ -5834,7 +5844,7 @@ impl Checker<'_> {
     /// The compiled Bool body of a registered predicate alias, or `None` when
     /// the name is unknown or names a type- or value-bodied alias.
     pub(super) fn predicate_alias(&self, name: &str) -> Option<(&TableParams, ConstraintKey)> {
-        let alias = self.comptime_aliases.get(name)?;
+        let alias = self.comptime_aliases.get(self.ctx, name)?;
         match &alias.body {
             AliasBody::Predicate(clause) => Some((&alias.params, *clause)),
             AliasBody::Type(_)
@@ -6163,7 +6173,7 @@ impl Checker<'_> {
     /// `conforms_to(Ts.values, Trait)`. A disjunction, negation, comparison,
     /// or other pack predicate refines no parameter.
     pub(super) fn guaranteed_facts(&self, constraint: ConstraintKey, facts: &mut Vec<ParamKey>) {
-        let ctx = self.ctx;
+        let ctx = &*self.ctx;
         let shape =
             |binder: &PayloadBinder| type_key(ctx, type_parameter_handle(ctx, binder, Vec::new()));
         match constraint.get(ctx) {
@@ -6481,7 +6491,7 @@ impl Checker<'_> {
         constraint: ConstraintKey,
         environment: &ConstraintEnvironment<'_>,
     ) -> Result<ParamKey, ParamError> {
-        let ctx = self.ctx;
+        let ctx = &*self.ctx;
         let decided = |value| Ok(bool_constant(ctx, BoolDomain::Bool, value));
         let joined = |op, left: ConstraintKey, right: ConstraintKey| {
             let operands = [
@@ -6615,7 +6625,7 @@ impl Checker<'_> {
         environment: &ConstraintEnvironment<'_>,
         holds: &dyn Fn(&[TypeHandle]) -> bool,
     ) -> ParamKey {
-        let ctx = self.ctx;
+        let ctx = &*self.ctx;
         let Some(list) = self.constraint_value(operand, environment) else {
             return self.unknown_proposition();
         };
@@ -6640,7 +6650,7 @@ impl Checker<'_> {
         right: &PayloadOperand,
         environment: &ConstraintEnvironment<'_>,
     ) -> Result<ParamKey, ParamError> {
-        let ctx = self.ctx;
+        let ctx = &*self.ctx;
         let (Some(left), Some(right)) = (
             self.constraint_value(left, environment),
             self.constraint_value(right, environment),
@@ -6671,7 +6681,7 @@ impl Checker<'_> {
         (left, right): (&PayloadOperand, &PayloadOperand),
         environment: &ConstraintEnvironment<'_>,
     ) -> Result<ParamKey, ParamError> {
-        let ctx = self.ctx;
+        let ctx = &*self.ctx;
         let (Some(left), Some(right)) = (
             self.constraint_value(left, environment),
             self.constraint_value(right, environment),
@@ -6694,7 +6704,7 @@ impl Checker<'_> {
         operand: &PayloadOperand,
         environment: &ConstraintEnvironment<'_>,
     ) -> Option<PayloadTyArg> {
-        let ctx = self.ctx;
+        let ctx = &*self.ctx;
         match operand {
             PayloadOperand::Param(binder) => environment.get(binder).cloned(),
             PayloadOperand::Value(value) => PayloadTyArg::constant(ctx, *value).ok(),
@@ -6970,7 +6980,7 @@ impl Checker<'_> {
         }
         let field = &witness.witness_name;
         let (name, arguments) = self.non_simd_application(subject)?;
-        let info = self.structs.get(&name)?;
+        let info = self.structs.get(self.ctx, &name)?;
         self.struct_member_generator(info, &arguments, field)
             .or_else(|| self.struct_value_member(info, &arguments, field))?
             .ok()
@@ -7084,7 +7094,7 @@ impl Checker<'_> {
     /// the checker decides the spelled query; `None` for an open subject or
     /// any other node.
     fn closed_proposition(&self, key: ParamKey) -> Option<bool> {
-        let ctx = self.ctx;
+        let ctx = &*self.ctx;
         let is_closed = |ty: AstType| self.conformance_subject(ty).is_none();
         let closed = |subject: ParamKey| {
             (PayloadTyArg::Val(subject).as_type_value(ctx))
@@ -7169,7 +7179,7 @@ impl Checker<'_> {
     pub(super) fn struct_origin_argument(&self, object: &Expr, field: &str) -> Option<ParamKey> {
         let subject = self.member_subject(object)?;
         let applied = self.nominal_struct(subject)?;
-        let info = self.structs.get(applied.symbol.as_str())?;
+        let info = self.structs.get(self.ctx, applied.symbol.as_str())?;
         let params = info.params.generator(self.ctx);
         (DeclaredParams::new(self.ctx, &params).aligned(&applied.args))
             .into_iter()
@@ -7243,7 +7253,11 @@ impl Checker<'_> {
         let (name, mut arguments) = self
             .struct_application(ty)
             .filter(|(name, _)| *name == LangItem::TypeList.linked())?;
-        let params = self.structs.get(&name)?.params.generator(self.ctx);
+        let params = self
+            .structs
+            .get(self.ctx, &name)?
+            .params
+            .generator(self.ctx);
         let slot = (DeclaredParams::new(self.ctx, &params).arguments_params())
             .position(|param| param.pog.name == parameter)?;
         (slot < arguments.len()).then(|| arguments.swap_remove(slot))

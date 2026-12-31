@@ -154,7 +154,7 @@ impl Checker<'_> {
     /// parameter (`vs: ParameterList[T, vs.values]`, `Ts: TypeList[Tr,
     /// Ts.values]`), whose list [`Self::pack_scope`] maps the same name to.
     pub(super) fn value_scope(&self, params: &DeclaredParams<'_>) -> HashMap<String, ParamKey> {
-        let ctx = self.ctx;
+        let ctx = &*self.ctx;
         let unplaced = |param: &DeclaredParam<'_>| {
             param.is_variadic() && param.is_callable(ctx) && param.pack_list(ctx).is_none()
         };
@@ -169,7 +169,7 @@ impl Checker<'_> {
     /// packs alike, each as the reference to its list an element of the pack
     /// indexes: what upstream types a `TypeList` or a `ParameterList`.
     pub(super) fn pack_scope(&self, params: &DeclaredParams<'_>) -> HashMap<String, ParamKey> {
-        let ctx = self.ctx;
+        let ctx = &*self.ctx;
         (params.params().iter())
             .filter(|param| param.is_variadic() && !param.is_pack_list())
             .map(|param| {

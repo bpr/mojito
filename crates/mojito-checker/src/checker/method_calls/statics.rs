@@ -42,7 +42,7 @@ impl Checker<'_> {
         };
         let declared_static = self
             .structs
-            .get(tyname)
+            .get(self.ctx, tyname)
             .and_then(|info| info.methods.get(method))
             .is_some_and(|sigs| sigs.iter().any(|sig| !sig.has_self));
         if let (Some(element), None) = (&bracket.element, &bracket.origin) {
@@ -115,7 +115,7 @@ impl Checker<'_> {
         let Some((receiver, rest)) = args.split_first() else {
             unreachable!("type-receiver instance calls carry a receiver argument")
         };
-        let info = self.structs.get(sname).ok_or_else(|| {
+        let info = self.structs.get(self.ctx, sname).ok_or_else(|| {
             TypeError::InvariantViolation(format!("struct '{sname}' was not registered"))
         })?;
         let actual = self.infer(receiver)?;
@@ -206,7 +206,7 @@ impl Checker<'_> {
     /// the instance `expected`: one struct at the same types, each origin one
     /// that converts to `expected`'s or that `expected` leaves unbound.
     fn serves_as_receiver(&self, actual: AstType, expected: AstType) -> bool {
-        let ctx = self.ctx;
+        let ctx = &*self.ctx;
         let Some((actual, expected)) =
             (actual.dyn_cast::<StructType>(ctx)).zip(expected.dyn_cast::<StructType>(ctx))
         else {
@@ -294,7 +294,7 @@ impl Checker<'_> {
             parameterized_syntax,
             ..
         } = call;
-        let info = self.structs.get(sname).ok_or_else(|| {
+        let info = self.structs.get(self.ctx, sname).ok_or_else(|| {
             TypeError::InvariantViolation(format!("struct '{sname}' was not registered"))
         })?;
         // The receiver application binds over the struct's whole declared
@@ -907,7 +907,7 @@ impl Checker<'_> {
         bracket: &crate::checker::type_resolution::StructBracket,
         (patterns, sig): (&[AstType], &MethodSig),
     ) -> Result<(), TypeError> {
-        let Some(info) = self.structs.get(sname) else {
+        let Some(info) = self.structs.get(self.ctx, sname) else {
             return Ok(());
         };
         let origin_bound = |id: ParamRef| {

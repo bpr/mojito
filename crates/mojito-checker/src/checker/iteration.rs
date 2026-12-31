@@ -290,7 +290,7 @@ impl Checker<'_> {
         source_mode: mojito_checked::checked::IterationMode,
         protocol: &mut mojito_checked::checked::IterationProtocol,
     ) {
-        let ctx = self.ctx;
+        let ctx = &*self.ctx;
         if source_mode != mojito_checked::checked::IterationMode::Borrowed {
             return;
         }
@@ -348,7 +348,7 @@ impl Checker<'_> {
         iter_ty: AstType,
         protocol: &mut mojito_checked::checked::IterationProtocol,
     ) -> Option<AstType> {
-        let ctx = self.ctx;
+        let ctx = &*self.ctx;
         if protocol.mode != mojito_checked::checked::IterationMode::Borrowed {
             return None;
         }
@@ -543,7 +543,7 @@ impl Checker<'_> {
             return Err(no_method(c_ty, "__iter__"));
         };
         let cname = collection.symbol.as_str();
-        let cinfo = self.structs.get(cname).ok_or_else(|| {
+        let cinfo = self.structs.get(self.ctx, cname).ok_or_else(|| {
             TypeError::InvariantViolation(format!("struct '{cname}' was not registered"))
         })?;
         let candidates = cinfo
@@ -645,7 +645,7 @@ impl Checker<'_> {
             return Err(bad_iter());
         };
         let iname = iterator.symbol.as_str();
-        let iinfo = self.structs.get(iname).ok_or_else(bad_iter)?;
+        let iinfo = self.structs.get(self.ctx, iname).ok_or_else(bad_iter)?;
         // `__next__(mut self)` advances, so it must mutate `self`.
         let next_candidates = iinfo.methods.get("__next__").ok_or_else(bad_iter)?;
         let applicable_next = next_candidates
@@ -757,7 +757,7 @@ impl Checker<'_> {
     /// what each abandoned element still requires; empty when undeclared.
     pub(super) fn residual_obligation_suffix(&self, ty: AstType) -> String {
         ty.non_pointer_struct(self.ctx)
-            .and_then(|applied| self.structs.get(applied.symbol.as_str()))
+            .and_then(|applied| self.structs.get(self.ctx, applied.symbol.as_str()))
             .and_then(|info| info.explicit_destroy_message.as_ref())
             .map_or_default(|message| format!(" ({message})"))
     }
@@ -906,7 +906,7 @@ impl Checker<'_> {
     /// declares one, else from the bundled `std.iter.Iterator`.
     fn generic_iterator_exhaustion(&self, bounds: &[String]) -> Result<AstType, TypeError> {
         let next_error = |name: &str| {
-            let info = self.traits.get(name)?;
+            let info = self.traits.get(self.ctx, name)?;
             info.methods.get("__next__")?.first()?.error
         };
         let mut pending: Vec<&str> = bounds.iter().map(String::as_str).collect();
@@ -919,7 +919,7 @@ impl Checker<'_> {
             if let Some(error) = next_error(name) {
                 return Ok(error);
             }
-            if let Some(info) = self.traits.get(name) {
+            if let Some(info) = self.traits.get(self.ctx, name) {
                 pending.extend(info.refines.iter().map(String::as_str));
                 pending.extend(
                     info.comptime_members
@@ -959,7 +959,7 @@ impl Checker<'_> {
         else {
             return;
         };
-        let ctx = self.ctx;
+        let ctx = &*self.ctx;
         let bound = crate::checker::origins::bind_self_origin_arguments(
             ctx,
             protocol.iterator_ty,
@@ -992,7 +992,7 @@ impl Checker<'_> {
     /// Whether the struct `ty` declares a consuming `__iter__(var self)`.
     fn declares_consuming_iter(&self, ty: AstType) -> bool {
         ty.non_pointer_struct(self.ctx)
-            .and_then(|applied| self.structs.get(&applied.symbol))
+            .and_then(|applied| self.structs.get(self.ctx, &applied.symbol))
             .and_then(|info| info.methods.get("__iter__"))
             .is_some_and(|candidates| {
                 candidates.iter().any(|sig| {

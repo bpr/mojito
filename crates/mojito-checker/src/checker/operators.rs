@@ -1259,7 +1259,7 @@ impl Checker<'_> {
     /// reference result is that reference, and any other place's is the
     /// `!lit.ref` under the place's `origin` and `mut`.
     fn infer_place_address(&self, span: SourceSpan, value: &Expr) -> Result<RefType, TypeError> {
-        let ctx = self.ctx;
+        let ctx = &*self.ctx;
         let address = |referent: AstType, origin: ParamKey, mutability: OriginMutSlot| {
             self.record_place_address(span.clone(), mutability.known() == Some(true));
             Ok(RefType {

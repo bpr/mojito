@@ -121,7 +121,10 @@ impl Checker<'_> {
             ))
         };
         let applied = ty.non_pointer_struct(self.ctx).ok_or_else(no_enter)?;
-        let info = self.structs.get(&applied.symbol).ok_or_else(no_enter)?;
+        let info = self
+            .structs
+            .get(self.ctx, &applied.symbol)
+            .ok_or_else(no_enter)?;
         let nullary =
             |sig: &&MethodSig| sig.has_self && sig.required.iter().all(|required| !required);
         let enter = info

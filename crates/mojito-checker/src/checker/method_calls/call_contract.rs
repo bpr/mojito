@@ -357,7 +357,7 @@ impl Checker<'_> {
         match self.nominal_struct(obj_ty) {
             Some(applied) => self
                 .structs
-                .get(applied.symbol.as_str())
+                .get(self.ctx, applied.symbol.as_str())
                 .is_some_and(|info| {
                     info.methods.get(method).is_some_and(|signatures| {
                         // The target spells the overload symbol only when

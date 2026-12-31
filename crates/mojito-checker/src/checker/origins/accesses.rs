@@ -204,7 +204,8 @@ impl Checker<'_> {
         let applied = ty
             .dyn_cast::<StructType>(self.ctx)
             .ok_or_else(no_such_field)?;
-        let info = (self.structs.get(applied.symbol.as_str())).ok_or_else(no_such_field)?;
+        let info =
+            (self.structs.get(self.ctx, applied.symbol.as_str())).ok_or_else(no_such_field)?;
         let params = info.params.generator(self.ctx);
         let params = DeclaredParams::new(self.ctx, &params);
         if let Some(origin) = (params.params().iter())

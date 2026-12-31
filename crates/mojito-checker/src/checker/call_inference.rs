@@ -246,7 +246,7 @@ impl Checker<'_> {
         args: &[Expr],
         kwargs: &[mojito_ast::ast::KwArg],
     ) -> Result<AstType, TypeError> {
-        let ctx = self.ctx;
+        let ctx = &*self.ctx;
         let construct =
             |name: &str| self.infer_construction_of(span, name, Some(ty), &[], args, kwargs);
         // A numeric literal's construction is its declared struct's.
@@ -448,7 +448,7 @@ impl Checker<'_> {
         let applied = ty.dyn_cast::<StructType>(self.ctx)?;
         let target = self
             .structs
-            .get(&applied.symbol)?
+            .get(self.ctx, &applied.symbol)?
             .materializes_to
             .as_ref()?;
         (self.register_passability(ty) == super::traits::RegisterPassability::Proven)
@@ -529,7 +529,7 @@ impl Checker<'_> {
         // call's.
         if let Some(bound) = bounds.iter().find(|bound| {
             self.traits
-                .get(bound.as_str())
+                .get(self.ctx, bound.as_str())
                 .and_then(|info| info.methods.get("__init__"))
                 .is_some_and(|inits| inits.iter().any(|init| !init.arguments.is_empty()))
         }) {
@@ -661,7 +661,7 @@ impl Checker<'_> {
         kwargs: &[mojito_ast::ast::KwArg],
     ) -> Option<Result<AstType, TypeError>> {
         let applied = ty.non_pointer_struct(self.ctx)?;
-        let info = self.structs.get(applied.symbol.as_str())?;
+        let info = self.structs.get(self.ctx, applied.symbol.as_str())?;
         if !info.methods.contains_key("__call__")
             || ["__getitem__", "__setitem__", "__getattr__"]
                 .iter()
@@ -717,7 +717,7 @@ impl Checker<'_> {
         if self.declared_callable_contract(base_ty).is_some()
             || !self
                 .structs
-                .get(applied.symbol.as_str())
+                .get(self.ctx, applied.symbol.as_str())
                 .is_some_and(|info| info.methods.contains_key("__getitem__"))
         {
             return None;
@@ -761,7 +761,7 @@ impl Checker<'_> {
                 .and_then(|ty| {
                     let applied = ty.non_pointer_struct(self.ctx)?;
                     self.structs
-                        .get(&applied.symbol)
+                        .get(self.ctx, &applied.symbol)
                         .map(|info| declares(&info.params))
                 })
                 .unwrap_or(false),
@@ -823,7 +823,7 @@ impl Checker<'_> {
     ) -> Option<Result<AstType, TypeError>> {
         let object_ty = self.infer(object).ok()?;
         let applied = object_ty.non_pointer_struct(self.ctx)?;
-        let info = self.structs.get(applied.symbol.as_str())?;
+        let info = self.structs.get(self.ctx, applied.symbol.as_str())?;
         let (_, field_ty) = info.fields.iter().find(|(name, _)| name == field)?;
         let field_ty = self.substitute_at(*field_ty, info, &applied.args);
         let receiver = super::initializer_list::spelled_node(
@@ -855,7 +855,7 @@ impl Checker<'_> {
         let bound = ty.unbounded_type_binder(self.ctx).is_some();
         let declared = ty.non_pointer_struct(self.ctx).is_some_and(|applied| {
             self.structs
-                .get(&applied.symbol)
+                .get(self.ctx, &applied.symbol)
                 .is_some_and(|info| info.methods.contains_key("__call__"))
         });
         if !bound && !declared {
@@ -1118,7 +1118,7 @@ impl Checker<'_> {
             && self.declared_callable_contract(ty).is_none()
             && self
                 .structs
-                .get(applied.symbol.as_str())
+                .get(self.ctx, applied.symbol.as_str())
                 .is_some_and(|info| info.methods.contains_key("__getitem__"))
         {
             let indices: Vec<Expr> = param_args
@@ -2064,7 +2064,7 @@ impl Checker<'_> {
         args: &[Expr],
         kwargs: &[mojito_ast::ast::KwArg],
     ) -> AstType {
-        let ctx = self.ctx;
+        let ctx = &*self.ctx;
         let held = ret.dyn_cast::<ParamType>(ctx);
         let Some(ParamType(ParamTypeBody::Assoc {
             base,
@@ -2846,7 +2846,7 @@ impl Checker<'_> {
         else {
             return failure;
         };
-        let Some(collector) = self.collector_names.get(name) else {
+        let Some(collector) = self.collector_names.get(self.ctx, name) else {
             return failure;
         };
         if !super::param_lists::declares_type_pack(self.ctx, params, param) {
@@ -2876,7 +2876,7 @@ impl Checker<'_> {
         if !param_args.is_empty()
             && self
                 .structs
-                .get(struct_name)
+                .get(self.ctx, struct_name)
                 .is_some_and(|info| info.methods.contains_key("__getitem__"))
         {
             return TypeError::Unsupported(format!(
@@ -2942,7 +2942,7 @@ impl Checker<'_> {
         found: AstType,
         expected: AstType,
     ) -> Result<(), TypeError> {
-        let ctx = self.ctx;
+        let ctx = &*self.ctx;
         if found.generic_func(ctx).is_some()
             && expected.callable(ctx).is_some()
             && expected.generic_func(ctx).is_none()
@@ -3082,7 +3082,7 @@ impl Checker<'_> {
         if !super::origins::names_origin_binder_in(self.ctx, parameter, own) {
             return None;
         }
-        let params = (self.structs.get(view.symbol.as_str())?.params).generator(self.ctx);
+        let params = (self.structs.get(self.ctx, view.symbol.as_str())?.params).generator(self.ctx);
         let params = DeclaredParams::new(self.ctx, &params);
         if params.params().len() != view.args.len() {
             return None;
@@ -3128,7 +3128,7 @@ impl Checker<'_> {
         argument: &Expr,
     ) -> Option<AstType> {
         let view = target.non_pointer_struct(self.ctx)?;
-        let params = &self.structs.get(view.symbol.as_str())?.params;
+        let params = &self.structs.get(self.ctx, view.symbol.as_str())?.params;
         let selected = self
             .query(|| self.source_conversion_constructor((actual, Some(argument)), target))
             .ok()??;

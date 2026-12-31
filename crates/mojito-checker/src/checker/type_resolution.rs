@@ -823,7 +823,7 @@ impl Checker<'_> {
         generator: ParamKey,
         expected: AstType,
     ) -> Result<ParamKey, TypeError> {
-        let ctx = self.ctx;
+        let ctx = &*self.ctx;
         let (Some(held), Some(expected)) = (
             generator.dyn_cast::<GeneratorAttr>(ctx),
             expected.value_generator(ctx),
@@ -979,7 +979,7 @@ impl Checker<'_> {
     /// binders (`self_params`), position by position.
     pub(super) fn self_view_arguments(&self) -> Option<Vec<PayloadTyArg>> {
         let applied = (self.self_ty.as_ref()?).non_pointer_struct(self.ctx)?;
-        Some(self.structs.get(&applied.symbol).map_or_else(
+        Some(self.structs.get(self.ctx, &applied.symbol).map_or_else(
             || applied.args.clone(),
             |info| info.view_arguments(self.ctx, &applied.args).into_owned(),
         ))
@@ -1091,7 +1091,7 @@ impl Checker<'_> {
         self.is_struct_or_pointer(base_ty)
             .then(|| self.nominal_struct(base_ty))
             .flatten()
-            .and_then(|applied| self.structs.get(applied.symbol.as_str()))
+            .and_then(|applied| self.structs.get(self.ctx, applied.symbol.as_str()))
             .and_then(|info| info.parameterized_associated.get(name))
             .map(|member| member.params.clone())
     }
@@ -1338,7 +1338,7 @@ impl Checker<'_> {
         // whose type the syntax cannot (`idx: SIMDLength`).
         let declared = self
             .nominal_struct(base_ty)
-            .and_then(|applied| self.structs.get(applied.symbol.as_str()))
+            .and_then(|applied| self.structs.get(self.ctx, applied.symbol.as_str()))
             .and_then(|info| info.parameterized_associated.get(name))
             .map(|member| match &member.template {
                 MemberTemplate::Type { decls, .. } | MemberTemplate::Value { decls, .. } => {
@@ -1486,7 +1486,7 @@ impl Checker<'_> {
             && let struct_name = applied.symbol.as_str()
             && let Some(member) = self
                 .structs
-                .get(struct_name)
+                .get(self.ctx, struct_name)
                 .and_then(|info| info.parameterized_associated.get(name))
             && let MemberTemplate::Type { decls, .. } | MemberTemplate::Value { decls, .. } =
                 &member.template
@@ -1567,7 +1567,7 @@ impl Checker<'_> {
             return false;
         };
         self.structs
-            .get(applied.symbol.as_str())
+            .get(self.ctx, applied.symbol.as_str())
             .and_then(|info| info.parameterized_associated.get(name))
             .is_some_and(|member| !self.declares_origin_metadata(&member.params))
     }
@@ -1699,7 +1699,7 @@ impl Checker<'_> {
         // Generic comptime aliases share the redeclaration-checked
         // type namespace with structs; expand an application into the
         // aliased type before the struct lookup.
-        if let Some(alias) = self.comptime_aliases.get(name) {
+        if let Some(alias) = self.comptime_aliases.get(self.ctx, name) {
             let alias = alias.clone();
             return self.resolve_comptime_alias(name, &alias, args);
         }
@@ -1715,7 +1715,7 @@ impl Checker<'_> {
                 .filter(|candidate| candidate.rsplit('$').next() == Some(leaf));
             if let Some(candidate) = matches.next()
                 && matches.next().is_none()
-                && let Some(alias) = self.comptime_aliases.get(candidate)
+                && let Some(alias) = self.comptime_aliases.get(self.ctx, candidate)
             {
                 let candidate = candidate.to_string();
                 let alias = alias.clone();
@@ -1727,7 +1727,7 @@ impl Checker<'_> {
         if name == LangItem::Pointer.linked() {
             return self.pointer_type(args);
         }
-        if let Some(info) = self.structs.get(name) {
+        if let Some(info) = self.structs.get(self.ctx, name) {
             // A bare parametric struct is not concrete where the position
             // must name a concrete type; only a run-time or compile-time
             // parameter's own annotation, or an initialized binding's,
@@ -2314,7 +2314,7 @@ impl Checker<'_> {
         patterns: &[AstType],
         actuals: &[AstType],
     ) -> Result<BoundParameters, TypeError> {
-        let Some(info) = self.structs.get(name) else {
+        let Some(info) = self.structs.get(self.ctx, name) else {
             return Err(TypeError::UnknownType(name.to_string()));
         };
         let params = info.params.generator(self.ctx);
@@ -2474,7 +2474,7 @@ impl Checker<'_> {
 
     /// The checked parameter list of struct `name`, when it is registered.
     pub(super) fn struct_params(&self, name: &str) -> Option<std::cell::Ref<'_, GeneratorType>> {
-        (self.structs.get(name)).map(|info| info.params.generator(self.ctx))
+        (self.structs.get(self.ctx, name)).map(|info| info.params.generator(self.ctx))
     }
 
     /// Resolve a return annotation: explicit origin slots must be applied
@@ -2550,7 +2550,7 @@ impl Checker<'_> {
         let ExprKind::Identifier(name) = &annotation.kind else {
             return None;
         };
-        let info = self.structs.get(name)?;
+        let info = self.structs.get(self.ctx, name)?;
         unbound_struct_spelling(self.ctx, name, &info.params)
     }
 
@@ -2685,7 +2685,7 @@ impl Checker<'_> {
         // upstream types its `param_list.get` by the pack's list.
         let element = self
             .structs
-            .get(struct_name)
+            .get(self.ctx, struct_name)
             .and_then(|info| {
                 let params = info.params.generator(self.ctx);
                 let params = DeclaredParams::new(self.ctx, &params);
@@ -2703,7 +2703,7 @@ impl Checker<'_> {
 
         let info = self
             .structs
-            .get(struct_name)
+            .get(self.ctx, struct_name)
             .ok_or_else(|| TypeError::UnknownType(struct_name.to_string()))?;
         let value = info.associated.get(name).ok_or_else(absent)?;
         let Some(values) = value.key().as_sequence(self.ctx) else {
@@ -2737,7 +2737,7 @@ impl Checker<'_> {
         index: ParamKey,
         kind: TypeHandle,
     ) -> Result<AstType, TypeError> {
-        let ctx = self.ctx;
+        let ctx = &*self.ctx;
         // Selecting a type needs the index's value, so it is evaluated.
         let index = folded(ctx, index).map_err(param_error)?;
         let elements: Vec<_> = elements.iter().map(|element| element.0).collect();
@@ -2822,7 +2822,12 @@ impl Checker<'_> {
                         .any(|param| param.pog.name == name))
         };
         match self.nominal_struct(base) {
-            Some(applied) if self.structs.get(&applied.symbol).is_some_and(declares) => {
+            Some(applied)
+                if self
+                    .structs
+                    .get(self.ctx, &applied.symbol)
+                    .is_some_and(declares) =>
+            {
                 self.declared_associated_type(base, &applied, name, args)
             }
             _ => Err(absent()),
@@ -2844,7 +2849,7 @@ impl Checker<'_> {
         };
         let info = self
             .structs
-            .get(&applied.symbol)
+            .get(self.ctx, &applied.symbol)
             .ok_or_else(|| TypeError::UnknownType(applied.symbol.clone()))?;
         let targs = applied.args.as_slice();
         // A parameterized associated member instantiated by a conforming
@@ -3758,7 +3763,7 @@ impl Checker<'_> {
         let Some(applied) = ty.non_pointer_struct(self.ctx) else {
             return Ok(());
         };
-        let Some(info) = self.structs.get(&applied.symbol) else {
+        let Some(info) = self.structs.get(self.ctx, &applied.symbol) else {
             return Ok(());
         };
         let params = info.params.generator(self.ctx);
@@ -4316,7 +4321,10 @@ impl Checker<'_> {
                 }
                 _ => return Err(not_construction()),
             };
-            let info = self.structs.get(&name).ok_or_else(not_construction)?;
+            let info = self
+                .structs
+                .get(self.ctx, &name)
+                .ok_or_else(not_construction)?;
             if !args.is_empty() || !kwargs.is_empty() {
                 return Err(TypeError::Unsupported(
                     "a compile-time construction takes no arguments".to_string(),
@@ -4517,7 +4525,7 @@ impl Checker<'_> {
     /// upstream infers it), recursing through type arguments. A `SIMD[dt, _]`
     /// width hole takes the initializer's lane count the same way.
     pub(super) fn bind_unbound_tails(&self, declared: AstType, found: AstType) -> AstType {
-        let ctx = self.ctx;
+        let ctx = &*self.ctx;
         if let Some(vector) = declared.simd(ctx) {
             let SimdWidthSlot::Expr(length) = vector.width else {
                 return declared;
@@ -4584,7 +4592,7 @@ impl Checker<'_> {
         found: AstType,
         expected: AstType,
     ) -> Option<TypeError> {
-        let ctx = self.ctx;
+        let ctx = &*self.ctx;
         if found.is_string_literal(ctx) && expected.is_string_literal(ctx)
             || found.is_numeric_literal(ctx) && expected.is_numeric_literal(ctx)
         {
@@ -4650,7 +4658,7 @@ impl Checker<'_> {
         if mojito_symbol::symbol::is_stdlib_string_struct(name) {
             return None;
         }
-        let info = self.structs.get(name)?;
+        let info = self.structs.get(self.ctx, name)?;
         Some(info.self_instance(self.ctx, name))
     }
 
@@ -4673,7 +4681,7 @@ impl Checker<'_> {
         {
             return None;
         }
-        (self.structs.get(name))
+        (self.structs.get(self.ctx, name))
             .filter(|info| info.params.takes_arguments(self.ctx))
             .map(|info| info.self_instance(self.ctx, name))
     }
@@ -4687,7 +4695,7 @@ impl Checker<'_> {
         member: &str,
         value: &PayloadTyArg,
     ) -> Result<(), TypeError> {
-        let Some(info) = self.structs.get(name) else {
+        let Some(info) = self.structs.get(self.ctx, name) else {
             return Ok(());
         };
         let params = info.params.generator(self.ctx);
