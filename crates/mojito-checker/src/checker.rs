@@ -50,7 +50,7 @@ use mojito_dialect::kgen::param::order::{same, same_argument, same_origin, same_
 use mojito_dialect::kgen::param::param_op::ParamOp;
 use mojito_dialect::kgen::param::struct_value::apply;
 use mojito_dialect::kgen::param::type_value::type_shape;
-use mojito_dialect::kgen::param::value::{PayloadValue, nested, spelled_constant};
+use mojito_dialect::kgen::param::value::{PayloadValue, spelled_constant};
 use mojito_dialect::kgen::param::{ParamKey, PayloadBinder};
 use mojito_dialect::kgen::param_list::{ParamList, Parameter};
 use mojito_dialect::kgen::pog::{
@@ -1123,22 +1123,9 @@ impl<'c> Checker<'c> {
         PayloadTyArg::value(self.ctx, value)
     }
 
-    /// The constant or placeholder `value` as an argument of an application.
-    fn constant_argument(&self, value: PayloadValue) -> Result<PayloadTyArg, TypeError> {
-        nested(self.ctx, value)
-            .and_then(|key| PayloadTyArg::constant(self.ctx, key))
-            .map_err(param_error)
-    }
-
     /// The function `symbol` as an argument of an application.
     fn symbol_argument(&self, symbol: FunctionSymbol) -> Result<PayloadTyArg, TypeError> {
-        self.constant_argument(symbol.into_value())
-    }
-
-    /// The constant the compile-time value `value` is. `None` for an
-    /// expression.
-    fn constant(&self, value: ParamKey) -> Option<&'c PayloadValue> {
-        value.value(self.ctx)
+        PayloadTyArg::constant(self.ctx, symbol.constant(self.ctx)).map_err(param_error)
     }
 
     /// The integer the closed compile-time value `value` is.
@@ -1148,10 +1135,17 @@ impl<'c> Checker<'c> {
             .to_i64()
     }
 
-    /// The attribute the module constant `name` folded to
+    /// The constant the module constant `name` folded to
     /// (`Checker::module_values`).
-    fn module_value(&self, name: &str) -> Option<&'c PayloadValue> {
-        self.constant(self.module_values.get(name)?.key())
+    fn module_value(&self, name: &str) -> Option<ParamKey> {
+        self.module_values.get(name).map(|value| value.key())
+    }
+
+    /// Whether the module constant `name` folded to a generator.
+    fn is_module_generator(&self, name: &str) -> bool {
+        (self.module_value(name)).is_some_and(|value| {
+            matches!(value.value(self.ctx), Some(PayloadValue::Generator { .. }))
+        })
     }
 
     /// The compile-time call of the function `symbol` over `arguments`, a value
@@ -1166,8 +1160,8 @@ impl<'c> Checker<'c> {
     }
 
     /// The `DType` value of the known `dtype`.
-    fn dtype_key(&self, dtype: Dtype) -> Result<ParamKey, TypeError> {
-        self.ct_constant(dtype_constant(self.ctx, dtype))
+    fn dtype_key(&self, dtype: Dtype) -> ParamKey {
+        dtype_constant(self.ctx, dtype)
     }
 
     /// The origins of `instance`, an instance of a struct, when there is one,

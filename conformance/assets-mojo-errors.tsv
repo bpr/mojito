@@ -33,7 +33,7 @@
 #
 # Lifting a mask moves a row to another family rather than closing it: the pin
 # reports one complaint at a time.
-# swept-count	1669
+# swept-count	1671
 assets/type_error/address_space_unknown_leading_dot.mojo	compile-reject	agree	error: function instantiation failed
 assets/type_error/address_space_unknown_name.mojo	compile-reject	agree	error: function instantiation failed
 assets/type_error/array_literal_constructor_length_mismatch.mojo	compile-reject	agree	error: no matching function in initialization
@@ -1117,6 +1117,7 @@ assets/type_error/mlir_pop_array_replace_out_of_bounds.mojo	compile-reject	agree
 assets/type_error/mlir_pop_array_unbounded_element.mojo	compile-reject	agree	error: cannot load non-register passable type into SSA register (compiler bug, please report!)
 assets/type_error/mlir_pop_op_index_operand.mojo	compile-reject	agree	error: 'pop.add' op operand #0 must be SIMD type whose element type is either unbound, index, uindex, integer or float dtype, but got 'index'
 assets/type_error/mlir_pop_op_simd_struct_operand.mojo	compile-reject	agree	error: 'pop.add' op operand #0 must be SIMD type whose element type is either unbound, index, uindex, integer or float dtype, but got '!lit.struct<@std::@simd::@SIMD<:!lit.struct<@std::@builtin::@dtype::@DType> {:dtype si32}, :!lit.struct<@std::@builtin::@simd_length::@SIMDLength> {2}>>'
+assets/type_error/mlir_scalar_storage_constant_parameter.mojo	compile-reject	agree	error: invalid call to 'f': 'f' parameter 'm' has 'UInt8' type, but value has type '__mlir_type.`!kgen.scalar<ui8>`'
 assets/type_error/mlir_scalar_storage_not_writable.mojo	compile-reject	agree	error: invalid call to 'print': an element of 'values' with type '__mlir_type.`!kgen.scalar<index>`' does not conform to trait 'Writable'; either prove the conformance with 'conforms_to', or add conformance
 assets/type_error/mlir_simd_int_length_operand.mojo	compile-reject	agree	error: invalid MLIR type: !kgen.simd<#lit.struct.extract<:!lit.struct<@std::@simd::@SIMD<:!lit.struct<@std::@builtin::@dtype::@DType> {:dtype index}, :!lit.struct<@std::@builtin::@simd_length::@SIMDLength> {1}>> length, "_mlir_value"> : !kgen.scalar<index>, #lit.struct.extract<:!lit.struct<@std::@builtin::@dtype::@DType> dtype, "_mlir_value"> : !kgen.dtype>
 assets/type_error/mlir_simd_shuffle_closed_struct_mask.mojo	compile-reject	agree	error: 'pop.simd.shuffle' op expected mask to be a list of indices
@@ -1530,6 +1531,7 @@ assets/type_error/trait_comptime_annotation_widens.mojo	compile-reject	agree	err
 assets/type_error/trait_comptime_default_annotation_mismatch.mojo	compile-reject	agree	error: cannot implicitly convert 'StringLiteral["x"]' value to 'Int'
 assets/type_error/trait_comptime_member.mojo	compile-reject	agree	error: 'Box[T]' does not implement all requirements for 'HasElement'
 assets/type_error/trait_comptime_non_trait_operand.mojo	compile-reject	agree	error: 'AnyTrait[Copyable]' does not implement the '__and__' method
+assets/type_error/trait_comptime_widened_value_parameter.mojo	compile-reject	agree	error: invalid call to 'n': 'n' parameter 'x' has 'Int' type, but value has type 'AnyTrait[Movable]'
 assets/type_error/trait_default_checked_without_conformer.mojo	compile-reject	agree	error: cannot implicitly convert 'StringLiteral["oops"]' value to 'Int'
 assets/type_error/trait_default_conflicting_implementations.mojo	compile-reject	agree	error: trait method requirement 'name' has conflicting default implementations in 'Left' and 'Right'; you must implement it manually
 assets/type_error/trait_default_member_recursive_reference.mojo	compile-reject	agree	error: attempt to resolve a recursive reference to declaration 'A.K'

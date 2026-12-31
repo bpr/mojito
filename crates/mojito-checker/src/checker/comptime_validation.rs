@@ -29,9 +29,7 @@ use mojito_dialect::kgen::param::struct_value::{apply, struct_value};
 use mojito_dialect::kgen::param::target::{KgenTarget, current_target};
 use mojito_dialect::kgen::param::type_attrs::{BindParamsAttr, GetWitnessAttr};
 use mojito_dialect::kgen::param::type_value::{as_type, open_type, reflection_of, resolve};
-use mojito_dialect::kgen::param::value::{
-    PayloadTarget, constant_of, nested, nested_key, self_typed, typed_constant,
-};
+use mojito_dialect::kgen::param::value::{PayloadTarget, constant_of, nested_key, self_typed};
 use mojito_dialect::kgen::param::{self, PayloadBinder, list, operator, proposition};
 use mojito_dialect::kgen::parameter_evaluator::ParameterEvaluator;
 use mojito_dialect::kgen::pog::{ArgDefaultPayload, DeclExtra, PogDefault};
@@ -722,7 +720,7 @@ impl Checker<'_> {
     /// that is no constant.
     fn default_constant(&self, default: &ListedDefault) -> Option<ParamKey> {
         match default {
-            ListedDefault::Declared(value) => nested(self.ctx, value.clone()).ok(),
+            ListedDefault::Declared(value) => Some(*value),
             ListedDefault::Spelled(default) => spells_constant(default)
                 .then(|| self.compile_dependent_ct_expr(default).ok())
                 .flatten()
@@ -1017,7 +1015,7 @@ pub(super) fn raw_list_runtime_read(ctx: &Context, list: TypeHandle) -> TypeErro
     ))
 }
 
-/// The value and type of the attribute `` __mlir_attr.`text` ``.
+/// The constant the attribute `` __mlir_attr.`text` `` spells, of its type.
 ///
 /// An untyped attribute is upstream's `!kgen.deferred` constant
 /// ([`PayloadValue::MlirAttr`]); a `#pop.fmf<…>` one must spell a fast-math
@@ -1031,10 +1029,7 @@ pub(super) fn raw_list_runtime_read(ctx: &Context, list: TypeHandle) -> TypeErro
 /// a typed [`PayloadValue::PopArray`], and a
 /// `` `#kgen.dtype.constant<si64> : !kgen.dtype` `` dtype constant, a
 /// [`PayloadValue::Dtype`]. Any other typed attribute is outside the subset.
-pub(super) fn mlir_attribute(
-    ctx: &Context,
-    text: &str,
-) -> Result<(PayloadValue, AstType), TypeError> {
+fn mlir_attribute(ctx: &Context, text: &str) -> Result<ParamKey, TypeError> {
     let mut depth = 0_usize;
     let colon = text.char_indices().find_map(|(at, c)| {
         match c {
@@ -1055,9 +1050,11 @@ pub(super) fn mlir_attribute(
                     .to_string(),
             });
         }
-        return Ok((
-            PayloadValue::MlirAttr(text.to_string()),
-            AstType(DeferredType::get(ctx).into()),
+        let value = PayloadValue::MlirAttr(text.to_string());
+        return Ok(ParamKey::constant(
+            ctx,
+            DeferredType::get(ctx).into(),
+            value,
         ));
     };
     let (body, ty) = (text[..colon].trim(), text[colon + 1..].trim());
@@ -1081,23 +1078,16 @@ pub(super) fn mlir_attribute(
     })
 }
 
-/// [`mlir_attribute`] as a parameter expression, beside its type: KGEN's
+/// [`mlir_attribute`] as a parameter expression: KGEN's
 /// `#kgen.param.expr<current_target>` is the compilation target's
 /// application ([`current_target`]), which the elaborator
 /// answers, and any other attribute is the constant it spells.
-pub(super) fn mlir_attribute_expr(
-    ctx: &Context,
-    text: &str,
-) -> Result<(ParamKey, AstType), TypeError> {
+pub(super) fn mlir_attribute_expr(ctx: &Context, text: &str) -> Result<ParamKey, TypeError> {
     let shape: String = text.split_whitespace().collect();
     if shape == "#kgen.param.expr<current_target>:!kgen.target" {
-        return Ok((current_target(ctx), AstType(TargetType::get(ctx).into())));
+        return Ok(current_target(ctx));
     }
-    let (value, ty) = mlir_attribute(ctx, text)?;
-    let value = nested(ctx, value)
-        .and_then(|value| typed_constant(ctx, value, ty.0))
-        .map_err(param_error)?;
-    Ok((value, ty))
+    mlir_attribute(ctx, text)
 }
 
 /// The rejection of an untyped `__mlir_attr` read at run time outside a
@@ -1502,7 +1492,7 @@ impl Checker<'_> {
     /// evaluates for an instance the assertion fails.
     fn check_assert_message(&self, message: &Expr) -> Result<(), TypeError> {
         let value = if let ExprKind::Str(text) = &message.kind {
-            self.ct_param(PayloadValue::Str(text.clone()))?
+            ParamKey::string_literal(self.ctx, text)
         } else {
             self.reject_dynamic_condition(message, ComptimeTest::Assert)?;
             let _position = self.comptime_position();
@@ -1904,7 +1894,7 @@ impl Checker<'_> {
                 .map(truth),
             // `Int.__bool__` is `x != 0`.
             _ if integer && let Some(value) = structural() => {
-                let zero = self.ct_param(PayloadValue::IntLiteral("0".to_string()))?;
+                let zero = ParamKey::int_literal(self.ctx, "0");
                 Some(CompiledCondition {
                     value: operator::infix(self.ctx, InfixOp::Ne, value, zero)
                         .map_err(param_error)?,
@@ -2699,22 +2689,19 @@ impl Checker<'_> {
     /// converted to `target`. `None` for any other value.
     pub(super) fn aggregate_application(
         &self,
-        value: &PayloadValue,
+        value: ParamKey,
         target: AstType,
     ) -> Option<Result<ParamKey, TypeError>> {
-        let (list, elements) = match value {
+        let (list, elements) = match value.value(self.ctx)? {
             PayloadValue::Tuple(elements) => (false, elements),
             PayloadValue::List(elements) => (true, elements),
             _ => return None,
         };
         let natural = self.aggregate_type(value)?;
         let element = |index: usize, ty: AstType| {
-            let key = elements[index];
-            let Some(element) = key.value(self.ctx) else {
-                return Ok(None);
-            };
+            let element = elements[index];
             self.aggregate_application(element, ty).map_or_else(
-                || Ok(self.applied_closed(key, ty)),
+                || Ok(self.applied_closed(element, ty)),
                 |applied| applied.map(Some),
             )
         };
@@ -2742,7 +2729,7 @@ impl Checker<'_> {
         // A compile-time string is the `String` it materializes to.
         if self.converts_by_origins(found, ty)
             || ty.is_nominal_string(self.ctx)
-                && matches!(self.constant(compiled), Some(PayloadValue::Str(_)))
+                && matches!(compiled.value(self.ctx), Some(PayloadValue::Str(_)))
         {
             return None;
         }
@@ -3466,9 +3453,7 @@ impl Checker<'_> {
             let mut arguments = Vec::with_capacity(own.len() + count + signature.arguments.len());
             for marker in signature.param_tys(self.ctx) {
                 let marker = self.substitute_at(marker, info, instance_args);
-                let Some(marker) = (self.ct_param(PayloadValue::None).ok())
-                    .and_then(|none| self.applied_closed(none, marker))
-                else {
+                let Some(marker) = self.applied_closed(ParamKey::none(self.ctx), marker) else {
                     return Ok(None);
                 };
                 arguments.push(marker);
@@ -3555,25 +3540,24 @@ impl Checker<'_> {
     /// The natural type of a closed raw tuple or list value: a tuple of its
     /// elements' types, or the `Array` of a list's, each literal at its
     /// default materialization, as the display it was given types.
-    fn aggregate_type(&self, value: &PayloadValue) -> Option<AstType> {
+    fn aggregate_type(&self, value: ParamKey) -> Option<AstType> {
         let element = |value: &ParamKey| {
-            let value = value.value(self.ctx)?;
-            self.aggregate_type(value).or_else(|| {
-                self.constant_value_ty(value, AstType::none(self.ctx))
+            self.aggregate_type(*value).or_else(|| {
+                self.constant_value_ty(*value, AstType::none(self.ctx))
                     .map(|ty| ty.default_literal(self.ctx))
             })
         };
-        match value {
+        match value.value(self.ctx)? {
             PayloadValue::Tuple(elements) => elements
                 .iter()
                 .map(element)
                 .collect::<Option<Vec<_>>>()
                 .map(|elements| AstType::tuple_of(self.ctx, elements)),
             PayloadValue::List(elements) => {
-                let length = PayloadValue::Int(elements.len() as i64);
+                let length = ParamKey::int(self.ctx, elements.len() as i64);
                 let arguments = vec![
                     PayloadTyArg::Ty(element(elements.first()?)?.0),
-                    self.constant_argument(length).ok()?,
+                    PayloadTyArg::Val(length),
                 ];
                 Some(self.applied(LangItem::Array.linked(), arguments))
             }
@@ -3593,7 +3577,7 @@ impl Checker<'_> {
         &self,
         function: &str,
         args: &[ParamKey],
-    ) -> Option<PayloadValue> {
+    ) -> Option<ParamKey> {
         let function = self
             .listed_callee(function)
             .filter(|function| !function.constructs())?;
@@ -3608,7 +3592,7 @@ impl Checker<'_> {
             (None, args)
         };
         match self.folded_builtin_call(function, instance, arguments, None) {
-            BuiltinFold::Folded(folded) => self.constant(folded).cloned(),
+            BuiltinFold::Folded(folded) => folded.is_constant(self.ctx).then_some(folded),
             BuiltinFold::Applied | BuiltinFold::Unbound => None,
         }
     }
@@ -3984,7 +3968,7 @@ impl Checker<'_> {
         let default = match default {
             ListedDefault::Spelled(default) => default,
             ListedDefault::Declared(value) => {
-                return self.applied_closed(nested(self.ctx, value.clone()).ok()?, ty);
+                return self.applied_closed(*value, ty);
             }
         };
         names_read(default)
@@ -4015,8 +3999,7 @@ impl Checker<'_> {
     /// [`Self::applied_value`] of a closed value.
     pub(super) fn applied_closed(&self, value: ParamKey, ty: AstType) -> Option<ParamKey> {
         let ctx = self.ctx;
-        let closed = value.value(ctx)?;
-        let argument = match closed {
+        let argument = match value.value(ctx)? {
             // A function's symbol carries no signature: it is a value of
             // the function type it materializes at.
             PayloadValue::FuncSymbol { .. } => constant_as(ctx, value, ty.0).ok(),
@@ -4032,7 +4015,7 @@ impl Checker<'_> {
             return Some(argument);
         }
         let source = self
-            .constant_value_ty(closed, ty)
+            .constant_value_ty(value, ty)
             .filter(|source| !source.is_equal_canon(ctx, ty))?;
         self.implicit_parameter_application(source, ty, |slot| self.applied_closed(value, slot))
             .ok()
@@ -4571,14 +4554,11 @@ impl Checker<'_> {
         // A module generator constant is bound ahead of its statement, or,
         // reading a struct's member, by it.
         if self.function_bases.is_empty() && self.scopes.len() == 1 {
-            if matches!(
-                self.module_value(name),
-                Some(PayloadValue::Generator { .. })
-            ) {
+            if self.is_module_generator(name) {
                 return Ok(true);
             }
             if let Ok(folded) = self.fold_ct_expr(value)
-                && let Some(PayloadValue::Generator { .. }) = self.constant(folded)
+                && let Some(PayloadValue::Generator { .. }) = folded.value(self.ctx)
             {
                 self.module_values.insert(name.to_string(), folded.into());
                 return Ok(true);
@@ -5079,9 +5059,9 @@ impl Checker<'_> {
         super::applies_callable(value, self)
             || names_read(value).iter().any(|name| {
                 (self.binding_scope(name) == Some(0)
-                    && self.module_constant_value(name).is_some_and(|expression| {
-                        !self.constant(expression).is_some_and(is_scalar_attribute)
-                    }))
+                    && self
+                        .module_constant_value(name)
+                        .is_some_and(|expression| !is_scalar_attribute(self.ctx, expression)))
                     || self.display_named(name).is_some()
             })
     }
@@ -7086,7 +7066,7 @@ enum ListedDefault {
     /// A package callable's literal default, as its lowered declaration
     /// holds it before any conversion to the parameter type, which the
     /// call applies at that type as it applies the literal spelled.
-    Declared(PayloadValue),
+    Declared(ParamKey),
 }
 
 impl ListedDefault {
@@ -7096,11 +7076,11 @@ impl ListedDefault {
     /// compile-time call applies.
     fn declared(ctx: &Context, default: ArgDefaultKey) -> Option<Self> {
         Some(Self::Declared(match default.get(ctx).unconverted(ctx) {
-            ArgDefaultPayload::Int(digits) => PayloadValue::IntLiteral(digits.clone()),
-            ArgDefaultPayload::Float(text) => PayloadValue::FloatLiteral(text.clone()),
-            ArgDefaultPayload::Bool(value) => PayloadValue::Bool(*value),
-            ArgDefaultPayload::String(value) => PayloadValue::Str(value.clone()),
-            ArgDefaultPayload::None => PayloadValue::None,
+            ArgDefaultPayload::Int(digits) => ParamKey::int_literal(ctx, digits),
+            ArgDefaultPayload::Float(text) => ParamKey::float_literal(ctx, text),
+            ArgDefaultPayload::Bool(value) => ParamKey::boolean(ctx, *value),
+            ArgDefaultPayload::String(value) => ParamKey::string_literal(ctx, value),
+            ArgDefaultPayload::None => ParamKey::none(ctx),
             ArgDefaultPayload::Construct { .. } | ArgDefaultPayload::Evaluate { .. } => {
                 return None;
             }
@@ -7470,18 +7450,14 @@ fn names_place(ctx: &Context, origin: ParamKey) -> bool {
 }
 
 /// Whether `value` is a scalar or a string attribute.
-const fn is_scalar_attribute(value: &PayloadValue) -> bool {
-    matches!(
-        value,
-        PayloadValue::Int(_)
-            | PayloadValue::UInt(_)
-            | PayloadValue::Index(_)
-            | PayloadValue::Float(_)
-            | PayloadValue::IntLiteral(_)
-            | PayloadValue::FloatLiteral(_)
-            | PayloadValue::Bool(_)
-            | PayloadValue::Str(_)
-    )
+fn is_scalar_attribute(ctx: &Context, value: ParamKey) -> bool {
+    value.as_scalar(ctx).is_some()
+        || matches!(
+            value.value(ctx),
+            Some(
+                PayloadValue::IntLiteral(_) | PayloadValue::FloatLiteral(_) | PayloadValue::Str(_)
+            )
+        )
 }
 
 /// The predicate name a bracket application spells (`IsTriviallyCopyable`
@@ -7643,7 +7619,7 @@ fn index_array_attribute(
     ctx: &Context,
     body: &str,
     ty: &str,
-) -> Option<Result<(PayloadValue, AstType), TypeError>> {
+) -> Option<Result<ParamKey, TypeError>> {
     let ty = AstType::mlir_named(ctx, ty)?;
     let size = {
         let array = ty.dyn_cast::<ArrayType>(ctx)?;
@@ -7660,8 +7636,7 @@ fn index_array_attribute(
         elements
             .split(',')
             .map(|element| {
-                let element = PayloadValue::Index(element.trim().parse().ok()?);
-                Some(ParamKey::constant(ctx, index, element))
+                (element.trim().parse().ok()).map(|element| ParamKey::index(ctx, element))
             })
             .collect::<Option<Vec<_>>>()?
     };
@@ -7679,19 +7654,15 @@ fn index_array_attribute(
         element: index,
         elements: indices,
     };
-    Some(Ok((value, ty)))
+    Some(Ok(ParamKey::constant(ctx, ty.0, value)))
 }
 
-/// The constant `` `body : ty` `` spells and its type, for the typed
+/// The constant `` `body : ty` `` spells, of its type, for the typed
 /// attributes the subset reads ([`mlir_attribute`]).
 /// `` `#kgen.dtype.constant<mnemonic> : !kgen.dtype` ``, upstream's spelling
 /// of a `DType` member's code: the dtype the mnemonic names, and an error
 /// for a mnemonic no `DType` member has. `None` for any other attribute.
-fn dtype_attribute(
-    ctx: &Context,
-    body: &str,
-    ty: &str,
-) -> Option<Result<(PayloadValue, AstType), TypeError>> {
+fn dtype_attribute(ctx: &Context, body: &str, ty: &str) -> Option<Result<ParamKey, TypeError>> {
     let mnemonic = body
         .strip_prefix("#kgen.dtype.constant<")?
         .strip_suffix('>')?
@@ -7702,29 +7673,24 @@ fn dtype_attribute(
     Some(
         mojito_ast::ast::Dtype::from_kgen_mnemonic(mnemonic)
             .map(|dtype| {
-                (
-                    PayloadValue::Dtype(PayloadDtype(dtype)),
-                    AstType(DTypeType::get(ctx).into()),
-                )
+                let value = PayloadValue::Dtype(PayloadDtype(dtype));
+                ParamKey::constant(ctx, DTypeType::get(ctx).into(), value)
             })
             .ok_or_else(|| TypeError::Unsupported(format!("unknown DType mnemonic `{mnemonic}`"))),
     )
 }
 
-fn typed_mlir_attribute(ctx: &Context, body: &str, ty: &str) -> Option<(PayloadValue, AstType)> {
+fn typed_mlir_attribute(ctx: &Context, body: &str, ty: &str) -> Option<ParamKey> {
     if ty == "index" {
-        let index = AstType(IndexType::get(ctx).into());
-        return Some((PayloadValue::Index(body.parse().ok()?), index));
+        return Some(ParamKey::index(ctx, body.parse().ok()?));
     }
     if ty == "!kgen.target" {
         let target = body
             .strip_prefix("#kgen.target<")?
             .strip_suffix('>')
             .and_then(KgenTarget::parse)?;
-        return Some((
-            PayloadValue::KgenTarget(PayloadTarget::import(&target)),
-            AstType(TargetType::get(ctx).into()),
-        ));
+        let value = PayloadValue::KgenTarget(PayloadTarget::import(&target));
+        return Some(ParamKey::constant(ctx, TargetType::get(ctx).into(), value));
     }
     let storage = AstType::mlir_named(ctx, ty)?;
     let slots = storage.storage_slots(ctx)?;
@@ -7739,8 +7705,8 @@ fn typed_mlir_attribute(ctx: &Context, body: &str, ty: &str) -> Option<(PayloadV
         .split(',')
         .map(|lane| mojito_dialect::kgen::param::lane::CtLane::parse_attribute(lane, dtype))
         .collect::<Option<Vec<_>>>()?;
-    let vector = ParamKey::vector(ctx, dtype, &lanes).value(ctx)?.clone();
-    (i64::try_from(lanes.len()).ok() == Some(width)).then_some((vector, storage))
+    (i64::try_from(lanes.len()).ok() == Some(width))
+        .then(|| ParamKey::vector(ctx, dtype, &lanes).retyped(ctx, storage.0))
 }
 
 /// The construction `String(t"…")` a template-string `message` of a

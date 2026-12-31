@@ -103,7 +103,7 @@ impl Checker<'_> {
                 )));
             }
         };
-        if let Some(known) = self.constant(intrinsic).and_then(|name| match name {
+        if let Some(known) = intrinsic.value(self.ctx).and_then(|name| match name {
             PayloadValue::KgenString(name) => LlvmIntrinsic::parse(name),
             _ => None,
         }) && spread.is_none()
@@ -166,14 +166,11 @@ impl Checker<'_> {
         if !args.is_empty() || !kwargs.is_empty() {
             return Err(invalid("op requires zero operands".to_string()));
         }
-        let constant = |value| self.ct_param(value).map(TableParam::from);
         self.record_mlir_op(
             span.clone(),
             mojito_checked::checked::MlirOpKind::LlvmIntrinsic {
-                intrinsic: constant(PayloadValue::KgenString(
-                    LlvmIntrinsic::Trap.name().to_string(),
-                ))?,
-                has_side_effect: constant(PayloadValue::Bool(true))?,
+                intrinsic: ParamKey::kgen_string(self.ctx, LlvmIntrinsic::Trap.name()).into(),
+                has_side_effect: ParamKey::boolean(self.ctx, true).into(),
                 spread: None,
             },
         );
@@ -202,15 +199,16 @@ impl Checker<'_> {
         if !self.is_value_of::<StringType>(built) {
             return Err(rejected());
         }
-        match self.constant(built) {
+        match built.value(self.ctx) {
             Some(PayloadValue::KgenString(name)) if LlvmIntrinsic::parse(name).is_none() => {
                 Err(TypeError::Unsupported(format!(
                     "the LLVM intrinsic '{name}' is outside the subset: Mojito computes {}",
                     LlvmIntrinsic::admitted_names()
                 )))
             }
-            Some(PayloadValue::KgenString(_)) | None => Ok(built),
-            Some(_) => Err(rejected()),
+            Some(PayloadValue::KgenString(_)) => Ok(built),
+            _ if built.is_constant(self.ctx) => Err(rejected()),
+            _ => Ok(built),
         }
     }
 

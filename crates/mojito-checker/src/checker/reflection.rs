@@ -21,7 +21,7 @@ use mojito_dialect::kgen::param::struct_value::field as struct_field;
 use mojito_dialect::kgen::param::type_value::{
     ReflectionQuery, TypeNameForm, as_type, reflect, reflection_of, reflection_value,
 };
-use mojito_dialect::kgen::param::value::{PayloadValue, constant_of, is_symbolic, self_typed};
+use mojito_dialect::kgen::param::value::{PayloadValue, is_symbolic, self_typed};
 use mojito_dialect::kgen::parameter_replacer::Replaced;
 use mojito_dialect::kgen::types::StringType;
 use mojito_dialect::library_names::LITERAL_VALUE_MEMBER;
@@ -619,13 +619,12 @@ impl Checker<'_> {
             },
             _ => return Err(no_qualified_builtins()),
         };
-        match self.constant(value) {
-            Some(PayloadValue::Bool(qualified)) => Ok(*qualified),
-            _ => Err(TypeError::Unsupported(
+        value.as_bool(self.ctx).ok_or_else(|| {
+            TypeError::Unsupported(
                 "reflect[T].name[qualified_builtins=…]() over a Bool that is not a constant"
                     .to_string(),
-            )),
-        }
+            )
+        })
     }
 
     /// The subject type of a reflection handle expression: `reflect[X]`, a
@@ -688,9 +687,10 @@ impl Checker<'_> {
                 };
                 let answer =
                     self.eval_reflection(subject, &ReflectionQuery::FieldNamed(name.clone()))?;
-                match self.constant(answer) {
-                    Some(PayloadValue::Type(_)) | None => Ok(self.denoted_by(answer)),
-                    Some(_) => Err(TypeError::InvariantViolation(format!(
+                match answer.value(self.ctx) {
+                    Some(PayloadValue::Type(_)) => Ok(self.denoted_by(answer)),
+                    _ if !answer.is_constant(self.ctx) => Ok(self.denoted_by(answer)),
+                    _ => Err(TypeError::InvariantViolation(format!(
                         "reflected field '{name}' answered '{}' rather than a type",
                         self.printer().source(answer)
                     ))),
@@ -841,7 +841,7 @@ impl Checker<'_> {
             return Some(reflect(self.ctx, subject, &ReflectionQuery::FieldCount));
         }
         let elements = self.value_argument(list).value_list_elements(self.ctx)?;
-        constant_of(self.ctx, PayloadValue::Int(elements.len() as i64)).ok()
+        Some(ParamKey::int(self.ctx, elements.len() as i64))
     }
 
     /// Record the answer to a query read as a runtime value at `expr`, as the
@@ -870,10 +870,14 @@ impl Checker<'_> {
         query: &ReflectionQuery,
         value: ParamKey,
     ) -> Result<AstType, TypeError> {
-        match self.constant(value) {
+        match value.value(self.ctx) {
             Some(PayloadValue::Int(_) | PayloadValue::IntLiteral(_)) => Ok(AstType::int(self.ctx)),
             Some(PayloadValue::Bool(_)) => Ok(AstType::bool(self.ctx)),
-            None if let Some(ty) = self.value_type(value) => Ok(ty),
+            _ if !value.is_constant(self.ctx)
+                && let Some(ty) = self.value_type(value) =>
+            {
+                Ok(ty)
+            }
             _ => Err(TypeError::NotComptime(format!(
                 "'reflect[{}].{}' is a compile-time list; bind it with 'comptime' \
                  and index it",

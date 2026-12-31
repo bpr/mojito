@@ -263,7 +263,7 @@ impl Checker<'_> {
         let names = self.sum_type_list(ty, "_sum_case_names")?.map(|names| {
             names
                 .iter()
-                .map(|name| match self.constant(*name) {
+                .map(|name| match name.value(self.ctx) {
                     Some(PayloadValue::KgenString(name) | PayloadValue::Str(name)) => name.clone(),
                     _ => "?".to_string(),
                 })

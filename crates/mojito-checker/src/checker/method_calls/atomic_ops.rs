@@ -197,7 +197,7 @@ impl Checker<'_> {
         failure_ordering: Option<ParamKey>,
         syncscope: Option<ParamKey>,
     ) -> Result<(), TypeError> {
-        let closed = |value: ParamKey| match self.constant(value) {
+        let closed = |value: ParamKey| match value.value(self.ctx) {
             Some(PayloadValue::MlirAttr(attribute)) => AtomicOrdering::parse(attribute),
             _ => None,
         };
@@ -248,7 +248,7 @@ impl Checker<'_> {
         if !self.is_value_of::<DeferredType>(built) {
             return Err(rejected());
         }
-        match self.constant(built) {
+        match built.value(self.ctx) {
             Some(PayloadValue::MlirAttr(closed)) if AtomicOrdering::parse(closed).is_none() => {
                 Err(TypeError::BadCall {
                     func: name.to_string(),

@@ -1669,6 +1669,7 @@ assets/ok/span_pointer_construction.mojo	main	exe-differential	sanitized
 assets/ok/span_temp_method_argument.mojo	main	exe-differential	sanitized
 assets/ok/span_temp_static_argument.mojo	main	exe-differential	sanitized
 assets/ok/span_view_basics.mojo	main	exe-differential	sanitized
+assets/ok/specialized_function_result_inference.mojo	main	exe-differential	sanitized
 assets/ok/sroa_forwarded_out_self_splits.mojo	main	exe-differential	sanitized
 assets/ok/static_and_member_struct_origin.mojo	main	exe-differential	sanitized
 assets/ok/static_call_bare_name_defaults.mojo	main	exe-differential	sanitized

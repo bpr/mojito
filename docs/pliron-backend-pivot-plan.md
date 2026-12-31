@@ -1344,7 +1344,7 @@ package's checked syntax.
 | W7.22g | R3791 (landed 2026-12-30) | A constant's children are nested values. Landed as constant attributes, each with its own type, and a verifier that refuses any other child. What was found is below. | No `PayloadValue` holds another. | W7.22f |
 | W7.22h | R3792 (landed 2026-12-31) | A scalar constant is a variant of `PayloadValue`. Landed as folds that take and give typed constants. The classes are W7.22p to W7.22r. What was found is below. | No fold's signature names `PayloadValue`. | W7.22g |
 | W7.22p | R3847 (landed 2026-12-31) | A closed value outside the folds is passed without its type. Landed for the dialects, the VM, the elaborator, both backends, the emitter, and a constraint's operand. The checker is W7.22s. What was found is below. | No signature below the checker names `PayloadValue`. | W7.22h |
-| W7.22s | R3850 | The checker passes a closed value without its type. | No other signature names `PayloadValue`. | W7.22p |
+| W7.22s | R3850 (landed 2026-12-31) | The checker passes a closed value without its type. Landed whole, and a constant keeps its type there. What was found is below. | No other signature names `PayloadValue`. | W7.22p |
 | W7.22q | R3848 | An `index`, `i1`, or `ui8` constant is a variant. | `Index` is gone. | W7.22s |
 | W7.22r | R3849 | A lane constant is one of five variants. | The five are gone. | W7.22q |
 | W7.22i | R3793 | A literal, string, or target constant is a variant. | The variants are gone. | W7.22r |
@@ -3211,6 +3211,20 @@ package's checked syntax.
   - `run` over 600 fixtures and `own` over 1,584 that are refused print what they did.
     `emit-mir` over 200 differs only in an operand's spelling.
   - The artifact is version 28.0 and the package format is 410.
+- What R3850 (W7.22s) found, on 2026-12-31:
+  - The checker also typed a constant again wherever it read one, by its value alone.
+    It now keeps the type it has, as upstream's `TypedAttr` does.
+  - Three shapes no fixture spelled change with that, each to what the pin does. A
+    `!kgen.scalar<ui8>` constant is no longer a `UInt8` parameter's argument, a widened
+    trait constant is named by its declared type, and a specialization (`tw[4]`) solves
+    the result type of the function type it binds.
+  - `Checker::constant_value_ty` still types a tuple and a list by a rule of its own,
+    since each lists a type per element (R3074). It still looks up a function symbol
+    with no signature (R3073).
+  - A match that took "no value" for an expression now asks `is_constant` first in the
+    checker, which R3848 needs.
+  - `own` over 3,919 fixtures, `run` over 600, and `emit-mir` over 250 print what they
+    did. The formats stay at 28.0 and 410.
 - What R3588 (W8.1) found, on 2026-12-30:
   - No inferred effect is needed. Each loan a call installs is in the
     destination's type already, or it is wrong, so W8.2 deletes the replay and

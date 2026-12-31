@@ -544,7 +544,7 @@ impl Checker<'_> {
         let infix = |op, left, right| operator::infix(self.ctx, op, left, right);
         let read = |index: &PayloadIndex| match index {
             PayloadIndex::Known(index) => {
-                let index = self.constant_argument(PayloadValue::Int(*index)).ok()?;
+                let index = PayloadTyArg::Val(ParamKey::int(self.ctx, *index));
                 self.bound_key(&index).ok()
             }
             PayloadIndex::Expr(index) => Some(*index),

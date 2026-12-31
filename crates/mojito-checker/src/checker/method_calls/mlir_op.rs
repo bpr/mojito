@@ -652,7 +652,7 @@ impl Checker<'_> {
         if !args.is_empty() || !kwargs.is_empty() {
             return Err(invalid("op requires zero operands".to_string()));
         }
-        let value = self.ct_param(PayloadValue::Index(op.value()))?;
+        let value = ParamKey::index(self.ctx, op.value());
         self.record_param_read(span.clone(), value, None);
         Ok(AstType::index(self.ctx))
     }

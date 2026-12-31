@@ -52,7 +52,7 @@ impl Checker<'_> {
                 && (ns == LangItem::DType.linked() || ns == mojito_ast::ast::CONTEXTUAL_SENTINEL)
                 && let Some(dtype) = Dtype::from_name(field)
             {
-                return self.dtype_key(dtype);
+                return Ok(self.dtype_key(dtype));
             }
             if field == "dtype"
                 && let Some(dtype) = self.dtype_constant(object, field)
@@ -129,7 +129,7 @@ impl Checker<'_> {
             && let Some(value) = self.module_values.get(name)
             && let Some(dtype) = dtype_value(self.ctx, value.key())
         {
-            return self.dtype_key(dtype).ok();
+            return Some(self.dtype_key(dtype));
         }
         self.value_parameter_in_scope(name).filter(|value| {
             self.value_type(*value)

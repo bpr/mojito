@@ -1668,6 +1668,7 @@ assets/ok/span_pointer_construction.mojo	-	ineligible	no-scalar-entry-shape
 assets/ok/span_temp_method_argument.mojo	-	ineligible	no-scalar-entry-shape
 assets/ok/span_temp_static_argument.mojo	-	ineligible	no-scalar-entry-shape
 assets/ok/span_view_basics.mojo	-	ineligible	no-scalar-entry-shape
+assets/ok/specialized_function_result_inference.mojo	-	ineligible	no-scalar-entry-shape
 assets/ok/sroa_forwarded_out_self_splits.mojo	-	ineligible	no-scalar-entry-shape
 assets/ok/static_and_member_struct_origin.mojo	-	ineligible	no-scalar-entry-shape
 assets/ok/static_call_bare_name_defaults.mojo	-	ineligible	no-scalar-entry-shape

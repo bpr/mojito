@@ -1447,8 +1447,8 @@ impl Checker<'_> {
             && base == "__mlir_attr"
             && !self.binds(base)
         {
-            let (value, ty) = super::comptime_validation::mlir_attribute_expr(self.ctx, field)?;
-            return self.read_attribute(span, value, ty);
+            let value = super::comptime_validation::mlir_attribute_expr(self.ctx, field)?;
+            return self.read_attribute(span, value, AstType(value.ty(self.ctx)));
         }
         if let Some(dtype) = self.dtype_constant(object, field) {
             self.record_mlir_op(
@@ -1560,7 +1560,7 @@ impl Checker<'_> {
             self.record_mlir_op(
                 span,
                 mojito_checked::checked::MlirOpKind::DtypeConstant {
-                    dtype: self.recorded_dtype(dtype?)?,
+                    dtype: self.recorded_dtype(dtype)?,
                 },
             );
             return Ok(AstType::dtype(self.ctx));
@@ -1768,7 +1768,7 @@ impl Checker<'_> {
         let value = self.compile_dependent_ct_expr(expr)?;
         let (text, operands) = crate::checker::mlir_spelling::mlir_attribute_spelling(args);
         let ty = if operands.is_empty() {
-            super::comptime_validation::mlir_attribute_expr(self.ctx, &text)?.1
+            AstType(super::comptime_validation::mlir_attribute_expr(self.ctx, &text)?.ty(self.ctx))
         } else {
             spellable_type(self.ctx, value.ty(self.ctx))
                 .map(AstType)
@@ -1817,7 +1817,8 @@ impl Checker<'_> {
     /// The `SIMDLength` a SIMD type's width slot holds. `None` when `ty` is no
     /// SIMD type.
     fn simd_length_of(&self, ty: AstType) -> Option<ParamKey> {
-        self.simd_length_parameter(&ty.simd_slots(self.ctx)?.width)
+        let vector = ty.simd_slots(self.ctx)?;
+        Some(self.simd_length_parameter(&vector.width))
     }
 
     /// Whether `field` read through a value of type `ty` is a parameter of
@@ -1863,7 +1864,7 @@ impl Checker<'_> {
                 .member_type_operand(object)
                 .and_then(|ty| self.vector_dtype(ty))
         {
-            return Some(dtype);
+            return Some(Ok(dtype));
         }
         let ExprKind::Identifier(name) = &object.kind else {
             return None;
@@ -1885,7 +1886,7 @@ impl Checker<'_> {
                     object_type: LangItem::DType.name().to_string(),
                     field: field.to_string(),
                 })
-                .and_then(|dtype| self.dtype_key(dtype)),
+                .map(|dtype| self.dtype_key(dtype)),
         )
     }
 
@@ -2012,11 +2013,11 @@ impl Checker<'_> {
     /// The lane dtype a `SIMD` type exposes as `dtype`, `Int`, `UInt`, and
     /// `Float64` included. `None` for any other type: a `Bool` or a literal
     /// type has no `dtype`.
-    pub(super) fn vector_dtype(&self, ty: AstType) -> Option<Result<ParamKey, TypeError>> {
+    pub(super) fn vector_dtype(&self, ty: AstType) -> Option<ParamKey> {
         let vector = ty.simd_slots(self.ctx).filter(|_| ty.is_simd(self.ctx))?;
         match vector.dtype {
             SimdDtypeSlot::Known(dtype) => Some(self.dtype_key(dtype.0)),
-            SimdDtypeSlot::Expr(dtype) => Some(Ok(dtype)),
+            SimdDtypeSlot::Expr(dtype) => Some(dtype),
             SimdDtypeSlot::Address => None,
         }
     }
@@ -2024,7 +2025,7 @@ impl Checker<'_> {
     /// The `DType` value `dtype` as a checked fact holds it.
     fn recorded_dtype(&self, dtype: ParamKey) -> Result<TableParam, TypeError> {
         match dtype_slot(self.ctx, dtype).map_err(param_error)? {
-            SimdDtypeSlot::Known(dtype) => self.dtype_key(dtype.0).map(TableParam::from),
+            SimdDtypeSlot::Known(dtype) => Ok(self.dtype_key(dtype.0).into()),
             SimdDtypeSlot::Address | SimdDtypeSlot::Expr(_) => Ok(dtype.into()),
         }
     }
@@ -2034,7 +2035,7 @@ impl Checker<'_> {
     /// `None` for an index that reads a run-time value or folds to a
     /// symbolic or non-integer value.
     pub(super) fn ct_int_index(&self, index: &Expr) -> Option<mojito_common::literal::IntLiteral> {
-        match self.constant(self.compile_dependent_ct_expr(index).ok()?)? {
+        match (self.compile_dependent_ct_expr(index).ok()?).value(self.ctx)? {
             PayloadValue::IntLiteral(digits) => int_literal(digits).ok(),
             PayloadValue::Int(value) => Some((*value).into()),
             _ => None,

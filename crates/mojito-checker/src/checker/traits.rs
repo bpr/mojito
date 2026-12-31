@@ -28,7 +28,7 @@ use mojito_dialect::kgen::param::generator::{
 };
 use mojito_dialect::kgen::param::proposition::conformance;
 use mojito_dialect::kgen::param::type_value::{as_type, open_type, resolve};
-use mojito_dialect::kgen::param::value::{is_symbolic, nested, type_of};
+use mojito_dialect::kgen::param::value::{is_symbolic, nested};
 use mojito_dialect::kgen::param::{PayloadBinder, order};
 use mojito_dialect::kgen::pog::DeclExtra;
 use mojito_dialect::kgen::types::{
@@ -197,7 +197,7 @@ impl Checker<'_> {
         }
         let reference = self.value_parameter_in_scope(name)?;
         let ty = self.value_type(reference)?.metatype_traits(self.ctx)?;
-        let PayloadValue::Trait(traits) = self.constant(reference)? else {
+        let PayloadValue::Trait(traits) = reference.value(self.ctx)? else {
             return None;
         };
         Some(TraitValue {
@@ -2889,24 +2889,22 @@ impl Checker<'_> {
     /// ([`Self::constant_value_ty`]), or a symbolic value's own, a type pack's
     /// raw list included.
     pub(super) fn param_expr_ty(&self, value: ParamKey, self_ty: AstType) -> Option<AstType> {
-        match self.constant(value) {
-            Some(constant) => self.constant_value_ty(constant, self_ty),
-            None => spellable_type(self.ctx, value.ty(self.ctx))
-                .map(AstType)
-                .or_else(|| self.type_pack_list_ty(value)),
+        if value.is_constant(self.ctx) {
+            return self.constant_value_ty(value, self_ty);
         }
+        spellable_type(self.ctx, value.ty(self.ctx))
+            .map(AstType)
+            .or_else(|| self.type_pack_list_ty(value))
     }
 
-    /// The type of the constant `value`, of a position of the type `self_ty`
-    /// where the constant alone does not say it.
-    pub(super) fn constant_value_ty(
-        &self,
-        value: &PayloadValue,
-        self_ty: AstType,
-    ) -> Option<AstType> {
+    /// The type of the constant `value`, its own but for an aggregate, whose
+    /// type lists a type per element, and a function symbol with no signature,
+    /// which the position's type `self_ty` tells.
+    pub(super) fn constant_value_ty(&self, value: ParamKey, self_ty: AstType) -> Option<AstType> {
         let ctx = self.ctx;
-        let held = |key: &ParamKey, at| self.constant_value_ty(key.value(ctx)?, at);
-        match value {
+        let ty = AstType(value.ty(ctx));
+        let held = |key: &ParamKey, at| self.constant_value_ty(*key, at);
+        match value.value(ctx)? {
             // A closed raw parameter list holds its elements as a tuple.
             PayloadValue::Tuple(values)
                 if let Some(element) =
@@ -2923,9 +2921,8 @@ impl Checker<'_> {
                     .all(|ty| ty.is_equal_canon(ctx, first))
                     .then(|| AstType(ParamListType::get(ctx, first.0).into()))
             }
-            PayloadValue::Trait(traits) => Some(AstType::trait_metatype(ctx, traits.clone())),
-            PayloadValue::Generator { ty, .. } => Some(AstType(*ty)),
-            // A function symbol holds no signature: a bare one has the type
+            PayloadValue::FuncSymbol { .. } if ty.isa::<FuncType>(ctx) => Some(ty),
+            // A symbol typed by no signature: a bare one has the type
             // of the module function or static it names, so a slot's open
             // binders solve from it (`[inc]` or `[S.triple]` at `f: def(var
             // Int) thin -> R` binds `R`), and any other the callable type of
@@ -2936,7 +2933,6 @@ impl Checker<'_> {
                 .flatten()
                 .filter(|ty| ty.isa::<FuncType>(ctx))
                 .or_else(|| self_ty.callable(ctx).map(|_| self_ty)),
-            PayloadValue::Struct { name, .. } => Some(AstType(application(ctx, name, Vec::new()))),
             PayloadValue::Tuple(values) => values
                 .iter()
                 .map(|value| held(value, self_ty).map(|ty| ty.0))
@@ -2970,7 +2966,7 @@ impl Checker<'_> {
             | PayloadValue::Type(_)
             | PayloadValue::RemovedArg => None,
             // Any other says its type itself.
-            _ => type_of(ctx, value).ok().map(AstType),
+            _ => Some(ty),
         }
     }
 

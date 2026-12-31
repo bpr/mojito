@@ -1022,12 +1022,12 @@ impl Checker<'_> {
             return Ok(());
         }
         let lanes = match width {
-            SimdWidthSlot::Known(width) => self.ct_param(PayloadValue::Int(*width))?,
+            SimdWidthSlot::Known(width) => ParamKey::int(self.ctx, *width),
             SimdWidthSlot::Expr(length) => {
                 list::lane_count(self.ctx, *length).map_err(param_error)?
             }
         };
-        let one = self.ct_param(PayloadValue::Int(1))?;
+        let one = ParamKey::int(self.ctx, 1);
         let value = operator::infix(self.ctx, InfixOp::Eq, lanes, one).map_err(param_error)?;
         self.record_instance_constraint(span, value, message);
         Ok(())

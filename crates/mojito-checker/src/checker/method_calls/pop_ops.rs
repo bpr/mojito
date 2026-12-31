@@ -324,7 +324,7 @@ impl Checker<'_> {
             .into_iter()
             .filter(|excluded| !lanes.admits(*excluded))
             .map(|excluded| {
-                let excluded = self.dtype_key(excluded)?;
+                let excluded = self.dtype_key(excluded);
                 infix(self.ctx, InfixOp::Ne, dtype, excluded).map_err(param_error)
             })
             .reduce(|left, right| infix(self.ctx, InfixOp::And, left?, right?).map_err(param_error))
@@ -377,7 +377,7 @@ impl Checker<'_> {
         if !self.is_value_of::<DeferredType>(built) {
             return Err(rejected());
         }
-        match self.constant(built) {
+        match built.value(self.ctx) {
             Some(PayloadValue::MlirAttr(attribute)) if !is_fastmath_attribute(attribute) => {
                 Err(invalid(format!(
                     "Invalid attribute `fastmathFlags` in property conversion: {attribute}"

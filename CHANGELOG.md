@@ -14,6 +14,19 @@ to evolve under the `0.x` compatibility rules.
   (R3287). No behavior changes yet. The three slices R751 asked for are R3593
   to R3595.
 
+- The checker keeps the type of a closed compile-time value (R3850), as upstream
+  passes a `TypedAttr`, where it handed over a bare value and typed it again. Three
+  shapes change, each to what the pin does:
+  - A constant of a KGEN storage type (`` `#kgen.simd<5> : !kgen.scalar<ui8>` ``) is
+    rejected as the argument of a `UInt8`, `Int`, or `Bool` parameter, which it is not.
+  - A specialized function (`tw[4]`) solves the result type of the function type it
+    binds (`f: def(Int) thin -> R`), where the call was rejected.
+  - A trait constant with a wider declared type (`comptime Q: type_of(Movable) =
+    Copyable`) is named by that type in a message.
+
+  In the library, `ParamKey` gains the constructors `int_literal`, `float_literal`,
+  `string_literal`, `kgen_string`, and `none`. Neither format changes.
+
 - A closed compile-time value travels as its typed constant outside the folds too
   (R3847), as upstream passes a `TypedAttr`. No program changes. In the library,
   `Const::Value`, `PayloadOperand::Value`, `Constant::{of_value, closed}`,

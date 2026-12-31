@@ -271,6 +271,40 @@ impl ParamKey {
         constant(ctx, named_types::bool(ctx), PayloadValue::Bool(value))
     }
 
+    /// The unmaterialized integer literal whose decimal digits are `digits`,
+    /// of the `IntLiteral` it alone types.
+    pub fn int_literal(ctx: &Context, digits: impl fmt::Display) -> Self {
+        let digits = digits.to_string();
+        let ty = named_types::int_literal_of(ctx, digits.clone());
+        constant(ctx, ty, PayloadValue::IntLiteral(digits))
+    }
+
+    /// The unmaterialized float literal whose exact text is `text`, of the
+    /// `FloatLiteral` it alone types.
+    pub fn float_literal(ctx: &Context, text: impl fmt::Display) -> Self {
+        let text = text.to_string();
+        let ty = named_types::float_literal_of(ctx, text.clone());
+        constant(ctx, ty, PayloadValue::FloatLiteral(text))
+    }
+
+    /// The string literal `text`, of the `StringLiteral` it alone types.
+    pub fn string_literal(ctx: &Context, text: impl Into<String>) -> Self {
+        let text = text.into();
+        let ty = named_types::string_literal_of(ctx, text.clone());
+        constant(ctx, ty, PayloadValue::Str(text))
+    }
+
+    /// The KGEN string `text`, upstream's `#kgen.string`.
+    pub fn kgen_string(ctx: &Context, text: impl Into<String>) -> Self {
+        let value = PayloadValue::KgenString(text.into());
+        constant(ctx, StringType::get(ctx).into(), value)
+    }
+
+    /// Upstream's `#kgen.none`.
+    pub fn none(ctx: &Context) -> Self {
+        constant(ctx, NoneType::get(ctx).into(), PayloadValue::None)
+    }
+
     /// The vector of `lanes` of `dtype`.
     pub fn vector(ctx: &Context, dtype: Dtype, lanes: &[CtLane]) -> Self {
         let ty = simd(ctx, dtype, lanes.len() as i64);

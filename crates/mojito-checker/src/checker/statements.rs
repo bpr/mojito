@@ -594,7 +594,9 @@ impl Checker<'_> {
         // `fold_module_constant` folded at the annotation.
         let vector = ty
             .as_ref()
-            .filter(|_| matches!(self.module_value(name), Some(PayloadValue::Simd { .. })))
+            .filter(|_| {
+                (self.module_value(name)).is_some_and(|value| value.as_vector(self.ctx).is_some())
+            })
             .and_then(|annotation| self.emit_expr_type(annotation).ok());
         // An annotation converting the value through its struct's
         // `@implicit` constructor binds the conversion's application
@@ -633,12 +635,12 @@ impl Checker<'_> {
             self.comptime_literals.insert(name.clone(), value.clone());
             self.infer(value).ok()
         } else if let Ok(folded) = self.fold_ct_expr(value)
-            && let Some(constant) = self.constant(folded)
+            && folded.is_constant(self.ctx)
         {
             if super::constraints::is_module_constant_attribute(self.ctx, folded) {
                 self.module_values.insert(name.clone(), folded.into());
                 self.infer(value).ok()
-            } else if matches!(constant, PayloadValue::Generator { .. }) {
+            } else if matches!(folded.value(self.ctx), Some(PayloadValue::Generator { .. })) {
                 // A generator (`comptime g = Twice`) has no runtime form.
                 self.module_values.insert(name.clone(), folded.into());
                 None
@@ -1169,7 +1171,7 @@ impl Checker<'_> {
                 })?;
                 element.instantiated_args = self.declared_call_arguments(
                     &accessor.declared,
-                    &[self.constant_argument(PayloadValue::Int(index))?],
+                    &[PayloadTyArg::Val(ParamKey::int(self.ctx, index))],
                     &HashMap::new(),
                     receiver.as_ref(),
                 );
@@ -3655,7 +3657,7 @@ impl Checker<'_> {
             return self.program_constants.own(name).cloned();
         }
         let built = self.compile_dependent_ct_expr(value).ok()?;
-        match self.constant(built)? {
+        match built.value(self.ctx)? {
             PayloadValue::IntLiteral(literal) => int_literal(literal).ok(),
             _ => None,
         }

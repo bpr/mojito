@@ -812,7 +812,7 @@ impl Checker<'_> {
     ) -> Result<ParamKey, TypeError> {
         let ctx = self.ctx;
         let (Some(PayloadValue::Generator { ty, body }), Some(expected)) =
-            (self.constant(generator), expected.value_generator(ctx))
+            (generator.value(ctx), expected.value_generator(ctx))
         else {
             return Ok(generator);
         };
@@ -2696,7 +2696,7 @@ impl Checker<'_> {
             .ok_or_else(|| TypeError::UnknownType(struct_name.to_string()))?;
         let value = info.associated.get(name).ok_or_else(absent)?;
         let Some(PayloadValue::Tuple(values) | PayloadValue::List(values)) =
-            self.constant(value.key())
+            value.key().value(self.ctx)
         else {
             return Err(absent());
         };
@@ -3361,9 +3361,7 @@ impl Checker<'_> {
                         }
                         None => match self.fold_ct_expr(expr) {
                             Ok(value) if constructed => {
-                                match (self.constant(value))
-                                    .and_then(|closed| self.aggregate_application(closed, slot))
-                                {
+                                match self.aggregate_application(value, slot) {
                                     Some(aggregate) => {
                                         return Ok(
                                             self.applied_display_argument(applied(aggregate)?)
@@ -3460,10 +3458,10 @@ impl Checker<'_> {
                     ) {
                         let lanes = lanes?;
                         let lanes = self.constant_int(lanes).map_or_else(
-                            || Ok(self.value_argument(lanes)),
-                            |lanes| self.constant_argument(PayloadValue::Int(lanes)),
+                            || self.value_argument(lanes),
+                            |lanes| PayloadTyArg::Val(ParamKey::int(self.ctx, lanes)),
                         );
-                        return lanes.map(BoundArgument::attribute);
+                        return Ok(BoundArgument::attribute(lanes));
                     } else if !self.converts_by_origins(actual, slot)
                         // The origins a call binds from a compile-time
                         // argument are its checked type's
@@ -3504,7 +3502,7 @@ impl Checker<'_> {
                     self.record_literal_materializations(expr, actual, slot)?;
                     // A type list (`Ts.values`), a closed raw list of
                     // values, or a KGEN string has no run-time form.
-                    let closed_value_list = matches!(self.constant(value), Some(PayloadValue::Tuple(elements))
+                    let closed_value_list = matches!(value.value(self.ctx), Some(PayloadValue::Tuple(elements))
                         if !elements.iter().any(|element| matches!(element.value(self.ctx), Some(PayloadValue::Type(_)))));
                     let attribute = argument.is_compile_time_only(self.ctx)
                         || (closed_value_list && listed.is_some());
@@ -3517,9 +3515,7 @@ impl Checker<'_> {
                     if value.is_constant(self.ctx)
                         && let Some(value) = materialized(self.ctx, value, slot.0)
                     {
-                        return self
-                            .ct_constant(value)
-                            .map(|value| bound(PayloadTyArg::value(self.ctx, value)));
+                        return Ok(bound(PayloadTyArg::value(self.ctx, value)));
                     }
                     // A literal at a vector whose dtype is still symbolic
                     // (`Scalar[dtype]`) is its declared literal initializer's
@@ -4433,7 +4429,7 @@ impl Checker<'_> {
                     Err(mismatch(self.spelled_type(ty)))
                 }
             }
-            found => Err(mismatch(match (self.constant(value), found) {
+            found => Err(mismatch(match (value.value(self.ctx), found) {
                 (Some(PayloadValue::IntLiteral(literal)), _) => {
                     format!("{}[{literal}]", ScalarKind::IntLiteral.name())
                 }
@@ -4850,14 +4846,18 @@ impl Checker<'_> {
         let value = self.slot_value(arg)?;
         let attribute = bracket_attribute(self.ctx, arg, &self.value_argument(value));
         let unfit = || TypeError::BadSimdWidth(self.printer().source(value).to_string());
-        let length = match self.constant(value) {
-            None if (self.value_type(value)).is_some_and(|ty| ty.is_simd_length(self.ctx)) => value,
-            None if self.is_integer_value(value) => {
-                self.simd_length_of_lanes(value).ok_or_else(unfit)?
-            }
-            None => return Err(unfit()),
+        let length = match value.value(self.ctx) {
             Some(PayloadValue::Struct { .. }) => value,
-            Some(_) => {
+            _ if !value.is_constant(self.ctx) => {
+                if (self.value_type(value)).is_some_and(|ty| ty.is_simd_length(self.ctx)) {
+                    value
+                } else if self.is_integer_value(value) {
+                    self.simd_length_of_lanes(value).ok_or_else(unfit)?
+                } else {
+                    return Err(unfit());
+                }
+            }
+            _ => {
                 let width = (value.as_integer(self.ctx))
                     .and_then(|width| width.to_i64())
                     .ok_or_else(unfit)?;
@@ -4870,10 +4870,10 @@ impl Checker<'_> {
 
     /// The `SIMDLength` parameter a width slot holds: its length, or the
     /// closed `SIMDLength(k)` of a known count.
-    pub(super) fn simd_length_parameter(&self, width: &SimdWidthSlot) -> Option<ParamKey> {
+    pub(super) fn simd_length_parameter(&self, width: &SimdWidthSlot) -> ParamKey {
         match width {
-            SimdWidthSlot::Expr(length) => Some(*length),
-            SimdWidthSlot::Known(count) => self.ct_constant(length_constant(self.ctx, *count)).ok(),
+            SimdWidthSlot::Expr(length) => *length,
+            SimdWidthSlot::Known(count) => length_constant(self.ctx, *count),
         }
     }
 

@@ -335,16 +335,16 @@ impl Checker<'_> {
         volatile: ParamKey,
     ) -> Result<(), TypeError> {
         let message = format!("a volatile '{name}' is outside the subset");
-        match self.constant(volatile) {
-            Some(PayloadValue::Bool(false)) => Ok(()),
-            Some(_) => Err(TypeError::Unsupported(message)),
-            None => {
-                let absent = self.ct_param(PayloadValue::Bool(false))?;
-                let value = infix(self.ctx, InfixOp::Eq, volatile, absent).map_err(param_error)?;
-                self.record_instance_constraint(span, value, &message);
-                Ok(())
-            }
+        if volatile.is_constant(self.ctx) {
+            return match volatile.as_bool(self.ctx) {
+                Some(false) => Ok(()),
+                _ => Err(TypeError::Unsupported(message)),
+            };
         }
+        let absent = ParamKey::boolean(self.ctx, false);
+        let value = infix(self.ctx, InfixOp::Eq, volatile, absent).map_err(param_error)?;
+        self.record_instance_constraint(span, value, &message);
+        Ok(())
     }
 }
 

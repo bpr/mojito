@@ -1252,7 +1252,7 @@ impl Checker<'_> {
             ExprKind::ListLit(elems) => {
                 let element = self.infer_list_elem(elems)?;
                 self.check_callable_display_element(element)?;
-                let length = self.constant_argument(PayloadValue::Int(elems.len() as i64))?;
+                let length = PayloadTyArg::Val(ParamKey::int(self.ctx, elems.len() as i64));
                 let instance = self.applied(
                     LangItem::Array.linked(),
                     vec![PayloadTyArg::Ty(element.0), length],

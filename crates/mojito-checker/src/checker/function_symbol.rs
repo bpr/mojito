@@ -1,7 +1,9 @@
 //! A function read as a compile-time value.
 
+use mojito_dialect::kgen::param::ParamKey;
 use mojito_dialect::kgen::param::order::same_argument;
-use mojito_dialect::kgen::param::value::PayloadValue;
+use mojito_dialect::kgen::param::value::{PayloadValue, constant};
+use mojito_dialect::mojito::InferType;
 use mojito_dialect::types::PayloadTyArg;
 use pliron::context::Context;
 
@@ -23,9 +25,9 @@ impl FunctionSymbol {
         }
     }
 
-    /// The function the constant `value` is the symbol of.
-    pub(super) fn of_value(value: &PayloadValue) -> Option<Self> {
-        match value {
+    /// The function `value` is the symbol of. `None` for any other value.
+    pub(super) fn of_constant(ctx: &Context, value: ParamKey) -> Option<Self> {
+        match value.value(ctx)? {
             PayloadValue::FuncSymbol { symbol, arguments } => Some(Self {
                 symbol: symbol.clone(),
                 arguments: arguments.clone(),
@@ -34,12 +36,13 @@ impl FunctionSymbol {
         }
     }
 
-    /// This symbol as a constant.
-    pub(super) fn into_value(self) -> PayloadValue {
-        PayloadValue::FuncSymbol {
+    /// This symbol as a constant, which types it by no signature.
+    pub(super) fn constant(self, ctx: &Context) -> ParamKey {
+        let value = PayloadValue::FuncSymbol {
             symbol: self.symbol,
             arguments: self.arguments,
-        }
+        };
+        constant(ctx, InferType::get(ctx).into(), value)
     }
 
     /// Whether this names the function itself, at no argument.

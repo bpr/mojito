@@ -341,10 +341,11 @@ row and a package's as a `TableParam`. The builder asks the check's declarations
 of a query as it builds it (`Checker::get_and_fold`, upstream's `getAndFold`).
 The compile-time call of a callable is a key as well
 (`Checker::callable_application`), and so are a reflection and an op's
-attributes. A closed value is such a key too, a constant one
-(`Checker::constant` reads its value, `Checker::ct_param` makes the key), so a module
-constant, a default, and an `__mlir_attr` are never a `PayloadValue` in the
-check. A fact holds the same key.
+attributes. A closed value is such a key too, a constant one, which keeps the
+type it was made with, as upstream's `TypedAttr` does. A module constant, a
+default, and an `__mlir_attr` are never a `PayloadValue` in the check, which
+matches on `ParamKey::value` only where a constant's kind decides. A fact holds
+the same key.
 
 A `where` clause's solver (`checker/constraints.rs`) and overload ranking
 (`checker/overload_support.rs`) ask what a type is of its handle as well, and

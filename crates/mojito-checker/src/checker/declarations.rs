@@ -1803,7 +1803,7 @@ impl Checker<'_> {
         {
             let condition = self.compile_dependent_ct_expr(cond)?;
             // A constant tests as its `Bool`, as any condition does.
-            let truth = self.constant(condition).and_then(ct_truth);
+            let truth = ct_truth(self.ctx, condition);
             let condition = truth.map_or(condition, |truth| {
                 bool_constant(self.ctx, BoolDomain::Bool, truth)
             });
@@ -5616,7 +5616,6 @@ impl Checker<'_> {
                     return None;
                 };
                 let value = (ParameterEvaluator::new().evaluated_param(self.ctx, *default)).ok()?;
-                let value = value.value(self.ctx)?;
                 self.constant_value_ty(value, ty)
             }) else {
                 continue;
@@ -6510,7 +6509,7 @@ impl Checker<'_> {
                             .then(|| argument.clone())
                     })
                     .collect();
-                let count = self.constant_argument(PayloadValue::Int(count as i64))?;
+                let count = PayloadTyArg::Val(ParamKey::int(self.ctx, count as i64));
                 let counted: Vec<PayloadTyArg> = mask
                     .iter()
                     .map(|slot| match slot {

@@ -13,6 +13,7 @@ use pliron::printable::Printable;
 use pliron::utils::table::FxHasher;
 
 use mojito_ast::lang_items::LangItem;
+use mojito_common::literal::{FloatLiteral, IntLiteral};
 
 use super::error::ParamError;
 use super::*;
@@ -435,6 +436,35 @@ fn a_dtype_and_a_length_read_back() {
     for lanes in [1, 8] {
         let built = domain::length_constant(ctx, lanes);
         assert_eq!(domain::length_value(ctx, built), Some(lanes));
+    }
+}
+
+/// A literal's, a string's, and `None`'s constructor give the type the value
+/// has alone.
+#[test]
+fn a_literal_types_itself() {
+    let ctx = &registered_context();
+    let text = || "text".to_string();
+    for (built, value) in [
+        (
+            ParamKey::int_literal(ctx, IntLiteral::from(-7)),
+            PayloadValue::IntLiteral("-7".to_string()),
+        ),
+        (
+            ParamKey::float_literal(ctx, FloatLiteral::from(2.5)),
+            PayloadValue::FloatLiteral("5/2".to_string()),
+        ),
+        (
+            ParamKey::string_literal(ctx, text()),
+            PayloadValue::Str(text()),
+        ),
+        (
+            ParamKey::kgen_string(ctx, text()),
+            PayloadValue::KgenString(text()),
+        ),
+        (ParamKey::none(ctx), PayloadValue::None),
+    ] {
+        assert_eq!(Ok(built), value::nested(ctx, value));
     }
 }
 

@@ -30,7 +30,7 @@ landing, filing, or moving an entry edits that entry alone. The **Model:**
 bullet is an estimate, not a sort key. An entry marked *(standing)* is
 guidance kept in view, never scheduled.
 
-Next free ID: **R3851**.
+Next free ID: **R3852**.
 
 ## Ordered Work
 
@@ -1494,29 +1494,6 @@ has an attribute class for each. The track takes the kinds a family at a time.
 - An entry that adds or removes a class raises the artifact's and the package's
   version, since both spell each class by its name.
 
-- [ ] **R3850 The checker passes a closed value without its type**
-
-  Slice W7.22s of `docs/pliron-backend-pivot-plan.md`, and slice 6 of
-  `R3847-a-closed-value-outside-the-folds-plan.md`. Everything below the checker
-  hands over a `ParamKey` since R3847 (2026-12-31). The checker's own functions
-  still hand each other a `PayloadValue`, which has no type.
-  - Probe: `Checker::constant`, whose 44 or so callers match on the value.
-  - Probe: `ct_param` and `constant_argument`, which type a bare value by itself. A
-    caller with a key keeps its key, and one with a literal makes it with
-    `value::nested`.
-  - Probe: `ModuleConstant::Value`, `module_value`, `module_comptime`, and
-    `ListedDefault::Declared`.
-  - Probe: `mlir_attribute` and its readers (`typed_mlir_attribute`,
-    `index_array_attribute`, `dtype_attribute`), which give a value beside its type.
-  - Probe: `FunctionSymbol::{of_value, into_value}`, `lit_struct_field`,
-    `frozen_enum_case`, `aggregate_type`, `builtin_application_value`,
-    `constant_value_ty`, and `ct_truth`.
-  - Done when `PayloadValue` is named in a signature or a field only by
-    `kgen/param/value.rs`, the constant node, its encoding, and what handles the
-    variants of R3793 to R3795, and no program's output changes.
-  - Depends on nothing.
-  - Model: Opus, Planned.
-
 - [ ] **R3848 An `index`, `i1`, or `ui8` constant is a variant of
   `PayloadValue`**
 
@@ -1530,8 +1507,8 @@ has an attribute class for each. The track takes the kinds a family at a time.
     `transforms/sroa.rs`.
   - Probe: `ParamKey::value` answers `None` for such a constant, so a `match` that
     takes `None` for an expression is wrong without failing to compile. Search
-    `match .*\.value\(.*ctx\)`, `let Some\(.*\.value\(.*ctx\) else`, and the
-    checker's `match self.constant(`. About 70 places match.
+    `match .*\.value\(.*ctx\)` and `let Some\(.*\.value\(.*ctx\) else`, the
+    checker's among them. About 70 places match.
   - Probe: Pliron's builtin dialect has no code for the attribute in a package
     (`kgen/bytecode.rs`).
   - `is_folded` keeps refusing a lone `index` (R3716).
@@ -8022,6 +7999,22 @@ Within the track, an entry Mojito runs to a wrong result, or accepts where the p
   - Found while landing R452 (2026-11-12).
   - Depends on R2768 (a symbolic symbol becomes a parameter-expression
     argument).
+  - Model: Opus, Not Planned.
+
+- [ ] **R3851 A local `comptime` bound to a module constant that is a
+  function cannot be called at run time**
+
+  With `comptime h = sq` at module scope, `comptime l = h` and `l(5)` in
+  `main` stop with "call.undeclared is not emitted yet", where the pin
+  prints `25`.
+  - Probe: the same through a specialization, `comptime g = tw[4]` at module
+    scope and `comptime m = g` in `main`.
+  - Probe: the same through a selection, `comptime c = h if True else g`.
+  - `comptime l = sq` in `main` works, and so does a call of `h` itself.
+  - Lever: `Checker::folded_function_callee` (`checker/constraints.rs`) names
+    the function a call through a constant calls.
+  - Found while planning R3850 (2026-12-31).
+  - Depends on nothing.
   - Model: Opus, Not Planned.
 
 - [ ] **R2153 A struct's `comptime` member holding a function is no value

@@ -1304,7 +1304,7 @@ impl Checker<'_> {
                     self.folded_leading_statement(statement, level)?;
                 }
             }
-            return self.ct_param(PayloadValue::None).ok();
+            return Some(ParamKey::none(self.ctx));
         }
         let (last, leading) = body.split_last()?;
         for statement in leading {
