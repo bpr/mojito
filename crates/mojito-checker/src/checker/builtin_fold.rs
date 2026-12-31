@@ -616,7 +616,7 @@ impl Checker<'_> {
         declaration: &ApplicableDeclaration<'_>,
     ) -> Result<bool, TypeError> {
         let folded = self.with_demands(driver, None, |checker| {
-            Ok(checker.probe_mut(|checker| checker.folded_builtin_body(declaration)))
+            Ok(checker.query_mut(|checker| checker.folded_builtin_body(declaration)))
         })?;
         let unfolded = self.unfolded_builtin_symbols();
         let Some(body) = folded.filter(|body| !applies_any(self.ctx, body, &unfolded)) else {

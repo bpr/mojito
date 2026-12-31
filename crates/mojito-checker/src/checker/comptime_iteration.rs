@@ -174,7 +174,7 @@ impl Checker<'_> {
             )));
         }
         let element_ty = self
-            .probe(|| {
+            .query(|| {
                 let iterator = self.synthetic_store_value(source, iterator);
                 [
                     LangItem::ParamforHasNext,

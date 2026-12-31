@@ -361,16 +361,14 @@ impl Checker<'_> {
             call.args,
             call.kwargs,
         ) {
-            Ok((ret, score, error, simd_erasures, ..)) => {
+            Ok((_, score, _, simd_erasures, ..)) => {
                 let Some(target) = callable_lowered_name(self.ctx, call.name, candidate) else {
                     return CandidateOutcome::Rejected;
                 };
                 CandidateOutcome::Match(CallableOverloadMatch {
-                    ret,
                     score,
                     target,
                     index,
-                    error,
                     owned: owned_parameters(&shape.operands),
                     owned_arguments: owned_arguments(
                         |argument| self.reads_through_reference(argument),
@@ -1004,42 +1002,40 @@ impl Checker<'_> {
                     &origin_signatures,
                 );
                 match select_callable_overload(matches) {
-                    Ok((ret, target, selected_index, error)) => {
+                    Ok((target, selected_index)) => {
                         reject_unavailable(origin_signatures.get(selected_index))?;
                         self.record_at(span.clone()).overload_target = Some(target.clone());
                         self.settle_passing(&span);
-                        if let Some(&selected) = candidates.get(selected_index) {
-                            let (.., attributes, prepared) = self.infer_callable_ty(
-                                &span,
-                                name,
-                                selected,
-                                (param_args, origin_signatures.get(selected_index)),
-                                args,
-                                kwargs,
-                            )?;
-                            self.record_declared_attributes(span.clone(), &attributes);
-                            if let Some(mut contract) =
-                                self.bound_direct_calls.borrow_mut().remove(&span)
-                            {
-                                contract.target.clone_from(&target);
-                                self.record_direct_call_contract(&span, param_args, contract);
-                            }
-                            self.record_call_environment_effects(
-                                span.clone(),
-                                prepared,
-                                param_args,
-                                &attributes.source_order(),
-                                args,
-                                kwargs,
-                            )?;
-                            self.record_free_call_result_origins(
-                                &span,
-                                prepared,
-                                origin_signatures.get(selected_index),
-                                args,
-                                kwargs,
-                            );
+                        let (ret, _, error, _, attributes, prepared) = self.infer_callable_ty(
+                            &span,
+                            name,
+                            candidates[selected_index],
+                            (param_args, origin_signatures.get(selected_index)),
+                            args,
+                            kwargs,
+                        )?;
+                        self.record_declared_attributes(span.clone(), &attributes);
+                        if let Some(mut contract) =
+                            self.bound_direct_calls.borrow_mut().remove(&span)
+                        {
+                            contract.target.clone_from(&target);
+                            self.record_direct_call_contract(&span, param_args, contract);
                         }
+                        self.record_call_environment_effects(
+                            span.clone(),
+                            prepared,
+                            param_args,
+                            &attributes.source_order(),
+                            args,
+                            kwargs,
+                        )?;
+                        self.record_free_call_result_origins(
+                            &span,
+                            prepared,
+                            origin_signatures.get(selected_index),
+                            args,
+                            kwargs,
+                        );
                         if let Some(error) = error.filter(|ty| !self.is_never(*ty)) {
                             self.require_call_error(
                                 span.clone(),
@@ -2559,7 +2555,7 @@ impl Checker<'_> {
         if !names_declared_binder(self.ctx, expected, params) {
             return None;
         }
-        self.probe(|| {
+        self.query(|| {
             let found = self.infer_in_context(default, expected, true).ok()?;
             if self.converts_by_origins(found, expected)
                 || self
@@ -3134,7 +3130,7 @@ impl Checker<'_> {
         let view = target.non_pointer_struct(self.ctx)?;
         let params = &self.structs.get(view.symbol.as_str())?.params;
         let selected = self
-            .probe(|| self.source_conversion_constructor((actual, Some(argument)), target))
+            .query(|| self.source_conversion_constructor((actual, Some(argument)), target))
             .ok()??;
         let constructed = selected.constructed;
         let Some(id) = selected.borrowed_origin else {
@@ -3148,7 +3144,7 @@ impl Checker<'_> {
                 })
                 .then_some(constructed);
         };
-        let (origin, lent) = self.probe(|| self.reference_argument(argument))?;
+        let (origin, lent) = self.query(|| self.reference_argument(argument))?;
         // The instance unifies with `target`: one fixing the borrowed
         // origin's `mut=` slot at `True` (`Span[Byte, o]` over `o:
         // MutOrigin`) meets no place lending less than a mutable reference.

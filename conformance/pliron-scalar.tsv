@@ -348,6 +348,7 @@ assets/ok/comptime_module_alias_constructs_later_struct.mojo	-	ineligible	no-sca
 assets/ok/comptime_module_constant_parameter_values.mojo	-	ineligible	no-scalar-entry-shape
 assets/ok/comptime_module_display_parameter_argument.mojo	-	ineligible	no-scalar-entry-shape
 assets/ok/comptime_module_sized_scalar_constant.mojo	-	ineligible	no-scalar-entry-shape
+assets/ok/comptime_overload_losers_leave_nothing.mojo	-	ineligible	no-scalar-entry-shape
 assets/ok/comptime_parameter_sibling_mut_binder.mojo	-	ineligible	no-scalar-entry-shape
 assets/ok/comptime_pow_applies_dunder.mojo	-	ineligible	no-scalar-entry-shape
 assets/ok/comptime_scalar_constant_method_call.mojo	-	ineligible	no-scalar-entry-shape

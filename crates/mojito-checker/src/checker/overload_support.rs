@@ -197,13 +197,11 @@ pub(super) enum OverloadSelect {
 
 /// One call-compatible member of a free-function overload set.
 pub(super) struct CallableOverloadMatch {
-    pub(super) ret: AstType,
     pub(super) score: usize,
     pub(super) target: String,
     /// The candidate's index in its overload set. Two templates may share a
     /// lowered symbol, so the symbol alone does not name the selection.
     pub(super) index: usize,
-    pub(super) error: Option<AstType>,
     /// [`owned_parameters`] of the candidate.
     pub(super) owned: Vec<bool>,
     /// [`owned_arguments`] of the call against the candidate.
@@ -879,9 +877,11 @@ impl Checker<'_> {
     }
 }
 
+/// The lowered name and position of the free-function candidate the call
+/// selects among those that take it.
 pub(super) fn select_callable_overload(
     matches: Vec<CallableOverloadMatch>,
-) -> Result<(AstType, String, usize, Option<AstType>), OverloadSelect> {
+) -> Result<(String, usize), OverloadSelect> {
     let best = matches
         .iter()
         .map(|candidate| candidate.score)
@@ -943,14 +943,8 @@ pub(super) fn select_callable_overload(
         };
         best_matches.swap(0, *index);
     }
-    let CallableOverloadMatch {
-        ret,
-        target,
-        index,
-        error,
-        ..
-    } = best_matches.swap_remove(0);
-    Ok((ret, target, index, error))
+    let CallableOverloadMatch { target, index, .. } = best_matches.swap_remove(0);
+    Ok((target, index))
 }
 
 /// Whether each regular parameter of a callee is owned (`var`).

@@ -32,7 +32,7 @@ use function_symbol::FunctionSymbol;
 use generics::*;
 use mojito_ast::lang_items::LangItem;
 use mojito_checked::ast_type::{AstType, SignatureTypes, TableClauses, TableParam, TableParams};
-use mojito_checked::fact_store::{FactMap, FactSet};
+use mojito_checked::fact_store::{FactLog, FactMap, FactSet};
 use mojito_dialect::call_contract::inflated_callee;
 use mojito_dialect::conformance::COMPILER_TRAITS;
 use mojito_dialect::declaration::ResultConvention;
@@ -459,7 +459,7 @@ pub struct Checker<'c> {
     param_scopes: RefCell<ParamScopes>,
     /// The dependent pack element each bounded view of one stands for, by the
     /// view's parameter name (see `opaque_element`).
-    pack_element_views: RefCell<HashMap<String, AstType>>,
+    pack_element_views: RefCell<FactMap<String, AstType>>,
     /// The enclosing struct's parameters while checking its fields and methods,
     /// so `Self.T` resolves to a type parameter and `Self.n` to a value parameter.
     /// Saved/restored around a (possibly nested) struct definition.
@@ -572,7 +572,7 @@ pub struct Checker<'c> {
     /// The parameter value each run-time call of an asserting builtin
     /// callable folds to, by the call's span, or `None` for one that stays
     /// a call ([`Checker::record_folded_builtin_call`]).
-    folded_builtin_calls: RefCell<HashMap<SourceSpan, Option<ParamKey>>>,
+    folded_builtin_calls: RefCell<FactMap<SourceSpan, Option<ParamKey>>>,
     /// The module's builtin callables whose bodies have not folded, which
     /// a call applying one demands while builtin bodies fold.
     builtin_folds: builtin_fold::BuiltinFolds,
@@ -581,7 +581,7 @@ pub struct Checker<'c> {
     /// constant applying it denotes ([`Self::applied_constant_expr`]).
     module_def_results: declaration_table::DeclarationTable<'c, Expr>,
     /// The expressions lifted so far, each with the application it denotes.
-    lifted_applications: RefCell<Vec<comptime_validation::LiftedApplication>>,
+    lifted_applications: RefCell<FactLog<comptime_validation::LiftedApplication>>,
     /// The hidden slot each temporary materialized as, by its source span,
     /// kept across probes ([`Self::temporary_owner`]).
     temporary_owners: RefCell<HashMap<SourceSpan, OwnerId>>,
@@ -591,7 +591,7 @@ pub struct Checker<'c> {
     lifting_owner: Option<String>,
     /// The index of the next function the check lifts, per owning
     /// declaration.
-    lifted_counts: RefCell<HashMap<String, usize>>,
+    lifted_counts: RefCell<FactMap<String, usize>>,
     /// The symbol each overloaded module `def` and struct method lowers
     /// to, spelled once from its typed signature by the key a call to it
     /// spells.
@@ -599,11 +599,11 @@ pub struct Checker<'c> {
     /// The element type `paramfor_next_value` gives over each iterator type
     /// a `comptime for` stepped. The key is the handle itself, so two
     /// spellings of one type are each typed once.
-    comptime_iterator_elements: RefCell<HashMap<TypeHandle, AstType>>,
+    comptime_iterator_elements: RefCell<FactMap<TypeHandle, AstType>>,
     /// The sequence of each local display binding, by its owning
     /// declaration and identity, so that a binding checked again denotes
     /// the function it was first given.
-    lifted_displays: RefCell<HashMap<(String, OwnerId), ParamKey>>,
+    lifted_displays: RefCell<FactMap<(String, OwnerId), ParamKey>>,
     /// The application each lifted expression of the executable check
     /// denotes, by the expression, until its body's check ends and records
     /// it on the expression's node ([`Self::settle_lifted_applications`]):
@@ -635,7 +635,7 @@ pub struct Checker<'c> {
     nested_symbols: HashMap<OwnerId, FunctionSymbol>,
     /// The functions read as values so far whose defaults their types name
     /// ([`Self::shared_defaults`]).
-    declared_defaults: RefCell<Vec<comptime_validation::DeclaredDefaults>>,
+    declared_defaults: RefCell<FactLog<comptime_validation::DeclaredDefaults>>,
     /// The loop and comprehension binders that bind the yielded element by
     /// reference (a target not declared `var` over a `ref` `__next__`
     /// result, or one declared `ref`), as upstream, so each is no tracked
@@ -857,7 +857,7 @@ pub struct Checker<'c> {
     /// initializer list or a `type_of` call constructs, by the spelled call,
     /// when no source spelling names it (`It[T]`, `Scalar[dt]`, a raw list's
     /// `TypeList`): the call binds the struct's parameters against it.
-    spelled_instances: RefCell<HashMap<SourceSpan, AstType>>,
+    spelled_instances: RefCell<FactMap<SourceSpan, AstType>>,
     /// The initializer's own parameter list of each explicit
     /// `T.__init__[ks](…)` the checker spelled as the construction `T(…)`,
     /// by the spelled call: the construction binds it to the selected
@@ -865,7 +865,7 @@ pub struct Checker<'c> {
     /// `T[ps].__init__[ks]`. A construction re-spelled from it (`Self(…)`
     /// as the struct's, an alias's) takes the entry over; the shared flag
     /// records that a construction bound it.
-    spelled_initializer_args: RefCell<HashMap<SourceSpan, SpelledInitializerArgs>>,
+    spelled_initializer_args: RefCell<FactMap<SourceSpan, SpelledInitializerArgs>>,
     /// Compile-time reads whose consumer takes the materialized value whole:
     /// the object of a field chain the checker compiled to a parameter
     /// expression (`q` of `q.a`), or an owned consumer's operand (`MP.s`
@@ -948,7 +948,7 @@ impl<'c> Checker<'c> {
             predeclared_traits: HashSet::new(),
             traits: declaration_table::DeclarationTable::default(),
             param_scopes: RefCell::new(ParamScopes::default()),
-            pack_element_views: RefCell::new(HashMap::new()),
+            pack_element_views: RefCell::new(FactMap::default()),
             self_params: TableParams::empty(ctx),
             assumptions: RefCell::new(Vec::new()),
             local_type_aliases: vec![HashMap::new()],
@@ -972,16 +972,16 @@ impl<'c> Checker<'c> {
             builtin_procedures: HashSet::new(),
             builtin_ordinary_calls: HashSet::new(),
             asserting_builtin_spellings: RefCell::new(HashMap::new()),
-            folded_builtin_calls: RefCell::new(HashMap::new()),
+            folded_builtin_calls: RefCell::new(FactMap::default()),
             builtin_folds: builtin_fold::BuiltinFolds::default(),
             module_def_results: declaration_table::DeclarationTable::default(),
-            lifted_applications: RefCell::new(Vec::new()),
+            lifted_applications: RefCell::new(FactLog::default()),
             temporary_owners: RefCell::new(HashMap::new()),
             lifting_owner: None,
-            lifted_counts: RefCell::new(HashMap::new()),
+            lifted_counts: RefCell::new(FactMap::default()),
             declaration_symbols: RefCell::new(HashMap::new()),
-            comptime_iterator_elements: RefCell::new(HashMap::new()),
-            lifted_displays: RefCell::new(HashMap::new()),
+            comptime_iterator_elements: RefCell::new(FactMap::default()),
+            lifted_displays: RefCell::new(FactMap::default()),
             lifted_expressions: RefCell::new(FactMap::default()),
             owned_packs: HashSet::new(),
             value_parameter_owners: HashSet::new(),
@@ -989,7 +989,7 @@ impl<'c> Checker<'c> {
             nested_scopes: Vec::new(),
             nested_applications: HashMap::new(),
             nested_symbols: HashMap::new(),
-            declared_defaults: RefCell::new(Vec::new()),
+            declared_defaults: RefCell::new(FactLog::default()),
             reference_binders: HashSet::new(),
             owned_value_binders: HashSet::new(),
             ref_bindings: HashSet::new(),
@@ -1037,8 +1037,8 @@ impl<'c> Checker<'c> {
             storage_contexts: RefCell::new(FactMap::default()),
             discarded_transfers: RefCell::new(Vec::new()),
             ranking_overloads: std::cell::Cell::new(false),
-            spelled_instances: RefCell::new(HashMap::new()),
-            spelled_initializer_args: RefCell::new(HashMap::new()),
+            spelled_instances: RefCell::new(FactMap::default()),
+            spelled_initializer_args: RefCell::new(FactMap::default()),
             consumed_parameter_reads: RefCell::new(FactSet::default()),
             return_ref_contracts: Vec::new(),
             return_annotations: Vec::new(),

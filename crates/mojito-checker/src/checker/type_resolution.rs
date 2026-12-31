@@ -3466,7 +3466,7 @@ impl Checker<'_> {
                         // ([`Self::bracket_origin_places`]), which a folded
                         // value's type need not spell.
                         && !self
-                            .probe(|| self.compile_time_argument_ty(arg))
+                            .query(|| self.compile_time_argument_ty(arg))
                             .is_some_and(|checked| self.converts_by_origins(checked, slot))
                     {
                         // A struct parameter converts its argument through

@@ -5125,7 +5125,7 @@ impl Checker<'_> {
                     return None;
                 }
                 let (_, argument) = arguments.first()?;
-                let actual = self.probe(|| self.compile_time_argument_ty(argument))?;
+                let actual = self.query(|| self.compile_time_argument_ty(argument))?;
                 Some((param.pog.name.clone(), declared, actual))
             })
             .collect()
@@ -5922,7 +5922,7 @@ impl Checker<'_> {
                 }
                 None if param_args.is_empty() => None,
                 None => self
-                    .probe(resolve)
+                    .query(resolve)
                     .ok()
                     .map(|bound| with_tail(bound.arguments)),
             };

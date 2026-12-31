@@ -1375,10 +1375,15 @@ annotation site—must be returned as diagnostics, never encoded with `expect`,
   created if absent), `fact`/`has_fact` read one fact, and
   `clear_fact`/`clear_flag` take one out without creating a record. A
   guard on the emitter is never held across a call that writes a fact.
-- `checker/probe.rs` owns `Checker::probe`: it opens a `ProbeMark` on every
-  fact store `define_probe!` lists, the deletability sets, and the bound
-  direct calls, and an `EmitProbe` on the emitter (`ProbeMarks`),
-  runs a speculative check, and rolls every store back; `Checker::attempt`
+- `checker/probe.rs` owns `Checker::probe`: it runs a speculative check and
+  rolls back every store `define_marks!` lists, in three groups: the facts
+  (`FactMarks`, the emitter's `EmitProbe` among them), the lifted functions
+  (`LiftMarks`, which `demand.rs` and `statements.rs` also open alone to type an
+  item again), and the other names a type may hold (`NameMarks`). It also puts
+  back the enclosing `try`'s raise sites and the innermost region
+  `raise_observation_frames` observes. `Checker::query` is the probe for a check
+  that answers with a type or a parameter value: it undoes the facts and keeps
+  the other two groups. `Checker::attempt`
   keeps what the check wrote when it succeeds. `candidates.rs`,
   `call_inference.rs`'s loop over an overload set, and `generics.rs`'s
   overloaded callable-value branch re-run the selected candidate outside the
@@ -1676,10 +1681,10 @@ annotation site—must be returned as diagnostics, never encoded with `expect`,
   `StructShell` for a member's struct and the `NodeMap` that
   `CheckedOp::map_operands`/`CheckedStmtOp::map_operands` renumber
   operands through, in build order).
-- `fact_store.rs` owns `FactMap` and `FactSet`: a `HashMap` or
-  `HashSet` read through `Deref`, and `ProbeMark` with
+- `fact_store.rs` owns `FactMap`, `FactSet`, and `FactLog`: a `HashMap`,
+  `HashSet`, or growing list read through `Deref`, and `ProbeMark` with
   `open_probe`/`roll_back`, which journal every write while a probe is open
-  and undo it. Every checker fact store is one, and the emitter
+  and undo it (a list is cut back to its length). Every checker fact store is one, and the emitter
   (`checker/emit.rs`), which holds the occurrence records on nodes,
   journals the same way (its pending records are a `FactMap`), so
   `checker/probe.rs` can undo what an overload candidate wrote.
@@ -3725,7 +3730,7 @@ program to `kgen.generator` ops. `src/emission.rs` is the driver's side of it
   reflected field-name list — is iterated by upstream's iterator protocol:
   `Checker::check_comptime_iterator_for` (`checker/comptime_iteration.rs`)
   types the spelled `iterable.__iter__()` call and the three stub calls
-  (`comptime_iterator_protocol`, the stubs in a `Checker::probe` once per
+  (`comptime_iterator_protocol`, the stubs in a `Checker::query` once per
   iterator type's handle, `Checker::comptime_iterator_elements`, named by the `LangItem`
   stub rows (`mojito_ast::lang_items`) over `std.builtin._stubs`, the bundled
   `stdlib/std/builtin/_stubs.mojo` the linker loads beside the prelude by path
@@ -3914,7 +3919,7 @@ program to `kgen.generator` ops. `src/emission.rs` is the driver's side of it
   (`builtin_fold`'s `registered_slots`, over `GenericSite`'s
   `generic_parameters` and each parameter's `declaration_types` entry, through
   `comptime_validation::binder_slots`), which the fold, its judgment, and its
-  scan demand, each attempt under `Checker::probe_mut`; a `return {…}` is typed
+  scan demand, each attempt under `Checker::query_mut`; a `return {…}` is typed
   against the declared result (`display_construction`,
   `infer_initializer_list`) and folds as that construction's contract;
   `Checker::fold_builtin_bodies` then folds what no call demanded, retrying a

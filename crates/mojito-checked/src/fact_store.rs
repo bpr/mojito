@@ -4,7 +4,8 @@
 //! overwrote, and rolling back restores it, so a speculative check (an
 //! overload candidate) leaves no fact behind. Probes nest: a mark is a
 //! position, and rolling back pops only what was written after it. A check
-//! that succeeded keeps its writes instead (`keep_probed`). Reads go
+//! that succeeded keeps its writes instead (`keep_probed`). A list that
+//! only grows needs no journal: its mark is its length. Reads go
 //! through `Deref` to the inner collection; every writer is a method here,
 //! so nothing escapes the journal.
 
@@ -250,4 +251,53 @@ impl<K: Eq + Hash + Clone> FactSet<K> {
     pub fn into_inner(self) -> HashSet<K> {
         self.set
     }
+}
+
+/// A list a probe cuts back to what it held.
+#[derive(Debug, Clone)]
+pub struct FactLog<T> {
+    entries: Vec<T>,
+}
+
+impl<T> Default for FactLog<T> {
+    fn default() -> Self {
+        Self {
+            entries: Vec::new(),
+        }
+    }
+}
+
+impl<T> Deref for FactLog<T> {
+    type Target = [T];
+
+    fn deref(&self) -> &[T] {
+        &self.entries
+    }
+}
+
+impl<T> FactLog<T> {
+    pub fn push(&mut self, entry: T) {
+        self.entries.push(entry);
+    }
+
+    /// Drop the entries `keep` refuses, which a probe does not restore: one
+    /// open now must have opened before they were written.
+    pub fn retain(&mut self, keep: impl FnMut(&T) -> bool) {
+        self.entries.retain(keep);
+    }
+
+    pub const fn open_probe(&self) -> ProbeMark {
+        ProbeMark {
+            undo: self.entries.len(),
+        }
+    }
+
+    /// Drop every entry written since `mark` was opened.
+    pub fn roll_back(&mut self, mark: ProbeMark) {
+        self.entries.truncate(mark.undo);
+    }
+
+    /// End the innermost probe, keeping its entries: a probe around it still
+    /// drops them.
+    pub const fn keep_probed(&self) {}
 }

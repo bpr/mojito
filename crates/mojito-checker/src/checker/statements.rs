@@ -7,6 +7,7 @@ use super::constraints::MemberBodyError;
 use super::decorators::DecoratorSite;
 use super::demand::{Demand, DemandDriver};
 use super::indexing::SubscriptLValue;
+use super::probe::LiftMarks;
 #[allow(clippy::wildcard_imports, reason = "page of one split module")]
 use super::*;
 use mojito_ast::ast::trait_entry_names;
@@ -673,9 +674,9 @@ impl Checker<'_> {
         {
             return None;
         }
-        let snapshot = self.lift_snapshot();
+        let lifts = LiftMarks::open(self);
         let typed = self.evaluating(|| self.infer_as_expression(value));
-        self.restore_lifts(snapshot);
+        lifts.roll_back(self);
         let ty = typed
             .ok()
             .filter(|ty| !ty.is_metatype(self.ctx))
@@ -810,13 +811,13 @@ impl Checker<'_> {
     /// to the constant path. A declaration the typing reads that has yet to
     /// register is demanded through the ordinary lookup.
     fn value_typing(&self, annotation: Option<&Expr>, value: &Expr) -> Result<bool, TypeError> {
-        let snapshot = self.lift_snapshot();
+        let lifts = LiftMarks::open(self);
         let _position = self.comptime_position();
         let typed = self.evaluating(|| match annotation {
             Some(annotation) => self.emit_expr_type(annotation),
             None => self.infer_as_expression(value),
         });
-        self.restore_lifts(snapshot);
+        lifts.roll_back(self);
         match typed {
             Ok(ty) => Ok(!ty.is_metatype(self.ctx)),
             Err(TypeError::UnhandledRaise(_)) => {

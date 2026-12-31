@@ -3796,7 +3796,17 @@ builds in time linear in its length. Every fact store the checker writes during
 a body journals what it overwrites while a probe is open (`mojito-checked`'s
 `fact_store.rs`, a map or a set; the emitter journals the node slots it writes
 beside its pending records' `FactMap`), so an overload candidate that is not
-chosen leaves no fact behind (`checker/probe.rs`).
+chosen leaves no fact behind (`checker/probe.rs`). It leaves none of the
+checker's other state either: the functions it lifted and their numbers, the
+constructions it spelled, the builtin calls it folded, the binders it viewed
+pack elements as, and the raise it would add to the enclosing `try` or to the
+compile-time initializer being checked. A check that is asked only for a type or
+a parameter value (`type_of(e)`, a literal's natural type, a converted
+instance) runs in `Checker::query`, which undoes the facts and keeps the
+functions and names, since its answer may hold them; a declaration item
+typed again after a demand forgets its lifts through the same marks (`LiftMarks`). Two things
+outlive every probe: a temporary's hidden slot, which a solve's origin names,
+and the owner-identity cursors.
 
 The checked handoff owns the elaborated AST for diagnostics and an explicit
 semantic arena. Every checked expression has a `CheckedNodeId`, its own
@@ -4093,7 +4103,7 @@ It is responsible for:
   a later compile-time call or a `TypeList`/`ParameterList` reads it at
   that type.
   Each fold attempt is typed inside a
-  probe (`Checker::probe_mut`), so the builtin's own body check reads no
+  probe (`Checker::query_mut`), so the builtin's own body check reads no
   fact the fold typed, as upstream's fold clones the callee's emitted body
   and writes nothing to it; the probe sits inside the item, so a
   declaration a demand registered stays registered. A shell's registration

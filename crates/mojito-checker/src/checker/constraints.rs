@@ -1528,7 +1528,7 @@ impl Checker<'_> {
     /// operand into a block it then erases.
     pub(super) fn infer_as_expression(&self, expr: &Expr) -> Result<AstType, TypeError> {
         let depth = self.annotation_depth.replace(0);
-        let typed = self.probe(|| self.infer(expr));
+        let typed = self.query(|| self.infer(expr));
         self.annotation_depth.set(depth);
         typed
     }
@@ -6996,7 +6996,7 @@ impl Checker<'_> {
                 Some(ty)
             }
             ExprKind::Identifier(name) if self.binds(name) => {
-                self.probe(|| self.infer(object)).ok()
+                self.query(|| self.infer(object)).ok()
             }
             ExprKind::Identifier(name) if let Some(parameter) = self.lookup_tparam(name) => {
                 Some(parameter)

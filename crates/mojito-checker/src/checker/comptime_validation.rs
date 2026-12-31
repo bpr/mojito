@@ -2673,7 +2673,7 @@ impl Checker<'_> {
         }
         // Its natural type, typed without a context, leaves the facts the
         // display's own check recorded in its context.
-        let Some(natural) = self.probe(|| self.run_time_type(display)) else {
+        let Some(natural) = self.query(|| self.run_time_type(display)) else {
             return Some(Err(TypeError::NotComptime(
                 "a display whose type does not infer".to_string(),
             )));

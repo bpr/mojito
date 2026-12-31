@@ -564,7 +564,7 @@ impl Checker<'_> {
                         .to_string(),
                 })?;
         let saved = self.resolving_accessor_only.replace(true);
-        let getter = self.probe(|| {
+        let getter = self.query(|| {
             let element = self.infer(target)?;
             let returns_reference = self
                 .fact(&target.source_span(), |facts| {

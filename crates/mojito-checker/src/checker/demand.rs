@@ -18,6 +18,7 @@
 //! whose registration is under way is the pin's recursive reference, except
 //! a read of a struct's fields while they register.
 
+use super::probe::LiftMarks;
 use super::{Checker, StructDeclaration};
 use mojito_ast::ast::{Stmt, StmtKind};
 use mojito_common::error::TypeError;
@@ -213,13 +214,6 @@ impl<'s> DemandDriver<'s> {
     }
 }
 
-/// The lifted applications an attempt may add, restored before it is typed
-/// again.
-pub(super) struct LiftSnapshot {
-    lifted: usize,
-    counts: HashMap<String, usize>,
-}
-
 impl Checker<'_> {
     /// Runs declaration item `item`, typed while `current`'s methods
     /// register when it is given, serving every demand it records before
@@ -235,7 +229,7 @@ impl Checker<'_> {
         self.take_demands(driver, current);
         let mut served = HashSet::new();
         loop {
-            let snapshot = self.lift_snapshot();
+            let lifts = LiftMarks::open(self);
             let attempt = item(self);
             // A read of a struct's fields while they register reads none,
             // which is no recursive reference.
@@ -248,6 +242,7 @@ impl Checker<'_> {
                 })
                 .partition(|demand| driver.in_progress.contains(demand));
             if demanded.is_empty() {
+                LiftMarks::keep(self);
                 return attempt.map_err(|error| {
                     driver
                         .in_progress
@@ -256,7 +251,7 @@ impl Checker<'_> {
                         .map_or(error, Demand::recursive_reference)
                 });
             }
-            self.restore_lifts(snapshot);
+            lifts.roll_back(self);
             for demand in demanded {
                 // A serve ends registered, settled, or with the error, so a
                 // demand served once is never recorded again.
@@ -292,22 +287,6 @@ impl Checker<'_> {
                 .borrow_mut()
                 .insert(name.to_string());
         }
-    }
-
-    /// The lifted applications so far.
-    pub(super) fn lift_snapshot(&self) -> LiftSnapshot {
-        LiftSnapshot {
-            lifted: self.lifted_applications.borrow().len(),
-            counts: self.lifted_counts.borrow().clone(),
-        }
-    }
-
-    /// Forgets the applications lifted since `snapshot`.
-    pub(super) fn restore_lifts(&self, snapshot: LiftSnapshot) {
-        self.lifted_applications
-            .borrow_mut()
-            .truncate(snapshot.lifted);
-        *self.lifted_counts.borrow_mut() = snapshot.counts;
     }
 
     /// The pending declarations looked up since the last call: the methods,

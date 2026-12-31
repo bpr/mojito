@@ -13285,27 +13285,6 @@ deliberately not on this list; they are in [`docs/non-goals.md`](non-goals.md).
   - Depends on nothing.
   - Model: Opus, Not Planned.
 
-- [ ] **R627 An overload probe leaves the lifting memo and effect
-  observations a losing candidate wrote**
-
-  `Checker::probe` undoes every fact store, but a losing candidate's writes
-  to the checker's other state survive it.
-  - `lifted_applications`/`lifted_counts`/`lifted_displays`
-    (`comptime_validation.rs`): a compile-time expression only a loser
-    lifted still becomes a `$comptime$$N` function.
-  - `effect_observations` and `call_through_observations`: a loser's reads
-    only make a body re-infer instead of copying its facts.
-  - `spelled_instances` and `spelled_initializer_args` (`checker.rs`): a
-    loser's spelling of a display's construction stays until the selected
-    candidate respells it.
-  - The owner-identity cursors advance: a loser's identities go unused,
-    which is harmless.
-  - The lever: give each a probe mark (truncate, or journal the map), and
-    open it in `ProbeMarks` beside the fact stores.
-  - Found while landing R612 (2026-10-11).
-  - Depends on nothing.
-  - Model: Opus, Not Planned.
-
 - [ ] **R2198 The owned collector's tuple stand-in outlives R2197**
 
   Once an owned collector is an owned `VariadicPack`, the code that made it

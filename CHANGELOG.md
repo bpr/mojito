@@ -14,6 +14,13 @@ to evolve under the `0.x` compatibility rules.
   (R3287). No behavior changes yet. The three slices R751 asked for are R3593
   to R3595.
 
+- A losing overload leaves none of the checker's other state behind either (R627): the
+  functions it lifted, the constructions it spelled, the builtin calls it folded, and the
+  raise it would add to a compile-time initializer. A compile-time call one of whose
+  losing candidates would build an argument with a raising constructor (`comptime N =
+  f({1, 2})`) now runs, as at the pin, where it was refused as "cannot call raising
+  function in comptime initializer".
+
 - A losing overload of a method or an initializer leaves nothing behind (R626), as
   upstream's checked IR holds the chosen call's ops alone. Each candidate is judged
   inside a probe, as a free function's already was, and the selected one is judged again
@@ -25,8 +32,6 @@ to evolve under the `0.x` compatibility rules.
     refused `e.name`;
   - an argument the selected overload cannot copy is reported as that copy, where the
     call reported "no overload matches the supplied arguments".
-
-  The candidates' other checker state is not undone yet (R627).
 
 - A type, a trait, a generator, a function, a pointer, a stored reference, and a removed
   argument are each a constant attribute of a class of their own (R3795), under
