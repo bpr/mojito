@@ -868,7 +868,7 @@ impl Checker<'_> {
         record: bool,
     ) -> Result<AstType, TypeError> {
         self.infer_specialized_callable_value(
-            expr.source_span(),
+            &expr.source_span(),
             CallableValueSource::Binding(name),
             args,
             expected,
@@ -888,14 +888,14 @@ impl Checker<'_> {
 
     pub(super) fn infer_specialized_callable_value(
         &self,
-        span: SourceSpan,
+        span: &SourceSpan,
         source: CallableValueSource<'_>,
         arguments: &[mojito_ast::ast::ParamArg],
         expected: Option<AstType>,
         record: bool,
     ) -> Result<Option<AstType>, TypeError> {
         let Some((selected, instance_arguments, target)) =
-            self.specialized_callable_value(&span, source, arguments, expected, record)?
+            self.specialized_callable_value(span, source, arguments, expected, record)?
         else {
             return Ok(None);
         };
@@ -924,7 +924,7 @@ impl Checker<'_> {
                     });
             }
             self.record_at(span.clone()).overload_target = Some(target);
-            self.record_at(span).ty = Some(selected);
+            self.record_type(span, selected);
         }
         Ok(Some(selected))
     }

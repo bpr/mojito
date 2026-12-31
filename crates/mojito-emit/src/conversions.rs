@@ -730,7 +730,8 @@ impl Emitter<'_> {
     /// ([`ConversionSource::Read`]), passed as its immutable reference
     /// ([`ReadSource`]): a named place's, read where it lies, through the
     /// `ref` binding that reaches it; the reference a `ref` binding's slot
-    /// holds ([`Emitter::addressed_read`]); a temporary's call-result slot's
+    /// holds ([`Emitter::addressed_read`]); the reference a call returns or a
+    /// conditional selects; a temporary's call-result slot's
     /// when its producer returns it through memory; a temporary's field's
     /// ([`Emitter::place_use`]); else the value itself.
     fn read_source(
@@ -742,8 +743,14 @@ impl Emitter<'_> {
             return self.refuse("expr.unchecked");
         };
         let location = node.location();
-        if self.names_place(ctx, source) && !self.rooted_at_temporary(source) {
-            let place = self.place(ctx, source)?;
+        let place = if self.names_place(ctx, source) && !self.rooted_at_temporary(source) {
+            Some(self.place(ctx, source)?)
+        } else if self.reaches_reference_result(source) {
+            Some(self.lvalue(ctx, source)?)
+        } else {
+            None
+        };
+        if let Some(place) = place {
             return self
                 .addressed_read(ctx, &place, &location)
                 .map(ReadSource::Reference);

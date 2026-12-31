@@ -222,7 +222,8 @@ impl Checker<'_> {
                 if let Some(applied) = tuple.non_pointer_struct(self.ctx)
                     && applied.symbol != LangItem::Tuple.linked()
                 {
-                    self.record_at(span).overload_target = Some(applied.symbol.clone());
+                    self.record_at(span.clone()).overload_target = Some(applied.symbol.clone());
+                    self.settle_passing(&span);
                 }
                 Ok(tuple)
             }
@@ -342,9 +343,12 @@ impl Checker<'_> {
             argument_failure: None,
         };
         for (index, &candidate) in candidates.iter().enumerate() {
-            match self.probe(|| {
+            let enclosing = self.ranking_overloads.replace(true);
+            let outcome = self.probe(|| {
                 self.check_overload_candidate(call, index, candidate, origin_signatures.get(index))
-            }) {
+            });
+            self.ranking_overloads.set(enclosing);
+            match outcome {
                 CandidateOutcome::Match(found) => probes.matches.push(found),
                 CandidateOutcome::Unavailable(reason) => probes.availability_failures.push(reason),
                 CandidateOutcome::Bound(failure) => probes.bound_failures.push(failure),
@@ -389,7 +393,12 @@ impl Checker<'_> {
                     index,
                     error,
                     owned: owned_parameters(&shape.operands),
-                    owned_arguments: owned_arguments(&shape.names, call.args, call.kwargs),
+                    owned_arguments: owned_arguments(
+                        |argument| self.reads_through_reference(argument),
+                        &shape.names,
+                        call.args,
+                        call.kwargs,
+                    ),
                     simd_erasures,
                 })
             }
@@ -500,6 +509,7 @@ impl Checker<'_> {
         let instantiation = self.conversion_instantiation(&selected, None);
         // A view conversion already recorded at this span supersedes the
         // materialization; re-inferring the expression must not revert it.
+        let at = span.clone();
         let mut facts = self.record_at(span);
         if facts.index_normalization.is_none() {
             let conversion = facts.implicit_conversion.get_or_insert_with(|| {
@@ -514,6 +524,8 @@ impl Checker<'_> {
                 conversion.instantiated_args = instantiation;
             }
         }
+        drop(facts);
+        self.settle_passing(&at);
         Ok(target)
     }
 
@@ -1016,6 +1028,7 @@ impl Checker<'_> {
                     Ok((ret, target, selected_index, error)) => {
                         reject_unavailable(origin_signatures.get(selected_index))?;
                         self.record_at(span.clone()).overload_target = Some(target.clone());
+                        self.settle_passing(&span);
                         if let Some(&selected) = candidates.get(selected_index) {
                             let (.., attributes, prepared) = self.infer_callable_ty(
                                 &span,
@@ -1206,12 +1219,14 @@ impl Checker<'_> {
         )?;
         if let Some(target) = indirect_target {
             self.record_at(span.clone()).overload_target = Some(target);
+            self.settle_passing(&span);
         }
         self.record_view_result_borrow(&span, ret);
         if let Some(generic) = ty.generic_func(self.ctx)
             && let Some(results) = CalleeResults::of(self.ctx, generic.body)
         {
             self.record_at(span.clone()).declared_result = Some(AstType(results.returned));
+            self.settle_passing(&span);
         }
         self.record_free_call_result_origins(&span, ty, origin_signatures.first(), args, kwargs);
         // A call through a module constant's function value (`comptime g =

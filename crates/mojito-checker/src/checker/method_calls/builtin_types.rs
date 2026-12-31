@@ -222,6 +222,7 @@ impl Checker<'_> {
         self.record_call_environment_effects(span.clone(), callable, &[], &[], args, kwargs)?;
         if let Some(target) = self.indirect_callable_target(callable) {
             self.record_at(span.clone()).overload_target = Some(target);
+            self.settle_passing(&span);
         }
         self.record_at(span.clone()).field_invocation = Some(callable);
         if let Some(error) = error.filter(|ty| !self.is_never(*ty)) {

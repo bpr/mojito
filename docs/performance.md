@@ -705,7 +705,6 @@ total
     discovery.round[N].check
       syntax_rekey
       check_program
-      reference_reads
       explicit_destroy
     hir.lower
     mir.lower

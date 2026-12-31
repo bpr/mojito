@@ -1276,7 +1276,8 @@ annotation site—must be returned as diagnostics, never encoded with `expect`,
   `ImplicitOp::{Retain, Read { in_place, by_address }, Consume { by_address }}`
   from `NodeFacts::{call_place_use, borrowed_read_call_place,
   register_passable_read, consumed_receiver, register_passable_consume}`
-  (`argument_ops`), read by `Node::{retains_place, reads_in_place,
+  (`argument_ops`; `Checker::settle_passing` decides by value or by address
+  after each write of a fact it reads), read by `Node::{retains_place, reads_in_place,
   reads_by_value, consumes_by_value}`, and a reference result's read,
   innermost, as `ImplicitOp::ReadReference { reference }` from
   `NodeFacts::reference_result` (`Checker::record_reference_result`), folded
@@ -1335,7 +1336,8 @@ annotation site—must be returned as diagnostics, never encoded with `expect`,
   from `NodeFacts::compare_links`, which `Emitter::compare_chain` reads;
   `expression_node` sets a fresh-value op's `result` field, a
   `ResultConvention`, from `NodeFacts::{indirect_result,
-  register_passable_result}` (`result_convention`), which `CheckedOp::{result,
+  register_passable_result}` (`result_convention`; the first is
+  `Checker::settle_passing`'s), which `CheckedOp::{result,
   with_result}` and the emitter's `Node::{result_convention,
   register_passable_result, unconverted_indirect_result}` read, and a
   call-shaped op's `selected` field, the `checked::CheckedCallee` it applies,

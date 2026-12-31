@@ -1355,7 +1355,7 @@ package's checked syntax.
 | W8.1b | R3838 (landed 2026-12-30) | A local `comptime` integer replaces a module constant of its name in every later body. | The probe prints what the pin does, and the undeclared name is refused. | none |
 | W8.2 | R3589 (landed 2026-12-30) | A call replays the effects inferred from its callee's body. Landed as the deletion, with one loan the replay had hidden the lack of. What was found is below. | No body's check writes a fact its caller's check reads. | W8.1b |
 | W8.3 | R3590 (landed 2026-12-30, with W8.2) | The check of a program runs in rounds. | Each body is checked once. | W8.2 |
-| W8.4 | R3591 | A pass over the checked program settles how each reference result is read. | Both functions are deleted. | W8.3 |
+| W8.4 | R3591 (landed 2026-12-30) | A pass over the checked program settles how each reference result is read. Landed as the deletion of that pass and of the one that settled how each value is passed. What was found is below. | Both functions are deleted. | W8.3 |
 | W8.5 | R3592 | Conformances are collected for the emitter after every body is checked. | A body's facts can be read before the next body is checked. | W8.3 |
 | W8.6 | R3593 | An `@explicit_destroy` value that is abandoned whole is found by an AST walk. | `explicit_destroy.rs` no longer reports a whole value, and each fixture's diagnostic is unchanged. | W6.17 |
 | W8.7 | R3594 | An `@explicit_destroy` value lost on a raise, or in part, is found by an AST walk. | `check-lifetimes` makes every report `explicit_destroy.rs` makes. | W8.6 |
@@ -3255,6 +3255,36 @@ package's checked syntax.
     275 MB, from 363 MB. The package format is 405.
   - Nothing set the interior domain of `mojito.loans_establish` any more, so R3841
     deleted it the same day.
+- What R3591 (W8.4) found, on 2026-12-30:
+  - There were two problems. `check_reference_result_reads` was about reference
+    results. `record_result_conventions` decided how every result and every
+    conversion's result is returned, and how every `read` argument and `deinit`
+    receiver is passed.
+  - The pin reads a convention off the callee's signature, not at the consumer.
+    So `Checker::settle_passing` decides it where the call, the conversion, or
+    the passing is recorded, again after each fact it reads. W9.10 to W9.15 leave
+    it fewer of those writes.
+  - The copy of a reference result is decided at its consumer, and could not move
+    there alone: ranking an overload ran each candidate's whole call, copies
+    included. The pin ranks first and copies for the winner, and Mojito now does
+    too.
+  - The pass at the end answered wrongly, both ways:
+
+    | Program, where `h.get()` returns a reference | Before | Pin and now |
+    |---|---|---|
+    | `Tok(1) < h.get() < Tok(5)`, `h.get() or Tok(1)`, not implicitly copyable | runs | refused |
+    | `raise h.t`, `(y := h.t)`, not implicitly copyable | runs | refused |
+    | `raise h.t`, implicitly copyable | raises the bits, uncopied | copies |
+    | `var x = it.__next__()` over a `Copyable`-only element | runs | refused |
+    | `pick(h.t, 1)`, whose better overload copies | runs the worse | refused |
+    | `var x: Seen = h.get()`, whose `@implicit` constructor takes `read` | refused | runs |
+    | `t"{h.get()}"`, not implicitly copyable | refused | runs |
+    | `match h.get():` | refused, or matches a copy | matches in place |
+
+  - Checking 4,319 programs and running 2,662 differ from before in one line, the
+    consumer a copy error names. None of the programs above was in the corpus.
+  - The store of a place to a field still copies bits (R3842), because `Tuple`'s
+    own copy needs it (R2028).
 - Not yet known of W6 to W10, and the entry that asks:
   - how many of the 205 `record_at` calls write to a node whose check has
     ended (W9.9).

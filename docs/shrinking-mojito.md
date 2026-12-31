@@ -80,36 +80,36 @@ That observation shapes the plan below:
 
 ## 2. Segmented Plan by Horizon
 
-The plan is segmented around the real dependency boundary in
-[road-ahead.md](road-ahead.md): **Pliron bytecode** (`waist-w5`, R3290), which
-gates `waist-w9c` (from W9.18 onward), `waist-w10a`, `waist-w10b`, and W10.12.
+The plan is segmented around the exact boundary in [road-ahead.md](road-ahead.md):
+**Pliron bytecode**, which gates `waist-w5`, `waist-w9c`, `waist-w10a`,
+`waist-w10b`, and W10.12. Mojito is currently on `waist-w8`.
 
 ```text
-Horizon 1 (Now — no Pliron bytecode needed)
-  waist-w8 -> waist-w7d -> waist-w9a -> waist-w9b (+ W9.17)
+Horizon 1 (Now — `docs/road-ahead.md` pre-bytecode block)
+  waist-w8 (in progress) -> waist-w7d -> waist-w9a -> waist-w9b
         |
         v
-Horizon 2 (Post-W9 — while waiting on Pliron bytecode / deferring W10)
-  1. pliron-build (ODS generator)               ~20k–35k lines saved
-  2. Rust integration tests -> .mojo/.mlir      ~35k–50k lines saved
-  3. Retire mojito gap dialect & Pliron shims    ~8k–15k lines saved
-  4. Consolidate mojito-checker (body/expr)     ~20k–35k lines saved
-  5. Tighten transforms/ & mono/                 ~5k–10k lines saved
+Horizon 2 (Post-W9b — while waiting on Pliron bytecode for w5/w9c/w10)
+  1. pliron-build (ODS + proc-macro elimination) ~6k–11k lines, ~690–780 proc macros
+  2. Rust integration tests -> .mojo/.mlir       ~35k–50k lines saved
+  3. Consolidate mojito-checker (body/expr)      ~20k–35k lines saved
+  4. Retire mojito gap dialect & Pliron shims     ~8k–15k lines saved
+  5. Tighten transforms/ & mono/                  ~5k–10k lines saved
         |
         v
-Horizon 3 (Long-Range — once a Pliron release carries bytecode)
-  waist-w5 -> waist-w9c (W9.18–W9.21) -> waist-w10a/b -> W10.12
-                                                ~45k–65k net lines saved
+Horizon 3 (Long-Range — `docs/road-ahead.md` post-bytecode block)
+  waist-w5 -> waist-w9c -> waist-w10a -> waist-w10b -> W10.12
+                                                 ~45k–65k net lines saved
 ```
 
 ---
 
-## 3. Horizon 1: Active Waist Tracks Through W9 (No Bytecode Needed)
+## 3. Horizon 1: Pre-Bytecode Tracks (`waist-w8` through `waist-w9b`)
 
-Per [road-ahead.md](road-ahead.md), the tracks runnable today without Pliron
-bytecode are:
+Per [road-ahead.md](road-ahead.md), the tracks runnable before a Pliron release
+carries bytecode are:
 
-1. **`waist-w8`** — Bodies are final when checking ends:
+1. **`waist-w8`** *(in progress)* — Bodies are final when checking ends:
    - Deletes `crates/mojito-checker/src/explicit_destroy.rs` (**1.6k lines**,
      folded into `check-lifetimes`), post-check reference-result settlement,
      and spliced-syntax retention. Multi-round checking and the body-inferred
@@ -123,37 +123,46 @@ bytecode are:
      (0.9k).
 4. **`waist-w9b`** — Every expression is final when its check ends:
    - Eliminates all late mutations of the 79 `NodeFacts`.
-5. **Optional endcap before the bytecode gate — `W9.17` (R3612):**
-   - Although `W9.17` lives at the top of `waist-w9c`, its only dependencies are
-     W9.8 and W9.16 (not bytecode). Landing `W9.17` refactors `mojito-emit` onto
-     upstream's value classes (`AnyValue`, `LValue`, `BValue`, `RValue`,
-     `PValue`) so only one walk reads checked nodes — a very clean parking point
-     while waiting on bytecode (`W9.18` is where the R3290 `waist-w5` bytecode
-     dependency begins).
+
+*(Note: `waist-w9c` as a track sits under "When a Pliron release has bytecode"
+in [road-ahead.md](road-ahead.md), because W9.18–W9.21 require `waist-w5`
+packages holding ops; its first entry `W9.17` / R3612 has no bytecode dependency
+if ever run early, but Horizon 2 does not require it.)*
 
 **Expected size impact of Horizon 1:** **~3k–8k net lines removed** (436k →
 ~428k–433k). That is normal and expected: Horizon 1 establishes the structural
 preconditions (`mojito-hir` gone, single-pass bodies, final expressions), while
-`mojito-checked` (19.2k) and the bulk of `mojito-emit` (31.7k) must stay until
-`W9.18–W9.21` can stop sealing checked nodes into packages.
+`mojito-checked` (19.2k) and the bulk of `mojito-emit` (31.7k) stay until
+`waist-w9c` and `waist-w10` run after bytecode lands.
 
 ---
 
-## 4. Horizon 2: What to Do After W9 (While W10 & Bytecode Are Long-Range)
+## 4. Horizon 2: What to Do After `waist-w9b` (While `w5`/`w9c`/`w10` Wait on Bytecode)
 
-Once `waist-w9b` (and ideally `W9.17`) lands, Mojito is in an ideal state for
-**high-leverage, zero-throwaway shrinking**. Every item below is independent of
-Pliron bytecode and W10, and the ordering specifically avoids refactoring code
-that W9c or W10 will later delete.
+Once `waist-w9b` lands, Mojito is in an ideal state for **high-leverage,
+zero-throwaway shrinking**. Every item below is independent of Pliron bytecode,
+`waist-w9c`, and `waist-w10`, and avoids refactoring code that Horizon 3 will
+delete.
 
-### Priority 1: Build `pliron-build` — Build-Time Dialect Generator (~20k–35k lines saved)
+### Priority 1: Build `pliron-build` — ODS Codegen & Proc-Macro Elimination (~6k–11k net lines, ~690–780 proc macros removed)
 
-**Why do this first after W9:**
+See [pliron-build-plan.md](../pliron-build-plan.md) for the full 7-slice
+implementation plan (`P0`–`P6`, track `ods`).
+
+**Why do this first after `waist-w9b`:**
 - [pliron-future.md](pliron-future.md) (R3198, 2026-12-17) deferred a dialect
   generator when Mojito had ~90 ops, setting break-even at **~150**.
-- As of 2026-12-30, `crates/mojito-dialect/src/` already has **239 hand-written
-  dialect entities** across **135,333 lines** — and `waist-w7d` will push that
-  past **250+**:
+- As of 2026-12-30, `crates/mojito-dialect/src/` defines **246 hand-written
+  dialect entities** (110 col-0 ops, 32 types, 104 attrs) plus ~38 macro ops
+  across **51 entity-defining files (26,646 raw / 20,950 code lines)**, and
+  `waist-w7d` pushes that past **265+**.
+- While net LOC savings are **~6k–9.5k lines** in-workspace (**~7.5k–11k** once
+  upstreamed to Pliron — smaller than the raw dialect crate size because ~109k
+  lines of `mojito-dialect` are transforms, shared lattices/rules, parameter
+  folding, and tests), `pliron-build` also **eliminates ~690–780 Pliron
+  proc-macro invocations** (`pliron_op`, `pliron_attr`, `pliron_type`, `format_*`,
+  `*_interface_impl`, `Clone*IntoContext`, `StableHash`), cutting compile times
+  and `rust-analyzer` overhead with zero overlap with `w9c`/`w10`.
 
 | Subtree | Files | Lines | Ops | Types | Attrs |
 | --- | ---: | ---: | ---: | ---: | ---: |
@@ -285,9 +294,10 @@ two strategic options during Horizon 2:
    smaller than waiting indefinitely — and avoids inventing a throwaway
    Mojito-only package codec.
 2. **Keep Horizon 3 cleanly parked until bytecode lands.** Horizon 2 alone
-   already removes **~90k–145k lines** and brings Mojito down to **~285k–340k
-   total lines** (~235k–275k production lines), closing the code-size gap with
-   `modular/Mojo` *without* touching W9c or W10 at all.
+   already removes **~75k–120k lines** (plus ~690–780 Pliron proc macros) and
+   brings Mojito down to **~310k–355k total lines** (~265k–305k production
+   lines), nearly closing the code-size gap with `modular/Mojo` *without*
+   touching `w9c` or `w10` at all.
 
 ---
 
@@ -297,8 +307,8 @@ When a Pliron release ships bytecode, [road-ahead.md](road-ahead.md)'s second
 block unlocks the final wave of crate deletions:
 
 1. **`waist-w5`** — Packages hold `lit.package` ops in Pliron bytecode (R3290).
-2. **`waist-w9c` (W9.18–W9.21)** — Checker emits expressions directly, packages
-   stop sealing checked nodes (~20k–30k net lines saved):
+2. **`waist-w9c`** — Checker emits expressions directly, packages stop sealing
+   checked nodes (~20k–30k net lines saved):
    - Deletes `checker/probe.rs`, emitter undo log, `emitted/seal.rs` (2.3k),
      `NodeFacts`, `EmittedNodes`, `CheckedTables`, `CheckedOp`, `fact_store.rs`,
      the handoff half of `mojito-emit`, and `tests/emit_test.rs` (9.2k).
@@ -324,9 +334,9 @@ a pure CTFE bytecode interpreter like Modular's 2.6k `lib/Interpreter`, another
 
 | Milestone | Est. Total Rust | Est. Prod Rust | Est. Rust Tests | vs. Modular Mojo C/C++ (298k total / 288k prod) |
 | --- | ---: | ---: | ---: | --- |
-| **Baseline (2026-12-30, post-W7c)** | **436k** | **351k** | **85k** | +46% total (+72% SLOC) |
-| **End of Horizon 1 (`w8`, `w7d`, `w9a`, `w9b`, `W9.17`)** | ~428k–433k | ~344k–349k | ~84k | +44% total (structure ready; big deletions gated on W5) |
-| **Horizon 2.1: + `pliron-build` (ODS)** | ~395k–410k | ~311k–326k | ~84k | +33–38% total |
-| **Horizon 2.2: + Rust tests → `.mojo`/`.mlir` fixtures** | ~350k–370k | ~311k–326k | ~35k–45k | +17–24% total |
-| **Horizon 2.3–2.5: + checker, gap-dialect & transforms cleanup** | **~300k–330k** | **~260k–285k** | **~35k–45k** | **~Par on total & prod — before W9c/W10 even start** |
-| **End of Horizon 3 (`w5`, `w9c`, `w10a/b`, `W10.12`)** | **~240k–275k** | **~215k–240k** | **~25k–35k** | **~8–19% smaller overall than `modular/Mojo`** |
+| **Baseline (2026-12-30, mid-W8)** | **436k** | **351k** | **85k** | +46% total (+72% SLOC) |
+| **End of Horizon 1 (`w8`, `w7d`, `w9a`, `w9b`)** | ~428k–433k | ~344k–349k | ~84k | +44% total (structure ready; big deletions gated on bytecode) |
+| **Horizon 2.1: + `pliron-build` (ODS + proc-macro elimination)** | ~418k–426k | ~334k–342k | ~84k | +40–43% total (~690–780 proc macros gone) |
+| **Horizon 2.2: + Rust tests → `.mojo`/`.mlir` fixtures** | ~375k–390k | ~334k–342k | ~35k–45k | +26–31% total |
+| **Horizon 2.3–2.5: + checker, gap-dialect & transforms cleanup** | **~310k–355k** | **~265k–305k** | **~35k–45k** | **~Par on prod — before `w5`/`w9c`/`w10` even start** |
+| **End of Horizon 3 (`w5`, `w9c`, `w10a/b`, `W10.12`)** | **~250k–295k** | **~220k–255k** | **~25k–35k** | **~Par to ~16% smaller overall than `modular/Mojo`** |

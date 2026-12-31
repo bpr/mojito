@@ -473,6 +473,10 @@ impl Checker<'_> {
                     .clone_from(&snapshot.reference_result);
             }
         }
+        drop(records);
+        for snapshot in snapshots {
+            self.settle_passing(&snapshot.source);
+        }
     }
 
     /// Remove call-local invalidations from the compatibility source tables once

@@ -746,6 +746,7 @@ impl Checker<'_> {
         self.record_selected_method_conversions(method, &selected, args, kwargs)?;
         if let Some(target) = selected.lowered_name.clone() {
             self.record_at(span.clone()).overload_target = Some(target);
+            self.settle_passing(&span);
         }
         let raises = selected.raises.then(|| self.raised_type(selected.error));
         self.record_static_call_contract(

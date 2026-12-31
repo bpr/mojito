@@ -860,6 +860,7 @@ assets/ok/match_or_alternatives_bind.mojo	-	ineligible	no-scalar-entry-shape
 assets/ok/match_or_failed_alternative_copies.mojo	-	ineligible	no-scalar-entry-shape
 assets/ok/match_raises_and_finally.mojo	-	ineligible	no-scalar-entry-shape
 assets/ok/match_ref_and_as_bindings.mojo	-	ineligible	no-scalar-entry-shape
+assets/ok/match_reference_result_subject.mojo	-	ineligible	no-scalar-entry-shape
 assets/ok/match_rvalue_tuple_var_bindings_take.mojo	-	ineligible	no-scalar-entry-shape
 assets/ok/match_sequence_as_register_element.mojo	-	ineligible	no-scalar-entry-shape
 assets/ok/match_sequence_custom_sized.mojo	-	ineligible	no-scalar-entry-shape
@@ -1405,6 +1406,7 @@ assets/ok/print_argument_read_in_place.mojo	-	ineligible	no-scalar-entry-shape
 assets/ok/print_keywords_file.mojo	-	ineligible	no-scalar-entry-shape
 assets/ok/print_library_keywords.mojo	-	ineligible	no-scalar-entry-shape
 assets/ok/raise_borrowed_string_parameter.mojo	-	ineligible	no-scalar-entry-shape
+assets/ok/raise_copies_place.mojo	-	ineligible	no-scalar-entry-shape
 assets/ok/raise_edge_tuple_temporary.mojo	-	ineligible	no-scalar-entry-shape
 assets/ok/raise_exit_destroys_live_values.mojo	-	ineligible	no-scalar-entry-shape
 assets/ok/raising_call_edge_destroys_held_values.mojo	-	ineligible	no-scalar-entry-shape
@@ -1470,6 +1472,8 @@ assets/ok/reference_iteration_temporary_list.mojo	-	ineligible	no-scalar-entry-s
 assets/ok/reference_mutability_is_its_origins.mojo	-	ineligible	no-scalar-entry-shape
 assets/ok/reference_read_owner_dies_at_call_setup.mojo	-	ineligible	no-scalar-entry-shape
 assets/ok/reference_result_binds_parameter.mojo	-	ineligible	no-scalar-entry-shape
+assets/ok/reference_result_ranks_as_place.mojo	-	ineligible	no-scalar-entry-shape
+assets/ok/reference_result_read_conversion.mojo	-	ineligible	no-scalar-entry-shape
 assets/ok/reference_result_view_conversion.mojo	-	ineligible	no-scalar-entry-shape
 assets/ok/reference_return_forwarded_accessor.mojo	-	ineligible	no-scalar-entry-shape
 assets/ok/refined_out_self_initializer.mojo	-	ineligible	no-scalar-entry-shape
@@ -1929,6 +1933,7 @@ assets/ok/template_value_shaped_operations.mojo	-	ineligible	no-scalar-entry-sha
 assets/ok/template_view_over_loan_carrying_argument.mojo	-	ineligible	no-scalar-entry-shape
 assets/ok/template_where_instances.mojo	-	ineligible	no-scalar-entry-shape
 assets/ok/temporary_argument_field_deinit.mojo	-	ineligible	no-scalar-entry-shape
+assets/ok/temporary_element_read_argument.mojo	-	ineligible	no-scalar-entry-shape
 assets/ok/temporary_field_read_drop_order.mojo	-	ineligible	no-scalar-entry-shape
 assets/ok/temporary_field_receiver_borrows_temporary.mojo	-	ineligible	no-scalar-entry-shape
 assets/ok/temporary_receiver_deinit.mojo	-	ineligible	no-scalar-entry-shape
@@ -2023,6 +2028,7 @@ assets/ok/try_unreachable_except_warnings.mojo	-	ineligible	no-scalar-entry-shap
 assets/ok/tstring_forms.mojo	-	ineligible	no-scalar-entry-shape
 assets/ok/tstring_generic_interpolation.mojo	-	ineligible	no-scalar-entry-shape
 assets/ok/tstring_lazy.mojo	-	ineligible	no-scalar-entry-shape
+assets/ok/tstring_reference_result.mojo	-	ineligible	no-scalar-entry-shape
 assets/ok/tstring_template_served.mojo	-	ineligible	no-scalar-entry-shape
 assets/ok/tuple_annotated_binding.mojo	-	ineligible	no-scalar-entry-shape
 assets/ok/tuple_array_defaultable.mojo	-	ineligible	no-scalar-entry-shape

@@ -266,6 +266,7 @@ impl Checker<'_> {
         let return_type = self.bind_call_result_origins(span, return_type);
         if reference_result.is_none() {
             self.record_at(span.clone()).declared_result = declared_return;
+            self.settle_passing(span);
         }
         let (result_ty, reference_result) = self.held_result(return_type, reference_result);
         self.record_at(span.clone()).selected_call =

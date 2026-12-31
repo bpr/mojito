@@ -4316,7 +4316,9 @@ impl Checker<'_> {
             .iter()
             .map(|&position| &args[position])
             .filter(|argument| {
-                owned && self.designates_place(argument) && self.forwarded_pack(argument).is_none()
+                owned
+                    && (self.designates_place(argument) || self.reads_through_reference(argument))
+                    && self.forwarded_pack(argument).is_none()
             })
             .try_for_each(|argument| {
                 let ty = self.infer(argument)?;
@@ -4331,6 +4333,11 @@ impl Checker<'_> {
         context: &str,
         kind: ConsumeKind,
     ) -> Result<(), TypeError> {
+        // Ranking consumes nothing: the selected candidate's own check does, so
+        // a copy or a move that fails never makes a worse overload the better one.
+        if self.ranking_overloads.get() {
+            return Ok(());
+        }
         // A `^` transfer is an ownership move: gated on `Movable`, so a
         // declared conditional opt-out (`Movable where False`) rejects here.
         // A `deinit` binding is consumption-for-destruction, not a move — a
@@ -4371,10 +4378,13 @@ impl Checker<'_> {
             });
         }
         // A transfer of a Movable value and a fresh temporary (a call result,
-        // a literal, an operator) move freely; a *place* must be Copyable.
+        // a literal, an operator) move freely; a *place* must be Copyable,
+        // and so must the referent of a reference result.
         // A place an implicit conversion borrows or reads is no consumed
         // value: the position takes the temporary the conversion builds.
-        if self.designates_place(expr) && !self.converted_without_consuming(expr) {
+        let place = self.designates_place(expr);
+        if (place || self.reads_through_reference(expr)) && !self.converted_without_consuming(expr)
+        {
             if !self.is_copyable(ty) {
                 return Err(TypeError::NonCopyable {
                     ty: (ty.display(self.printer().eliding_infer_only())).to_string(),
@@ -4391,6 +4401,10 @@ impl Checker<'_> {
                     transferable,
                     copyable: true,
                 });
+            }
+            // The emitter copies a reference result out of its referent.
+            if !place {
+                return Ok(());
             }
             // A field chain off a compile-time binding is a fresh value its
             // consumer takes, no place a copy is made of.
@@ -4440,10 +4454,6 @@ impl Checker<'_> {
         };
         if reference_result && projected_from_attribute {
             self.record_at(span).compile_time_load = true;
-        } else if reference_result && self.is_copyable(ty) {
-            self.copyable_reference_result_reads
-                .borrow_mut()
-                .insert(span);
         } else if self.designates_place(value) && self.is_copyable(ty) {
             self.record_at(span).copy_place_value_use = true;
         }
@@ -4900,6 +4910,20 @@ impl Checker<'_> {
                 })
                 .collect()
         })
+    }
+
+    /// Whether `expr` is no place itself but the referent of the reference a
+    /// call returns or a conditional selects.
+    pub(super) fn reads_through_reference(&self, expr: &Expr) -> bool {
+        if let Some(construction) = self.spelled_construction(expr) {
+            return self.reads_through_reference(&construction);
+        }
+        match &expr.kind {
+            ExprKind::Named { value, .. } => self.reads_through_reference(value),
+            _ => self.has_fact(&expr.source_span(), |facts| {
+                facts.reference_result.is_some() && !facts.compile_time_load
+            }),
+        }
     }
 
     /// Whether the implicit conversion recorded at `expr` builds its result

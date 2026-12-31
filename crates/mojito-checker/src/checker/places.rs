@@ -65,22 +65,13 @@ impl Checker<'_> {
             .map(Expr::source_span)
             .collect();
         let occurs = |span: &SourceSpan| !literals.contains(span);
-        // A reference result at a `mut` or `ref` parameter binds its
-        // referent, as upstream binds the returned reference to the
-        // parameter: it is never read out as a value.
-        for span in exclusive_reference_arguments(slots, conventions, args, kwargs)
-            .into_iter()
-            .filter(|arg| self.infer_reference_value(arg).is_some())
-            .map(Expr::source_span)
-        {
-            self.borrowed_reference_receivers.borrow_mut().insert(span);
-        }
         for span in self
             .borrowable_read_arguments(slots, conventions, collected, args, kwargs)
             .into_iter()
             .filter(occurs)
         {
-            self.record_at(span).borrowed_read_call_place = true;
+            self.record_at(span.clone()).borrowed_read_call_place = true;
+            self.settle_passing(&span);
         }
         let mut read = read_temporary_arguments(
             slots,
@@ -95,10 +86,12 @@ impl Checker<'_> {
             .borrow_mut()
             .extend(read.iter().cloned());
         for span in read.into_iter().filter(occurs) {
-            self.record_at(span).read_temporary_argument = true;
+            self.record_at(span.clone()).read_temporary_argument = true;
+            self.settle_passing(&span);
         }
         if let Some(span) = read_place_receiver(receiver, designates_place) {
-            self.record_at(span).read_place_receiver = true;
+            self.record_at(span.clone()).read_place_receiver = true;
+            self.settle_passing(&span);
         }
         // A `^` receiver is lowered as its operand, which takes the verdict
         // too.
@@ -106,8 +99,10 @@ impl Checker<'_> {
             receiver.filter(|(_, convention)| *convention == Some(ArgConvention::Deinit))
         {
             self.record_at(receiver.source_span()).consumed_receiver = true;
+            self.settle_passing(&receiver.source_span());
             if let ExprKind::Transfer(operand) = &receiver.kind {
                 self.record_at(operand.source_span()).consumed_receiver = true;
+                self.settle_passing(&operand.source_span());
             }
         }
     }
@@ -256,7 +251,8 @@ impl Checker<'_> {
         ty: AstType,
         context: &str,
     ) -> Result<(), TypeError> {
-        if !self.designates_place(operand) {
+        let place = self.designates_place(operand);
+        if !place && !self.reads_through_reference(operand) {
             return Ok(());
         }
         let copyable = self.is_copyable(ty);
@@ -264,11 +260,13 @@ impl Checker<'_> {
             return Err(TypeError::ImplicitCopy {
                 ty: ty.display(self.printer()).to_string(),
                 context: context.to_string(),
-                transferable: true,
+                transferable: place,
                 copyable,
             });
         }
-        self.record_at(operand.source_span()).copy_place_value_use = true;
+        if place {
+            self.record_at(operand.source_span()).copy_place_value_use = true;
+        }
         Ok(())
     }
 
@@ -322,6 +320,7 @@ impl Checker<'_> {
     pub(super) fn record_read_temporary_argument(&self, expr: &Expr) {
         if !self.designates_place(expr) && !matches!(expr.kind, ExprKind::Transfer(_)) {
             self.record_at(expr.source_span()).read_temporary_argument = true;
+            self.settle_passing(&expr.source_span());
         }
         self.record_unconsumed_temporary(expr);
     }
@@ -995,28 +994,4 @@ fn field_chain_root(expr: &Expr) -> Option<&str> {
         ExprKind::Member { object, .. } => field_chain_root(object),
         _ => None,
     }
-}
-
-/// The arguments a call binds to its `mut` and `ref` parameters.
-fn exclusive_reference_arguments<'a>(
-    slots: &[ArgSlot],
-    conventions: &[Option<ArgConvention>],
-    args: &'a [Expr],
-    kwargs: &'a [mojito_ast::ast::KwArg],
-) -> Vec<&'a Expr> {
-    slots
-        .iter()
-        .enumerate()
-        .filter(|(index, _)| {
-            matches!(
-                conventions.get(*index),
-                Some(Some(ArgConvention::Mut | ArgConvention::Ref))
-            )
-        })
-        .filter_map(|(_, slot)| match slot {
-            ArgSlot::Positional(position) => Some(&args[*position]),
-            ArgSlot::Keyword(position) => Some(&kwargs[*position].value),
-            ArgSlot::Default => None,
-        })
-        .collect()
 }

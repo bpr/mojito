@@ -761,7 +761,7 @@ impl Checker<'_> {
             // for the emitter and for a nested closure that captures the
             // introduction.
             let referent = reference.map_or(existing, |reference| AstType(reference.referent));
-            self.record_at(place.source_span()).ty = Some(referent);
+            self.record_type(&place.source_span(), referent);
             self.record_at(place.source_span()).place_ty = Some(existing);
             self.record_at(place.source_span()).binding_ty = Some(existing);
         }

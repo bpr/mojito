@@ -14,6 +14,21 @@ to evolve under the `0.x` compatibility rules.
   (R3287). No behavior changes yet. The three slices R751 asked for are R3593
   to R3595.
 
+- A reference result is copied where it is consumed, and an overload is ranked before
+  its arguments are copied, as at the pin (R3591). How a value is passed and returned
+  is settled when its call is recorded. Two passes over the whole checked program are
+  gone. Programs change as at the pin:
+  - `match` over a reference result matches in place, so `case ref` writes through; a
+    `read` implicit conversion and a t-string borrow one whose type is not copyable;
+  - `raise` of a place copies it, where it raised the bits;
+  - a type that is not implicitly copyable is refused as the middle of a chained
+    comparison, the selected operand of `and` or `or`, a raised value, a walrus's
+    value, and the result of a `__next__` called by name;
+  - a call whose better overload needs a copy that fails is refused, where the worse
+    overload ran.
+  R118 and R2943 ran as at the pin already and are closed. A store of a place to a
+  field still copies the bits of a type that is not copyable (R3842).
+
 - `mojito.loans_establish` no longer names an interior of its own slot (R3841). Only
   the deleted replay of a callee's effects set one, and upstream has no such domain:
   what a value borrows is what its type names. No program's behavior changes. The

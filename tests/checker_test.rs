@@ -6673,7 +6673,7 @@ fn ordinary_reference_result_reads_require_copyable_referents() {
             "{declarations}def main():\n    var holder = Holder(Token(1))\n    var duplicate = holder.get()\n"
         )),
         Err(TypeError::NonCopyable { ty, context })
-            if ty == "Token" && context.contains("reference result")
+            if ty == "Token" && context == "variable 'duplicate'"
     ));
 
     assert!(check_source(&format!(

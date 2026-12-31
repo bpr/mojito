@@ -129,7 +129,8 @@ impl Checker<'_> {
             && let ExprKind::Transfer(inner) = &object.kind
         {
             for span in [object.source_span(), inner.source_span()] {
-                self.record_at(span).borrowed_read_call_place = true;
+                self.record_at(span.clone()).borrowed_read_call_place = true;
+                self.settle_passing(&span);
             }
         }
         // A temporary receiver the method only borrows is destroyed once the
@@ -383,16 +384,6 @@ impl Checker<'_> {
             resolved.return_type,
         )?;
         self.record_reference_result(span, reference.clone());
-        // Iterator refinement: a `ref`-returning `__next__` satisfying a
-        // by-value `Self.Element` contract is read out as a checked copy
-        // (`CopyIteratorReference`). The generic body sees only the
-        // by-value contract, so the monomorphized re-check must not
-        // demand `ImplicitlyCopyable` where upstream sees no copy at all.
-        if method == "__next__" && self.is_copyable(resolved.return_type) {
-            self.copyable_reference_result_reads
-                .borrow_mut()
-                .insert(span.clone());
-        }
         Ok(Some(reference))
     }
 }

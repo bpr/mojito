@@ -179,7 +179,7 @@ impl Checker<'_> {
             };
             self.check_declared_application(result_ty)?;
             self.record_comprehension_construction(expression.source_span(), result_ty)?;
-            self.record_at(expression.source_span()).ty = Some(result_ty);
+            self.record_type(&expression.source_span(), result_ty);
             self.record_at(expression.source_span())
                 .comprehension_bindings = Some(bindings.clone());
             self.comprehension_iterables
@@ -252,7 +252,7 @@ impl Checker<'_> {
             Some(function) => self.with_declared_defaults(&function, &[], ty),
             None => ty,
         };
-        self.record_at(span).ty = Some(ty);
+        self.record_type(&span, ty);
         Ok(())
     }
 
@@ -330,6 +330,7 @@ impl Checker<'_> {
                     context: format!("walrus assignment to '{name}'"),
                 });
             }
+            self.check_consuming(value, found, "walrus assignment")?;
             self.record_walrus(expression, destination);
             return Ok(());
         }
@@ -536,20 +537,9 @@ impl Checker<'_> {
                 self.record_literal_materializations(expr, literal_ty, found)?;
             }
             self.record_folded_builtin_call(expr);
-            self.record_at(expr.source_span()).ty = Some(found);
+            self.record_type(&expr.source_span(), found);
             self.record_linear_temporary(expr, found);
             self.materialize_parameter_read(expr, found);
-            if let Some(reference) = self
-                .emitter
-                .borrow()
-                .get(&expr.source_span())
-                .and_then(|facts| facts.reference_result.as_ref())
-                && self.is_implicitly_copyable(AstType(reference.referent))
-            {
-                self.copyable_reference_result_reads
-                    .borrow_mut()
-                    .insert(expr.source_span());
-            }
             let place_ty = match &expr.kind {
                 ExprKind::Identifier(_) | ExprKind::Member { .. } => self.place_storage_ty(expr),
                 _ if expr.bracket_application().is_some() && self.is_variant_projection(expr) => {
@@ -573,7 +563,7 @@ impl Checker<'_> {
     /// unrecorded: the discard lowers to nothing.
     pub(super) fn record_discarded_metatype(&self, expr: &Expr, found: AstType) {
         if found.metatype_instance(self.ctx).is_some() {
-            self.record_at(expr.source_span()).ty = Some(found);
+            self.record_type(&expr.source_span(), found);
         }
     }
 
@@ -843,14 +833,6 @@ impl Checker<'_> {
                     })
                 {
                     return typed;
-                }
-                // Invoking a callable reached through a reference result
-                // (`(objs[0])(3)`) borrows the referent for its `__call__`
-                // receiver; it never reads the callable out as an owned value.
-                if self.infer_reference_value(callee).is_some() {
-                    self.borrowed_reference_receivers
-                        .borrow_mut()
-                        .insert(callee.source_span());
                 }
                 // `a.b[i](x)`: value brackets over an indexable runtime member
                 // are a subscript of the member value, not parameter
@@ -1201,20 +1183,6 @@ impl Checker<'_> {
                     .map(|ty| self.metatype_of(ty))
             }
             ExprKind::Index { object, index } => {
-                // A subscript base that is itself a reference result
-                // (`v[List[Int]][0]` on the self-hosted `Variant`) is borrowed
-                // for the subscript, like a method receiver, rather than read
-                // out as an owned value.
-                if matches!(
-                    &object.kind,
-                    ExprKind::Index { .. } | ExprKind::Invoke { .. }
-                ) && self.infer(object).is_ok()
-                    && self.infer_reference_value(object).is_some()
-                {
-                    self.borrowed_reference_receivers
-                        .borrow_mut()
-                        .insert(object.source_span());
-                }
                 // A variant projection whose alternative is spelled with a
                 // struct name (`v[String]`) arrives as an ordinary index
                 // identifier; reinterpret it as the projection's type
@@ -1719,7 +1687,7 @@ impl Checker<'_> {
             };
             if let Some((receiver, method, arguments)) = read
                 && let Some(value) = self.infer_static_method_value(
-                    expression.source_span(),
+                    &expression.source_span(),
                     (receiver, method),
                     &arguments,
                     Some(expected),
@@ -1827,7 +1795,7 @@ impl Checker<'_> {
             return Ok(None);
         }
         self.infer_specialized_callable_value(
-            expression.source_span(),
+            &expression.source_span(),
             CallableValueSource::Binding(name),
             &[],
             Some(expected),
@@ -1887,9 +1855,9 @@ impl Checker<'_> {
     /// the value it stores rather than its destination.
     fn record_walrus(&self, expression: &Expr, ty: AstType) {
         let yields_value = self.register_passability(ty) == RegisterPassability::Proven;
-        let mut facts = self.record_at(expression.source_span());
-        facts.ty = Some(ty);
-        facts.register_passable_result = yields_value;
+        self.record_at(expression.source_span())
+            .register_passable_result = yields_value;
+        self.record_type(&expression.source_span(), ty);
     }
 
     /// A display or comprehension element's type, as

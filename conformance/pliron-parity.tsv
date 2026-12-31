@@ -861,6 +861,7 @@ assets/ok/match_or_alternatives_bind.mojo	main	exe-differential	sanitized
 assets/ok/match_or_failed_alternative_copies.mojo	main	exe-differential	sanitized
 assets/ok/match_raises_and_finally.mojo	main	exe-differential	sanitized
 assets/ok/match_ref_and_as_bindings.mojo	main	exe-differential	sanitized
+assets/ok/match_reference_result_subject.mojo	main	exe-differential	sanitized
 assets/ok/match_rvalue_tuple_var_bindings_take.mojo	main	exe-differential	sanitized
 assets/ok/match_sequence_as_register_element.mojo	main	exe-differential	sanitized
 assets/ok/match_sequence_custom_sized.mojo	main	exe-differential	sanitized
@@ -1406,6 +1407,7 @@ assets/ok/print_argument_read_in_place.mojo	main	exe-differential	sanitized
 assets/ok/print_keywords_file.mojo	main	exe-differential	sanitized
 assets/ok/print_library_keywords.mojo	main	exe-differential	sanitized
 assets/ok/raise_borrowed_string_parameter.mojo	main	exe-differential	sanitized
+assets/ok/raise_copies_place.mojo	main	exe-differential	sanitized
 assets/ok/raise_edge_tuple_temporary.mojo	main	exe-differential	sanitized
 assets/ok/raise_exit_destroys_live_values.mojo	main	exe-differential	sanitized
 assets/ok/raising_call_edge_destroys_held_values.mojo	main	exe-differential	sanitized
@@ -1471,6 +1473,8 @@ assets/ok/reference_iteration_temporary_list.mojo	main	exe-differential	sanitize
 assets/ok/reference_mutability_is_its_origins.mojo	main	exe-differential	sanitized
 assets/ok/reference_read_owner_dies_at_call_setup.mojo	main	exe-differential	sanitized
 assets/ok/reference_result_binds_parameter.mojo	main	exe-differential	sanitized
+assets/ok/reference_result_ranks_as_place.mojo	main	exe-differential	sanitized
+assets/ok/reference_result_read_conversion.mojo	main	exe-differential	sanitized
 assets/ok/reference_result_view_conversion.mojo	main	exe-differential	sanitized
 assets/ok/reference_return_forwarded_accessor.mojo	main	exe-differential	sanitized
 assets/ok/refined_out_self_initializer.mojo	main	exe-differential	sanitized
@@ -1930,6 +1934,7 @@ assets/ok/template_value_shaped_operations.mojo	main	exe-differential	sanitized
 assets/ok/template_view_over_loan_carrying_argument.mojo	main	exe-differential	sanitized
 assets/ok/template_where_instances.mojo	main	exe-differential	sanitized
 assets/ok/temporary_argument_field_deinit.mojo	main	exe-differential	sanitized
+assets/ok/temporary_element_read_argument.mojo	main	exe-differential	sanitized
 assets/ok/temporary_field_read_drop_order.mojo	main	exe-differential	sanitized
 assets/ok/temporary_field_receiver_borrows_temporary.mojo	main	exe-differential	sanitized
 assets/ok/temporary_receiver_deinit.mojo	main	exe-differential	sanitized
@@ -2024,6 +2029,7 @@ assets/ok/try_unreachable_except_warnings.mojo	main	exe-differential	sanitized
 assets/ok/tstring_forms.mojo	main	exe-differential	sanitized
 assets/ok/tstring_generic_interpolation.mojo	main	exe-differential	sanitized
 assets/ok/tstring_lazy.mojo	main	exe-differential	sanitized
+assets/ok/tstring_reference_result.mojo	main	exe-differential	sanitized
 assets/ok/tstring_template_served.mojo	main	exe-differential	sanitized
 assets/ok/tuple_annotated_binding.mojo	main	exe-differential	sanitized
 assets/ok/tuple_array_defaultable.mojo	main	exe-differential	sanitized

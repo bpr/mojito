@@ -962,9 +962,11 @@ pub(super) fn owned_parameters(callee: &CalleeSignature) -> Vec<bool> {
 
 /// Per regular parameter of a callee, by its `names`, whether the call's
 /// argument for it hands over a value the callee may own: an explicit transfer
-/// `x^` or an rvalue. A place argument is only borrowed or copied, and an
-/// unsupplied parameter supplies nothing.
+/// `x^` or an rvalue. A place argument, or one that `lends` the referent of a
+/// reference result, is only borrowed or copied, and an unsupplied parameter
+/// supplies nothing.
 pub(super) fn owned_arguments(
+    lends: impl Fn(&Expr) -> bool,
     names: &[String],
     args: &[Expr],
     kwargs: &[mojito_ast::ast::KwArg],
@@ -980,7 +982,7 @@ pub(super) fn owned_arguments(
                         .find(|kwarg| &kwarg.name == name)
                         .map(|kwarg| &kwarg.value)
                 })
-                .is_some_and(argument_is_owned)
+                .is_some_and(|argument| argument_is_owned(argument) && !lends(argument))
         })
         .collect()
 }

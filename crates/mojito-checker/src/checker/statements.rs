@@ -1511,12 +1511,9 @@ impl Checker<'_> {
                 if name == "_" {
                     let found = self.infer_discarded(value)?;
                     self.record_discarded_metatype(value, found);
-                    // A discarded reference result is not read.
-                    self.discarded_reference_results
-                        .borrow_mut()
-                        .insert(value.source_span());
-                    // A place is used where it lies, transferred or not.
-                    if !self.discards_place(value) {
+                    // A place is used where it lies, transferred or not, and
+                    // a discarded reference result is not read.
+                    if !self.discards_place(value) && !self.reads_through_reference(value) {
                         self.check_consuming(value, found, "discard assignment")?;
                     }
                     // The discard destroys the value implicitly: a linear
@@ -1825,7 +1822,7 @@ impl Checker<'_> {
                         // The store writes the element through the handle, so
                         // it stales every view lent below that element.
                         self.record_place_write_invalidation(&site, place);
-                        self.record_at(site.clone()).ty = Some(target);
+                        self.record_type(&site, target);
                         // The occurrence is the accessor pair, whose getter's
                         // contract carries the reference it writes through.
                         let mut record = self.record_at(site);
@@ -1877,7 +1874,7 @@ impl Checker<'_> {
                     self.restore_value_adjustments(&shared_adjustments);
                     self.remove_call_boundary_invalidations(&site, &setter.boundary);
                     self.record_at(site.clone()).selected_call = Some(Box::new(setter.clone()));
-                    self.record_at(site.clone()).ty = Some(target);
+                    self.record_type(&site, target);
                     // The occurrence is the accessor pair, whose getter's
                     // contract carries the reference it reads through.
                     let mut record = self.record_at(site);
@@ -2251,24 +2248,23 @@ impl Checker<'_> {
             StmtKind::Raise(expr) => {
                 self.register_named_bindings(expr)?;
                 let ty = self.infer(expr)?;
-                match self.propagated_error() {
-                    Some(target) if !target.is_equal_canon(self.ctx, ty) => {
-                        let error = if self.record_implicit_conversion(expr, ty, target)? {
-                            target
-                        } else {
-                            ty
-                        };
-                        self.require_error("'raise'", error)
-                    }
-                    Some(_) => self.require_error("'raise'", ty),
-                    None => {
-                        // The materialized type is the one a handling
-                        // `try` routes the raise by.
-                        let error = self.merge_target(ty).unwrap_or(ty);
-                        self.record_at(stmt.source_span()).raised_error = Some(error);
-                        self.require_raise_value(expr, ty, error)
-                    }
+                let propagated = self.propagated_error();
+                let converted = match propagated {
+                    Some(target) if !target.is_equal_canon(self.ctx, ty) => self
+                        .record_implicit_conversion(expr, ty, target)?
+                        .then_some(target),
+                    _ => None,
+                };
+                // The error slot owns the value.
+                self.check_consuming(expr, ty, "raised value")?;
+                if propagated.is_some() {
+                    return self.require_error("'raise'", converted.unwrap_or(ty));
                 }
+                // The materialized type is the one a handling `try` routes
+                // the raise by.
+                let error = self.merge_target(ty).unwrap_or(ty);
+                self.record_at(stmt.source_span()).raised_error = Some(error);
+                self.require_raise_value(expr, ty, error)
             }
 
             // Imports are parsed but not resolved (no module system yet), so
@@ -2605,11 +2601,6 @@ impl Checker<'_> {
                 self.register_named_bindings(expr)?;
                 let found = self.infer_discarded(expr)?;
                 self.record_discarded_metatype(expr, found);
-                // An expression statement discards its value: a reference
-                // result is not read, so it requires no copy.
-                self.discarded_reference_results
-                    .borrow_mut()
-                    .insert(expr.source_span());
                 self.record_unconsumed_temporary(expr);
                 Ok(())
             }
@@ -2682,7 +2673,7 @@ impl Checker<'_> {
         // source-level transfer. Preserve that constructor convention;
         // this marker is needed only for an actual Copyable place read.
         if reference.is_none()
-            && self.is_copyable(found)
+            && (self.is_copyable(found) || self.reads_through_reference(value))
             && !self.storage_conversion_borrows_source(found, Some(target))
         {
             self.check_consuming(value, found, "assignment target")?;
@@ -5005,11 +4996,6 @@ impl Checker<'_> {
         self.statement_desugars.borrow_mut().remove(span);
         self.comprehension_iterables.borrow_mut().remove(span);
         self.nested_def_params.borrow_mut().remove(span);
-        self.copyable_reference_result_reads
-            .borrow_mut()
-            .remove(span);
-        self.discarded_reference_results.borrow_mut().remove(span);
-        self.borrowed_reference_receivers.borrow_mut().remove(span);
         self.unconsumed_temporaries.borrow_mut().remove(span);
         self.linear_temporaries.borrow_mut().remove(span);
         self.abandoned_defaults.borrow_mut().remove(span);

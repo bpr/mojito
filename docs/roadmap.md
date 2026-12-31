@@ -30,7 +30,7 @@ landing, filing, or moving an entry edits that entry alone. The **Model:**
 bullet is an estimate, not a sort key. An entry marked *(standing)* is
 guidance kept in view, never scheduled.
 
-Next free ID: **R3842**.
+Next free ID: **R3844**.
 
 ## Ordered Work
 
@@ -1567,17 +1567,6 @@ check until they are gone.
   (R3589, whose findings are in the pivot plan).
 - A program whose verdict changes must change toward the pin's.
 
-- [ ] **R3591 A pass over the checked program settles how each reference
-  result is read**
-
-  Slice W8.4 of `docs/pliron-backend-pivot-plan.md`.
-  - `check_reference_result_reads` and `record_result_conventions`
-    (`checker.rs`) run after every body. Decide both where the value is
-    consumed, as upstream's conversion of an `LValue` does.
-  - Done when both functions are deleted.
-  - Depends on R3590 (W8.3).
-  - Model: Opus, Planned.
-
 - [ ] **R3592 Conformances are collected for the emitter after every body is
   checked**
 
@@ -1619,7 +1608,7 @@ check until they are gone.
     `splice_desugars`, whose syntax only that walk reads.
   - Done when nothing walks the program between its last body's check and the
     handoff.
-  - Depends on R3591 (W8.4), R3592 (W8.5), R3594 (W8.7).
+  - Depends on R3592 (W8.5), R3594 (W8.7).
   - Model: Opus, Not Planned.
 
 ### The Check Emits: Bodies And Statements
@@ -3484,20 +3473,6 @@ Every catch-up track closes a gap between Mojito and the pinned Mojo. Within the
   - Depends on nothing.
   - Model: Opus, Not Planned.
 
-- [ ] **R118 An element of a temporary container cannot be passed to a read
-  parameter**
-
-  Problem: `g(make()[0])` over `def make() -> List[Dup]` is rejected with
-  "value of type 'Dup' cannot be implicitly copied", where the pin lends the
-  element and destroys the temporary after the call.
-  - The element of a named container is lent (`g(xs[0])`).
-  - The checker treats the reference result of a temporary receiver as an
-    ordinary value read.
-  - Workaround: bind the container to a local first.
-  - Probe: `conformance/probes/temporary_element_read_argument.mojo`.
-  - Depends on nothing.
-  - Model: Opus, Not Planned.
-
 - [ ] **R129 A conditional `__deinit__` is accepted where the struct's
   `Deinitable` conformance is unconditional**
 
@@ -4833,28 +4808,6 @@ Within the track, an entry Mojito runs to a wrong result, or accepts where the p
     (`Checker::selected_overload`), and the return check then rejects it as
     it does any function.
   - Found while planning R1707 (2026-11-12).
-  - Depends on nothing.
-  - Model: Opus, Not Planned.
-
-- [ ] **R2943 A `for` loop over a `ref`-returning call reads the result
-  as a value**
-
-  `for x in b.peek()` over `def peek(ref self) -> ref[self.items]
-  List[Int]` is rejected with "value of type 'List[Int]' cannot be
-  implicitly copied ... (ordinary value read through a reference
-  result)", where the pin iterates the referent in place and prints `1`
-  and `2`.
-  - Upstream's `emitForStmt` calls `__iter__` on the source as an
-    ordinary receiver, so a reference result is borrowed, not copied.
-  - The iteration source records no `reference_value_use` fact, so
-    `Checker::check_reference_result_reads` (`checker.rs`) judges it an
-    ordinary value read (`iteration_protocol` in `checker/iteration.rs`).
-  - Probe: the loop above prints `1` and `2` at the pin.
-  - Probe: the same loop over `-> ref[origin_of(self)._subtree]
-    List[Int]` is rejected at the pin with "use of invalidated interior
-    reference 'origin_of(b).subtree'" at the loop's `__iter__`, the
-    subtree's first-write rule; Mojito reports the copy error instead.
-  - Found while landing R2905 (2026-12-06).
   - Depends on nothing.
   - Model: Opus, Not Planned.
 
@@ -9542,6 +9495,22 @@ Track: `divergences`.
   upstream regression is a probe
   (`var_case_rvalue_tuple_literal_sibling.mojo`), not an entry here.
 
+- [ ] **R3842 A store to a field copies the bits of a place that is not copyable**
+
+  `g.t = h.t` over a `Tok` that is only `Movable` runs, and both owners then
+  destroy the one value. The pin refuses it with "value of type 'Tok' cannot be
+  implicitly copied".
+  - `check_set_place` (`checker/statements.rs`) and
+    `check_uninit_lvalue_assignment` (`checker/operators.rs`) ask a place for its
+    copy only when its type is copyable. When that guard goes, both call
+    `check_consuming` alone.
+  - Without the guard the library does not package: `Tuple`'s own copy stores its
+    storage this way ("cannot copy non-Copyable type 'Tuple[*Ts]'").
+  - Probe: `g.t = h.t` is refused, as `xs[0] = h.t` and `p[] = h.t` already are.
+  - Found while landing R3591 (2026-12-30).
+  - Depends on R2028 (`Tuple`'s storage).
+  - Model: Opus, Not Planned.
+
 - [ ] **R3805 A sum over signed lanes other than `Int`'s has no canonical form**
 
   `Box[a - b + b]` over `a, b: Int32` is not `Box[a]`, where the pin takes one for
@@ -10738,6 +10707,17 @@ Track: `divergences`.
     element reads need the same rule.
   - Ledger name: `conformance/probes/match_temporary_element_mutable.mojo`.
   - Found while landing R1133 (2026-10-20).
+  - Depends on nothing.
+  - Model: Opus, Not Planned.
+
+- [ ] **R3843 `ref a, b = e` is a parse error without parentheses**
+
+  Mojito reports "Expected '=' after the reference name" at the comma. The pin
+  declares both names, as for `ref (a, b) = e`, which runs in Mojito.
+  - `parse_ref_decl` (`crates/mojito-parser/src/parser/stmts.rs`) reads one name
+    after `ref`, where `var a, b = e` reads a target list.
+  - Probe: `ref a, b = h.t, h.n` reads both fields where they lie.
+  - Found while landing R3591 (2026-12-30).
   - Depends on nothing.
   - Model: Opus, Not Planned.
 
@@ -15018,6 +14998,9 @@ deliberately not on this list; they are in [`docs/non-goals.md`](non-goals.md).
     segments as interleaved `String` arguments, where the pin's takes one
     `format_string` parameter beside the interpolations.
   - The pin's shape needs an origin-carrying struct over a borrowed pack.
+  - Probe: `t"{h.get()}"`, where `get` returns `ref[self.t] Tok` and `Tok`'s copy
+    adds 100, prints 103 where the pin prints 3. A place (`t"{t}"`) is copied the
+    same way.
   - Depends on nothing.
   - Model: Opus, Planned.
 
@@ -17784,6 +17767,9 @@ residue found inside a task moves to the task that owns its fix.
     `NulTerminationError`, "missing nul terminator". The case
     `c-string-span-views` is `output-diff` for it.
   - Probe: `Dict.get_or_insert` is `setdefault` again.
+  - Probe: `x in xs` over a `List` of elements that are not `Copyable` prints
+    `False`, and the pin refuses it: its `__contains__` iterates the list, which
+    needs `Copyable`.
   - Probe: `List(length=-1, fill=0)` aborts with a message, where Mojito
     traps.
   - Probe: `Never` is a struct, and `Optional.or_else` also takes a closure.

@@ -162,7 +162,7 @@ impl Checker<'_> {
     /// first. `None` when `object.method` names no method.
     pub(in crate::checker) fn infer_static_method_value(
         &self,
-        span: SourceSpan,
+        span: &SourceSpan,
         (object, method): (&Expr, &str),
         arguments: &[mojito_ast::ast::ParamArg],
         expected: Option<AstType>,
@@ -252,7 +252,7 @@ impl Checker<'_> {
         bracket: &StaticMethodBracket<'_>,
     ) -> Result<AstType, TypeError> {
         self.infer_static_method_value(
-            expr.source_span(),
+            &expr.source_span(),
             (bracket.receiver, bracket.method),
             &bracket.arguments,
             None,
@@ -651,7 +651,7 @@ impl Checker<'_> {
                 .nominal_struct(instance)
                 .map_or_default(|applied| applied.args.clone());
             if record {
-                self.record_at(object.source_span()).ty = Some(instance);
+                self.record_type(&object.source_span(), instance);
             }
             return Ok(arguments);
         }
@@ -664,7 +664,7 @@ impl Checker<'_> {
             && let Some(applied) = instance.non_pointer_struct(self.ctx)
         {
             if record {
-                self.record_at(object.source_span()).ty = Some(instance);
+                self.record_type(&object.source_span(), instance);
             }
             return Ok(applied.args.clone());
         }

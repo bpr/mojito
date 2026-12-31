@@ -124,6 +124,7 @@ impl Checker<'_> {
         if self.infer_reference_value(argument).is_some() {
             self.record_at(argument.source_span())
                 .borrowed_read_call_place = true;
+            self.settle_passing(&argument.source_span());
         }
     }
 
@@ -138,6 +139,7 @@ impl Checker<'_> {
         if matches!(argument.kind, ExprKind::Identifier(_)) && nominal {
             self.record_at(argument.source_span())
                 .borrowed_read_call_place = true;
+            self.settle_passing(&argument.source_span());
         }
     }
 
@@ -155,6 +157,7 @@ impl Checker<'_> {
         if (named || element) && open {
             self.record_at(argument.source_span())
                 .borrowed_read_call_place = true;
+            self.settle_passing(&argument.source_span());
         }
     }
 

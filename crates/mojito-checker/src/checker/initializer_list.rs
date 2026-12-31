@@ -621,6 +621,8 @@ impl Checker<'_> {
         record.clear_operation_record();
         record.construction = None;
         record.spelled_construction = Some(node);
+        drop(record);
+        self.settle_passing(&expression.source_span());
         Ok(())
     }
 

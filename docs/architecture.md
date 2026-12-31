@@ -2737,8 +2737,8 @@ link, a comprehension body) ends in that region (`Emitter::region`), as
 upstream's temporary dies in the region that makes it. A tuple unpack gives
 every loan-carrying element (`CheckedTupleUnpackElement::carries_loans`) the
 unpacked value's loans, as binding the whole value would. A discarded reference
-result (an expression statement, `_ = e`) is recorded in
-`discarded_reference_results` and is not a value read. On the VM, the
+result (an expression statement, `_ = e`) is not a value read: neither
+statement asks it for a copy. On the VM, the
 `$write_formatted` and `$write_repr_formatted` primitives call the writer's
 `write_string` with the caller frame mirrored so a nested frame can read a
 pointer into the caller. The empty-subscript store `p[] = v` types the pointer
@@ -8350,7 +8350,8 @@ current Mojo:
   call, as upstream's call emission passes the callee's synthesized
   `ByRefResult` argument its destination's buffer or a synthesized
   `__call_result_tmp__`. The checker decides the convention from the callee's
-  signature (`Checker::record_result_conventions`): a declared result type that
+  signature, as it records the call (`Checker::settle_passing`), and without
+  what the caller's `where` clauses prove: a declared result type that
   is memory-only — not a compiler-known trivially register-passable type and
   not proven `RegisterPassable`, so a generic `-> T` qualifies at every
   instance — is `IndirectResult` on the call, dispatched operator, by-value
@@ -8419,7 +8420,7 @@ current Mojo:
   the parameter by address, so the ownership analysis classifies a shared read
   of that place and the VM binds the parameter to the caller's storage. The
   checker marks a read argument whose type is proven register-passable
-  `RegisterPassableRead` (`Checker::record_result_conventions`), which is
+  `RegisterPassableRead` (`Checker::settle_passing`), which is
   passed by value and retains no place, as upstream passes a register-passable
   `read`: a result's loans come from the origin its type names. A
   register-passable `read` receiver is passed by value the same way, even when

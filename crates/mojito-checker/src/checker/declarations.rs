@@ -1918,7 +1918,7 @@ impl Checker<'_> {
             return Ok(None);
         }
         let Some(actual) = self.infer_specialized_callable_value(
-            expression.source_span(),
+            &expression.source_span(),
             CallableValueSource::Binding(name),
             &arguments,
             Some(expected),
@@ -2705,7 +2705,7 @@ impl Checker<'_> {
         }
         let span = expression.source_span();
         let Some(actual) = self.infer_static_method_value(
-            span.clone(),
+            &span,
             (object, field),
             arguments,
             Some(expected),
@@ -3857,6 +3857,7 @@ impl Checker<'_> {
                     })?;
                 if let Some(target) = &selected.lowered_name {
                     self.record_at(span.clone()).overload_target = Some(target.clone());
+                    self.settle_passing(span);
                 }
                 // The own list is no bracket of the construction: its
                 // arguments reach the ops in the recorded instantiation alone.
@@ -4049,6 +4050,7 @@ impl Checker<'_> {
                     sig,
                     self.self_instance_ty(name),
                 ));
+                self.settle_passing(span);
                 // Each origin's `mut=` binder takes the mutability its bound
                 // origin decides, as upstream binds every declared parameter.
                 let mut values = SolvedValues::of_instance(
@@ -4737,6 +4739,7 @@ impl Checker<'_> {
                     &sig,
                     self.self_instance_ty(name),
                 ));
+                self.settle_passing(span);
                 self.record_construction_instantiation(
                     span,
                     name,
@@ -4957,6 +4960,7 @@ impl Checker<'_> {
         // parameters bind the field-ordered arguments by its conventions
         // (bound below, once each field's type is solved).
         self.record_at(span.clone()).overload_target = Some(format!("{name}.__init__"));
+        self.settle_passing(span);
         let field_names: Vec<String> = info.fields.iter().map(|(name, _)| name.clone()).collect();
         self.record_construction_instantiation(
             span,
@@ -6078,6 +6082,7 @@ impl Checker<'_> {
             sig,
             self.self_instance_ty(name),
         ));
+        self.settle_passing(span);
         self.record_construction_instantiation(
             span,
             name,

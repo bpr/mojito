@@ -58,11 +58,17 @@ Speculative overload candidates save and restore `copy_place_value_uses` and
 `implicitly_copied_consuming_receivers` so a rejected candidate leaves no
 copy marks behind.
 
-Reference-result reads (`check_reference_result_reads`) use the same
-predicate. Method-call receivers and invoked callables reached through a
-reference result are retained borrows (`borrowed_reference_receivers`), never
-value reads; a consuming receiver over a reference result is gated on
-`ImplicitlyCopyable` like a place.
+A reference result (`Checker::reads_through_reference`) goes through the same
+funnel at the consumer that takes it as a value, as upstream converts an
+`LValue` where it is consumed. It records no `copy_place_value_uses`, since the
+emitter copies it out of its referent. A receiver, an invoked callable, a
+subscript base, a `match` subject, and a `read` conversion's source borrow it,
+and a discard does not read it. A consuming receiver over a reference result is
+gated on `ImplicitlyCopyable` like a place.
+
+Overload ranking runs no part of the funnel (`Checker::ranking_overloads`): the
+selected candidate's own check does, so a copy or a move that fails never makes
+a worse overload the better one.
 
 ## Deliberate exceptions
 
@@ -72,11 +78,10 @@ value reads; a consuming receiver over a reference result is gated on
   recognizes structurally (`List`, `Dict`, `Set`, `Optional`, `Array`,
   `OwnedPointer`). The linked pipeline sees the real declarations and is
   authoritative.
-- **Iterator refinement.** A `ref`-returning `__next__` satisfying a by-value
-  `Self.Element` requirement is read as a checked copy
-  (`CopyIteratorReference`). The generic body only sees the by-value
-  contract, so the monomorphized re-check records the read as copyable
-  rather than demanding `ImplicitlyCopyable` where upstream sees no copy.
+- **Iterator refinement.** A generic body sees the by-value `Self.Element`
+  contract of `__next__`, so it asks for no copy where the witness returns a
+  `ref`: the elaborated call copies it. A `__next__` called by name on a
+  concrete iterator is a reference result like any other.
 - **Borrowing view conversions.** `var s: Span[Int, _] = xs` converts through
   an `@implicit` constructor that borrows its source; the consumed value is
   the conversion temporary (`storage_conversion_borrows_source`).

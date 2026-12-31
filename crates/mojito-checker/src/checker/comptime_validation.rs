@@ -6353,7 +6353,7 @@ impl Checker<'_> {
         forwarded: &ForwardedPack,
     ) -> Result<AstType, TypeError> {
         self.check_capture_access(&forwarded.binding, false)?;
-        self.record_at(argument.source_span()).ty = Some(forwarded.pack);
+        self.record_type(&argument.source_span(), forwarded.pack);
         if let ExprKind::Spread(spread) = &argument.kind {
             let source = match &spread.kind {
                 ExprKind::Transfer(inner) => inner,

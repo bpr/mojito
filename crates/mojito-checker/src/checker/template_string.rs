@@ -55,7 +55,9 @@ impl Checker<'_> {
                         });
                     }
                     let value = value.as_ref().clone();
-                    if is_place_expr(&value) && !self.is_implicitly_copyable(ty) {
+                    if (is_place_expr(&value) || self.reads_through_reference(&value))
+                        && !self.is_implicitly_copyable(ty)
+                    {
                         let span = value.span;
                         args.push(spelled(string_call(string, value), span));
                     } else {

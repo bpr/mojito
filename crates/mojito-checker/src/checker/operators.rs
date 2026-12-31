@@ -726,12 +726,14 @@ impl Checker<'_> {
             self.clear_flag(&middle.source_span(), |facts| {
                 &mut facts.read_temporary_argument
             });
+            self.settle_passing(&middle.source_span());
         }
         if let [(_, middle), _, ..] = rest {
-            if self.designates_place(middle) {
+            let read = self.designates_place(middle) || self.reads_through_reference(middle);
+            if read {
                 self.demand_chain_middle_copy(middle)?;
             }
-            if self.designates_place(middle) || matches!(middle.kind, ExprKind::Transfer(_)) {
+            if read || matches!(middle.kind, ExprKind::Transfer(_)) {
                 self.demand_chain_middle_destroyable(middle)?;
             }
         }
@@ -1140,7 +1142,7 @@ impl Checker<'_> {
             return;
         };
         self.record_address_op(span.clone(), AddressOp::DestroyOwnedValue { element });
-        self.record_at(span).ty = Some(AstType::none(self.ctx));
+        self.record_type(&span, AstType::none(self.ctx));
     }
 
     /// Check `place = value` when `place` is upstream's
@@ -1171,7 +1173,7 @@ impl Checker<'_> {
         }
         let (_, element) = self.kgen_pointer_operand(name, param_args, args, kwargs)?;
         self.record_address_op(place.source_span(), AddressOp::UninitLvalue { element });
-        self.record_at(place.source_span()).ty = Some(element);
+        self.record_type(&place.source_span(), element);
         let value_ty = self.infer_in_context(value, element, true)?;
         if !self.record_implicit_conversion(value, value_ty, element)? {
             return Err(TypeError::TypeMismatch {
@@ -1180,7 +1182,7 @@ impl Checker<'_> {
                 context: "assignment target".to_string(),
             });
         }
-        if self.is_copyable(value_ty)
+        if (self.is_copyable(value_ty) || self.reads_through_reference(value))
             && !self.storage_conversion_borrows_source(value_ty, Some(element))
         {
             self.check_consuming(value, value_ty, "assignment target")?;
@@ -1461,6 +1463,7 @@ impl Checker<'_> {
         {
             self.record_at(operand.source_span())
                 .borrowed_read_call_place = true;
+            self.settle_passing(&operand.source_span());
         }
     }
 
@@ -1503,7 +1506,7 @@ impl Checker<'_> {
         }
         Err(TypeError::ImplicitCopy {
             context: "middle operand of a chained comparison".to_string(),
-            transferable: self.is_movable(ty),
+            transferable: self.designates_place(operand) && self.is_movable(ty),
             copyable: self.is_copyable(ty),
             ty: ty.display(self.printer()).to_string(),
         })

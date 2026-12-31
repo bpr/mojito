@@ -73,7 +73,6 @@ impl Checker<'_> {
         {
             return Ok(AstType::index(self.ctx));
         }
-        self.borrow_reference_receiver(object);
         let site = MethodCallSite {
             span,
             object,
@@ -125,7 +124,6 @@ impl Checker<'_> {
                 return selected_method(method, ambiguous, None).map(|_| None);
             }
         };
-        self.borrow_reference_receiver(object);
         self.infer_selected_method_call(site, &resolved)
             .map(|result| Some(self.restore_pack_elements(result)))
     }
@@ -180,6 +178,7 @@ impl Checker<'_> {
         });
         if let Some(target) = &selected_target {
             self.record_at(span.clone()).overload_target = Some(target.clone());
+            self.settle_passing(span);
         }
         self.check_mutated_receiver(site, resolved)?;
         let effective_receiver_convention = self.effective_receiver_convention(site, resolved)?;
@@ -230,18 +229,5 @@ pub(super) fn selected_method(
             func: method.to_string(),
             reason: "ambiguous overloaded method call".to_string(),
         }),
-    }
-}
-
-impl Checker<'_> {
-    /// A receiver borrows a reference result for the call rather than
-    /// reading the referent out as an owned value; a consuming receiver is
-    /// gated on `ImplicitlyCopyable` once the method resolves.
-    fn borrow_reference_receiver(&self, object: &Expr) {
-        if self.infer_reference_value(object).is_some() {
-            self.borrowed_reference_receivers
-                .borrow_mut()
-                .insert(object.source_span());
-        }
     }
 }

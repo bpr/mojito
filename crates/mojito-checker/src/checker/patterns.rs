@@ -241,7 +241,8 @@ impl Checker<'_> {
     }
 
     /// Declare the hidden `name` over `subject` in the current scope: a
-    /// place subject is borrowed where it lies (`ref name = place`), to
+    /// place or a reference result is borrowed where it lies, as upstream's
+    /// subject keeps its `BValue` (`ref name = place`), to
     /// read when `read_only` — then the guards and bodies may read the
     /// place themselves — and with the place's capability otherwise; any
     /// other subject is a temporary materialized into one owner that lasts
@@ -262,7 +263,13 @@ impl Checker<'_> {
         let bound_place = super::places::is_place_expr(subject)
             && super::overload_support::place_root_name(subject)
                 .is_some_and(|root| self.binds(root));
-        let temporary = !bound_place;
+        let borrowed = bound_place
+            || !matches!(subject.kind, ExprKind::Named { .. }) && {
+                self.register_named_bindings(subject)?;
+                self.infer(subject)?;
+                self.reads_through_reference(subject)
+            };
+        let temporary = !borrowed;
         let anchor = synth.stmt(if temporary {
             StmtKind::VarDecl {
                 name: name.to_string(),

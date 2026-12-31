@@ -650,6 +650,7 @@ impl Checker<'_> {
                     let place = self.materialize_borrow_place(expression, false)?;
                     self.record_at(expression.source_span())
                         .pack_borrowed_temporary = true;
+                    self.settle_passing(&expression.source_span());
                     return Ok(Some(place));
                 }
                 Ok((self.reference_actual(expression).ok())

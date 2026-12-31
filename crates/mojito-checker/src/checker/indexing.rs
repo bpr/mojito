@@ -101,7 +101,7 @@ impl Checker<'_> {
     pub(super) fn check_place(&self, place: &Expr) -> Result<AstType, TypeError> {
         let result = self.check_place_impl(place);
         if let Ok(ty) = &result {
-            self.record_at(place.source_span()).ty = Some(*ty);
+            self.record_type(&place.source_span(), *ty);
             if let ExprKind::Identifier(name) = &place.kind
                 && let Some(owner) = self.lookup_owner(name)
             {
@@ -649,14 +649,6 @@ impl Checker<'_> {
             }
             ExprKind::Index { object, index } => {
                 let object_ty = self.infer(object)?;
-                // A base that is itself a reference result (`v[List[Int]][0]
-                // = x` on the self-hosted `Variant`) is borrowed for the
-                // setter like any method receiver.
-                if self.infer_reference_value(object).is_some() {
-                    self.borrowed_reference_receivers
-                        .borrow_mut()
-                        .insert(object.source_span());
-                }
                 self.prepare_index_argument(object_ty, index)?;
                 self.infer(index)?;
                 (object.as_ref(), vec![index.as_ref().clone()], Vec::new())
@@ -715,7 +707,7 @@ impl Checker<'_> {
         };
         self.bind_selected_slice_literals(&target.source_span(), target)?;
         self.record_at(target.source_span()).setter_value_keyword = Some(value_name.to_string());
-        self.record_at(target.source_span()).ty = Some(element);
+        self.record_type(&target.source_span(), element);
         self.record_at(target.source_span()).place_ty = Some(element);
         Ok(contract)
     }
@@ -726,7 +718,7 @@ impl Checker<'_> {
     pub(super) fn synthetic_store_value(&self, target: &Expr, ty: AstType) -> Expr {
         let mut value = Expr::new(ExprKind::None, mojito_common::token::DUMMY_SPAN);
         value.source.clone_from(&target.source);
-        self.record_at(value.source_span()).ty = Some(ty);
+        self.record_type(&value.source_span(), ty);
         value
     }
 
@@ -766,6 +758,7 @@ impl Checker<'_> {
             self.clear_fact(&value_source, |facts| facts.implicit_operation.take());
         }
         self.clear_flag(&value_source, |facts| &mut facts.read_temporary_argument);
+        self.settle_passing(&value_source);
         self.unconsumed_temporaries
             .borrow_mut()
             .remove(&value_source);
@@ -910,7 +903,7 @@ impl Checker<'_> {
             });
         }
         self.check_consuming(value, found, "index assignment")?;
-        self.record_at(site.clone()).ty = Some(element);
+        self.record_type(&site, element);
         self.record_at(site.clone()).place_ty = Some(element);
         // The occurrence is the accessor pair, whose getter's contract
         // carries the reference it writes through: no value is read.
@@ -1412,6 +1405,8 @@ impl Checker<'_> {
         let mut record = self.record_at(expression.source_span());
         record.implicit_conversion = None;
         record.index_normalization = Some(method);
+        drop(record);
+        self.settle_passing(&expression.source_span());
     }
 
     /// Type a field access `object.field`. On a generic struct value the field
@@ -1424,7 +1419,7 @@ impl Checker<'_> {
         field: &str,
     ) -> Result<AstType, TypeError> {
         if let Some(value) =
-            self.infer_static_method_value(span.clone(), (object, field), &[], None, true)?
+            self.infer_static_method_value(&span, (object, field), &[], None, true)?
         {
             return Ok(value);
         }
@@ -1433,7 +1428,7 @@ impl Checker<'_> {
             && s == "Self"
         {
             if let Some(self_ty) = self.self_type() {
-                self.record_at(object.source_span()).ty = Some(self_ty);
+                self.record_type(&object.source_span(), self_ty);
             }
             return match self.self_value_read(field) {
                 // A value parameter reads as its declared type: upstream's
