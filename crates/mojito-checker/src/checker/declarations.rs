@@ -1,5 +1,6 @@
 //! Declaration collection, signature construction, and body-checking support.
 
+use super::constraints::ct_truth;
 use super::decorators::DecoratorSite;
 use super::origins::CallValues;
 use super::patterns::StmtReach;
@@ -1804,10 +1805,15 @@ impl Checker<'_> {
         } = &expression.kind
         {
             let condition = self.compile_dependent_ct_expr(cond)?;
+            // A constant tests as its `Bool`, as any condition does.
+            let truth = self.constant(condition).and_then(ct_truth);
+            let condition = truth.map_or(condition, |truth| {
+                bool_constant(self.ctx, BoolDomain::Bool, truth)
+            });
             if let ExprKind::Identifier(name) = &cond.kind {
                 let is_bool_parameter =
                     sibling(name).is_some_and(|param| AstType(param.input).is_bool(self.ctx));
-                if !is_bool_parameter && !self.comptimes.contains_key(name) {
+                if !is_bool_parameter && truth.is_none() {
                     return Err(TypeError::TypeMismatch {
                         expected: AstType::bool(self.ctx).display(self.printer()).to_string(),
                         found: format!("compile-time parameter '{name}'"),

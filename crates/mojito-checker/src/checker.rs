@@ -804,7 +804,8 @@ pub struct Checker<'c> {
     /// Trait-associated comptime requirements in scope while checking a trait's
     /// own method requirement signatures, so `Self.Element` can resolve.
     trait_self_comptime: Vec<HashMap<String, TraitMember>>,
-    /// Exact integer constants declared by `comptime NAME = value`.
+    /// Exact integer module constants declared by `comptime NAME = value`. A
+    /// body's own is in its scope alone ([`Self::local_comptime_parameters`]).
     comptimes: declaration_table::DeclarationTable<'c, mojito_common::literal::IntLiteral>,
     /// Module constants declared by `comptime NAME = <literal>`, which a
     /// trait requirement's default folds to (`Float`, `Bool`, string).

@@ -1570,37 +1570,6 @@ at its check until both are gone.
   (R3588, whose tables are in the pivot plan).
 - A program whose verdict changes must change toward the pin's.
 
-- [ ] **R3838 A local `comptime` integer replaces a module constant of its
-  name in every later body**
-
-  Slice W8.1b of `docs/pliron-backend-pivot-plan.md`. A wrong answer today:
-  after `def first() -> Int: comptime N = 3; return N`, a module `comptime N =
-  5` reads as 3 in every body below it. At the pin a name is found in the
-  innermost scope that declares it.
-  - Probe: `conformance/probes/local_comptime_leaves_its_body.mojo` prints `3 5
-    5` at the pin and `3 3 3` in Mojito.
-  - Probe: with no module `N`, `Buf[N]` in `main` is accepted. The pin reports
-    "use of unknown declaration 'N'".
-  - Probe: `Buf[N + 1]` over `comptime N: Int = 5` reads the local 3 too.
-  - Cause: `Checker::comptimes` maps a bare name to an integer. The `comptime`
-    statement (`checker/statements.rs`, its two `comptimes.insert` calls) writes
-    a body's constant into it, and nothing takes it out.
-  - Only `comptimes` leaks. A local string, float, `Bool`, or struct value of a
-    module constant's name reads right in both bodies.
-  - Lever: hold a body's integer in its scope, as `local_comptime_values`
-    (`checker/scopes.rs`) does, and let the module table hold module constants
-    alone.
-  - The library's build hides it, since its second round copies the bodies that
-    leaked. Checked in one round, the library fails to pack ("no library module
-    declares ..."), over `CHAR_BIT`, `MAX_UNROLL_ELEMENTS`, `UNROLL_BYTES`,
-    `TRIVIAL_FAST_PATH_MAX_BYTES`, `target_mask_size`, `quiet_nan_test`,
-    `signaling_nan_test`, `positive_infinity_test`, and
-    `negative_infinity_test`.
-  - Done when the probe prints `3 5 5` and the undeclared name is refused.
-  - Found while landing R3588 (2026-12-30).
-  - Depends on nothing.
-  - Model: Opus, Not Planned.
-
 - [ ] **R3589 A call replays the effects inferred from its callee's body**
 
   Slice W8.2 of `docs/pliron-backend-pivot-plan.md`.
@@ -1644,8 +1613,8 @@ at its check until both are gone.
     the 2,284 runnable ones. Compare the rest with a saved build.
   - R93 and R2461 are loans a type names and Mojito does not lend. The replay
     does not supply them, so they stay as they are.
-  - The rounds stay for R3590, but nothing asks for a second one, and the
-    library then packs only over R3838.
+  - The rounds stay for R3590, but nothing asks for a second one. The library
+    packs when it is checked in one round (R3838).
   - Rewrite "Cross-call transfer effects" (`docs/architecture.md`) and the
     "Cross-call loan transfer" row (`docs/features.md`).
   - Done when no body's check writes a fact its caller's check reads.
@@ -8782,6 +8751,8 @@ Within the track, an entry Mojito runs to a wrong result, or accepts where the p
     parameter is, and a nested def already reads one of those without
     naming it (`assets/ok/nested_def_reads_enclosing_parameter.mojo`).
   - Probe: `conformance/probes/nested_def_reads_local_comptime.mojo`.
+  - Probe: `comptime M = n + 1` in `inner`, over the enclosing body's `n`, passes
+    the check and fails in the emitter ("expr.name is not emitted yet").
   - Found while a local `comptime` float was made to read as `Float64`
     (2026-09-30).
   - Depends on nothing.

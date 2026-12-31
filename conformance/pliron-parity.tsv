@@ -163,6 +163,7 @@ assets/ok/callable_bound_trait_valued_pack.mojo	main	exe-differential	sanitized
 assets/ok/callable_contract_forwarded_pack_element.mojo	main	exe-differential	sanitized
 assets/ok/callable_contract_names_other_parameters.mojo	main	exe-differential	sanitized
 assets/ok/callable_contract_slot_identity.mojo	main	exe-differential	sanitized
+assets/ok/callable_default_constant_condition.mojo	main	exe-differential	sanitized
 assets/ok/callable_element_call_dispatch.mojo	main	exe-differential	sanitized
 assets/ok/callable_error_type_inference.mojo	main	exe-differential	sanitized
 assets/ok/callable_pack_cases.mojo	main	exe-differential	sanitized
@@ -827,6 +828,7 @@ assets/ok/local_comptime_closed_binding.mojo	main	exe-differential	sanitized
 assets/ok/local_comptime_float.mojo	main	exe-differential	sanitized
 assets/ok/local_comptime_member_base_shadows_type.mojo	main	exe-differential	sanitized
 assets/ok/local_comptime_param_list_call.mojo	main	exe-differential	sanitized
+assets/ok/local_comptime_shadows_module_constant.mojo	main	exe-differential	sanitized
 assets/ok/local_type_alias_construction.mojo	main	exe-differential	sanitized
 assets/ok/loop_binding_consuming_copy.mojo	main	exe-differential	sanitized
 assets/ok/loop_never_breaks_returning_body.mojo	main	exe-differential	sanitized

@@ -3442,7 +3442,8 @@ program to `kgen.generator` ops. `src/emission.rs` is the driver's side of it
   builds every other closed module constant with the one builder
   (`Checker::closed_module_constant`), folding it into `Checker.comptimes`
   or `Checker.module_values` (`Checker::module_constant_entry`, which reads `comptime_applied`,
-  `comptimes`, `module_values`, then `comptime_literals`, and
+  `comptimes`, `module_values`, then `comptime_literals`, each holding module
+  constants alone, and
   `Checker::module_constant_value`); a local
   binding of an application, or of a field chain of one, is read the same
   way (`Checker::local_comptime_application`). A closed local binding is

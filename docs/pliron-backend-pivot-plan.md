@@ -1352,7 +1352,7 @@ package's checked syntax.
 | Slice | Entry | Issue | Stop condition | Depends |
 |---|---|---|---|---|
 | W8.1 | R3588 (landed 2026-12-30) | A callee's loans are inferred from its body, where upstream reads them from its signature. Landed as the count and the pin's answers: no inferred effect is needed. What was found is below. | The list and the pin's answers are in the pivot plan, and this track's other entries agree with it. | W7.17 |
-| W8.1b | R3838 | A local `comptime` integer replaces a module constant of its name in every later body. | The probe prints what the pin does, and the undeclared name is refused. | none |
+| W8.1b | R3838 (landed 2026-12-30) | A local `comptime` integer replaces a module constant of its name in every later body. | The probe prints what the pin does, and the undeclared name is refused. | none |
 | W8.2 | R3589 | A call replays the effects inferred from its callee's body. | No body's check writes a fact its caller's check reads. The replay is deleted and nothing takes its place. | W8.1b |
 | W8.3 | R3590 | The check of a program runs in rounds. | Each body is checked once. | W8.2 |
 | W8.4 | R3591 | A pass over the checked program settles how each reference result is read. | Both functions are deleted. | W8.3 |
@@ -3220,9 +3220,10 @@ package's checked syntax.
     a call-through effect before its callee is checked. They are still the only
     five, of 2,197. The library's second round comes from `List.append`,
     `Dict._append_new`, and `Dict.__setitem__`.
-  - The library's second round hides a wrong answer. A body's `comptime` integer
-    stays in the module's table, and checked in one round the library fails to
-    pack over nine such names (R3838).
+  - The library's second round hid a wrong answer. A body's `comptime` integer
+    stayed in the module's table, and checked in one round the library failed to
+    pack over nine such names. A body's integer is now in its scope alone, and
+    the library packs when it is checked in one round without the replay (R3838).
   - Two loans a type names are not lent: an interior named by the type of an
     element read out of a list (R93), and the origin of a call's result that no
     argument lent (R2461). The replay supplies neither.

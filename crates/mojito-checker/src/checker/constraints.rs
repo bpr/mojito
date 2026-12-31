@@ -104,6 +104,21 @@ pub(super) fn is_module_constant_attribute(ctx: &Context, value: &PayloadValue) 
         || (matches!(value, PayloadValue::FuncSymbol { .. }) && !is_symbolic(ctx, value, false))
 }
 
+/// The truth `Bool(value)` gives a closed compile-time scalar or string:
+/// a nonzero number, a nonempty string. `None` for any other value.
+pub(super) fn ct_truth(value: &PayloadValue) -> Option<bool> {
+    Some(match value {
+        PayloadValue::Bool(value) => *value,
+        PayloadValue::Int(value) | PayloadValue::Index(value) => *value != 0,
+        PayloadValue::UInt(value) => *value != 0,
+        PayloadValue::Float(bits) => f64::from_bits(*bits) != 0.0,
+        PayloadValue::IntLiteral(digits) => !int_literal(digits).ok()?.is_zero(),
+        PayloadValue::FloatLiteral(text) => !float_literal(text).ok()?.is_zero(),
+        PayloadValue::Str(value) => !value.is_empty(),
+        _ => return None,
+    })
+}
+
 /// The literal conversion a whitespace-free bracketed attribute spells,
 /// `#pop.int_literal_convert<v> : T` or `#pop<float_literal_convert<v>> : T`
 /// over a literal `v` and a `!kgen.simd` type `T`: its name and the `get` of its
@@ -236,20 +251,6 @@ impl Checker<'_> {
         annotation
             .and_then(|annotation| self.emit_expr_type(annotation).ok())
             .is_some_and(|declared| declared.is_nominal_string(self.ctx))
-    }
-
-    /// The dtype and width of `annotation` when it names a vector of more
-    /// than one lane.
-    pub(super) fn vector_annotation(
-        &self,
-        annotation: &Expr,
-    ) -> Option<(mojito_ast::ast::Dtype, usize)> {
-        let ty = self.emit_expr_type(annotation).ok()?;
-        let (dtype, width) = ty.simd_shape(self.ctx)?;
-        usize::try_from(width)
-            .ok()
-            .filter(|width| *width > 1)
-            .map(|width| (dtype, width))
     }
 
     /// The attribute a closed module constant's initializer folds to
@@ -8047,21 +8048,6 @@ fn self_reads(member: &StructComptime) -> HashSet<String> {
     let mut reads = Reads(HashSet::new());
     mojito_ast::visit::walk_struct_comptime(&mut reads, member);
     reads.0
-}
-
-/// The truth `Bool(value)` gives a closed compile-time scalar or string:
-/// a nonzero number, a nonempty string. `None` for any other value.
-fn ct_truth(value: &PayloadValue) -> Option<bool> {
-    Some(match value {
-        PayloadValue::Bool(value) => *value,
-        PayloadValue::Int(value) | PayloadValue::Index(value) => *value != 0,
-        PayloadValue::UInt(value) => *value != 0,
-        PayloadValue::Float(bits) => f64::from_bits(*bits) != 0.0,
-        PayloadValue::IntLiteral(digits) => !int_literal(digits).ok()?.is_zero(),
-        PayloadValue::FloatLiteral(text) => !float_literal(text).ok()?.is_zero(),
-        PayloadValue::Str(value) => !value.is_empty(),
-        _ => return None,
-    })
 }
 
 /// A generator's `params` as a bracket list leaving `unbound` open sees

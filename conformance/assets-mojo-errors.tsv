@@ -33,7 +33,7 @@
 #
 # Lifting a mask moves a row to another family rather than closing it: the pin
 # reports one complaint at a time.
-# swept-count	1645
+# swept-count	1646
 assets/type_error/abandoned_default_argument_archetype.mojo	compile-reject	agree	error: '(expression temporary)' abandoned without being explicitly destroyed: unhandled explicitly destroyed type 'Scaler'
 assets/type_error/abandoned_default_argument_struct.mojo	compile-reject	agree	error: '(expression temporary)' abandoned without being explicitly destroyed: type 'Res' does not conform to 'Deinitable' and must be explicitly destroyed
 assets/type_error/address_space_unknown_leading_dot.mojo	compile-reject	agree	error: function instantiation failed
@@ -102,6 +102,7 @@ assets/type_error/lit_origin_rejects_non_bool_mutability.mojo	compile-reject	agr
 assets/type_error/literal_comparison_swapped.mojo	compile-reject	agree	error: invalid call to 'need': lacking evidence to prove correctness
 assets/type_error/local_comptime_param_list_annotation_mismatch.mojo	compile-reject	agree	error: can not convert 'KGENParamList[AnyType]' to 'KGENParamList[Copyable]'
 assets/type_error/local_comptime_param_list_call_element_mismatch.mojo	compile-reject	agree	error: 'TypeList' parameter 'values' has 'KGENParamList[Copyable]' type, but value has type 'KGENParamList[AnyType]'
+assets/type_error/local_comptime_read_outside_its_body.mojo	compile-reject	agree	error: use of unknown declaration 'N'
 assets/type_error/match_enum_case_missing_payload.mojo	compile-reject	agree	error: enum case 'some' requires a payload pattern inside the parentheses
 assets/type_error/match_enum_case_two_payloads.mojo	compile-reject	agree	error: expected 1 subpattern for enum case 'some', found 2
 assets/type_error/match_optional_none_payload_pattern.mojo	compile-reject	agree	error: enum case 'none' has no associated value

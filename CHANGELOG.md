@@ -18,11 +18,10 @@ to evolve under the `0.x` compatibility rules.
   inferred from a callee's body will go (R3588). No behavior changes yet. The
   count of the inferred effects and the pin's answer to each shape are in
   `docs/pliron-backend-pivot-plan.md`. Four loan entries already ran as at the pin
-  and are closed (R87, R122, R125, R126). Three differences from the pin are filed:
-  a body's `comptime` integer replaces a module constant of its name in later
-  bodies (R3838), a callable bound over the caller's origin parameter refuses a
-  matching closure (R3839), and `.copy()` of a pointer a list subscript names
-  fails in the emitter (R3840).
+  and are closed (R87, R122, R125, R126). Two differences from the pin are filed: a
+  callable bound over the caller's origin parameter refuses a matching closure
+  (R3839), and `.copy()` of a pointer a list subscript names fails in the emitter
+  (R3840).
 
 - An origin is an attribute of the class upstream has for its kind (R3790), where
   every origin was a variant of one payload. An origin parameter is
@@ -2489,6 +2488,14 @@ to evolve under the `0.x` compatibility rules.
 
 ### Fixed
 
+- A body's `comptime` integer no longer replaces a module constant of its name in
+  every later body, and is no longer readable where no module constant has the
+  name (R3838). It was written into the module's table, and is now in its own
+  scope alone. A body may also name a constant after a module's parametric alias
+  (`comptime Twice = 3` beside `comptime Twice[k: Int] = k * 2`).
+- A callable parameter's default may select by any constant (`f: def(Int) thin ->
+  Int = a if N else b`), an integer testing as its `Bool`. An integer failed in
+  the elaborator, and a `Bool` or an `Int`-annotated constant was refused.
 - A store through a subscript of several indexes no longer panics the compiler
   when its last index is read just before it (`n[k, "b"] = "v"` over a
   `__setitem__(mut self, *idx: String, value: String)`). The emitter marked

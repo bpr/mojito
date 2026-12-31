@@ -2107,11 +2107,11 @@ impl Checker<'_> {
                                     && self.parameter_value_ty(value).is_some())));
                 if !value_alias
                     && (!type_params.is_empty()
-                        || self.comptime_aliases.contains_key(name)
                         || (at_module
-                            && annotation
-                                .as_ref()
-                                .is_some_and(|annotation| self.trait_value(annotation).is_some())))
+                            && (self.comptime_aliases.contains_key(name)
+                                || annotation.as_ref().is_some_and(|annotation| {
+                                    self.trait_value(annotation).is_some()
+                                }))))
                 {
                     // Top-level aliases were registered by `check_program`'s
                     // pre-pass; re-walking the same statement is not a
@@ -2134,10 +2134,6 @@ impl Checker<'_> {
                     self.constrained_module_constants
                         .insert(name.clone(), where_clauses.clone());
                 }
-                // A comptime `Int` is recorded (for value-parameter use) and bound as
-                // `Int`. A richer comptime value (tuple/list/string) the `Int` folder
-                // can't evaluate is still an ordinary binding — the elaborator has
-                // already consumed it for any `comptime for`/`comptime if`.
                 // A dtype binding keys later `Scalar[d]`/`SIMD[d, n]`
                 // annotations. A symbolic dtype binds as itself, so a
                 // `[dt: DType]`-keyed body may name its own lane through one.
@@ -2173,38 +2169,9 @@ impl Checker<'_> {
                 let annotated = annotated.filter(|expected| {
                     !(expected.is_int(self.ctx) || expected.is_int_literal(self.ctx))
                 });
-                // A module constant was folded before any declaration; only a
-                // body's own constant folds here.
-                let folded = if at_module {
-                    self.program_constants.own(name).cloned().ok_or(())
-                } else {
-                    // A fold through an `Int` constant is an `Int`, which
-                    // the binding takes from its inferred type.
-                    match self
-                        .compile_dependent_ct_expr(value)
-                        .ok()
-                        .and_then(|value| self.constant(value))
-                    {
-                        Some(PayloadValue::IntLiteral(literal)) => {
-                            int_literal(literal).map_err(|_| ())
-                        }
-                        _ => Err(()),
-                    }
-                };
                 if let Some(expected) = annotated {
                     // An annotation other than `Int` is the binding's type: the
-                    // literal converts to it as a `var` initializer does. A
-                    // vector's splat is the binding's value, never the
-                    // literal.
-                    if let Ok(v) = folded
-                        && annotation
-                            .as_ref()
-                            .and_then(|annotation| self.vector_annotation(annotation))
-                            .is_none()
-                        && self.local_comptime_application(name).is_none()
-                    {
-                        self.comptimes.insert(name.clone(), v);
-                    }
+                    // literal converts to it as a `var` initializer does.
                     let found = self.infer_in_context(value, expected, true)?;
                     if !self.record_implicit_conversion(value, found, expected)? {
                         return Err(TypeError::TypeMismatch {
@@ -2214,18 +2181,12 @@ impl Checker<'_> {
                         });
                     }
                     self.declare_immutable(name, expected)?;
-                } else if let Ok(v) = folded {
+                } else if let Some(v) = self.folded_integer(name, value, at_module) {
                     let ty = if int_annotated {
                         AstType::int(self.ctx)
                     } else {
                         AstType::int_literal_of(self.ctx, &v)
                     };
-                    // A module `Int` constant's value is the `Int`
-                    // `fold_module_constant` recorded, never the literal.
-                    if !(at_module && matches!(self.module_value(name), Some(PayloadValue::Int(_))))
-                    {
-                        self.comptimes.insert(name.clone(), v);
-                    }
                     self.declare_immutable(name, ty)?;
                 } else {
                     let ty = self.infer(value)?;
@@ -3850,6 +3811,27 @@ impl Checker<'_> {
         self.pop_assumptions();
         self.pop_param_scope();
         result
+    }
+
+    /// The integer literal the initializer `value` of the `comptime`
+    /// binding `name` folds to. A module constant was folded before any
+    /// declaration; only a body's own folds here, where a fold through an
+    /// `Int` constant is an `Int`, which the binding takes from its inferred
+    /// type.
+    fn folded_integer(
+        &self,
+        name: &str,
+        value: &Expr,
+        at_module: bool,
+    ) -> Option<mojito_common::literal::IntLiteral> {
+        if at_module {
+            return self.program_constants.own(name).cloned();
+        }
+        let built = self.compile_dependent_ct_expr(value).ok()?;
+        match self.constant(built)? {
+            PayloadValue::IntLiteral(literal) => int_literal(literal).ok(),
+            _ => None,
+        }
     }
 
     /// Whether a parameter of type `ty` is a value of an opaque element type

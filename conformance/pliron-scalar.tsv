@@ -162,6 +162,7 @@ assets/ok/callable_bound_trait_valued_pack.mojo	-	ineligible	no-scalar-entry-sha
 assets/ok/callable_contract_forwarded_pack_element.mojo	-	ineligible	no-scalar-entry-shape
 assets/ok/callable_contract_names_other_parameters.mojo	-	ineligible	no-scalar-entry-shape
 assets/ok/callable_contract_slot_identity.mojo	-	ineligible	no-scalar-entry-shape
+assets/ok/callable_default_constant_condition.mojo	-	ineligible	no-scalar-entry-shape
 assets/ok/callable_element_call_dispatch.mojo	-	ineligible	no-scalar-entry-shape
 assets/ok/callable_error_type_inference.mojo	-	ineligible	no-scalar-entry-shape
 assets/ok/callable_pack_cases.mojo	-	ineligible	no-scalar-entry-shape
@@ -826,6 +827,7 @@ assets/ok/local_comptime_closed_binding.mojo	-	ineligible	no-scalar-entry-shape
 assets/ok/local_comptime_float.mojo	-	ineligible	no-scalar-entry-shape
 assets/ok/local_comptime_member_base_shadows_type.mojo	-	ineligible	no-scalar-entry-shape
 assets/ok/local_comptime_param_list_call.mojo	-	ineligible	no-scalar-entry-shape
+assets/ok/local_comptime_shadows_module_constant.mojo	-	ineligible	no-scalar-entry-shape
 assets/ok/local_type_alias_construction.mojo	-	ineligible	no-scalar-entry-shape
 assets/ok/loop_binding_consuming_copy.mojo	-	ineligible	no-scalar-entry-shape
 assets/ok/loop_never_breaks_returning_body.mojo	-	ineligible	no-scalar-entry-shape

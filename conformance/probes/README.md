@@ -150,7 +150,7 @@ template; a field type under a symbolic index is opaque until a
 | `requirement_default_reads_self_and_type_parameter.mojo` | Does a call through a bound run a requirement default reading `Self` or a type parameter? | **matches**: both print `1514` |
 | `comprehension_binder_method_call.mojo` | Does a method called on a borrowed comprehension binder run? | **differs**: the pin prints `2`, Mojito stops at run time ("call passed 0 args to 1-parameter function 'P.get'") — `docs/roadmap.md` R56 |
 | `generic_method_transfer_in_try.mojo` | Does a generic method move its `var` parameter into a field's `append` inside `try`/`finally`, as under a `with`? | **matches**: both print `finally` `2` |
-| `local_comptime_leaves_its_body.mojo` | Does a body's `comptime` integer replace a module constant of its name in the bodies below it? | **differs**: the pin prints `3 5 5`, Mojito prints `3 3 3` — `docs/roadmap.md` R3838 |
+| `local_comptime_leaves_its_body.mojo` | Does a body's `comptime` integer replace a module constant of its name in the bodies below it? | **matches**: both print `3 5 5` |
 | `builtin_trivial_register_passable.mojo` | Do `Pointer` and `StringLiteral` satisfy a `TrivialRegisterPassable` bound? | **differs**: the pin prints `7 a`, Mojito rejects `keep(p)` ("does not conform to trait 'TrivialRegisterPassable'") — `docs/roadmap.md` R1502 |
 | `pointer_copied_into_struct_keeps_loan.mojo` | Does a pointer handed to a struct's constructor keep its pointee alive? | **matches**: both print `2` `2` `2` `3` |
 | `len_of_dereferenced_pointer_field.mojo` | Does `len` run on a list reached through a pointer field? | **matches**: both print `3` |
