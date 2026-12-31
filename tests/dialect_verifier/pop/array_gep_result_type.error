@@ -1,2 +1,2 @@
 Compilation error: verification failed.
-`pop.array_gep` yields a `!kgen.pointer` to its element lit.struct <"SIMD" [Val(mojito.param <lit.struct <"DType" []> | Constant(Struct<"DType" ["_mlir_value": kgen.dtype_constant <int>]>)>), Val(mojito.param <lit.struct <"SIMDLength" []> | Constant(Struct<"SIMDLength" ["_mlir_value": mojito.integer <1: index>]>)>)]>, not kgen.pointer <lit.struct <"Bool" []>, Known(0)>
+`pop.array_gep` yields a `!kgen.pointer` to its element lit.struct <"SIMD" [Val(lit.struct <["_mlir_value": kgen.dtype_constant <int>]> : lit.struct <"DType" []>), Val(lit.struct <["_mlir_value": mojito.integer <1: index>]> : lit.struct <"SIMDLength" []>)]>, not kgen.pointer <lit.struct <"Bool" []>, Known(0)>

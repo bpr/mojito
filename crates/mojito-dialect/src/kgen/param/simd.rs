@@ -21,12 +21,11 @@ use pliron::{input_err, input_err_noloc};
 use mojito_ast::ast::Dtype;
 use mojito_ast::lang_items::LangItem;
 
-use super::ParamKey;
 use super::domain::{held_vector, is_struct, known, vector};
 use super::error::ParamError;
-use super::integer;
 use super::lane::CtLane;
 use super::order::{Term, form, integer as integer_term, list, number};
+use super::{ParamKey, integer};
 use crate::display::{Held, PrinterContext, truth_spelling};
 use crate::kgen::attr_interfaces::{ParameterAttr, SubElementReplacer, replace_type};
 use crate::lit::application::simd;
@@ -205,7 +204,7 @@ impl ParameterAttr for SIMDAttr {
         }
     }
 
-    fn is_constant(&self) -> bool {
+    fn is_constant(&self, _: &Context) -> bool {
         true
     }
 

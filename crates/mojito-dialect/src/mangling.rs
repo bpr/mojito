@@ -450,13 +450,12 @@ fn over_slots(ctx: &Context, contract: &GeneratorType) -> TypeHandle {
 
 /// The constant `key` with the origins of the types it is or lists erased.
 fn erased_value(ctx: &Context, key: ParamKey) -> ParamKey {
+    if let Some(elements) = key.as_sequence(ctx) {
+        let elements = elements.iter().map(|element| erased_value(ctx, *element));
+        return key.over_parts(ctx, elements.collect(), key.ty(ctx));
+    }
     let erased = match key.value(ctx) {
         Some(PayloadValue::Type(ty)) => PayloadValue::Type(erase_origins(ctx, *ty)),
-        Some(PayloadValue::Tuple(elements)) => PayloadValue::Tuple(
-            (elements.iter())
-                .map(|element| erased_value(ctx, *element))
-                .collect(),
-        ),
         _ => return key,
     };
     constant(ctx, key.ty(ctx), erased)

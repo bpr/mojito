@@ -1,0 +1,2 @@
+Compilation error: invalid input program.
+a struct value has type `Tuple[Int]`, not a struct's

@@ -10,17 +10,16 @@ use pliron::context::Context;
 use super::*;
 use crate::display::source;
 use crate::kgen::param::ParamKey;
+use crate::kgen::param::aggregate::StructAttr;
 use crate::kgen::param::attrs::UnknownAttr;
 use crate::kgen::param::lane::CtLane;
 use crate::kgen::param::list::{type_list, value_list};
 use crate::kgen::param::type_value::{type_expr, type_shape};
-use crate::kgen::param::value::{
-    PayloadCell, PayloadMemory, PayloadValueField, constant, constant_of,
-};
+use crate::kgen::param::value::{PayloadCell, PayloadMemory, constant, constant_of};
 use crate::kgen::types::{StringType, TypeType};
 use crate::lit::types::MetaType;
 use crate::samples::{
-    self, binder, function, list, list_type, nested, origin_argument, own_origin, traits,
+    self, binder, frozen, function, list, list_type, nested, origin_argument, own_origin, traits,
     type_param, type_read,
 };
 use crate::{named_types, registered_context};
@@ -47,19 +46,20 @@ fn applied_symbol(ctx: &Context) -> ParamKey {
 fn arguments(ctx: &Context) -> Vec<PayloadTyArg> {
     let text = ParamKey::string_literal(ctx, "s");
     let (int, bool) = (named_types::int(ctx), named_types::bool(ctx));
-    let closed = [
+    let types = [
         PayloadValue::Trait(vec!["Writable".to_string()]),
         PayloadValue::Type(int),
         PayloadValue::RemovedArg,
-        PayloadValue::Tuple(vec![ParamKey::int(ctx, 1), ParamKey::boolean(ctx, false)]),
-        PayloadValue::Tuple(vec![text, ParamKey::int(ctx, 1)]),
-        PayloadValue::Struct {
-            name: "P".to_string(),
-            fields: vec![PayloadValueField {
-                name: "x".to_string(),
-                value: text,
-            }],
-        },
+    ];
+    let aggregates = [
+        StructAttr::get(
+            ctx,
+            vec![ParamKey::int(ctx, 1), ParamKey::boolean(ctx, false)],
+        ),
+        StructAttr::get(ctx, vec![text, ParamKey::int(ctx, 1)]),
+        frozen(ctx, "P", vec![("x", text)]),
+    ];
+    let references = [
         PayloadValue::Pointer {
             memory: PayloadMemory::Slots(vec![PayloadCell::Empty, PayloadCell::Written(text)]),
             offset: 0,
@@ -99,10 +99,10 @@ fn arguments(ctx: &Context) -> Vec<PayloadTyArg> {
         value_list(ctx, vec![ParamKey::int(ctx, 1), ParamKey::int(ctx, 2)], int).expect("a list"),
         value_list(ctx, vec![text], text.ty(ctx)).expect("a list"),
     ];
-    let closed = closed.map(|value| {
+    let placed = |value: PayloadValue| {
         let placed = constant_of(ctx, value.clone());
         placed.unwrap_or_else(|_| constant(ctx, any, value))
-    });
+    };
     let symbol = constant(
         ctx,
         any,
@@ -111,7 +111,9 @@ fn arguments(ctx: &Context) -> Vec<PayloadTyArg> {
     (scalars
         .into_iter()
         .chain([text, ParamKey::kgen_string(ctx, "s")])
-        .chain(closed)
+        .chain(types.map(placed))
+        .chain(aggregates)
+        .chain(references.map(placed))
         .chain([symbol])
         .chain(open)
         .map(PayloadTyArg::Val))

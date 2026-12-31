@@ -27,6 +27,7 @@ use crate::kgen::param::list::{known_types, type_list};
 use crate::kgen::param::value::{PayloadValue, ScalarValue, constant};
 use crate::kgen::parameter_replacer::spreads_pack;
 use crate::kgen::types::{self as kgen, GeneratorType, ParamType, ParamTypeBody};
+use crate::lit::attrs::LITStructAttr;
 use crate::lit::origin::untracked;
 use crate::lit::types::{MetaType, OriginMutSlot, RefType, StructType, TraitType};
 use crate::mojito::RuntimePackType;
@@ -300,11 +301,7 @@ fn pack_over(
     pack_origin: ParamKey,
 ) -> TypeHandle {
     let flag = |value| PayloadTyArg::Val(flag(ctx, value));
-    let visible = PayloadValue::Struct {
-        name: LangItem::TypeList.linked().to_string(),
-        fields: Vec::new(),
-    };
-    let visible_ty = StructType::get(ctx, LangItem::TypeList.linked().to_string(), Vec::new());
+    let visible = LITStructAttr::named(ctx, LangItem::TypeList.linked(), Vec::new());
     let arguments = pack.apply_named(
         ctx,
         &[
@@ -313,10 +310,7 @@ fn pack_over(
             ("element_trait", pack_trait(ctx, element)),
             ("Ts.values", list),
             ("is_owned", flag(is_owned)),
-            (
-                "Ts",
-                PayloadTyArg::Val(constant(ctx, visible_ty.into(), visible)),
-            ),
+            ("Ts", PayloadTyArg::Val(visible)),
         ],
     );
     StructType::get(ctx, LangItem::VariadicPack.linked().to_string(), arguments).into()

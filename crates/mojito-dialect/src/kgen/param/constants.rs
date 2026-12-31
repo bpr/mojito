@@ -18,9 +18,9 @@ use super::ParamKey;
 use super::domain::is_struct;
 use super::leaf::{LeafConstant, leaf_constants};
 use super::order::{Term, form, number, text};
-use super::value::{PayloadValue, PayloadValueField, constant};
 use crate::kgen::types::{DTypeType, DeferredType, NoneType, TargetType};
 use crate::library_names::NONE_VALUE_FIELD;
+use crate::lit::attrs::{LITStructAttr, PayloadField};
 use crate::types::PayloadDtype;
 
 /// `kgen.none`: the value of the `None` expression, of type `!kgen.none`.
@@ -40,13 +40,11 @@ impl LeafConstant for NoneAttr {
         if !is_struct(ctx, ty, LangItem::NoneType) {
             return key;
         }
-        let field = PayloadValueField {
+        let field = PayloadField {
             name: NONE_VALUE_FIELD.to_string(),
             value: key,
         };
-        let name = LangItem::NoneType.linked().to_string();
-        let fields = vec![field];
-        constant(ctx, ty, PayloadValue::Struct { name, fields })
+        LITStructAttr::constant(ctx, ty, vec![field])
     }
 
     fn term(&self, _: &Context) -> Term {

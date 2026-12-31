@@ -34,10 +34,10 @@ def dead_code(x: Int) -> Int:
 # CHECK-NEXT: }
 # CHECK: lit.try_yield ()
 # CHECK-NEXT: }
-# CHECK: mojito.string <"else" : kgen.string >)]> | Constant(Struct<"StringLiteral"
+# CHECK: mojito.string <"else" : kgen.string >)]>]
 # CHECK: lit.try_yield ()
 # CHECK-NEXT: }
-# CHECK: mojito.string <"finally" : kgen.string >)]> | Constant(Struct<"StringLiteral"
+# CHECK: mojito.string <"finally" : kgen.string >)]>]
 # CHECK: lit.try_yield ()
 # CHECK-NEXT: }
 # CHECK: hlcf.continue () [] [label: builtin.string [[LOOP]]]

@@ -14,6 +14,18 @@ to evolve under the `0.x` compatibility rules.
   (R3287). No behavior changes yet. The three slices R751 asked for are R3593
   to R3595.
 
+- A constant list, a tuple's storage, a variant, an array, and a struct are each a
+  constant attribute of a class of their own (R3794), under upstream's names:
+  `kgen.param_list`, `kgen.struct`, `kgen.variant`, `pop.array`, and `lit.struct`. What
+  such a constant holds keeps the type it was given, so a generic struct's constant names
+  its arguments. The verifier checks the type of each part, and refuses a constant struct
+  whose fields are not its declaration's. No program's output changes.
+
+  In the library, `PayloadValue` loses `Struct`, `Tuple`, `PopArray`, and `Variant`, and
+  `ParamKey::{as_list, as_storage, as_sequence, as_array, as_struct}` read them.
+  `transforms::list_displays` is gone: a list of field names read at an `Array` is the
+  constant array. The artifact format is 33.0 and the package format is 415.
+
 - A compile-time parameter list has one element type (R3074), as upstream's
   `!kgen.param_list<T>` does, where a list of values was typed with one type for each
   element. A constant list or tuple whose elements are not of its type is refused by the

@@ -4,7 +4,7 @@ builtin.module @main
     lit.struct_decl () [] [builtin_sym_name: builtin.identifier P, mojito_symbol: builtin.string "P", params: builtin.type kgen.generator <[], kgen.none , <[] {}>, []>, canonicalTrait: builtin.type lit.trait <"TrivialRegisterPassable">, convention: lit.type_convention <RegisterPassable>, mojito_struct_decl: mojito.struct_decl <"", [[Bool(true)]], [], [], false, [], [], []>]: <() -> ()>
     {
       ^block2v1():
-        lit.struct_field () [] [name: builtin.string "x", type: builtin.type lit.struct <"SIMD" [Val(mojito.param <lit.struct <"DType" []> | Constant(Struct<"DType" ["_mlir_value": kgen.dtype_constant <int>]>)>), Val(mojito.param <lit.struct <"SIMDLength" []> | Constant(Struct<"SIMDLength" ["_mlir_value": mojito.integer <1: index>]>)>)]>]: <() -> ()>;
+        lit.struct_field () [] [name: builtin.string "x", type: builtin.type lit.struct <"SIMD" [Val(lit.struct <["_mlir_value": kgen.dtype_constant <int>]> : lit.struct <"DType" []>), Val(lit.struct <["_mlir_value": mojito.integer <1: index>]> : lit.struct <"SIMDLength" []>)]>]: <() -> ()>;
         lit.struct_field () [] [name: builtin.string "v", type: builtin.type kgen.simd <Known(4), Known(float32)>]: <() -> ()>;
         kgen.conformance () [] [traitSymbol: builtin.string "Copyable", constraint: mojito.conditions <[Bool(true)]>]: <() -> ()>
         {
@@ -49,7 +49,7 @@ builtin.module @main
         pop.stack_alloc_lifetime_start (r5_v1) [] []: <(kgen.pointer <kgen.simd <Known(4), Known(float32)>, Known(0)>) -> ()>;
         pop.store (r4_v0, r5_v1) [] []: <(kgen.simd <Known(4), Known(float32)>, kgen.pointer <kgen.simd <Known(4), Known(float32)>, Known(0)>) -> ()>;
         pop.stack_alloc_lifetime_end (r5_v1) [] []: <(kgen.pointer <kgen.simd <Known(4), Known(float32)>, Known(0)>) -> ()>;
-        r0_v2 = kgen.param_constant () [] [value: mojito.param <lit.struct <"IntLiteral" [Val(pop.int_literal <99>)]> | Constant(Struct<"IntLiteral" []>)>]: <() -> (lit.struct <"IntLiteral" [Val(pop.int_literal <99>)]>)> !2;
+        r0_v2 = kgen.param_constant () [] [value: lit.struct <[]> : lit.struct <"IntLiteral" [Val(pop.int_literal <99>)]>]: <() -> (lit.struct <"IntLiteral" [Val(pop.int_literal <99>)]>)> !2;
         r1_v3 = mojito.literal_materialize (r0_v2) [] []: <(lit.struct <"IntLiteral" [Val(pop.int_literal <99>)]>) -> (kgen.simd <Known(1), Known(float32)>)> !3;
         r2_v4 = pop.simd_splat (r1_v3) [] []: <(kgen.simd <Known(1), Known(float32)>) -> (kgen.simd <Known(4), Known(float32)>)> !4;
         pop.stack_alloc_lifetime_start (r5_v1) [] []: <(kgen.pointer <kgen.simd <Known(4), Known(float32)>, Known(0)>) -> ()>;

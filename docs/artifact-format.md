@@ -1,4 +1,4 @@
-# Mojito Artifact Format, Version 32.0
+# Mojito Artifact Format, Version 33.0
 
 This document is the normative description of a Mojito artifact: what
 `mojito emit-mir` writes, and what `mojito exec` runs and `mojito opt`
@@ -15,7 +15,7 @@ own line:
 
 ```text
 builtin.module @main
-  [mojito_artifact_version: mojito.artifact_version <32, 0>]
+  [mojito_artifact_version: mojito.artifact_version <33, 0>]
 {
   ^block1v1():
     lit.trait_decl ...
@@ -129,6 +129,12 @@ its type holds its number or text (`mojito.param <lit.struct <"IntLiteral"
 Major 31 typed a constant parameter list with one type for each element
 (`mojito.meta_tuple <(T, U)>`), where 32 writes `kgen.param_list <T>`, and writes a
 struct's field names as `kgen.string` constants, not `StringLiteral`s.
+Major 32 wrote an aggregate constant as a `mojito.param`
+(`mojito.param <T | Constant(Struct<"P" ["x": …]>)>`), where 33 writes a list as
+`kgen.param_list <…>`, a `!kgen.struct`'s value as `kgen.struct <…>`, a variant as
+`kgen.variant <value, 0>`, an array as `pop.array <…>`, and a struct as
+`lit.struct <["x": …]>`, each before its type. A struct value that still holds a
+parameter labels the text it is spelled by (`spelling : …`).
 A reader refuses a module without the attribute
 ("not an artifact"), another major, or a newer minor. A module without the
 attribute is plain dialect text, the form `mojito emit-dialect` and `mojito

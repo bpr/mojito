@@ -17,6 +17,7 @@ use super::types::{
 };
 use super::utils::{is_parametric_argument, mentions};
 use crate::kgen::declared_params::holds_place;
+use crate::kgen::param::aggregate::VariantAttr;
 use crate::kgen::param::error::ParamError;
 use crate::lit::origin::{cast_to, mut_cast};
 use crate::lit::types::{MetaType, OriginMutSlot, TraitType};
@@ -232,11 +233,11 @@ impl PayloadTyArg {
         })
     }
 
-    /// Whether this value argument is a trait or a list of types.
+    /// Whether this value argument is a trait or an open list of types.
     pub fn is_metatype_valued(&self, ctx: &Context) -> bool {
         self.as_key().is_some_and(|key| match key.value(ctx) {
             Some(value) => matches!(value, PayloadValue::Trait(_)),
-            None => is_metatype_valued(ctx, key),
+            None => !key.is_constant(ctx) && is_metatype_valued(ctx, key),
         })
     }
 
@@ -254,13 +255,15 @@ impl PayloadTyArg {
     pub fn is_parameter_attribute(&self, ctx: &Context) -> bool {
         self.as_key().is_some_and(|key| match key.value(ctx) {
             Some(PayloadValue::FuncSymbol { .. }) => true,
-            Some(_) => {
+            None if !key.is_constant(ctx) => {
+                isa::<FuncType>(ctx, key.ty(ctx)) || is_compile_time_only(ctx, key)
+            }
+            None if !key.is_aggregate(ctx) => true,
+            _ => {
                 key.as_string(ctx).is_some()
                     || is_compile_time_only(ctx, key)
                     || key.is_closed_data(ctx)
             }
-            None if key.is_constant(ctx) => true,
-            None => isa::<FuncType>(ctx, key.ty(ctx)) || is_compile_time_only(ctx, key),
         })
     }
 
@@ -276,10 +279,7 @@ impl ParamKey {
     /// aggregate of those, a struct or a tuple holding strings among them. A
     /// string alone is not, since it owns a buffer.
     pub fn is_closed_data(self, ctx: &Context) -> bool {
-        let aggregate = matches!(
-            self.value(ctx),
-            Some(PayloadValue::Struct { .. } | PayloadValue::Tuple(_))
-        );
+        let aggregate = self.as_struct(ctx).is_some() || self.as_sequence(ctx).is_some();
         self.is_closed_leaf(ctx) || aggregate && self.owns_string_buffer(ctx)
     }
 
@@ -289,19 +289,16 @@ impl ParamKey {
         if self.as_string(ctx).is_some() {
             return false;
         }
-        let closed = |key: Self| key.is_closed_leaf(ctx);
+        if self.is_aggregate(ctx) {
+            return (self.parts(ctx).into_iter()).all(|part| part.is_closed_leaf(ctx));
+        }
         let Some(value) = self.value(ctx) else {
             return self.is_constant(ctx) && !is_compile_time_only(ctx, self);
         };
         match value {
             PayloadValue::FuncSymbol { arguments, .. } => arguments.is_empty(),
-            PayloadValue::Variant { payload, .. } => payload.iter().copied().all(closed),
             PayloadValue::Pointer { memory, .. } => {
                 (memory.written()).all(|slot| slot.is_frozen_memory_slot(ctx))
-            }
-            PayloadValue::Struct { fields, .. } => fields.iter().all(|field| closed(field.value)),
-            PayloadValue::Tuple(elements) | PayloadValue::PopArray { elements, .. } => {
-                elements.iter().copied().all(closed)
             }
             _ => false,
         }
@@ -310,15 +307,10 @@ impl ParamKey {
     /// Whether this constant is a struct, a tuple, or a `#pop.array` whose
     /// leaves are closed or strings, at least one a string.
     fn owns_string_buffer(self, ctx: &Context) -> bool {
-        let leaves: Vec<_> = match self.value(ctx) {
-            Some(PayloadValue::Struct { fields, .. }) => {
-                fields.iter().map(|field| field.value).collect()
-            }
-            Some(PayloadValue::Tuple(elements) | PayloadValue::PopArray { elements, .. }) => {
-                elements.clone()
-            }
-            _ => return false,
-        };
+        if self.isa::<VariantAttr>(ctx) {
+            return false;
+        }
+        let leaves = self.parts(ctx);
         let owns = |key: &Self| key.as_string(ctx).is_some() || key.owns_string_buffer(ctx);
         leaves
             .iter()
@@ -333,13 +325,10 @@ impl ParamKey {
             return true;
         }
         let slot = |key: Self| key.is_frozen_memory_slot(ctx);
-        match self.value(ctx) {
-            Some(PayloadValue::Struct { fields, .. }) => {
-                fields.iter().all(|field| slot(field.value))
-            }
-            Some(PayloadValue::Tuple(elements)) => elements.iter().copied().all(slot),
-            _ => self.is_closed_leaf(ctx),
+        if self.as_struct(ctx).is_some() || self.as_sequence(ctx).is_some() {
+            return self.parts(ctx).into_iter().all(slot);
         }
+        self.is_closed_leaf(ctx)
     }
 }
 
@@ -351,17 +340,22 @@ fn is_metatype_valued(ctx: &Context, key: ParamKey) -> bool {
 /// [`PayloadTyArg::is_compile_time_only`] of a parameter: what a list or a
 /// tuple holds, and what the type of any other says.
 fn is_compile_time_only(ctx: &Context, key: ParamKey) -> bool {
+    let only = |key: &ParamKey| {
+        !key.is_constant(ctx)
+            || matches!(key.value(ctx), Some(PayloadValue::Type(_)))
+            || is_compile_time_only(ctx, *key)
+    };
+    if let Some(values) = key.as_sequence(ctx) {
+        return values.iter().any(only);
+    }
+    if key.is_aggregate(ctx) {
+        return false;
+    }
     if let Some(value) = key.value(ctx) {
-        let only = |key: &ParamKey| {
-            !key.is_constant(ctx)
-                || matches!(key.value(ctx), Some(PayloadValue::Type(_)))
-                || is_compile_time_only(ctx, *key)
-        };
-        return match value {
-            PayloadValue::Trait(_) | PayloadValue::Generator { .. } => true,
-            PayloadValue::Tuple(values) => values.iter().any(only),
-            _ => false,
-        };
+        return matches!(
+            value,
+            PayloadValue::Trait(_) | PayloadValue::Generator { .. }
+        );
     }
     let ty = key.ty(ctx);
     let only = |ty| {

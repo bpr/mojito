@@ -130,10 +130,10 @@ struct Pair:
     var y: Int
 
 
-# The names of a struct's fields are a list of `!kgen.string`, the type the
-# query has over a parameter, and no tuple of the literals' own types.
+# The names of a struct's fields read at an `Array` are the frozen `Array` of
+# them, whose storage holds each as a `String`.
 # CHECK-LABEL: kgen.generator {{.*}}mojito_symbol: builtin.string "field_names"
-# CHECK: kgen.param_constant {{.*}}Constant(Tuple[mojito.string <"x" : kgen.string >, mojito.string <"y" : kgen.string >])>, mojito_const_form: mojito.const_form <NameList(kgen.param_list <kgen.string >)>]
+# CHECK: kgen.param_constant {{.*}}lit.struct <["_array": pop.array <mojito.string <"x" : lit.struct <"__module$std$string$String" []>>, mojito.string <"y" : lit.struct <"__module$std$string$String" []>>> : pop.array <Known(2), lit.struct <"__module$std$string$String" []>>]> : lit.struct <"Array" [Ty(lit.struct <"__module$std$string$String" []>), {{.*}}]>, mojito_const_form: mojito.const_form <NameList(kgen.param_list <kgen.string >)>]
 def field_names():
     var names = materialize[reflect[Pair].field_names()]()
     print(len(names))

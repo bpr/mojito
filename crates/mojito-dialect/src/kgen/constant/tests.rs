@@ -2,6 +2,7 @@
 //! `kgen.source_loc` reports, and the constant ops' effects. What each op accepts and refuses is a case under
 //! `tests/dialect_verifier/`.
 
+use crate::kgen::param::aggregate::StructAttr;
 use pliron::context::Context;
 use pliron::op::Op;
 use pliron::operation::Operation;
@@ -189,10 +190,7 @@ fn a_location_reports_the_site_its_count_names() {
         let made = (made.iter())
             .map(|constant| nested_key(&ctx, constant.closed(&ctx).unwrap()).unwrap())
             .collect();
-        assert_eq!(
-            Some(&PayloadValue::Tuple(made)),
-            expected.payload(&ctx).value(&ctx)
-        );
+        assert_eq!(StructAttr::get(&ctx, made), expected.payload(&ctx));
     }
 }
 

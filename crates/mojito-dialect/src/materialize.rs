@@ -25,13 +25,13 @@ use mojito_ast::ast::Dtype;
 
 use crate::display::source;
 use crate::kgen::param::ParamKey;
+use crate::kgen::param::aggregate::{StructAttr, VariantAttr};
 use crate::kgen::param::attrs::UnknownAttr;
 use crate::kgen::param::domain::{held_vector, is_bool_or_i1, is_function, is_string, known};
 use crate::kgen::param::lane::CtLane;
 use crate::kgen::param::scalar::converted_lane;
 use crate::kgen::param::value::{
-    PayloadCell, PayloadMemory, PayloadValue, PayloadValueField, nested, nested_key,
-    spelled_constant,
+    PayloadCell, PayloadMemory, PayloadValue, nested, nested_key, spelled_constant,
 };
 use crate::kgen::types::{DTypeType, PointerType, StringType, StructType, VariantType};
 use crate::layout::{LayoutCx, LayoutError, lane_layout};
@@ -138,6 +138,25 @@ impl Image {
                 return Ok(());
             }
         }
+        if let Some(held) = key.dyn_cast::<VariantAttr>(ctx)
+            && let Some(alternatives) = dyn_cast::<VariantType>(ctx, ty)
+        {
+            let alternatives = &alternatives.0;
+            let variant = cx.variant_layout(ctx, alternatives)?;
+            let tag = u32::try_from(held.index).map_err(|_| no_image(ctx, key, ty))?;
+            self.put(offset, &tag.to_le_bytes())?;
+            let payload = (alternatives.get(tag as usize)).ok_or_else(|| no_image(ctx, key, ty))?;
+            let at = offset + variant.payload_offset;
+            return self.write(ctx, cx, held.value, *payload, at);
+        }
+        if let Some(elements) = key.as_sequence(ctx) {
+            return self.write_elements(ctx, cx, elements, ty, offset);
+        }
+        if let Some(elements) = key.as_array(ctx)
+            && let Some(array) = dyn_cast::<ArrayType>(ctx, ty)
+        {
+            return self.write_array(ctx, cx, elements, array.element, offset);
+        }
         let Some(value) = key.value(ctx) else {
             return self.write_struct(ctx, cx, key, ty, offset);
         };
@@ -191,28 +210,6 @@ impl Image {
                     cx,
                 )
             }
-            PayloadValue::Variant { index, payload, .. }
-                if let Some(alternatives) = dyn_cast::<VariantType>(ctx, ty) =>
-            {
-                let alternatives = &alternatives.0;
-                let variant = cx.variant_layout(ctx, alternatives)?;
-                let tag = u32::try_from(*index).map_err(|_| no_image(ctx, key, ty))?;
-                self.put(offset, &tag.to_le_bytes())?;
-                match (payload.first(), alternatives.get(tag as usize)) {
-                    (Some(payload), Some(payload_ty)) => {
-                        let at = offset + variant.payload_offset;
-                        self.write(ctx, cx, *payload, *payload_ty, at)
-                    }
-                    (None, _) => Ok(()),
-                    (Some(_), None) => Err(no_image(ctx, key, ty)),
-                }
-            }
-            PayloadValue::Tuple(elements) => self.write_elements(ctx, cx, elements, ty, offset),
-            PayloadValue::PopArray { elements, .. }
-                if let Some(array) = dyn_cast::<ArrayType>(ctx, ty) =>
-            {
-                self.write_array(ctx, cx, elements, array.element, offset)
-            }
             _ => self.write_struct(ctx, cx, key, ty, offset),
         }
     }
@@ -262,7 +259,7 @@ impl Image {
             && let Some([span]) = cx.structs.declared_fields(ctx, ty)?.as_deref()
         {
             let Some(fields) = cx.structs.declared_fields(ctx, *span)? else {
-                let tuple = held(ctx, PayloadValue::Tuple(elements.to_vec()))?;
+                let tuple = StructAttr::get(ctx, elements.to_vec());
                 return Err(no_image(ctx, tuple, ty));
             };
             let cells = referenced()
@@ -286,7 +283,7 @@ impl Image {
                 .collect();
             return self.write_fields(ctx, cx, &values, &fields, offset);
         }
-        let tuple = held(ctx, PayloadValue::Tuple(elements.to_vec()))?;
+        let tuple = StructAttr::get(ctx, elements.to_vec());
         self.write_struct(ctx, cx, tuple, ty, offset)
     }
 
@@ -318,11 +315,9 @@ impl Image {
             .structs
             .declared_fields(ctx, ty)?
             .ok_or_else(|| no_image(ctx, key, ty))?;
-        match (key.value(ctx), &*fields) {
-            (Some(PayloadValue::Struct { fields: values, .. }), _)
-                if values.len() == fields.len() =>
-            {
-                let values: Vec<_> = values.iter().map(|field| field.value).collect();
+        match (key.as_struct(ctx), &*fields) {
+            (Some(held), _) if held.fields.len() == fields.len() => {
+                let values: Vec<_> = held.fields.iter().map(|field| field.value).collect();
                 self.write_fields(ctx, cx, &values, &fields, offset)
             }
             // A struct of one field holds a value of that field's type at its
@@ -390,26 +385,18 @@ impl Image {
             let lane = CtLane::Int(i128::from(dtype.code()));
             return self.write_lanes_of(vec![lane], shape, offset);
         }
-        let Some(value) = key.value(ctx) else {
-            let lane = match key.as_index(ctx) {
-                Some(index) => one(ParamKey::int(ctx, index))?,
-                None => one(key)?,
-            };
-            return self.write_lanes_of(vec![lane], shape, offset);
+        // A struct of one field over lanes (a `SIMD`'s storage) holds the field's
+        // lanes.
+        if let Some(held) = key.as_struct(ctx)
+            && let [field] = held.fields.as_slice()
+        {
+            return self.write_lanes(ctx, field.value, ty, shape, offset);
+        }
+        let lane = match key.as_index(ctx) {
+            Some(index) => one(ParamKey::int(ctx, index))?,
+            None => one(nested_key(ctx, key).ok_or_else(|| not_constant(ctx, key))?)?,
         };
-        let lanes: Vec<CtLane> = match value {
-            // A struct of one field over lanes (a `SIMD`'s storage) holds
-            // the field's lanes.
-            PayloadValue::Struct { fields, .. }
-                if let [PayloadValueField { value, .. }] = fields.as_slice() =>
-            {
-                return self.write_lanes(ctx, *value, ty, shape, offset);
-            }
-            _ => vec![one(
-                nested_key(ctx, key).ok_or_else(|| not_constant(ctx, key))?
-            )?],
-        };
-        self.write_lanes_of(lanes, shape, offset)
+        self.write_lanes_of(vec![lane], shape, offset)
     }
 
     fn write_lanes_of(

@@ -100,10 +100,10 @@ struct C:
 # CHECK: hlcf.loop
 # CHECK: lit.try ()
 # CHECK: [[NEXT:[a-z0-9_]+]] = mojito.ref_make ([[ITERATOR]])
-# CHECK-NEXT: [[RAISED:[a-z0-9_]+]], [[ELEMENT:[a-z0-9_]+]] = kgen.call ([[NEXT]], [[ERROR]]) [] [callee: kgen.func_symbol <"I.__next__"{{.*}}-> (lit.struct <"Bool" []>, lit.struct <"SIMD" [Val(mojito.param <{{.*}}kgen.dtype_constant <int>
+# CHECK-NEXT: [[RAISED:[a-z0-9_]+]], [[ELEMENT:[a-z0-9_]+]] = kgen.call ([[NEXT]], [[ERROR]]) [] [callee: kgen.func_symbol <"I.__next__"{{.*}}-> (lit.struct <"Bool" []>, lit.struct <"SIMD" [Val(lit.struct <{{.*}}kgen.dtype_constant <int>
 # CHECK-NEXT: hlcf.if ([[RAISED]])
 # CHECK: lit.try_raise ()
-# CHECK: lit.ref_store ([[ELEMENT]], [[YIELD:[a-z0-9_]+]]) [] [mojito_var_store: mojito.var_store <Some(lit.struct <"SIMD" [Val(mojito.param <{{.*}}kgen.dtype_constant <int>
+# CHECK: lit.ref_store ([[ELEMENT]], [[YIELD:[a-z0-9_]+]]) [] [mojito_var_store: mojito.var_store <Some(lit.struct <"SIMD" [Val(lit.struct <{{.*}}kgen.dtype_constant <int>
 # CHECK-NEXT: lit.try_yield ()
 # CHECK: hlcf.break ()
 # CHECK: [[TAKEN:[a-z0-9_]+]] = lit.load_consume ([[YIELD]])
@@ -122,10 +122,10 @@ def raising_next():
 # CHECK: hlcf.loop
 # CHECK: lit.try ()
 # CHECK: [[NEXT:[a-z0-9_]+]] = mojito.ref_make ([[ITERATOR]])
-# CHECK-NEXT: [[RAISED:[a-z0-9_]+]], [[ELEMENT:[a-z0-9_]+]] = kgen.call ([[NEXT]], [[ERROR]]) [] [callee: kgen.func_symbol <"__module$std$range$_ZeroStartingRange.__next__"{{.*}}-> (lit.struct <"Bool" []>, lit.struct <"SIMD" [Val(mojito.param <{{.*}}kgen.dtype_constant <int>
+# CHECK-NEXT: [[RAISED:[a-z0-9_]+]], [[ELEMENT:[a-z0-9_]+]] = kgen.call ([[NEXT]], [[ERROR]]) [] [callee: kgen.func_symbol <"__module$std$range$_ZeroStartingRange.__next__"{{.*}}-> (lit.struct <"Bool" []>, lit.struct <"SIMD" [Val(lit.struct <{{.*}}kgen.dtype_constant <int>
 # CHECK-NEXT: hlcf.if ([[RAISED]])
 # CHECK: lit.try_raise ()
-# CHECK: lit.ref_store ([[ELEMENT]], [[YIELD:[a-z0-9_]+]]) [] [mojito_var_store: mojito.var_store <Some(lit.struct <"SIMD" [Val(mojito.param <{{.*}}kgen.dtype_constant <int>
+# CHECK: lit.ref_store ([[ELEMENT]], [[YIELD:[a-z0-9_]+]]) [] [mojito_var_store: mojito.var_store <Some(lit.struct <"SIMD" [Val(lit.struct <{{.*}}kgen.dtype_constant <int>
 # CHECK-NEXT: lit.try_yield ()
 # CHECK: hlcf.break ()
 # CHECK: [[TAKEN:[a-z0-9_]+]] = lit.load_consume ([[YIELD]])

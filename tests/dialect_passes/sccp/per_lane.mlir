@@ -4,11 +4,11 @@ builtin.module @main
     kgen.func () [] [builtin_sym_name: builtin.identifier int_lanes, mojito_symbol: builtin.string "int_lanes", funcTypeGenerator: builtin.type kgen.generator <[], kgen.func <builtin.function <() -> (kgen.simd <Known(4), Known(uint8)>)>, <[], <false, false>, <0, Default>>, <[] {}>>, <[] {}>, []>, inlineLevel: builtin.integer <0: i32>, mojito_declaration: builtin.type kgen.generator <[], kgen.func <builtin.function <() -> (kgen.simd <Known(4), Known(uint8)>)>, <[], <false, false>, <0, Default>>, <[] {}>>, <[] {}>, []>, mojito_body: mojito.body <Absent, [], [], [], []>, mojito_fn_decl: mojito.fn_decl <false, false, Absent, kgen.generator <[], kgen.none , <[] {}>, []>>]: <() -> ()>
     {
       ^block2v1():
-        r0_v0 = kgen.param_constant () [] [value: mojito.param <lit.struct <"IntLiteral" [Val(pop.int_literal <300>)]> | Constant(Struct<"IntLiteral" []>)>]: <() -> (lit.struct <"IntLiteral" [Val(pop.int_literal <300>)]>)> !0;
-        r1_v1 = kgen.param_constant () [] [value: mojito.param <lit.struct <"IntLiteral" [Val(pop.int_literal <1>)]> | Constant(Struct<"IntLiteral" []>)>]: <() -> (lit.struct <"IntLiteral" [Val(pop.int_literal <1>)]>)> !1;
-        r2_v2 = kgen.param_constant () [] [value: mojito.param <lit.struct <"IntLiteral" [Val(pop.int_literal <-1>)]> | Constant(Struct<"IntLiteral" []>)>]: <() -> (lit.struct <"IntLiteral" [Val(pop.int_literal <-1>)]>)> !2;
-        r3_v3 = kgen.param_constant () [] [value: mojito.param <lit.struct <"IntLiteral" [Val(pop.int_literal <2>)]> | Constant(Struct<"IntLiteral" []>)>]: <() -> (lit.struct <"IntLiteral" [Val(pop.int_literal <2>)]>)> !3;
-        r4_v4 = kgen.param_constant () [] [value: mojito.param <lit.struct <"IntLiteral" [Val(pop.int_literal <3>)]> | Constant(Struct<"IntLiteral" []>)>]: <() -> (lit.struct <"IntLiteral" [Val(pop.int_literal <3>)]>)> !4;
+        r0_v0 = kgen.param_constant () [] [value: lit.struct <[]> : lit.struct <"IntLiteral" [Val(pop.int_literal <300>)]>]: <() -> (lit.struct <"IntLiteral" [Val(pop.int_literal <300>)]>)> !0;
+        r1_v1 = kgen.param_constant () [] [value: lit.struct <[]> : lit.struct <"IntLiteral" [Val(pop.int_literal <1>)]>]: <() -> (lit.struct <"IntLiteral" [Val(pop.int_literal <1>)]>)> !1;
+        r2_v2 = kgen.param_constant () [] [value: lit.struct <[]> : lit.struct <"IntLiteral" [Val(pop.int_literal <-1>)]>]: <() -> (lit.struct <"IntLiteral" [Val(pop.int_literal <-1>)]>)> !2;
+        r3_v3 = kgen.param_constant () [] [value: lit.struct <[]> : lit.struct <"IntLiteral" [Val(pop.int_literal <2>)]>]: <() -> (lit.struct <"IntLiteral" [Val(pop.int_literal <2>)]>)> !3;
+        r4_v4 = kgen.param_constant () [] [value: lit.struct <[]> : lit.struct <"IntLiteral" [Val(pop.int_literal <3>)]>]: <() -> (lit.struct <"IntLiteral" [Val(pop.int_literal <3>)]>)> !4;
         r6_v5 = mojito.literal_materialize (r0_v0) [] []: <(lit.struct <"IntLiteral" [Val(pop.int_literal <300>)]>) -> (kgen.simd <Known(1), Known(uint8)>)> !5;
         r7_v6 = mojito.literal_materialize (r2_v2) [] []: <(lit.struct <"IntLiteral" [Val(pop.int_literal <-1>)]>) -> (kgen.simd <Known(1), Known(uint8)>)> !6;
         r8_v7 = mojito.literal_materialize (r3_v3) [] []: <(lit.struct <"IntLiteral" [Val(pop.int_literal <2>)]>) -> (kgen.simd <Known(1), Known(uint8)>)> !7;
@@ -25,8 +25,8 @@ builtin.module @main
     kgen.func () [] [builtin_sym_name: builtin.identifier float_lanes, mojito_symbol: builtin.string "float_lanes", funcTypeGenerator: builtin.type kgen.generator <[], kgen.func <builtin.function <() -> (kgen.simd <Known(2), Known(float32)>)>, <[], <false, false>, <0, Default>>, <[] {}>>, <[] {}>, []>, inlineLevel: builtin.integer <0: i32>, mojito_declaration: builtin.type kgen.generator <[], kgen.func <builtin.function <() -> (kgen.simd <Known(2), Known(float32)>)>, <[], <false, false>, <0, Default>>, <[] {}>>, <[] {}>, []>, mojito_body: mojito.body <Absent, [], [], [], []>, mojito_fn_decl: mojito.fn_decl <false, false, Absent, kgen.generator <[], kgen.none , <[] {}>, []>>]: <() -> ()>
     {
       ^block3v1():
-        r0_v16 = kgen.param_constant () [] [value: mojito.param <lit.struct <"FloatLiteral" [Val(pop.float_literal <1|10>)]> | Constant(Struct<"FloatLiteral" []>)>]: <() -> (lit.struct <"FloatLiteral" [Val(pop.float_literal <1|10>)]>)> !16;
-        r1_v17 = kgen.param_constant () [] [value: mojito.param <lit.struct <"IntLiteral" [Val(pop.int_literal <1>)]> | Constant(Struct<"IntLiteral" []>)>]: <() -> (lit.struct <"IntLiteral" [Val(pop.int_literal <1>)]>)> !17;
+        r0_v16 = kgen.param_constant () [] [value: lit.struct <[]> : lit.struct <"FloatLiteral" [Val(pop.float_literal <1|10>)]>]: <() -> (lit.struct <"FloatLiteral" [Val(pop.float_literal <1|10>)]>)> !16;
+        r1_v17 = kgen.param_constant () [] [value: lit.struct <[]> : lit.struct <"IntLiteral" [Val(pop.int_literal <1>)]>]: <() -> (lit.struct <"IntLiteral" [Val(pop.int_literal <1>)]>)> !17;
         r3_v18 = mojito.literal_materialize (r0_v16) [] []: <(lit.struct <"FloatLiteral" [Val(pop.float_literal <1|10>)]>) -> (kgen.simd <Known(1), Known(float32)>)> !18;
         r4_v19 = mojito.literal_materialize (r1_v17) [] []: <(lit.struct <"IntLiteral" [Val(pop.int_literal <1>)]>) -> (kgen.simd <Known(1), Known(float32)>)> !19;
         r5_v20 = pop.simd_splat (r3_v18) [] []: <(kgen.simd <Known(1), Known(float32)>) -> (kgen.simd <Known(2), Known(float32)>)> !20;
@@ -47,10 +47,10 @@ builtin.module @main
     kgen.func () [] [builtin_sym_name: builtin.identifier lanes_sum, mojito_symbol: builtin.string "lanes_sum", funcTypeGenerator: builtin.type kgen.generator <[], kgen.func <builtin.function <() -> (kgen.simd <Known(4), Known(int32)>)>, <[], <false, false>, <0, Default>>, <[] {}>>, <[] {}>, []>, inlineLevel: builtin.integer <0: i32>, mojito_declaration: builtin.type kgen.generator <[], kgen.func <builtin.function <() -> (kgen.simd <Known(4), Known(int32)>)>, <[], <false, false>, <0, Default>>, <[] {}>>, <[] {}>, []>, mojito_body: mojito.body <Absent, [], [], [], []>, mojito_fn_decl: mojito.fn_decl <false, false, Absent, kgen.generator <[], kgen.none , <[] {}>, []>>]: <() -> ()>
     {
       ^block5v1():
-        r0_v28 = kgen.param_constant () [] [value: mojito.param <lit.struct <"IntLiteral" [Val(pop.int_literal <1>)]> | Constant(Struct<"IntLiteral" []>)>]: <() -> (lit.struct <"IntLiteral" [Val(pop.int_literal <1>)]>)> !28;
-        r1_v29 = kgen.param_constant () [] [value: mojito.param <lit.struct <"IntLiteral" [Val(pop.int_literal <2>)]> | Constant(Struct<"IntLiteral" []>)>]: <() -> (lit.struct <"IntLiteral" [Val(pop.int_literal <2>)]>)> !29;
-        r2_v30 = kgen.param_constant () [] [value: mojito.param <lit.struct <"IntLiteral" [Val(pop.int_literal <3>)]> | Constant(Struct<"IntLiteral" []>)>]: <() -> (lit.struct <"IntLiteral" [Val(pop.int_literal <3>)]>)> !30;
-        r3_v31 = kgen.param_constant () [] [value: mojito.param <lit.struct <"IntLiteral" [Val(pop.int_literal <4>)]> | Constant(Struct<"IntLiteral" []>)>]: <() -> (lit.struct <"IntLiteral" [Val(pop.int_literal <4>)]>)> !31;
+        r0_v28 = kgen.param_constant () [] [value: lit.struct <[]> : lit.struct <"IntLiteral" [Val(pop.int_literal <1>)]>]: <() -> (lit.struct <"IntLiteral" [Val(pop.int_literal <1>)]>)> !28;
+        r1_v29 = kgen.param_constant () [] [value: lit.struct <[]> : lit.struct <"IntLiteral" [Val(pop.int_literal <2>)]>]: <() -> (lit.struct <"IntLiteral" [Val(pop.int_literal <2>)]>)> !29;
+        r2_v30 = kgen.param_constant () [] [value: lit.struct <[]> : lit.struct <"IntLiteral" [Val(pop.int_literal <3>)]>]: <() -> (lit.struct <"IntLiteral" [Val(pop.int_literal <3>)]>)> !30;
+        r3_v31 = kgen.param_constant () [] [value: lit.struct <[]> : lit.struct <"IntLiteral" [Val(pop.int_literal <4>)]>]: <() -> (lit.struct <"IntLiteral" [Val(pop.int_literal <4>)]>)> !31;
         r7_v32 = mojito.literal_materialize (r0_v28) [] []: <(lit.struct <"IntLiteral" [Val(pop.int_literal <1>)]>) -> (kgen.simd <Known(1), Known(int32)>)> !32;
         r8_v33 = mojito.literal_materialize (r1_v29) [] []: <(lit.struct <"IntLiteral" [Val(pop.int_literal <2>)]>) -> (kgen.simd <Known(1), Known(int32)>)> !33;
         r9_v34 = mojito.literal_materialize (r2_v30) [] []: <(lit.struct <"IntLiteral" [Val(pop.int_literal <3>)]>) -> (kgen.simd <Known(1), Known(int32)>)> !34;
@@ -62,7 +62,7 @@ builtin.module @main
         r16_v40 = pop.simd_insertelement (r14_v38, r9_v34, r15_v39) [] []: <(kgen.simd <Known(4), Known(int32)>, kgen.simd <Known(1), Known(int32)>, kgen.simd <Known(1), Known(int)>) -> (kgen.simd <Known(4), Known(int32)>)> !40;
         r17_v41 = kgen.param_constant () [] [value: kgen.simd <3 : kgen.simd <Known(1), Known(int)>>]: <() -> (kgen.simd <Known(1), Known(int)>)> !41;
         r4_v42 = pop.simd_insertelement (r16_v40, r10_v35, r17_v41) [] []: <(kgen.simd <Known(4), Known(int32)>, kgen.simd <Known(1), Known(int32)>, kgen.simd <Known(1), Known(int)>) -> (kgen.simd <Known(4), Known(int32)>)> !42;
-        r5_v43 = kgen.param_constant () [] [value: mojito.param <lit.struct <"IntLiteral" [Val(pop.int_literal <2>)]> | Constant(Struct<"IntLiteral" []>)>]: <() -> (lit.struct <"IntLiteral" [Val(pop.int_literal <2>)]>)> !43;
+        r5_v43 = kgen.param_constant () [] [value: lit.struct <[]> : lit.struct <"IntLiteral" [Val(pop.int_literal <2>)]>]: <() -> (lit.struct <"IntLiteral" [Val(pop.int_literal <2>)]>)> !43;
         r11_v44 = mojito.literal_materialize (r5_v43) [] []: <(lit.struct <"IntLiteral" [Val(pop.int_literal <2>)]>) -> (kgen.simd <Known(4), Known(int32)>)> !44;
         r6_v45 = pop.add (r4_v42, r11_v44) [] []: <(kgen.simd <Known(4), Known(int32)>, kgen.simd <Known(4), Known(int32)>) -> (kgen.simd <Known(4), Known(int32)>)> !45;
         hlcf.return r6_v45

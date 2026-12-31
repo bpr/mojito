@@ -33,22 +33,19 @@ use mojito_ast::lang_items::LangItem;
 use crate::conformance::{TrivialLifecycle, trivial_predicate_spelling};
 use crate::display::{PackList, PrinterContext, print_node, write_pack_elements, write_reduction};
 use crate::kgen::attr_interfaces::{ParameterAttr, SubElementReplacer, replace_type};
-use crate::kgen::param::attrs::ParamListAttr;
-use crate::kgen::param::domain::{is_string, is_type, is_type_list, spelled};
+use crate::kgen::param::domain::{is_type, is_type_list, spelled};
 use crate::kgen::param::error::ParamError;
 use crate::kgen::param::order::{self, Term, form, number, param, predicate};
 use crate::kgen::param::type_attrs::{REFLECTION_RANK, write_reflection};
 use crate::kgen::param::type_query::{TypeQuery, type_queries, verify_type_value};
 use crate::kgen::param::type_value::{ReflectionQuery, TypeNameForm, type_shape};
-use crate::kgen::param::value::{self, LiteralValue, PayloadValue, nested_key};
+use crate::kgen::param::value::{self, PayloadValue, nested_key};
 use crate::kgen::param::{
     ParamKey, ParamPayload, PayloadNode, PayloadPackPredicate, generator, proposition,
     spelled_param,
 };
-use crate::kgen::types::{ParamListType, StringType, StructType as LiteralStructType};
-use crate::mojito::string::StringAttr;
+use crate::kgen::types::StringType;
 use crate::named_types;
-use crate::types::{dyn_cast, isa};
 
 /// `mojito.param`: an expression whose kind is a [`PayloadNode`] variant.
 #[pliron_attr(name = "mojito.param", format = "$0")]
@@ -82,37 +79,6 @@ impl Verify for ParamNodeAttr {
                 spelled_param(ctx, open)
             );
         }
-        let ty = self.0.get(ctx).ty;
-        let types = match value {
-            PayloadValue::Tuple(values) => {
-                if let Some(list) = dyn_cast::<ParamListType>(ctx, ty) {
-                    vec![list.0; values.len()]
-                } else if let Some(fields) = dyn_cast::<LiteralStructType>(ctx, ty) {
-                    fields.0.clone()
-                } else {
-                    return Ok(());
-                }
-            }
-            _ => return Ok(()),
-        };
-        let held = value.held();
-        if held.len() != types.len() {
-            return input_err_noloc!(
-                "a constant of type `{}` holds {} element(s)",
-                spelled(ctx, ty),
-                held.len()
-            );
-        }
-        for (position, (held, expected)) in held.into_iter().zip(types).enumerate() {
-            let found = held.ty(ctx);
-            if !order::same_type(ctx, found, expected) {
-                return input_err_noloc!(
-                    "element {position} of a constant list or tuple has type `{}`, not `{}`",
-                    spelled(ctx, found),
-                    spelled(ctx, expected)
-                );
-            }
-        }
         Ok(())
     }
 }
@@ -131,23 +97,11 @@ impl ParameterAttr for ParamNodeAttr {
     }
 
     fn retyped(&self, ctx: &Context, ty: TypeHandle) -> ParamKey {
-        // The text of a `StringLiteral` is its type's, which another string
-        // type has not.
-        if (isa::<StringType>(ctx, ty) || is_string(ctx, ty))
-            && let Some(LiteralValue::String(text)) = self.key(ctx).as_literal(ctx)
-        {
-            return StringAttr::get(ctx, ty, text);
-        }
         let PayloadNode::Constant(value) = self.node(ctx);
-        match (value, dyn_cast::<ParamListType>(ctx, ty)) {
-            (PayloadValue::Tuple(values), Some(list)) => {
-                ParamListAttr::constant(ctx, values, list.0)
-            }
-            _ => value::constant(ctx, ty, value.clone()),
-        }
+        value::constant(ctx, ty, value.clone())
     }
 
-    fn is_constant(&self) -> bool {
+    fn is_constant(&self, _: &Context) -> bool {
         true
     }
 
@@ -169,10 +123,7 @@ impl ParameterAttr for ParamNodeAttr {
     }
 
     fn terms(&self, ctx: &Context) -> Vec<Term> {
-        match self.key(ctx).as_literal(ctx) {
-            Some(literal) => vec![order::literal_term(literal)],
-            None => order::node_terms(ctx, self.node(ctx)),
-        }
+        order::node_terms(ctx, self.node(ctx))
     }
 
     fn print_display_value(

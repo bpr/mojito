@@ -1,6 +1,7 @@
 //! What each query answers of the sampled types, and of the types its case
 //! builds.
 
+use mojito_dialect::lit::attrs::LITStructAttr;
 use std::fmt::Write as _;
 use std::sync::Arc;
 
@@ -15,7 +16,6 @@ use mojito_dialect::kgen::param::attrs::ParamListGetAttr;
 use mojito_dialect::kgen::param::constants::DTypeConstantAttr;
 use mojito_dialect::kgen::param::list::type_list;
 use mojito_dialect::kgen::param::operator;
-use mojito_dialect::kgen::param::value::PayloadValue;
 use mojito_dialect::kgen::param_list::{ParamList, Parameter};
 use mojito_dialect::kgen::pog::{PogDefault, VariadicKind};
 use mojito_dialect::lit::application::declared_application;
@@ -26,7 +26,7 @@ use mojito_dialect::registered_context;
 use pliron::printable::Printable;
 
 use samples::{
-    applied, binder, capturing, function, held, origin_argument, over, passing, read, reference,
+    applied, binder, capturing, function, origin_argument, over, passing, read, reference,
     referent, signature, type_parameter,
 };
 
@@ -695,13 +695,8 @@ fn a_declared_application_spells_a_tuples_pack_by_element() {
     let ctx = &registered_context();
     let (int, bool) = (AstType::int(ctx), AstType::bool(ctx));
     let list = PayloadTyArg::Val(type_list(ctx, &[int.0, bool.0]));
-    let visible = PayloadTyArg::Val(held(
-        ctx,
-        PayloadValue::Struct {
-            name: LangItem::TypeList.linked().to_string(),
-            fields: Vec::new(),
-        },
-    ));
+    let visible = LITStructAttr::named(ctx, LangItem::TypeList.linked(), Vec::new());
+    let visible = PayloadTyArg::Val(visible);
     let bound = || vec![list.clone(), visible.clone()];
     let tuple = LangItem::Tuple.linked();
     assert_eq!(

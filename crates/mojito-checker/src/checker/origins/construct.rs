@@ -12,12 +12,11 @@ use super::*;
 use std::cell::Cell;
 
 use mojito_ast::lang_items::LangItem;
-use mojito_dialect::kgen::param::ParamKey;
 use mojito_dialect::kgen::param::attrs::UnknownAttr;
 use mojito_dialect::kgen::param::boolean::{as_bool, bool_constant, read_binder, truth};
 use mojito_dialect::kgen::param::conversion::bool_at;
 use mojito_dialect::kgen::param::domain::BoolDomain;
-use mojito_dialect::kgen::param::{PayloadBinder, PayloadNode, order};
+use mojito_dialect::kgen::param::{ParamKey, PayloadBinder, order};
 use mojito_dialect::kgen::parameter_evaluator::parameter_references;
 use mojito_dialect::kgen::parameter_replacer::{ParameterReplacer, Replaced, Replacing};
 use mojito_dialect::lit::origin::{
@@ -1800,7 +1799,7 @@ fn reads_one_of(ctx: &Context, argument: &PayloadTyArg, open: &[ParamId]) -> boo
     let PayloadTyArg::Val(value) = argument else {
         return false;
     };
-    !matches!(value.node(ctx), Some(PayloadNode::Constant(_)))
+    !value.is_constant(ctx)
         && parameter_references(ctx, argument).is_ok_and(|read| {
             read.iter().any(|binder| {
                 (open.iter()).any(|id| *id.owner == *binder.owner && id.slot as u64 == binder.slot)

@@ -6,20 +6,19 @@ use mojito_common::literal::FloatLiteral;
 
 use super::*;
 use crate::interp::StoreToMemAttr;
-use crate::kgen::param::ParamKey;
+use crate::kgen::param::aggregate::StructAttr;
 use crate::kgen::param::attrs::{
     CastFromBuiltinAttr, CastToBuiltinAttr, ParamOperatorAttr, SIMDSplatAttr,
 };
 use crate::kgen::param::struct_value::{apply, struct_value};
 use crate::kgen::param::type_value::type_shape;
 use crate::kgen::param::value::{constant, nested_key};
-use crate::kgen::param::{PayloadBinder, PayloadOp, boolean, comparison};
+use crate::kgen::param::{ParamKey, PayloadBinder, PayloadOp, boolean, comparison};
 use crate::library_names::MLIR_VALUE_FIELD;
 use crate::lit::application::{address_space_key, pointer_over, vector as vector_type};
 use crate::lit::attrs::{LITStructAttr, PayloadField, StructExtractAttr};
 use crate::lit::origin::{mut_cast, owner_origin, static_at, step};
 use crate::mlir::CmpPredicate;
-use crate::named_types;
 use crate::pop::attrs::{
     CastAttr, DTypeFromUI8Attr, DTypeToUI8Attr, FloatLiteralBinAttr, FloatLiteralCmpAttr,
     FloatLiteralConvertAttr, FloatLiteralIsaAttr, FloatToIntLiteralAttr, IntLiteralBinAttr,
@@ -33,9 +32,9 @@ use crate::pop::enums::{
 };
 use crate::pop::literal::FloatLiteralAttr;
 use crate::reflected_names::unqualified_type_name;
-use crate::registered_context;
-use crate::samples::{self, applied, binder, held, int, length_of, nested, origin, plain, read};
+use crate::samples::{self, applied, binder, int, length_of, origin, plain, read};
 use crate::types::PayloadDtype;
+use crate::{named_types, registered_context};
 
 fn text(ctx: &Context, key: ParamKey) -> String {
     source(ctx, key).to_string()
@@ -48,11 +47,7 @@ fn storage_type(ctx: &Context, dtype: Dtype) -> TypeHandle {
 
 /// `TypeList`, the value a pack's list is an instance of.
 fn type_list(ctx: &Context) -> ParamKey {
-    let value = PayloadValue::Struct {
-        name: LangItem::TypeList.linked().to_string(),
-        fields: Vec::new(),
-    };
-    held(ctx, value)
+    LITStructAttr::named(ctx, LangItem::TypeList.linked(), Vec::new())
 }
 
 /// One operand of each type an operator's spelling turns on.
@@ -120,8 +115,7 @@ fn held_constants_show_their_source() {
         let Some(value) = nested_key(ctx, sample.node) else {
             continue;
         };
-        let list = PayloadValue::Tuple(vec![value]);
-        let nested = PayloadValue::StoreToMem(nested(ctx, [list])[0]);
+        let nested = PayloadValue::StoreToMem(StructAttr::get(ctx, vec![value]));
         let nested = constant(ctx, kgen::TypeType::get(ctx).into(), nested);
         let argument = PayloadTyArg::Val(sample.node);
         let [argument, nested] = [argument, PayloadTyArg::Val(nested)]
@@ -333,7 +327,7 @@ fn an_application_shows_the_source_that_spells_it() {
             let fields = vec![field.clone()];
             let made = LITStructAttr {
                 fields,
-                spelling,
+                spelling: Some(spelling),
                 ty: int_type,
             };
             let made = ParamKey::new(ctx, made);

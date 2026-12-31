@@ -44,7 +44,7 @@ pub trait ParameterAttr: TypedAttrInterface {
 
     /// Whether it is a constant, a value with no expression left to evaluate,
     /// upstream's `isConstant`.
-    fn is_constant(&self) -> bool {
+    fn is_constant(&self, _: &Context) -> bool {
         false
     }
 

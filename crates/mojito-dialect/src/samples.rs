@@ -29,7 +29,7 @@ use crate::kgen::types::{
     SimdWidthSlot, StructType as LiteralType,
 };
 use crate::library_names::MLIR_VALUE_FIELD;
-use crate::lit::attrs::PayloadField;
+use crate::lit::attrs::{LITStructAttr, PayloadField};
 use crate::lit::origin::{binder_origin, mut_cast, unbound_origin};
 use crate::lit::signature::{FnOriginMetadata, PayloadEnvironment};
 use crate::lit::types::{OriginMutSlot, OriginType, RefType, StructType, TraitType};
@@ -107,6 +107,17 @@ pub fn type_read(ctx: &Context, binder: &ParamRef, bounds: &[&str]) -> TypeHandl
 /// The constant `value`, typed by itself.
 pub fn held(ctx: &Context, value: PayloadValue) -> ParamKey {
     value::constant_of(ctx, value).expect("a constant names no parameter")
+}
+
+/// The constant struct `name` of the constants `fields`, typed by its name alone.
+pub fn frozen(ctx: &Context, name: &str, fields: Vec<(&str, ParamKey)>) -> ParamKey {
+    let fields = (fields.into_iter())
+        .map(|(name, value)| PayloadField {
+            name: name.to_string(),
+            value,
+        })
+        .collect();
+    LITStructAttr::named(ctx, name, fields)
 }
 
 /// The constants an aggregate of `values` holds, one of an open type among them.

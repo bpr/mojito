@@ -28,7 +28,7 @@ use super::param::generator::generator_converts;
 use super::param::list::{elements, list_at};
 use super::param::struct_value::{frozen, struct_value};
 use super::param::type_value::{resolve, type_shape};
-use super::param::value::{PayloadValue, self_typed};
+use super::param::value::self_typed;
 use super::param::{ParamKey, PayloadBinder, order, spelled_param};
 use super::parameter_evaluation_context::{CallEvaluation, Evaluation, refolded};
 use super::parameter_replacer::{ParameterReplacer, Replaced, Replacing, ScopedBinder};
@@ -609,6 +609,9 @@ fn constructed<R: ParameterReplacer>(
     let Some(held) = key.dyn_cast::<LITStructAttr>(ctx) else {
         return Ok(None);
     };
+    let Some(spelling) = held.spelling else {
+        return Ok(None);
+    };
     let fields = (held.fields.iter())
         .map(|field| {
             Ok(PayloadField {
@@ -617,7 +620,7 @@ fn constructed<R: ParameterReplacer>(
             })
         })
         .collect::<Result<Vec<_>, ParamError>>()?;
-    let built = struct_value(ctx, &fields, held.spelling);
+    let built = struct_value(ctx, &fields, spelling);
     if built.is_constant(ctx) {
         return Ok(Some(built));
     }
@@ -706,7 +709,7 @@ fn typed(
             return Ok(value);
         }
         true => {
-            let function_list = matches!(value.value(ctx), Some(PayloadValue::Tuple(_)))
+            let function_list = value.as_list(ctx).is_some()
                 && dyn_cast::<ParamListType>(ctx, declared)
                     .is_some_and(|list| is_function(ctx, list.0));
             if (holds_value(ctx, declared) || function_list)

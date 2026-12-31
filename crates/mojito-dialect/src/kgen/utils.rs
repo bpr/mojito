@@ -389,10 +389,10 @@ fn origin_params(ctx: &Context, origin: ParamKey) -> Vec<ParamKey> {
 fn param_mentions(ctx: &Context, key: ParamKey, holds: &dyn Fn(TypeHandle) -> bool) -> bool {
     let held = match key.value(ctx) {
         Some(PayloadValue::Type(ty)) => mentions(ctx, *ty, holds),
-        Some(PayloadValue::Tuple(values)) => {
+        Some(_) => false,
+        None if let Some(values) = key.as_sequence(ctx) => {
             (values.iter()).any(|value| param_mentions(ctx, *value, holds))
         }
-        Some(_) => false,
         None => (open_type(ctx, key).or_else(|| key.given_type(ctx)))
             .is_some_and(|ty| mentions(ctx, ty, holds)),
     };

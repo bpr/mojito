@@ -12,13 +12,13 @@ builtin.module @main
         pop.store (r40_v1, r41_v3) [] []: <(kgen.simd <Known(1), Known(float64)>, kgen.pointer <kgen.simd <Known(1), Known(float64)>, Known(0)>) -> ()>;
         r29_v4 = pop.load (r39_v2) [] []: <(kgen.pointer <kgen.simd <Known(1), Known(int)>, Known(0)>) -> (kgen.simd <Known(1), Known(int)>)> !3;
         r30_v5 = pop.load (r41_v3) [] []: <(kgen.pointer <kgen.simd <Known(1), Known(float64)>, Known(0)>) -> (kgen.simd <Known(1), Known(float64)>)> !4;
-        r1_v6 = kgen.param_constant () [] [value: mojito.param <lit.struct <"IntLiteral" [Val(pop.int_literal <0>)]> | Constant(Struct<"IntLiteral" []>)>]: <() -> (lit.struct <"IntLiteral" [Val(pop.int_literal <0>)]>)> !5;
+        r1_v6 = kgen.param_constant () [] [value: lit.struct <[]> : lit.struct <"IntLiteral" [Val(pop.int_literal <0>)]>]: <() -> (lit.struct <"IntLiteral" [Val(pop.int_literal <0>)]>)> !5;
         r2_v7 = mojito.literal_materialize (r1_v6) [] []: <(lit.struct <"IntLiteral" [Val(pop.int_literal <0>)]>) -> (kgen.simd <Known(1), Known(int)>)> !6;
         r5_v8 = pop.cmp (r29_v4, r29_v4) [] [pred: kgen.cmp_pred <Lt>]: <(kgen.simd <Known(1), Known(int)>, kgen.simd <Known(1), Known(int)>) -> (lit.struct <"Bool" []>)> !7;
         r31_v9 = hlcf.if (r5_v8) [] []: <(lit.struct <"Bool" []>) -> (kgen.simd <Known(1), Known(int)>)>
         {
           ^block3v1():
-            r7_v14 = kgen.param_constant () [] [value: mojito.param <lit.struct <"IntLiteral" [Val(pop.int_literal <1>)]> | Constant(Struct<"IntLiteral" []>)>]: <() -> (lit.struct <"IntLiteral" [Val(pop.int_literal <1>)]>)> !8;
+            r7_v14 = kgen.param_constant () [] [value: lit.struct <[]> : lit.struct <"IntLiteral" [Val(pop.int_literal <1>)]>]: <() -> (lit.struct <"IntLiteral" [Val(pop.int_literal <1>)]>)> !8;
             r8_v15 = mojito.literal_materialize (r7_v14) [] []: <(lit.struct <"IntLiteral" [Val(pop.int_literal <1>)]>) -> (kgen.simd <Known(1), Known(int)>)> !9;
             r9_v16 = pop.add (r2_v7, r8_v15) [] []: <(kgen.simd <Known(1), Known(int)>, kgen.simd <Known(1), Known(int)>) -> (kgen.simd <Known(1), Known(int)>)> !10;
             hlcf.yield (r9_v16) [] []: <(kgen.simd <Known(1), Known(int)>) -> ()>
@@ -32,7 +32,7 @@ builtin.module @main
         r32_v11 = hlcf.if (r13_v10) [] []: <(lit.struct <"Bool" []>) -> (kgen.simd <Known(1), Known(int)>)>
         {
           ^block5v1():
-            r15_v17 = kgen.param_constant () [] [value: mojito.param <lit.struct <"IntLiteral" [Val(pop.int_literal <2>)]> | Constant(Struct<"IntLiteral" []>)>]: <() -> (lit.struct <"IntLiteral" [Val(pop.int_literal <2>)]>)> !13;
+            r15_v17 = kgen.param_constant () [] [value: lit.struct <[]> : lit.struct <"IntLiteral" [Val(pop.int_literal <2>)]>]: <() -> (lit.struct <"IntLiteral" [Val(pop.int_literal <2>)]>)> !13;
             r16_v18 = mojito.literal_materialize (r15_v17) [] []: <(lit.struct <"IntLiteral" [Val(pop.int_literal <2>)]>) -> (kgen.simd <Known(1), Known(int)>)> !14;
             r17_v19 = pop.add (r31_v9, r16_v18) [] []: <(kgen.simd <Known(1), Known(int)>, kgen.simd <Known(1), Known(int)>) -> (kgen.simd <Known(1), Known(int)>)> !15;
             hlcf.yield (r17_v19) [] []: <(kgen.simd <Known(1), Known(int)>) -> ()>
@@ -46,7 +46,7 @@ builtin.module @main
         r33_v13 = hlcf.if (r22_v12) [] []: <(lit.struct <"Bool" []>) -> (kgen.simd <Known(1), Known(int)>)>
         {
           ^block7v1():
-            r24_v20 = kgen.param_constant () [] [value: mojito.param <lit.struct <"IntLiteral" [Val(pop.int_literal <4>)]> | Constant(Struct<"IntLiteral" []>)>]: <() -> (lit.struct <"IntLiteral" [Val(pop.int_literal <4>)]>)> !18;
+            r24_v20 = kgen.param_constant () [] [value: lit.struct <[]> : lit.struct <"IntLiteral" [Val(pop.int_literal <4>)]>]: <() -> (lit.struct <"IntLiteral" [Val(pop.int_literal <4>)]>)> !18;
             r25_v21 = mojito.literal_materialize (r24_v20) [] []: <(lit.struct <"IntLiteral" [Val(pop.int_literal <4>)]>) -> (kgen.simd <Known(1), Known(int)>)> !19;
             r26_v22 = pop.add (r32_v11, r25_v21) [] []: <(kgen.simd <Known(1), Known(int)>, kgen.simd <Known(1), Known(int)>) -> (kgen.simd <Known(1), Known(int)>)> !20;
             hlcf.yield (r26_v22) [] []: <(kgen.simd <Known(1), Known(int)>) -> ()>

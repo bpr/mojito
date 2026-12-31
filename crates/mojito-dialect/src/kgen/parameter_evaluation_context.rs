@@ -216,12 +216,10 @@ impl ParameterEvaluationContext for QueryEvaluationContext<'_> {
 /// parameter (a generic struct's own `Self.T`), which no constant holds: that
 /// is the type itself, or the list of them.
 fn reflected(ctx: &Context, ty: TypeHandle, value: ParamKey) -> ParamKey {
-    if let Some(held) = value.value(ctx)
-        && is_symbolic(ctx, value, true)
-    {
-        match held {
-            PayloadValue::Type(field) => return type_shape(ctx, *field, ty),
-            PayloadValue::Tuple(fields) => {
+    if value.is_constant(ctx) && is_symbolic(ctx, value, true) {
+        match value.value(ctx) {
+            Some(PayloadValue::Type(field)) => return type_shape(ctx, *field, ty),
+            None if let Some(fields) = value.as_sequence(ctx) => {
                 let fields: Option<Vec<_>> = (fields.iter())
                     .map(|field| match field.value(ctx)? {
                         PayloadValue::Type(field) => Some(*field),
@@ -246,10 +244,13 @@ pub(super) fn refolded(ctx: &Context, key: ParamKey) -> Replaced<ParamKey> {
     let folded = if let Some(operation) = key.operation(ctx) {
         operation.fold_over(ctx, &operation.operands(ctx), key.ty(ctx))?
     } else if let Some(held) = key.dyn_cast::<LITStructAttr>(ctx) {
-        if held.spelling.is_constant(ctx) {
-            held.spelling
+        let Some(spelling) = held.spelling else {
+            return Ok(None);
+        };
+        if spelling.is_constant(ctx) {
+            spelling
         } else {
-            struct_value(ctx, &held.fields, held.spelling)
+            struct_value(ctx, &held.fields, spelling)
         }
     } else {
         return Ok(None);

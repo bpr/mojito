@@ -220,7 +220,7 @@ struct Box:
 # CHECK: [[INDEX:[a-z0-9_]+]] = lit.var_decl () [] [mojito_var: mojito.var <"index"
 # CHECK: [[ARGUMENT:[a-z0-9_]+]] = mojito.ref_make ([[INDEX]])
 # CHECK: kgen.call ({{.*}}, [[ARGUMENT]]) [] [callee: kgen.func_symbol <"Box.__getitem__"
-# CHECK: [[RELOADED:[a-z0-9_]+]] = lit.ref_load ([[INDEX]]) {{.*}} -> (lit.struct <"SIMD" [Val(mojito.param <{{.*}}kgen.dtype_constant <int>
+# CHECK: [[RELOADED:[a-z0-9_]+]] = lit.ref_load ([[INDEX]]) {{.*}} -> (lit.struct <"SIMD" [Val(lit.struct <{{.*}}kgen.dtype_constant <int>
 # CHECK: kgen.call ({{.*}}, [[RELOADED]], {{.*}}) [] [callee: kgen.func_symbol <"Box.__setitem__"
 def augmented_mutating_index():
     var box = Box(40, -1)
@@ -239,7 +239,7 @@ struct P(Copyable):
 # CHECK-LABEL: kgen.generator {{.*}}mojito_symbol: builtin.string "member_write"
 # CHECK: [[P:[a-z0-9_]+]] = lit.var_decl () [] [mojito_var: mojito.var <"p"
 # CHECK: [[X:[a-z0-9_]+]] = lit.ref_struct_ger ([[P]]) [] [field: builtin.string "x"]
-# CHECK-NEXT: lit.ref_store ({{.*}}, [[X]]) [] [mojito_place: mojito.place <Some(lit.struct <"P" []>), Some(lit.struct <"SIMD" [Val(mojito.param <{{.*}}kgen.dtype_constant <int>{{.*}}), Absent>]
+# CHECK-NEXT: lit.ref_store ({{.*}}, [[X]]) [] [mojito_place: mojito.place <Some(lit.struct <"P" []>), Some(lit.struct <"SIMD" [Val(lit.struct <{{.*}}kgen.dtype_constant <int>{{.*}}), Absent>]
 def member_write():
     var p = P(0)
     p.x = 1

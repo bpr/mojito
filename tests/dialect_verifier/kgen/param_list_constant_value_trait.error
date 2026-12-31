@@ -1,2 +1,2 @@
 Compilation error: invalid input program.
-element 0 of a constant list or tuple has type `Type`, not `Writable`
+element 0 of a parameter list has type `Type`, not `Writable`

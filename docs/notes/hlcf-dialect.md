@@ -1011,8 +1011,9 @@ it an interface over a class per kind
      class a `kgen.call_param`'s callee is too, its subject a parameter and its
      trait part of its identity (R3808).
    - An origin is a class of its own kind (R3790, §Origin attributes).
-   - Every other kind, a constant, is a `PayloadNode` variant in one
-     class, `mojito.param`, whose documentation names the class it stands for.
+   - A constant has a class too, but for a type, a trait, a generator, a function,
+     and memory. Those are `PayloadNode` variants in one class, `mojito.param`, whose
+     documentation names the class each stands for (R3795).
      What an aggregate holds is a constant attribute of its own (R3791).
      What hands a constant over hands this attribute (R3847, R3850). An `i1` or
      `ui8` constant is Pliron's `builtin.integer`, and an `index` one
@@ -1021,7 +1022,9 @@ it an interface over a class per kind
      A literal, a string, a dtype, `None`, a target, and a deferred attribute have
      their classes too, such as `pop.int_literal<3>` (R3793), and a library literal
      is a struct of no field whose type holds its number.
-     R3794 and R3795 give each other kind its class.
+     A list, a storage, a variant, an array, and a struct are `kgen.param_list<…>`,
+     `kgen.struct<…>`, `kgen.variant<value, index>`, `pop.array<…>`, and
+     `lit.struct<["f": v]>` (R3794), and each part keeps the type it was given.
    - `CloneIntoContext`, `StableHash`, `Printable`, and `Parsable` are
      Pliron derives; nothing is hand-cloned as A1's `clone_param` was.
 2. **Identity is finer than `ParamExpr` equality.** A struct value's

@@ -270,10 +270,8 @@ fn closed_constant(ctx: &Context, constant: &Constant) -> Held {
         return Err(PARAMETERIZED.to_string());
     }
     match (constant.closed(ctx), &constant.value) {
-        (Some(key), _) => match key.value(ctx) {
-            Some(PayloadValue::Tuple(items)) if items.iter().any(unnamed) => {
-                Err(PARAMETERIZED.to_string())
-            }
+        (Some(key), _) => match key.as_sequence(ctx) {
+            Some(items) if items.iter().any(unnamed) => Err(PARAMETERIZED.to_string()),
             _ if is_symbolic(ctx, key, true) => Err(dangling(spelled_constant(ctx, key))),
             _ => Ok(()),
         },

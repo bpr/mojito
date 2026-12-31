@@ -86,7 +86,7 @@ impl ParameterAttr for IntegerAttr {
         }
     }
 
-    fn is_constant(&self) -> bool {
+    fn is_constant(&self, _: &Context) -> bool {
         true
     }
 

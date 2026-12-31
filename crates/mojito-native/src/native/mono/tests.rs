@@ -975,35 +975,34 @@ fn a_homogeneous_variadic_has_one_instance_for_every_arity() {
 }
 
 #[test]
-fn a_reflected_field_name_list_spells_its_collector_by_the_instance() {
+fn a_reflected_field_name_list_is_read_as_a_constant_array() {
     let source = "@fieldwise_init\n\
                   struct Point(ImplicitlyCopyable, Writable):\n\
                   \x20   var x: Int\n\
                   \n\
                   def main():\n\
                   \x20   print(String(Point(6)))\n";
-    let finished = finished_main(source);
-    let writers = finished.names(|name| name.starts_with("Writable.write_to$mono$TPoint"));
-    assert!(!writers.is_empty(), "the reflecting `write_to` instance");
-    let template_spelled: Vec<String> = finished
-        .functions()
-        .iter()
-        .flat_map(|(name, _)| {
-            finished
-                .param_tys(name)
-                .into_iter()
-                .chain(finished.value_tys(name))
-                .map(|ty| finished.spelled(ty))
-                .filter(|ty| ty.contains("VariadicList["))
-                .map(move |ty| format!("{name}: {ty}"))
-        })
-        .collect();
-    assert_eq!(
-        template_spelled,
-        Vec::<String>::new(),
-        "{writers:?} build their field names' `VariadicList` as the instance its \
-         initializer's parameter names"
-    );
+    let specialized = specialized_main(source);
+    let writers = specialized.names(|name| name.contains("_reflection_write_to$mono$TPoint"));
+    assert!(!writers.is_empty(), "the reflecting writer's instance");
+    for writer in writers {
+        let arrays = specialized.constants(&writer);
+        assert!(
+            arrays
+                .iter()
+                .any(|(_, value)| specialized.is_struct(specialized.value_ty(*value), "Array")),
+            "`{writer}` reads its field names as one constant `Array`"
+        );
+        let built: Vec<_> = (specialized.calls(&writer).into_iter())
+            .map(|(callee, _)| callee)
+            .filter(|callee| callee.starts_with("Array.__init__"))
+            .collect();
+        assert_eq!(
+            built,
+            Vec::<String>::new(),
+            "`{writer}` runs no initializer"
+        );
+    }
 }
 
 #[test]
@@ -1887,17 +1886,19 @@ def main():
     let constants = specialized.constants(&instance);
     let value = constants
         .iter()
-        .find_map(|(constant, value)| match constant.value(&specialized.ctx) {
-            Some(PayloadValue::Tuple(elements))
-                if let [first, second] = elements.as_slice()
-                    && let ctx = &specialized.ctx
-                    && first.as_scalar(ctx) == Some(ScalarValue::Int(1))
-                    && second.as_string(ctx) == Some("a") =>
-            {
-                Some(*value)
-            }
-            _ => None,
-        })
+        .find_map(
+            |(constant, value)| match constant.as_sequence(&specialized.ctx) {
+                Some(elements)
+                    if let [first, second] = elements
+                        && let ctx = &specialized.ctx
+                        && first.as_scalar(ctx) == Some(ScalarValue::Int(1))
+                        && second.as_string(ctx) == Some("a") =>
+                {
+                    Some(*value)
+                }
+                _ => None,
+            },
+        )
         .unwrap_or_else(|| panic!("the parameter's value is one constant: {constants:?}"));
     let stored: Vec<TypeHandle> = specialized
         .ops::<StoreOp>(&instance)

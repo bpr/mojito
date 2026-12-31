@@ -31,16 +31,17 @@ use crate::kgen::param::scalar::{
     computed_lanes, converted_lanes, fold_infix, fold_invert, fold_neg, unary_constant,
 };
 use crate::kgen::param::value::{
-    LiteralValue, PayloadValue, PayloadValueField, ScalarValue, constant_of, literal_of_type,
-    nested_key,
+    LiteralValue, ScalarValue, literal_of_type, nested_key, self_typed,
 };
 use crate::kgen::types::{FuncType, GeneratorType};
 use crate::library_names::MLIR_VALUE_FIELD;
+use crate::lit::attrs::{LITStructAttr, PayloadField};
 use crate::lit::type_decl_info::TypeDeclInfo;
 use crate::lit::types::RefType;
 use crate::mlir::{binary_lane, cast_lane, splat_lane};
 use crate::mojito::IndexType;
 use crate::mojito::slot::referent;
+use crate::pop::attrs::ArrayAttr;
 use crate::pop::memory::pointer_struct;
 use crate::pop::types::{ArraySizeSlot, ArrayType};
 use crate::type_facts::{erase_origins, held_alike};
@@ -338,7 +339,6 @@ pub fn struct_create(
             _ => None,
         };
     }
-    let name = declared_struct(ctx, dest)?.symbol.clone();
     if is_struct(ctx, dest, LangItem::Bool) || !bits_value(ctx, dest, info) {
         return None;
     }
@@ -350,13 +350,13 @@ pub fn struct_create(
         .iter()
         .zip(fields)
         .map(|((name, _), operand)| {
-            Some(PayloadValueField {
+            Some(PayloadField {
                 name: name.clone(),
                 value: nested_key(ctx, operand.value(ctx)?)?,
             })
         })
         .collect::<Option<Vec<_>>>()?;
-    let value = constant_of(ctx, PayloadValue::Struct { name, fields });
+    let value = self_typed(ctx, LITStructAttr::constant(ctx, dest, fields));
     held_value(ctx, value.ok()?, dest)
 }
 
@@ -382,7 +382,7 @@ pub fn field_get(
         };
         ParamKey::vector(ctx, Dtype::Bool, &[CtLane::Bool(value)])
     } else if bits_value(ctx, dest, info) {
-        base.value(ctx)?.value(ctx)?.field(field)?
+        base.value(ctx)?.as_struct(ctx)?.field(field)?
     } else {
         return None;
     };
@@ -402,9 +402,7 @@ pub fn array_get(
     if !bits_value(ctx, dest, info) {
         return None;
     }
-    let PayloadValue::PopArray { elements, .. } = array.value(ctx)?.value(ctx)? else {
-        return None;
-    };
+    let elements = array.value(ctx)?.as_array(ctx)?;
     held_value(ctx, *elements.get(usize::try_from(index).ok()?)?, dest)
 }
 
@@ -421,14 +419,11 @@ pub fn array_create(
     if !bits_value(ctx, element, info) {
         return None;
     }
-    let value = PayloadValue::PopArray {
-        element,
-        elements: elements
-            .iter()
-            .map(|operand| nested_key(ctx, operand.value(ctx)?))
-            .collect::<Option<_>>()?,
-    };
-    held_value(ctx, constant_of(ctx, value).ok()?, dest)
+    let elements = (elements.iter())
+        .map(|operand| nested_key(ctx, operand.value(ctx)?))
+        .collect::<Option<_>>()?;
+    let value = self_typed(ctx, ArrayAttr::get(ctx, elements, element));
+    held_value(ctx, value.ok()?, dest)
 }
 
 /// Whether a value of `ty` occupies no bytes, so a store of one writes
@@ -516,21 +511,11 @@ fn holds(ctx: &Context, ty: TypeHandle, value: ParamKey) -> bool {
         None if value.is_none(ctx) => return false,
         None => {}
     }
-    let Some(value) = value.value(ctx) else {
-        return false;
-    };
-    match value {
-        // An instance's constant names the instance, its type the template.
-        PayloadValue::Struct { .. } => declared_struct(ctx, ty).is_some(),
-        PayloadValue::PopArray { element, elements } => {
-            dyn_cast::<ArrayType>(ctx, ty).is_some_and(|array| {
-                matches!(array.size, ArraySizeSlot::Known(size)
-                    if u64::try_from(elements.len()) == Ok(size))
-                    && same_type(ctx, *element, array.element)
-            })
-        }
-        _ => false,
+    // An instance's constant names the instance, its type the template.
+    if value.as_struct(ctx).is_some() {
+        return declared_struct(ctx, ty).is_some();
     }
+    value.isa::<ArrayAttr>(ctx) && same_type(ctx, value.ty(ctx), ty)
 }
 
 /// The dtype and lane count of the vector a value of `ty` holds, when both are

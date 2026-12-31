@@ -15,6 +15,7 @@ use std::hash::Hash;
 use crate::display::is_operand_verification_message;
 use crate::kgen::constant::{Constant, ConstantAttr, decided_condition};
 use crate::kgen::param::ParamKey;
+use crate::kgen::param::aggregate::VariantAttr;
 use crate::kgen::param::generator::is_closed;
 use crate::kgen::param::simd::SIMDAttr;
 use crate::kgen::param::value::LiteralValue;
@@ -137,6 +138,18 @@ pub fn constant_key(ctx: &Context, constant: &Constant) -> String {
     });
     if let Some(literal) = literal {
         return format!("{spelled} {literal:?}");
+    }
+    if let Some(key) = closed.filter(|key| key.is_aggregate(ctx)) {
+        // A `Tuple` is one price with its bare storage.
+        let sequence = key.as_sequence(ctx);
+        let named = key.as_struct(ctx).filter(|_| sequence.is_none());
+        let symbol = named.and_then(|held| held.symbol(ctx));
+        let index = key.dyn_cast::<VariantAttr>(ctx).map(|held| held.index);
+        let parts: Vec<_> = (sequence.map_or_else(|| key.parts(ctx), <[ParamKey]>::to_vec))
+            .iter()
+            .map(|part| part.disp(ctx).to_string())
+            .collect();
+        return format!("{spelled} {symbol:?} {index:?} {parts:?}");
     }
     let closed = closed.and_then(|key| key.value(ctx));
     match (closed, &constant.value) {
@@ -562,11 +575,13 @@ mod tests {
     use mojito_ast::lang_items::LangItem;
 
     use super::*;
+    use crate::kgen::param::aggregate::StructAttr;
     use crate::kgen::types::SimdType;
     use crate::mojito::IndexType;
     use crate::named_types;
     use crate::registered_context;
-    use crate::samples::plain;
+    use crate::samples::{applied, frozen, plain};
+    use crate::types::PayloadTyArg;
 
     /// A value is one price in a scope, whatever type each constant of it has.
     /// An `index` is another attribute, so another price.
@@ -602,5 +617,26 @@ mod tests {
         assert_ne!(price(text), price(ParamKey::string_literal(ctx, "b")));
         let string = plain(ctx, LangItem::String.linked());
         assert_eq!(price(text), price(text.retyped(ctx, string)));
+    }
+
+    /// A struct is one price at every type of its symbol, and one with other fields
+    /// or of another symbol another. A `Tuple` has the price of its storage.
+    #[test]
+    fn an_aggregate_is_priced_by_its_parts() {
+        let ctx = &registered_context();
+        let price = |key: ParamKey| constant_key(ctx, &Constant::of_value(ctx, key.ty(ctx), key));
+        let int = |value| ParamKey::int(ctx, value);
+        let boxed = frozen(ctx, "Box", vec![("v", int(1))]);
+        let int_type = PayloadTyArg::Ty(named_types::int(ctx));
+        let typed = boxed.retyped(ctx, applied(ctx, "Box", vec![int_type.clone()]));
+        assert_eq!(price(boxed), price(typed));
+        assert_ne!(price(boxed), price(frozen(ctx, "Box", vec![("v", int(2))])));
+        assert_ne!(
+            price(boxed),
+            price(frozen(ctx, "Case", vec![("v", int(1))]))
+        );
+        let storage = StructAttr::get(ctx, vec![int(1)]);
+        let tuple = applied(ctx, LangItem::Tuple.linked(), vec![int_type]);
+        assert_eq!(price(storage), price(storage.retyped(ctx, tuple)));
     }
 }

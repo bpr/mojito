@@ -5,7 +5,7 @@ n is u = n == u : Bool
 1 is 1 = True : Bool
 1 is 2 = False : Bool
 2 is 2 = False : Bool
-DType.int is DType.int = True : Bool
+DType.int is #kgen.dtype.constant<index> : !kgen.dtype = False : Bool
 Int is Bool = False : Bool
 T is Bool = Bool == T : Bool
 

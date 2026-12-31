@@ -15,13 +15,14 @@ use mojito_dialect::conformance::{TrivialLifecycle, trivial_predicate_spelling};
 use mojito_dialect::declaration::SlotParameter;
 use mojito_dialect::kgen::declared_params::{DeclaredParam, DeclaredParams};
 use mojito_dialect::kgen::module::Callee;
+use mojito_dialect::kgen::param::aggregate::StructAttr;
 use mojito_dialect::kgen::param::conversion::constant_as;
 use mojito_dialect::kgen::param::domain::{
     declared_struct, is_function, is_numeric_literal, known, vector,
 };
 use mojito_dialect::kgen::param::list::known_types;
 use mojito_dialect::kgen::param::type_value::as_type;
-use mojito_dialect::kgen::param::value::{constant_of, nested_key, spelled_constant};
+use mojito_dialect::kgen::param::value::{nested_key, spelled_constant};
 use mojito_dialect::kgen::parameter_evaluator::parameter_references;
 use mojito_dialect::kgen::pog::{
     ArgDefaultKey, ArgDefaultPayload, ConstraintPayload, DeclExtra, PogDefault,
@@ -1177,8 +1178,7 @@ impl<'a> Specializer<'a> {
                 .drain(start..start + run)
                 .filter_map(|value| nested_key(ctx, value))
                 .collect();
-            let collected = constant_of(ctx, PayloadValue::Tuple(collected))
-                .map_err(|error| self.error(Some(template), error.to_string()))?;
+            let collected = StructAttr::get(ctx, collected);
             called.insert(start, collected);
         }
         // A function a run-time argument holds is its instance, which the

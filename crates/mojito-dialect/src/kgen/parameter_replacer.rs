@@ -31,9 +31,7 @@ use super::param::boolean::truth;
 use super::param::domain::{is_trait, value_type};
 use super::param::list::{self, array_size};
 use super::param::type_value::{as_type, resolve};
-use super::param::value::{
-    PayloadCell, PayloadMemory, PayloadValue, PayloadValueField, nested, nested_key,
-};
+use super::param::value::{PayloadCell, PayloadMemory, PayloadValue, nested, nested_key};
 use super::param::{ParamKey, PayloadBinder, PayloadNode, generator};
 use super::parameter_evaluation_context::Evaluation;
 use super::pog::{
@@ -44,7 +42,7 @@ use super::types::{
     self as kgen, FuncType, GeneratorType, ParamListType, ParamType, ParamTypeBody, SimdDtypeSlot,
     SimdWidthSlot, TypeType,
 };
-use crate::kgen::param::attrs::{ParamDeclRefAttr, ParamListAttr, UnknownAttr};
+use crate::kgen::param::attrs::{ParamDeclRefAttr, UnknownAttr};
 use crate::kgen::param::binder::{ParamRef, signature_depth, signature_owner};
 use crate::kgen::param::error::ParamError;
 use crate::library_names::binds_pack_elementwise;
@@ -229,18 +227,13 @@ impl<'a, R: ParameterReplacer + ?Sized> Replacing<'a, R> {
             return Ok(replaced);
         }
         let Some(value) = key.value(self.ctx) else {
-            return Ok(key);
+            return key
+                .expression(self.ctx)
+                .replace_sub_elements(self.ctx, key, self);
         };
         let replaced = self.value_parts(value)?;
         if replaced == *value {
             return Ok(key);
-        }
-        if let (PayloadValue::Tuple(values), Some(list)) = (
-            &replaced,
-            dyn_cast::<ParamListType>(self.ctx, key.ty(self.ctx)),
-        ) {
-            let element = self.declared(list.0)?;
-            return Ok(ParamListAttr::constant(self.ctx, values, element));
         }
         nested(self.ctx, replaced)
     }
@@ -824,26 +817,7 @@ impl<'a, R: ParameterReplacer + ?Sized> Replacing<'a, R> {
     /// The value `value` of a constant with its parts replaced.
     fn value_parts(&mut self, value: &PayloadValue) -> Result<PayloadValue, ParamError> {
         Ok(match value {
-            PayloadValue::Tuple(values) => PayloadValue::Tuple(self.values(values)?),
             PayloadValue::StoreToMem(value) => PayloadValue::StoreToMem(self.constant(*value)?),
-            PayloadValue::Struct { name, fields } => PayloadValue::Struct {
-                name: name.clone(),
-                fields: self.each_of(fields, |walk, field| {
-                    Ok(PayloadValueField {
-                        name: field.name.clone(),
-                        value: walk.constant(field.value)?,
-                    })
-                })?,
-            },
-            PayloadValue::Variant {
-                alternatives,
-                index,
-                payload,
-            } => PayloadValue::Variant {
-                alternatives: self.each(alternatives, Self::ty)?,
-                index: *index,
-                payload: self.values(payload)?,
-            },
             PayloadValue::Pointer {
                 memory: PayloadMemory::Slots(cells),
                 offset,
@@ -857,10 +831,6 @@ impl<'a, R: ParameterReplacer + ?Sized> Replacing<'a, R> {
                 offset: *offset,
             },
             PayloadValue::Type(ty) => PayloadValue::Type(self.ty(*ty)?),
-            PayloadValue::PopArray { element, elements } => PayloadValue::PopArray {
-                element: self.ty(*element)?,
-                elements: self.values(elements)?,
-            },
             PayloadValue::Generator { ty, body } => {
                 let own =
                     generator::signature_of(self.ctx, *ty).ok_or_else(|| self.unlisted(*ty))?;
@@ -880,10 +850,6 @@ impl<'a, R: ParameterReplacer + ?Sized> Replacing<'a, R> {
                 value.clone()
             }
         })
-    }
-
-    fn values(&mut self, values: &[ParamKey]) -> Result<Vec<ParamKey>, ParamError> {
-        self.each(values, Self::constant)
     }
 
     fn ty_args(&mut self, args: &[PayloadTyArg]) -> Result<Vec<PayloadTyArg>, ParamError> {
@@ -1007,7 +973,8 @@ pub fn is_pack_value(ctx: &Context, argument: &PayloadTyArg) -> bool {
     let PayloadTyArg::Val(key) = argument else {
         return false;
     };
-    matches!(key.value(ctx), Some(PayloadValue::Struct { name, fields })
-        if fields.is_empty()
-            && (name == LangItem::ParameterList.linked() || name == LangItem::TypeList.linked()))
+    key.as_struct(ctx).is_some_and(|held| {
+        held.fields.is_empty()
+            && (held.is(ctx, LangItem::ParameterList) || held.is(ctx, LangItem::TypeList))
+    })
 }

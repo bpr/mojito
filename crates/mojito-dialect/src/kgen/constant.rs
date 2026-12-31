@@ -19,6 +19,7 @@
 //! !kgen.scalar<bool>`, a constant node of that type, and a symbolic one its
 //! expression, typed by its own type (`Bool`, a gap the note lists).
 
+use crate::kgen::param::aggregate::VariantAttr;
 use crate::kgen::param::constants::{DeferredAttr, TargetParamAttr};
 use crate::kgen::param::error::ParamError;
 use crate::named_types;
@@ -254,12 +255,9 @@ impl Constant {
             (_, None) if key.isa::<IntLiteralAttr>(ctx) || key.isa::<FloatLiteralAttr>(ctx) => {
                 false
             }
-            (_, None) => key.is_constant(ctx),
+            (_, None) => key.is_constant(ctx) && !key.isa::<VariantAttr>(ctx),
             (_, Some(value)) => match value {
-                PayloadValue::FuncSymbol { .. }
-                | PayloadValue::Struct { .. }
-                | PayloadValue::Tuple(_)
-                | PayloadValue::PopArray { .. } => true,
+                PayloadValue::FuncSymbol { .. } => true,
                 PayloadValue::Generator { .. } => {
                     isa::<GeneratorType>(ctx, ty) && !is_function(ctx, ty)
                 }

@@ -20,7 +20,7 @@ fn values(list: PayloadOperand) -> PayloadOperand {
 /// The operand that is a known list of `types`.
 fn known(ctx: &Context, types: &[TypeHandle]) -> PayloadOperand {
     let types = types.iter().map(|ty| PayloadValue::Type(*ty));
-    PayloadOperand::Value(held(ctx, PayloadValue::Tuple(nested(ctx, types))))
+    PayloadOperand::Value(StructAttr::get(ctx, nested(ctx, types)))
 }
 
 fn types(ctx: &Context) -> PayloadOperand {

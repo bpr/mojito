@@ -3,6 +3,7 @@
 //!
 //! `UPDATE_EXPECT=1` records what the constructors now give.
 
+use crate::kgen::param::aggregate::StructAttr;
 use std::fmt::Write as _;
 
 use expect_test::{ExpectFile, expect_file};
@@ -12,14 +13,14 @@ use mojito_common::literal::{FloatLiteral, IntLiteral};
 use pliron::context::Context;
 use pliron::r#type::TypeHandle;
 
-use super::super::value::{PayloadCell, PayloadMemory, PayloadValueField};
+use super::super::value::{PayloadCell, PayloadMemory};
 use super::super::{
     ParamKey, PayloadPackPredicate, TrivialLifecycle, boolean, comparison, domain, generator, list,
     memory, operator, proposition, scalar, struct_value, target, type_value, value,
 };
 use super::{
     ParamListAttr, ParamListConcatAttr, ParamListContainsAttr, ParamListGetAttr,
-    ParamListIndexOfAttr, ParamListSatisfiesAttr, ParamListSizeAttr, ParamListTabulateAttr, nested,
+    ParamListIndexOfAttr, ParamListSatisfiesAttr, ParamListSizeAttr, ParamListTabulateAttr,
 };
 use crate::display::source;
 use crate::interp::StoreToMemAttr;
@@ -42,11 +43,11 @@ use crate::lit::attrs::PayloadField;
 use crate::mlir::{CmpPredicate, SimdReduction};
 use crate::mojito::IndexType;
 use crate::pop::attrs::{
-    CastAttr, DTypeFromUI8Attr, DTypeToUI8Attr, FloatLiteralBinAttr, FloatLiteralCmpAttr,
-    FloatLiteralConvertAttr, FloatLiteralIsaAttr, FloatToIntLiteralAttr, IntLiteralBinAttr,
-    IntLiteralCmpAttr, IntLiteralConvertAttr, IntToFloatLiteralAttr, SIMDNegAttr,
-    SIMDReduceAndAttr, SIMDReduceOrAttr, SIMDSubAttr, StringConcatAttr, StringSizeAttr,
-    VariadicToArrayAttr,
+    ArrayAttr, CastAttr, DTypeFromUI8Attr, DTypeToUI8Attr, FloatLiteralBinAttr,
+    FloatLiteralCmpAttr, FloatLiteralConvertAttr, FloatLiteralIsaAttr, FloatToIntLiteralAttr,
+    IntLiteralBinAttr, IntLiteralCmpAttr, IntLiteralConvertAttr, IntToFloatLiteralAttr,
+    SIMDNegAttr, SIMDReduceAndAttr, SIMDReduceOrAttr, SIMDSubAttr, StringConcatAttr,
+    StringSizeAttr, VariadicToArrayAttr,
 };
 use crate::pop::enums::{
     FloatLiteralBinKind, FloatLiteralCmpPred, FloatLiteralSpecialValues, IntLiteralBinKind,
@@ -55,8 +56,8 @@ use crate::pop::enums::{
 use crate::pop::literal::{FloatLiteralAttr, IntLiteralAttr};
 use crate::pop::types::{FloatLiteralType, IntLiteralType};
 use crate::samples::{
-    applied, binder, function, held, infix, int, list as declared, list_type, plain, read, shown,
-    traits,
+    applied, binder, frozen, function, held, infix, int, list as declared, list_type, plain, read,
+    shown, traits,
 };
 use crate::types::{PayloadDtype, PayloadTyArg};
 use crate::{named_types, registered_context};
@@ -296,10 +297,7 @@ fn values(ctx: &Context) -> Vec<ParamKey> {
         param(ctx, 10, "vs", list_type(ctx, named_types::int(ctx))),
         shape(ctx, named_types::int(ctx)),
         held(ctx, PayloadValue::Type(named_types::bool(ctx))),
-        held(
-            ctx,
-            PayloadValue::Tuple([1, 2].map(|value| int(ctx, value)).to_vec()),
-        ),
+        StructAttr::get(ctx, [1, 2].map(|value| int(ctx, value)).to_vec()),
         int_and_bool(ctx),
     ]);
     values
@@ -737,17 +735,6 @@ fn byte(ctx: &Context, value: u8) -> ParamKey {
     lanes(ctx, Dtype::UInt8, &[CtLane::Int(value.into())])
 }
 
-fn frozen(name: &str, fields: Vec<(&str, ParamKey)>) -> PayloadValue {
-    let fields = fields.into_iter().map(|(name, value)| PayloadValueField {
-        name: name.to_string(),
-        value,
-    });
-    PayloadValue::Struct {
-        name: name.to_string(),
-        fields: fields.collect(),
-    }
-}
-
 fn pointer(cells: Vec<PayloadCell>, offset: i64) -> PayloadValue {
     PayloadValue::Pointer {
         memory: PayloadMemory::Slots(cells),
@@ -756,24 +743,25 @@ fn pointer(cells: Vec<PayloadCell>, offset: i64) -> PayloadValue {
 }
 
 /// A view of `length` of the `bytes`, from `offset`.
-fn view(ctx: &Context, bytes: &[u8], offset: i64, length: i64) -> PayloadValue {
+fn view(ctx: &Context, bytes: &[u8], offset: i64, length: i64) -> ParamKey {
     let cells = (bytes.iter()).map(|it| PayloadCell::Written(byte(ctx, *it)));
     let fields = vec![
         ("_data", held(ctx, pointer(cells.collect(), offset))),
         ("_len", int(ctx, length)),
     ];
-    frozen("View", fields)
+    frozen(ctx, "View", fields)
 }
 
 /// A frozen `List` whose storage is `cells`, `length` of them initialized.
-fn frozen_list(ctx: &Context, cells: Vec<PayloadCell>, length: i64) -> PayloadValue {
+fn frozen_list(ctx: &Context, cells: Vec<PayloadCell>, length: i64) -> ParamKey {
     let thin = frozen(
+        ctx,
         "ThinAllocation",
         vec![("_ptr", held(ctx, pointer(cells, 0)))],
     );
-    let storage = frozen("Allocation", vec![("_alloc", held(ctx, thin))]);
-    let fields = vec![("_storage", held(ctx, storage)), ("_len", int(ctx, length))];
-    frozen(LangItem::List.linked(), fields)
+    let storage = frozen(ctx, "Allocation", vec![("_alloc", thin)]);
+    let fields = vec![("_storage", storage), ("_len", int(ctx, length))];
+    frozen(ctx, LangItem::List.linked(), fields)
 }
 
 #[test]
@@ -801,17 +789,16 @@ fn strings_dtypes_targets_and_memory() {
         view(ctx, b"abc", 2, 2),
         view(ctx, b"abc", -1, 1),
         view(ctx, &[0xff], 0, 1),
-    ]
-    .map(|view| held(ctx, view));
+    ];
     let none = ParamListAttr::constant(ctx, &[], views[0].ty(ctx));
     let two = [view(ctx, b"abc", 0, 1), view(ctx, "é".as_bytes(), 0, 2)];
-    let two = listed(ctx, nested(ctx, two));
+    let two = listed(ctx, two.to_vec());
     for data in views.into_iter().chain([two, none]) {
         table.operator(ParamOp::DataToStr, &[texts[0], data]);
     }
-    let prefix = held(ctx, view(ctx, b"llvm.", 0, 5));
+    let prefix = view(ctx, b"llvm.", 0, 5);
     let views = [view(ctx, b"xctpop", 1, 5), view(ctx, b".i8", 0, 3)];
-    let views = listed(ctx, nested(ctx, views));
+    let views = listed(ctx, views.to_vec());
     table.operator(ParamOp::DataToStr, &[prefix, views]);
     table.section("dtypes");
     let dtype = param(ctx, 1, "dt", DTypeType::get(ctx).into());
@@ -917,8 +904,8 @@ fn casts_and_rebinds() {
     }
     table.section("variadic_to_array");
     let ints = param(ctx, 4, "vs", list_type(ctx, named_types::int(ctx)));
-    let known = PayloadValue::Tuple(vec![int(ctx, 4), int(ctx, 5)]);
-    for list in [ints, held(ctx, known), any, n] {
+    let known = StructAttr::get(ctx, vec![int(ctx, 4), int(ctx, 5)]);
+    for list in [ints, known, any, n] {
         let to_array = |element, list| VariadicToArrayAttr::get(ctx, list, element);
         table.conversion(("variadic_to_array", to_array), named_types::int(ctx), list);
     }
@@ -1230,7 +1217,7 @@ fn list_operations() {
 fn struct_values_and_generators() {
     let ctx = &registered_context();
     let mut table = Table::new(ctx);
-    let pair = held(ctx, frozen("P", vec![("v", int(ctx, 1))]));
+    let pair = frozen(ctx, "P", vec![("v", int(ctx, 1))]);
     let mut bases = values(ctx);
     bases.extend([int(ctx, 3), ParamKey::boolean(ctx, true), pair]);
     let of_int = storage(ctx, Dtype::Int, 1);
@@ -1269,17 +1256,13 @@ fn struct_values_and_generators() {
     }
     table.section("collections");
     let written = |value| PayloadCell::Written(int(ctx, value));
-    let array = PayloadValue::PopArray {
-        element: named_types::int(ctx),
-        elements: vec![int(ctx, 4), int(ctx, 5)],
-    };
+    let array = ArrayAttr::get(ctx, vec![int(ctx, 4), int(ctx, 5)], named_types::int(ctx));
     for value in [
         frozen_list(ctx, vec![written(1), PayloadCell::Empty], 1),
         frozen_list(ctx, vec![written(1), PayloadCell::Empty], 2),
         frozen_list(ctx, Vec::new(), 0),
-        frozen(LangItem::Array.linked(), vec![("_array", held(ctx, array))]),
+        frozen(ctx, LangItem::Array.linked(), vec![("_array", array)]),
     ] {
-        let value = held(ctx, value);
         let what = format!("length of {}", source(ctx, value));
         table.line(&what, &ParamListSizeAttr::get(ctx, value));
     }

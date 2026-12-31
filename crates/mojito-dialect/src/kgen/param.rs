@@ -49,6 +49,7 @@ use crate::kgen::param::param_op::ParamOp;
 use crate::mojito::param::ParamNodeAttr;
 use crate::spelled::spelled_leaf;
 
+pub mod aggregate;
 pub mod arithmetic;
 pub mod attrs;
 pub mod binary;
@@ -187,7 +188,7 @@ impl ParamKey {
 
     /// Whether it is a constant ([`ParameterAttr::is_constant`]).
     pub fn is_constant(self, ctx: &Context) -> bool {
-        self.expression(ctx).is_constant()
+        self.expression(ctx).is_constant(ctx)
     }
 
     /// The value a constant is; `None` for an expression.

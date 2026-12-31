@@ -1,9 +1,9 @@
 //! A parameter's identity, its text, and its order. What the constructors
 //! fold is recorded in [`folds`].
 
+use crate::kgen::param::aggregate::{StructAttr, VariantAttr};
 use crate::kgen::param::constants::{DTypeConstantAttr, DeferredAttr, NoneAttr, TargetParamAttr};
 use crate::kgen::param::value::{LiteralValue, nested_key};
-use crate::kgen::types::StringType;
 use crate::mojito::string::StringAttr;
 use crate::pop::literal::{FloatLiteralAttr, IntLiteralAttr};
 use std::collections::BTreeSet;
@@ -36,7 +36,9 @@ use crate::kgen::param::type_attrs::{
 };
 use crate::kgen::param_list::Parameter;
 use crate::kgen::pog::{ConstraintKey, ConstraintPayload, PayloadOperand, PogDefault};
-use crate::kgen::types::{ParamType, ParamTypeBody, SimdDtypeSlot, SimdWidthSlot, TypeType};
+use crate::kgen::types::{
+    ParamType, ParamTypeBody, SimdDtypeSlot, SimdWidthSlot, StringType, TypeType,
+};
 use crate::kgen::utils;
 use crate::lit::attrs::{LITStructAttr, PayloadField, StructExtractAttr};
 use crate::lit::types::OriginType;
@@ -45,11 +47,11 @@ use crate::mojito::param::{
     TypeIsTrivialAttr, UnqualifiedTypeNameAttr,
 };
 use crate::pop::attrs::{
-    CastAttr, DTypeFromUI8Attr, DTypeToUI8Attr, FloatLiteralBinAttr, FloatLiteralCmpAttr,
-    FloatLiteralConvertAttr, FloatLiteralIsaAttr, FloatToIntLiteralAttr, IntLiteralBinAttr,
-    IntLiteralCmpAttr, IntLiteralConvertAttr, IntToFloatLiteralAttr, SIMDNegAttr,
-    SIMDReduceAndAttr, SIMDReduceOrAttr, SIMDSubAttr, StringConcatAttr, StringSizeAttr,
-    VariadicToArrayAttr,
+    ArrayAttr, CastAttr, DTypeFromUI8Attr, DTypeToUI8Attr, FloatLiteralBinAttr,
+    FloatLiteralCmpAttr, FloatLiteralConvertAttr, FloatLiteralIsaAttr, FloatToIntLiteralAttr,
+    IntLiteralBinAttr, IntLiteralCmpAttr, IntLiteralConvertAttr, IntToFloatLiteralAttr,
+    SIMDNegAttr, SIMDReduceAndAttr, SIMDReduceOrAttr, SIMDSubAttr, StringConcatAttr,
+    StringSizeAttr, VariadicToArrayAttr,
 };
 use crate::samples::{
     self, applied, binder, function, held, infix, int, list, nested, plain, read, type_param,
@@ -62,7 +64,7 @@ use crate::{mojito, named_types, registered_context};
 type NodeClass = (&'static str, fn(ParamKey, &Context) -> bool);
 
 /// Every class of expression, an application apart from the operators.
-const CLASSES: [NodeClass; 64] = [
+const CLASSES: [NodeClass; 67] = [
     ("Index", ParamKey::isa::<mojito::integer::IntegerAttr>),
     ("Integer", ParamKey::isa::<IntegerAttr>),
     ("Simd", ParamKey::isa::<super::simd::SIMDAttr>),
@@ -138,6 +140,9 @@ const CLASSES: [NodeClass; 64] = [
     ("GetTypeName", ParamKey::isa::<GetTypeNameAttr>),
     ("GetBaseTypeName", ParamKey::isa::<GetBaseTypeNameAttr>),
     ("LITStruct", ParamKey::isa::<LITStructAttr>),
+    ("Struct", ParamKey::isa::<StructAttr>),
+    ("Variant", ParamKey::isa::<VariantAttr>),
+    ("Array", ParamKey::isa::<ArrayAttr>),
     ("StructExtract", ParamKey::isa::<StructExtractAttr>),
     ("TypeIsTrivial", ParamKey::isa::<TypeIsTrivialAttr>),
     (
@@ -161,26 +166,22 @@ fn node_name(ctx: &Context, key: ParamKey) -> &'static str {
     }
 }
 
-const NODES: usize = 65;
+const NODES: usize = 68;
 
 /// Every [`PayloadValue`] form's name, as [`node_name`] for nodes.
 const fn form_name(value: &PayloadValue) -> &'static str {
     match value {
-        PayloadValue::Tuple(_) => "Tuple",
-        PayloadValue::Struct { .. } => "Struct",
-        PayloadValue::Variant { .. } => "Variant",
         PayloadValue::Pointer { .. } => "Pointer",
         PayloadValue::StoreToMem(_) => "StoreToMem",
         PayloadValue::Type(_) => "Type",
         PayloadValue::Trait(_) => "Trait",
-        PayloadValue::PopArray { .. } => "PopArray",
         PayloadValue::Generator { .. } => "Generator",
         PayloadValue::FuncSymbol { .. } => "FuncSymbol",
         PayloadValue::RemovedArg => "RemovedArg",
     }
 }
 
-const FORMS: usize = 11;
+const FORMS: usize = 7;
 
 fn stable_hash(ctx: &Context, attr: &AttrObj) -> u64 {
     let mut state = FxHasher::default();
@@ -513,13 +514,9 @@ fn none_is_the_field_of_a_none_type() {
     let ty = named_types::none_type(ctx);
     let library = none.retyped(ctx, ty);
     assert_eq!(library.ty(ctx), ty);
-    let Some(PayloadValue::Struct { fields, .. }) = library.value(ctx) else {
-        panic!("a struct");
-    };
-    assert_eq!(
-        fields.iter().map(|field| field.value).collect::<Vec<_>>(),
-        [none]
-    );
+    let held = library.as_struct(ctx).expect("a struct");
+    assert!(held.is(ctx, LangItem::NoneType));
+    assert_eq!(library.parts(ctx), [none]);
     assert!(none.is_none(ctx) && library.is_none(ctx));
     assert_eq!(none.retyped(ctx, named_types::int(ctx)), none);
     assert!(!int(ctx, 0).is_none(ctx));
@@ -541,6 +538,70 @@ fn declaring(
         list.constrain(1, ConstraintKey::new(ctx, clause));
     }
     list.over(ctx, function(ctx, &[type_read(ctx, &t, &[])], result))
+}
+
+/// A constant with parts keeps the type it was given, by itself and in another,
+/// and a literal of the library's is a struct [`ParamKey::as_struct`] leaves out.
+#[test]
+fn an_aggregate_keeps_its_type() {
+    let ctx = &registered_context();
+    let int_type = named_types::int(ctx);
+    let boxed = applied(ctx, "Box", vec![PayloadTyArg::Ty(int_type)]);
+    let field = PayloadField {
+        name: "v".to_string(),
+        value: int(ctx, 1),
+    };
+    let boxed = LITStructAttr::constant(ctx, boxed, vec![field]);
+    let array = ArrayAttr::get(ctx, vec![boxed], boxed.ty(ctx));
+    let variant = VariantAttr::get(ctx, boxed, 1, vec![int_type, boxed.ty(ctx)]);
+    for key in [boxed, array, variant, StructAttr::get(ctx, vec![array])] {
+        assert_eq!(value::self_typed(ctx, key), Ok(key));
+        assert_eq!(nested_key(ctx, key), Some(key));
+        assert!(key.is_aggregate(ctx));
+    }
+    assert!(boxed.as_struct(ctx).is_some());
+    let text = ParamKey::string_literal(ctx, "a");
+    assert!(text.is_aggregate(ctx));
+    assert!(text.as_struct(ctx).is_none());
+}
+
+/// A list is a constant when each of its elements is one, and only then has
+/// parts.
+#[test]
+fn a_list_is_a_constant_when_its_elements_are() {
+    let ctx = &registered_context();
+    let int_type = named_types::int(ctx);
+    let n = read(ctx, &binder("f", 0, "n"), int_type);
+    let list = |values| list::value_list(ctx, values, int_type).expect("a list");
+    let closed = list(vec![int(ctx, 1), int(ctx, 2)]);
+    assert!(closed.is_constant(ctx));
+    assert_eq!(closed.as_list(ctx), Some(&[int(ctx, 1), int(ctx, 2)][..]));
+    assert!(closed.operands(ctx).is_empty());
+    let open = list(vec![int(ctx, 1), n]);
+    assert!(!open.is_constant(ctx));
+    assert_eq!(open.as_list(ctx), None);
+    assert_eq!(open.operands(ctx), [int(ctx, 1), n]);
+}
+
+/// The storage of a `Tuple` read at the `Tuple` is wrapped in it, and the
+/// `Tuple` read at its storage's type is that storage. Both are one value.
+#[test]
+fn a_tuple_is_a_struct_around_its_storage() {
+    let ctx = &registered_context();
+    let types = [named_types::int(ctx), named_types::bool(ctx)];
+    let storage = StructAttr::get(ctx, vec![int(ctx, 1), ParamKey::boolean(ctx, true)]);
+    let tuple = applied(
+        ctx,
+        LangItem::Tuple.linked(),
+        types.map(PayloadTyArg::Ty).to_vec(),
+    );
+    let wrapped = storage.retyped(ctx, tuple);
+    let held = wrapped.as_struct(ctx).expect("a struct");
+    assert_eq!(held.field("storage"), Some(storage));
+    assert_eq!(wrapped.as_sequence(ctx), storage.as_storage(ctx));
+    assert_eq!(wrapped.retyped(ctx, storage.ty(ctx)), storage);
+    assert!(order::same_value(ctx, wrapped, storage));
+    assert_eq!(spelled_param(ctx, wrapped), spelled_param(ctx, storage));
 }
 
 mod clauses;

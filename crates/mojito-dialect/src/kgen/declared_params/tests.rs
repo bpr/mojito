@@ -8,8 +8,8 @@ use crate::kgen::pog::{ConstraintPayload, PassingKind, PayloadOperand};
 use crate::lit::origin::{binder_origin, static_at};
 use crate::lit::types::{OriginMutSlot, OriginType};
 use crate::samples::{
-    applied, binder, function, held, int, list, list_type, origin, origin_argument, origin_param,
-    pack, read, type_param, type_read, visible_pack,
+    applied, binder, function, int, list, list_type, origin, origin_argument, origin_param, pack,
+    read, type_param, type_read, visible_pack,
 };
 use crate::{named_types, registered_context};
 
@@ -268,13 +268,10 @@ struct Views {
 fn a_list_answers_its_views() {
     let ctx = &registered_context();
     let int_type = named_types::int(ctx);
-    let visible = |item: LangItem| PayloadValue::Struct {
-        name: item.linked().to_string(),
-        fields: Vec::new(),
-    };
+    let visible = |item: LangItem| LITStructAttr::named(ctx, item.linked(), Vec::new());
     let type_own = |slot, name| PayloadTyArg::Ty(type_read(ctx, &binder("S", slot, name), &[]));
     let value_own = |slot, name, ty| PayloadTyArg::Val(read(ctx, &binder("S", slot, name), ty));
-    let pack_own = |item| PayloadTyArg::Val(held(ctx, visible(item)));
+    let pack_own = |item| PayloadTyArg::Val(visible(item));
     let own_type = OriginType::get(ctx, own_mutability(ctx));
     let cases = [
         (
@@ -355,11 +352,7 @@ fn a_list_answers_its_views() {
             assert_eq!(param.is_pack_list(), pack.is_some() && at == 0, "{name}");
             let value = pack.filter(|(visible, _)| *visible == at);
             let value = value.map(|(_, item)| visible(item));
-            assert_eq!(
-                param.pack_value(ctx),
-                value.map(|value| held(ctx, value)),
-                "{name}"
-            );
+            assert_eq!(param.pack_value(ctx), value, "{name}");
             let list_pack = declared.list_pack(ctx, param).map(place);
             let expected = pack.filter(|_| at == 0).map(|(visible, _)| visible);
             assert_eq!(list_pack, expected, "{name}");

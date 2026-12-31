@@ -1,0 +1,2 @@
+Compilation error: invalid input program.
+a `kgen.variant` constant has type `P`, not a `!kgen.variant`

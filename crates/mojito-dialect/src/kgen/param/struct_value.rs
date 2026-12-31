@@ -16,8 +16,8 @@ use super::operator::{closed_value, domain_name, machine_type, map_polynomial, n
 use super::param_op::ParamOp;
 use super::polynomial::{Polynomial, ZeroTerms};
 use super::value::{
-    PayloadValue, PayloadValueField, ScalarValue, constant, literal_of_type, nested, nested_key,
-    self_typed, spelled_constant, typed_constant,
+    PayloadValue, ScalarValue, constant, literal_of_type, nested_key, self_typed, spelled_constant,
+    typed_constant,
 };
 use super::{ParamKey, order, spelled_param};
 use crate::kgen::attr_interfaces::OperationAttr;
@@ -73,36 +73,27 @@ pub fn field(
     if storage && base.lanes(ctx).is_some() && !laneless {
         return typed_constant(ctx, base, ty);
     }
-    match base.value(ctx) {
-        Some(PayloadValue::Struct {
-            name: owner,
-            fields,
-        }) => {
-            return fields
-                .iter()
-                .find(|field| field.name == name)
-                .ok_or_else(|| missing(owner.clone()))
-                .map(|field| field.value);
-        }
-        _ if base.is_constant(ctx) => {
-            return Err(ParamError::TypeMismatch {
-                operation: format!("field `{name}`"),
-                expected: "a struct value".to_string(),
-                found: spelled_constant(ctx, base),
-            });
-        }
-        _ => {}
+    let held = base.dyn_cast::<LITStructAttr>(ctx);
+    if let Some(held) = held.filter(|held| held.spelling.is_none()) {
+        let owner = || missing(held.symbol(ctx).unwrap_or_default());
+        return held.field(name).ok_or_else(owner);
+    }
+    if base.is_constant(ctx) {
+        return Err(ParamError::TypeMismatch {
+            operation: format!("field `{name}`"),
+            expected: "a struct value".to_string(),
+            found: spelled_constant(ctx, base),
+        });
     }
     if storage
         && let Some(scalar @ (IntDomain::Int | IntDomain::UInt)) = int_domain(ctx, base.ty(ctx))
     {
         return extract(ctx, scalar, base);
     }
-    if let Some(held) = base.dyn_cast::<LITStructAttr>(ctx) {
-        return (held.fields.iter())
-            .find(|field| field.name == name)
-            .map(|field| field.value)
-            .ok_or_else(|| missing(spelled_param(ctx, held.spelling)));
+    if let Some(held) = held
+        && let Some(spelling) = held.spelling
+    {
+        return (held.field(name)).ok_or_else(|| missing(spelled_param(ctx, spelling)));
     }
     Ok(StructExtractAttr::unfolded(ctx, base, name, ty))
 }
@@ -143,7 +134,7 @@ pub fn construction(ctx: &Context, fields: Vec<PayloadField>, spelling: ParamKey
         ctx,
         LITStructAttr {
             fields,
-            spelling,
+            spelling: Some(spelling),
             ty,
         },
     )
@@ -242,18 +233,18 @@ pub fn storage_read(ctx: &Context, key: ParamKey) -> Option<ParamKey> {
 /// `None` for any other parameter.
 pub fn frozen(ctx: &Context, key: ParamKey) -> Option<ParamKey> {
     let built = key.dyn_cast::<LITStructAttr>(ctx)?;
-    let held = dyn_cast::<StructType>(ctx, built.ty).filter(|held| held.args.is_empty())?;
+    built.spelling?;
+    dyn_cast::<StructType>(ctx, built.ty).filter(|held| held.args.is_empty())?;
     let fields = (built.fields.iter())
         .map(|field| {
             let value = closed_value(ctx, field.value).or_else(|| frozen(ctx, field.value))?;
-            Some(PayloadValueField {
+            Some(PayloadField {
                 name: field.name.clone(),
                 value: nested_key(ctx, value)?,
             })
         })
         .collect::<Option<_>>()?;
-    let name = held.symbol.clone();
-    nested(ctx, PayloadValue::Struct { name, fields }).ok()
+    Some(LITStructAttr::constant(ctx, built.ty, fields))
 }
 
 /// The value of a lone `_mlir_value` field.
@@ -274,7 +265,7 @@ pub fn creation(ctx: &Context, ty: TypeHandle, storage: ParamKey, spelling: Para
         ctx,
         LITStructAttr {
             fields: vec![field],
-            spelling,
+            spelling: Some(spelling),
             ty,
         },
     )

@@ -9,11 +9,11 @@ builtin.module @main
         r8_v2 = kgen.param_constant () [] [value: kgen.simd <2 : kgen.simd <Known(1), Known(uint8)>>]: <() -> (kgen.simd <Known(1), Known(uint8)>)> !2;
         r9_v3 = kgen.param_constant () [] [value: kgen.simd <3 : kgen.simd <Known(1), Known(uint8)>>]: <() -> (kgen.simd <Known(1), Known(uint8)>)> !3;
         r10_v4 = kgen.param_constant () [] [value: kgen.simd <44, 44, 44, 44 : kgen.simd <Known(4), Known(uint8)>>]: <() -> (kgen.simd <Known(4), Known(uint8)>)> !4;
-        r0_v5 = kgen.param_constant () [] [value: mojito.param <lit.struct <"IntLiteral" [Val(pop.int_literal <300>)]> | Constant(Struct<"IntLiteral" []>)>]: <() -> (lit.struct <"IntLiteral" [Val(pop.int_literal <300>)]>)> !5;
-        r1_v6 = kgen.param_constant () [] [value: mojito.param <lit.struct <"IntLiteral" [Val(pop.int_literal <1>)]> | Constant(Struct<"IntLiteral" []>)>]: <() -> (lit.struct <"IntLiteral" [Val(pop.int_literal <1>)]>)> !6;
-        r2_v7 = kgen.param_constant () [] [value: mojito.param <lit.struct <"IntLiteral" [Val(pop.int_literal <-1>)]> | Constant(Struct<"IntLiteral" []>)>]: <() -> (lit.struct <"IntLiteral" [Val(pop.int_literal <-1>)]>)> !7;
-        r3_v8 = kgen.param_constant () [] [value: mojito.param <lit.struct <"IntLiteral" [Val(pop.int_literal <2>)]> | Constant(Struct<"IntLiteral" []>)>]: <() -> (lit.struct <"IntLiteral" [Val(pop.int_literal <2>)]>)> !8;
-        r4_v9 = kgen.param_constant () [] [value: mojito.param <lit.struct <"IntLiteral" [Val(pop.int_literal <3>)]> | Constant(Struct<"IntLiteral" []>)>]: <() -> (lit.struct <"IntLiteral" [Val(pop.int_literal <3>)]>)> !9;
+        r0_v5 = kgen.param_constant () [] [value: lit.struct <[]> : lit.struct <"IntLiteral" [Val(pop.int_literal <300>)]>]: <() -> (lit.struct <"IntLiteral" [Val(pop.int_literal <300>)]>)> !5;
+        r1_v6 = kgen.param_constant () [] [value: lit.struct <[]> : lit.struct <"IntLiteral" [Val(pop.int_literal <1>)]>]: <() -> (lit.struct <"IntLiteral" [Val(pop.int_literal <1>)]>)> !6;
+        r2_v7 = kgen.param_constant () [] [value: lit.struct <[]> : lit.struct <"IntLiteral" [Val(pop.int_literal <-1>)]>]: <() -> (lit.struct <"IntLiteral" [Val(pop.int_literal <-1>)]>)> !7;
+        r3_v8 = kgen.param_constant () [] [value: lit.struct <[]> : lit.struct <"IntLiteral" [Val(pop.int_literal <2>)]>]: <() -> (lit.struct <"IntLiteral" [Val(pop.int_literal <2>)]>)> !8;
+        r4_v9 = kgen.param_constant () [] [value: lit.struct <[]> : lit.struct <"IntLiteral" [Val(pop.int_literal <3>)]>]: <() -> (lit.struct <"IntLiteral" [Val(pop.int_literal <3>)]>)> !9;
         r11_v10 = kgen.param_constant () [] [value: kgen.simd <1 : kgen.simd <Known(1), Known(int)>>]: <() -> (kgen.simd <Known(1), Known(int)>)> !10;
         r12_v11 = pop.simd_insertelement (r10_v4, r7_v1, r11_v10) [] []: <(kgen.simd <Known(4), Known(uint8)>, kgen.simd <Known(1), Known(uint8)>, kgen.simd <Known(1), Known(int)>) -> (kgen.simd <Known(4), Known(uint8)>)> !11;
         r13_v12 = kgen.param_constant () [] [value: kgen.simd <2 : kgen.simd <Known(1), Known(int)>>]: <() -> (kgen.simd <Known(1), Known(int)>)> !12;
@@ -28,8 +28,8 @@ builtin.module @main
         r3_v16 = kgen.param_constant () [] [value: kgen.simd <"0.10000000149011612" : kgen.simd <Known(1), Known(float32)>>]: <() -> (kgen.simd <Known(1), Known(float32)>)> !16;
         r4_v17 = kgen.param_constant () [] [value: kgen.simd <"1.0" : kgen.simd <Known(1), Known(float32)>>]: <() -> (kgen.simd <Known(1), Known(float32)>)> !17;
         r5_v18 = kgen.param_constant () [] [value: kgen.simd <"0.10000000149011612", "0.10000000149011612" : kgen.simd <Known(2), Known(float32)>>]: <() -> (kgen.simd <Known(2), Known(float32)>)> !18;
-        r0_v19 = kgen.param_constant () [] [value: mojito.param <lit.struct <"FloatLiteral" [Val(pop.float_literal <1|10>)]> | Constant(Struct<"FloatLiteral" []>)>]: <() -> (lit.struct <"FloatLiteral" [Val(pop.float_literal <1|10>)]>)> !19;
-        r1_v20 = kgen.param_constant () [] [value: mojito.param <lit.struct <"IntLiteral" [Val(pop.int_literal <1>)]> | Constant(Struct<"IntLiteral" []>)>]: <() -> (lit.struct <"IntLiteral" [Val(pop.int_literal <1>)]>)> !20;
+        r0_v19 = kgen.param_constant () [] [value: lit.struct <[]> : lit.struct <"FloatLiteral" [Val(pop.float_literal <1|10>)]>]: <() -> (lit.struct <"FloatLiteral" [Val(pop.float_literal <1|10>)]>)> !19;
+        r1_v20 = kgen.param_constant () [] [value: lit.struct <[]> : lit.struct <"IntLiteral" [Val(pop.int_literal <1>)]>]: <() -> (lit.struct <"IntLiteral" [Val(pop.int_literal <1>)]>)> !20;
         r6_v21 = kgen.param_constant () [] [value: kgen.simd <1 : kgen.simd <Known(1), Known(int)>>]: <() -> (kgen.simd <Known(1), Known(int)>)> !21;
         r2_v22 = pop.simd_insertelement (r5_v18, r4_v17, r6_v21) [] []: <(kgen.simd <Known(2), Known(float32)>, kgen.simd <Known(1), Known(float32)>, kgen.simd <Known(1), Known(int)>) -> (kgen.simd <Known(2), Known(float32)>)> !22;
         hlcf.return r2_v22
@@ -53,17 +53,17 @@ builtin.module @main
         r10_v31 = kgen.param_constant () [] [value: kgen.simd <4 : kgen.simd <Known(1), Known(int32)>>]: <() -> (kgen.simd <Known(1), Known(int32)>)> !31;
         r12_v32 = kgen.param_constant () [] [value: kgen.simd <1, 1, 1, 1 : kgen.simd <Known(4), Known(int32)>>]: <() -> (kgen.simd <Known(4), Known(int32)>)> !32;
         r11_v33 = kgen.param_constant () [] [value: kgen.simd <2, 2, 2, 2 : kgen.simd <Known(4), Known(int32)>>]: <() -> (kgen.simd <Known(4), Known(int32)>)> !33;
-        r0_v34 = kgen.param_constant () [] [value: mojito.param <lit.struct <"IntLiteral" [Val(pop.int_literal <1>)]> | Constant(Struct<"IntLiteral" []>)>]: <() -> (lit.struct <"IntLiteral" [Val(pop.int_literal <1>)]>)> !34;
-        r1_v35 = kgen.param_constant () [] [value: mojito.param <lit.struct <"IntLiteral" [Val(pop.int_literal <2>)]> | Constant(Struct<"IntLiteral" []>)>]: <() -> (lit.struct <"IntLiteral" [Val(pop.int_literal <2>)]>)> !35;
-        r2_v36 = kgen.param_constant () [] [value: mojito.param <lit.struct <"IntLiteral" [Val(pop.int_literal <3>)]> | Constant(Struct<"IntLiteral" []>)>]: <() -> (lit.struct <"IntLiteral" [Val(pop.int_literal <3>)]>)> !36;
-        r3_v37 = kgen.param_constant () [] [value: mojito.param <lit.struct <"IntLiteral" [Val(pop.int_literal <4>)]> | Constant(Struct<"IntLiteral" []>)>]: <() -> (lit.struct <"IntLiteral" [Val(pop.int_literal <4>)]>)> !37;
+        r0_v34 = kgen.param_constant () [] [value: lit.struct <[]> : lit.struct <"IntLiteral" [Val(pop.int_literal <1>)]>]: <() -> (lit.struct <"IntLiteral" [Val(pop.int_literal <1>)]>)> !34;
+        r1_v35 = kgen.param_constant () [] [value: lit.struct <[]> : lit.struct <"IntLiteral" [Val(pop.int_literal <2>)]>]: <() -> (lit.struct <"IntLiteral" [Val(pop.int_literal <2>)]>)> !35;
+        r2_v36 = kgen.param_constant () [] [value: lit.struct <[]> : lit.struct <"IntLiteral" [Val(pop.int_literal <3>)]>]: <() -> (lit.struct <"IntLiteral" [Val(pop.int_literal <3>)]>)> !36;
+        r3_v37 = kgen.param_constant () [] [value: lit.struct <[]> : lit.struct <"IntLiteral" [Val(pop.int_literal <4>)]>]: <() -> (lit.struct <"IntLiteral" [Val(pop.int_literal <4>)]>)> !37;
         r13_v38 = kgen.param_constant () [] [value: kgen.simd <1 : kgen.simd <Known(1), Known(int)>>]: <() -> (kgen.simd <Known(1), Known(int)>)> !38;
         r14_v39 = pop.simd_insertelement (r12_v32, r8_v29, r13_v38) [] []: <(kgen.simd <Known(4), Known(int32)>, kgen.simd <Known(1), Known(int32)>, kgen.simd <Known(1), Known(int)>) -> (kgen.simd <Known(4), Known(int32)>)> !39;
         r15_v40 = kgen.param_constant () [] [value: kgen.simd <2 : kgen.simd <Known(1), Known(int)>>]: <() -> (kgen.simd <Known(1), Known(int)>)> !40;
         r16_v41 = pop.simd_insertelement (r14_v39, r9_v30, r15_v40) [] []: <(kgen.simd <Known(4), Known(int32)>, kgen.simd <Known(1), Known(int32)>, kgen.simd <Known(1), Known(int)>) -> (kgen.simd <Known(4), Known(int32)>)> !41;
         r17_v42 = kgen.param_constant () [] [value: kgen.simd <3 : kgen.simd <Known(1), Known(int)>>]: <() -> (kgen.simd <Known(1), Known(int)>)> !42;
         r4_v43 = pop.simd_insertelement (r16_v41, r10_v31, r17_v42) [] []: <(kgen.simd <Known(4), Known(int32)>, kgen.simd <Known(1), Known(int32)>, kgen.simd <Known(1), Known(int)>) -> (kgen.simd <Known(4), Known(int32)>)> !43;
-        r5_v44 = kgen.param_constant () [] [value: mojito.param <lit.struct <"IntLiteral" [Val(pop.int_literal <2>)]> | Constant(Struct<"IntLiteral" []>)>]: <() -> (lit.struct <"IntLiteral" [Val(pop.int_literal <2>)]>)> !44;
+        r5_v44 = kgen.param_constant () [] [value: lit.struct <[]> : lit.struct <"IntLiteral" [Val(pop.int_literal <2>)]>]: <() -> (lit.struct <"IntLiteral" [Val(pop.int_literal <2>)]>)> !44;
         r6_v45 = pop.add (r4_v43, r11_v33) [] []: <(kgen.simd <Known(4), Known(int32)>, kgen.simd <Known(4), Known(int32)>) -> (kgen.simd <Known(4), Known(int32)>)> !45;
         hlcf.return r6_v45
     }

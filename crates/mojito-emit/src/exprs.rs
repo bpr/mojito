@@ -55,9 +55,9 @@ use mojito_dialect::kgen::aggregate::StructCreateOp;
 use mojito_dialect::kgen::call::FuncSymbolAttr;
 use mojito_dialect::kgen::comptime::{ParamAssertOp, RebindOp};
 use mojito_dialect::kgen::constant::{Constant, IsRunInComptimeInterpreterOp, ParamConstantOp};
+use mojito_dialect::kgen::param::ParamKey;
 use mojito_dialect::kgen::param::domain::{holds_value, is_numeric_literal, storage};
 use mojito_dialect::kgen::param::order::same_type;
-use mojito_dialect::kgen::param::{ParamKey, PayloadNode};
 use mojito_dialect::library_names::MLIR_VALUE_FIELD;
 use mojito_dialect::lifecycle_rules::use_constructor_member;
 use mojito_dialect::lit::types::{OriginMutSlot, RefType, StructType};
@@ -714,7 +714,7 @@ impl<'a> Emitter<'a> {
                 };
                 self.param_constant_at(ctx, (&location, Some(ty)), dtype, None)
             }
-            Some(PayloadNode::Constant(_)) => {
+            None if dtype.as_struct(ctx).is_some() => {
                 let typed = (Some(AstType::dtype(ctx).0), None);
                 self.constant_at(ctx, &location, typed, &Const::Value(dtype))
             }

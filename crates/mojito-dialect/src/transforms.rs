@@ -37,7 +37,6 @@ pub mod inlining_utils;
 pub mod instantiation;
 pub mod kgen_verifier;
 pub mod lifecycle_calls;
-pub mod list_displays;
 pub mod lower_arg_conventions;
 pub mod lower_lit;
 pub mod lower_lit_ops;

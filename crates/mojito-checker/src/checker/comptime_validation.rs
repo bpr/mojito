@@ -45,6 +45,7 @@ use mojito_dialect::lit::origin::{LocalOriginAttr, root_and_path, static_at};
 use mojito_dialect::lit::signature::PayloadEnvironment;
 use mojito_dialect::lit::types::{MetaType, OriginSetType, OriginType, TraitType};
 use mojito_dialect::mojito::{IndexType, VariadicPackType};
+use mojito_dialect::pop::attrs::ArrayAttr;
 use mojito_dialect::pop::types::{ArraySizeSlot, ArrayType};
 use mojito_dialect::types::{PayloadAddressSpace, PayloadDtype, PayloadTyArg};
 use pliron::builtin::types::IntegerType;
@@ -1029,7 +1030,7 @@ pub(super) fn raw_list_runtime_read(ctx: &Context, list: TypeHandle) -> TypeErro
 /// constant of the storage type, held as its vector, and an
 /// `` `7 : index` `` builtin `index`, and a
 /// `` `#pop.array<i, …> : !pop.array<n, index>` `` array of `n` indices,
-/// a typed [`PayloadValue::PopArray`], and a
+/// a typed [`ArrayAttr`], and a
 /// `` `#kgen.dtype.constant<si64> : !kgen.dtype` `` dtype constant, a
 /// [`DTypeConstantAttr`]. Any other typed attribute is outside the subset.
 fn mlir_attribute(ctx: &Context, text: &str) -> Result<ParamKey, TypeError> {
@@ -6903,11 +6904,11 @@ fn constraint_is_closed(ctx: &Context, constraint: ConstraintKey) -> bool {
 fn value_is_closed(ctx: &Context, key: ParamKey) -> bool {
     match key.value(ctx) {
         Some(PayloadValue::Type(ty)) => !AstType(*ty).is_symbolic(ctx),
-        Some(PayloadValue::Tuple(elements)) => {
-            (elements.iter()).all(|element| value_is_closed(ctx, *element))
-        }
         Some(_) => true,
-        None => key.is_constant(ctx),
+        None => match key.as_sequence(ctx) {
+            Some(elements) => (elements.iter()).all(|element| value_is_closed(ctx, *element)),
+            None => key.is_constant(ctx),
+        },
     }
 }
 
@@ -7555,7 +7556,7 @@ fn callees_read(expr: &Expr) -> Vec<String> {
 }
 
 /// The `#pop.array<i, …>` attribute of type `!pop.array<n, index>`, as
-/// [`mlir_attribute`] reads it: a [`PayloadValue::PopArray`] of `n` indices.
+/// [`mlir_attribute`] reads it: an [`ArrayAttr`] of `n` indices.
 /// `None` for a body or type of another form; an element count other than
 /// `n` is rejected as the pin's attribute parser rejects it.
 fn index_array_attribute(
@@ -7593,11 +7594,7 @@ fn index_array_attribute(
             ),
         }));
     }
-    let value = PayloadValue::PopArray {
-        element: index,
-        elements: indices,
-    };
-    Some(Ok(ParamKey::constant(ctx, ty.0, value)))
+    Some(Ok(ArrayAttr::get(ctx, indices, index)))
 }
 
 /// The constant `` `body : ty` `` spells, of its type, for the typed

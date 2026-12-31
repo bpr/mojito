@@ -1062,17 +1062,22 @@ impl<'a> ParameterCollector<'a> {
         }
     }
 
-    /// A constant's types.
+    /// The uses in a constant: a type, a function's arguments, and those in the
+    /// parts of an aggregate, a struct's fields among them.
     fn value(&mut self, value: ParamKey) -> Held {
-        match value.value(self.ctx) {
+        let ctx = self.ctx;
+        match value.value(ctx) {
             Some(PayloadValue::Type(ty)) => self.ty(*ty),
-            Some(PayloadValue::Tuple(values)) => {
-                (values.iter()).try_for_each(|value| self.value_argument(*value, None))
-            }
             Some(PayloadValue::FuncSymbol { symbol, arguments }) => {
                 self.function_symbol(symbol, arguments)
             }
-            _ => Ok(()),
+            Some(_) => Ok(()),
+            None => {
+                if let Some(held) = value.as_struct(ctx) {
+                    self.struct_value(held)?;
+                }
+                (value.parts(ctx).into_iter()).try_for_each(|part| self.value(part))
+            }
         }
     }
 

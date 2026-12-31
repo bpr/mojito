@@ -5,8 +5,9 @@
 
 use super::scopes::ScopeValue;
 use mojito_dialect::display::Held;
+use mojito_dialect::kgen::param::aggregate::VariantAttr;
 use mojito_dialect::kgen::param::constants::{DeferredAttr, TargetParamAttr};
-use mojito_dialect::lit::attrs::{LITStructAttr, StructExtractAttr};
+use mojito_dialect::lit::attrs::{LITStructAttr, PayloadField, StructExtractAttr};
 
 #[allow(clippy::wildcard_imports, reason = "page of one split module")]
 use super::*;
@@ -39,12 +40,10 @@ use mojito_dialect::kgen::param::type_value::{
     ReflectionQuery, as_type, open_type, resolve, type_member, type_shape,
 };
 use mojito_dialect::kgen::param::value::{
-    LiteralValue, PayloadValueField, ScalarValue, constant_of, is_symbolic, nested, nested_key,
-    origin_value,
+    LiteralValue, ScalarValue, is_symbolic, nested_key, origin_value,
 };
 use mojito_dialect::kgen::param::{
-    PayloadBinder, PayloadNode, PayloadPackPredicate, PayloadSlot, list, operator, proposition,
-    scalar,
+    PayloadBinder, PayloadPackPredicate, PayloadSlot, list, operator, proposition, scalar,
 };
 use mojito_dialect::kgen::parameter_evaluation_context::{
     ParameterEvaluationContext, QueryEvaluationContext,
@@ -1649,19 +1648,22 @@ impl Checker<'_> {
                 .ok_or_else(|| {
                     TypeError::InvariantViolation("an enum's storage is not a variant".to_string())
                 })?;
-            let storage = PayloadValue::Variant {
-                alternatives,
-                index,
-                payload: Vec::new(),
+            let alternative = usize::try_from(index)
+                .ok()
+                .and_then(|at| alternatives.get(at));
+            let alternative = *alternative.ok_or_else(|| {
+                TypeError::InvariantViolation(format!("an enum has no alternative {index}"))
+            })?;
+            let payload = ParamKey::none(self.ctx).retyped(self.ctx, alternative);
+            let field = PayloadField {
+                name: "__enum_storage".to_string(),
+                value: VariantAttr::get(self.ctx, payload, index, alternatives),
             };
-            let frozen = PayloadValue::Struct {
-                name: enum_name.to_string(),
-                fields: vec![PayloadValueField {
-                    name: "__enum_storage".to_string(),
-                    value: nested(self.ctx, storage).map_err(param_error)?,
-                }],
-            };
-            constant_of(self.ctx, frozen).map_err(param_error)
+            Ok(LITStructAttr::named(
+                self.ctx,
+                &enum_name.to_string(),
+                vec![field],
+            ))
         })
     }
 
@@ -4443,17 +4445,13 @@ impl Checker<'_> {
                     })?;
                 let (_, value) = spelled.remove(at);
                 let at = format!("field '{field}' of '{name}'");
-                Ok(PayloadValueField {
+                Ok(PayloadField {
                     name: field.clone(),
                     value: self.lit_struct_field(value, *field_ty, &at)?,
                 })
             })
             .collect::<Result<Vec<_>, TypeError>>()?;
-        let value = PayloadValue::Struct {
-            name: name.to_string(),
-            fields,
-        };
-        constant_of(self.ctx, value).map_err(param_error)
+        Ok(LITStructAttr::named(self.ctx, &name.to_string(), fields))
     }
 
     /// The `!kgen.type` operand of a `#kgen.param.expr<rebind>` or a layout
@@ -5546,7 +5544,7 @@ impl Checker<'_> {
             .is_some_and(|ty| ty.isa::<ParamListType>(self.ctx))
             && self
                 .fold_ct_expr(expr)
-                .is_ok_and(|value| matches!(value.value(self.ctx), Some(PayloadValue::Tuple(_))))
+                .is_ok_and(|value| value.as_sequence(self.ctx).is_some())
     }
 
     /// The list a spread's operand denotes (`Ts.reverse()` in
@@ -7860,7 +7858,9 @@ pub(super) fn assoc_param_kind(param: &mojito_ast::ast::TypeParam) -> AssocParam
 fn type_list_receiver(ctx: &Context, list: ParamKey) -> TypeListReceiver {
     match list.node(ctx) {
         None if let Some(pack) = list.decl_ref(ctx) => TypeListReceiver::Pack(pack.clone()),
-        Some(PayloadNode::Constant(_)) if let Some(types) = list::known_types(ctx, list, None) => {
+        _ if list.is_constant(ctx)
+            && let Some(types) = list::known_types(ctx, list, None) =>
+        {
             TypeListReceiver::Concrete(types)
         }
         _ => TypeListReceiver::Derived(list),

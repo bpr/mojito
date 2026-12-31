@@ -323,7 +323,11 @@ impl<F: Fn(&str)> ParameterReplacer for References<F> {
     ) -> Replaced<ParamKey> {
         match key.value(walk.context()) {
             Some(PayloadValue::FuncSymbol { symbol, .. }) => self.refer(symbol),
-            Some(PayloadValue::Struct { name, .. }) => self.refer(name),
+            None if let Some(held) = key.as_struct(walk.context())
+                && let Some(symbol) = held.symbol(walk.context()) =>
+            {
+                self.refer(&symbol);
+            }
             _ => {}
         }
         Ok(None)

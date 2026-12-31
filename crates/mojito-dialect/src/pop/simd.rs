@@ -33,7 +33,7 @@ use pliron::verify_err;
 use mojito_ast::ast::Dtype;
 
 use super::scalar::index_scalar;
-use super::types::{ArraySizeSlot, ArrayType};
+use super::types::ArrayType;
 use crate::effects::{Effects, MemoryEffectsInterface, side_effects};
 use crate::fold::{FoldAdaptor, FoldInterface, FoldResult, rules};
 use crate::hlcf::interfaces::op_name;
@@ -41,10 +41,10 @@ use crate::hlcf::ops::new_op;
 use crate::kgen::param::ParamKey;
 use crate::kgen::param::domain::{known, storage};
 use crate::kgen::param::order::same_type;
-use crate::kgen::param::value::PayloadValue;
 use crate::kgen::types::{SimdDtypeSlot, SimdType, SimdWidthSlot};
 use crate::mlir::storage_bits;
 use crate::mojito::IndexType;
+use crate::pop::attrs::ArrayAttr;
 use crate::types::{PayloadDtype, dyn_cast, isa};
 
 pliron::dict_key!(
@@ -514,22 +514,17 @@ impl Verify for InsertElementOp {
 /// instance closes to one.
 pub fn known_mask(ctx: &Context, lanes: &[usize]) -> ParamKey {
     let element: TypeHandle = IndexType::get(ctx).into();
-    let ty = ArrayType::get(ctx, ArraySizeSlot::Known(lanes.len() as u64), element);
     let elements = (lanes.iter())
         .map(|lane| ParamKey::index(ctx, i64::try_from(*lane).unwrap_or(i64::MAX)))
         .collect();
-    ParamKey::constant(ctx, ty.into(), PayloadValue::PopArray { element, elements })
+    ArrayAttr::get(ctx, elements, element)
 }
 
 /// The lanes of a known mask: a constant `!pop.array` of `index` lanes.
 pub fn known_lanes(ctx: &Context, attr: ParamKey) -> Option<Vec<usize>> {
-    match attr.value(ctx)? {
-        PayloadValue::PopArray { elements, .. } => elements
-            .iter()
-            .map(|lane| usize::try_from(lane.as_index(ctx)?).ok())
-            .collect(),
-        _ => None,
-    }
+    (attr.as_array(ctx)?.iter())
+        .map(|lane| usize::try_from(lane.as_index(ctx)?).ok())
+        .collect()
 }
 
 /// Declare a reduction op over a vector's lanes.

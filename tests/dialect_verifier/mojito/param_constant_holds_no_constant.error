@@ -1,2 +1,2 @@
 Compilation error: invalid input program.
-a constant holds `n`, which is no constant
+a `lit.struct` constant holds `n`, which is no constant

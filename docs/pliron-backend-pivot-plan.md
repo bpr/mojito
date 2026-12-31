@@ -1348,7 +1348,7 @@ package's checked syntax.
 | W7.22q | R3848 (landed 2026-12-31) | An `index`, `i1`, or `ui8` constant is a variant. Landed as Pliron's `IntegerAttr` at `i1` and `ui8`, and as the stand-in `mojito.integer` at `index`. What was found is below. | `Index` is gone. | W7.22s |
 | W7.22r | R3849 (landed 2026-12-31) | A lane constant is one of five variants. Landed as `SIMDAttr`, with upstream's verifier. What was found is below. | The five are gone. | W7.22q |
 | W7.22i | R3793 (landed 2026-12-31) | A literal, string, or target constant is a variant. Landed as seven classes, and a library literal as the fieldless struct it is upstream. What was found is below. | The variants are gone. | W7.22r |
-| W7.22j | R3794 | An aggregate constant is a variant. | The variants are gone. | W7.22i, R3074 (landed 2026-12-31: a list has one element type) |
+| W7.22j | R3794 (landed 2026-12-31) | An aggregate constant is a variant. Landed as `ParamListAttr`, `StructAttr`, `VariantAttr`, `ArrayAttr`, and `LITStructAttr`. What was found is below. | The variants are gone. | W7.22i, R3074 (landed 2026-12-31: a list has one element type) |
 | W7.22k | R3795 | A type, function, or memory constant is a variant. | `PayloadValue`, `PayloadNode`, and `ParamNodeAttr` are gone, and operands sort by upstream's `compare`. | W7.22j, R3073 (each such constant carries its type) |
 
 #### W8: a body is final when its check ends
@@ -3006,7 +3006,7 @@ package's checked syntax.
     subject, as upstream's `TypeConformsToTraitAttr` takes one, so three
     questions are gaps and not four (R3797).
   - A constant list stays a `Tuple` constant, typed by its elements' types, until
-    R3794. A verifier that asks for a list accepts both forms.
+    R3794 (landed 2026-12-31). A verifier that asks for a list accepts both forms.
   - Upstream types a size, a count, and an index `index` (R3798) and holds a
     generator in a tabulation (R3799).
   - The artifact is version 9.0 and the package format is 389.
@@ -3168,7 +3168,7 @@ package's checked syntax.
   - A held value had no type of its own, so `value::nested` types it by its value
     (`type_of`), where upstream keeps the type it was given. The two differ for a type
     in a list bound by a trait, for a generic struct's value, and for a lane of a
-    folded struct. R3074 types a list's elements, and R3794 the rest.
+    folded struct. R3074 types a list's elements, and R3794 the rest (both landed 2026-12-31).
   - The replacer still rebuilds a held constant from its value, and never folds it as a
     parameter (`Replacing::nested`). R3795 makes it one walk.
   - No constructor held anything but a constant, and the verifier found no site to fix.
@@ -3189,7 +3189,7 @@ package's checked syntax.
     `isConstant`. About 70 more ask it by matching the value against `None`
     (R3848).
   - Upstream types `#kgen.simd` at `!kgen.simd` alone and wraps it in a `#lit.struct` for
-    an `Int`. Mojito cannot yet, since a constant struct is typed by its name (R3794).
+    an `Int`. Mojito does not yet (R3857).
   - `run` over 600 fixtures, `own` over 1,584 that are refused, and `emit-mir` over 200
     print what they did. The formats stay at 27.0 and 409.
 - What R3847 (W7.22p) found, on 2026-12-31:
@@ -3256,7 +3256,7 @@ package's checked syntax.
   - A price keys a lane constant by its values and not its type, as it did.
   - A scalar constant carries no `mojito.const_form` (R3093).
   - Upstream types `#kgen.simd` at `!kgen.simd` alone. Here the library's `SIMD` and
-    `Bool` type it too, until an aggregate is typed as its struct (R3794).
+    `Bool` type it too, until such a constant is a struct around its lanes (R3857).
   - The reflected name of a struct with a one-lane `bool` vector argument changes from
     `M[True : SIMD[DType.bool, 1]]` to the pin's `M[True]`. `own` over 3,924 fixtures,
     `run` over 600, and `emit-mir` over 250 print what they did, the last but for the
@@ -3273,7 +3273,7 @@ package's checked syntax.
   - Such a constant is never rebuilt from its value, which holds no number.
     `ParamKey::owned` keeps it as itself.
   - `mojito.string` stands in for MLIR's `StringAttr`, since Pliron's has no type. One
-    typed `String` stands for a `#lit.struct` of its fields until R3794.
+    typed `String` stands for a `#lit.struct` of its fields until R3859.
   - `None` at the library's `NoneType` is the struct of its one field, `_value`.
   - The price of a literal is its number or its text. Keyed by its value alone, every
     integer literal was one price, and one fixture (`std_numerics_fputils.mojo`)
@@ -3301,6 +3301,30 @@ package's checked syntax.
     in the Rust tests print what they did, and
     `emit-mir` over 125 differs only in these types.
   - The artifact is version 32.0 and the package format is 414.
+- What R3794 (W7.22j) found, on 2026-12-31:
+  - A `Tuple` was two things, and its type said which. One of a parameter list is a
+    `ParamListAttr`, which now holds a constant list and an open one, and one of a
+    `!kgen.struct` a `StructAttr`. An array is a `pop.array`, as upstream's is.
+  - A constant struct and an open one are one class too, `LITStructAttr`. It is a
+    constant when it has no `spelling`, the text an open one is named by.
+  - A part keeps the type it was given, so a generic struct's constant names its
+    arguments, where it was typed by the struct's bare name.
+  - `ParamNodeAttr`'s rule, that a constant holds constants, is now a rule of each
+    class's verifier, with the type of each part. `verify-parameters` holds a constant
+    struct to the fields its declaration has, as `LITStructAttr::verifySymbolUses`
+    does. No program broke either.
+  - A list of names read at an `Array` is the frozen array, so nothing reached the
+    display the elaborator built of one, and that code is gone.
+  - Three gaps are left: lanes typed as the library's struct (R3857), a `Tuple` that is
+    its bare storage until it is read as one (R3858), and a `String` that is its text
+    (R3859).
+  - The corpus did not show what the unit tests did: how an `Origin`, a tuple, and a
+    literal print in a diagnostic, and that a constant list of types is no metatype.
+  - `own` over 3,967 fixtures, `run` over 600, and `run` over the 2,883 programs in the
+    Rust tests print what they did, as do 118 fixtures and probes natively. `emit-mir`
+    over 250 differs in how these constants are spelled and in the display's bodies,
+    which are gone.
+  - The artifact is version 33.0 and the package format is 415.
 - What R3588 (W8.1) found, on 2026-12-30:
   - No inferred effect is needed. Each loan a call installs is in the
     destination's type already, or it is wrong, so W8.2 deletes the replay and

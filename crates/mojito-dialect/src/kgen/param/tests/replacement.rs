@@ -224,7 +224,7 @@ fn a_bound_value_is_typed_by_its_parameter() {
         domain::length_constant(ctx, 4),
         lane,
         int_and_bool(ctx),
-        held(ctx, PayloadValue::Tuple(vec![literal(1), literal(2)])),
+        StructAttr::get(ctx, vec![literal(1), literal(2)]),
         list::value_list(ctx, vec![int(ctx, 1)], int_type).expect("a list"),
         held(ctx, PayloadValue::Type(int_type)),
         held(ctx, traits),
@@ -601,22 +601,34 @@ fn an_outer_parameter_a_declaration_names_is_replaced() {
     }
 }
 
-/// A constant that names nothing bound is itself, at the type it was given, and
-/// one that does is typed by its new value alone, but for a list, which keeps
-/// the type of its elements.
+/// A constant that names nothing bound is itself, and one that does keeps its
+/// type, each bound parameter below it replaced, the ones of its type among them.
 #[test]
-fn a_constant_is_retyped_only_where_its_value_changes() {
+fn a_constant_keeps_its_type_where_its_value_changes() {
     let ctx = &registered_context();
     let int_type = named_types::int(ctx);
     let bound = bound(&[(("f", 0), shape(ctx, int_type))]);
-    let any: TypeHandle = TypeType::get(ctx).into();
-    let listed = |ty| PayloadValue::Tuple(nested(ctx, [PayloadValue::Type(ty)]));
-    let kept = value::constant(ctx, any, listed(int_type));
-    assert_eq!(bound.rebound_constant(ctx, kept), Ok(kept));
-    let open = value::constant(ctx, any, listed(type_read(ctx, &binder("f", 0, "T"), &[])));
-    let closed = held(ctx, listed(int_type));
-    assert_ne!(closed, kept);
-    assert_eq!(bound.rebound_constant(ctx, open), Ok(closed));
+    let held = |ty| StructAttr::get(ctx, nested(ctx, [PayloadValue::Type(ty)]));
+    let boxed = |ty, value| {
+        let ty = applied(ctx, "Box", vec![PayloadTyArg::Ty(ty)]);
+        let name = "value".to_string();
+        LITStructAttr::constant(ctx, ty, vec![PayloadField { name, value }])
+    };
+    let alternative = |ty, value| VariantAttr::get(ctx, value, 1, vec![int_type, ty]);
+    let array = |ty, value| ArrayAttr::get(ctx, vec![value], ty);
+    let open = type_read(ctx, &binder("f", 0, "T"), &[]);
+    let zero = int(ctx, 0);
+    for (open, closed) in [
+        (held(open), held(int_type)),
+        (boxed(open, zero), boxed(int_type, zero)),
+        (boxed(int_type, held(open)), boxed(int_type, held(int_type))),
+        (alternative(open, zero), alternative(int_type, zero)),
+        (array(open, zero), array(int_type, zero)),
+    ] {
+        assert_ne!(open, closed);
+        assert_eq!(bound.rebound_constant(ctx, open), Ok(closed));
+        assert_eq!(bound.rebound_constant(ctx, closed), Ok(closed));
+    }
     let copyable = traits(ctx, &["Copyable"]);
     let listed = |ty| ParamListAttr::of_types(ctx, &[ty], copyable);
     let open = listed(type_read(ctx, &binder("f", 0, "T"), &[]));

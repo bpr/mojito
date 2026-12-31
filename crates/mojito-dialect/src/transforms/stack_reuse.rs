@@ -66,8 +66,8 @@ use super::trivial_types::TrivialTypes;
 use crate::export::value_register;
 use crate::fold::{FoldAdaptor, defined_by};
 use crate::kgen::constant::{Constant, ParamConstantOp};
-use crate::kgen::param::value::PayloadValue;
 use crate::pop::atomic::is_atomic_access;
+use crate::pop::attrs::ArrayAttr;
 use crate::pop::memory::{
     GlobalConstantOp, LoadOp, StackAllocLifetimeEndOp, StackAllocLifetimeStartOp,
     StackAllocationOp, StoreOp,
@@ -206,10 +206,8 @@ fn optimize_read_only_memory(
                 return None;
             }
             let constant = defined_by::<ParamConstantOp>(ctx, *value)?.constant(ctx)?;
-            (matches!(
-                constant.closed(ctx)?.value(ctx),
-                Some(PayloadValue::PopArray { .. })
-            ) && promotable(ctx, value.get_type(ctx), types.type_decl_info()))
+            (constant.closed(ctx)?.isa::<ArrayAttr>(ctx)
+                && promotable(ctx, value.get_type(ctx), types.type_decl_info()))
             .then_some((alloc, constant))
         })
         .collect();

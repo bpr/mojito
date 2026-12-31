@@ -27,7 +27,6 @@ use crate::kgen::aggregate::StructCreateOp;
 use crate::kgen::constant::{Constant, ParamConstantOp};
 use crate::kgen::module::Callee;
 use crate::kgen::param::ParamKey;
-use crate::kgen::param::value::PayloadValue;
 use crate::kgen::types::StructType as LiteralStructType;
 use crate::lit::type_decl_info::TypeDeclInfo;
 use crate::lit::types::StructType;
@@ -211,8 +210,8 @@ pub fn materialize_constant(
 ) -> Result<Value> {
     let ty = constant.value.ty(ctx);
     let elements = tuple_elements(ctx, ty);
-    let parts = match constant.closed(ctx).and_then(|key| key.value(ctx)) {
-        Some(PayloadValue::Tuple(values)) if values.len() == elements.len() => elements
+    let parts = match constant.closed(ctx).and_then(|key| key.as_sequence(ctx)) {
+        Some(values) if values.len() == elements.len() => elements
             .iter()
             .zip(values)
             .map(|(element, value)| value.retyped(ctx, *element))

@@ -25,15 +25,15 @@ use mojito_ast::lang_items::LangItem;
 use mojito_dialect::call_bindings::entry_value;
 use mojito_dialect::display::source;
 use mojito_dialect::kgen::param::ParamKey;
+use mojito_dialect::kgen::param::aggregate::{StructAttr, VariantAttr};
 use mojito_dialect::kgen::param::constants::DTypeConstantAttr;
 use mojito_dialect::kgen::param::domain::{is_function, is_string, is_struct, literal_slot};
 use mojito_dialect::kgen::param::lane::CtLane;
 use mojito_dialect::kgen::param::order::same_type;
-use mojito_dialect::kgen::param::value::{
-    PayloadCell, PayloadMemory, PayloadValue, PayloadValueField, nested,
-};
+use mojito_dialect::kgen::param::value::{PayloadCell, PayloadMemory, PayloadValue, nested};
 use mojito_dialect::kgen::types::{DTypeType, NoneType, StringType, VariantType};
 use mojito_dialect::layout::{DeclaredFields, LayoutCx, StructFieldIndex};
+use mojito_dialect::lit::attrs::{LITStructAttr, PayloadField};
 use mojito_dialect::lit::type_decl_info::literal_elements;
 use mojito_dialect::lit::types::{self as lit, RefType};
 use mojito_dialect::materialize::materialize;
@@ -41,6 +41,7 @@ use mojito_dialect::mlir::Lane;
 use mojito_dialect::mojito::IndexType;
 use mojito_dialect::pliron::context::Context;
 use mojito_dialect::pliron::r#type::TypeHandle;
+use mojito_dialect::pop::attrs::ArrayAttr;
 use mojito_dialect::pop::memory::address_parts;
 use mojito_dialect::pop::types::ArrayType;
 use mojito_dialect::types::{dyn_cast, isa};
@@ -429,7 +430,7 @@ impl Freezer<'_> {
         }
         if let Some(types) = literal_elements(ctx, ty) {
             let elements = self.fields(bytes, init, &types)?;
-            return self.constant(PayloadValue::Tuple(elements));
+            return Ok(StructAttr::get(ctx, elements));
         }
         let alternatives = dyn_cast::<VariantType>(ctx, ty).map(|held| held.0.clone());
         if let Some(alternatives) = alternatives {
@@ -447,7 +448,7 @@ impl Freezer<'_> {
                     source(ctx, ty)
                 ))
             })?;
-        self.structure(bytes, init, name)
+        self.structure(bytes, init, (name, ty))
     }
 
     /// The constant `value`, typed by the value alone.
@@ -508,17 +509,14 @@ impl Freezer<'_> {
             RuntimeError::TypeError(format!("vm: a Variant of no alternative {tag}"))
         })?;
         let payload = if is_struct(ctx, alternative, LangItem::NoneType) {
-            Vec::new()
+            ParamKey::none(ctx).retyped(ctx, alternative)
         } else {
             let size = self.size(alternative)?;
             let at = layout.payload_offset as usize;
-            vec![self.freeze(&bytes[at..at + size], &init[at..at + size], alternative)?]
+            self.freeze(&bytes[at..at + size], &init[at..at + size], alternative)?
+                .retyped(ctx, alternative)
         };
-        self.constant(PayloadValue::Variant {
-            alternatives,
-            index: tag.into(),
-            payload,
-        })
+        Ok(VariantAttr::get(ctx, payload, tag.into(), alternatives))
     }
 
     /// The `!pop.array` of `element`s that `bytes` hold.
@@ -533,10 +531,12 @@ impl Freezer<'_> {
         let elements = (0..count)
             .map(|index| {
                 let at = index * stride;
-                self.freeze(&bytes[at..at + stride], &init[at..at + stride], element)
+                let value =
+                    self.freeze(&bytes[at..at + stride], &init[at..at + stride], element)?;
+                Ok(value.retyped(self.values.ctx, element))
             })
             .collect::<Result<_, _>>()?;
-        self.constant(PayloadValue::PopArray { element, elements })
+        Ok(ArrayAttr::get(self.values.ctx, elements, element))
     }
 
     /// The value of the declared struct `name` that `bytes` hold.
@@ -544,7 +544,7 @@ impl Freezer<'_> {
         &mut self,
         bytes: &[u8],
         init: &[bool],
-        name: String,
+        (name, ty): (String, TypeHandle),
     ) -> Result<ParamKey, RuntimeError> {
         let structs = self.values.structs;
         let (Some(names), Some(types)) = (structs.names(&name), structs.get(&name)) else {
@@ -562,12 +562,12 @@ impl Freezer<'_> {
         let fields = names
             .iter()
             .zip(self.fields(bytes, init, types)?)
-            .map(|(name, value)| PayloadValueField {
+            .map(|(name, value)| PayloadField {
                 name: name.clone(),
                 value,
             })
             .collect();
-        self.constant(PayloadValue::Struct { name, fields })
+        Ok(LITStructAttr::constant(self.values.ctx, ty, fields))
     }
 
     /// The values of a C struct of `types` that `bytes` hold.

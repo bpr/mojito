@@ -6,10 +6,9 @@ use super::{known_lanes, known_mask};
 use crate::effects::Effects;
 use crate::effects::tests::case_declares;
 use crate::kgen::param::ParamKey;
-use crate::kgen::param::value::PayloadValue;
 use crate::mojito::IndexType;
+use crate::pop::attrs::ArrayAttr;
 use crate::registered_context;
-use crate::samples::held;
 
 /// Each op declares its effects, and none is kept when nothing
 /// reads it.
@@ -27,11 +26,9 @@ fn each_op_declares_its_effects() {
 #[test]
 fn a_known_mask_is_its_lanes() {
     let ctx = &registered_context();
-    let lanes = PayloadValue::PopArray {
-        element: IndexType::get(ctx).into(),
-        elements: [3, 1].map(|lane| ParamKey::index(ctx, lane)).to_vec(),
-    };
+    let lanes = [3, 1].map(|lane| ParamKey::index(ctx, lane)).to_vec();
+    let lanes = ArrayAttr::get(ctx, lanes, IndexType::get(ctx).into());
     let known = known_mask(ctx, &[3, 1]);
-    assert_eq!(known, held(ctx, lanes));
+    assert_eq!(known, lanes);
     assert_eq!(known_lanes(ctx, known), Some(vec![3, 1]));
 }

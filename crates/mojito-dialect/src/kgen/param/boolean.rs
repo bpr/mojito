@@ -294,7 +294,8 @@ pub fn image(
 /// spelling, or that of the `Bool` of a lane compare's `!=`
 /// ([`unequal_lanes`]). `None` for any other parameter.
 pub fn construction_spelling(ctx: &Context, key: ParamKey) -> Option<ParamKey> {
-    let spelled = |key: ParamKey| (key.dyn_cast::<LITStructAttr>(ctx)).map(|held| held.spelling);
+    let spelled =
+        |key: ParamKey| (key.dyn_cast::<LITStructAttr>(ctx)).and_then(|held| held.spelling);
     spelled(key).or_else(|| negated(ctx, spelled(negated(ctx, key)?)?))
 }
 

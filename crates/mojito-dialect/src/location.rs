@@ -42,10 +42,9 @@ use pliron::value::{DefiningEntity, Value};
 use mojito_common::token::{SourceSpan, Span};
 
 use crate::kgen::param::ParamKey;
-use crate::kgen::param::value::{PayloadValue, constant};
+use crate::kgen::param::aggregate::StructAttr;
 use crate::kgen::pog::OptionalNumber;
-use crate::kgen::types::{StringType, StructType as LiteralStructType};
-use crate::mojito::{IndexType, SpanAttr, UniquedLocAttr};
+use crate::mojito::{SpanAttr, UniquedLocAttr};
 
 /// The file a site in a compile-time application reports, upstream's
 /// answer in a parameter context, beside its zero line and column.
@@ -86,14 +85,12 @@ impl SourcePoint {
 
     /// The `(line, column, file)` constant a `kgen.source_loc` folds to.
     pub fn payload(self, ctx: &Context) -> ParamKey {
-        let (index, string) = (IndexType::get(ctx).into(), StringType::get(ctx).into());
         let values = vec![
             ParamKey::index(ctx, self.line),
             ParamKey::index(ctx, self.column),
             ParamKey::kgen_string(ctx, self.file),
         ];
-        let ty = LiteralStructType::get(ctx, vec![index, index, string]).into();
-        constant(ctx, ty, PayloadValue::Tuple(values))
+        StructAttr::get(ctx, values)
     }
 }
 

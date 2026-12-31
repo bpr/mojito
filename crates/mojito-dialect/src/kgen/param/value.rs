@@ -18,8 +18,8 @@ use pliron::r#type::TypeHandle;
 use mojito_ast::ast::Dtype;
 use mojito_ast::lang_items::LangItem;
 use mojito_common::literal::{FloatLiteral, IntLiteral};
-use mojito_symbol::symbol::is_nominal_instance;
 
+use super::aggregate::VariantAttr;
 use super::constants::{DTypeConstantAttr, DeferredAttr, NoneAttr};
 use super::domain::LiteralKind;
 use super::error::ParamError;
@@ -27,11 +27,10 @@ use super::lane::CtLane;
 use super::simd::SIMDAttr;
 use super::{ParamKey, PayloadNode, domain, generator, spelled_param};
 use crate::display::{Held, source};
-use crate::kgen::types::{
-    DTypeType, ParamListType, StringType, StructType as LiteralStructType, TypeType, VariantType,
-};
+use crate::kgen::types::{DTypeType, StringType, TypeType};
 use crate::kgen::utils::{is_parametric, is_parametric_argument, parametric_in};
 use crate::lit::application::simd;
+use crate::lit::attrs::LITStructAttr;
 use crate::lit::origin::cast_to;
 use crate::lit::types::{MetaType, StructType, TraitType};
 use crate::mojito::InferType;
@@ -39,36 +38,13 @@ use crate::mojito::integer::IntegerAttr;
 use crate::mojito::param::ParamNodeAttr;
 use crate::mojito::string::StringAttr;
 use crate::named_types;
-use crate::pop::types::{ArraySizeSlot, ArrayType};
+use crate::pop::attrs::ArrayAttr;
 use crate::types::{PayloadTyArg, dyn_cast, isa};
 
 /// A closed compile-time value.
 #[format]
 #[derive(Hash, PartialEq, Eq, Debug, Clone, CloneIntoContext, StableHash)]
 pub enum PayloadValue {
-    /// The elements of a constant list, at a `!kgen.param_list`, or the fields
-    /// of a `!kgen.struct`.
-    #[format("`[` vec($0, CharSpace(`,`)) `]`")]
-    Tuple(Vec<ParamKey>),
-    /// A frozen struct instance: `#kgen.struct` over its fields.
-    ///
-    /// An `IntLiteral`, a `FloatLiteral`, and a `StringLiteral` are one of no
-    /// field, whose type holds the number or the text ([`literal_of_type`]).
-    #[format("`<` $name ` [` vec($fields, CharSpace(`,`)) `]>`")]
-    Struct {
-        name: String,
-        fields: Vec<PayloadValueField>,
-    },
-    /// `#kgen.variant`: alternative `index`, with its payload if it has
-    /// one (zero or one element).
-    #[format(
-        "`<[` vec($alternatives, CharSpace(`,`)) `], ` $index ` [` vec($payload, CharSpace(`,`)) `]>`"
-    )]
-    Variant {
-        alternatives: Vec<TypeHandle>,
-        index: u64,
-        payload: Vec<ParamKey>,
-    },
     /// Frozen compile-time memory and a pointer's element offset into it.
     #[format("`<` $memory `, ` $offset `>`")]
     Pointer { memory: PayloadMemory, offset: i64 },
@@ -79,12 +55,6 @@ pub enum PayloadValue {
     /// A trait or a `&` composition of traits (`!lit.trait`).
     #[format("`[` vec($0, CharSpace(`,`)) `]`")]
     Trait(Vec<String>),
-    /// `#pop.array`.
-    #[format("`<` $element ` [` vec($elements, CharSpace(`,`)) `]>`")]
-    PopArray {
-        element: TypeHandle,
-        elements: Vec<ParamKey>,
-    },
     /// `#kgen.gen<body> : !kgen.generator<…>`: the parameters live in the
     /// generator type, as upstream's do. The type is built over the
     /// value's parameters as they are, not re-owned, so its binders are the
@@ -102,92 +72,13 @@ pub enum PayloadValue {
 }
 
 impl PayloadValue {
-    /// The elements a compile-time collection read sees, in order: a list's
-    /// elements, a pack's, and those a frozen bundled collection holds.
-    /// `None` for any other value.
-    pub fn iteration_elements(&self, ctx: &Context) -> Option<Vec<ParamKey>> {
-        match self {
-            Self::Tuple(values) => Some(values.clone()),
-            _ => self.frozen_elements(ctx),
-        }
-    }
-
-    /// The field `wanted` of a frozen struct instance.
-    pub fn field(&self, wanted: &str) -> Option<ParamKey> {
-        match self {
-            Self::Struct { fields, .. } => fields
-                .iter()
-                .find(|field| field.name == wanted)
-                .map(|field| field.value),
-            _ => None,
-        }
-    }
-
-    /// The values directly below this one: an aggregate's elements, a
-    /// variant's payload, or the written cells of frozen memory.
+    /// The constants directly below this one: a referent, or the written cells of
+    /// frozen memory.
     pub(crate) fn held(&self) -> Vec<ParamKey> {
         match self {
-            Self::Struct { fields, .. } => fields.iter().map(|field| field.value).collect(),
-            Self::Tuple(values)
-            | Self::PopArray {
-                elements: values, ..
-            }
-            | Self::Variant {
-                payload: values, ..
-            } => values.clone(),
             Self::StoreToMem(value) => vec![*value],
             Self::Pointer { memory, .. } => memory.written().collect(),
             _ => Vec::new(),
-        }
-    }
-
-    /// The elements of a frozen `Array`, `List`, `Set`, or `Dict` (its
-    /// entries' keys), in insertion order; `None` for one whose storage is
-    /// not fully initialized.
-    fn frozen_elements(&self, ctx: &Context) -> Option<Vec<ParamKey>> {
-        let Self::Struct { name, .. } = self else {
-            return None;
-        };
-        let is = |item: LangItem| is_nominal_instance(name, item.linked());
-        if is(LangItem::Array) {
-            match self.field("_array")?.value(ctx)? {
-                Self::PopArray { elements, .. } => Some(elements.clone()),
-                _ => None,
-            }
-        } else if is(LangItem::List) {
-            let ScalarValue::Int(len) = self.field("_len")?.as_scalar(ctx)? else {
-                return None;
-            };
-            if len == 0 {
-                return Some(Vec::new());
-            }
-            let pointer = ["_storage", "_alloc", "_ptr"]
-                .into_iter()
-                .try_fold(self, |value, name| value.field(name)?.value(ctx))?;
-            let Self::Pointer {
-                memory: PayloadMemory::Slots(cells),
-                offset,
-            } = pointer
-            else {
-                return None;
-            };
-            let start = usize::try_from(*offset).ok()?;
-            let end = start.checked_add(usize::try_from(len).ok()?)?;
-            cells
-                .get(start..end)?
-                .iter()
-                .map(PayloadCell::written)
-                .collect()
-        } else if is(LangItem::Set) {
-            self.field("items")?.value(ctx)?.frozen_elements(ctx)
-        } else if is(LangItem::Dict) {
-            let entries = self.field("entries")?.value(ctx)?.frozen_elements(ctx)?;
-            entries
-                .into_iter()
-                .map(|entry| entry.value(ctx)?.field("key"))
-                .collect()
-        } else {
-            None
         }
     }
 }
@@ -248,24 +139,20 @@ impl ParamKey {
     /// The unmaterialized integer literal `value`, of the `IntLiteral` it alone
     /// types.
     pub fn int_literal(ctx: &Context, value: &IntLiteral) -> Self {
-        literal(
-            ctx,
-            LangItem::IntLiteral,
-            named_types::int_literal(ctx, value),
-        )
+        literal(ctx, named_types::int_literal(ctx, value))
     }
 
     /// The unmaterialized float literal `value`, of the `FloatLiteral` it alone
     /// types.
     pub fn float_literal(ctx: &Context, value: &FloatLiteral) -> Self {
         let ty = named_types::float_literal(ctx, value);
-        literal(ctx, LangItem::FloatLiteral, ty)
+        literal(ctx, ty)
     }
 
     /// The string literal `text`, of the `StringLiteral` it alone types.
     pub fn string_literal(ctx: &Context, text: impl Into<String>) -> Self {
         let ty = named_types::string_literal(ctx, text);
-        literal(ctx, LangItem::StringLiteral, ty)
+        literal(ctx, ty)
     }
 
     /// The string `text` of the type `!kgen.string`.
@@ -349,13 +236,21 @@ impl ParamKey {
         }
     }
 
+    /// The elements a compile-time collection read sees, in order: a list's
+    /// elements, a pack's, and those a frozen bundled collection holds.
+    /// `None` for any other value.
+    pub fn iteration_elements(self, ctx: &Context) -> Option<Vec<Self>> {
+        match self.as_sequence(ctx) {
+            Some(values) => Some(values.to_vec()),
+            None => self.frozen_elements(ctx),
+        }
+    }
+
     /// The number or the text of a constant `IntLiteral`, `FloatLiteral`, or
     /// `StringLiteral`, which its type holds.
     pub fn as_literal(self, ctx: &Context) -> Option<LiteralValue<'_>> {
-        match self.value(ctx)? {
-            PayloadValue::Struct { fields, .. } if fields.is_empty() => {}
-            _ => return None,
-        }
+        self.dyn_cast::<LITStructAttr>(ctx)
+            .filter(|held| held.spelling.is_none() && held.fields.is_empty())?;
         let (kind, slot) = domain::literal_slot(ctx, self.ty(ctx))?;
         match kind {
             LiteralKind::Int => slot.as_pop_int(ctx).map(LiteralValue::Int),
@@ -441,20 +336,13 @@ impl ParamKey {
             if let Some(ScalarValue::Index(lane)) = element.as_scalar(ctx) {
                 return usize::try_from(lane).ok();
             }
-            match element.value(ctx)? {
-                PayloadValue::Struct { fields, .. } => match fields.as_slice() {
-                    [field] => lane(ctx, field.value),
-                    _ => None,
-                },
+            match element.as_struct(ctx)?.fields.as_slice() {
+                [field] => lane(ctx, field.value),
                 _ => None,
             }
         }
-        match self.value(ctx)? {
-            PayloadValue::PopArray { elements, .. } => {
-                elements.iter().map(|element| lane(ctx, *element)).collect()
-            }
-            _ => None,
-        }
+        let elements = self.as_array(ctx)?;
+        elements.iter().map(|element| lane(ctx, *element)).collect()
     }
 
     /// The constant with each function symbol it holds, itself or a leaf of an
@@ -473,6 +361,13 @@ impl ParamKey {
             &[PayloadTyArg],
         ) -> std::result::Result<(String, Vec<PayloadTyArg>), E>,
     ) -> std::result::Result<Self, E> {
+        let parts = self.parts(ctx);
+        if !parts.is_empty() {
+            let mapped = (parts.iter())
+                .map(|part| part.map_func_symbols(ctx, &mut *named))
+                .collect::<std::result::Result<_, E>>()?;
+            return Ok(self.over_parts(ctx, mapped, self.ty(ctx)));
+        }
         let Some(value) = self.value(ctx) else {
             return Ok(self);
         };
@@ -482,34 +377,6 @@ impl ParamKey {
                 let (symbol, arguments) = named(symbol, arguments)?;
                 PayloadValue::FuncSymbol { symbol, arguments }
             }
-            PayloadValue::Struct { name, fields } => PayloadValue::Struct {
-                name: name.clone(),
-                fields: fields
-                    .iter()
-                    .map(|field| {
-                        Ok(PayloadValueField {
-                            name: field.name.clone(),
-                            value: child(&field.value)?,
-                        })
-                    })
-                    .collect::<std::result::Result<_, E>>()?,
-            },
-            PayloadValue::Tuple(values) => PayloadValue::Tuple(
-                (values.iter().map(child)).collect::<std::result::Result<_, E>>()?,
-            ),
-            PayloadValue::PopArray { element, elements } => PayloadValue::PopArray {
-                element: *element,
-                elements: (elements.iter().map(child)).collect::<std::result::Result<_, E>>()?,
-            },
-            PayloadValue::Variant {
-                alternatives,
-                index,
-                payload,
-            } => PayloadValue::Variant {
-                alternatives: alternatives.clone(),
-                index: *index,
-                payload: (payload.iter().map(child)).collect::<std::result::Result<_, E>>()?,
-            },
             PayloadValue::StoreToMem(value) => PayloadValue::StoreToMem(child(value)?),
             PayloadValue::Pointer {
                 memory: PayloadMemory::Slots(cells),
@@ -536,24 +403,20 @@ impl ParamKey {
     pub fn func_symbols(self, ctx: &Context) -> Vec<&str> {
         match self.value(ctx) {
             Some(PayloadValue::FuncSymbol { symbol, .. }) => vec![symbol],
-            Some(value) => (value.held().into_iter())
+            _ => (self.below(ctx).into_iter())
                 .flat_map(|key| key.func_symbols(ctx))
                 .collect(),
-            None => Vec::new(),
         }
     }
 
     /// Whether this is a constant and `declared` holds of every struct instance
     /// it names, itself or below it.
     pub fn all_structs(self, ctx: &Context, declared: &impl Fn(&str) -> bool) -> bool {
-        let Some(value) = self.value(ctx) else {
-            return self.is_constant(ctx);
+        let named = match self.as_struct(ctx).and_then(|held| held.symbol(ctx)) {
+            Some(symbol) => declared(&symbol),
+            None => self.is_constant(ctx),
         };
-        let named = match value {
-            PayloadValue::Struct { name, .. } => self.as_literal(ctx).is_some() || declared(name),
-            _ => true,
-        };
-        named && (value.held().into_iter()).all(|key| key.all_structs(ctx, declared))
+        named && (self.below(ctx).into_iter()).all(|key| key.all_structs(ctx, declared))
     }
 
     /// The constant typed by its value alone, when its class or its type says
@@ -562,8 +425,7 @@ impl ParamKey {
     /// expression, and for a value [`type_of`] types.
     pub(super) fn owned(self, ctx: &Context) -> Option<Self> {
         if self.value(ctx).is_some() {
-            let typed = isa::<ParamListType>(ctx, self.ty(ctx)) || self.as_literal(ctx).is_some();
-            return typed.then_some(self);
+            return None;
         }
         self.is_constant(ctx).then(|| {
             self.owned_lanes(ctx)
@@ -572,30 +434,63 @@ impl ParamKey {
         })
     }
 
+    /// The constants directly below this one: an aggregate's parts, a referent, or
+    /// the written cells of frozen memory.
+    pub(crate) fn below(self, ctx: &Context) -> Vec<Self> {
+        self.value(ctx)
+            .map_or_else(|| self.parts(ctx), PayloadValue::held)
+    }
+
+    /// The elements of a frozen `Array`, `List`, `Set`, or `Dict` (its
+    /// entries' keys), in insertion order; `None` for one whose storage is
+    /// not fully initialized.
+    fn frozen_elements(self, ctx: &Context) -> Option<Vec<Self>> {
+        let held = self.as_struct(ctx)?;
+        if held.is(ctx, LangItem::Array) {
+            Some(held.field("_array")?.as_array(ctx)?.to_vec())
+        } else if held.is(ctx, LangItem::List) {
+            let ScalarValue::Int(len) = held.field("_len")?.as_scalar(ctx)? else {
+                return None;
+            };
+            if len == 0 {
+                return Some(Vec::new());
+            }
+            let pointer = ["_storage", "_alloc", "_ptr"]
+                .into_iter()
+                .try_fold(self, |value, name| value.as_struct(ctx)?.field(name))?;
+            let PayloadValue::Pointer {
+                memory: PayloadMemory::Slots(cells),
+                offset,
+            } = pointer.value(ctx)?
+            else {
+                return None;
+            };
+            let start = usize::try_from(*offset).ok()?;
+            let end = start.checked_add(usize::try_from(len).ok()?)?;
+            cells
+                .get(start..end)?
+                .iter()
+                .map(PayloadCell::written)
+                .collect()
+        } else if held.is(ctx, LangItem::Set) {
+            held.field("items")?.frozen_elements(ctx)
+        } else if held.is(ctx, LangItem::Dict) {
+            (held.field("entries")?.frozen_elements(ctx)?.into_iter())
+                .map(|entry| entry.as_struct(ctx)?.field("key"))
+                .collect()
+        } else {
+            None
+        }
+    }
+
     /// Whether an aggregate a fold reads may hold this value.
     fn is_folded_part(self, ctx: &Context) -> bool {
         if let Some((_, lanes)) = self.lanes(ctx) {
             return !lanes.is_empty();
         }
-        match self.value(ctx) {
-            Some(PayloadValue::Struct { fields, .. }) => {
-                self.as_literal(ctx).is_none()
-                    && fields.iter().all(|field| field.value.is_folded_part(ctx))
-            }
-            Some(PayloadValue::PopArray { elements, .. }) => {
-                elements.iter().all(|element| element.is_folded_part(ctx))
-            }
-            _ => false,
-        }
+        (self.as_struct(ctx).is_some() || self.isa::<ArrayAttr>(ctx))
+            && (self.parts(ctx).into_iter()).all(|part| part.is_folded_part(ctx))
     }
-}
-
-/// One frozen struct field.
-#[format("$name `: ` $value")]
-#[derive(Hash, PartialEq, Eq, Debug, Clone, CloneIntoContext, StableHash)]
-pub struct PayloadValueField {
-    pub name: String,
-    pub value: ParamKey,
 }
 
 /// The memory of a frozen pointer: dangling, or one cell per slot.
@@ -636,15 +531,9 @@ impl PayloadCell {
     }
 }
 
-/// The type of `value`, read off it. A frozen struct is typed by its name alone.
+/// The type of `value`, read off it.
 pub fn type_of(ctx: &Context, value: &PayloadValue) -> Result<TypeHandle> {
-    let types = |values: &[ParamKey]| values.iter().map(|value| value.ty(ctx)).collect();
     Ok(match value {
-        PayloadValue::Tuple(values) => LiteralStructType::get(ctx, types(values)).into(),
-        PayloadValue::Struct { name, .. } => StructType::get(ctx, name.clone(), Vec::new()).into(),
-        PayloadValue::Variant { alternatives, .. } => {
-            VariantType::get(ctx, alternatives.clone()).into()
-        }
         // A function symbol does not carry its signature.
         PayloadValue::Pointer { .. }
         | PayloadValue::StoreToMem(_)
@@ -653,10 +542,6 @@ pub fn type_of(ctx: &Context, value: &PayloadValue) -> Result<TypeHandle> {
         PayloadValue::Type(_) => TypeType::get(ctx).into(),
         PayloadValue::Trait(traits) => {
             MetaType::get(ctx, TraitType::get(ctx, traits.clone()).into()).into()
-        }
-        PayloadValue::PopArray { element, elements } => {
-            let size = ArraySizeSlot::Known(elements.len() as u64);
-            ArrayType::get(ctx, size, *element).into()
         }
         // The value holds its parameters as declared, and its type owns them
         // by position.
@@ -700,10 +585,10 @@ pub fn elaborated_constant(ctx: &Context, key: ParamKey) -> Option<ParamKey> {
 /// type_of(AnyType)`). Any other constant is typed by its value alone.
 /// `None` for a constant that still names a parameter.
 pub fn elaborated_argument(ctx: &Context, key: ParamKey) -> Option<ParamKey> {
-    let Some(value) = key.value(ctx) else {
+    if !key.is_constant(ctx) || key.value(ctx).is_none() && !key.is_aggregate(ctx) {
         return Some(key);
-    };
-    if matches!(value, PayloadValue::Type(_)) || is_parametric(ctx, key.ty(ctx)) {
+    }
+    if matches!(key.value(ctx), Some(PayloadValue::Type(_))) || is_parametric(ctx, key.ty(ctx)) {
         return elaborated_constant(ctx, key);
     }
     (!is_symbolic(ctx, key, true)).then_some(key)
@@ -736,7 +621,11 @@ pub fn nested(ctx: &Context, value: PayloadValue) -> std::result::Result<ParamKe
 /// An expression, and a constant that names a parameter.
 pub fn self_typed(ctx: &Context, key: ParamKey) -> std::result::Result<ParamKey, ParamError> {
     if let Some(owned) = key.owned(ctx) {
-        return Ok(owned);
+        return if is_symbolic(ctx, owned, false) {
+            Err(ParamError::NotConstant(spelled_constant(ctx, owned)))
+        } else {
+            Ok(owned)
+        };
     }
     match key.value(ctx) {
         Some(value) => constant_of(ctx, value.clone()),
@@ -760,21 +649,20 @@ pub fn nested_type(ctx: &Context, ty: TypeHandle) -> ParamKey {
 /// elaborated value when `keyed`
 /// ([`is_elaborated_parametric`](crate::kgen::utils::is_elaborated_parametric)).
 pub fn is_symbolic(ctx: &Context, key: ParamKey, keyed: bool) -> bool {
-    let Some(value) = key.value(ctx) else {
-        return !key.is_constant(ctx);
-    };
-    let own = match value {
-        PayloadValue::Type(ty) => parametric_in(ctx, *ty, keyed),
-        PayloadValue::PopArray { element, .. } => parametric_in(ctx, *element, keyed),
-        PayloadValue::Variant { alternatives, .. } => {
-            alternatives.iter().any(|ty| parametric_in(ctx, *ty, keyed))
-        }
-        PayloadValue::FuncSymbol { arguments, .. } => arguments
+    if !key.is_constant(ctx) {
+        return true;
+    }
+    let own = match key.value(ctx) {
+        Some(PayloadValue::Type(ty)) => parametric_in(ctx, *ty, keyed),
+        Some(PayloadValue::FuncSymbol { arguments, .. }) => arguments
             .iter()
             .any(|argument| is_parametric_argument(ctx, argument, keyed)),
+        None if key.isa::<ArrayAttr>(ctx) || key.isa::<VariantAttr>(ctx) => {
+            parametric_in(ctx, key.ty(ctx), keyed)
+        }
         _ => false,
     };
-    own || (value.held().into_iter()).any(|key| is_symbolic(ctx, key, keyed))
+    own || (key.below(ctx).into_iter()).any(|key| is_symbolic(ctx, key, keyed))
 }
 
 /// The constant `key` as a diagnostic spells its value.
@@ -786,13 +674,8 @@ pub fn spelled_constant(ctx: &Context, key: ParamKey) -> String {
 /// number or text its type holds. `None` for any other type, and for one whose
 /// `value` is an expression.
 pub fn literal_of_type(ctx: &Context, ty: TypeHandle) -> Option<ParamKey> {
-    let (kind, slot) = domain::literal_slot(ctx, ty)?;
-    let item = match kind {
-        LiteralKind::Int => LangItem::IntLiteral,
-        LiteralKind::Float => LangItem::FloatLiteral,
-        LiteralKind::String => LangItem::StringLiteral,
-    };
-    slot.is_constant(ctx).then(|| literal(ctx, item, ty))
+    let (_, slot) = domain::literal_slot(ctx, ty)?;
+    slot.is_constant(ctx).then(|| literal(ctx, ty))
 }
 
 /// The constant `value` of the type `ty`.
@@ -815,20 +698,16 @@ pub fn origin_value(ctx: &Context, origin: ParamKey, ty: TypeHandle) -> ParamKey
             argument => argument.clone(),
         })
         .collect();
-    let name = applied.symbol.clone();
     let ty = StructType::get(ctx, applied.symbol, args).into();
-    let fields = Vec::new();
-    constant(ctx, ty, PayloadValue::Struct { name, fields })
+    LITStructAttr::constant(ctx, ty, Vec::new())
 }
 
 /// The origin the type of the `Origin` value `value` holds.
 pub(super) fn held_origin(ctx: &Context, value: ParamKey) -> Option<ParamKey> {
-    let Some(PayloadValue::Struct { name, fields }) = value.value(ctx) else {
-        return None;
-    };
-    let held = dyn_cast::<StructType>(ctx, value.ty(ctx))?;
-    (fields.is_empty() && *name == LangItem::Origin.linked())
-        .then(|| held.args.iter().find_map(PayloadTyArg::as_origin))
+    let held = value.as_struct(ctx)?;
+    let ty = dyn_cast::<StructType>(ctx, held.ty)?;
+    (held.fields.is_empty() && held.is(ctx, LangItem::Origin))
+        .then(|| ty.args.iter().find_map(PayloadTyArg::as_origin))
         .flatten()
 }
 
@@ -852,10 +731,7 @@ pub fn typed_constant(
     self_typed(ctx, value)
 }
 
-/// The struct of no field a literal of the library struct `item` is, of its type
-/// `ty`.
-fn literal(ctx: &Context, item: LangItem, ty: TypeHandle) -> ParamKey {
-    let name = item.linked().to_string();
-    let fields = Vec::new();
-    constant(ctx, ty, PayloadValue::Struct { name, fields })
+/// The struct of no field a literal of the type `ty` is.
+fn literal(ctx: &Context, ty: TypeHandle) -> ParamKey {
+    LITStructAttr::constant(ctx, ty, Vec::new())
 }

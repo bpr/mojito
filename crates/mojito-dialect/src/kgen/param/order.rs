@@ -24,6 +24,8 @@ use crate::kgen::pog::{
     DeclExtra, OptionalBinder, OptionalType, PayloadOperand, PogDefault, PogMetadata,
 };
 use crate::kgen::types as kgen;
+use crate::kgen::types::VariantType;
+use crate::lit::attrs::PayloadField;
 use crate::lit::origin::{
     AnyOriginAttr, ImplicitOriginRefAttr, LocalOriginAttr, OriginOfAttr, OriginSetAttr,
     PayloadIndex, PayloadTag, SelfOriginAttr, root_and_path,
@@ -399,7 +401,7 @@ pub(super) fn digits_term(digits: &str) -> Term {
 fn held_term(ctx: &Context, key: ParamKey) -> Term {
     let expression = key.expression(ctx);
     match expression.terms(ctx).as_slice() {
-        [term] if expression.is_constant() => term.clone(),
+        [term] if expression.is_constant(ctx) => term.clone(),
         _ => param(key),
     }
 }
@@ -413,25 +415,26 @@ pub(crate) fn literal_term(value: LiteralValue<'_>) -> Term {
     }
 }
 
+/// The constants an aggregate holds, each by its value, its type aside.
+pub(crate) fn constants_term(ctx: &Context, parts: &[ParamKey]) -> Term {
+    list(parts, |part| held_term(ctx, *part))
+}
+
+/// The fields of a constant struct `name`, each by its name and its value.
+pub(crate) fn struct_term(ctx: &Context, name: &str, fields: &[PayloadField]) -> Term {
+    let field = |field: &PayloadField| parts([text(&field.name), held_term(ctx, field.value)]);
+    form(12, [text(name), list(fields, field)])
+}
+
+/// The alternatives of the `!kgen.variant` `handle`.
+pub(crate) fn types_term(ctx: &Context, handle: TypeHandle) -> Term {
+    let held = dyn_cast::<VariantType>(ctx, handle);
+    held.map_or_else(|| ty(handle), |held| types(&held.0))
+}
+
 pub(crate) fn value_term(ctx: &Context, value: &PayloadValue) -> Term {
     let nested = |key| held_term(ctx, key);
-    let values = |values: &[ParamKey]| list(values, |value| nested(*value));
     match value {
-        PayloadValue::Tuple(held) => form(6, [values(held)]),
-        PayloadValue::Struct { name, fields } => form(
-            12,
-            [
-                text(name),
-                list(fields, |field| {
-                    parts([text(&field.name), nested(field.value)])
-                }),
-            ],
-        ),
-        PayloadValue::Variant {
-            alternatives,
-            index,
-            payload,
-        } => form(13, [types(alternatives), number(*index), values(payload)]),
         PayloadValue::Pointer { memory, offset } => form(
             14,
             [
@@ -450,7 +453,6 @@ pub(crate) fn value_term(ctx: &Context, value: &PayloadValue) -> Term {
         PayloadValue::StoreToMem(referent) => form(15, [nested(*referent)]),
         PayloadValue::Type(handle) => form(16, [ty(*handle)]),
         PayloadValue::Trait(traits) => form(17, [names(traits)]),
-        PayloadValue::PopArray { element, elements } => form(23, [ty(*element), values(elements)]),
         PayloadValue::Generator { ty: held, body } => form(24, [param(*body), ty(*held)]),
         PayloadValue::FuncSymbol { symbol, arguments } => {
             form(25, symbol_parts(ctx, symbol, arguments))

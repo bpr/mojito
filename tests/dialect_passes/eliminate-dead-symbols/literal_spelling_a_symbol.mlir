@@ -4,7 +4,7 @@ builtin.module @main
     kgen.generator () [] [builtin_sym_name: builtin.identifier main, mojito_symbol: builtin.string "main", funcTypeGenerator: builtin.type kgen.generator <[], kgen.func <builtin.function <() -> (kgen.none )>, <[], <false, false>, <0, Default>>, <[] {}>>, <[] {}>, []>, inlineLevel: builtin.integer <0: i32>, functionType: builtin.type builtin.function <() -> (kgen.none )>, mojito_body: mojito.body <Absent, [], [], [], []>, mojito_fn_decl: mojito.fn_decl <false, false, Absent, kgen.generator <[], kgen.none , <[] {}>, []>>]: <() -> ()>
     {
       ^block2v1():
-        r1_v0 = kgen.param_constant () [] [value: mojito.param <lit.struct <"StringLiteral" [Val(mojito.string <"g" : kgen.string >)]> | Constant(Struct<"StringLiteral" []>)>]: <() -> (lit.struct <"StringLiteral" [Val(mojito.string <"g" : kgen.string >)]>)> !0;
+        r1_v0 = kgen.param_constant () [] [value: lit.struct <[]> : lit.struct <"StringLiteral" [Val(mojito.string <"g" : kgen.string >)]>]: <() -> (lit.struct <"StringLiteral" [Val(mojito.string <"g" : kgen.string >)]>)> !0;
         r0_v1 = kgen.call () [] [callee: kgen.func_symbol <"elsewhere", [] : kgen.generator <[], kgen.func <builtin.function <() -> (kgen.none )>, <[], <false, false>, <0, Default>>, <[] {}>>, <[] {}>, []>>, mojito_call: mojito.call <Absent, Absent, []>]: <() -> (kgen.none )> !1;
         hlcf.return 
     };

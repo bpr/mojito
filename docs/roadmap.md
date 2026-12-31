@@ -30,7 +30,7 @@ landing, filing, or moving an entry edits that entry alone. The **Model:**
 bullet is an estimate, not a sort key. An entry marked *(standing)* is
 guidance kept in view, never scheduled.
 
-Next free ID: **R3857**.
+Next free ID: **R3860**.
 
 ## Ordered Work
 
@@ -1494,35 +1494,6 @@ has an attribute class for each. The track takes the kinds a family at a time.
 - An entry that adds or removes a class raises the artifact's and the package's
   version, since both spell each class by its name.
 
-- [ ] **R3794 An aggregate constant is one variant of `PayloadValue`**
-
-  Slice W7.22j of `docs/pliron-backend-pivot-plan.md`.
-  - Probe: `Struct`, `Tuple`, `PopArray`, and `Variant`.
-  - Probe: a `Tuple` is a constant parameter list or the storage of a
-    `!kgen.struct`, and its type says which (R3074). The first is upstream's
-    `ParamListAttr`, which here holds a list only when an element of it is no
-    constant (R3786), and the second its `StructAttr`.
-  - Probe: `ParamNodeAttr`'s verifier refuses a constant that holds what is no
-    constant. Each class takes that rule over for its own children.
-  - Probe: an `Int` or a `Bool` constant is lanes typed as the library's struct,
-    where upstream wraps the storage's `#kgen.simd` in a `#lit.struct`. A one-lane
-    `bool` constant is therefore a `Bool`, a `SIMD`, or storage by its type alone,
-    which `ParamKey::as_vector` asks (R3849).
-  - Probe: a `String` constant is its text at the type `String`
-    (`mojito.string <"x" : String>`), where upstream has a `#lit.struct` of the
-    `String`'s fields.
-  - Probe: a value inside a struct, an array, or a variant is typed by itself
-    (`value::nested`), where upstream keeps the type it was given. A generic
-    struct's value is typed by the struct's bare name, and a lane of a folded
-    struct as its `SIMD`, not its `!kgen.simd`.
-  - Probe: an `IntLiteral`, a `FloatLiteral`, or a `StringLiteral` constant is a
-    `Struct` of no field, and every reader of `Struct` asks
-    `ParamKey::as_literal` first. The type holds the number or the text, as
-    upstream's does.
-  - Done when the variants are gone and no program's output changes.
-  - Depends on R3793 (W7.22i), R3074 (a list has one element type).
-  - Model: Opus, Planned.
-
 - [ ] **R3795 A type, function, or memory constant is one variant of
   `PayloadValue`**
 
@@ -1536,11 +1507,12 @@ has an attribute class for each. The track takes the kinds a family at a time.
   - The order of a commutative operator's operands is Mojito's own numbering of
     the classes (`ParameterAttr::rank`). Adopt upstream's
     `ParameterAttr::compare` (`KGENAttrInterfaces.cpp`).
-  - Probe: `ParameterReplacer` rebuilds a held constant through its value
-    (`Replacing::nested`), where upstream replaces any attribute one way.
+  - Probe: `ParameterReplacer` rebuilds a held constant of one of these kinds
+    through its value (`Replacing::nested`), where upstream replaces any attribute
+    one way.
   - Done when `PayloadValue`, `PayloadNode`, `ParamPayload`, and `ParamNodeAttr`
     are gone and no program's output changes.
-  - Depends on R3794 (W7.22j), R3073 (each such constant carries its type).
+  - Depends on R3073 (each such constant carries its type).
   - Model: Opus, Planned.
 
 ### The Check Emits: Bodies And Statements
@@ -12650,6 +12622,53 @@ deliberately not on this list; they are in [`docs/non-goals.md`](non-goals.md).
   - Depends on nothing.
   - Model: Opus, Not Planned.
 
+- [ ] **R3857 An `Int`, `Bool`, or `SIMD` constant is lanes typed as the library's
+  struct**
+
+  Upstream's is a `#lit.struct` of the one field, around the storage's
+  `#kgen.simd`. Mojito's is the `#kgen.simd` alone, typed `Int`.
+  - A one-lane `bool` constant is a `Bool`, a `SIMD`, or storage by its type alone,
+    which `ParamKey::as_vector` asks
+    (`crates/mojito-dialect/src/kgen/param/value.rs`).
+  - Every other struct constant is a `LITStructAttr` over its fields
+    (`crates/mojito-dialect/src/lit/attrs.rs`), so the class is there.
+  - Count the sites first: each reader of a scalar, and each retyping between a
+    scalar and its storage, is one.
+  - Done when `SIMDAttr`'s verifier takes `!kgen.simd` alone and no program's output
+    changes.
+  - Found while landing R3794 (2026-12-31).
+  - Depends on nothing.
+  - Model: Opus, Planned.
+
+- [ ] **R3858 A `Tuple` constant is its bare storage until something reads it as a
+  `Tuple`**
+
+  Upstream's is a `#lit.struct` whose field `storage` is a `#kgen.struct`. Mojito's is
+  the `#kgen.struct` alone, which `aggregate::in_struct`
+  (`crates/mojito-dialect/src/kgen/param/aggregate.rs`) wraps at a read of type
+  `Tuple`.
+  - `ParamKey::as_sequence` therefore reads both forms, and the canonical order and
+    the inliner's price give both one key.
+  - Two builders give the bare storage: the VM's `Freezer::structure`
+    (`crates/mojito-vm/src/machine/comptime.rs`), and the specializer's collected
+    arguments of an application (`crates/mojito-native/src/native/mono/specializer.rs`).
+  - Done when each builder gives the struct, `as_sequence` reads no `Tuple`'s storage,
+    and no program's output changes.
+  - Found while landing R3794 (2026-12-31).
+  - Depends on nothing.
+  - Model: Opus, Planned.
+
+- [ ] **R3859 A `String` constant is its text at the type `String`**
+
+  Upstream's is a `#lit.struct` of the `String`'s fields. Mojito's is
+  `mojito.string <"x" : String>` (`crates/mojito-dialect/src/mojito/string.rs`).
+  - One of the fields is a pointer into constant memory, so its class comes first.
+  - Done when `mojito.string` stands for a typed MLIR string alone and no program's
+    output changes.
+  - Found while landing R3794 (2026-12-31).
+  - Depends on R3795 (a pointer constant has its class).
+  - Model: Opus, Planned.
+
 - [ ] **R3737 A function type keeps its argument list past `lower-lit`, where
   upstream's `LowerLIT` drops it**
 
@@ -13436,13 +13455,13 @@ deliberately not on this list; they are in [`docs/non-goals.md`](non-goals.md).
 - [ ] **R2453 A `#lit.struct` of a generic struct application is
   rejected**
 
-  A frozen `PayloadValue::Struct` carries no struct arguments, so
   `Checker::lit_struct_attribute` builds only a non-generic struct's value,
   where the pin builds any `!lit.struct` instance.
   - Probe: `__mlir_attr[`#lit.struct<{x = 1}> : `, Box[Int]]` with
     `struct Box[T: AnyType]` declaring `var x: __mlir_type.index`.
-  - Lever: type the constant with `value::typed_constant` at the
-    applied struct, its field types through `substitute_at`.
+  - Lever: a constant holds its struct's arguments, so build it with
+    `LITStructAttr::constant` at the applied struct, its field types through
+    `substitute_at`.
   - Found while landing R2407 (2026-11-21).
   - Depends on nothing.
   - Model: Opus, Not Planned.
@@ -14150,21 +14169,16 @@ deliberately not on this list; they are in [`docs/non-goals.md`](non-goals.md).
   - Depends on nothing.
   - Model: Opus, Not Planned.
 
-- [ ] **R900 A reflected field-name list read at an `Array` is built by
-  the elaborator's list-literal construction**
+- [ ] **R900 `reflect[T].field_names()` is a query the compiler answers, where
+  the pin's is a library function**
 
-  Problem: `materialize[names]()` over `comptime names =
-  reflect[T].field_names()` runs `Array`'s list-literal initializer at each
-  read, where the pin reads the `Array` its `field_names()` built at compile
-  time.
+  Problem: a reflected list of names is a parameter list that a read at an
+  `Array` turns into the array, where the pin's `field_names()` returns
+  `Array[StaticString, count]`, built at compile time.
   - The elements are `String`s, so no difference can be observed.
-  - Upstream's `field_names()` is a stdlib function returning
-    `Array[StaticString, count]`; once it is bundled, its compile-time value
-    is a CTFE application, served as display constants are.
-  - The fix deletes `Specializer::constant_display` (`mono/seam.rs`),
-    `Instantiation::construct_display` (`elaborate.rs`), and
-    `transforms/list_displays.rs` of `mojito-dialect`.
-  - The fix also deletes the dialect's `PayloadConstForm::NameList` gap
+  - Once the function is bundled, its compile-time value is a CTFE application,
+    served as display constants are.
+  - The fix deletes the dialect's `PayloadConstForm::NameList` gap
     and rule P4 (`mojito-dialect` `kgen::constant`), which type the list's
     `kgen.param_constant` at the `Array` and keep its meta-type, 28
     constants in 13 fixtures (found while landing R3089, 2026-12-12).
@@ -14173,12 +14187,6 @@ deliberately not on this list; they are in [`docs/non-goals.md`](non-goals.md).
     reflection typing (`checker/reflection.rs`), where the pin applies the
     library `len` to the `Array` value; with `field_names()` bundled, both
     arms go (found while landing R1284, 2026-11-09).
-  - Probe: the elaborator over `kgen.func` builds the construction in
-    `array_inline_storage_size.mojo`,
-    `comptime_for_value_pack_iterator.mojo`,
-    `comptime_local_display_applications.mojo`,
-    `list_reflected_fields.mojo`, and `reflection_comptime_for_served.mojo`
-    with lowered ops.
   - Found while landing R789 (2026-10-14).
   - Depends on R324.
   - Model: Opus, Not Planned.
@@ -17175,10 +17183,6 @@ follow-ups the landed producer stages filed come last.
   allocations other code makes after it carry no markers, or a start
   alone, where upstream's `CheckLifetimes` ends each temporary it
   declares.
-  - Probe: `DisplayWriter::spill`
-    (`crates/mojito-dialect/src/transforms/list_displays.rs`), the
-    elaborator's spill of a reflected name list's elements and of their
-    array, starts a lifetime and never ends it.
   - Probe: `lifecycle_calls::spill_deinit_receiver`
     (`crates/mojito-dialect/src/transforms/lifecycle_calls.rs`), the
     elaborator's spill of a `deinit` receiver, starts a lifetime and never

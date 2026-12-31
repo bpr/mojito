@@ -55,11 +55,7 @@ fn asked(ctx: &mut Context) -> Vec<ParamKey> {
         ));
         // A type that holds the query, as a value's and as a call's own.
         let of_query = holding(query);
-        let empty = PayloadValue::Struct {
-            name: "S".to_string(),
-            fields: Vec::new(),
-        };
-        keys.push(value::constant(ctx, of_query, empty));
+        keys.push(LITStructAttr::constant(ctx, of_query, Vec::new()));
         keys.push(struct_value::apply(ctx, "g", Vec::new(), of_query));
         keys.push(shape(of_query));
         keys.push(type_value::reflect(
@@ -81,8 +77,7 @@ fn asked(ctx: &mut Context) -> Vec<ParamKey> {
             keys.push(quotient);
         }
     }
-    let list = PayloadValue::Tuple(vec![int(ctx, 1), int(ctx, 2)]);
-    let list = held(ctx, list);
+    let list = StructAttr::get(ctx, vec![int(ctx, 1), int(ctx, 2)]);
     let length = ParamListSizeAttr::get(ctx, list).expect("a length");
     keys.push(infix(ctx, InfixOp::Add, length, n));
     keys.push(length);
@@ -118,7 +113,7 @@ fn reflections_are_answered() {
                 ReflectionQuery::FieldCount => Some(int(ctx, 2)),
                 ReflectionQuery::FieldTypes => {
                     let types = types.map(PayloadValue::Type);
-                    Some(held(ctx, PayloadValue::Tuple(nested(ctx, types))))
+                    Some(StructAttr::get(ctx, nested(ctx, types)))
                 }
                 _ => None,
             })
@@ -139,9 +134,9 @@ fn a_reflection_over_a_parameter_is_open() {
         named_types::int(ctx),
     );
     let subject = type_value::type_expr(ctx, plain(ctx, "S"));
-    let ask = |query, value: PayloadValue| {
+    let ask = |query, value: ParamKey| {
         let context = QueryEvaluationContext {
-            reflection: Some(&|_, _| value::nested(ctx, value.clone()).map(Some)),
+            reflection: Some(&|_, _| Ok(Some(value))),
             ..QueryEvaluationContext::default()
         };
         answered(
@@ -151,17 +146,17 @@ fn a_reflection_over_a_parameter_is_open() {
         )
         .expect("answers")
     };
-    let fields = PayloadValue::Tuple(nested(ctx, [closed, open].map(PayloadValue::Type)));
+    let fields = nested(ctx, [closed, open].map(PayloadValue::Type));
     assert_eq!(
-        ask(ReflectionQuery::FieldTypes, fields),
+        ask(
+            ReflectionQuery::FieldTypes,
+            StructAttr::get(ctx, fields.clone())
+        ),
         list::type_list(ctx, &[closed, open])
     );
     let named = ReflectionQuery::FieldNamed("x".to_string());
-    assert_eq!(
-        ask(named, PayloadValue::Type(open)),
-        type_value::type_expr(ctx, open)
-    );
-    let names = PayloadValue::Tuple(vec![ParamKey::string_literal(ctx, "x")]);
+    assert_eq!(ask(named, fields[1]), type_value::type_expr(ctx, open));
+    let names = StructAttr::get(ctx, vec![ParamKey::string_literal(ctx, "x")]);
     let names = ask(ReflectionQuery::FieldNames, names);
     assert_eq!(names.ty(ctx), list_type(ctx, StringType::get(ctx).into()));
 }

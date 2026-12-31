@@ -69,7 +69,7 @@ macro_rules! leaf_constants {
                     self.at_type(ctx, self.key(ctx), ty)
                 }
 
-                fn is_constant(&self) -> bool {
+                fn is_constant(&self, _: &Context) -> bool {
                     true
                 }
 

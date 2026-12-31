@@ -88,7 +88,7 @@ builtin.module @main
         r7_v1 = pop.stack_allocation () [] [count: builtin.integer <1: i64>, markedLifetimes: builtin.unit ]: <() -> (kgen.pointer <lit.struct <"Q" []>, Known(0)>)> !1;
         pop.stack_alloc_lifetime_start (r7_v1) [] []: <(kgen.pointer <lit.struct <"Q" []>, Known(0)>) -> ()>;
         pop.store (r6_v0, r7_v1) [] []: <(lit.struct <"Q" []>, kgen.pointer <lit.struct <"Q" []>, Known(0)>) -> ()>;
-        r1_v2 = kgen.param_constant () [] [value: mojito.param <lit.struct <"IntLiteral" [Val(pop.int_literal <10>)]> | Constant(Struct<"IntLiteral" []>)>]: <() -> (lit.struct <"IntLiteral" [Val(pop.int_literal <10>)]>)> !2;
+        r1_v2 = kgen.param_constant () [] [value: lit.struct <[]> : lit.struct <"IntLiteral" [Val(pop.int_literal <10>)]>]: <() -> (lit.struct <"IntLiteral" [Val(pop.int_literal <10>)]>)> !2;
         r2_v3 = mojito.literal_materialize (r1_v2) [] []: <(lit.struct <"IntLiteral" [Val(pop.int_literal <10>)]>) -> (kgen.simd <Known(1), Known(int)>)> !3;
         r8_v4 = kgen.struct_gep (r7_v1) [] [index: builtin.integer <0: i64>]: <(kgen.pointer <lit.struct <"Q" []>, Known(0)>) -> (kgen.pointer <kgen.simd <Known(1), Known(int)>, Known(0)>)> !4;
         r0_v5 = pop.load (r8_v4) [] []: <(kgen.pointer <kgen.simd <Known(1), Known(int)>, Known(0)>) -> (kgen.simd <Known(1), Known(int)>)> !5;

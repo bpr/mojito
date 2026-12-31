@@ -45,7 +45,7 @@ use crate::kgen::module::{Callee, KgenModule};
 use crate::kgen::param::domain::declared_struct;
 use crate::kgen::param::generator::{declared_type, retaining};
 use crate::kgen::param::value::{PayloadValue, constant};
-use crate::kgen::param::{ParamKey, PayloadBinder, PayloadNode};
+use crate::kgen::param::{ParamKey, PayloadBinder};
 use crate::kgen::parameter_evaluator::parameter_references;
 use crate::kgen::parameter_replacer::{ParameterReplacer, Replaced, Replacing};
 use crate::kgen::pog::{
@@ -1049,7 +1049,7 @@ impl ParameterReplacer for Reader<'_, '_, '_> {
         match key.node(ctx) {
             None if let Some(binder) = key.decl_ref(ctx) => self.note(&binder.owner, binder.slot),
             None if key.isa::<HoleAttr>(ctx) => self.census.found.borrow_mut().reads_all = true,
-            Some(PayloadNode::Constant(_)) => {
+            _ if key.is_constant(ctx) => {
                 walk.constant(key)?;
             }
             None if let Some(ty) = open_type(ctx, key) => {
@@ -1089,7 +1089,20 @@ impl ParameterReplacer for Reader<'_, '_, '_> {
                 self.arguments(arguments, |_| self.reading)?;
                 return Ok(Some(key));
             }
-            Some(PayloadValue::Struct { name, .. }) => self.census.refer(name)?,
+            // The type of a struct's constant is no more read than the type of the
+            // value the op holds it for.
+            None if let Some(held) = key.as_struct(walk.context())
+                && let Some(symbol) = held.symbol(walk.context()) =>
+            {
+                self.census.refer(&symbol)?;
+                self.census.walk(Reading::Erased, |walk| {
+                    walk.ty(key.ty(walk.context())).map(drop)
+                })?;
+                for part in key.parts(walk.context()) {
+                    walk.constant(part)?;
+                }
+                return Ok(Some(key));
+            }
             // The walk of a generator's parts enters its signature, not its
             // type, which declares its binders.
             Some(PayloadValue::Generator { ty, .. }) => {

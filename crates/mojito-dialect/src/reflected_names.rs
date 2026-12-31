@@ -201,20 +201,25 @@ impl TypeNameSpeller<'_> {
             None if key.is_none(self.ctx) => return spelled_constant(self.ctx, key),
             None => {}
         }
-        let Some(value) = key.value(self.ctx) else {
-            return open_type(self.ctx, key)
-                .map_or_else(|| source(self.ctx, key).to_string(), |ty| self.name(ty));
-        };
-        match value {
-            PayloadValue::Type(ty) => self.name(*ty),
-            PayloadValue::Struct { fields, .. } => match fields.as_slice() {
+        if let Some(held) = key.as_struct(self.ctx) {
+            return match held.fields.as_slice() {
                 [field] => self.held(field.value),
                 fields => {
                     let fields: Vec<_> =
                         fields.iter().map(|field| self.held(field.value)).collect();
                     format!("{{{}}}", fields.join(", "))
                 }
-            },
+            };
+        }
+        if key.is_aggregate(self.ctx) {
+            return spelled_constant(self.ctx, key);
+        }
+        let Some(value) = key.value(self.ctx) else {
+            return open_type(self.ctx, key)
+                .map_or_else(|| source(self.ctx, key).to_string(), |ty| self.name(ty));
+        };
+        match value {
+            PayloadValue::Type(ty) => self.name(*ty),
             _ => spelled_constant(self.ctx, key),
         }
     }

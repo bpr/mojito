@@ -1111,8 +1111,10 @@ impl ParameterReplacer for ErasedOrigins {
     ) -> Replaced<ParamKey> {
         let ctx = walk.context();
         match key.value(ctx) {
-            Some(PayloadValue::Type(_) | PayloadValue::Tuple(_)) => Ok(None),
+            Some(PayloadValue::Type(_)) => Ok(None),
+            None if key.as_sequence(ctx).is_some() => Ok(None),
             Some(_) => replace_type(ctx, key, walk).map(Some),
+            None if key.is_aggregate(ctx) => replace_type(ctx, key, walk).map(Some),
             None if key.is_constant(ctx) => Ok(Some(key)),
             None if key.origin(ctx).is_some() => {
                 let ty = walk.ty(key.ty(ctx))?;
@@ -1406,14 +1408,14 @@ fn arguments_compatible(ctx: &Context, found: ParamKey, expected: ParamKey) -> b
 }
 
 fn values_compatible(ctx: &Context, found: ParamKey, expected: ParamKey) -> bool {
+    if let Some((found, expected)) = found.as_sequence(ctx).zip(expected.as_sequence(ctx)) {
+        return every_pair(found, expected, |found, expected| {
+            arguments_compatible(ctx, *found, *expected)
+        });
+    }
     match (found.value(ctx), expected.value(ctx)) {
         (Some(PayloadValue::Type(found)), Some(PayloadValue::Type(expected))) => {
             types_compatible(ctx, *found, *expected)
-        }
-        (Some(PayloadValue::Tuple(found)), Some(PayloadValue::Tuple(expected))) => {
-            every_pair(found, expected, |found, expected| {
-                arguments_compatible(ctx, *found, *expected)
-            })
         }
         _ => same_value(ctx, found, expected),
     }
@@ -1515,13 +1517,14 @@ fn has_lane_count(ctx: &Context, ty: TypeHandle, counts: impl Fn(i64) -> bool) -
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::kgen::param::aggregate::StructAttr;
 
     use crate::kgen::param::struct_value::apply;
     use crate::kgen::param::type_value::type_expr;
     use crate::kgen::param::value::PayloadValue;
     use crate::lit::origin::static_at;
     use crate::named_types;
-    use crate::samples::{self, applied, binder, held, origin_argument, own_origin, read};
+    use crate::samples::{self, applied, binder, origin_argument, own_origin, read};
 
     fn nests(argument: impl Fn(&Context) -> PayloadTyArg) -> bool {
         let ctx = &Context::new();
@@ -1582,10 +1585,7 @@ mod tests {
     fn an_unbound_origin_within_a_packs_element_is_nested() {
         assert!(nests(|ctx| {
             let element = PayloadValue::Type(immutable(ctx, unbound(ctx)));
-            PayloadTyArg::Val(held(
-                ctx,
-                PayloadValue::Tuple(crate::samples::nested(ctx, [element])),
-            ))
+            PayloadTyArg::Val(StructAttr::get(ctx, crate::samples::nested(ctx, [element])))
         }));
     }
 

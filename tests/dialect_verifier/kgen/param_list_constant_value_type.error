@@ -1,2 +1,2 @@
 Compilation error: invalid input program.
-element 1 of a constant list or tuple has type `Bool`, not `Int`
+element 1 of a parameter list has type `Bool`, not `Int`

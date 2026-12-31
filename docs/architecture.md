@@ -1354,7 +1354,7 @@ diagnostics. The storage is the case-indexed `__EnumStorage` intrinsic (a
 `VariantOp::Make` with an `index=` literal, the `storage[id]` projection
 `VariantOp::Project`, and `get_discriminant()`'s `VariantOp::Tag`,
 `mojito.variant_tag`), and a case without a payload is a frozen
-`PayloadValue::Variant` inside the enum's frozen struct. See
+`kgen.variant` constant inside the enum's frozen struct. See
 `docs/notes/enums.md`.
 
 Module:
@@ -1959,7 +1959,7 @@ register-passable struct is not modeled. A type pack is the bundled `TypeList`
 the pin's pack is: `Ts.length` and `Ts[i]` are its `length` and
 `__getitem_param__` members applied at the pack, which the check folds to that
 query and element; the emitter records the elements the checker solved for the
-call (`PayloadTyArg::Val(PayloadValue::Tuple)` among `instantiated_args`); and
+call (a constant `ParamListAttr` among `instantiated_args`); and
 `native::mono` binds the pack whole (`bind_pack`: the `RuntimePack` every
 spelling of the pack substitutes to, and the element tuple its parameter
 expressions fold under), so the loop's trip count and each copy's element type
@@ -2219,7 +2219,7 @@ attribute of `pop.array_get` and `pop.array_replace`, a `Const` the elaborator
 closes (`Specializer::close_index`) and checks against the instance's size
 (`Specializer::check_array_index`, over `mono/gather.rs`), as the pin's pass
 manager verifies an instance. A `#pop.array` attribute is
-`PayloadValue::PopArray`, a compile-time value carrying its element type, so it
+`pop::attrs::ArrayAttr`, a constant carrying its element type, so it
 keeps its own meta-type in every table a constant passes through. A
 `pop.simd.shuffle` mask is judged by its attribute's type, as the pin's verifier
 is: a closed type must be `!pop.array<n, index>`, and an open one
@@ -2352,12 +2352,12 @@ declared type, and a read of one applies nothing. The toplevel lowers no
 `comptime` declaration, and the elaborator spells no module constant into a
 body.
 
-A closed compile-time value is a `PayloadValue`
-(`mojito_dialect::kgen::param::value`), the value of a constant's typed
-attribute: a struct, a tuple, a list, a type, or a thin
-function's symbol (`PayloadValue::FuncSymbol`, upstream's `#kgen.func.symbol`,
-part of the identity of a type that holds it), among others. What hands one
-over hands the attribute, a `ParamKey`, so the value never travels without its
+A closed compile-time value is a constant attribute of a class of its own, a
+list, a struct, a variant, or an array among them
+(`mojito_dialect::kgen::param::aggregate`). A type, a trait, a thin function's
+symbol (upstream's `#kgen.func.symbol`, part of the identity of a type that holds
+it), and memory are still a `PayloadValue` (`kgen::param::value`) in one class.
+What hands one over hands the attribute, a `ParamKey`, so the value never travels without its
 type. An `index`, `i1`, or `ui8` constant is no `PayloadValue` but an integer
 attribute, upstream's `IntegerAttr`: Pliron's at `i1` and `ui8`
 (`kgen::param::integer`), and `mojito::integer::IntegerAttr` at `index`, a type
@@ -2370,13 +2370,13 @@ whether an attribute is a constant asks `ParamKey::is_constant`, and one that re
 lanes asks `as_scalar`, `as_vector`, or `lanes`. A one-lane `bool` constant is a
 `Bool`, a `SIMD`, or storage by its type alone. `as_scalar` answers for all three, and
 `as_vector` for the last two. What an aggregate
-holds (a `Struct`'s field, an element of a `Tuple`, `List`, `PopArray`, or
-`Variant`, a frozen pointer's slot, and a `StoreToMem`'s referent) is a
+holds (a struct's field, an element of a list, a tuple's storage, an array, or
+a variant, a frozen pointer's slot, and a `StoreToMem`'s referent) is a
 `ParamKey`, a constant attribute of its own with a type of its own, as each
 element of upstream's aggregates is a typed attribute. `value::nested` makes one
 from a value and types it by that value (`type_of`). A replacement of parameters
-rebuilds a held constant from its value, and the constant's verifier refuses one
-that holds what is no constant.
+rebuilds a held constant from its replaced parts, or from its value if its kind
+has no class yet, and the verifier refuses one that holds what is no constant.
 
 A binder's own declaration reference (`ParamDeclRefAttr`,
 `DeclaredParam::deferred`) is its read inside its declaration, the node the
@@ -3007,7 +3007,7 @@ checked method-call contract carries its application
 (`CheckedCallContract::instantiated_args`). Each reader indexes a declared slot
 directly; a reader keyed by the argument view (a nested body's generator scope)
 takes the view's solutions (`DeclaredParams::whole_view`). The shared
-`PayloadValue` model carries integers, booleans, strings, tuples/lists, types,
+model of a closed value carries integers, booleans, strings, tuples/lists, types,
 residual parameter expressions, and zero-sized reflection handles. The check and
 the elaborator fold through `kgen::param::arithmetic`.
 
@@ -3490,9 +3490,7 @@ method call) keeps that place's owners live through the call. Every place an
 element lies in is kept live past the call, latest-declared first, as at any
 one op. A call that already spreads the caller's pack (`print(*args)`) passes
 it as the collector and is filled like any other. The list is built as
-upstream's call and inlined constructor build it (`Emitter::construct_list`;
-the elaborator writes a reflected name list's display the same way,
-`transforms::list_displays::construct_display`): a `mojito.ref_make` per
+upstream's call and inlined constructor build it (`Emitter::construct_list`): a `mojito.ref_make` per
 element, their `!pop.array` (`pop.array_create`, the emitter's
 `ArrayType`) stored in the caller's `__passed_varargs__` slot, as
 upstream's call stores its `pop.array.create`, and a `kgen.call` of
@@ -3884,7 +3882,7 @@ is likewise a checked adjustment rather than emitter-side syntax evaluation.
 Span-indexed call/conversion maps remain only as public compatibility queries
 and are not part of lowering.
 
-Specialization values include nominal `PayloadValue::Struct` instances (a
+Specialization values include nominal `LITStructAttr` constants (a
 `DType` among them, the struct over its `DTypeConstantAttr`),
 `PayloadValue::Trait` (a trait bound to a trait-valued parameter,
 which has no run-time form, and which a type binder bounded by that
@@ -3925,10 +3923,8 @@ pin's does. A display constant (`comptime L = [M(1), M(2)]`) is the `Array` its
 lifted application's CTFE builds and freezes as a struct holding its inline
 `#pop.array` of elements: `QueryEvaluationContext` keeps that frozen
 value rather than flattening it to its elements, and each read materializes it
-with no element initializer run. The one residual construction is a reflected
-field-name list read at an `Array`, built at each read by the list-literal
-initializer over its names (`transforms::list_displays::construct_display`,
-R900). A local binding of an application is that application at each read, as a
+with no element initializer run. A reflected field-name list read at an `Array`
+is such an array too (`kgen::param::aggregate::in_struct`). A local binding of an application is that application at each read, as a
 module constant is: it has no slot, and every read materializes a fresh value.
 
 `CheckedCallee::contract`, the selected contract a call op carries as its own

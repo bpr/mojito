@@ -1,0 +1,2 @@
+Compilation error: invalid input program.
+a `pop.array` constant has type `P`, not a `!pop.array` of a known size

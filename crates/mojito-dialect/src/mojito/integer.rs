@@ -58,7 +58,7 @@ impl ParameterAttr for IntegerAttr {
         SIMDAttr::get(ctx, ty, Dtype::Int, &[CtLane::Int(self.value.into())])
     }
 
-    fn is_constant(&self) -> bool {
+    fn is_constant(&self, _: &Context) -> bool {
         true
     }
 

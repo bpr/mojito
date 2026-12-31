@@ -92,13 +92,6 @@
 //! a struct of pointers, and each pack an LLVM intrinsic call spreads, which
 //! is checked once it takes its elements.
 //!
-//! A parameter constant built at run time, a reflected name list read at
-//! an `Array`, is that construction instead
-//! ([`Specializer::constant_display`]): the ops of a display of the names,
-//! a call of the list-literal initializer among them, take the constant's
-//! place (`mojito_dialect::transforms::list_displays`), each processed where
-//! the walk met it as any op of the body is.
-//!
 //! A struct type an instance holds concretizes to the struct instance the
 //! module declares, as upstream's types name their instance: each accepted
 //! instance seeds the shared struct discovery with its value types
@@ -192,7 +185,6 @@
 
 use std::collections::HashMap;
 use std::fmt;
-use std::rc::Rc;
 
 use mojito_common::token::SourceSpan;
 use mojito_dialect::consumes::{DestroyLowering, is_destroy_requirement};
@@ -282,7 +274,6 @@ use mojito_dialect::transforms::lifecycle_calls::{
     Destroy, LoweredDestroy, copy_source, destroy_witness, fold_destroy_witness, forward,
     lower_copy, lower_destroy, lower_drop, lower_move, member_symbol, spill_copied_value,
 };
-use mojito_dialect::transforms::list_displays::{ListDisplay, construct_display};
 use mojito_dialect::transforms::lower_arg_conventions::pass_result_slot;
 use mojito_dialect::transforms::rebinds::{Undischarged, discharge_rebinds};
 use mojito_dialect::transforms::trivial_types::TrivialTypes;
@@ -1740,8 +1731,7 @@ impl<'a> Instantiation<'_, 'a, '_, '_> {
     /// ([`Specializer::close_constant`]), a compile-time application it
     /// applies run ([`Self::answered`]), or the refusal of one whose
     /// fragment reaches a refused instance, or of one the instance leaves
-    /// open. A value built at run time is its construction instead
-    /// ([`Self::construct_display`]). Whether it closed to a constant.
+    /// open. Whether it closed to a constant.
     fn process_constant(
         &mut self,
         constant: ParamConstantOp,
@@ -1775,10 +1765,6 @@ impl<'a> Instantiation<'_, 'a, '_, '_> {
             }
             Ok(Some(k)) => {
                 let ctx = &*self.ctx;
-                if let Some(display) = self.specializer.constant_display(ctx, &k, result_type)? {
-                    self.construct_display(constant, display, bindings)?;
-                    return Ok(false);
-                }
                 result.set_type(ctx, k.value.ty(ctx));
                 constant.set_constant(ctx, k);
                 return Ok(true);
@@ -1793,34 +1779,6 @@ impl<'a> Instantiation<'_, 'a, '_, '_> {
             format!("`kgen.param_constant` of `{value}`: {detail}"),
         );
         Ok(false)
-    }
-
-    /// Build `display` in place of `constant`, over registers past the
-    /// instance's count, and process each op it makes under `bindings`, as
-    /// the walk does the ops of the body they join.
-    fn construct_display(
-        &mut self,
-        constant: ParamConstantOp,
-        display: ListDisplay,
-        bindings: &Bindings,
-    ) -> Result<(), MonoError> {
-        self.prime_registers(constant.get_operation());
-        let symbols = Rc::clone(self.shared.generators.symbols());
-        let made = self.rewriting(|ctx, rewriter| {
-            construct_display(ctx, rewriter, constant, display, &symbols)
-        });
-        match made {
-            Ok(ops) => {
-                for op in ops {
-                    self.process(op, bindings)?;
-                }
-            }
-            Err(error) => {
-                let detail = error.disp(self.ctx).to_string();
-                self.refuse(Construct::NotAGeneratorOp, detail);
-            }
-        }
-        Ok(())
     }
 
     /// Run `edit` with a rewriter naming the values it makes from the

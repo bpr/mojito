@@ -17,7 +17,7 @@ builtin.module @main
             hlcf.if (r4_v9) [] []: <(lit.struct <"Bool" []>) -> ()>
             {
               ^block4v1():
-                r5_v10 = kgen.param_constant () [] [value: mojito.param <lit.struct <"StringLiteral" [Val(mojito.string <"big" : kgen.string >)]> | Constant(Struct<"StringLiteral" []>)>]: <() -> (lit.struct <"StringLiteral" [Val(mojito.string <"big" : kgen.string >)]>)> !6;
+                r5_v10 = kgen.param_constant () [] [value: lit.struct <[]> : lit.struct <"StringLiteral" [Val(mojito.string <"big" : kgen.string >)]>]: <() -> (lit.struct <"StringLiteral" [Val(mojito.string <"big" : kgen.string >)]>)> !6;
                 r6_v11 = kgen.call (r5_v10) [] [callee: kgen.func_symbol <"Error", [] : kgen.generator <[], kgen.func <builtin.function <(lit.struct <"StringLiteral" [Val(mojito.string <"big" : kgen.string >)]>) -> (lit.struct <"Error" []>)>, <[Unspelled], <false, false>, <0, Default>>, <[<"a0", PosOrKw, NotVararg, Absent>] {}>>, <[] {}>, []>>, mojito_call: mojito.call <Absent, Absent, []>]: <(lit.struct <"StringLiteral" [Val(mojito.string <"big" : kgen.string >)]>) -> (lit.struct <"Error" []>)> !7;
                 pop.stack_alloc_lifetime_start (r14_v4) [] []: <(kgen.pointer <lit.struct <"Error" []>, Known(0)>) -> ()>;
                 pop.store (r6_v11, r14_v4) [] []: <(lit.struct <"Error" []>, kgen.pointer <lit.struct <"Error" []>, Known(0)>) -> ()>;

@@ -4,6 +4,7 @@
 use super::decl::FunctionForm;
 use super::func::{FnEffects, FnMetadata, PayloadConvention};
 use super::ops::Signature;
+use super::param::aggregate::{StructAttr, VariantAttr};
 use super::param::attrs::{
     CastFromBuiltinAttr, CastToBuiltinAttr, ParamDeclRefAttr, ParamIdenticalAttr,
     ParamIndexRefAttr, ParamListAttr, ParamListConcatAttr, ParamListGetAttr, ParamListSizeAttr,
@@ -18,7 +19,7 @@ use super::param::type_attrs::{
     StructFieldIndexByNameAttr, StructFieldNamesAttr, StructFieldTypeByNameAttr,
     StructFieldTypesAttr, TypeConformsToTraitAttr, TypeParamAttr,
 };
-use super::param::value::{PayloadCell, PayloadMemory, PayloadValue, PayloadValueField};
+use super::param::value::{PayloadCell, PayloadMemory, PayloadValue};
 use super::param::{PayloadBinder, PayloadNode, PayloadOp, PayloadPackPredicate, PayloadSlot};
 use super::pog::{
     ArgDefaultPayload, BodyConstraint, CallableDefaultPayload, ConstraintOwner, ConstraintPayload,
@@ -89,6 +90,8 @@ expressions! {
     0x9d DTypeConstantAttr { dtype },
     0x9e TargetParamAttr { target },
     0x9f DeferredAttr { attr },
+    0xa0 StructAttr { values, ty },
+    0xa1 VariantAttr { value, index, ty },
 }
 
 bytecode! {
@@ -167,14 +170,10 @@ bytecode! {
     enum PayloadPackPredicate { 0 Trivial(lifecycle), 1 Alias(name) }
     enum PayloadSlot { 0 Bound(value), 1 Unbound }
     enum PayloadValue {
-        9 Tuple(elements),
-        13 Struct { name, fields },
-        14 Variant { alternatives, index, payload },
         15 Pointer { memory, offset },
         16 StoreToMem(value),
         17 Type(ty),
         18 Trait(names),
-        24 PopArray { element, elements },
         25 Generator { ty, body },
         26 FuncSymbol { symbol, arguments },
         27 RemovedArg,
@@ -201,7 +200,6 @@ bytecode! {
     struct PogMetadata { name, passing, variadic, default }
     struct BodyConstraint { decl, constraint }
     struct PayloadBinder { owner, slot, name }
-    struct PayloadValueField { name, value }
     struct TargetInfo {
         triple,
         stdlib_plugin,

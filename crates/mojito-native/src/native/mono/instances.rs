@@ -53,7 +53,7 @@ impl Specializer<'_> {
             return read.is_some_and(|read| is_string(ctx, read));
         }
         match argument.value(ctx) {
-            Some(PayloadValue::Struct { .. }) => argument.as_literal(ctx).is_none(),
+            None if argument.is_aggregate(ctx) => argument.as_struct(ctx).is_some(),
             None => argument.is_constant(ctx),
             _ => false,
         }

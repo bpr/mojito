@@ -19,6 +19,7 @@ use std::fmt;
 use pliron::common_traits::Verify;
 use pliron::context::Context;
 use pliron::derive::{CloneAttributeIntoContext, CloneIntoContext, StableHash, pliron_attr};
+use pliron::input_err_noloc;
 use pliron::result::Result;
 use pliron::r#type::TypeHandle;
 
@@ -30,21 +31,98 @@ use super::enums::{
     IntLiteralCmpPred,
 };
 use super::scalar::index_scalar;
-use super::types::{ArrayType, FloatLiteralType, IntLiteralType};
+use super::types::{ArraySizeSlot, ArrayType, FloatLiteralType, IntLiteralType};
 use crate::display::{
     PrinterContext, print_call, print_conversion, print_infix, print_negation, print_reduction,
-    write_parameter,
+    write_constants, write_parameter,
 };
 use crate::kgen::param::ParamKey;
+use crate::kgen::param::aggregate::{AggregateConstant, aggregate_constants, verify_parts};
 use crate::kgen::param::attrs::verify_one_type;
 use crate::kgen::param::binary::{BinaryOperation, binary_operations};
-use crate::kgen::param::domain::{held_vector, is_list, same_kind};
+use crate::kgen::param::domain::{held_vector, is_list, same_kind, spelled};
 use crate::kgen::param::error::ParamError;
+use crate::kgen::param::order::{Term, constants_term, form, ty};
 use crate::kgen::param::param_op::{CALL_PRECEDENCE, OperationPlace};
 use crate::kgen::param::unary::{UnaryOperation, unary_operations, verify_operand, verify_result};
 use crate::kgen::types::{DTypeType, ParamListType, SimdType, StringType};
 use crate::named_types;
 use crate::types::{dyn_cast, isa};
+
+/// `#pop.array`: the constant of a `!pop.array`, by its elements.
+#[pliron_attr(
+    name = "pop.array",
+    format = "`<` vec($values, CharSpace(`,`)) `> : ` $ty"
+)]
+#[derive(
+    Hash, PartialEq, Eq, Debug, Clone, CloneIntoContext, CloneAttributeIntoContext, StableHash,
+)]
+pub struct ArrayAttr {
+    pub values: Vec<ParamKey>,
+    pub ty: TypeHandle,
+}
+
+impl ArrayAttr {
+    /// The array of the constants `values`, each of the type `element`, upstream's
+    /// `ArrayAttr::getWithElementType`.
+    pub fn get(ctx: &Context, values: Vec<ParamKey>, element: TypeHandle) -> ParamKey {
+        let size = ArraySizeSlot::Known(values.len() as u64);
+        let ty = ArrayType::get(ctx, size, element).into();
+        ParamKey::new(ctx, Self { values, ty })
+    }
+
+    /// The type of the elements.
+    pub fn element(&self, ctx: &Context) -> Option<TypeHandle> {
+        dyn_cast::<ArrayType>(ctx, self.ty).map(|held| held.element)
+    }
+}
+
+impl Verify for ArrayAttr {
+    fn verify(&self, ctx: &Context) -> Result<()> {
+        let held = dyn_cast::<ArrayType>(ctx, self.ty).map(|held| (*held).clone());
+        let Some((element, ArraySizeSlot::Known(size))) =
+            held.map(|held| (held.element, held.size))
+        else {
+            return input_err_noloc!(
+                "a `pop.array` constant has type `{}`, not a `!pop.array` of a known size",
+                spelled(ctx, self.ty)
+            );
+        };
+        let size = usize::try_from(size).unwrap_or(usize::MAX);
+        if size != self.values.len() {
+            return input_err_noloc!(
+                "a `pop.array` constant holds {} element(s) where its type has {size}",
+                self.values.len()
+            );
+        }
+        verify_parts(ctx, "pop.array", &self.values, &vec![element; size])
+    }
+}
+
+impl AggregateConstant for ArrayAttr {
+    fn parts(&self) -> Vec<ParamKey> {
+        self.values.clone()
+    }
+
+    fn constant_type(&self) -> TypeHandle {
+        self.ty
+    }
+
+    fn over(&self, values: Vec<ParamKey>, ty: TypeHandle) -> Self {
+        Self { values, ty }
+    }
+
+    fn term(&self, ctx: &Context) -> Term {
+        let element = self.element(ctx).unwrap_or(self.ty);
+        form(23, [ty(element), constants_term(ctx, &self.values)])
+    }
+
+    fn spell(&self, f: &mut fmt::Formatter<'_>, printer: PrinterContext<'_>) -> fmt::Result {
+        write_constants(f, printer, "#pop.array<", &self.values, ">")
+    }
+}
+
+aggregate_constants!(ArrayAttr);
 
 /// `#pop.string_size`: the byte length of a `!kgen.string`, as an `Int`'s
 /// `!kgen.scalar<index>` storage where upstream's is an `index`

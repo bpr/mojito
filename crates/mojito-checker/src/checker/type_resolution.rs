@@ -2696,7 +2696,7 @@ impl Checker<'_> {
             .get(struct_name)
             .ok_or_else(|| TypeError::UnknownType(struct_name.to_string()))?;
         let value = info.associated.get(name).ok_or_else(absent)?;
-        let Some(PayloadValue::Tuple(values)) = value.key().value(self.ctx) else {
+        let Some(values) = value.key().as_sequence(self.ctx) else {
             return Err(absent());
         };
         let params = info.params.generator(self.ctx);
@@ -4837,7 +4837,7 @@ impl Checker<'_> {
         let attribute = bracket_attribute(self.ctx, arg, &self.value_argument(value));
         let unfit = || TypeError::BadSimdWidth(self.printer().source(value).to_string());
         let length = match value.value(self.ctx) {
-            Some(PayloadValue::Struct { .. }) if value.as_literal(self.ctx).is_none() => value,
+            _ if value.as_struct(self.ctx).is_some() => value,
             _ if !value.is_constant(self.ctx) => {
                 if (self.value_type(value)).is_some_and(|ty| ty.is_simd_length(self.ctx)) {
                     value

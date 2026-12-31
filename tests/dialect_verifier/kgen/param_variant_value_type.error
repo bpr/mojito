@@ -1,0 +1,2 @@
+Compilation error: invalid input program.
+element 0 of a `kgen.variant` constant has type `Bool`, not `Int`

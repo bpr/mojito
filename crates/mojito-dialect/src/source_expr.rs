@@ -21,12 +21,13 @@ use crate::kgen::param::constants::{DTypeConstantAttr, DeferredAttr, TargetParam
 use crate::kgen::param::domain::{dtype_value, known, vector};
 use crate::kgen::param::lane::CtLane;
 use crate::kgen::param::simd::SIMDAttr;
-use crate::kgen::param::value::{LiteralValue, PayloadValue, ScalarValue, spelled_constant};
+use crate::kgen::param::value::{LiteralValue, ScalarValue, spelled_constant};
 use crate::kgen::types::NoneType;
 use crate::library_names::LITERAL_VALUE_MEMBER;
 use crate::lit::types::StructType;
 use crate::mojito::IndexType;
 use crate::mojito::integer::IntegerAttr;
+use crate::pop::attrs::ArrayAttr;
 use crate::pop::memory::holds_reference;
 use crate::type_facts::tuple_elements;
 use crate::types::{PayloadTyArg, dyn_cast, isa};
@@ -203,40 +204,37 @@ pub fn value_expr(ctx: &Context, key: ParamKey, span: Span) -> Option<Expr> {
         let target = spelled_constant(ctx, key);
         return Some(attribute(&format!("{target} : !kgen.target")));
     }
-    Some(match key.value(ctx)? {
-        PayloadValue::Tuple(values) => expr(ExprKind::TupleLit(each(values)?)),
-        // An array of any element but `index` is frozen data.
-        PayloadValue::PopArray { element, elements }
-            if isa::<IndexType>(ctx, *element)
-                && elements.iter().all(|value| value.isa::<IntegerAttr>(ctx)) =>
-        {
-            let count = elements.len();
+    if let Some(values) = key.as_sequence(ctx) {
+        return Some(expr(ExprKind::TupleLit(each(values)?)));
+    }
+    // An array of any element but `index` is frozen data.
+    if let Some(array) = key.dyn_cast::<ArrayAttr>(ctx) {
+        let indices = (array.element(ctx)).is_some_and(|element| isa::<IndexType>(ctx, element))
+            && array
+                .values
+                .iter()
+                .all(|value| value.isa::<IntegerAttr>(ctx));
+        let count = array.values.len();
+        return indices.then(|| {
             attribute(&format!(
                 "{} : !pop.array<{count}, index>",
                 spelled_constant(ctx, key)
             ))
-        }
-        PayloadValue::Struct { .. } if let Some(dtype) = dtype_value(ctx, key) => {
-            dtype_expr(dtype, span)
-        }
-        // The fieldwise construction.
-        PayloadValue::Struct { name, fields } => {
-            let fields = fields
-                .iter()
-                .map(|field| held(field.value))
-                .collect::<Option<Vec<_>>>()?;
-            call(name, Vec::new(), fields)
-        }
-        PayloadValue::Pointer { .. }
-        | PayloadValue::PopArray { .. }
-        | PayloadValue::Variant { .. }
-        | PayloadValue::StoreToMem(_)
-        | PayloadValue::Type(_)
-        | PayloadValue::Trait(_)
-        | PayloadValue::Generator { .. }
-        | PayloadValue::FuncSymbol { .. }
-        | PayloadValue::RemovedArg => return None,
-    })
+        });
+    }
+    if let Some(dtype) = dtype_value(ctx, key) {
+        return Some(dtype_expr(dtype, span));
+    }
+    // The fieldwise construction.
+    if let Some(value) = key.as_struct(ctx) {
+        let fields = (value.fields.iter())
+            .map(|field| held(field.value))
+            .collect::<Option<Vec<_>>>()?;
+        return Some(call(&value.symbol(ctx)?, Vec::new(), fields));
+    }
+    // Frozen memory, a type, a trait, a generator, and a function are no
+    // expression of the source.
+    None
 }
 
 /// The member that names `dtype`, `DType.int64`.
@@ -260,10 +258,11 @@ fn member(object: Expr, field: &str) -> Expr {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::kgen::param::aggregate::StructAttr;
     use crate::kgen::param::domain::dtype_constant;
-    use crate::kgen::param::value::PayloadValueField;
+    use crate::kgen::param::value::PayloadValue;
     use crate::lit::application::simd;
-    use crate::samples::held;
+    use crate::samples::{frozen, held};
     use crate::{named_types, registered_context};
 
     const SPAN: Span = (0, 0);
@@ -345,12 +344,10 @@ mod tests {
                 ),
             ),
             (
-                held(
+                ArrayAttr::get(
                     ctx,
-                    PayloadValue::PopArray {
-                        element: IndexType::get(ctx).into(),
-                        elements: [1, 2].map(|value| ParamKey::index(ctx, value)).to_vec(),
-                    },
+                    [1, 2].map(|value| ParamKey::index(ctx, value)).to_vec(),
+                    IndexType::get(ctx).into(),
                 ),
                 member(
                     named("__mlir_attr", SPAN),
@@ -358,15 +355,10 @@ mod tests {
                 ),
             ),
             (
-                held(
+                frozen(
                     ctx,
-                    PayloadValue::Struct {
-                        name: "Point".to_string(),
-                        fields: vec![PayloadValueField {
-                            name: "x".to_string(),
-                            value: ParamKey::string_literal(ctx, "ab"),
-                        }],
-                    },
+                    "Point",
+                    vec![("x", ParamKey::string_literal(ctx, "ab"))],
                 ),
                 Expr::new(
                     ExprKind::Call {
@@ -384,6 +376,6 @@ mod tests {
         let ty = PayloadValue::Type(named_types::int(ctx));
         let ty = held(ctx, ty);
         assert_eq!(spelled(ty), None);
-        assert_eq!(spelled(held(ctx, PayloadValue::Tuple(vec![ty]))), None);
+        assert_eq!(spelled(StructAttr::get(ctx, vec![ty])), None);
     }
 }

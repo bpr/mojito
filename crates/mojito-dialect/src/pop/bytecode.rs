@@ -2,11 +2,11 @@
 //! fields, in the order they are written.
 
 use super::attrs::{
-    CastAttr, DTypeFromUI8Attr, DTypeToUI8Attr, FloatLiteralBinAttr, FloatLiteralCmpAttr,
-    FloatLiteralConvertAttr, FloatLiteralIsaAttr, FloatToIntLiteralAttr, IntLiteralBinAttr,
-    IntLiteralCmpAttr, IntLiteralConvertAttr, IntToFloatLiteralAttr, SIMDNegAttr,
-    SIMDReduceAndAttr, SIMDReduceOrAttr, SIMDSubAttr, StringConcatAttr, StringSizeAttr,
-    VariadicToArrayAttr,
+    ArrayAttr, CastAttr, DTypeFromUI8Attr, DTypeToUI8Attr, FloatLiteralBinAttr,
+    FloatLiteralCmpAttr, FloatLiteralConvertAttr, FloatLiteralIsaAttr, FloatToIntLiteralAttr,
+    IntLiteralBinAttr, IntLiteralCmpAttr, IntLiteralConvertAttr, IntToFloatLiteralAttr,
+    SIMDNegAttr, SIMDReduceAndAttr, SIMDReduceOrAttr, SIMDSubAttr, StringConcatAttr,
+    StringSizeAttr, VariadicToArrayAttr,
 };
 use super::enums::{
     FloatLiteralBinKind, FloatLiteralCmpPred, FloatLiteralSpecialValues, IntLiteralBinKind,
@@ -44,6 +44,7 @@ expressions! {
     0x92 SIMDSubAttr { lhs, rhs },
     0x93 IntLiteralAttr { value },
     0x94 FloatLiteralAttr { value },
+    0x95 ArrayAttr { values, ty },
 }
 
 bytecode! {

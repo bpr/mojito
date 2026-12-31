@@ -88,7 +88,7 @@ pub fn fold_data_to_str(
     string: ParamKey,
     rest: ParamKey,
 ) -> Result<String, ParamError> {
-    let Some(PayloadValue::Tuple(rest)) = rest.value(ctx) else {
+    let Some(rest) = rest.as_sequence(ctx) else {
         return Err(unsupported("'data_to_str' expects a list of string views"));
     };
     let mut bytes = view_bytes(ctx, string)?;
@@ -172,12 +172,12 @@ fn view_bytes(ctx: &Context, view: ParamKey) -> Result<Vec<u8>, ParamError> {
 /// The leaves of a frozen struct value, its nested fields in declaration
 /// order.
 fn flatten_fields(ctx: &Context, value: ParamKey, leaves: &mut Vec<ParamKey>) {
-    match value.value(ctx) {
-        Some(PayloadValue::Struct { fields, .. }) if value.as_literal(ctx).is_none() => {
-            for field in fields {
+    match value.as_struct(ctx) {
+        Some(held) => {
+            for field in &held.fields {
                 flatten_fields(ctx, field.value, leaves);
             }
         }
-        _ => leaves.push(value),
+        None => leaves.push(value),
     }
 }

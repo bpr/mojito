@@ -19,16 +19,16 @@ use super::error::ParamError;
 use super::lane::CtLane;
 use super::scalar::cast_lanes;
 use super::value::{
-    PayloadValue, ScalarValue, nested, nested_key, self_typed, spelled_constant, type_of,
-    typed_constant,
+    PayloadValue, ScalarValue, nested_key, self_typed, spelled_constant, typed_constant,
 };
 use super::{ParamKey, order};
+use crate::kgen::param::aggregate::StructAttr;
 use crate::kgen::types::{
     DTypeType, GeneratorType, NoneType, ParamListType, StructType as LiteralStructType,
 };
 use crate::lit::types::{MetaType, StructType, TraitType};
 use crate::mojito::IndexType;
-use crate::pop::types::ArrayType;
+use crate::pop::attrs::ArrayAttr;
 use crate::types::{PayloadTyArg, dyn_cast, isa};
 
 /// The constant `value` is where the type `ty` is declared, its literals
@@ -38,7 +38,7 @@ pub fn constant_as(ctx: &Context, value: ParamKey, ty: TypeHandle) -> Result<Par
     // `!kgen.simd` its own lanes. A `Bool` converts to its storage below.
     if let Some(list) = dyn_cast::<ParamListType>(ctx, ty)
         && is_function(ctx, list.0)
-        && let Some(PayloadValue::Tuple(values)) = value.value(ctx)
+        && let Some(values) = value.as_sequence(ctx)
         && values
             .iter()
             .all(|value| matches!(value.value(ctx), Some(PayloadValue::FuncSymbol { .. })))
@@ -67,10 +67,8 @@ pub fn constant_as(ctx: &Context, value: ParamKey, ty: TypeHandle) -> Result<Par
     let named = arguments_of(ctx, ty, LangItem::Tuple).is_some()
         || is_string(ctx, ty)
         || is_function(ctx, ty)
-        || matches!(
-            value.value(ctx),
-            Some(PayloadValue::Struct { .. } | PayloadValue::Trait(_))
-        ) && value.as_literal(ctx).is_none();
+        || value.as_struct(ctx).is_some()
+        || matches!(value.value(ctx), Some(PayloadValue::Trait(_)));
     let value = self_typed(ctx, value)?;
     Ok(if named {
         value.retyped(ctx, value_type(ctx, ty))
@@ -158,36 +156,39 @@ pub fn materialized(ctx: &Context, value: ParamKey, ty: TypeHandle) -> Option<Pa
         let holds = isa::<NoneType>(ctx, ty) || is_struct(ctx, ty, LangItem::NoneType);
         return holds.then(|| ParamKey::none(ctx));
     }
+    if let Some(held) = value.as_struct(ctx) {
+        let symbol = held.symbol(ctx)?;
+        return dyn_cast::<StructType>(ctx, ty)
+            .is_some_and(|target| struct_template(&symbol) == struct_template(&target.symbol))
+            .then_some(value);
+    }
+    if value.isa::<ArrayAttr>(ctx) {
+        return order::same_type(ctx, value.ty(ctx), ty).then_some(value);
+    }
+    if let Some(values) = value.as_sequence(ctx) {
+        let types = dyn_cast::<LiteralStructType>(ctx, ty)
+            .map(|held| held.0.clone())
+            .or_else(|| arguments_of(ctx, ty, LangItem::Tuple));
+        let Some(types) = types else {
+            let element = dyn_cast::<ParamListType>(ctx, ty)?.0;
+            return Some(ParamListAttr::constant(
+                ctx,
+                &each(values, element)?,
+                element,
+            ));
+        };
+        return Some(StructAttr::get(ctx, paired(values, &types)?));
+    }
     if value.value(ctx).is_none() && value.is_constant(ctx) {
         return (value.ty(ctx) == value_type(ctx, ty)).then_some(value);
     }
     let holds = match value.value(ctx)? {
-        Value::Struct { name, .. } => dyn_cast::<StructType>(ctx, ty)
-            .is_some_and(|target| struct_template(name) == struct_template(&target.symbol)),
         Value::Trait(_) => {
             dyn_cast::<MetaType>(ctx, ty).is_some_and(|meta| isa::<TraitType>(ctx, meta.0))
         }
         Value::Type(_) => isa::<TraitType>(ctx, ty),
-        held @ Value::PopArray { .. } => {
-            isa::<ArrayType>(ctx, ty)
-                && type_of(ctx, held).is_ok_and(|own| order::same_type(ctx, own, ty))
-        }
         Value::Generator { .. } => isa::<GeneratorType>(ctx, ty) && !is_function(ctx, ty),
         Value::FuncSymbol { .. } => is_function(ctx, ty),
-        Value::Tuple(values) => {
-            let types = dyn_cast::<LiteralStructType>(ctx, ty)
-                .map(|held| held.0.clone())
-                .or_else(|| arguments_of(ctx, ty, LangItem::Tuple));
-            let Some(types) = types else {
-                let element = dyn_cast::<ParamListType>(ctx, ty)?.0;
-                return Some(ParamListAttr::constant(
-                    ctx,
-                    &each(values, element)?,
-                    element,
-                ));
-            };
-            return nested(ctx, Value::Tuple(paired(values, &types)?)).ok();
-        }
         _ => false,
     };
     holds.then(|| nested_key(ctx, value)).flatten()

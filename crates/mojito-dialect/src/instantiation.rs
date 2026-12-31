@@ -39,7 +39,7 @@ use crate::kgen::param::conversion::constant_as;
 use crate::kgen::param::domain::{BoolDomain, LiteralKind, is_function, literal_slot, spelled};
 use crate::kgen::param::error::ParamError;
 use crate::kgen::param::list::{known_types, type_list_like};
-use crate::kgen::param::value::{PayloadValue, self_typed};
+use crate::kgen::param::value::PayloadValue;
 use crate::kgen::param::{ParamKey, PayloadBinder, spelled_param};
 use crate::kgen::parameter_evaluator::{ParameterEvaluator, parameter_references, spread_list};
 use crate::kgen::parameter_replacer::{ParameterReplacer, Replaced, Replacing};
@@ -48,6 +48,7 @@ use crate::kgen::types::{
     self as kgen, GeneratorType, ParamListType, ParamType, ParamTypeBody, PointerType, VariantType,
 };
 use crate::lit::application::application;
+use crate::lit::attrs::LITStructAttr;
 use crate::lit::origin::static_mutability;
 use crate::lit::types::{OriginMutSlot, OriginType, StructType};
 use crate::mojito::param::ParamListIndexOfAttr;
@@ -736,7 +737,8 @@ fn owner_arguments(
             && let PayloadTyArg::Val(key) = argument
             && key.is_constant(ctx)
         {
-            *key = self_typed(ctx, *key).ok()?;
+            let symbol = key.dyn_cast::<LITStructAttr>(ctx)?.symbol(ctx)?;
+            *key = LITStructAttr::named(ctx, &symbol, Vec::new());
         }
     }
     Some(declared)

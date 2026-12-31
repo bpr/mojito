@@ -8,7 +8,7 @@
 //!
 //! Every phase asks each of these here.
 
-use crate::kgen::param::value::nested;
+use crate::lit::attrs::LITStructAttr;
 use std::borrow::Cow;
 use std::collections::HashSet;
 
@@ -22,7 +22,7 @@ use mojito_ast::lang_items::LangItem;
 use super::param::boolean::read_binder;
 use super::param::domain::{is_function, value_type};
 use super::param::list::{known_types, type_list};
-use super::param::value::{PayloadValue, constant, is_symbolic, origin_value};
+use super::param::value::{PayloadValue, is_symbolic, origin_value};
 use super::param::{ParamKey, PayloadBinder};
 use super::parameter_evaluator::{
     ParameterEvaluator, parameter_references, spread_list, type_pack_type,
@@ -930,12 +930,8 @@ impl DeclaredParam<'_> {
     /// any other parameter.
     pub fn pack_value(&self, ctx: &Context) -> Option<ParamKey> {
         self.pack_list(ctx)?;
-        let list = dyn_cast::<StructType>(ctx, self.input)?;
-        let value = PayloadValue::Struct {
-            name: list.symbol.clone(),
-            fields: Vec::new(),
-        };
-        nested(ctx, value).ok()
+        let list = dyn_cast::<StructType>(ctx, self.input)?.symbol.clone();
+        Some(LITStructAttr::named(ctx, &list, Vec::new()))
     }
 
     /// [`Self::pack_value`] as the argument that holds it.
@@ -945,11 +941,7 @@ impl DeclaredParam<'_> {
 
     /// The value a type pack's visible parameter holds, its `TypeList`.
     pub fn visible_pack(&self, ctx: &Context) -> PayloadTyArg {
-        let list = PayloadValue::Struct {
-            name: LangItem::TypeList.linked().to_string(),
-            fields: Vec::new(),
-        };
-        PayloadTyArg::Val(constant(ctx, self.input, list))
+        PayloadTyArg::Val(LITStructAttr::constant(ctx, self.input, Vec::new()))
     }
 
     /// The argument that is the parameter itself ([`Self::is_own`]): a type
@@ -1218,9 +1210,10 @@ pub fn reads(ctx: &Context, argument: &PayloadTyArg, (owner, slot): (&str, u64))
 /// argument's, neither of which is a value.
 pub fn holds_place(ctx: &Context, key: ParamKey) -> bool {
     match key.value(ctx) {
-        None | Some(PayloadValue::Type(_)) => false,
+        Some(PayloadValue::Type(_)) => false,
         Some(PayloadValue::RemovedArg) => true,
-        Some(_) => is_symbolic(ctx, key, false),
+        None if !key.is_constant(ctx) => false,
+        _ => is_symbolic(ctx, key, false),
     }
 }
 

@@ -1,0 +1,2 @@
+Compilation error: invalid input program.
+element 1 of a `kgen.struct` constant has type `Int`, not `Bool`

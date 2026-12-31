@@ -140,9 +140,6 @@ pub(crate) fn print_node(
     node: &PayloadNode,
     key: ParamKey,
 ) -> fmt::Result {
-    if let Some(origin) = key.origin(printer.ctx) {
-        return print_origin(f, printer, origin);
-    }
     match node {
         PayloadNode::Constant(PayloadValue::StoreToMem(referent)) => {
             write!(f, "{}", printer.source(Held(*referent)))
@@ -156,7 +153,7 @@ pub(crate) fn print_node(
 pub(crate) fn print_struct_value(
     f: &mut Formatter<'_>,
     printer: PrinterContext<'_>,
-    (key, held): (ParamKey, &LITStructAttr),
+    (key, held, spelling): (ParamKey, &LITStructAttr, ParamKey),
     parent: u8,
 ) -> fmt::Result {
     let ctx = printer.ctx;
@@ -174,7 +171,7 @@ pub(crate) fn print_struct_value(
     // A scalar created from a storage atom shows as the `__init__` that
     // creates it, `Int(mlir_value=i)` over the `index` its storage casts.
     let created = matches!(
-        held.spelling.application(ctx),
+        spelling.application(ctx),
         Some((SCALAR_FROM_STORAGE_FUNCTION, _))
     );
     let scalar = matches!(
@@ -183,7 +180,7 @@ pub(crate) fn print_struct_value(
     ) || bool_domain(ctx, held.ty) == Some(BoolDomain::Bool);
     match one_field(&held.fields).filter(|_| created && scalar) {
         Some(storage) => write_creation(f, printer, held.ty, storage),
-        None => write_parameter(f, printer, held.spelling, parent),
+        None => write_parameter(f, printer, spelling, parent),
     }
 }
 
@@ -396,6 +393,19 @@ impl Display for PackList<'_> {
     }
 }
 
+/// The constants `parts` between `open` and `close`.
+pub(crate) fn write_constants(
+    f: &mut Formatter<'_>,
+    printer: PrinterContext<'_>,
+    open: &str,
+    parts: &[ParamKey],
+    close: &str,
+) -> fmt::Result {
+    f.write_str(open)?;
+    write_list(f, parts.iter().map(|part| printer.source(Held(*part))))?;
+    f.write_str(close)
+}
+
 pub(crate) fn write_parameters(
     f: &mut Formatter<'_>,
     printer: PrinterContext<'_>,
@@ -440,9 +450,7 @@ pub(crate) fn write_pack_elements(
     pack: ParamKey,
 ) -> fmt::Result {
     let ctx = printer.ctx;
-    let elements = pack
-        .value(ctx)
-        .and_then(|value| value.iteration_elements(ctx));
+    let elements = pack.iteration_elements(ctx);
     match elements {
         Some(elements) => write_list(
             f,
@@ -899,34 +907,24 @@ impl Display for Source<'_, Held> {
             None if key.is_none(ctx) => return f.write_str("None"),
             None => {}
         }
+        // A `Tuple` shows as its elements, as its bare storage does.
+        if let Some(elements) = key.as_sequence(ctx) {
+            return write_constants(f, printer, "(", elements, ")");
+        }
+        if let Some(held) = key.as_struct(ctx) {
+            write!(f, "{}(", held.symbol(ctx).unwrap_or_default())?;
+            write_list(
+                f,
+                (held.fields.iter()).map(|field| printer.source(Held(field.value))),
+            )?;
+            return f.write_str(")");
+        }
         let Some(value) = key.value(ctx) else {
             return write!(f, "{}", printer.source(key));
         };
-        let delimited = |f: &mut Formatter<'_>, open: &str, values: &[ParamKey], close: &str| {
-            f.write_str(open)?;
-            write_list(f, values.iter().map(|value| printer.source(Held(*value))))?;
-            f.write_str(close)
-        };
         match value {
-            PayloadValue::Tuple(values) => delimited(f, "(", values, ")"),
-            PayloadValue::PopArray { elements, .. } => delimited(f, "#pop.array<", elements, ">"),
             PayloadValue::StoreToMem(referent) => {
                 write!(f, "store_to_mem({})", printer.source(Held(*referent)))
-            }
-            PayloadValue::Struct { name, fields } => {
-                write!(f, "{name}(")?;
-                write_list(
-                    f,
-                    fields.iter().map(|field| printer.source(Held(field.value))),
-                )?;
-                f.write_str(")")
-            }
-            PayloadValue::Variant { index, payload, .. } => {
-                write!(f, "variant[{index}]")?;
-                match payload.as_slice() {
-                    [] => Ok(()),
-                    payload => delimited(f, "(", payload, ")"),
-                }
             }
             PayloadValue::Pointer { memory, offset } => {
                 write!(f, "ptr({offset}, ")?;
@@ -1821,7 +1819,7 @@ fn write_operands(
 /// What the struct value `key` is spelled as the negation of
 /// ([`construction_spelling`]).
 fn negated_spelling(ctx: &Context, key: ParamKey) -> Option<ParamKey> {
-    negated(ctx, key.dyn_cast::<LITStructAttr>(ctx)?.spelling)
+    negated(ctx, key.dyn_cast::<LITStructAttr>(ctx)?.spelling?)
 }
 
 /// The exclusive-or of `operands`, of precedence `level`, each negated operand
@@ -2008,16 +2006,15 @@ fn is_implicit_argument(ctx: &Context, key: ParamKey) -> bool {
 
 /// Whether `key` is a known `AddressSpace`.
 fn is_address_space_value(ctx: &Context, key: ParamKey) -> bool {
-    let Some(PayloadValue::Struct { name, fields }) = key.value(ctx) else {
+    let Some(held) = key.as_struct(ctx) else {
         return false;
     };
-    let [field] = fields.as_slice() else {
+    let [field] = held.fields.as_slice() else {
         return false;
     };
     let length = || length_value(ctx, field.value);
     let space = field.value.as_index(ctx).or_else(length);
-    name == LangItem::AddressSpace.linked()
-        && space.is_some_and(|space| u32::try_from(space).is_ok())
+    held.is(ctx, LangItem::AddressSpace) && space.is_some_and(|space| u32::try_from(space).is_ok())
 }
 
 #[cfg(test)]

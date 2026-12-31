@@ -32,27 +32,21 @@ use mojito_dialect::kgen::call::FuncSymbolAttr;
 use mojito_dialect::kgen::constant::{Constant, ConstantAttr};
 use mojito_dialect::kgen::declared_params::DeclaredParams;
 use mojito_dialect::kgen::module::KgenModule;
-use mojito_dialect::kgen::param::PayloadNode;
 use mojito_dialect::kgen::param::domain::declared_struct;
 use mojito_dialect::kgen::param::list::known_types;
 use mojito_dialect::kgen::param::type_attrs::GetWitnessAttr;
 use mojito_dialect::kgen::param::type_value::as_type;
-use mojito_dialect::kgen::param::value::{ScalarValue, nested, spelled_constant};
 use mojito_dialect::kgen::types::VariantType;
 use mojito_dialect::kgen::utils::is_elaborated_parametric;
-use mojito_dialect::library_names::{
-    ARRAY_ELEMENT_PARAM, ARRAY_LENGTH_PARAM, ARRAY_LITERAL_SIZE_PARAM,
-};
 use mojito_dialect::lifecycle_rules::{StructTable, close_over_fields, relocated_types};
-use mojito_dialect::lit::types::StructType;
+use mojito_dialect::lit::attrs::LITStructAttr;
 use mojito_dialect::mojito::param::ParamListIndexOfAttr;
 use mojito_dialect::mojito::slot::peeled;
 use mojito_dialect::pliron::r#type::TypeHandle;
 use mojito_dialect::storage_parts::{
     CopyParts, Destruction, DropParts, destruction, payload_constructors,
 };
-use mojito_dialect::transforms::list_displays::ListDisplay;
-use mojito_symbol::symbol::{is_list_literal_constructor, is_nominal_instance};
+use mojito_symbol::symbol::is_nominal_instance;
 use mojito_symbol::symbol_ref::SymbolRef;
 
 /// The struct instances whose lifecycle `member` an instance runs without
@@ -928,85 +922,6 @@ impl Specializer<'_> {
             .map_err(|message| self.instantiation_failure(template, message))
     }
 
-    /// The display the closed constant `k`, read at the type `ty`, is built
-    /// as at run time; `None` for a constant read as a constant.
-    ///
-    /// A tuple of names read at an `Array`, as `reflect[T].field_names()`
-    /// answers, is the display of the names: a call of the array's
-    /// list-literal initializer, as the checker selects it for a collection
-    /// display. A display constant is the frozen `Array` its lifted
-    /// application built, read as any other constant.
-    ///
-    /// # Errors
-    ///
-    /// Names an array of another length is read at, or that its element type
-    /// does not hold.
-    pub(in crate::native) fn constant_display(
-        &self,
-        ctx: &Context,
-        k: &Constant,
-        ty: TypeHandle,
-    ) -> Result<Option<ListDisplay>, MonoError> {
-        let (Some(value), Some((element, length))) = (k.closed(ctx), array_instance_parts(ctx, ty))
-        else {
-            return Ok(None);
-        };
-        let Some(PayloadValue::Tuple(names)) = value.value(ctx) else {
-            return Ok(None);
-        };
-        let names: Option<Vec<_>> = names.iter().map(|name| name.as_text(ctx)).collect();
-        let Some(names) = names else {
-            return Ok(None);
-        };
-        let array = LangItem::Array.linked();
-        let mut initializer = None;
-        for candidate in self.functions.declared(format!("{array}.__init__")) {
-            let symbol = candidate.name;
-            if mojito_symbol::symbol::lifecycle_constructor(symbol) == Some((array, "__init__"))
-                && let Some(callee) = self.struct_catalog.callee(ctx, symbol)?
-                && let Some(collector) = &callee.operands.collector
-                && is_list_literal_constructor(&callee.argument_names(ctx), true)
-            {
-                initializer = Some((symbol.to_string(), collector.convention));
-                break;
-            }
-        }
-        let display = initializer
-            .filter(|_| {
-                length.as_scalar(ctx).is_some_and(|length| {
-                    matches!(length, ScalarValue::Int(length)
-                        if usize::try_from(length).ok() == Some(names.len()))
-                })
-            })
-            .and_then(|(initializer, convention)| {
-                Some(ListDisplay {
-                    element,
-                    elements: names
-                        .iter()
-                        .map(|name| {
-                            Constant::reading(ctx, ParamKey::string_literal(ctx, *name), element)
-                        })
-                        .collect::<Option<_>>()?,
-                    initializer,
-                    arguments: vec![
-                        (ARRAY_ELEMENT_PARAM, PayloadTyArg::Ty(element)),
-                        (ARRAY_LENGTH_PARAM, PayloadTyArg::Val(length)),
-                        (ARRAY_LITERAL_SIZE_PARAM, PayloadTyArg::Val(length)),
-                    ],
-                    owned: convention == Some(mojito_ast::ast::ArgConvention::Var),
-                })
-            });
-        display.map(Some).ok_or_else(|| MonoError {
-            kind: MonoErrorKind::Unsupported,
-            function: None,
-            construct: format!(
-                "constructing the parameter value `{}` at `{}`",
-                spelled_constant(ctx, value),
-                source(ctx, ty)
-            ),
-        })
-    }
-
     /// What the call of the initializer `witness` in `template`'s instance,
     /// passing `operands` operands, constructs once `bindings` close its
     /// type ([`mojito_dialect::construction::initializer_construction`]), by
@@ -1494,7 +1409,7 @@ fn variant_position(
             .reference()
             .ok()
             .and_then(|binder| pack_elements(ctx, *bindings.types.get(&binder)?)),
-        Some(PayloadNode::Constant(_)) => known_types(ctx, pack, None),
+        None if pack.is_constant(ctx) => known_types(ctx, pack, None),
         _ => None,
     };
     let Some((alternatives, ty)) = alternatives.zip(as_type(ctx, element)) else {
@@ -1539,30 +1454,9 @@ fn bound_function(ctx: &Context, value: ParamKey, bindings: &Bindings) -> Option
 /// parameters are all its state: the erased origin leaves the struct with no
 /// fields, as upstream materializes it. `None` for any other type.
 fn origin_value(ctx: &Context, ty: TypeHandle) -> Option<ParamKey> {
-    let value = declared_struct(ctx, ty)
+    declared_struct(ctx, ty)
         .filter(|applied| is_nominal_instance(&applied.symbol, LangItem::Origin.linked()))
-        .map(|applied| PayloadValue::Struct {
-            name: applied.symbol.clone(),
-            fields: Vec::new(),
-        })?;
-    nested(ctx, value).ok()
-}
-
-/// The element type and the length argument of an `Array` instance, a
-/// mono-named one included.
-fn array_instance_parts(ctx: &Context, ty: TypeHandle) -> Option<(TypeHandle, ParamKey)> {
-    let applied = dyn_cast::<StructType>(ctx, ty)?;
-    if nominal_template(&applied.symbol) != LangItem::Array.linked() {
-        return None;
-    }
-    match applied.args.as_slice() {
-        [PayloadTyArg::Ty(element), PayloadTyArg::Val(length)]
-            if matches!(length.as_scalar(ctx), Some(ScalarValue::Int(_))) =>
-        {
-            Some((*element, *length))
-        }
-        _ => None,
-    }
+        .map(|_| LITStructAttr::constant(ctx, ty, Vec::new()))
 }
 
 /// The failure of an initializer witness call of `witness` an instance

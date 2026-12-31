@@ -4,6 +4,7 @@
 //! A class holds its fields and the type of its value. It is built by its
 //! folding `get`, and its handle is a [`ParamKey`].
 
+use pliron::attribute::verify_attr;
 use std::fmt;
 
 use pliron::builtin::attr_interfaces::TypedAttrInterface;
@@ -41,12 +42,14 @@ use super::value::{PayloadValue, nested};
 use super::{ParamKey, PayloadBinder, PayloadOp, operator, proposition};
 use crate::display::{
     PackList, PrinterContext, print_cast_from_builtin, print_cast_to_builtin, print_conversion,
-    print_operator, print_origin, write_applied, write_parameters,
+    print_operator, print_origin, write_applied, write_constants, write_parameters,
 };
 use crate::kgen::attr_interfaces::{
     ContextuallyEvaluatedAttrInterface, OperationAttr, ParameterAttr, SubElementReplacer,
     replace_type,
 };
+use crate::kgen::param::aggregate::in_struct;
+use crate::kgen::param::order::constants_term;
 use crate::kgen::parameter_evaluation_context::ParameterEvaluationContext;
 use crate::kgen::parameter_replacer::Replaced;
 use crate::kgen::types::{
@@ -758,11 +761,8 @@ impl ParameterAttr for ParamIdenticalAttr {
     }
 }
 
-/// `#kgen.param_list`: a list of the parameters `values`, of which one at
-/// least is no constant.
-///
-/// A list whose elements are all constant is one constant, where upstream has
-/// this class for it too.
+/// `#kgen.param_list`: a list of the parameters `values`, a constant when each
+/// of them is one.
 #[pliron_attr(
     name = "kgen.param_list",
     format = "`<` vec($values, CharSpace(`,`)) `> : ` $ty"
@@ -784,6 +784,9 @@ impl Verify for ParamListAttr {
             );
         };
         for (position, value) in self.values.iter().enumerate() {
+            if value.is_constant(ctx) {
+                verify_attr(&*value.attribute(ctx), ctx)?;
+            }
             let ty = value.ty(ctx);
             if !same_type(ctx, ty, list.0) {
                 return input_err_noloc!(
@@ -811,16 +814,34 @@ impl ParameterAttr for ParamListAttr {
     }
 
     fn retyped(&self, ctx: &Context, ty: TypeHandle) -> ParamKey {
+        if let Some(list) = dyn_cast::<ParamListType>(ctx, ty)
+            && self.is_constant(ctx)
+        {
+            return Self::constant(ctx, &self.values, list.0);
+        }
+        if let Some(held) = in_struct(ctx, self.key(ctx), ty) {
+            return held;
+        }
         let values = self.values.clone();
         ParamKey::new(ctx, Self { values, ty })
     }
 
-    fn operands(&self, _: &Context) -> Vec<ParamKey> {
-        self.values.clone()
+    /// The elements of a list that is no constant: what a constant holds is no
+    /// parameter below it ([`ParamKey::parts`]).
+    fn operands(&self, ctx: &Context) -> Vec<ParamKey> {
+        if self.is_constant(ctx) {
+            Vec::new()
+        } else {
+            self.values.clone()
+        }
+    }
+
+    fn is_constant(&self, ctx: &Context) -> bool {
+        self.values.iter().all(|value| value.is_constant(ctx))
     }
 
     fn is_closed(&self, ctx: &Context) -> bool {
-        self.values.iter().all(|value| is_closed(ctx, *value))
+        self.is_constant(ctx) || self.values.iter().all(|value| is_closed(ctx, *value))
     }
 
     fn replace_sub_elements(
@@ -829,10 +850,21 @@ impl ParameterAttr for ParamListAttr {
         key: ParamKey,
         walk: &mut dyn SubElementReplacer,
     ) -> std::result::Result<ParamKey, ParamError> {
-        let values = replaced_each(&self.values, walk)?;
+        let constant = self.is_constant(ctx);
+        let values = if constant {
+            (self.values.iter())
+                .map(|value| walk.constant(*value))
+                .collect::<std::result::Result<_, _>>()?
+        } else {
+            replaced_each(&self.values, walk)?
+        };
         let ty = walk.declared(self.ty)?;
         if values == self.values && ty == self.ty {
             return Ok(key);
+        }
+        match dyn_cast::<ParamListType>(ctx, ty) {
+            Some(list) if constant => return Ok(Self::constant(ctx, &values, list.0)),
+            _ => {}
         }
         match dyn_cast::<ParamListType>(ctx, ty) {
             Some(list) => Self::get(ctx, values, list.0),
@@ -840,11 +872,14 @@ impl ParameterAttr for ParamListAttr {
         }
     }
 
-    fn rank(&self, _: &Context) -> u8 {
-        21
+    fn rank(&self, ctx: &Context) -> u8 {
+        if self.is_constant(ctx) { 0 } else { 21 }
     }
 
-    fn terms(&self, _: &Context) -> Vec<Term> {
+    fn terms(&self, ctx: &Context) -> Vec<Term> {
+        if self.is_constant(ctx) {
+            return vec![form(6, [constants_term(ctx, &self.values)])];
+        }
         vec![params(&self.values)]
     }
 
@@ -856,6 +891,9 @@ impl ParameterAttr for ParamListAttr {
         _: ParamKey,
         _: u8,
     ) -> fmt::Result {
+        if self.is_constant(printer.ctx) {
+            return write_constants(f, printer, "(", &self.values, ")");
+        }
         f.write_str("(")?;
         write_parameters(f, printer, &self.values)?;
         f.write_str(")")

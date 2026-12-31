@@ -1,2 +1,2 @@
 Compilation error: invalid input program.
-a constant of type `Tuple[Int, Bool]` holds 1 element(s)
+a `kgen.struct` constant holds 1 element(s) where its type has 2

@@ -18,7 +18,7 @@ use mojito_symbol::symbol::{is_stdlib_string_struct, struct_template};
 use super::ParamKey;
 use super::constants::DTypeConstantAttr;
 use super::error::ParamError;
-use super::value::{PayloadValue, PayloadValueField, ScalarValue, constant};
+use super::value::ScalarValue;
 use crate::display::{ParameterType, laneless_simd_message, source};
 use crate::kgen::types::{
     DTypeType, FuncType, GeneratorType, ParamListType, ParamType, ParamTypeBody, SimdDtypeSlot,
@@ -26,6 +26,7 @@ use crate::kgen::types::{
 };
 use crate::kgen::utils::mentions;
 use crate::library_names::{ADDRESS_SPACE_VALUE_FIELD, MLIR_VALUE_FIELD};
+use crate::lit::attrs::{LITStructAttr, PayloadField};
 use crate::lit::types::{MetaType, StructType, TraitType};
 use crate::mojito::IndexType;
 use crate::pop::types::{FloatLiteralType, IntLiteralType};
@@ -484,22 +485,15 @@ pub fn address_space_constant(ctx: &Context, space: u32) -> ParamKey {
 
 /// The `item` struct value whose one field, `field`, is `value`.
 fn struct_of(ctx: &Context, item: LangItem, field: &str, value: ParamKey) -> ParamKey {
-    let name = item.linked().to_string();
-    let ty = StructType::get(ctx, name.clone(), Vec::new()).into();
-    let fields = vec![PayloadValueField {
-        name: field.to_string(),
-        value,
-    }];
-    constant(ctx, ty, PayloadValue::Struct { name, fields })
+    let name = field.to_string();
+    LITStructAttr::named(ctx, item.linked(), vec![PayloadField { name, value }])
 }
 
 /// The value of the one field of a closed `item` struct value.
 fn struct_field(ctx: &Context, value: ParamKey, item: LangItem) -> Option<ParamKey> {
-    match value.value(ctx)? {
-        PayloadValue::Struct { name, fields } if name == item.linked() => match fields.as_slice() {
-            [field] => Some(field.value),
-            _ => None,
-        },
+    let held = value.as_struct(ctx)?;
+    match held.fields.as_slice() {
+        [field] if held.is(ctx, item) => Some(field.value),
         _ => None,
     }
 }

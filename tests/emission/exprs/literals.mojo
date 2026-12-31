@@ -10,7 +10,7 @@ from std.collections.set import Set
 # that, as `SIMD.__init__(IntLiteral)` does.
 # CHECK-LABEL: kgen.generator {{.*}}mojito_symbol: builtin.string "wide_literal"
 # CHECK: [[VALUE:[a-z0-9_]+]] = lit.var_decl () [] [mojito_var: mojito.var <"value"
-# CHECK: [[LITERAL:[a-z0-9_]+]] = kgen.param_constant {{.*}}pop.int_literal <18446744073709551623>)]> | Constant(Struct<"IntLiteral"
+# CHECK: [[LITERAL:[a-z0-9_]+]] = kgen.param_constant {{.*}}lit.struct <[]> : lit.struct <"IntLiteral" [Val(pop.int_literal <18446744073709551623>)]>]
 # CHECK-NEXT: [[STORAGE:[a-z0-9_]+]] = mojito.literal_materialize ([[LITERAL]]) [] []: <{{.*}} -> (kgen.simd <Known(1), Known(int)>)>
 # CHECK-NEXT: [[INT:[a-z0-9_]+]] = kgen.struct_create ([[STORAGE]]) [] []: <{{.*}} -> (lit.struct <"SIMD" [{{.*}}kgen.dtype_constant <int>{{.*}}<1: index>{{.*}}]>)>
 # CHECK-NEXT: lit.ref_store ([[INT]], [[VALUE]])
@@ -56,7 +56,7 @@ def vector_default():
 # CHECK-NOT: [] [callee: kgen.func_symbol <"SIMD.__init__
 # CHECK: [[SEVEN:[a-z0-9_]+]] = kgen.param_constant {{.*}}kgen.simd <7 : {{.*}}kgen.dtype_constant <uint>
 # CHECK-NEXT: lit.ref_store ([[SEVEN]], [[A]])
-# CHECK-NEXT: [[LITERAL:[a-z0-9_]+]] = kgen.param_constant {{.*}}pop.float_literal <5|2>)]> | Constant(Struct<"FloatLiteral"
+# CHECK-NEXT: [[LITERAL:[a-z0-9_]+]] = kgen.param_constant {{.*}}lit.struct <[]> : lit.struct <"FloatLiteral" [Val(pop.float_literal <5|2>)]>]
 # CHECK-NEXT: [[FLOAT:[a-z0-9_]+]] = kgen.call ([[LITERAL]]) [] [callee: kgen.func_symbol <"SIMD.__init__$ov$FloatLiteral"
 # CHECK-NEXT: lit.ref_store ([[FLOAT]], [[B]])
 # CHECK-NEXT: [[ZERO:[a-z0-9_]+]] = kgen.param_constant {{.*}}kgen.simd <0 : {{.*}}kgen.dtype_constant <uint>
@@ -77,7 +77,7 @@ def constructions():
 # CHECK-NOT: [] [callee: kgen.func_symbol <"__module$std$string$String.
 # CHECK: kgen.call ({{.*}}) [] [callee: kgen.func_symbol <"__module$std$string$String.__init__$ov$StringLiteral$V$value$data", [Val(mojito.string <"answer=" : kgen.string >)]
 # CHECK-NOT: [] [callee: kgen.func_symbol <"__module$std$string$String.
-# CHECK: kgen.call ({{.*}}) [] [callee: kgen.func_symbol <"__module$std$format$tstring$__make_tstring", [{{.*}}Val(mojito.param <{{.*}} | Constant(Tuple[mojito.param <kgen.type  | Constant(Type(lit.struct <"__module$std$string$String" []>))>, mojito.param <kgen.type  | Constant(Type(lit.struct <"SIMD" [{{.*}}kgen.dtype_constant <int>
+# CHECK: kgen.call ({{.*}}) [] [callee: kgen.func_symbol <"__module$std$format$tstring$__make_tstring", [{{.*}}Val(kgen.param_list <mojito.param <kgen.type  | Constant(Type(lit.struct <"__module$std$string$String" []>))>, mojito.param <kgen.type  | Constant(Type(lit.struct <"SIMD" [{{.*}}kgen.dtype_constant <int>
 # CHECK-NOT: [] [callee: kgen.func_symbol <"__module$std$string$String.
 def template_string():
     var value: Int = 42
