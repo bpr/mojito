@@ -3253,7 +3253,8 @@ package's checked syntax.
     pin. The other 14 differences are where the note of an error points.
   - The first build of the library's package takes 4.9 s, from 8.4 s, and peaks at
     275 MB, from 363 MB. The package format is 405.
-  - Nothing sets the interior domain of `mojito.loans_establish` any more (R3841).
+  - Nothing set the interior domain of `mojito.loans_establish` any more, so R3841
+    deleted it the same day.
 - Not yet known of W6 to W10, and the entry that asks:
   - how many of the 205 `record_at` calls write to a node whose check has
     ended (W9.9).

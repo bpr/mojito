@@ -502,7 +502,6 @@ impl<'r, R: Replacement> Replacer<'r, R> {
                         ..loan.clone()
                     })
                     .collect(),
-                ..generation.clone()
             };
             return Ok((replaced != *generation).then(|| Box::new(replaced) as _));
         }

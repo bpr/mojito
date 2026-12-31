@@ -7,16 +7,14 @@
 //! ([`positional_access`], [`receiver_access`]); and an access conflicts with
 //! a live reference by [`reborrow_conflict`] and [`access_conflict`]. Places
 //! are slot indices and key paths ([`LoanPlace`]), as the move lattice's are,
-//! with nothing of the IR they are read from beyond [`LoanPlace::of`], and an
-//! interior domain is the steps of its origin. The dialects' check
-//! (`transforms::check_lifetimes`) reads them.
+//! with nothing of the IR they are read from beyond [`LoanPlace::of`]. The
+//! dialects' check (`transforms::check_lifetimes`) reads them.
 //!
 //! Upstream has no persistent-loan check: a live reference keeps its
 //! origin alive inside `CheckLifetimes`, and argument exclusivity is
 //! checked at the call.
 
 use std::collections::{BTreeMap, BTreeSet};
-use std::slice;
 
 use pliron::context::Context;
 use pliron::r#type::TypeHandle;
@@ -29,8 +27,6 @@ use mojito_common::token::SourceSpan;
 
 use crate::call_contract::{CalleeSignature, Input};
 use crate::kgen::param::domain::declared_struct;
-use crate::kgen::param::order::compare_paths;
-use crate::lit::origin::PayloadSeg;
 use crate::lit::types::{OriginMutSlot, RefType};
 use crate::mojito::slot::peeled;
 use crate::move_lattice::{Key, keys_overlap, place_display, place_path};
@@ -216,59 +212,18 @@ impl Lends {
 /// The loan generation(s) a reference-bearing slot may currently contain.
 ///
 /// Each `mojito.loans_establish` marker is a reaching definition: rebinding
-/// replaces the previous generation on that path, while CFG joins retain every
-/// possible incoming generation.
+/// replaces the previous generation, while CFG joins retain every possible
+/// incoming generation.
 #[derive(Clone, Default, PartialEq, Eq, Debug)]
 pub struct LoanGenerationState {
     pub active: BTreeMap<VarId, BTreeSet<u32>>,
 }
 
 impl LoanGenerationState {
-    /// Install the generation `marker` in `reference`, its destination's
-    /// interior domain `dest` when it has one; `domain_of` gives each
-    /// marker's domain.
-    pub fn establish<'d>(
-        &mut self,
-        ctx: &Context,
-        (reference, marker): (VarId, u32),
-        dest: Option<&[PayloadSeg]>,
-        domain_of: impl Fn(u32) -> Option<&'d [PayloadSeg]>,
-    ) {
-        let markers = self.active.entry(reference).or_default();
-        match dest {
-            // A root-domain generation replaces every prior generation:
-            // rebinding the whole value resets its loan picture.
-            None => *markers = BTreeSet::from([marker]),
-            // An interior-domain generation replaces overlapping interior
-            // domains; the root domain and disjoint sibling domains keep
-            // their own generations.
-            Some(domain) => {
-                markers.retain(|existing| {
-                    domain_of(*existing)
-                        .is_none_or(|other| !origin_paths_overlap(ctx, domain, other))
-                });
-                markers.insert(marker);
-            }
-        }
-    }
-
-    /// Release the interior-domain generations of `root` a write of the
-    /// place at `path` covers: the overwrite destroyed the stored aliases.
-    /// A write of the whole slot releases none.
-    pub fn release_covered<'d>(
-        &mut self,
-        root: VarId,
-        path: &[Key],
-        domain_of: impl Fn(u32) -> Option<&'d [PayloadSeg]>,
-    ) {
-        if path.is_empty() {
-            return;
-        }
-        if let Some(markers) = self.active.get_mut(&root) {
-            markers.retain(|existing| {
-                domain_of(*existing).is_none_or(|domain| !path_covers_domain(path, domain))
-            });
-        }
+    /// Install the generation `marker` in `reference`, in place of every
+    /// one it held: rebinding a value resets its loans.
+    pub fn establish(&mut self, reference: VarId, marker: u32) {
+        self.active.insert(reference, BTreeSet::from([marker]));
     }
 
     /// End every generation of `var`: a definition with no following
@@ -291,23 +246,6 @@ pub fn join_loan_generation_states(
             .extend(generations);
     }
     left
-}
-
-/// Two interior paths overlap when one is a prefix of the other.
-pub fn origin_paths_overlap(ctx: &Context, left: &[PayloadSeg], right: &[PayloadSeg]) -> bool {
-    left.iter()
-        .zip(right)
-        .all(|(a, b)| compare_paths(ctx, slice::from_ref(a), slice::from_ref(b)).is_eq())
-}
-
-/// A store's concrete field prefix covers a loan domain when it is a prefix
-/// of the domain path (`t.a = ...` covers `[a]` and everything below it).
-/// Non-field steps stay conservative (no release).
-pub fn path_covers_domain(path: &[Key], domain: &[PayloadSeg]) -> bool {
-    path.len() <= domain.len()
-        && path.iter().zip(domain.iter()).all(|(key, segment)| {
-            matches!((key, segment), (Key::Field(field), PayloadSeg::Field(name)) if field == name)
-        })
 }
 
 /// The loans of every generation `reference` may hold in `state`.

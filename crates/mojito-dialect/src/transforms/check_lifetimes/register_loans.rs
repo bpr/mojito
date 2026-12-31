@@ -242,7 +242,6 @@ impl DropFacts {
             }
         }
         let scan = DropFactsScan {
-            ctx,
             steps: &steps,
             region_results: &region_results,
             loans,
@@ -805,7 +804,6 @@ impl StepReader<'_> {
 
 /// The forward walk [`DropFacts`] records.
 struct DropFactsScan<'a> {
-    ctx: &'a Context,
     steps: &'a HashMap<Ptr<Operation>, OpStep>,
     region_results: &'a HashMap<Ptr<Operation>, Vec<RegionResult>>,
     loans: &'a LoanFacts,
@@ -830,7 +828,7 @@ impl ForwardScan for DropFactsScan<'_> {
         };
         let owners = step.step.owners(&state.generations, self.loan_roots);
         step.step.transfer(&owners, &mut state.registers);
-        self.loans.apply(self.ctx, &mut state.generations, op);
+        self.loans.apply(&mut state.generations, op);
         state.track_exits(self.exits, step.defines, step.step.ended.iter().copied());
     }
 

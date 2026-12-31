@@ -76,12 +76,10 @@ pub struct PayloadLoan {
     pub interior: OptionalPath,
 }
 
-/// `mojito.loans<[loan, …], dest_interior>`: a generation's loans, in
-/// order, and the path of the interior domain of the reference holding
-/// them, if any.
+/// `mojito.loans<[loan, …]>`: a generation's loans, in order.
 #[pliron_attr(
     name = "mojito.loans",
-    format = "`<[` vec($loans, CharSpace(`,`)) `], ` $dest_interior `>`",
+    format = "`<[` vec($loans, CharSpace(`,`)) `]>`",
     verifier = "succ"
 )]
 #[derive(
@@ -89,18 +87,16 @@ pub struct PayloadLoan {
 )]
 pub struct LoansAttr {
     pub loans: Vec<PayloadLoan>,
-    pub dest_interior: OptionalPath,
 }
 
 impl LoansAttr {
     /// How many interior roots the op names: one per loan holding an
-    /// interior, then the reference's own domain's.
+    /// interior.
     pub fn interior_roots(&self) -> usize {
         self.loans
             .iter()
             .filter(|loan| loan.interior.is_some())
             .count()
-            + usize::from(self.dest_interior.is_some())
     }
 }
 
@@ -154,7 +150,7 @@ impl LoansEstablishOp {
         op
     }
 
-    /// The loans and the reference's interior domain.
+    /// The loans the reference holds.
     pub fn loans(&self, ctx: &Context) -> Option<LoansAttr> {
         self.get_operation()
             .deref(ctx)
@@ -164,12 +160,11 @@ impl LoansEstablishOp {
     }
 }
 
-/// LE1 to LE6: the op carries at least one loan, takes the reference, a
+/// LE1 to LE5: the op carries at least one loan, takes the reference, a
 /// place reference per loan, and a root per interior, and the reference
 /// and each root are slots. A loan's interior is below its place's root,
 /// but for a place reached through a reference, and names a generation, a
-/// `Subtree` only last; the reference's own is below the reference, and
-/// names one exactly.
+/// `Subtree` only last.
 impl Verify for LoansEstablishOp {
     fn verify(&self, ctx: &Context) -> Result<()> {
         let Some(loans) = self.loans(ctx) else {
@@ -213,11 +208,7 @@ impl Verify for LoansEstablishOp {
                 "`mojito.loans_establish` lends each place by its reference"
             );
         }
-        let LoanOperands {
-            reference,
-            places,
-            roots,
-        } = LoanOperands::of(ctx, self.get_operation(), count);
+        let LoanOperands { places, roots, .. } = LoanOperands::of(ctx, self.get_operation(), count);
         let mut roots = roots.into_iter();
         for (loan, place) in loans.loans.iter().zip(places) {
             let OptionalPath::Some(path) = &loan.interior else {
@@ -240,20 +231,6 @@ impl Verify for LoansEstablishOp {
                 return verify_err!(
                     self.loc(ctx),
                     "`mojito.loans_establish` lends an interior whose path goes on below a `Subtree`"
-                );
-            }
-        }
-        if let OptionalPath::Some(path) = &loans.dest_interior {
-            if roots.next() != reference {
-                return verify_err!(
-                    self.loc(ctx),
-                    "`mojito.loans_establish` holds its loans at an interior below a slot that is not its reference"
-                );
-            }
-            if path.is_empty() || path.iter().any(is_subtree) {
-                return verify_err!(
-                    self.loc(ctx),
-                    "`mojito.loans_establish` holds its loans at an interior whose path names no one generation"
                 );
             }
         }

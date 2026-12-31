@@ -17,7 +17,7 @@ from std.iter import StopIteration
 # CHECK: [[ADDRESS:[a-z0-9_]+]] = mojito.ref_make ([[X]])
 # CHECK: [[POINTER:[a-z0-9_]+]] = kgen.call ([[ADDRESS]]) [] [callee: kgen.func_symbol <"Pointer.__init__$ov${{.*}}$kw$to"
 # CHECK-NEXT: lit.ref_store ([[POINTER]], [[P]])
-# CHECK-NEXT: {{.*}} = mojito.loans_establish ([[P]], [[X]]) {{.*}}mojito.loans <[<true, {{.*}}, Absent, Absent>], Absent>]
+# CHECK-NEXT: {{.*}} = mojito.loans_establish ([[P]], [[X]]) {{.*}}mojito.loans <[<true, {{.*}}, Absent, Absent>]>]
 # CHECK-NOT: mojito.ref_make ([[X]])
 # CHECK-NOT: lit.ref_load ([[X]])
 # CHECK: [[LOADED:[a-z0-9_]+]] = lit.ref_load ([[P]])
@@ -101,15 +101,15 @@ struct Numbers:
 # CHECK-NOT: mojito.loans_establish ({{.*}}, Absent, Absent>
 # CHECK: [[REFERENCE:[a-z0-9_]+]] = mojito.ref_make ([[NUMS]])
 # CHECK-NEXT: lit.ref_store ([[REFERENCE]], [[SOURCE]])
-# CHECK-NEXT: {{.*}} = mojito.loans_establish ([[SOURCE]], [[NUMS]], [[NUMS]]) {{.*}}mojito.loans <[<false, {{.*}}, Absent, Some[Interior(Known("element"))]>], Absent>]
+# CHECK-NEXT: {{.*}} = mojito.loans_establish ([[SOURCE]], [[NUMS]], [[NUMS]]) {{.*}}mojito.loans <[<false, {{.*}}, Absent, Some[Interior(Known("element"))]>]>]
 # CHECK-NOT: mojito.loans_establish ({{.*}}, Absent, Absent>
 # CHECK: [[RESULT:[a-z0-9_]+]] = kgen.call ({{.*}}) [] [callee: kgen.func_symbol <"Numbers.__iter__"
 # CHECK-NEXT: lit.ref_store ([[RESULT]], [[ITERATOR]])
-# CHECK-NEXT: {{.*}} = mojito.loans_establish ([[ITERATOR]], [[NUMS]], [[NUMS]]) {{.*}}mojito.loans <[<false, {{.*}}, Absent, Some[Interior(Known("element"))]>], Absent>]
+# CHECK-NEXT: {{.*}} = mojito.loans_establish ([[ITERATOR]], [[NUMS]], [[NUMS]]) {{.*}}mojito.loans <[<false, {{.*}}, Absent, Some[Interior(Known("element"))]>]>]
 # CHECK-NOT: mojito.loans_establish ({{.*}}, Absent, Absent>
 # CHECK: hlcf.loop
 # CHECK-NOT: mojito.loans_establish ({{.*}}, Absent, Absent>
-# CHECK: mojito.loans_establish ([[X]], [[NUMS]], [[NUMS]]) {{.*}}mojito.loans <[<false, {{.*}}, Absent, Some[Interior(Known("element"))]>], Absent>]
+# CHECK: mojito.loans_establish ([[X]], [[NUMS]], [[NUMS]]) {{.*}}mojito.loans <[<false, {{.*}}, Absent, Some[Interior(Known("element"))]>]>]
 # CHECK-NOT: mojito.loans_establish ({{.*}}, Absent, Absent>
 def reference_iteration():
     var nums = Numbers()
@@ -124,10 +124,10 @@ def reference_iteration():
 # CHECK: [[ITERATOR:[a-z0-9_]+]] = lit.var_decl () [] [mojito_var: mojito.var <"$compiterobj
 # CHECK: [[REFERENCE:[a-z0-9_]+]] = mojito.ref_make ([[NUMS]])
 # CHECK-NEXT: lit.ref_store ([[REFERENCE]], [[SOURCE]])
-# CHECK-NEXT: {{.*}} = mojito.loans_establish ([[SOURCE]], [[NUMS]], [[NUMS]]) {{.*}}mojito.loans <[<false, {{.*}}, Absent, Some[Interior(Known("element"))]>], Absent>]
+# CHECK-NEXT: {{.*}} = mojito.loans_establish ([[SOURCE]], [[NUMS]], [[NUMS]]) {{.*}}mojito.loans <[<false, {{.*}}, Absent, Some[Interior(Known("element"))]>]>]
 # CHECK: [[RESULT:[a-z0-9_]+]] = kgen.call ({{.*}}) [] [callee: kgen.func_symbol <"Numbers.__iter__"
 # CHECK-NEXT: lit.ref_store ([[RESULT]], [[ITERATOR]])
-# CHECK-NEXT: {{.*}} = mojito.loans_establish ([[ITERATOR]], [[NUMS]], [[NUMS]]) {{.*}}mojito.loans <[<false, {{.*}}, Absent, Some[Interior(Known("element"))]>], Absent>]
+# CHECK-NEXT: {{.*}} = mojito.loans_establish ([[ITERATOR]], [[NUMS]], [[NUMS]]) {{.*}}mojito.loans <[<false, {{.*}}, Absent, Some[Interior(Known("element"))]>]>]
 def reference_comprehension():
     var nums = Numbers()
     var doubled = [x * 2 for x in nums]
@@ -141,10 +141,10 @@ def reference_comprehension():
 # CHECK: [[ITERATOR:[a-z0-9_]+]] = lit.var_decl () [] [mojito_var: mojito.var <"$compiterobj
 # CHECK: [[REFERENCE:[a-z0-9_]+]] = mojito.ref_make ([[VALUES]])
 # CHECK-NEXT: lit.ref_store ([[REFERENCE]], [[SOURCE]])
-# CHECK-NEXT: {{.*}} = mojito.loans_establish ([[SOURCE]], [[VALUES]], [[VALUES]]) {{.*}}mojito.loans <[<false, {{.*}}, Absent, Some[Interior(Known("element"))]>], Absent>]
+# CHECK-NEXT: {{.*}} = mojito.loans_establish ([[SOURCE]], [[VALUES]], [[VALUES]]) {{.*}}mojito.loans <[<false, {{.*}}, Absent, Some[Interior(Known("element"))]>]>]
 # CHECK: [[RESULT:[a-z0-9_]+]] = kgen.call ({{.*}}) [] [callee: kgen.func_symbol <"List.__iter__
 # CHECK-NEXT: lit.ref_store ([[RESULT]], [[ITERATOR]])
-# CHECK-NEXT: {{.*}} = mojito.loans_establish ([[ITERATOR]], [[VALUES]], [[VALUES]]) {{.*}}mojito.loans <[<false, {{.*}}, Absent, Some[Interior(Known("element"))]>], Absent>]
+# CHECK-NEXT: {{.*}} = mojito.loans_establish ([[ITERATOR]], [[VALUES]], [[VALUES]]) {{.*}}mojito.loans <[<false, {{.*}}, Absent, Some[Interior(Known("element"))]>]>]
 def list_comprehension():
     var values: List[Int] = [1, 2, 3]
     var doubled = [x * 2 for x in values]
@@ -160,9 +160,9 @@ def list_comprehension():
 # CHECK: [[ITERATOR:[a-z0-9_]+]] = lit.var_decl () [] [mojito_var: mojito.var <"$iterobj
 # CHECK: [[REFERENCE:[a-z0-9_]+]] = mojito.ref_make ([[VALUES]])
 # CHECK-NEXT: lit.ref_store ([[REFERENCE]], [[SOURCE]])
-# CHECK-NEXT: {{.*}} = mojito.loans_establish ([[SOURCE]], [[VALUES]], [[VALUES]]) {{.*}}mojito.loans <[<false, {{.*}}, Absent, Some[Interior(Known("element"))]>], Absent>]
+# CHECK-NEXT: {{.*}} = mojito.loans_establish ([[SOURCE]], [[VALUES]], [[VALUES]]) {{.*}}mojito.loans <[<false, {{.*}}, Absent, Some[Interior(Known("element"))]>]>]
 # CHECK-NOT: mojito.interiors_invalidate ([[VALUES]]) {{.*}}mojito.invalidate <[],
-# CHECK: {{.*}} = mojito.loans_establish ([[ITERATOR]], [[VALUES]], [[VALUES]]) {{.*}}mojito.loans <[<false, {{.*}}, Absent, Some[Interior(Known("element"))]>], Absent>]
+# CHECK: {{.*}} = mojito.loans_establish ([[ITERATOR]], [[VALUES]], [[VALUES]]) {{.*}}mojito.loans <[<false, {{.*}}, Absent, Some[Interior(Known("element"))]>]>]
 # CHECK-NOT: mojito.interiors_invalidate ([[VALUES]]) {{.*}}mojito.invalidate <[],
 # CHECK: mojito.interiors_invalidate ([[VALUES]]) {{.*}}mojito.invalidate <[Interior(Known("element"))], false>
 # CHECK-NOT: mojito.interiors_invalidate ([[VALUES]]) {{.*}}mojito.invalidate <[],
@@ -186,7 +186,7 @@ def mutated_source():
 # CHECK: lit.ref_store ([[ELEMENT]], [[YIELD:[a-z0-9_]+]])
 # CHECK: [[REFERENCE:[a-z0-9_]+]] = mojito.ref_make ([[YIELD]])
 # CHECK-NEXT: lit.ref_store ([[REFERENCE]], [[VALUE]])
-# CHECK-NEXT: {{.*}} = mojito.loans_establish ([[VALUE]], [[VALUES]], [[VALUES]]) {{.*}}Absent, Some[Interior(Known("element"))]>], Absent>]
+# CHECK-NEXT: {{.*}} = mojito.loans_establish ([[VALUE]], [[VALUES]], [[VALUES]]) {{.*}}Absent, Some[Interior(Known("element"))]>]>]
 def mutable_iteration():
     var values: List[Int] = [1, 2]
     for ref value in values:
@@ -201,9 +201,9 @@ def mutable_iteration():
 # CHECK: [[OUTER:[a-z0-9_]+]] = lit.var_decl () [] [mojito_var: mojito.var <"$iter{{[0-9]+}}", true>]
 # CHECK: [[ROW:[a-z0-9_]+]] = lit.var_decl () [] [mojito_var: mojito.var <"row", true>
 # CHECK: [[INNER:[a-z0-9_]+]] = lit.var_decl () [] [mojito_var: mojito.var <"$iter{{[0-9]+}}", true>]
-# CHECK: mojito.loans_establish ([[OUTER]], [[ROWS]], [[ROWS]]) {{.*}}Absent, Some[Interior(Known("element"))]>], Absent>]
-# CHECK: mojito.loans_establish ([[ROW]], [[ROWS]], [[ROWS]]) {{.*}}Absent, Some[Interior(Known("element"))]>], Absent>]
-# CHECK: mojito.loans_establish ([[INNER]], [[ROW]], [[ROWS]]) {{.*}}Some[Interior(Known("element")), Interior(Known("element"))]>], Absent>]
+# CHECK: mojito.loans_establish ([[OUTER]], [[ROWS]], [[ROWS]]) {{.*}}Absent, Some[Interior(Known("element"))]>]>]
+# CHECK: mojito.loans_establish ([[ROW]], [[ROWS]], [[ROWS]]) {{.*}}Absent, Some[Interior(Known("element"))]>]>]
+# CHECK: mojito.loans_establish ([[INNER]], [[ROW]], [[ROWS]]) {{.*}}Some[Interior(Known("element")), Interior(Known("element"))]>]>]
 def nested_iteration():
     var rows: List[List[Int]] = [[1, 2], [3, 4]]
     for ref row in rows:
@@ -300,7 +300,7 @@ def short_circuit_argument(p: String, n: Int) -> Bool:
 # CHECK: [[XS:[a-z0-9_]+]] = lit.var_decl () [] [mojito_var: mojito.var <"xs"
 # CHECK: [[SP:[a-z0-9_]+]] = lit.var_decl () [] [mojito_var: mojito.var <"sp"
 # CHECK: [[IT:[a-z0-9_]+]] = lit.var_decl () [] [mojito_var: mojito.var <"it"
-# CHECK: mojito.loans_establish ([[IT]], [[XS]]{{.*}}, [[SP]], {{.*}}<false, {{[^<]*}}Some(lit.struct <"Span"{{.*}}Absent, Absent>], Absent>]
+# CHECK: mojito.loans_establish ([[IT]], [[XS]]{{.*}}, [[SP]], {{.*}}<false, {{[^<]*}}Some(lit.struct <"Span"{{.*}}Absent, Absent>]>]
 def stored_iterator():
     var xs: List[Int] = [1, 2, 3]
     var sp = Span(xs)
@@ -324,7 +324,7 @@ def choose(
 # CHECK: [[LEFT:[a-z0-9_]+]] = lit.var_decl () [] [mojito_var: mojito.var <"left"
 # CHECK: [[RIGHT:[a-z0-9_]+]] = lit.var_decl () [] [mojito_var: mojito.var <"right"
 # CHECK: [[SELECTED:[a-z0-9_]+]] = lit.var_decl () [] [mojito_var: mojito.var <"selected", true>
-# CHECK: mojito.loans_establish ([[SELECTED]], [[LEFT]], [[RIGHT]], {{.*}}Some[Interior(Known("element"))]>, <{{.*}}Some[Interior(Known("element"))]>], Absent>]
+# CHECK: mojito.loans_establish ([[SELECTED]], [[LEFT]], [[RIGHT]], {{.*}}Some[Interior(Known("element"))]>, <{{.*}}Some[Interior(Known("element"))]>]>]
 def union_of_interiors():
     var left: List[Int] = [1]
     var right: List[Int] = [2]
@@ -347,7 +347,7 @@ struct Buf:
 # CHECK-LABEL: kgen.generator {{.*}}mojito_symbol: builtin.string "subtree"
 # CHECK: [[B:[a-z0-9_]+]] = lit.var_decl () [] [mojito_var: mojito.var <"b"
 # CHECK: [[P:[a-z0-9_]+]] = lit.var_decl () [] [mojito_var: mojito.var <"p"
-# CHECK: mojito.loans_establish ([[P]], [[B]], [[B]]) {{.*}}Absent, Some[Subtree]>], Absent>]
+# CHECK: mojito.loans_establish ([[P]], [[B]], [[B]]) {{.*}}Absent, Some[Subtree]>]>]
 def subtree():
     var b = Buf(3)
     var p = b.view()

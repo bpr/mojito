@@ -347,10 +347,7 @@ impl Emitter<'_> {
                 interior,
             });
         }
-        let attr = LoansAttr {
-            loans: payloads,
-            dest_interior: OptionalPath::Absent,
-        };
+        let attr = LoansAttr { loans: payloads };
         let ty = AstType::none(ctx).0;
         let reference = self.slot(reference)?;
         let op = LoansEstablishOp::new(ctx, reference, places, roots, attr, ty);

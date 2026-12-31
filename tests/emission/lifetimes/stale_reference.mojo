@@ -16,7 +16,7 @@ def peek(p: Pointer[List[Int], _]) -> Int:
 # CHECK-LABEL: kgen.generator {{.*}}mojito_symbol: builtin.string "stale_reference"
 # CHECK: [[VALUES:[a-z0-9_]+]] = lit.var_decl () [] [mojito_var: mojito.var <"values"
 # CHECK: [[FIRST:[a-z0-9_]+]] = lit.var_decl () [] [mojito_var: mojito.var <"first"
-# CHECK: mojito.loans_establish ([[FIRST]], [[VALUES]], [[VALUES]]) {{.*}}mojito.loans <[<true, {{.*}}, Absent, Some[Interior(Known("element"))]>], Absent>]
+# CHECK: mojito.loans_establish ([[FIRST]], [[VALUES]], [[VALUES]]) {{.*}}mojito.loans <[<true, {{.*}}, Absent, Some[Interior(Known("element"))]>]>]
 # CHECK-NOT: mojito.interiors_invalidate ([[VALUES]])
 # CHECK: [[LIST:[a-z0-9_]+]] = mojito.ref_make ([[VALUES]])
 # CHECK: {{.*}} = kgen.call ([[LIST]], {{.*}}) [] [callee: kgen.func_symbol <"List.append"

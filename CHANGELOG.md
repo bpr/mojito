@@ -14,6 +14,12 @@ to evolve under the `0.x` compatibility rules.
   (R3287). No behavior changes yet. The three slices R751 asked for are R3593
   to R3595.
 
+- `mojito.loans_establish` no longer names an interior of its own slot (R3841). Only
+  the deleted replay of a callee's effects set one, and upstream has no such domain:
+  what a value borrows is what its type names. No program's behavior changes. The
+  artifact format is 25.0 and the package format 406, so an older artifact must be
+  written again.
+
 - A call reads its loans off types alone (R3589, R3588), as at the pin. The effects
   inferred from a callee's body, which each call replayed, are gone, and so are the
   rounds that inferred them: a body is checked once (R3590). Programs change as at

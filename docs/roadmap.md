@@ -1567,25 +1567,6 @@ check until they are gone.
   (R3589, whose findings are in the pivot plan).
 - A program whose verdict changes must change toward the pin's.
 
-- [ ] **R3841 An op can hold its loans at an interior of a slot, and nothing
-  builds one**
-
-  `mojito.loans_establish` names an interior domain of its own slot
-  (`LoansAttr::dest_interior`), which only the replay of a callee's effects set
-  (R3589). Upstream has no such domain: a value's loans are what its type names.
-  - Delete the field, its rule in the op's verifier, and `interior_roots`' share
-    of it (`mojito/loan.rs`). `Emitter::establish_loans_from` always leaves it
-    absent.
-  - Delete its half of `check-lifetimes`: `Transfer::Establish`'s `dest`, the
-    domains that `release_covered` and `establish` compare, and the case of an
-    interior release (`check_lifetimes/loans.rs`).
-  - The attribute's text loses its last part in about 70 files of
-    `tests/dialect_passes/`, `tests/dialect_verifier/`, and `tests/emission/`,
-    which one replacement rewrites. The artifact and package formats change.
-  - Found while landing R3589 (2026-12-30).
-  - Depends on nothing.
-  - Model: Opus, Not Planned.
-
 - [ ] **R3591 A pass over the checked program settles how each reference
   result is read**
 

@@ -1,9 +1,7 @@
 # Loans of a field and of a list's element, whose interior generation the
-# loan names, and the invalidations a write ends them by. `loans.mlir` has
-# one edit by hand: the element's loans are held at an interior of their
-# reference, as a loop's are. The `loans_establish_*` and
-# `interiors_invalidate_*` error cases are that module with one operand or
-# attribute edited.
+# loan names, and the invalidations a write ends them by. The
+# `loans_establish_*` and `interiors_invalidate_*` error cases are that
+# module with one operand or attribute edited.
 
 
 struct Reg(TrivialRegisterPassable):

@@ -40,7 +40,6 @@ use crate::kgen::call::{CallIndirectOp, CallOp, CallOpInterface, CallOperands, C
 use crate::kgen::pog::OptionalNumber;
 use crate::kgen::utils::function;
 use crate::lit::ops::TryOp;
-use crate::lit::origin::PayloadSeg;
 use crate::lit::ownership::{MarkDestroyedOp, MarkInitializedOp, OwnershipUseOp};
 use crate::lit::var::{Access, LoadConsumeOp, RefLoadOp, RefStoreOp};
 use crate::loan_lattice::{
@@ -52,7 +51,6 @@ use crate::mojito::call::{CallMethodOp, name_of, spread_position};
 use crate::mojito::lifecycle::DestroyOp;
 use crate::mojito::loan::{LoanOperands, LoansEstablishOp, OptionalPath};
 use crate::mojito::slot::{RefMakeOp, StorageGetOp, carried_place, referent};
-use crate::move_lattice::Key;
 use crate::rewriter::operands;
 use crate::transforms::callees::deinit_receiver;
 
@@ -70,9 +68,6 @@ pub(super) struct LoanFacts {
     generations: BTreeMap<u32, Vec<Loan>>,
     /// The slots those generations are installed in.
     references: HashSet<VarId>,
-    /// The interior domain of every generation's reference, by its
-    /// marker's register.
-    dests: BTreeMap<u32, Option<Vec<PayloadSeg>>>,
     ops: HashMap<Ptr<Operation>, OpLoans>,
     /// The slots binding a mutable reference.
     mutable: HashSet<VarId>,
@@ -109,16 +104,8 @@ struct Establish {
 
 /// What an op does to the generations reaching it.
 enum Transfer {
-    /// The generation `marker` replaces those of `reference` its domain
-    /// `dest` overlaps.
-    Establish {
-        reference: VarId,
-        marker: u32,
-        dest: Option<Vec<PayloadSeg>>,
-    },
-    /// A write of the place at a path below a slot releases the interior
-    /// generations it covers.
-    Release(VarId, Vec<Key>),
+    /// The generation `marker` replaces those of `reference`.
+    Establish { reference: VarId, marker: u32 },
     /// A slot's value is replaced or consumed: its generations end.
     End(VarId),
 }
@@ -142,7 +129,6 @@ impl LoanFacts {
             outside: HashSet::new(),
             generations: BTreeMap::new(),
             references: HashSet::new(),
-            dests: BTreeMap::new(),
             ops: HashMap::new(),
             mutable: HashSet::new(),
         };
@@ -159,12 +145,12 @@ impl LoanFacts {
                 facts.outside.insert(op);
             }
             let op_loans = read.op(op)?;
-            if let Some(Transfer::Establish { marker, dest, .. }) = &op_loans.transfer {
-                facts.dests.insert(*marker, dest.clone());
-                if outside && let Some(establish) = &op_loans.establish {
-                    facts.references.insert(establish.reference);
-                    facts.generations.insert(*marker, establish.loans.clone());
-                }
+            if outside
+                && let Some(Transfer::Establish { marker, .. }) = &op_loans.transfer
+                && let Some(establish) = &op_loans.establish
+            {
+                facts.references.insert(establish.reference);
+                facts.generations.insert(*marker, establish.loans.clone());
             }
             facts.ops.insert(op, op_loans);
         }
@@ -175,19 +161,12 @@ impl LoanFacts {
 impl LoanFacts {
     /// Apply what `op` does to the generations reaching it, inside a `lit.try`
     /// or not.
-    pub(super) fn apply(&self, ctx: &Context, state: &mut LoanGenerationState, op: Ptr<Operation>) {
+    pub(super) fn apply(&self, state: &mut LoanGenerationState, op: Ptr<Operation>) {
         let Some(transfer) = self.ops.get(&op).and_then(|op| op.transfer.as_ref()) else {
             return;
         };
-        let dests = &self.dests;
-        let domain_of = |marker: u32| dests.get(&marker).and_then(|dest| dest.as_deref());
         match transfer {
-            Transfer::Establish {
-                reference,
-                marker,
-                dest,
-            } => state.establish(ctx, (*reference, *marker), dest.as_deref(), domain_of),
-            Transfer::Release(root, path) => state.release_covered(*root, path, domain_of),
+            Transfer::Establish { reference, marker } => state.establish(*reference, *marker),
             Transfer::End(var) => state.end(*var),
         }
     }
@@ -269,7 +248,7 @@ pub(super) fn check_loans(
         }
         Ok(())
     };
-    let scan = LoanScan { ctx, facts };
+    let scan = LoanScan { facts };
     walk_forward(
         ctx,
         &scan,
@@ -310,7 +289,6 @@ impl BackwardScan for ReferenceLiveness<'_> {
 /// The loan generations reaching each op, which no op inside a `lit.try`
 /// changes.
 struct LoanScan<'a> {
-    ctx: &'a Context,
     facts: &'a LoanFacts,
 }
 
@@ -327,7 +305,7 @@ impl ForwardScan for LoanScan<'_> {
 
     fn transfer(&self, state: &mut LoanGenerationState, op: Ptr<Operation>) {
         if self.facts.outside.contains(&op) {
-            self.facts.apply(self.ctx, state, op);
+            self.facts.apply(state, op);
         }
     }
 }
@@ -401,7 +379,6 @@ impl OpReader<'_> {
                 [Access::Place(attr)] => {
                     let place = self.body.place(reference, through(attr))?;
                     loans.uses.extend(place_uses(&place));
-                    loans.transfer = Some(Transfer::Release(place.root, place.path.clone()));
                     loans
                         .accesses
                         .push((place, LoanAccess::Write, body.span(value)?));
@@ -488,15 +465,10 @@ impl OpReader<'_> {
                 setup: loan.setup,
             });
         }
-        let dest = match &attr.dest_interior {
-            OptionalPath::Some(path) => Some(path.clone()),
-            OptionalPath::Absent => None,
-        };
         loans.defines = Some(reference);
         loans.transfer = Some(Transfer::Establish {
             reference,
             marker: value_register(ctx, marker)?,
-            dest,
         });
         loans.establish = Some(Establish {
             reference,
