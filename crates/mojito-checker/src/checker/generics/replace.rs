@@ -60,11 +60,6 @@ impl SolvedTypes {
         self.0.entry(id).or_insert(ty);
     }
 
-    /// Bind each parameter `other` binds as it does.
-    pub fn extend(&mut self, other: Self) {
-        self.0.extend(other.0);
-    }
-
     /// Keep the bindings of the parameters `keep` holds of.
     pub fn retain(&mut self, keep: impl Fn(&ParamId) -> bool) {
         self.0.retain(|id, _| keep(id));

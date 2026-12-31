@@ -304,7 +304,7 @@ impl Emitter<'_> {
 
     /// The `mojito.loans_establish` of `loans` on slot `reference`, each
     /// loan's place reached after its steps, its marker at `site` and
-    /// originating in the first loan's root ([`Self::establish_loans_into`]).
+    /// originating in the first loan's root ([`Self::establish_loans_from`]).
     pub fn establish_loans(
         &mut self,
         ctx: &mut Context,
@@ -316,21 +316,18 @@ impl Emitter<'_> {
             return Ok(());
         };
         let origin = first.place.root;
-        self.establish_loans_into(ctx, reference, loans, (site, origin), None)
+        self.establish_loans_from(ctx, reference, loans, (site, origin))
     }
 
-    /// The `mojito.loans_establish` of `loans` on slot `reference`, into
-    /// its interior domain `dest_interior` when given, as the import builds
-    /// it: each loan's place reached after its steps, each interior loan's
-    /// root slot and then the domain's root slot as its root operands, and
-    /// its marker at `site`, originating in slot `origin`.
-    pub fn establish_loans_into(
+    /// The `mojito.loans_establish` of `loans` on slot `reference`: each
+    /// loan's place reached after its steps, each interior loan's root slot as
+    /// a root operand, and its marker at `site`, originating in slot `origin`.
+    pub fn establish_loans_from(
         &mut self,
         ctx: &mut Context,
         reference: VarId,
         loans: &[PlaceLoan],
         (site, origin): (&SourceSpan, VarId),
-        dest_interior: Option<&InteriorOrigin>,
     ) -> Result<(), EmitError> {
         let marker = self.fresh(site, Some(origin));
         let (mut places, mut roots, mut steps, mut payloads) =
@@ -352,7 +349,7 @@ impl Emitter<'_> {
         }
         let attr = LoansAttr {
             loans: payloads,
-            dest_interior: self.interior_operand(dest_interior, &mut roots)?,
+            dest_interior: OptionalPath::Absent,
         };
         let ty = AstType::none(ctx).0;
         let reference = self.slot(reference)?;
@@ -376,7 +373,7 @@ impl Emitter<'_> {
         };
         let origin = first.place.root;
         let site = SourceSpan::new(None, DUMMY_SPAN);
-        self.establish_loans_into(ctx, reference, &loans, (&site, origin), None)?;
+        self.establish_loans_from(ctx, reference, &loans, (&site, origin))?;
         self.aggregate_loans.insert(reference, loans);
         Ok(())
     }

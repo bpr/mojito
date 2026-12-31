@@ -1,74 +1,10 @@
-//! The effects and ownership rules of a resolved method call: replayed
-//! callee effects, receiver conventions, argument checks, and the reference
-//! result.
+//! The effects and ownership rules of a resolved method call: receiver
+//! conventions, argument checks, and the reference result.
 
 #[allow(clippy::wildcard_imports, reason = "page of one split module")]
 use super::*;
 
 impl Checker<'_> {
-    /// Replay the callee's loan-transfer effects against the actuals, and
-    /// resolve any higher-order call-through residues against the concrete
-    /// callables this call supplies.
-    pub(super) fn replay_callee_effects(
-        &self,
-        site: MethodCallSite<'_>,
-        resolved: &MethodCallResolution,
-        selected_target: Option<&str>,
-    ) -> Result<(), TypeError> {
-        let MethodCallSite {
-            span,
-            object,
-            method,
-            call,
-            obj_ty,
-        } = site;
-        let MethodCallArguments {
-            param_args, args, ..
-        } = call;
-        // The method's own binders, at the types this call solved for them.
-        let bindings = resolved
-            .instantiation
-            .as_deref()
-            .map_or_default(|arguments| {
-                let params = resolved.param_decls.generator(self.ctx);
-                let params = DeclaredParams::new(self.ctx, &params).argument_view();
-                SolvedTypes::of_instance(self.ctx, &params, arguments)
-            });
-        if let Some(applied) = obj_ty.non_pointer_struct(self.ctx) {
-            let method_key = format!("{}.{method}", applied.symbol);
-            let effect_key = selected_target.unwrap_or(&method_key);
-            self.apply_transfer_effects(effect_key, Some(object), args, span, &bindings)?;
-            self.apply_call_through_effects(
-                effect_key,
-                Some(&resolved.param_decls.generator(self.ctx)),
-                Some(object),
-                param_args,
-                args,
-                span,
-            )?;
-        } else if obj_ty.is_type_parameter(self.ctx) || obj_ty.is_conditional(self.ctx) {
-            let bounds = self.refined_bound(obj_ty).unwrap_or_default();
-            // Abstract trait dispatch has no concrete body: replay the union
-            // of effects over every conforming implementation of the method
-            // — the whole-program dispatch set. The method-name pre-filter is
-            // syntactic (round-stable), and one observation per conformer
-            // key keeps the two-phase pass exact even for conformers whose
-            // effects commit in a later round.
-            for key in self.dispatch_conformers(&bounds, method) {
-                self.apply_transfer_effects(&key, Some(object), args, span, &bindings)?;
-                self.apply_call_through_effects(
-                    &key,
-                    Some(&resolved.param_decls.generator(self.ctx)),
-                    Some(object),
-                    param_args,
-                    args,
-                    span,
-                )?;
-            }
-        }
-        Ok(())
-    }
-
     /// A `mut self` method mutates its receiver, so the receiver must be a
     /// writable place (the mutation is written back to it): a variable, a
     /// field/index chain, or `self` in a `mut self` method.

@@ -545,7 +545,7 @@ pub(in crate::checker) fn infer_bare_references(
     Ok(())
 }
 
-/// How a view result and a transfer effect name `argument`, as mutable as
+/// How a view result names `argument`, as mutable as
 /// `mutability`, of the callable that declares them: the implicit origin at its
 /// [`slot_index`], whether or not the signature gives the argument an implicit
 /// origin of its own.

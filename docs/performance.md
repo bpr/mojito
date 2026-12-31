@@ -224,9 +224,10 @@ reference machine: 2.3 s to 1.5 s release and 15 s to 7.9 s debug; the six
 full body passes become one full pass (0.31 s release) and three carried
 ones (about 0.09 s each, `check_program.bodies` under `--timings`), with
 6 bodies re-inferred in the second transfer pass and 100–250 in each later
-round (new clones, rewritten calls, and served requests). What a carried
-pass still costs is the copy itself and the per-site syntax hash
-(`docs/roadmap.md` R148).
+round (new clones, rewritten calls, and served requests).
+
+Superseded (2026-12-30): no effect is inferred from a body, so each body is
+checked once and nothing is carried (R3589, R3590).
 
 ### 3. Comptime elaboration rebuilds invariant indexes each round
 
@@ -703,9 +704,8 @@ total
     discovery.round[N].elaborate
     discovery.round[N].check
       syntax_rekey
-      transfer.round[M].declarations
-      transfer.round[M].bodies
-      transfer.round[M].reference_validation
+      check_program
+      reference_reads
       explicit_destroy
     hir.lower
     mir.lower
@@ -733,7 +733,7 @@ cheap counters beside the spans:
 
 - source modules and bytes read, parse tokens, linked declarations, AST nodes,
   and expressions;
-- specialization discovery rounds, inner transfer-effect rounds, requests
+- specialization discovery rounds, requests
   found/new/conflicted by kind, and generated declarations;
 - structs, traits, functions, checked bodies, overload candidates considered,
   conformance queries and cache hits, and type substitutions;

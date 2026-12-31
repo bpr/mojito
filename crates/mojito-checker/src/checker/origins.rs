@@ -19,7 +19,6 @@ mod result_alias;
 mod sig;
 mod solve;
 mod subst;
-mod transfer;
 
 pub(in crate::checker) use accesses::{AccessSignature, bind_access_contract};
 pub(in crate::checker) use actuals::mentions_origin_param;

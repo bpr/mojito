@@ -276,7 +276,7 @@ impl<'a> Emitter<'a> {
             receiver: None,
         };
         let ty = reference.handle(ctx);
-        self.call_op(ctx, target, vec![receiver], (dest, ty), (None, None))
+        self.call_op(ctx, target, vec![receiver], (dest, ty), None)
     }
 
     /// The value of `element` its leaf owns: taken out of the tuple rooted

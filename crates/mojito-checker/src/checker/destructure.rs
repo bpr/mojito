@@ -122,7 +122,7 @@ impl Checker<'_> {
         };
         let mut leaves = Vec::new();
         let mut plan =
-            self.destructure_elements(items, vt, source.as_ref(), consumed, value, &mut leaves)?;
+            self.destructure_elements(items, vt, source.as_ref(), consumed, &mut leaves)?;
         if let Some(owner) = temporary {
             for element in &mut plan {
                 element.temporary = Some(owner);
@@ -522,15 +522,13 @@ impl Checker<'_> {
     /// element and each declared leaf's binding appended to `leaves` in the
     /// target's pre-order. `consumed` when the tuple is owned and `items`
     /// bind no reference, so each element is taken out of it rather than
-    /// copied. `value` is the expression the tuple came from, for the
-    /// outward-store check.
+    /// copied.
     fn destructure_elements(
         &mut self,
         items: &[DestructureTarget],
         vt: AstType,
         source: Option<&RefType>,
         consumed: bool,
-        value: &Expr,
         leaves: &mut Vec<DeclaredLeaf>,
     ) -> Result<Vec<CheckedTupleUnpackElement>, TypeError> {
         let Some(elems) = vt.tuple_elements(self.ctx) else {
@@ -553,15 +551,7 @@ impl Checker<'_> {
         for (element, elem) in plan.iter_mut().zip(&elems) {
             element.consumed = consumed && !elem.isa::<RefType>(self.ctx);
         }
-        for (index, (item, (element, elem))) in
-            items.iter().zip(plan.iter_mut().zip(&elems)).enumerate()
-        {
-            // The element's own expression, for the outward-store twin: the
-            // display's item when the value spells one, else the value.
-            let element_value = match &value.kind {
-                ExprKind::TupleLit(values) if values.len() == items.len() => &values[index],
-                _ => value,
-            };
+        for (item, (element, elem)) in items.iter().zip(plan.iter_mut().zip(&elems)) {
             match &item.kind {
                 // `_` discards its element (no binding, no read).
                 DestructureTargetKind::Discard => {}
@@ -578,14 +568,8 @@ impl Checker<'_> {
                     let held = element.ty;
                     let source =
                         temporary_source(self.ctx, self.owner_place(owner), element.ty, false);
-                    element.elements = self.destructure_elements(
-                        inner,
-                        held,
-                        Some(&source),
-                        false,
-                        element_value,
-                        leaves,
-                    )?;
+                    element.elements =
+                        self.destructure_elements(inner, held, Some(&source), false, leaves)?;
                     for inner in &mut element.elements {
                         inner.temporary = Some(owner);
                     }
@@ -596,7 +580,6 @@ impl Checker<'_> {
                         element.ty,
                         element.reference.as_ref(),
                         element.consumed,
-                        element_value,
                         leaves,
                     )?;
                 }
@@ -629,7 +612,7 @@ impl Checker<'_> {
                     leaves.push(self.declared_leaf(name));
                 }
                 DestructureTargetKind::Place(place) => {
-                    self.destructure_into_place(place, element, *elem, element_value)?;
+                    self.destructure_into_place(place, element, *elem)?;
                 }
                 DestructureTargetKind::Sequence(_) => {
                     return Err(TypeError::Unsupported(
@@ -682,7 +665,6 @@ impl Checker<'_> {
         place: &Expr,
         element: &CheckedTupleUnpackElement,
         elem: AstType,
-        element_value: &Expr,
     ) -> Result<(), TypeError> {
         if let ExprKind::Identifier(name) = &place.kind {
             return self.destructure_into_name(place, name, element, elem);
@@ -710,12 +692,7 @@ impl Checker<'_> {
                 context: "unpacking into a place".to_string(),
             });
         }
-        // Store-outward twin for unpack-into-place. A loan-carrying element
-        // cannot currently reach here (an rvalue unpack demands implicitly
-        // copyable elements and place targets type-match exactly), so this is
-        // defensive coverage that keeps the boundary closed if those
-        // restrictions loosen.
-        self.check_outward_store(place, element_value, elem, None)
+        Ok(())
     }
 
     /// Write element `elem` through the setter of the nominal subscript

@@ -111,9 +111,9 @@ bytecode are:
 
 1. **`waist-w8`** — Bodies are final when checking ends:
    - Deletes `crates/mojito-checker/src/explicit_destroy.rs` (**1.6k lines**,
-     folded into `check-lifetimes`), multi-round checking, body-inferred callee
-     loan/effect replay, post-check reference-result settlement, and
-     spliced-syntax retention.
+     folded into `check-lifetimes`), post-check reference-result settlement,
+     and spliced-syntax retention. Multi-round checking and the body-inferred
+     callee loan/effect replay are gone (R3589, R3590).
 2. **`waist-w7d`** — Compile-time constants become attribute classes:
    - Structurally cleaner, but expect it to be **roughly line-neutral or
      slightly additive** (+1k–3k lines) until `pliron-build` generates attribute
@@ -225,8 +225,8 @@ without colliding with W10:
      folding and comparison logic that duplicates what `mojito-dialect::kgen`
      now owns (landed in W6–W7).
   3. **Shrink `checker/origins/` (~8.4k across 5+ files):** After `waist-w7c`
-     (typed origin attribute classes) and `waist-w8` (signature-driven loans, no
-     body-inferred effect replay), remove residual origin bookkeeping that
+     (typed origin attribute classes) and R3589 (no body-inferred effect
+     replay), remove residual origin bookkeeping that
      predated typed origin attributes.
   4. **Unify parallel call/member/subscript/operator paths:** Across ~3,800
      incremental roadmap fixes, `call_inference.rs` (4.0k), `indexing.rs`

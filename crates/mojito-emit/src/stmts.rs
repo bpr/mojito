@@ -719,7 +719,11 @@ impl Emitter<'_> {
                 call,
                 error,
                 element_ty,
-            } => self.call_next(ctx, (*iter, *raw, element_ty.0), call, error.0),
+                iterable,
+            } => {
+                let location = self.location_of(*iterable);
+                self.call_next(ctx, (*iter, *raw, element_ty.0), call, error.0, &location)
+            }
             HirInstr::BindIteration {
                 raw,
                 dest,
@@ -1078,12 +1082,11 @@ impl Emitter<'_> {
                 self.define(ctx, op, &[]);
                 if let Some(loans) = self.aggregate_loans.get(&slot).cloned() {
                     let origin = loans[0].place.root;
-                    self.establish_loans_into(
+                    self.establish_loans_from(
                         ctx,
                         reference,
                         &reference_binding_loans(&loans),
                         (&location, origin),
-                        None,
                     )?;
                     self.aggregate_loans.insert(reference, loans);
                 }
@@ -1207,12 +1210,11 @@ impl Emitter<'_> {
             loans.push(loan(place, None));
         }
         self.aliases.insert(reference, loans[0].clone());
-        self.establish_loans_into(
+        self.establish_loans_from(
             ctx,
             reference,
             &reference_binding_loans(&loans),
             (&location, root),
-            None,
         )?;
         self.aggregate_loans.insert(reference, loans);
         Ok(())
@@ -1554,14 +1556,12 @@ impl Emitter<'_> {
         let runtime_aliases = self.runtime_aliases.clone();
         let aliases = self.aliases.clone();
         let aggregate_loans = self.aggregate_loans.clone();
-        let transfer_domain_loans = self.transfer_domain_loans.clone();
         let anchors_allowed = std::mem::replace(&mut self.anchors_allowed, false);
         let built = self.in_region(ctx, region, |this, ctx| this.region(ctx, part));
         self.anchors_allowed = anchors_allowed;
         self.runtime_aliases = runtime_aliases;
         self.aliases = aliases;
         self.aggregate_loans = aggregate_loans;
-        self.transfer_domain_loans = transfer_domain_loans;
         built
     }
 

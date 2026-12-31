@@ -3,8 +3,7 @@
 //! Each struct and callable's resolved signature, which the ops' signatures
 //! are built from, a backend consumes, and a package records once per
 //! declaration, with the parts one is made of: a struct's conformances and
-//! its explicit-destruction obligation, a parameter's constant default, and a
-//! callable's loan-transfer effects.
+//! its explicit-destruction obligation, and a parameter's constant default.
 //!
 //! What a declaration says of its names, conventions, markers, and rows needs
 //! no context ([`FunctionDeclaration`], [`StructDeclaration`],

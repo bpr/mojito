@@ -938,11 +938,9 @@ fn program_overloads_ask_the_own_sets_then_the_owning_package_declaration() {
 }
 
 #[test]
-fn a_package_record_keys_its_constant_and_function_indexes_by_its_directory() {
-    // A record's constant is its declaration's own, and an effect summary
-    // names its function by its index in the record, so a build refuses a
-    // constant of another declaration and a summary of no function of its
-    // record.
+fn a_package_record_holds_its_own_constant_and_its_functions_by_name() {
+    // A record's constant is its declaration's own, so a build refuses a
+    // constant of another declaration, and its functions are sorted by name.
     use mojito::dialect::package_declarations::{
         DeclarationRecords, DeclaringModules, PackageDeclarations, PackagedModule,
     };
@@ -985,20 +983,12 @@ fn a_package_record_keys_its_constant_and_function_indexes_by_its_directory() {
         records.place_constant("N", one).is_err(),
         "a second constant"
     );
-    assert!(records.function_index("N").is_err());
-    assert!(records.function_index("pick").is_err());
-    let indexed: Vec<_> = (names.iter())
-        .map(|name| records.function_index(name).expect("of its record"))
-        .collect();
-    assert_eq!(
-        indexed,
-        [("pick".to_string(), 1), ("pick".to_string(), 0)],
-        "a record's functions are sorted by name"
-    );
     let package =
         PackageDeclarations::of_records(&ctx, || Ok(records)).expect("the records encode");
     let lowered = package.lowered_owning(&names[0]).expect("a record");
     assert_eq!(lowered.function_index(&names[0]), Some(1));
+    assert_eq!(lowered.function_index(&names[1]), Some(0));
+    assert_eq!(lowered.function_index("pick"), None);
     let constant = package.lowered_owning("N").expect("a record");
     assert_eq!(
         constant.constant("N"),

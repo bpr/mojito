@@ -23,7 +23,6 @@ masked_node! {
             binding_ty,
             effects,
             comprehension_bindings,
-            call_transfers,
         }
     }
 }
@@ -275,7 +274,7 @@ use masked_node;
 
 #[cfg(test)]
 mod tests {
-    use super::super::{CheckedCallTransfer, CheckedOp, CheckedTransferDest};
+    use super::super::CheckedOp;
     use super::*;
     use crate::ast_type::AstType;
     use mojito_common::owner::OwnerId;
@@ -298,7 +297,6 @@ mod tests {
             binding: None,
             effects: EffectFacts::default(),
             comprehension_bindings: Vec::new(),
-            call_transfers: Vec::new(),
         }
     }
 
@@ -364,16 +362,10 @@ mod tests {
                 diverges: false,
                 invalidations: Vec::new(),
             },
-            call_transfers: vec![CheckedCallTransfer {
-                dest: CheckedTransferDest::Receiver,
-                dest_path: Vec::new(),
-                sources: Vec::new(),
-                mutable: true,
-            }],
             ..node(ctx)
         };
         let bytes = assert_round_trips(ctx, &node);
-        assert!(bytes[0] & 0x80 != 0, "a two-byte mask");
+        assert!(bytes[0] & 0x80 == 0, "a one-byte mask");
     }
 
     #[test]

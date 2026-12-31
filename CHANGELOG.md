@@ -14,14 +14,24 @@ to evolve under the `0.x` compatibility rules.
   (R3287). No behavior changes yet. The three slices R751 asked for are R3593
   to R3595.
 
-- A call will read its loans off types alone, as upstream does, and the effects
-  inferred from a callee's body will go (R3588). No behavior changes yet. The
-  count of the inferred effects and the pin's answer to each shape are in
-  `docs/pliron-backend-pivot-plan.md`. Four loan entries already ran as at the pin
-  and are closed (R87, R122, R125, R126). Two differences from the pin are filed: a
-  callable bound over the caller's origin parameter refuses a matching closure
-  (R3839), and `.copy()` of a pointer a list subscript names fails in the emitter
-  (R3840).
+- A call reads its loans off types alone (R3589, R3588), as at the pin. The effects
+  inferred from a callee's body, which each call replayed, are gone, and so are the
+  rounds that inferred them: a body is checked once (R3590). Programs change as at
+  the pin:
+  - a generic method may move its `var` parameter into a local collection, or into a
+    sibling call's `mut` argument (R49, R167);
+  - a copy of a list element appended to another list holds no loan on the first list
+    (R3420), nor does a copy taken in a loop over a span;
+  - growing a list inside a loop over a span or a slice of it, or a string inside a loop
+    over its codepoint slices, is refused with "use of invalidated interior
+    reference", reported at the iterable, where only a program that appended the loop
+    variable was.
+  The first build of the library's package takes 4.9 s, from 8.4 s, and peaks at
+  275 MB, from 363 MB. The package format is 405. The environment variable
+  `MOJITO_BODY_FACT_REUSE` is gone. Two differences from the pin found with it stay
+  filed: a callable bound over the caller's origin parameter refuses a matching
+  closure (R3839), and `.copy()` of a pointer a list subscript names fails in the
+  emitter (R3840).
 
 - An origin is an attribute of the class upstream has for its kind (R3790), where
   every origin was a variant of one payload. An origin parameter is

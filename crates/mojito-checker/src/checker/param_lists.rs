@@ -244,16 +244,6 @@ pub(super) fn declares_type_pack(ctx: &Context, params: &TableParams, name: &str
         .is_some_and(|param| param.is_visible_type_pack(ctx) || param.is_type_pack())
 }
 
-/// The name of each value parameter of `params` a body calls: one declared of a
-/// callable type, or a pack of them, without its `*`.
-pub(super) fn callable_names<C: FromIterator<String>>(ctx: &Context, params: &TableParams) -> C {
-    let params = params.generator(ctx);
-    (DeclaredParams::new(ctx, &params).params().iter())
-        .filter(|param| param.is_value() && param.is_callable(ctx))
-        .map(spelled)
-        .collect()
-}
-
 /// The first parameter of `params` a bare reference to the declaration leaves
 /// unbound ([`DeclaredParams::first_unbound`]), with the type it declares, as
 /// the pin's note on a parametric function used as a runtime value names it

@@ -46,10 +46,6 @@ pub(super) struct MethodBody<'a> {
     pub(super) receiver: BodyReceiver,
     /// Whether the body initializes its `out self` receiver.
     pub(super) initializing: bool,
-    /// The callable identity its transfer effects are committed under.
-    pub(super) effect_key: String,
-    /// The method's own compile-time parameters.
-    pub(super) declared: &'a TableParams,
     /// The signature's `ref` types, when it returns one.
     pub(super) ref_return: Option<super::CallReferences>,
     /// The return annotation a `return` re-resolves
@@ -2049,11 +2045,9 @@ impl Checker<'_> {
         }
     }
 
-    /// The callable identity the `overload_index`-th registered overload of
-    /// method `declaration.method_name` commits its transfer effects under:
-    /// its symbol, since same-name overloads may differ in loan behavior and
-    /// a bare method key would merge them by declaration order.
-    pub(super) fn method_effect_key(
+    /// The symbol of the `overload_index`-th registered overload of method
+    /// `declaration.method_name`.
+    pub(super) fn declared_method_symbol(
         &self,
         declaration: &str,
         method_name: &str,
@@ -2100,19 +2094,15 @@ impl Checker<'_> {
                     m.name
                 ))
             })?;
-        // Transfer summaries belong to the same callable identity as
-        // dispatch. Same-name overloads may have different loan behavior,
-        // so a bare method key would merge unrelated effects according to
-        // declaration order.
-        let effect_key =
-            self.method_effect_key(declaration, lifecycle_method_name(m), overload_index)?;
+        let symbol =
+            self.declared_method_symbol(declaration, lifecycle_method_name(m), overload_index)?;
         let default_solves = self.check_member(
             self_ty,
             m,
             (module, declaration, method_index),
             &owner,
             &signature,
-            effect_key,
+            symbol,
         )?;
         let default_solves = m
             .params
@@ -2137,8 +2127,8 @@ impl Checker<'_> {
 
     /// Check member `m`, the `method_index`-th of declaration `declaration`
     /// (a struct, or the trait whose default it is), its own binders owned
-    /// by `owner`, under its compiled `availability`, its body committing
-    /// its transfer effects under `effect_key`. Per declared parameter, the
+    /// by `owner`, under its compiled `availability`, its body lifting under
+    /// `symbol`. Per declared parameter, the
     /// result holds the type its default solves its own binders to, which
     /// its [`AnnotationSite::MethodParamDefault`] site records.
     pub(super) fn check_member(
@@ -2148,7 +2138,7 @@ impl Checker<'_> {
         (module, declaration, method_index): (Option<&String>, &str, usize),
         owner: &str,
         signature: &MethodSig,
-        effect_key: String,
+        symbol: String,
     ) -> Result<Vec<Option<AstType>>, TypeError> {
         // The body reads every value binder the method declares, an
         // origin's `mut=` binder included.
@@ -2197,8 +2187,7 @@ impl Checker<'_> {
                     .flatten();
                 self.record_declaration_verdict(site, verdict);
             }
-            let default_solves =
-                self.check_method_inner(self_ty, m, owner, signature, effect_key)?;
+            let default_solves = self.check_method_inner(self_ty, m, owner, signature, symbol)?;
             for (param, solved) in default_solves.iter().enumerate() {
                 if let Some(solved) = solved {
                     self.declaration_types.borrow_mut().insert(
@@ -2229,7 +2218,7 @@ impl Checker<'_> {
         m: &Method,
         owner: &str,
         signature: &MethodSig,
-        effect_key: String,
+        symbol: String,
     ) -> Result<Vec<Option<AstType>>, TypeError> {
         check_operator_method(&m.name, m.has_self, &m.params)?;
         self.check_decorators(
@@ -2369,51 +2358,23 @@ impl Checker<'_> {
         self.push_scope();
         let raised = self.declared_error(m.raises, m.raises_type.as_ref())?;
         self.raising_context.push(raised);
-        // A method body is a carry site (`body_carry`): keyed by its first
-        // statement, which the final re-key made unique, and named as the
-        // template mechanism names it (`Owner.method`, overloads alike).
-        let site = m
-            .body
-            .first()
-            .filter(|_| self.carries_bodies())
-            .map(|first| {
-                let display = self.method_site.as_ref().map_or_else(
-                    || effect_key.clone(),
-                    |(_, owner)| format!("{owner}.{}", m.name),
-                );
-                (first.source_span(), display)
-            });
-        let carried = match &site {
-            Some((key, display)) => self.carry_body(key, display)?,
-            None => false,
+        let enclosing = self.lifting_owner.replace(symbol.clone());
+        // A trait member's body is nested in its trait's `_Self`, as
+        // a struct method's is in its struct's binders.
+        let trait_self = self
+            .method_site
+            .as_ref()
+            .filter(|(_, declaration)| self.traits.contains_key(declaration));
+        let mut binders = match trait_self {
+            Some((_, declaration)) => self.trait_self_params(declaration).list(self.ctx),
+            None => ParamList::new(self.ctx),
         };
-        let result = if carried {
-            Ok(())
-        } else {
-            let start = site.as_ref().map(|(key, _)| self.enter_body_site(key));
-            let enclosing = self.lifting_owner.replace(effect_key.clone());
-            // A trait member's body is nested in its trait's `_Self`, as
-            // a struct method's is in its struct's binders.
-            let trait_self = self
-                .method_site
-                .as_ref()
-                .filter(|(_, declaration)| self.traits.contains_key(declaration));
-            let mut binders = match trait_self {
-                Some((_, declaration)) => self.trait_self_params(declaration).list(self.ctx),
-                None => ParamList::new(self.ctx),
-            };
-            binders.extend(&self.self_params.generator(self.ctx));
-            binders.extend(&declared.generator(self.ctx));
-            self.enter_nested_scope(Some(effect_key.clone()), Some(binders), &m.body);
-            let checked =
-                self.bind_and_check_method(self_ty, m, owner, ret_ty, signature, effect_key);
-            self.leave_nested_scope();
-            self.lifting_owner = enclosing;
-            if let (Some((key, display)), Some(start)) = (site, start) {
-                self.leave_body_site(key, &display, &start);
-            }
-            checked
-        };
+        binders.extend(&self.self_params.generator(self.ctx));
+        binders.extend(&declared.generator(self.ctx));
+        self.enter_nested_scope(Some(symbol), Some(binders), &m.body);
+        let result = self.bind_and_check_method(self_ty, m, owner, ret_ty, signature);
+        self.leave_nested_scope();
+        self.lifting_owner = enclosing;
         self.raising_context.pop();
         self.pop_scope();
         result.map(|()| default_solves)
@@ -2426,7 +2387,6 @@ impl Checker<'_> {
         owner: &str,
         ret_ty: AstType,
         signature: &MethodSig,
-        effect_key: String,
     ) -> Result<(), TypeError> {
         // Compile-time callable/scalar value parameters occupy named runtime
         // slots in a method body, just as they do in a generic free function.
@@ -2530,8 +2490,6 @@ impl Checker<'_> {
                     lifecycle_method_name(m),
                     "__init__" | "__copyinit__" | "__moveinit__"
                 ),
-            effect_key,
-            declared: &declared,
             ref_return: (signature.returns_reference).then(|| signature.references(self.ctx)),
             return_annotation: Self::body_return_annotation(
                 m.ret.as_ref(),
@@ -2600,17 +2558,13 @@ impl Checker<'_> {
         Ok(())
     }
 
-    /// Check a method's body over its bound receiver and parameters, in the
-    /// transfer frame its effect key names, and commit the effects it
-    /// records.
+    /// Check a method's body over its bound receiver and parameters.
     pub(super) fn check_method_body(&mut self, method: MethodBody<'_>) -> Result<(), TypeError> {
         let MethodBody {
             name,
             params,
             receiver,
             initializing,
-            effect_key,
-            declared,
             ref_return,
             return_annotation,
             generic,
@@ -2648,30 +2602,9 @@ impl Checker<'_> {
         );
         self.aggregate_escape_contexts
             .push((self.scopes.len().saturating_sub(1), allowed));
-        self.transfer_frames.borrow_mut().push(TransferFrame {
-            callable: effect_key,
-            param_owners: owners.clone(),
-            param_borrowed: regular()
-                .map(|param| {
-                    matches!(
-                        param.convention,
-                        Some(
-                            mojito_ast::ast::ArgConvention::Mut
-                                | mojito_ast::ast::ArgConvention::Ref
-                        )
-                    )
-                })
-                .collect(),
-            self_owner,
-            value_callables: DeclaredParams::new(self.ctx, &declared.generator(self.ctx))
-                .arguments_params()
-                .filter(|param| param.takes_function(self.ctx))
-                .map(|param| param.keyword().to_string())
-                .collect(),
-            effects: Vec::new(),
-            recorded: Vec::new(),
-            latent_escapes: false,
-            call_throughs: Vec::new(),
+        self.body_arguments.push(BodyArguments {
+            params: owners.clone(),
+            receiver: self_owner,
         });
         self.raise_observation_frames
             .borrow_mut()
@@ -2705,29 +2638,7 @@ impl Checker<'_> {
         self.return_annotations.pop();
         self.return_ref_contracts.pop();
         self.raise_observation_frames.borrow_mut().pop();
-        if let Some(frame) = self.transfer_frames.borrow_mut().pop() {
-            self.top_level_callables
-                .borrow_mut()
-                .insert(frame.callable.clone());
-            if !frame.effects.is_empty() {
-                // A bundled seed is never inferred from the body, so what
-                // the body records joins it.
-                let mut effects = seeded_transfer_effects(self.ctx)
-                    .remove(&frame.callable)
-                    .unwrap_or_default();
-                for effect in frame.effects {
-                    add_effect(self.ctx, &mut effects, effect);
-                }
-                self.transfer_effects
-                    .borrow_mut()
-                    .insert(frame.callable.clone(), effects);
-            }
-            if !frame.call_throughs.is_empty() {
-                self.call_through_effects
-                    .borrow_mut()
-                    .insert(frame.callable, frame.call_throughs);
-            }
-        }
+        self.body_arguments.pop();
         self.aggregate_escape_contexts.pop();
         self.self_mutable = saved;
         self.self_initializing = saved_initializing;

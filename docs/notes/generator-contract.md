@@ -35,13 +35,12 @@ The argument, per property:
   what a `drop.var` or a copying `var.use` *runs* at the concrete type. It
   never moves one. A parameter is treated as the most demanding type its
   bounds allow, so a concrete type can only need less.
-- **Effects.** A callable's raise contract, transfer summary, and
-  call-through residue are part of its checked signature. An instance's
-  effects are the generator's, minus sources that vanish because a
-  substituted type carries no loan. They never grow.
+- **Effects.** A callable's raise contract is part of its checked signature.
+  An instance's effects are the generator's. They never grow. What a body does
+  with a loan is no effect: a loan is read off a type (R3589).
 
 **"Check once"** means one semantic checking process per declaration, not one
-traversal. Effect summaries and loop dataflow still iterate inside it.
+traversal. Loop dataflow still iterates inside it.
 
 **Binding once.** A call inside a generic body is bound when the body is
 checked. `pick(x)` with `x: T` selects `pick[T]` for every instance
@@ -68,7 +67,6 @@ vocabulary.
 | Compile-time arguments of a call | The call's instantiated arguments, a forwarded binder a `ParamType` among them; a `MirParamArg` slot only for a value argument over the caller's binders or a callable; and the spelled receiver type of a static call (`MirInstr::Call::receiver`) | Yes |
 | Lifecycle requirements | `var.use` modes, `CopyValue`, `DropVar`, `DropPlace`, `ConsumeVar`, `ConsumePlace` over a symbolic type | Yes |
 | Origin and loan facts of a body | `EstablishLoans`, `arg_places`, `capture_accesses`, `MethodCall.reference_result` | Yes. `InvalidateInteriors` serves the lifetime check alone and ends at `lower-lit`, before a body becomes a generator |
-| Transfer and call-through summaries | `checker::effects::{TransferEffect, CallThroughEffect}` (`mojito-checker`), keyed by lowered symbol | **No.** Checker tables only |
 | Provenance | Source and module ids on every MIR location (`AGENTS.md` invariant 7) | Yes. Instantiation provenance is the instance symbol only |
 
 Two vocabularies describe a predicate, and both stay, each for its own
@@ -112,17 +110,17 @@ Classes:
 | 6 | Built-in `len` | B → M | `Sized` supplies it. The call is a witness request on the operand's type. |
 | 7 | Closed method calls | D; X; P | Selection is D. Retargeting to the clone member, and the rule that an overloaded family declares closed parameters so two rankings agree, are X: there is one ranking. A callee's `where` clause is P (§Availability). |
 | 8 | Struct applications | X | The elaborator discovers a struct instance from the substituted types it meets (`discover_structs`), not from a recorded list. |
-| 9 | Effect summaries stay empty | M | Summaries belong to the callee's signature. A generator's callee is another generator or a concrete function, and neither has a per-clone summary that can grow. |
+| 9 | Effect summaries stay empty | — | None is inferred from a body (R3589). |
 | 10 | `Movable` at a `^` transfer | D | The pin rejects the transfer on the declaration unless the bound proves `Movable`, and so does Mojito (`Checker::bounds_prove_movable`). Nothing is owed. |
 | 11 | Deletability | D + M | Whether a binding is deletable or linear is decided from the bounds, and the pin reports an abandoned value on the declaration. The destructor a `DropVar` runs is resolved from the substituted type. A type built over a parameter (`List[T]`) answers from its own conformance, which is a witness lookup. |
 | 12 | Plain-data arguments | X | This is a limit of derivation, not a language rule: a template records no effect for a store of a symbolic value, so derivation refuses an instance that would have one. It is replaced by 14's rule. |
 | 13 | Reference calls | D; M; X | The reference's origin and mutability are D. Whether a by-value read of the result copies is M, read from the referent's substituted type. Retargeting is X. |
-| 14 | Replayed transfers | M | The summary is the generator's. An instance keeps a source while the substituted type of its root may carry a loan and drops it otherwise (`loan_free`). The escape verdict is monotone in the sources, so it is D. A latent effect — an outward store of a symbolic value — is part of the summary, published where the substituted type carries a loan. |
+| 14 | Replayed transfers | — | None is replayed: the type of the destination names what it borrows (R3589, §Carried sources). |
 | 15 | Operators | B → M | `binary { resolved: absent }` over a parameter type: the elaborator selects the dunder from the substituted operand type. The result type is the one the requirement declares, so "the result must still be the type the template kept" is D. The operand copy a consuming dunder makes is 3. The conversion of an operand is 20. |
 | 16 | Bound dispatches | B → M; X | `MethodCall.resolved` names `__trait_dispatch.<requirement>`, and the elaborator takes the witness from the concrete type's conformance (`traits.rs:requirement_witnesses`). It is never ranked. The witness-shape restrictions and per-call clone naming are X. A witness's availability is P. |
 | 17 | Bound builtins | B → M | `hasher.update(x)`, `writer.write(x)`, `print`: type-directed calls resolved on the substituted type. `Hashable` and `Writable` come from the bound. A pack element is proved by the pack's bound. |
 | 18 | Constructions | D; X; P | The member is selected on the declaration. Taking the instance's `__init__` clone is X. The member's `where` clause is P. |
-| 19 | Call-through residues | M | A residue names a parameter slot and signature places, no type. It is the generator's, unchanged. The contract of a call through a callable parameter is the parameter's own. |
+| 19 | Call-through residues | — | None is recorded (R3589). The contract of a call through a callable parameter is the parameter's own. |
 | 20 | Implicit conversions | D | The pin selects the `@implicit` constructor on the declaration: with `Int` and `Self.T` overloads, `Wrapper[Self.T] = self.item` picks the `Self.T` one in every instance. The generator records the selected constructor as an ordinary call, so a method its template serves agrees. No generic struct's method clones per instance any longer, so every one agrees (§Pin verdicts). |
 | 21 | Iteration protocols | B → M; D | The loop's `__iter__` and `__next__` `MethodCall`s name the chain. The elaborator resolves each step on the concrete type, as it resolves any method call. A split iterator slot's type comes from the check (`IterationProtocol::iterator_ty`, symbolic in a template), which the elaborator substitutes like any slot type. The checks on a linear element are D. |
 | 22 | Truthiness conditions | B → M | `Boolable` supplies it. The mark is a conversion call on the condition, resolved on the substituted type. A condition that becomes `Bool` needs no call. |
@@ -147,9 +145,8 @@ Read by class:
   resolved: absent }`, `call { func: Int }`, `iter.init { prepare: […] }`,
   and `literal.materialize` over `param { owner, slot }` types
   (`mojito emit-mir`).
-- **Two summaries are not in MIR**: transfers (14) and call-throughs (19).
-  They live in checker tables. That is sufficient while the checker runs in
-  every compilation. A package (§Package metadata) must serialize them.
+- **No loan summary is needed**: rows 14 and 19 were summaries of what a body
+  stores and calls, and a loan is read off a type instead (R3589).
 
 ### How `TemplateObligation` maps
 
@@ -162,9 +159,9 @@ Read by class:
 | `Movable` | 10 | Deleted once the declaration demands the bound |
 | `Deletability` | 11 | Deleted: proved on the declaration, resolved by the drop |
 | `ReferenceResultReads` | 13 | Deleted: the read resolves on the referent type |
-| `ReplayedTransfers` | 14 | Becomes the summary's substitution rule |
+| `ReplayedTransfers` | 14 | Deleted: a loan is read off a type (R3589) |
 | `ConstructorSelection` | 18 | Deleted: selected on the declaration |
-| `CallThroughResidue` | 19 | Deleted: the summary is unchanged |
+| `CallThroughResidue` | 19 | Deleted: a loan is read off a type (R3589) |
 | `ImplicitConversions` | 20 | Deleted once the declaration binds the conversion |
 | `PrintableArguments` | 17 | Deleted: the bound supplies `Writable` |
 
@@ -287,7 +284,6 @@ the list in view.
 | Struct layout inputs: fields over binders | `MirStructDeclaration.fields` |
 | A struct's conformances, with their conditions | `MirStructDeclaration.declared`, and its lifecycle rows in `MirStructDeclaration.conformances`; any other conformance is decided from them when a clause asks it |
 | Trait declarations: requirements and defaults | Names and parents (`MirDeclarations.traits`, a package's in its trait's record). An importer reads requirements and defaults from the library's source |
-| Transfer and call-through summaries | The package interface (`checked::interface::PackageInterface`), per module-level callable |
 | Instantiation-time predicates of a body (`rebind`, lane constraints) | In the MIR body, which is all the elaborator reads of it (`value.rebind`, discharged per instance by `mono/rebind.rs`) |
 | Export set: every template, reached or not | Every function of every module the package compiled, with the modules' stamped paths and top-level names |
 | Dependency identities of imported packages | None: the library imports no package |
@@ -325,36 +321,13 @@ the package list, so neither is reshaped later.
 
 ## Carried sources
 
-A template's store of a value of a parameter type names no loan: the loans
-are the instance's. Its transfer summary therefore carries the stored type.
-
-- **The effect.** `TransferEffect.src` is `TransferSource::Stored(type)`, with
-  the destination the store wrote (`self.items`, a `mut` parameter). It
-  stands for every origin the type names once the callable's binders are
-  bound. The body records it where it accepts an outward store of a symbolic
-  value (`check_outward_store`), and where it hands a symbolic value by
-  value to a callee that stores it.
-- **The call.** `replay_transfer_effects` closes the type with the
-  arguments of the struct instance the receiver is, and with the types the
-  call binds to the callee's own binders: a generic `def`'s, or a method's
-  own. A type that names a binder the call leaves unbound is skipped. The
-  places the closed
-  type names (a reference's or a pointer's origin, a struct's origin
-  arguments) are the sources, and the destination borrows them shared. A
-  type still symbolic at the call is carried on in the caller's own summary.
-  A plain-data type names no place and records nothing.
-- **No binder.** Nothing in the summary names an origin parameter, so no
-  clone origin binder is needed to spell it. A plain trait-bound `def`
-  keeps its template at every closed call, loan-carrying or not, and a
-  loan-carrying instance is served by its template as a plain-data one is.
-- **The escape verdict** is the call's: a carried source rooted in the
-  caller's frame cannot reach a destination that outlives it.
-- **A nested `def`** records none. Its summary key is its bare name in every
-  copy of the enclosing body, and that body is cloned per instance.
-- **Serialized.** `sig_carried(type)`, text schema 1.10.
-
-A derived clone drops a carried source its instance closes, and respells one
-still symbolic, as its own check records it.
+A template's store of a value of a parameter type names no loan: the loans are
+the instance's. Nothing records the store. Once the callable's binders are
+bound, the type of the destination names every origin the stored value carries,
+and the destination borrows those places. A plain-data type names no place. So a
+template serves an instance over a loan-carrying argument with no clone, as it
+does a plain-data one, and no origin binder is needed to spell it. A summary of
+the stored type was carried to each call until R3589.
 
 ## What has landed
 
@@ -368,7 +341,7 @@ arguments may carry a loan too (§Carried sources), and since 2026-10-08
 |---|---|
 | 1, 4, 5, 8 | Done for those methods: the elaborator binds the owner's parameters from the receiver, or from `Call.receiver` for a static call, and `native::mono` finds the instances a template body reaches from its MIR. |
 | 3, 10, 11 | Proved on the declaration. Row 10 is new. |
-| 14 | A call site keeps a source only where a loan can ride it. A symbolic value read out of the frame's own storage lends that storage latently. A store of a symbolic value publishes its stored type as a carried source, and a call through a struct receiver closes it (§Carried sources). An instance over a loan-carrying argument clones no more than a plain-data one. |
+| 14 | Gone (R3589): a loan is read off the destination's type (§Carried sources). An instance over a loan-carrying argument clones no more than a plain-data one. |
 | 15 | The elaborator selects the dunder. A `!=` with no `__ne__` negates `__eq__`, and a sized-scalar comparison the template typed `Bool` converts its mask. |
 | 18 | The template's selected constructor serves the instance, a variadic one keyed by the call's element count. |
 | 7, 16, 18 (availability) | The clause is in MIR and the elaborator decides it (§Availability). A clause in a form it cannot evaluate is undecided, and the checker's verdict at the call stands (roadmap R1197). |

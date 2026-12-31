@@ -296,7 +296,7 @@ impl Checker<'_> {
                 )
             };
             // Each overload's instantiation is a probe, which the selected
-            // one replays, so a candidate's solve (a `ref self`'s borrow of
+            // one repeats, so a candidate's solve (a `ref self`'s borrow of
             // the receiver) leaves no fact behind.
             let instantiation = if overloaded {
                 self.probe(&instantiate)

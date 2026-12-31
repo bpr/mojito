@@ -764,9 +764,7 @@ alone.
     restriction is deliberate: more inlining would weaken the elaborator's
     caching.
   - The work is done once per template rather than once per instantiation.
-    Mojito cannot do the same while it clones the AST before checking.
-    `docs/performance.md` measures the nested discovery and transfer rounds
-    at 0.55 s of Hello World's 0.82 s.
+    Mojito checks each body once too (R3589).
 - **Elaboration is a cached, parallel expansion graph.**
   - Each node is a generator plus its parameter values.
   - Independent instantiations are elaborated concurrently. Compile-time

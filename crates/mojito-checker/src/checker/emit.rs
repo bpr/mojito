@@ -28,9 +28,8 @@
 //! node holds. So nothing is pending when the check ends, and every fact
 //! handed off is an attribute on an emitted op.
 //!
-//! The emitter logs and journals as the fact stores do (`fact_store`): a
-//! body site's writes are carried by log range, and a probe's writes and
-//! allocations are undone when it rolls back.
+//! The emitter journals as the fact stores do (`fact_store`): a probe's
+//! writes and allocations are undone when it rolls back.
 //!
 //! The syntax of each construction the check spelled stays here, beside
 //! its node, for the check's own reads of it, as upstream's parser keeps
@@ -40,7 +39,7 @@ mod ops;
 
 use mojito_ast::ast::{Expr, Stmt};
 use mojito_ast::visit::{self, Visitor};
-use mojito_checked::checked::{CheckedNodeId, CheckedStmtId, NodeFacts, NodeMap};
+use mojito_checked::checked::{CheckedNodeId, CheckedStmtId, NodeFacts};
 use mojito_checked::emitted::{EmittedExpr, EmittedNodes, EmittedSlot, EmittedStmt};
 use mojito_checked::fact_store::{FactMap, ProbeMark};
 use mojito_common::timing;
@@ -56,8 +55,6 @@ pub struct Emitter {
     expressions: Vec<EmittedExpr>,
     index: HashMap<SourceSpan, EmittedSlot>,
     pending: FactMap<SourceSpan, NodeFacts>,
-    /// Every node write, in order.
-    log: Vec<EmittedSlot>,
     /// Each probed node write's slot and the record it displaced, oldest
     /// first.
     undo: Vec<(EmittedSlot, Option<Box<NodeFacts>>)>,
@@ -228,7 +225,7 @@ impl Emitter {
         }
     }
 
-    /// Take the record at `at` out; a removal is journaled, not logged.
+    /// Take the record at `at` out; a removal is journaled.
     pub(super) fn remove(&mut self, at: &SourceSpan) -> Option<NodeFacts> {
         let Some(slot) = self.index.get(at).copied() else {
             return self.pending.remove(at);
@@ -238,16 +235,6 @@ impl Emitter {
             self.undo.push((slot, removed.clone()));
         }
         removed.map(|facts| *facts)
-    }
-
-    /// Replace the record at `at` wholesale.
-    pub(super) fn insert(&mut self, at: SourceSpan, facts: NodeFacts) {
-        if let Some(slot) = self.index.get(&at).copied() {
-            *self.write(slot) = Some(Box::new(facts));
-        } else {
-            self.note_evaluated(&at);
-            self.pending.insert(at, facts);
-        }
     }
 
     /// Whether a node holds the occurrence at `at`.
@@ -289,30 +276,6 @@ impl Emitter {
         }
     }
 
-    /// The arena and log positions: what is allocated and written from here
-    /// on is `written(mark, ..)`.
-    pub(super) const fn mark(&self) -> EmitMark {
-        EmitMark {
-            statements: self.statements.len(),
-            expressions: self.expressions.len(),
-            log: self.log.len(),
-            pending: self.pending.mark(),
-        }
-    }
-
-    /// The occurrence of every record written between `from` and `to`,
-    /// repeats included.
-    pub(super) fn written<'a>(
-        &'a self,
-        from: &EmitMark,
-        to: &EmitMark,
-    ) -> impl Iterator<Item = &'a SourceSpan> {
-        self.log[from.log..to.log]
-            .iter()
-            .map(|slot| self.at(*slot))
-            .chain(self.pending.logged(from.pending..to.pending))
-    }
-
     /// Start journaling writes and allocations; `roll_back(mark)` undoes
     /// them.
     pub(super) const fn open_probe(&mut self) -> EmitProbe {
@@ -320,7 +283,6 @@ impl Emitter {
         EmitProbe {
             statements: self.statements.len(),
             expressions: self.expressions.len(),
-            log: self.log.len(),
             undo: self.undo.len(),
             respellings: self.respellings.len(),
             pending: self.pending.open_probe(),
@@ -328,8 +290,7 @@ impl Emitter {
     }
 
     /// Undo every write since `mark` was opened, newest first, then drop
-    /// the nodes allocated since, with their ops and index entries, and the
-    /// slots logged since. A pending record a dropped node took is
+    /// the nodes allocated since, with their ops and index entries. A pending record a dropped node took is
     /// restored by the pending store's own roll-back.
     pub(super) fn roll_back(&mut self, mark: EmitProbe) {
         for (slot, previous) in self.undo.split_off(mark.undo).into_iter().rev() {
@@ -362,47 +323,8 @@ impl Emitter {
                 self.constructions.insert(id, displaced);
             }
         }
-        self.log.truncate(mark.log);
         self.pending.roll_back(mark.pending);
         self.probes -= 1;
-    }
-
-    /// Copy the window `from..to` of `previous`, another pass over the same
-    /// program: allocate every node it allocated there that this emitter
-    /// lacks, with its op relocated onto this emitter's nodes, then set the
-    /// final record of every occurrence it wrote there, with the nodes it
-    /// names relocated too. A record removed after the window is not
-    /// copied.
-    pub(super) fn copy_window(&mut self, previous: &Self, from: &EmitMark, to: &EmitMark) {
-        let start = self.allocated();
-        for node in &previous.statements[from.statements..to.statements] {
-            self.allocate(node.at.clone(), ArenaKind::Statement);
-        }
-        for node in &previous.expressions[from.expressions..to.expressions] {
-            self.allocate(node.at.clone(), ArenaKind::Expression);
-        }
-        let mut relocation = Relocation {
-            previous,
-            this: self,
-            start,
-        };
-        for position in from.statements..to.statements {
-            relocation.statement(CheckedStmtId(slot_position(position)));
-        }
-        for position in from.expressions..to.expressions {
-            relocation.expression(CheckedNodeId(slot_position(position)));
-        }
-        let records: Vec<(SourceSpan, NodeFacts)> = previous
-            .written(from, to)
-            .filter_map(|at| {
-                let mut facts = previous.get(at)?.clone();
-                facts.map_operands(&mut relocation);
-                Some((at.clone(), facts))
-            })
-            .collect();
-        for (at, facts) in records {
-            self.insert(at, facts);
-        }
     }
 
     /// The emitted nodes, each holding the facts set on it, less any
@@ -516,13 +438,6 @@ impl Emitter {
         *vacant.insert(slot)
     }
 
-    fn at(&self, slot: EmittedSlot) -> &SourceSpan {
-        match slot {
-            EmittedSlot::Statement(id) => &self.statements[id.0 as usize].at,
-            EmittedSlot::Expression(id) => &self.expressions[id.0 as usize].at,
-        }
-    }
-
     /// Note a pending record an open evaluation is about to create at `at`.
     fn note_evaluated(&mut self, at: &SourceSpan) {
         if self.evaluations > 0 && !self.pending.contains_key(at) {
@@ -530,10 +445,8 @@ impl Emitter {
         }
     }
 
-    /// A node's record slot handed out for a write: logged, and journaled
-    /// under a probe.
+    /// A node's record slot handed out for a write: journaled under a probe.
     fn write(&mut self, slot: EmittedSlot) -> &mut Option<Box<NodeFacts>> {
-        self.log.push(slot);
         if self.probes > 0 {
             let previous = self.facts(slot).cloned().map(Box::new);
             self.undo.push((slot, previous));
@@ -542,22 +455,11 @@ impl Emitter {
     }
 }
 
-/// An emitter's arena and log positions at one moment, for a body site's
-/// window.
-#[derive(Debug, Clone, Copy)]
-pub(super) struct EmitMark {
-    statements: usize,
-    expressions: usize,
-    log: usize,
-    pending: usize,
-}
-
 /// An emitter's positions when a probe opened.
 #[derive(Debug, Clone, Copy)]
 pub(super) struct EmitProbe {
     statements: usize,
     expressions: usize,
-    log: usize,
     undo: usize,
     respellings: usize,
     pending: ProbeMark,
@@ -662,78 +564,6 @@ impl Visitor for Operations<'_> {
     }
 }
 
-/// A previous pass's nodes mapped onto this emitter's: each operand to the
-/// node this emitter holds for its occurrence, allocated if it holds none,
-/// and a node allocated since `start` given the previous op relocated.
-struct Relocation<'a> {
-    previous: &'a Emitter,
-    this: &'a mut Emitter,
-    start: Allocated,
-}
-
-impl NodeMap for Relocation<'_> {
-    fn expression(&mut self, id: CheckedNodeId) -> CheckedNodeId {
-        let pass = self.previous;
-        let previous = &pass.expressions[id.0 as usize];
-        let EmittedSlot::Expression(here) = self
-            .this
-            .allocate(previous.at.clone(), ArenaKind::Expression)
-        else {
-            return id;
-        };
-        let position = here.0 as usize;
-        if position >= self.start.expressions && self.this.expressions[position].op.is_none() {
-            let op = previous.op.as_ref().map(|op| op.map_operands(self));
-            let applications = previous
-                .applications
-                .iter()
-                .map(|candidates| {
-                    candidates
-                        .iter()
-                        .map(|candidate| self.expression(*candidate))
-                        .collect()
-                })
-                .collect();
-            let node = &mut self.this.expressions[position];
-            node.op = op;
-            node.applications = applications;
-            node.loop_targets.clone_from(&previous.loop_targets);
-        }
-        if let Some(construction) = pass.constructions.get(&id) {
-            self.this
-                .constructions
-                .entry(here)
-                .or_insert_with(|| construction.clone());
-        }
-        here
-    }
-
-    fn statement(&mut self, id: CheckedStmtId) -> CheckedStmtId {
-        let pass = self.previous;
-        let previous = &pass.statements[id.0 as usize];
-        let EmittedSlot::Statement(here) = self
-            .this
-            .allocate(previous.at.clone(), ArenaKind::Statement)
-        else {
-            return id;
-        };
-        let position = here.0 as usize;
-        if position >= self.start.statements && self.this.statements[position].op.is_none() {
-            let op = previous.op.as_ref().map(|op| op.map_operands(self));
-            let applications = previous
-                .applications
-                .iter()
-                .map(|candidate| self.expression(*candidate))
-                .collect();
-            let node = &mut self.this.statements[position];
-            node.op = op;
-            node.applications = applications;
-            node.loop_target.clone_from(&previous.loop_target);
-        }
-        here
-    }
-}
-
 fn slot_position(position: usize) -> u32 {
     u32::try_from(position).expect("an emitter arena fits u32 slots")
 }
@@ -742,14 +572,11 @@ fn slot_position(position: usize) -> u32 {
 mod tests {
     use super::Emitter;
     use mojito_ast::ast::{
-        BindingMode, DestructureTarget, DestructureTargetKind, Expr, ExprKind, InfixOp, ParamArg,
-        Stmt, StmtKind,
+        BindingMode, DestructureTarget, DestructureTargetKind, Expr, ExprKind, ParamArg, Stmt,
+        StmtKind,
     };
-    use mojito_checked::checked::{
-        CheckedCommand, CheckedNodeId, CheckedOp, CheckedParamArg, CheckedStmtId, MatchEmission,
-        MatchPlan,
-    };
-    use mojito_checked::emitted::{EmittedNodes, EmittedSlot};
+    use mojito_checked::checked::{CheckedNodeId, CheckedOp, CheckedParamArg};
+    use mojito_checked::emitted::EmittedSlot;
     use mojito_common::token::{SourceSpan, Span};
     use std::collections::HashMap;
 
@@ -778,25 +605,6 @@ mod tests {
             .iter()
             .map(|(at, facts)| (at.clone(), facts.truthiness_condition))
             .collect()
-    }
-
-    /// The op at `at`, its operands named by their occurrences.
-    fn op_at(nodes: &EmittedNodes, at: &Expr) -> (String, Vec<SourceSpan>) {
-        let node = nodes
-            .expression(&at.source_span())
-            .expect("the expression was emitted");
-        let op = node.op.as_ref().expect("the node holds its op");
-        let operands = match op {
-            CheckedOp::Infix(_, left, right, ..) => vec![*left, *right],
-            _ => Vec::new(),
-        };
-        (
-            format!("{:?}", std::mem::discriminant(op)),
-            operands
-                .into_iter()
-                .map(|id| nodes.expressions[id.0 as usize].at.clone())
-                .collect(),
-        )
     }
 
     #[test]
@@ -860,45 +668,6 @@ mod tests {
     }
 
     #[test]
-    fn a_copied_window_gives_the_same_records() {
-        let (entered, synthesized) = (statement(), statement());
-        let mut previous = Emitter::default();
-        previous.enter_statement(&entered);
-        let from = previous.mark();
-        previous
-            .record(value(&entered).source_span())
-            .truthiness_condition = true;
-        previous.enter_statement(&synthesized);
-        previous
-            .record(synthesized.source_span())
-            .truthiness_condition = true;
-        let to = previous.mark();
-
-        let mut fresh = Emitter::default();
-        fresh.enter_statement(&entered);
-        fresh.copy_window(&previous, &from, &to);
-        assert!(fresh.index.contains_key(&synthesized.source_span()));
-        assert_eq!(records(&fresh), records(&previous));
-    }
-
-    #[test]
-    fn a_record_removed_after_the_window_is_not_copied() {
-        let entered = statement();
-        let at = value(&entered).source_span();
-        let mut previous = Emitter::default();
-        previous.enter_statement(&entered);
-        let from = previous.mark();
-        previous.record(at.clone()).truthiness_condition = true;
-        let to = previous.mark();
-        previous.remove(&at);
-
-        let mut fresh = Emitter::default();
-        fresh.enter_statement(&entered);
-        fresh.copy_window(&previous, &from, &to);
-        assert!(fresh.get(&at).is_none());
-    }
-
-    #[test]
     fn an_entered_expression_takes_its_pending_record() {
         let construction = truth();
         let mut emitter = Emitter::default();
@@ -932,39 +701,6 @@ mod tests {
         emitter.enter_statement(&entered);
         emitter.record(evaluated.source_span()).truthiness_condition = true;
         emitter.into_nodes();
-    }
-
-    #[test]
-    fn a_copied_window_relocates_its_ops_onto_this_emitters_nodes() {
-        let (left, right) = (truth(), truth());
-        let sum = Expr::new(
-            ExprKind::Infix(
-                InfixOp::Add,
-                Box::new(left.clone()),
-                Box::new(right.clone()),
-            ),
-            Span::default(),
-        );
-        let (entered, carried) = (statement(), expression_statement(sum.clone()));
-        let mut previous = Emitter::default();
-        previous.enter_statement(&entered);
-        let from = previous.mark();
-        previous.enter_statement(&carried);
-        let to = previous.mark();
-
-        let mut fresh = Emitter::default();
-        fresh.enter_statement(&statement());
-        fresh.enter_statement(&entered);
-        fresh.copy_window(&previous, &from, &to);
-        let previous = previous.into_nodes();
-        let fresh = fresh.into_nodes();
-        let at = |expression: &Expr| fresh.index.get(&expression.source_span()).copied();
-        assert_ne!(at(&left), previous.index.get(&left.source_span()).copied());
-        assert_eq!(op_at(&fresh, &sum), op_at(&previous, &sum));
-        assert_eq!(
-            op_at(&fresh, &sum).1,
-            vec![left.source_span(), right.source_span()]
-        );
     }
 
     #[test]
@@ -1013,20 +749,6 @@ mod tests {
         emitter.record(sugar.source_span()).spelled_construction = Some(slot);
     }
 
-    fn expression_node_of(emitter: &Emitter, expression: &Expr) -> Option<CheckedNodeId> {
-        match emitter.index.get(&expression.source_span())? {
-            EmittedSlot::Expression(id) => Some(*id),
-            EmittedSlot::Statement(_) => None,
-        }
-    }
-
-    fn statement_node_of(emitter: &Emitter, statement: &Stmt) -> Option<CheckedStmtId> {
-        match emitter.index.get(&statement.source_span())? {
-            EmittedSlot::Statement(id) => Some(*id),
-            EmittedSlot::Expression(_) => None,
-        }
-    }
-
     #[test]
     fn a_rolled_back_construction_leaves_no_syntax_for_its_sugar() {
         let (entered, sugar, construction) = (statement(), truth(), truth());
@@ -1044,62 +766,6 @@ mod tests {
         emitter.roll_back(probe);
         assert!(emitter.construction(&sugar.source_span()).is_none());
         assert!(emitter.constructions.is_empty());
-    }
-
-    #[test]
-    fn a_copied_window_relocates_the_nodes_its_records_name() {
-        let (entered, matched, bound) = (statement(), statement(), statement());
-        let (sugar, construction, test) = (truth(), truth(), truth());
-        let mut previous = Emitter::default();
-        previous.enter_statement(&entered);
-        let from = previous.mark();
-        let slot = previous
-            .enter_construction(construction.clone())
-            .expect("a construction is an expression");
-        spell(&mut previous, &sugar, slot);
-        previous.enter_statement(&matched);
-        let anchor = previous.enter_statement(&bound);
-        let tested = previous
-            .enter_expression(&test)
-            .expect("a test is an expression");
-        previous.record(matched.source_span()).match_plan = Some(MatchPlan {
-            anchor,
-            cases: vec![vec![CheckedCommand::Equal {
-                test: tested,
-                reads: Vec::new(),
-            }]],
-            reads: vec![Vec::new()],
-            emission: MatchEmission::default(),
-            conditions: Vec::new(),
-            concluded: false,
-            unreachable: Vec::new(),
-        });
-        let to = previous.mark();
-
-        let mut fresh = Emitter::default();
-        fresh.enter_statement(&statement());
-        fresh.enter_statement(&entered);
-        fresh.copy_window(&previous, &from, &to);
-        let spelled = fresh
-            .get(&sugar.source_span())
-            .and_then(|facts| facts.spelled_construction);
-        assert_eq!(spelled, expression_node_of(&fresh, &construction));
-        assert_ne!(spelled, Some(slot));
-        assert_eq!(
-            fresh.construction(&sugar.source_span()),
-            Some(&construction)
-        );
-        let plan = fresh
-            .get(&matched.source_span())
-            .and_then(|facts| facts.match_plan.as_ref())
-            .expect("the plan was copied");
-        assert_eq!(plan.anchor, statement_node_of(&fresh, &bound));
-        assert_ne!(plan.anchor, anchor);
-        assert!(matches!(
-            plan.cases[0].as_slice(),
-            [CheckedCommand::Equal { test: relocated, .. }]
-                if Some(*relocated) == expression_node_of(&fresh, &test) && *relocated != tested
-        ));
     }
 
     fn for_statement(target: DestructureTarget) -> Stmt {
@@ -1141,30 +807,6 @@ mod tests {
             .statement(&looped.source_span())
             .expect("the loop was emitted");
         assert_eq!(node.loop_target, Some(target.source_span()));
-    }
-
-    #[test]
-    fn a_copied_window_keeps_a_relocated_loops_target() {
-        let target = tuple_target();
-        let (entered, looped) = (statement(), for_statement(target.clone()));
-        let mut previous = Emitter::default();
-        previous.enter_statement(&entered);
-        let from = previous.mark();
-        previous.enter_statement(&looped);
-        let to = previous.mark();
-
-        let mut fresh = Emitter::default();
-        fresh.enter_statement(&entered);
-        fresh.copy_window(&previous, &from, &to);
-        let nodes = fresh.into_nodes();
-        let node = nodes
-            .statement(&looped.source_span())
-            .expect("the loop was copied");
-        assert_eq!(node.loop_target, Some(target.source_span()));
-        assert!(matches!(
-            node.op,
-            Some(mojito_checked::checked::CheckedStmtOp::For { .. })
-        ));
     }
 
     #[test]

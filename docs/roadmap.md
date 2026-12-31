@@ -30,7 +30,7 @@ landing, filing, or moving an entry edits that entry alone. The **Model:**
 bullet is an estimate, not a sort key. An entry marked *(standing)* is
 guidance kept in view, never scheduled.
 
-Next free ID: **R3841**.
+Next free ID: **R3842**.
 
 ## Ordered Work
 
@@ -1559,82 +1559,31 @@ has an attribute class for each. The track takes the kinds a family at a time.
 Track: `waist-w8`.
 
 Stage W8 of `docs/pliron-backend-pivot-plan.md`. Upstream checks a body once
-and its ops are then final. Mojito's check repeats when a call read its
-callee's inferred effects before the callee's body was checked, and passes
-over the whole program afterward complete the facts. An op cannot be emitted
-at its check until both are gone.
+and its ops are then final. Mojito checks each body once too, but passes over
+the whole program afterward complete the facts. An op cannot be emitted at its
+check until they are gone.
 
-- Five of the 2,197 `assets/ok` programs, and the standard library, need a
-  second round. Every other program needs one.
-- No inferred effect is needed: a loan is read off a type, as at the pin
-  (R3588, whose tables are in the pivot plan).
+- No effect is inferred from a body: a loan is read off a type, as at the pin
+  (R3589, whose findings are in the pivot plan).
 - A program whose verdict changes must change toward the pin's.
 
-- [ ] **R3589 A call replays the effects inferred from its callee's body**
+- [ ] **R3841 An op can hold its loans at an interior of a slot, and nothing
+  builds one**
 
-  Slice W8.2 of `docs/pliron-backend-pivot-plan.md`.
-  - Delete the replay and build nothing in its place. The emitter already lends
-    what a type names, and with the replay off no program of the corpus changed
-    but the two that R49 and R167 pin, which then run as at the pin (R3588).
-  - Delete whole: `checker/effects.rs`, `origins/transfer.rs`,
-    `translate_call_through` (`origins/subst.rs`), `abstract_body_origin`
-    (`origins/solve.rs`, which only the replay calls), and
-    `seeded_transfer_effects` (`overload_support.rs`).
-  - Delete the calls of `apply_transfer_effects`, `record_call_through`,
-    `apply_call_through_effects`, and `replay_callee_effects`, in
-    `call_inference.rs`, `inference.rs`, and `method_calls/`.
-  - Delete `check_outward_store`, with its callers in `statements.rs` and
-    `destructure.rs`. A type rule already refuses each store it refuses.
-  - In `checker.rs`: the effect fields of `TransferFrame` and their commits, the
-    four effect and observation maps, `transferred_origins` (also read in
-    `origins/interior.rs`), and the calls of `first_stale`.
-  - Keep the parameter owners of `TransferFrame`, which `origins/ref_params.rs`
-    and `origins/solve.rs` read, and `aggregate_escape_contexts`, which the rule
-    for a returned reference reads.
-  - Both summary tables of `interface.rs` go, which changes the package format,
-    and so do the errors `TransferEffectDivergence` and
-    `StoredReferenceEscapesOrigin`.
-  - In `mojito-checked`: `call_transfers`, `CheckedCallTransfer`, and
-    `CheckedTransferDest`.
-  - In `mojito-emit`: `transfer_roots`, `install_call_transfers`,
-    `TransferRoots`, `CalledOn`, `TransferDomains`, `transfer_destinations`,
-    `transferred_loans`, and the half of `anchors_call_arguments` that reads
-    `call_transfers`.
-  - Tests that go: `emits_call_transfers` (`tests/emit_test.rs`), the summary
-    test of `interface.rs`, and the sample in `checked/encoding.rs`.
-  - It closes R49, R167, and R3420. Move their programs to `assets/ok`, with
-    `pointer_copied_into_struct_keeps_loan`,
-    `len_of_dereferenced_pointer_field`, and `per_call_clone_copied_loan` from
-    `conformance/probes/`, whose loans rest on the type alone.
-  - Risk: the trial ran no Rust test and no native backend. The programs inside
-    `tests/ownership_test.rs`, `tests/compiler_test.rs`, and
-    `tests/checker_test.rs` are the likeliest to notice.
-  - Risk: the trial's `own` covered every fixture, and its `run` about 700 of
-    the 2,284 runnable ones. Compare the rest with a saved build.
-  - R93 and R2461 are loans a type names and Mojito does not lend. The replay
-    does not supply them, so they stay as they are.
-  - The rounds stay for R3590, but nothing asks for a second one. The library
-    packs when it is checked in one round (R3838).
-  - Rewrite "Cross-call transfer effects" (`docs/architecture.md`) and the
-    "Cross-call loan transfer" row (`docs/features.md`).
-  - Done when no body's check writes a fact its caller's check reads.
-  - Depends on R3838 (W8.1b).
-  - Model: Opus, Planned.
-
-- [ ] **R3590 The check of a program runs in rounds**
-
-  Slice W8.3 of `docs/pliron-backend-pivot-plan.md`.
-  - Delete `TRANSFER_EFFECT_ROUNDS`, the loop in `check_program_carrying`,
-    `PassCarry`, and `body_carry.rs`.
-  - Two parts of `body_carry.rs` are not the carry's and move first:
-    `HandoffStores::into_program`, the check's exit, and `carried_stores!`, which
-    `probe.rs` uses.
-  - `Relocation` and `copy_window` (`emit.rs`), and `owner_ceiling`,
-    `fresh_owner_cursor`, and `owner_range_split` (`scopes.rs`), serve the carry
-    alone. `reserve_owners` stays, since `attach_interfaces` calls it.
-  - It closes R148 and R150, which are costs of the carry.
-  - Done when each body is checked once.
-  - Depends on R3589 (W8.2).
+  `mojito.loans_establish` names an interior domain of its own slot
+  (`LoansAttr::dest_interior`), which only the replay of a callee's effects set
+  (R3589). Upstream has no such domain: a value's loans are what its type names.
+  - Delete the field, its rule in the op's verifier, and `interior_roots`' share
+    of it (`mojito/loan.rs`). `Emitter::establish_loans_from` always leaves it
+    absent.
+  - Delete its half of `check-lifetimes`: `Transfer::Establish`'s `dest`, the
+    domains that `release_covered` and `establish` compare, and the case of an
+    interior release (`check_lifetimes/loans.rs`).
+  - The attribute's text loses its last part in about 70 files of
+    `tests/dialect_passes/`, `tests/dialect_verifier/`, and `tests/emission/`,
+    which one replacement rewrites. The artifact and package formats change.
+  - Found while landing R3589 (2026-12-30).
+  - Depends on nothing.
   - Model: Opus, Not Planned.
 
 - [ ] **R3591 A pass over the checked program settles how each reference
@@ -3438,26 +3387,6 @@ Every catch-up track closes a gap between Mojito and the pinned Mojo. Within the
   - Depends on nothing.
   - Model: Opus, Not Planned.
 
-- [ ] **R49 A generic method moving its `var` parameter into a sibling call's
-  `mut` local argument is rejected**
-
-  Problem: `self.fill(extra, value^)` in a method of `Bag[T]`, where `fill`
-  appends `value` into its `mut target: List[Self.T]`, reports "use of
-  uninitialized value 'value'", where the pin runs it and prints `1`.
-  - The non-generic struct, and a module-level generic `def` called from
-    `main`, both run.
-  - The template's replay of `fill`'s summary roots the loan at `value`'s own
-    place (`replay_transfer_effects`, the registration in
-    `declarations.rs`), and the erased body's check then reads the moved
-    binding through that loan.
-  - Pinned by
-    `conformance/probes/generic_method_transfer_into_mut_local.mojo`.
-  - Divergence R167 (`moved-parameter-into-local-collection`) is the same
-    stand-in place and closes with it.
-  - With the replay off it prints `1` (R3588).
-  - Depends on R3589, which deletes the replay and closes this.
-  - Model: Opus, Not Planned.
-
 - [ ] **R54 A list display passed to a `ref` parameter is not materialized**
 
   Problem: a list display converted at a `ref` parameter fails where the
@@ -3492,7 +3421,6 @@ Every catch-up track closes a gap between Mojito and the pinned Mojo. Within the
   - A use of `spans` itself after the `append` is refused, as at the pin.
   - An element whose type names `local` whole is right already: moving the
     source of a `Pointer` read out of a list is refused.
-  - Call replay (R3589) never supplied this loan.
   - Lever: read a value's loans off its type, interiors included, as upstream's
     `checkOriginAccesses` (`CheckLifetimes.cpp`) does. R2461 is the same rule for
     a call's result.
@@ -5741,8 +5669,7 @@ Within the track, an entry Mojito runs to a wrong result, or accepts where the p
     (`mojito-emit/src/callables.rs`) goes.
   - That moves `infer_call`'s effect recording
     (`record_call_environment_effects`) onto the method path, which the
-    `assets/type_error` capture fixtures pin. `record_call_through` and
-    `apply_call_through_effects` go with R3589.
+    `assets/type_error` capture fixtures pin.
   - Probe: the shape above.
   - Found while landing R1933 (2026-11-07).
   - Depends on nothing.
@@ -10225,30 +10152,6 @@ Track: `divergences`.
   - Depends on nothing.
   - Model: Opus, Not Planned.
 
-- [ ] **R3420 A copy of a list element appended to another list keeps a
-  loan on the first list's elements**
-
-  `b.append(a[0])` over two `List[Int]`s, then `a.append(3)` and a read of
-  `b`, is rejected with "use of invalidated interior reference
-  'a["element"]'". The pin runs it and prints `1 1 3`.
-  - The check records a transfer from `a[0]` into `b` (`call_transfers`),
-    though `append` takes a copy and `Int` names no origin.
-  - The emitter then gives `b` an interior loan on `a`'s elements
-    (`Emitter::transfer_roots`), which `a.append` invalidates.
-  - Cause: the replay's sources come from the argument's place rather than from
-    the origins its type names (`checker/origins/transfer.rs`, where
-    `call_transfers` is built). With the replay off the probes below run as at the
-    pin (R3588).
-  - Probe: `var a: List[Int] = [1, 2]; var b = List[Int]();
-    b.append(a[0]); a.append(3); print(len(b), b[0], len(a))`.
-  - Probe: the same with `String` elements and `a.clear()`.
-  - Probe: a loop binding appended, `loop_binding_consuming_copy`'s
-    `b.append(element)` and `operator_operand_borrow`'s `out.append(x)`,
-    which install the same interior loan.
-  - Found while planning R3411 (2026-12-21).
-  - Depends on R3589, which deletes the replay and closes this.
-  - Model: Opus, Not Planned.
-
 - [ ] **R2974 An origin binder is solved through a `._subtree` projection**
 
   Mojito solves `Watch`'s `origin` binder from an argument of type
@@ -11142,29 +11045,6 @@ Track: `divergences`.
   - Found while landing R1805 (2026-11-08).
   - Depends on nothing.
   - Model: Opus, Not Planned.
-
-- [ ] **R167 Moving a `var` parameter into a local collection in a generic
-  method is rejected as a use of an uninitialized value**
-
-  Problem: in a generic struct's method, `result.append(value^)` into a
-  local `List[Self.T]`, with `value` a `var` parameter of type `Self.T`,
-  then `return result^`, runs upstream. Mojito rejects it with "use of
-  uninitialized value 'value'".
-  - Pinned by `conformance/probes/moved_parameter_into_local_list.mojo`.
-  - A parameter whose type may carry loans stands for the caller's loans by
-    its own place (`declarations.rs`, the parameter's aggregate origins).
-  - So `append`'s transfer effect installs a loan on `value` in `result`,
-    and the erased generic body reads `value` after it moved.
-  - A field of `self` as the destination installs nothing in the frame
-    (`install_call_transfers`).
-  - A concrete element type carries no loans.
-  - So only the erased body with a local destination rejects.
-  - The lever is what a moved source's stand-in place means once the source
-    is gone: its loans outlive the move, the place does not.
-  - Ledger name: `moved-parameter-into-local-collection`.
-  - With the replay off it prints `1` (R3588).
-  - Depends on R3589, which deletes the replay and closes this.
-  - Model: Opus, Planned.
 
 - [ ] **R168 `String`, `List` and four other bundled stdlib types are not
   trivially movable in Mojito, though they are upstream**
@@ -13673,6 +13553,10 @@ deliberately not on this list; they are in [`docs/non-goals.md`](non-goals.md).
   - Upstream's lifetime checker extends every origin a live value's type
     carries, whatever produced the value.
   - Probe: the `mk` program above, with a `D` whose `__deinit__` prints.
+  - Probe: `var it = Span(xs).__iter__()`, a `__next__`, `xs.append(7)`, and
+    another `__next__`, which the pin refuses with "use of invalidated interior
+    reference" and Mojito runs. A `for` loop's iterator is lent what its type
+    names already (`Emitter::get_iter`).
   - Found while landing R2429 (2026-11-21).
   - Depends on nothing.
   - Model: Opus, Not Planned.
@@ -19022,41 +18906,11 @@ Track: `tooling`.
   Problem: Hello World is 1.5 s release / 7.9 s debug on the reference
   machine (`docs/performance.md`), and the first checker pass over the
   prelude is now most of it.
-  - A body whose inputs are unchanged since the previous checker pass takes
-    that pass's facts (`checker/body_carry.rs`), so the later passes of a
-    compilation are cheap. The first pass still infers every prelude body.
-    R3590 leaves one pass.
   - `explicit_destroy` re-derives deinitability per struct per pass.
   - Only then cache the elaborated/checked stdlib across processes.
-  - R148, R149, and R150 are named costs under the same goal and land in
-    any order.
+  - R149 is a named cost under the same goal.
   - Depends on nothing.
   - Model: Opus, Planned.
-
-- [ ] **R148 A carried checker pass still copies every fact it keeps**
-
-  Problem: a pass that carries nearly every body still costs about a third
-  of an inferring pass (`check_program.bodies` under `--timings`).
-  - The carry clones each logged entry into the fresh checker's stores and
-    hashes every site's syntax, once per pass (`body_carry.rs:carry_body`,
-    `def_syntax_hash`).
-  - Moving the previous pass's stores into the fresh checker and removing
-    the entries of the bodies it infers would replace the copies.
-  - Depends on R3590, which deletes the carry and closes this.
-  - Model: Opus, Not Planned.
-
-- [ ] **R150 Request identity names binding identities through origins**
-
-  Problem: a tuple, t-string, struct-instance, or method request whose type
-  carries an origin rooted at a binding compares by that binding's numeric
-  identity, so two rounds that number a body differently see two requests.
-  - Carry-over keeps a re-inferred body inside the identity range it had
-    (`scopes.rs:reserve_owners`), which is what keeps the request set stable
-    today.
-  - The elaborator erases origins when it names the clone
-    (`mono.rs`), so the requests could be compared with origins erased.
-  - Depends on R3590, which deletes the carry and closes this.
-  - Model: Opus, Not Planned.
 
 - [ ] **R151 Feature and target options**
 
@@ -19087,21 +18941,15 @@ Track: `tooling`.
   - Depends on nothing.
   - Model: Opus, Planned.
 
-- [ ] **R3075 Building the std package peaks at 362 MB, most of it reached
-  during the checker's first two transfer rounds**
+- [ ] **R3075 Building the std package peaks at 275 MB**
 
-  A cold `MOJITO_CACHE_DIR` makes any command build the package first, so
-  a first `run` of `benchmarks/compile/stdlib_heavy.mojo` peaks at 412 MB
-  against 181 MB warm.
-  - Probe: sampling RSS over `mojito check benchmarks/compile/empty.mojo`
-    with a fresh cache shows 130 MB at 0.5 s and 350 MB at 4 s, which is
-    rounds 0 and 1 of `check_program`, of which R3590 leaves one. Then it is
-    flat to 362 MB through lowering and the package write (7.2 s in all).
+  A cold `MOJITO_CACHE_DIR` makes any command build the package first, so a first
+  `check` of `benchmarks/compile/empty.mojo` peaks at 275 MB and takes 4.9 s,
+  against 54 MB and 0.02 s warm (release, 2026-12-30). It was 363 MB and 8.4 s
+  while the check ran in rounds (R3590).
   - Probe: the check works on its own clone of the linked statements
     (`expanded = stmts.to_vec()`, `crates/mojito-checker/src/checker.rs`)
     while `build` keeps `linked` (`src/package.rs`).
-  - Probe: round N's `PassCarry` lives beside round N+1's checker until
-    `check_program` returns (`checker.previous`).
   - Probe: after lowering, `build` holds the checked tree, a clone of
     every function (`program`), and a second lowering of the whole library
     (`packaged_units`).

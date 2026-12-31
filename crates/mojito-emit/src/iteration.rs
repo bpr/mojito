@@ -17,8 +17,8 @@ use pliron::r#type::TypeHandle;
 use pliron::value::Value;
 
 use mojito_checked::checked::{
-    CheckedIterationBinding, CheckedIteratorCall, CheckedOp, IterationBindingAction, IterationMode,
-    IterationProtocol,
+    CheckedExpr, CheckedIterationBinding, CheckedIteratorCall, CheckedNodeId, CheckedOp,
+    IterationBindingAction, IterationMode, IterationProtocol,
 };
 use mojito_common::owner::OwnerId;
 use mojito_common::slot::VarId;
@@ -37,12 +37,12 @@ use mojito_dialect::lit::var::{Access, RefLoadOp, RefStoreOp};
 use mojito_dialect::mojito::slot::VarStoreAttr;
 use mojito_dialect::mojito::{PayloadErrorSlot, TryErrorSlotsAttr};
 use mojito_dialect::place::{LoopLabel, Place, PlaceLoan, TryLabel};
-use mojito_dialect::types::PayloadAddressSpace;
+use mojito_dialect::types::{PayloadAddressSpace, dyn_cast};
 use mojito_hir::hir::HirExpr;
 
 use crate::emitter::{EmitError, Emitter, TryTarget};
 use crate::methods::lent;
-use crate::origin_loans::view_type_interior_loans;
+use crate::origin_loans::{lends_interior, view_type_interior_loans};
 use crate::stmts::terminator_op;
 
 impl Emitter<'_> {
@@ -210,18 +210,27 @@ impl Emitter<'_> {
             target,
             vec![receiver],
             (iterator, protocol.iterator_ty.0),
-            (edge.as_ref(), None),
+            edge.as_ref(),
         )?;
         self.store_binding(ctx, dest, value, protocol.iterator_ty.0)?;
-        if protocol.borrowed_origin.is_some() && protocol.source_retained {
-            let loans = self
-                .aggregate_loans
+        let mut loans = if protocol.borrowed_origin.is_some() && protocol.source_retained {
+            self.aggregate_loans
                 .get(&source)
                 .cloned()
-                .unwrap_or_default();
-            self.establish_copied_loans(ctx, dest, loans)?;
-        }
-        Ok(())
+                .unwrap_or_default()
+        } else {
+            Vec::new()
+        };
+        let named = self.loaned(ctx, |slots| {
+            view_type_interior_loans(slots, protocol.iterator_ty.0, None)
+        });
+        loans.extend(
+            named
+                .into_iter()
+                .filter(|loan| !lends_interior(ctx, &loans, loan))
+                .collect::<Vec<_>>(),
+        );
+        self.establish_copied_loans(ctx, dest, loans)
     }
 
     /// `CallNext`: call the iterator in slot `iter`'s `__next__`, the
@@ -234,8 +243,8 @@ impl Emitter<'_> {
         (iter, raw, raw_ty): (VarId, VarId, TypeHandle),
         call: &CheckedIteratorCall,
         error: TypeHandle,
+        span: &SourceSpan,
     ) -> Result<(), EmitError> {
-        let span = SourceSpan::new(None, DUMMY_SPAN);
         let contract = call.contract();
         let callee = self.method_callee(call.target.as_str())?;
         let lends = self.method_lends(&callee, &contract, (0, false))?;
@@ -245,7 +254,7 @@ impl Emitter<'_> {
             self.place_handle_ty(ctx, &place, OriginMutSlot::Known(true))?,
             lends,
         );
-        let receiver = self.place_reference(ctx, &place, handle, (&span, iter))?;
+        let receiver = self.place_reference(ctx, &place, handle, (span, iter))?;
         let target = self.method_call_target(
             ctx,
             (&contract, &call.instantiated_args),
@@ -253,17 +262,25 @@ impl Emitter<'_> {
             (receiver, 0, None),
             call.result_ty.0,
         )?;
-        let element = self.fresh(&span, Some(iter));
-        let edge = self.raise_edge(ctx, (Some(error), None), &span)?;
+        let element = self.fresh(span, Some(iter));
+        let edge = self.raise_edge(ctx, (Some(error), None), span)?;
         let value = self.call_op(
             ctx,
             target,
             vec![receiver],
             (element, call.result_ty.0),
-            (edge.as_ref(), None),
+            edge.as_ref(),
         )?;
         self.slot_tys.insert(raw, raw_ty);
         self.store_binding(ctx, raw, value, raw_ty)
+    }
+
+    /// Where the iterable of checked expression `node` is written, at which a
+    /// loop over it is reported.
+    pub fn location_of(&self, node: CheckedNodeId) -> SourceSpan {
+        self.tables
+            .expression(self.tables.held(node))
+            .map_or_else(|| SourceSpan::new(None, DUMMY_SPAN), CheckedExpr::location)
     }
 
     /// A loop's step over a raising iterator, in the block of loop `label`:
@@ -274,7 +291,7 @@ impl Emitter<'_> {
         &mut self,
         ctx: &mut Context,
         next: (VarId, VarId, TypeHandle),
-        (call, error): (&CheckedIteratorCall, TypeHandle),
+        (call, error, iterable): (&CheckedIteratorCall, TypeHandle, &SourceSpan),
         label: LoopLabel,
     ) -> Result<(), EmitError> {
         let try_label = TryLabel(self.next_try);
@@ -288,7 +305,7 @@ impl Emitter<'_> {
             routes: Vec::new(),
         });
         let called = self.in_region(ctx, (op, TRY_REGION), |this, ctx| {
-            this.call_next(ctx, next, call, error)?;
+            this.call_next(ctx, next, call, error, iterable)?;
             let done = terminator_op::<TryYieldOp>(ctx);
             this.terminate(ctx, done);
             Ok(())
@@ -355,13 +372,12 @@ impl Emitter<'_> {
                 self.bind_reference(ctx, dest)?;
                 self.slot_tys.insert(dest, bound);
                 self.store_binding(ctx, dest, handle, bound)?;
-                let loans = self
-                    .aggregate_loans
-                    .get(&iter)
-                    .cloned()
-                    .unwrap_or_default()
-                    .into_iter()
+                let mutable = dyn_cast::<RefType>(ctx, bound)
+                    .is_some_and(|reference| reference.is_mutable(ctx));
+                let held = self.aggregate_loans.get(&iter).cloned().unwrap_or_default();
+                let loans = (held.into_iter())
                     .filter(|loan| loan.interior.is_some())
+                    .map(|loan| PlaceLoan { mutable, ..loan })
                     .collect();
                 self.establish_copied_loans(ctx, dest, loans)
             }

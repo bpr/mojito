@@ -212,11 +212,7 @@ impl Checker<'_> {
             return None;
         }
         let owner = self.lookup_owner("self")?;
-        let receiver = self
-            .transfer_frames
-            .borrow()
-            .last()
-            .and_then(|frame| frame.self_owner);
+        let receiver = self.body_arguments.last().and_then(|body| body.receiver);
         (receiver == Some(owner)).then(|| self.owner_reference_mutability(owner))
     }
 
@@ -244,18 +240,8 @@ impl Checker<'_> {
     /// ([`Self::clause_binders_at_parameters`]), so a body place
     /// (`b.items`) meets the binder (`origin_of(b)`) it projects.
     pub(in crate::checker) fn clause_binders_in_body(&self, origin: ParamKey) -> ParamKey {
-        let owners: Vec<_> = self
-            .transfer_frames
-            .borrow()
-            .last()
-            .map_or_default(|frame| {
-                frame
-                    .param_owners
-                    .iter()
-                    .copied()
-                    .chain(frame.self_owner)
-                    .collect()
-            });
+        let owners = (self.body_arguments.last().into_iter())
+            .flat_map(|body| body.params.iter().copied().chain(body.receiver));
         self.clause_binders_at_parameters(origin, owners)
     }
 

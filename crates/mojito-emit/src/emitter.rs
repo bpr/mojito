@@ -73,7 +73,6 @@ use crate::declare::{
     DefaultSite, StructMember, UnitFrame, body_parameter_ty, function_binders, member_binders,
     requirement_binders,
 };
-use crate::origin_loans::TransferDomains;
 use crate::storage_members::StorageCall;
 use crate::synthesized::{SynthesizedBody, SynthesizedOwner, fieldwise_frame, lifecycle_frame};
 use crate::thunks::{emit_defaults, emit_thunks};
@@ -283,9 +282,6 @@ pub struct Emitter<'a> {
     pub aliases: HashMap<VarId, PlaceLoan>,
     /// The loans each slot's value holds, which a copy of it carries.
     pub aggregate_loans: HashMap<VarId, Vec<PlaceLoan>>,
-    /// The loans the body's calls transferred into each interior
-    /// destination domain, which a later transfer into it extends.
-    pub transfer_domain_loans: TransferDomains,
     /// The loans each conversion of a materialized temporary holds on the
     /// slot the temporary was stored in, by the conversion's node.
     pub conversion_view_loans: HashMap<CheckedNodeId, Vec<PlaceLoan>>,
@@ -1165,7 +1161,6 @@ impl Frame {
                 handle_binders,
                 aliases: HashMap::new(),
                 aggregate_loans: HashMap::new(),
-                transfer_domain_loans: HashMap::new(),
                 conversion_view_loans: HashMap::new(),
                 ref_bindings,
                 returns_reference,

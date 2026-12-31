@@ -4,8 +4,8 @@
 //! A record holds the declaration's lowered part — the checked struct and
 //! function declarations it lowers to, as the emitter and the backends consume
 //! them — followed by its checker residue: what of the checker's table rows for
-//! the declaration the lowered part does not say, with its callables' effect
-//! summaries, which only the check reads, and which the check joins with the
+//! the declaration the lowered part does not say, which only the check
+//! reads, and which the check joins with the
 //! lowered part when it decodes the residue. The lowered part holds
 //! no path-stamped syntax, so it decodes once per process, the first time any
 //! phase looks one of its names up; the residue holds expressions stamped with
@@ -22,8 +22,7 @@
 //! the lowered part.
 //!
 //! The lowered part also holds the one exact value of the declaration's
-//! own integer constant, which the residue does not repeat. A residue names
-//! each effect summary's callable by its function's index in the lowered part.
+//! own integer constant, which the residue does not repeat.
 //! A record holds no overload set: as upstream does, an importer finds
 //! a name's overload set by looking up the declarations under the name,
 //! after its program's own sets miss, and the build
@@ -1428,24 +1427,6 @@ impl DeclarationRecords {
         traits.insert(position, declaration);
         forms.traits.insert(position, form);
         Ok(())
-    }
-
-    /// The declaration the callable `name` belongs to, and its function's
-    /// index in that record, which holds once every function is placed.
-    ///
-    /// # Errors
-    ///
-    /// No library declaration owns `name`, or no function of its record is
-    /// `name`.
-    pub fn function_index(&mut self, name: &str) -> Result<(String, u32), String> {
-        let lowered = &self.record_of(name)?.lowered;
-        lowered
-            .function_index(name)
-            .and_then(|index| u32::try_from(index).ok())
-            .map(|index| (lowered.name.clone(), index))
-            .ok_or_else(|| {
-                format!("the effect summary of `{name}` names no function of its record")
-            })
     }
 
     /// Put the exact value of the module integer constant `name`, as the

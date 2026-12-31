@@ -33,7 +33,7 @@
 #
 # Lifting a mask moves a row to another family rather than closing it: the pin
 # reports one complaint at a time.
-# swept-count	1646
+# swept-count	1649
 assets/type_error/abandoned_default_argument_archetype.mojo	compile-reject	agree	error: '(expression temporary)' abandoned without being explicitly destroyed: unhandled explicitly destroyed type 'Scaler'
 assets/type_error/abandoned_default_argument_struct.mojo	compile-reject	agree	error: '(expression temporary)' abandoned without being explicitly destroyed: type 'Res' does not conform to 'Deinitable' and must be explicitly destroyed
 assets/type_error/address_space_unknown_leading_dot.mojo	compile-reject	agree	error: function instantiation failed
@@ -239,6 +239,7 @@ assets/ownership_error/carrier_field_beside_method_stales_interior.mojo	compile-
 assets/ownership_error/carrier_method_stales_interior.mojo	compile-reject	agree	error: use of invalidated interior reference 'xs["element"]'
 assets/ownership_error/carrier_truth_test_stales_interior.mojo	compile-reject	agree	error: use of invalidated interior reference 'xs["element"]'
 assets/ownership_error/closure_called_after_captured_move.mojo	compile-reject	agree	error: use of uninitialized value 's'
+assets/ownership_error/codepoint_iteration_source_append.mojo	compile-reject	agree	error: use of invalidated interior reference 's["bytes"]'
 assets/ownership_error/comprehension_interior_invalidation.mojo	compile-reject	agree	error: use of invalidated interior reference 'values["element"]'
 assets/ownership_error/comprehension_shadowing_binder_use_after_move.mojo	compile-reject	agree	error: use of uninitialized value 's'
 assets/ownership_error/comptime_for_body_move_then_use.mojo	compile-reject	agree	error: use of uninitialized value 'a'
@@ -341,8 +342,10 @@ assets/ownership_error/reversed_list_stale_after_clear.mojo	compile-reject	agree
 assets/ownership_error/self_field_store_under_live_view.mojo	compile-reject	agree	error: use of invalidated interior reference 'self.name["bytes"]'
 assets/ownership_error/span_argument_stales_nested_interior.mojo	compile-reject	agree	error: use of invalidated interior reference 'rows["element"]["element"]'
 assets/ownership_error/span_conversion_stale_after_append.mojo	compile-reject	agree	error: use of invalidated interior reference 'l["element"]'
+assets/ownership_error/span_iteration_source_append.mojo	compile-reject	agree	error: use of invalidated interior reference 'xs["element"]'
 assets/ownership_error/span_of_list_stale_after_append.mojo	compile-reject	agree	error: use of invalidated interior reference 'l["element"]'
 assets/ownership_error/span_of_list_stale_after_clear.mojo	compile-reject	agree	error: use of invalidated interior reference 'xs["element"]'
+assets/ownership_error/span_temporary_iteration_source_append.mojo	compile-reject	agree	error: use of invalidated interior reference 'xs["element"]'
 assets/ownership_error/string_c_string_span_stale_after_append.mojo	compile-reject	agree	error: use of invalidated interior reference 's["bytes"]'
 assets/ownership_error/string_codepoints_iter_stale_after_append.mojo	compile-reject	agree	error: use of invalidated interior reference 's["bytes"]'
 assets/ownership_error/string_span_stale_after_iadd.mojo	compile-reject	agree	error: use of invalidated interior reference 's["bytes"]'

@@ -1,14 +1,6 @@
-# Probe: does a method with a parameter of its own keep the loan of a value it
-# stores a copy of?
-#
-# `put[U]` runs as a per-call clone over the receiver's loan-carrying
-# argument, which the clone spells with an origin binder. Its store of
-# `value.copy()` names no argument expression, so the loan must come from the
-# stored type.
-#
-# Both print `3 1 8` (observed 2026-12-30 against
-# `Mojo 1.4.0.dev2026122505 (4a28708a)`). `docs/roadmap.md` R3589 promotes this
-# file to `assets/ok/` with its manifest rows.
+# A method with a parameter of its own stores a copy of its argument.
+# `value.copy()` names no argument expression, so what keeps `xs` alive is the
+# type of `s`, which names it.
 struct Slot[T: Copyable & Deinitable](Movable):
     var items: List[Self.T]
 

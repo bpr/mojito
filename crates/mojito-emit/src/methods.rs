@@ -85,7 +85,6 @@ use crate::conversions::fresh_temporary;
 use crate::defaults::FilledCall;
 use crate::emitter::{EmitError, Emitter};
 use crate::exprs::Uses;
-use crate::loans::CalledOn;
 use crate::origin_loans::anchors_call_arguments;
 use crate::write_backs::write_back;
 
@@ -342,10 +341,6 @@ impl Emitter<'_> {
         )?);
         self.close_setup(ctx, node, setup);
         let written = written(args, keywords);
-        let placed: Vec<Option<CheckedNodeId>> = filled.operands(
-            &written.iter().copied().map(Some).collect::<Vec<_>>(),
-            &vec![None; filled.built()],
-        );
         let Some(ty) = result.or_else(|| node.ty.map(TypeHandle::from)) else {
             return self.refuse("expr.untyped");
         };
@@ -375,13 +370,6 @@ impl Emitter<'_> {
             ),
             &location,
         )?;
-        let roots = self.transfer_roots(
-            ctx,
-            expression,
-            node,
-            Some(CalledOn::Operand(receiver)),
-            &placed,
-        )?;
         self.called.insert(node.id);
         self.call_sites.insert(location.clone().without_syntax());
         let mut defaults = self.filled_defaults(ctx, &filled.defaults, &location)?;
@@ -409,7 +397,6 @@ impl Emitter<'_> {
             CallTail {
                 invalidations,
                 edge: edge.as_ref(),
-                transfers: Some((node, &roots)),
                 captures,
             },
         )
@@ -466,8 +453,8 @@ impl Emitter<'_> {
     /// evaluates: the argument, its setup closed at once, then the receiver,
     /// the interior invalidations the receiver's evaluation and the call make,
     /// and the call of the container's `__contains__` the check resolved
-    /// ([`Self::method_call_target`]), with no transfers, its error region
-    /// after it when it raises, then, for `not in`, its negation.
+    /// ([`Self::method_call_target`]), its error region after it when it
+    /// raises, then, for `not in`, its negation.
     pub fn contains_call(
         &mut self,
         ctx: &mut Context,
@@ -527,7 +514,6 @@ impl Emitter<'_> {
             CallTail {
                 invalidations,
                 edge: edge.as_ref(),
-                transfers: None,
                 captures,
             },
         )?;
@@ -947,7 +933,7 @@ impl Emitter<'_> {
     /// `__bool__`, on `receiver`, already built: its result typed `Bool` and
     /// numbered at `location`, then its boundary's interior invalidations,
     /// and its error region when it raises, converting its error as the check
-    /// recorded, with no transfers.
+    /// recorded.
     pub fn bool_call_on(
         &mut self,
         ctx: &mut Context,
@@ -1170,7 +1156,6 @@ impl Emitter<'_> {
             receiver: self.static_receiver(ctx, receiver),
             result,
             anchors: anchors_call_arguments(node),
-            transfers: false,
         };
         self.function_call(ctx, (expression, node), args, target, call)
     }
@@ -1205,7 +1190,6 @@ impl Emitter<'_> {
             receiver: self.static_receiver(ctx, receiver),
             result,
             anchors: anchors_call_arguments(node),
-            transfers: false,
         };
         self.function_call(ctx, (expression, node), args, &contract.target, call)
     }

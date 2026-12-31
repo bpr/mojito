@@ -114,9 +114,9 @@ impl Emitter<'_> {
     /// parameter ([`Self::place_subscript_operands`]), a variadic accessor's
     /// overflow in a collector ([`crate::collectors`]); the call's raise flag,
     /// numbered before its result; and the call of the accessor over the
-    /// receiver and the indexes, with no transfers, making each index's
-    /// interior invalidations, keyword ones included, then the subscript's,
-    /// its error region after it when it raises. An accessor taking no run-time
+    /// receiver and the indexes, making each index's interior
+    /// invalidations, keyword ones included, then the subscript's, its error
+    /// region after it when it raises. An accessor taking no run-time
     /// index is passed none ([`Self::compile_time_index`]). A type-keyed read
     /// (`v[T]`, or a literal compile-time index the check closed) is
     /// [`Self::type_keyed_read`]'s.
@@ -184,9 +184,8 @@ impl Emitter<'_> {
     /// raise flag, numbered before its result; the defaults it fills, then the
     /// collector of a variadic accessor's indexes, a setter's spanned at its
     /// value's span and located where its call is, as the fill builds a
-    /// store's; then the call over the receiver and the operands, with no
-    /// transfers, making `invalidations`, its error region after it when it
-    /// raises. An accessor taking no run-time index is passed none
+    /// store's; then the call over the receiver and the operands, making
+    /// `invalidations`, its error region after it when it raises. An accessor taking no run-time index is passed none
     /// ([`Self::compile_time_index`]).
     pub fn accessor(
         &mut self,
@@ -307,7 +306,6 @@ impl Emitter<'_> {
             CallTail {
                 invalidations,
                 edge: edge.as_ref(),
-                transfers: None,
                 captures,
             },
         )?;
@@ -548,7 +546,6 @@ impl Emitter<'_> {
             CallTail {
                 invalidations,
                 edge: edge.as_ref(),
-                transfers: None,
                 captures,
             },
         )

@@ -940,7 +940,6 @@ impl Checker<'_> {
                     "method signature for '{declaration}.{method}' is not registered"
                 ))
             })?;
-        let effect_key = self.method_effect_key(declaration, method, overload_index)?;
         let saved_site = self
             .method_site
             .replace((wrapper.module.clone(), declaration.to_string()));
@@ -957,7 +956,7 @@ impl Checker<'_> {
         assumptions
             .extend(self.method_propositions(&signature.availability, &declared.argument_view()));
         self.push_assumptions(assumptions);
-        let result = self.check_default_wrapper_body(self_ty, wrapper, &signature, effect_key);
+        let result = self.check_default_wrapper_body(self_ty, wrapper, &signature);
         self.pop_assumptions();
         self.enclosing_struct_type_params.set(saved_struct_count);
         self.pop_param_scope();
@@ -970,7 +969,6 @@ impl Checker<'_> {
         self_ty: AstType,
         wrapper: &DefaultWrapper,
         signature: &MethodSig,
-        effect_key: String,
     ) -> Result<(), TypeError> {
         let method = wrapper.shape.method.as_str();
         self.push_scope();
@@ -1035,8 +1033,6 @@ impl Checker<'_> {
                     lent: receiver_is_lent(signature.self_convention, None),
                 },
                 initializing: false,
-                effect_key,
-                declared: &signature.declared,
                 ref_return: (signature.returns_reference).then(|| signature.references(self.ctx)),
                 return_annotation: None,
                 generic: signature.declared.takes_arguments(self.ctx),

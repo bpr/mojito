@@ -1081,7 +1081,6 @@ mod tests {
                 binding: None,
                 effects: EffectFacts::default(),
                 comprehension_bindings: Vec::new(),
-                call_transfers: Vec::new(),
             });
         }
         program.statements.push(CheckedStmt {

@@ -61,8 +61,8 @@ impl DeclarationInterfaces {
 ///
 /// Each declaration's rows, which
 /// [`Self::records`] encodes as the residue of the declaration's record
-/// once its lowering is known, the overload sets its lowered declarations
-/// must imply, and the effect summaries its residue holds. The
+/// once its lowering is known, and the overload sets its lowered
+/// declarations must imply. The
 /// constants its lowered part holds are the check's integer rows, the one
 /// fold of each.
 pub struct InterfaceExport {
@@ -70,11 +70,6 @@ pub struct InterfaceExport {
     /// The library's overload sets, as its check scanned them.
     overloads: mojito_symbol::symbol::OverloadSets,
     declaring: DeclaringModules,
-    /// The transfer effects of each module-level callable and method whose
-    /// body the check summarized, by callable identity.
-    transfer_effects: Vec<(String, Vec<TransferEffect>)>,
-    /// Their call-through effects, likewise.
-    call_through_effects: Vec<(String, Vec<CallThroughEffect>)>,
 }
 
 impl std::fmt::Debug for InterfaceExport {
@@ -91,7 +86,7 @@ impl InterfaceExport {
     /// The package's declaration records, under the module table `modules`
     /// the build's link recorded: `structs`, `functions`, and
     /// `traits`, the library's lowered declarations, and the check's
-    /// constants and effect summaries, each in the record of the
+    /// constants, each in the record of the
     /// declaration it belongs to, beside that declaration's residue, which
     /// leaves out what its lowered declarations say.
     ///
@@ -101,7 +96,7 @@ impl InterfaceExport {
     ///
     /// # Errors
     ///
-    /// A lowered declaration, constant, or summary no library declaration
+    /// A lowered declaration or constant no library declaration
     /// owns, lowered declarations whose overload sets differ from the
     /// check's, a struct, method, or function whose lowered declaration
     /// says other than the check's rows, or a residue that does not
@@ -147,27 +142,7 @@ impl InterfaceExport {
                 .into_iter()
                 .filter_map(|(name, value)| records.place_constant(&name, value).err()),
         );
-        // An effect summary names its function by its index in the record,
-        // so every function is placed first.
-        let mut declarations = self.declarations;
-        for (callable, effects) in self.transfer_effects {
-            match records.function_index(&callable) {
-                Ok((declaration, function)) => {
-                    let (interface, _) = declarations.entry(declaration).or_default();
-                    interface.transfer_effects.push((function, effects));
-                }
-                Err(error) => unplaced.push(error),
-            }
-        }
-        for (callable, effects) in self.call_through_effects {
-            match records.function_index(&callable) {
-                Ok((declaration, function)) => {
-                    let (interface, _) = declarations.entry(declaration).or_default();
-                    interface.call_through_effects.push((function, effects));
-                }
-                Err(error) => unplaced.push(error),
-            }
-        }
+        let declarations = self.declarations;
         if !unplaced.is_empty() {
             return Err(unplaced.join("; "));
         }
@@ -523,18 +498,6 @@ impl<'c> InstalledInterfaces<'c> {
             .as_deref()
     }
 
-    /// The transfer effects the package recorded for its callable `name`,
-    /// decoding the record of the declaration owning it.
-    pub(super) fn transfer_effects(&self, name: &str) -> Option<&[TransferEffect]> {
-        self.summary(name, |record| &record.transfer_effects)
-    }
-
-    /// The call-through effects the package recorded for its callable
-    /// `name`.
-    pub(super) fn call_through_effects(&self, name: &str) -> Option<&[CallThroughEffect]> {
-        self.summary(name, |record| &record.call_through_effects)
-    }
-
     /// The lowered declaration of the package callable `symbol`, decoding
     /// the lowered part of the declaration owning it.
     pub(super) fn function_declaration(&self, symbol: &str) -> Option<&FunctionDeclaration> {
@@ -584,18 +547,6 @@ impl<'c> InstalledInterfaces<'c> {
                 .note(package, package.owning(name));
         }
         lowered
-    }
-
-    /// The effects the package recorded for its callable `name` in the
-    /// column `summaries` of the declaration owning it.
-    fn summary<E>(
-        &self,
-        name: &str,
-        summaries: impl Fn(&DeclarationInterface) -> &Vec<(u32, Vec<E>)>,
-    ) -> Option<&[E]> {
-        let function = self.lowered_owning(name)?.function_index(name)?;
-        let position = self.installed.package.package.owning(name)?;
-        summary_at(summaries(self.decoded_at(position)?), function)
     }
 
     /// The dotted name of the reached module declaring `table`'s `key`
@@ -756,11 +707,6 @@ pub(super) struct DeclarationInterface {
     /// The module-scope `def`s whose type the record leaves to their
     /// lowered declarations, sorted by name.
     projected_bindings: Vec<ProjectedBinding>,
-    /// The transfer effects the library's bodies record for each callable it
-    /// declares, by its function's index in the lowered part, sorted.
-    transfer_effects: Vec<(u32, Vec<TransferEffect>)>,
-    /// The call-through effects of each callable it declares, likewise.
-    call_through_effects: Vec<(u32, Vec<CallThroughEffect>)>,
 }
 
 /// What a module `def`'s type says that its lowered declaration does not.
@@ -1011,15 +957,10 @@ impl<'c> Checker<'c> {
         let overloads = self.overload_sets.own().clone();
         self.refuse_uncarried(&modules)?;
         refuse_unplaced(unplaced)?;
-        let callables = self.top_level_callables.borrow();
-        let transfer_effects = summarized(&self.transfer_effects.borrow(), &callables);
-        let call_through_effects = summarized(&self.call_through_effects.borrow(), &callables);
         Ok(InterfaceExport {
             declarations,
             overloads,
             declaring: modules,
-            transfer_effects,
-            call_through_effects,
         })
     }
 
@@ -1614,8 +1555,6 @@ impl DeclarationInterface {
             .sort_by(|left, right| left.name.cmp(&right.name));
         self.projected_bindings
             .sort_by(|left, right| left.name.cmp(&right.name));
-        self.transfer_effects.sort_by_key(|(function, _)| *function);
-        (self.call_through_effects).sort_by_key(|(function, _)| *function);
     }
 }
 
@@ -2034,27 +1973,6 @@ fn lowered_function<'a>(
         .map(|position| &lowered.functions[position])
 }
 
-/// The effects of the function at the index `function` in `summaries`, which
-/// are sorted by index.
-fn summary_at<E>(summaries: &[(u32, Vec<E>)], function: usize) -> Option<&[E]> {
-    let function = u32::try_from(function).ok()?;
-    let position = (summaries.binary_search_by_key(&function, |(index, _)| *index)).ok()?;
-    Some(&summaries[position].1)
-}
-
-/// The entries of `effects` whose callable is one of `callables`, whose
-/// bodies the check summarized.
-fn summarized<V: Clone>(
-    effects: &HashMap<String, V>,
-    callables: &HashSet<String>,
-) -> Vec<(String, V)> {
-    effects
-        .iter()
-        .filter(|(callable, _)| callables.contains(*callable))
-        .map(|(callable, effects)| (callable.clone(), effects.clone()))
-        .collect()
-}
-
 /// Whether `left` and `right` encode the same bytes.
 fn same_bytes<L: serde::Serialize, R: serde::Serialize>(left: &L, right: &R) -> bool {
     matches!(
@@ -2173,13 +2091,10 @@ fn alias_binder_hole(
 mod tests {
     use mojito_dialect::bytecode::{Section, SectionWriter, decoding, encoding};
     use mojito_dialect::kgen::decl::FunctionForm;
-    use mojito_dialect::lit::origin::{
-        PayloadSeg, binder_origin, implicit_origin, mut_cast, stepped, union,
-    };
+    use mojito_dialect::lit::origin::{binder_origin, implicit_origin, mut_cast, union};
     use mojito_dialect::lit::structs::StructForm;
     use mojito_dialect::types::PayloadAddressSpace;
 
-    use super::super::effects::same_effects;
     use super::*;
 
     fn constant_n(value: i64) -> DeclarationRecord {
@@ -2494,46 +2409,5 @@ mod tests {
             .join(&ctx, &KEYS, Lowered::of(&DeclarationRecord::default()))
             .expect_err("the key has no row");
         assert!(error.contains("Comptimes"), "{error}");
-    }
-
-    #[test]
-    fn an_effect_summary_is_read_back_by_its_functions_index() {
-        let mut ctx = Context::new();
-        let slot = |argument| argument_slot(&ctx, argument, OriginMutSlot::Known(true));
-        let field = PayloadSeg::Field("items".to_string());
-        let dest = stepped(&ctx, slot(CalleeArgument::Receiver), [field]);
-        let effect = |src| TransferEffect {
-            dest,
-            src,
-            src_is_place: true,
-            mutable: false,
-        };
-        let transfers = vec![
-            effect(TransferSource::Origin(slot(CalleeArgument::Regular(1)))),
-            effect(TransferSource::Stored(AstType::int(&ctx))),
-        ];
-        let through = CallThroughEffect {
-            callee: CallThroughCallee::RuntimeParam(0),
-            args: vec![CallThroughArg {
-                place: Some(slot(CalleeArgument::Regular(1))),
-                carried: vec![dest],
-                local: true,
-            }],
-        };
-        let mut residue = DeclarationInterface {
-            transfer_effects: vec![(4, transfers.clone()), (1, Vec::new())],
-            call_through_effects: vec![(4, vec![through.clone()])],
-            ..DeclarationInterface::default()
-        };
-        residue.sort();
-        let decoded = reread(&mut ctx, &residue);
-        let read = summary_at(&decoded.transfer_effects, 4).expect("a summary");
-        assert!(same_effects(&ctx, read, &transfers));
-        assert!(!same_effects(&ctx, read, &transfers[..1]));
-        assert!(summary_at(&decoded.transfer_effects, 1).is_some_and(<[_]>::is_empty));
-        assert!(summary_at(&decoded.transfer_effects, 2).is_none());
-        let read = summary_at(&decoded.call_through_effects, 4).expect("a summary");
-        assert!(same_effects(&ctx, read, &[through]));
-        assert!(summary_at(&decoded.call_through_effects, 1).is_none());
     }
 }

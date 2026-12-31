@@ -1563,8 +1563,6 @@ pub struct CheckedExpr {
     /// accidentally interning a binder by its spelling and aliasing an outer
     /// local.
     pub comprehension_bindings: Vec<CheckedComprehensionBinding>,
-    /// The caller-substituted loan transfers of the call this node is.
-    pub call_transfers: Vec<CheckedCallTransfer>,
 }
 
 impl CheckedExpr {
@@ -5946,32 +5944,6 @@ pub enum GenericSite {
     },
 }
 
-/// One caller-substituted transfer at a call site: which actual receives
-/// loans rooted at which caller origins. The emitter installs the loans.
-#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
-pub struct CheckedCallTransfer {
-    pub dest: CheckedTransferDest,
-    /// Interior path below the destination actual's root that receives the
-    /// loans (empty = the whole root). Lowering turns a non-empty path into
-    /// the `EstablishLoans` destination domain.
-    #[serde(with = "mojito_dialect::bytecode::recorded")]
-    pub dest_path: Vec<PayloadSeg>,
-    #[serde(with = "mojito_dialect::bytecode::recorded")]
-    pub sources: Vec<ParamKey>,
-    pub mutable: bool,
-}
-
-#[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
-pub enum CheckedTransferDest {
-    Receiver,
-    Argument(usize),
-    /// A concrete captured owner (a `Bound` destination): lowering resolves
-    /// it through its owner-variable map, skipping owners that live in an
-    /// ancestor frame — the verbatim-propagated effect installs those where
-    /// the storage lives.
-    Owner(mojito_common::owner::OwnerId),
-}
-
 /// What a callable's signature says beyond its declared types. Recorded per
 /// callable so lowering never re-reads source `raises`/return annotations.
 #[derive(Debug, Clone, Default, serde::Serialize, serde::Deserialize)]
@@ -6281,8 +6253,8 @@ pub(crate) enum StructShell {
 /// What a node operand is replaced by when an op is copied.
 ///
 /// [`CheckedOp::map_operands`] and [`CheckedStmtOp::map_operands`] call it
-/// for a unit's extraction, and for the check's relocation of an emitted
-/// op from one pass's nodes to the next's ([`crate::emitted`]).
+/// for the seal, which places each emitted op in the checked tables
+/// ([`crate::emitted`]).
 pub trait NodeMap {
     fn expression(&mut self, id: CheckedNodeId) -> CheckedNodeId;
     fn statement(&mut self, id: CheckedStmtId) -> CheckedStmtId;
@@ -6532,7 +6504,6 @@ pub(crate) fn expression_node(
             ..facts.effects.clone().unwrap_or_default()
         },
         comprehension_bindings: facts.comprehension_bindings.clone().unwrap_or_default(),
-        call_transfers: facts.call_transfers.clone().unwrap_or_default(),
     }
 }
 
@@ -6714,7 +6685,6 @@ pub(crate) fn implicit_node(
         binding: None,
         effects: EffectFacts::default(),
         comprehension_bindings: Vec::new(),
-        call_transfers: Vec::new(),
     }
 }
 
@@ -6745,7 +6715,6 @@ pub(crate) fn lifted_node(
         binding: None,
         effects: EffectFacts::default(),
         comprehension_bindings: Vec::new(),
-        call_transfers: Vec::new(),
     }
 }
 
@@ -7128,8 +7097,6 @@ node_facts! {
         /// to its requirement's declared parameters, as upstream's call
         /// binds every parameter of the requirement function it applies.
         bound_instantiation: Vec<PayloadTyArg>,
-        /// Caller-substituted loan transfers of a call.
-        call_transfers: Vec<CheckedCallTransfer>,
         /// The `@implicit` constructor conversion of the occurrence's
         /// value ([`ImplicitOp::Construct`]).
         implicit_conversion: Box<ImplicitConstruct>,
@@ -7412,18 +7379,6 @@ impl NodeFacts {
         match self.implicit_operation.as_deref() {
             Some(ImplicitOp::Materialize { target, .. }) => Some(target),
             _ => None,
-        }
-    }
-
-    /// Replace every node the facts name through `map`: a spelled sugar's
-    /// construction, and a match plan's operands, as an op's operands are
-    /// relocated with it.
-    pub fn map_operands(&mut self, map: &mut dyn NodeMap) {
-        if let Some(construction) = &mut self.spelled_construction {
-            *construction = map.expression(*construction);
-        }
-        if let Some(plan) = &self.match_plan {
-            self.match_plan = Some(plan.map_operands(map));
         }
     }
 }

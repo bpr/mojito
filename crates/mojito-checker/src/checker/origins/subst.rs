@@ -1,5 +1,5 @@
-//! Sig-origin lowering and substitution: projection, instantiation,
-//! binding, and call-through translation.
+//! Sig-origin lowering and substitution: projection, instantiation, and
+//! binding.
 
 #[allow(clippy::wildcard_imports, reason = "page of one split module")]
 use super::*;
@@ -19,7 +19,7 @@ use mojito_dialect::lit::origin::{
     ImplicitOriginRefAttr, OriginOfAttr, OwnerId, PayloadSeg, SelfOriginAttr, cast_to,
     is_held_by_pointer, is_specialized_within, is_symbolic_cast, is_untracked, mut_cast,
     named_parameter, origin_of, origin_parameter, overlaps, place_owner, place_parts, places,
-    projected_binder, replace_origins, reprojected, root_and_path, same_step, step, stepped,
+    projected_binder, replace_origins, reprojected, root_and_path, same_step, step,
     try_replace_origins, type_mutability, union, union_operands, without_subtree,
 };
 use mojito_dialect::lit::types::{OriginMutSlot, OriginType, RefPackType, RefType, StructType};
@@ -613,125 +613,6 @@ pub(in crate::checker) fn origin_is_declared(
                 owner == declared_owner && path_is_declared(ctx, &actual, &declared)
             },
         )
-}
-
-/// Translate a concrete callable's effects through a recorded call-through
-/// mapping into effects of the OUTER callee. A frame-local source flowing
-/// into a signature destination rejects: the body-local loan would dangle
-/// once the higher-order body returns. The receiver of a callable-struct's
-/// `__call__` maps to the callable slot itself (its runtime-parameter
-/// storage); for a compile-time callable value there is no such storage, so
-/// those terms stay a documented permissive residue.
-pub(in crate::checker) fn translate_call_through(
-    ctx: &Context,
-    effects: &[TransferEffect],
-    through: &CallThroughEffect,
-) -> Result<Vec<TransferEffect>, TypeError> {
-    let callee_slot = match &through.callee {
-        CallThroughCallee::RuntimeParam(index) => {
-            let argument = CalleeArgument::Regular(*index);
-            Some(super::argument_slot(
-                ctx,
-                argument,
-                OriginMutSlot::unsolved(ctx),
-            ))
-        }
-        CallThroughCallee::ValueParam(_) => None,
-    };
-    let mut translated: Vec<TransferEffect> = Vec::new();
-    let mut push = |dest: ParamKey, src: ParamKey, src_is_place: bool, mutable: bool| {
-        if !same_origin(ctx, dest, src) {
-            let effect = TransferEffect {
-                dest,
-                src: TransferSource::Origin(src),
-                src_is_place,
-                mutable,
-            };
-            add_effect(ctx, &mut translated, effect);
-        }
-    };
-    for effect in effects {
-        let (base, path) = root_and_path(ctx, effect.dest);
-        let base = match super::slot_argument(ctx, base) {
-            Some(CalleeArgument::Receiver) => callee_slot,
-            Some(CalleeArgument::Regular(index)) => {
-                (through.args.get(index)).and_then(|argument| argument.place)
-            }
-            // A captured owner survives frame boundaries verbatim.
-            None => place_owner(ctx, base).map(|_| base),
-        };
-        // A frame-local destination dies with the higher-order body; there
-        // is nothing for the caller to install (documented residue).
-        let Some(dest) = base.map(|base| stepped(ctx, base, path)) else {
-            continue;
-        };
-        let TransferSource::Origin(src) = effect.src else {
-            continue;
-        };
-        match super::slot_argument(ctx, src) {
-            Some(CalleeArgument::Regular(index)) => {
-                let Some(argument) = through.args.get(index) else {
-                    continue;
-                };
-                if argument.local {
-                    return Err(TypeError::StoredReferenceEscapesOrigin);
-                }
-                if effect.src_is_place
-                    && let Some(place) = argument.place
-                {
-                    push(dest, place, true, effect.mutable);
-                }
-                for sig in &argument.carried {
-                    push(dest, *sig, false, effect.mutable);
-                }
-            }
-            Some(CalleeArgument::Receiver) => {
-                if let Some(slot) = callee_slot {
-                    push(dest, slot, effect.src_is_place, effect.mutable);
-                }
-            }
-            // A captured owner survives frame boundaries verbatim.
-            None if place_owner(ctx, src).is_some() => {
-                push(dest, src, effect.src_is_place, effect.mutable);
-            }
-            None => {}
-        }
-    }
-    Ok(translated)
-}
-
-/// The name supplied for a callable value parameter at a call site, the
-/// bracket list bound to the callee's declarations as the check binds it
-/// ([`mojito_ast::call::bind_parameter_slots`]). `None` for a defaulted,
-/// unnamed, unbound (`_`, `...`), or unmatched argument (permissive).
-pub(in crate::checker) fn callable_value_argument(
-    ctx: &Context,
-    declared: &GeneratorType,
-    decl_name: &str,
-    param_args: &[mojito_ast::ast::ParamArg],
-) -> Option<String> {
-    use mojito_ast::ast::ParamArg;
-    let view = DeclaredParams::new(ctx, declared).argument_view();
-    let index = (view.params().iter()).position(|param| param.pog.name == decl_name)?;
-    let keywords = mojito_ast::call::bracket_keywords(param_args);
-    let argument = mojito_ast::call::bind_parameter_slots(view.params(), &keywords)
-        .into_iter()
-        .zip(param_args)
-        .find_map(|(slot, argument)| (slot == Ok(index)).then_some(argument))?;
-    let argument = match argument {
-        ParamArg::Named { value, .. } => value.as_ref(),
-        positional @ ParamArg::Value(_) => positional,
-    };
-    if mojito_ast::call::unbound_marker(argument).is_some() {
-        return None;
-    }
-    match argument {
-        ParamArg::Value(Expr {
-            kind: ExprKind::Identifier(name),
-            ..
-        }) => Some(name.clone()),
-        _ => None,
-    }
 }
 
 /// Whether a place at `actual` below its owner is one the place at `declared`

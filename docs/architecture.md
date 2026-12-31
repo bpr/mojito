@@ -428,8 +428,8 @@ build (once per compiler build, then cached):
     the module value constants it folded) -> check (exporting each library
     declaration's rows) -> MIR -> ownership
     -> std package: interface + one record per library declaration
-       (its MIR declarations, then the checker rows they do not say
-       and its effect summaries) + module table (each module's link
+       (its MIR declarations, then the checker rows they do not say)
+       + module table (each module's link
        record) + one checked record per lowering unit (its checked
        nodes and site facts; the build refuses a unit that, lowered
        alone, gives any function other than the library's MIR)
@@ -536,10 +536,10 @@ import (every compilation that links the bundled library):
   lifted from it); it holds no path-stamped
   syntax and decodes once per process, for the emitter, the elaborator, and the
   check alike. The checker residue follows: the declaration's rows of the
-  checker's tables, less what the lowered part says, and its callables' effect
-  summaries, whose origins and types are nodes of the context reading them. The package build's check
+  checker's tables, less what the lowered part says, whose origins and types are
+  nodes of the context reading them. The package build's check
   exports the rows (`checker::InterfaceExport`); once the library is lowered,
-  `InterfaceExport::records` places every declaration and summary in the record
+  `InterfaceExport::records` places every declaration in the record
   of the declaration its name belongs to (`DeclaringModules::declaration_of`,
   lifted names through `symbol::lifted_owner`) — a function's inflated type,
   which its signature alone determines, is its own record under no module
@@ -591,11 +591,7 @@ import (every compilation that links the bundled library):
 - **Every program imports the package.** The driver links once, against
   the package (`Compiler::compile_linking`); a program that cannot link
   against it is an error, never a compile of the library's source, as
-  upstream's importer always reads `std.mojoc`. A callable's
-  transfer and call-through effect summaries ride in its declaration's
-  record; the check reads one the first time a call names the callable and
-  keeps it in the pass's effect map (`Checker::callee_transfer_effects`),
-  so the transfer fixpoint compares every read against it.
+  upstream's importer always reads `std.mojoc`.
 - **A declaration's checker rows** (`checker::interface::DeclarationInterface`)
   are what the build's check resolved for one library declaration, as
   upstream's importer takes a package declaration `loadedFromBytecode`: its
@@ -656,12 +652,12 @@ import (every compilation that links the bundled library):
   tables (`checker::DeclarationTable`, `DeclarationSet`) hold the program's own
   entries over that handle: a lookup the own entries miss finds its key's
   declaration in the directory and decodes that residue the first time, once
-  per compilation, for every checker pass alike; a key list or a name-set
-  membership answers from the directory alone. A module-scope compile-time fact
+  per compilation; a key list or a name-set membership
+  answers from the directory alone. A module-scope compile-time fact
   the checker's own scopes miss is the installed declaration's of that name
   (`Checker::installed_comptime_parameter` and its siblings), below the module
   scope. A package module binding resolves below the module scope, with an
-  owner from a block each pass reserves for every reached binding, numbered as
+  owner from a block the check reserves for every reached binding, numbered as
   the modules were reached and then by name (`Checker::installed_binding`).
   Only a whole- table walk decodes every record of its table, and the check
   makes none on the importer path. A record that does not decode is a lookup
@@ -690,11 +686,9 @@ import (every compilation that links the bundled library):
   (`InstalledInterfaces::type_alias`). `comptime::elaborate_prepared`
   elaborates them alone, reading no package declaration, as upstream's emitters
   read a package declaration resolved, never its syntax. The check is given the
-  program's own statements alone: each transfer pass attaches the declaration
-  records of the modules the link reached to its fresh `Checker`
-  (`Checker::attach_interfaces`), copying nothing in, then scans and checks the
-  own statements over them, taking a package callable's summaries as committed
-  effects. The checked arena, explicit destruction, and lowering therefore see
+  program's own statements alone: it attaches the declaration records of the
+  modules the link reached to its `Checker` (`Checker::attach_interfaces`),
+  copying nothing in, then scans and checks the own statements over them. The checked arena, explicit destruction, and lowering therefore see
   the program's own statements alone.
 - **Declaration** (`mojito_emit::declare_program`, `declare.rs`) declares the
   program's structs and frames before any body, as upstream's emitter declares
@@ -3576,12 +3570,12 @@ caller keeps for the emitter. `check` returns no program and makes its own.
 `check` is the compatibility validation wrapper, and `check_program` the
 whole-handoff entry phase tests and direct clients use, in a default
 `CheckContext`. The compiler driver calls `check_program_in` with the
-compilation's context (the body-fact carry switch and the requirement
-defaults bound at calls through a bound), which runs every rejecting check —
-the transfer-effect fixpoint, reference-result reads, context-manager
+compilation's context (the interfaces a package build exports), which checks
+each body once, runs every rejecting check —
+reference-result reads, context-manager
 splicing, explicit destruction — and then seals its own module, as
-upstream's parser finishes the module it emitted: the final
-pass's `HandoffStores` (`Checker::into_handoff`) seals the emitted nodes,
+upstream's parser finishes the module it emitted: the check's
+`HandoffStores` (`Checker::into_handoff`) seals the emitted nodes,
 each holding its facts as one `NodeFacts` record, as an op holds its
 attributes, into the checked tables and declares them
 (`HandoffStores::into_program`, calling `emitted::seal`).
@@ -3599,9 +3593,7 @@ upstream's symbol is its op; a `def`'s function type is its
 captures are its op's (`CheckedDef::captures`), as upstream's closure op
 holds its captured values.
 
-The stale passes of one check hand the next a `PassCarry`: the pass's fact
-stores, one record per body site, and its binding-identity watermark. The
-checker sets each fact on its occurrence's emitted node (`Checker::record_at`,
+The checker sets each fact on its occurrence's emitted node (`Checker::record_at`,
 `checker/node_facts.rs`), as upstream's emitter sets an attribute on an op it
 already made: the `Emitter` (`checker/emit.rs`) allocates a statement's node
 and its expression nodes when the check enters the statement
@@ -3654,7 +3646,7 @@ once its setter is selected (`release_synthetic_store_value`). So nothing is
 pending when the check ends, which the handoff asserts, and every fact handed
 off sits on a node. The handoff moves the nodes out, each with its facts, less
 any record a cleared fact left empty (`Emitter::into_nodes`, from
-`body_carry.rs`'s `HandoffStores::into_program`), with the check's desugars by
+`handoff.rs`'s `HandoffStores::into_program`), with the check's desugars by
 node, each `for` statement and comprehension clause holding its written
 target's occurrence, and seals them into the checked tables (`emitted::seal`),
 as upstream's emitter leaves each op final: the seal composes each node's op
@@ -3766,22 +3758,10 @@ previous spelling's ops, record, and entries (`Emitter::respelled`). The
 compile-time builder likewise builds a member read's object once for all the
 read's readers (`checker/member_object_memo.rs`), so a field chain `a.x.x…x`
 builds in time linear in its length. Every fact store the checker writes during
-a body is a logged store (`mojito-checked`'s `fact_store.rs`: a map, set, or
-vector plus the log of keys written; the emitter logs the node slots it writes
-beside its pending records' `FactMap`), so a site — a module-level `def` or a
-struct method — records the log ranges it spans and the effect entries it read
-exactly as read (`checker/body_carry.rs`). The next transfer pass over the same
-tree starts from the previous pass's committed effect maps and, at a site whose
-reads still equal the committed entries, copies the logged entries instead of
-inferring (the emitter's window allocates the nodes it allocated again, each op
-relocated onto this pass's nodes through `CheckedOp::map_operands`, then copies
-each written occurrence's final record, `Emitter::copy_window`). Binding
-identities never collide: a pass starts its counter at the previous watermark,
-and a body inferred again allocates inside the range it had
-(`scopes.rs:reserve_owners`) so an unchanged prefix keeps its identities. The
-copy is exact by construction — nothing outside the body window is skipped —
-and `tests/compiler_test.rs` pins that a compilation with carry-over lowers the
-same ops as one without (`MOJITO_BODY_FACT_REUSE=0`), up to identity numbering.
+a body journals what it overwrites while a probe is open (`mojito-checked`'s
+`fact_store.rs`, a map or a set; the emitter journals the node slots it writes
+beside its pending records' `FactMap`), so an overload candidate that is not
+chosen leaves no fact behind (`checker/probe.rs`).
 
 The checked handoff owns the elaborated AST for diagnostics and an explicit
 semantic arena. Every checked expression has a `CheckedNodeId`, its own
@@ -3857,10 +3837,7 @@ node's own attributes (`Emitter::constant`); a name's slot is its binding's
 and the name predicates of the other families match the op too. Calls,
 callable-value invocations, method calls, and callable type applications
 dispatch the same way (`Emitter::core`): the op decides, the entry points read
-the callee, the method, and every adjustment from the node, and a call's loans
-transferred to its arguments are the node's own `call_transfers`, which the
-emitter installs in the call's own emission (`Emitter::call_op`), after the
-call and before its error region. Member reads, subscripts, slices,
+the callee, the method, and every adjustment from the node. Member reads, subscripts, slices,
 multi-subscripts, and `Variant` projections dispatch the same way
 (`Emitter::core`), reading the field name, the subscript arguments' kinds and
 keywords, and every adjustment from the node; the place builders, the subscript
@@ -7641,135 +7618,44 @@ where the body is spliced (`argument_mutabilities`), as the check's solve binds
 place reached through a reference lends that reference's, and one in a read
 parameter's slot lends immutably (`slot_capability`).
 
-### Cross-call transfer effects
+### Loans across a call
 
-A callee that stores a loan-carrying value into `self` or a `mut`/`ref`
-parameter changes the caller's loan picture, so the checker owns that fact and
-replays it at every call. When the store-outward escape rule accepts such a
-store, the body records a `TransferEffect { dest, src, src_is_place, mutable }`
-(`checker/effects.rs`) on the current callable's frame, each origin an
-argument's slot (`origins::argument_slot`);
-the bundled `List.append`/`insert`/`__setitem__` are seeded directly because
-their pointer-mediated stores never reach that acceptance point. Effects live
-in a callable-identity-keyed side map: bare names for unique callables and
-signature-qualified symbols for overloaded methods. This keeps a consuming
-candidate from inheriting a borrowing sibling's loan effects (and vice versa).
-Visibility is
-declaration-order independent: `check_program` reruns the whole check — a
-fresh checker seeded with the prior round's committed map merged over the
-bundled seeds — until no call site has observed a stale callee entry.
-Staleness is exact rather than structural: `apply_transfer_effects` records
-the first-seen effects per queried callee (including "none"), and a round
-converges when every observation matches the final committed map, so a
-program whose effects were all committed before any call site consulted them
-— every stdlib-only compile included — finishes in one round. Effects grow
-monotonically over a finite per-callable lattice; a four-round cap surfaces
-`TransferEffectDivergence`, which indicates a checker defect, not a user
-error.
+A loan is read off a type, as at the pin. What a callee's body stores is not
+part of its signature and tells its caller nothing: checking a body writes no
+fact that its caller's check reads, so each body is checked once, in any order.
 
-The store-outward acceptance point itself is shared: the SetPlace guard
-(escape check plus transfer recording) is the `check_outward_store` helper,
-which unpack-into-place targets also run (per tuple-display element, or
-conservatively with the whole right-hand side's origins). An outward store of
-a symbolic value that may carry a loan once instantiated records its effect
-as latent: the frame keeps it, in order, beside the published effects
-(`TransferFrame::record`) and never publishes it; the elaborator's instance
-of the body carries the loan where the substituted type does. The same store
-publishes one effect whose source is the stored type itself
-(`TransferSource::Stored`), as does a symbolic value handed by value to a callee
-that stores it. A call closes that type with the arguments of the struct
-instance its receiver is and with the types it binds to the callee's own
-binders, and the destination borrows, shared, the places the closed type
-names. That is what serves an instance over a loan-carrying argument, and a
-generic `def` called at one, from its template with no clone
-(`docs/notes/generator-contract.md` §Carried sources). A nested `def`
-records no such effect. A bundled seed stays in a method's summary beside
-what its body records. Outward storage
-covers both the frame's outliving owners (`self`, `mut`/`ref` parameters and
-the capture-reachable extensions of the escape context) and ANY
-enclosing-frame binding a nested def reaches through captures — storing a
-closure-locally rooted loan into a captured enclosing local dangles just as
-surely once the closure returns. A store through a captured owner records
-that owner's own place as its destination (owner ids are checker-global):
-invocation sites ground it directly, intermediate frames propagate it
-verbatim, and the frame whose signature covers the owner re-abstracts it, so
-a method whose closure stores into captured `self` carries the effect to the
-method's own callers. Augmented assignment needs no dedicated guard: the
-in-place dunder rides ordinary method selection, so its callee effects
-replay at the `+=` site.
+- **A store into an argument.** `bag.push(p)` over a `Bag[Pointer[List[Int],
+  ImmOrigin(origin_of(xs))]]` lends `xs` to `bag` because the type of `bag`
+  names `xs`, whatever `push` does. A destination whose type names no origin
+  (`List[Int]`, or `List[T]` inside a generic body) holds no loan after the
+  call, so `result.append(value^)` leaves `result` free of the moved `value`
+  (`assets/ok/moved_parameter_into_local_list.mojo`).
+- **A store that outlives its source.** The types refuse it. A field or a `mut`
+  argument that could hold a loan of a local has a type that names that local's
+  origin, and no type outside the frame can.
+- **A call through a function value.** The value's type gives the stored
+  argument and the destination one origin
+  (`assets/ok/function_value_store_borrows_by_type.mojo`).
+- **A generic body.** It names no loan of a parameter type. An instance's types
+  name the places, so a template serves a loan-carrying argument with no clone.
+- **A `for` loop.** The iterator the loop makes lends the interiors its type
+  names (`Emitter::get_iter`, `origin_loans::view_type_interior_loans`), so
+  growing `xs` inside `for x in Span(xs)` makes the iterator stale. The error is
+  at the iterable, as at the pin (`HirInstr::CallNext`'s `iterable`). A
+  reference the loop binds holds the iterator's interiors at its own mutability
+  (`Emitter::bind_iteration`).
+- **What a type names and Mojito does not lend.** An origin of a call's result
+  that no argument lent (`docs/roadmap.md` R2461), and an interior named by the
+  type of an element read out of a list (R93).
 
-Effects belong to a declaration, never to a function's type: as at the pin,
-two functions of one signature have one type whatever their bodies store. A
-call through a function value (`var f = put`, `f(bag, p)`) replays nothing.
-The value's type gives the stored argument and the destination one origin, so
-the destination's own type names what it borrows
-(`assets/ok/function_value_store_borrows_by_type.mojo`). A callable-struct
-call replays its `Struct.__call__` entry
-with the callee binding as the receiver; overloaded method calls replay the
-selected signature-qualified entry (free-function overloads retain their
-shared bare-name entry); and a trait-method call on a bounded receiver —
-which has no concrete body — replays the union of effects over every
-conforming implementation and overload of the method, one observation per
-conformer key.
-The one genuinely higher-order shape is a body calling through its own
-callable parameter (a runtime `def(...)` param or a compile-time callable
-value param, which specialization retains symbolically): the body records a
-`CallThroughEffect` carrying the signature abstraction of every actual, and
-each call site — which knows the concrete callable — translates that
-callable's effects through the recorded mapping into effects of the callee
-and replays them, rejecting a frame-local source flowing into a signature
-destination; when the supplied callable is itself a callable parameter of
-the calling frame, a composed residue is derived instead, so two-level
-forwarding chains resolve at the outermost concrete call. Call-through
-visibility shares the two-phase pass through its own seed and observation
-channel.
-
-Each call site with a matching effect substitutes the source actual's caller
-origins (its carried aggregate/reference origins, plus — only when
-`src_is_place`, i.e. the callee parameter is borrowed rather than owned — the
-actual's own place), enforces the store-outward escape rule across the
-boundary, merges the result into the destination actual's aggregate-origin
-bookkeeping so the checker's own return-escape analysis sees callee-installed
-loans, derives a transitive effect onto the enclosing callable when the
-destination roots at its parameter or receiver, and records a span-keyed
-`CheckedCallTransfer { dest, dest_path, sources, mutable }` on `CheckedProgram`
-for the emitter. Destinations are interior-precise: the store's path below the
-destination root survives on the effect as steps below its slot, composes with
-the actual's own projection at each call site, and lowers as the generation's
-destination domain — `EstablishLoans { reference, loans, marker, dest_interior
-}`, where `None` means the whole root. A root-domain generation replaces every
-prior generation; an interior-domain generation replaces only overlapping
-interior domains, so sibling fields keep independent generations, and a
-`lit.ref_store` through a concrete field prefix releases the domains it covers
-— rebinding `t.a` frees `t.a`-rooted transferred loans while `t.b`'s and the
-root's survive. Repeated transfers into one domain still merge (union, never
-replacement), so a second `append` extends that generation. Lowering skips
-destinations rooted at the current function's own parameters, which the derived
-effect covers at the caller where the storage lives; a captured owner's place
-resolves through the owner-variable map only in the frame that owns the
-storage. Ownership and drop analysis then reject mutating or dropping the loan
-root while the stored alias lives and keep borrowed sources alive under carrier
-collections with no transfer-specific analysis code. A closure value flowing
-into storage additionally loans its REFERENCE captures' owners (`imm`
-immutably, `mut`/`ref` mutably) — the stored environment retains their frame
-slots — while direct nested calls keep the loan-free declaration-to-call
+A closure value flowing into storage also loans its reference captures' owners
+(`imm` immutably, `mut`/`ref` mutably), since the stored environment keeps their
+frame slots, while direct nested calls keep the loan-free declaration-to-call
 capture model. A method-call spelling of a callable field
 (`holder.callback(1)`) is the `Invoke` of the field's read, which the seal
 allocates (`Seal::respelled`), and the emitter calls through the field's place
-(`Emitter::invocation`), so a closure environment rehydrates from stable
-storage; `def(...)`-typed fields and elements are rejected at declaration to
-match current Mojo, so no production path reaches it from a field today, and it
-stays only as the invocation shape for supported callable storage channels.
-
-The deliberate residues, frozen with the schema: effects erase when an
-effectful callable value is stored into explicitly annotated `def(...)`
-storage (a plain function value carries no loans of its own, so this stays
-permissive rather than unsound); a call through a bare `callable_bound` with
-no value provenance carries nothing; a call-through destination that is
-frame-local to the higher-order body is invisible to that body's own
-return-escape analysis; transfer via a returned `self` belongs to the
-return-origin path; and source loans stay root-abstracted — only
-destinations carry interior paths.
+(`Emitter::invocation`). `def(...)`-typed fields and elements are rejected at
+declaration, as in Mojo, so no program reaches it from a field today.
 
 ### Nominal String and the literal bridges
 
@@ -11210,7 +11096,7 @@ The `with` statement is a checker desugar (`checker/with_stmt.rs`, spliced by
 `checker/desugar.rs`), not a lowering construct: the manager's declared
 `__enter__`/`__exit__` methods select one of a few ordinary statement shapes
 (`VarDecl`, `Try`, `If`, `Raise`, `Expr`), the checker checks that desugar in a
-block scope, and after the last transfer round it splices the desugar into the
+block scope, and when the check ends it splices the desugar into the
 checked tree in the statement's place. HIR, the emitter, the ownership
 analysis, and the backends therefore never see a `With` node. Each synthesized
 node's identity is derived from the statement's (`SyntaxId::derived`), so every

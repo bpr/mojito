@@ -21,34 +21,6 @@ impl Checker<'_> {
             .map(|result| self.restore_pack_elements(result))
     }
 
-    /// The effect-summary keys of every conformer's `method` a call through
-    /// a parameter with `bounds` dispatches to, sorted: the whole-program
-    /// dispatch set whose effects the call replays.
-    pub(in crate::checker) fn dispatch_conformers(
-        &self,
-        bounds: &[String],
-        method: &str,
-    ) -> Vec<String> {
-        let mut conformers: Vec<String> = self
-            .structs_declaring(method)
-            .filter(|(name, info)| {
-                let implementation = info.self_instance(self.ctx, name);
-                (bounds.iter()).all(|bound| self.conforms_to(implementation, bound))
-            })
-            .flat_map(|(name, info)| {
-                let self_ty = Some(info.self_instance(self.ctx, name));
-                info.methods[method]
-                    .iter()
-                    .map(|signature| {
-                        selected_method_symbol(self.ctx, name, method, signature, self_ty)
-                    })
-                    .collect::<Vec<_>>()
-            })
-            .collect();
-        conformers.sort();
-        conformers
-    }
-
     /// Type a method call `object.method(args)`. On a generic struct value the
     /// method's parameter and return types are substituted at the receiver's
     /// type arguments; on a bounded type parameter (`x: T` with `T: SomeTrait`)
@@ -209,7 +181,6 @@ impl Checker<'_> {
         if let Some(target) = &selected_target {
             self.record_at(span.clone()).overload_target = Some(target.clone());
         }
-        self.replay_callee_effects(site, resolved, selected_target.as_deref())?;
         self.check_mutated_receiver(site, resolved)?;
         let effective_receiver_convention = self.effective_receiver_convention(site, resolved)?;
         self.check_consumed_receiver(site, resolved)?;

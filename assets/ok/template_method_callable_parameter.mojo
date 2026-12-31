@@ -1,14 +1,6 @@
-# A per-instantiation method clone inherits its checked template's facts when
-# the body calls its own `def(...)` parameter, or forwards it to a sibling
-# (`docs/notes/instantiation-from-template.md`, class MethodBody, feature
-# `CALLABLE_PARAMETERS`). A call through a callable parameter records a
-# call-through residue on the body's own frame, which names the parameter's
-# slot and each argument's signature place and nothing about a type, so the
-# derived instance republishes the template's residue verbatim. A caller that
-# forwards its parameter reads that residue and composes one of its own; the
-# instance owes that its realized callee publishes the residue the template
-# read. The call's own contract symbol and parameters are taken from the
-# instance's binding of the parameter.
+# A generic method calls its own `def(...)` parameter, or forwards it to a
+# sibling. It is checked once, and each instance's call takes its contract
+# symbol and parameters from the instance's binding of the parameter.
 struct Cell[T: Movable & Deinitable](Movable):
     var item: Self.T
 

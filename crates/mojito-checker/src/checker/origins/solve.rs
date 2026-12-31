@@ -8,9 +8,9 @@ use mojito_dialect::kgen::param::boolean::read_binder;
 use mojito_dialect::kgen::param::{PayloadBinder, order};
 use mojito_dialect::kgen::types::StructType as LiteralStructType;
 use mojito_dialect::lit::origin::{
-    ImplicitOriginRefAttr, OwnerId, PayloadSeg, SelfOriginAttr, cast_to, coerces_to,
-    implicit_origins, is_static, is_untracked, mut_cast, place_owner, provenance_coerces,
-    root_and_path, static_mutability, stepped, substitute_implicit, union,
+    ImplicitOriginRefAttr, PayloadSeg, SelfOriginAttr, cast_to, coerces_to, implicit_origins,
+    is_static, is_untracked, mut_cast, place_owner, provenance_coerces, root_and_path,
+    static_mutability, substitute_implicit, union,
 };
 use mojito_dialect::lit::types::{OriginMutSlot, RefType};
 
@@ -80,17 +80,6 @@ impl<'c> CallArguments<'c> {
 }
 
 impl Checker<'_> {
-    /// Whether an owner is bound BELOW the current function's scope base —
-    /// enclosing-frame storage a nested def reaches through captures
-    /// (`self`, parameters, or enclosing locals), as opposed to storage the
-    /// current frame itself introduced.
-    pub(in crate::checker) fn owner_in_enclosing_scope(&self, owner: OwnerId) -> bool {
-        let Some(base) = self.function_bases.last().copied() else {
-            return false;
-        };
-        self.owner_scope(owner).is_some_and(|scope| scope < base)
-    }
-
     /// The enclosing body's return annotation resolved over the body's own
     /// places (`-> Span[T, origin_of(self.items)]` over the receiver's
     /// field), the type a returned initializer list constructs as upstream
@@ -132,16 +121,15 @@ impl Checker<'_> {
         let Ok(bound) = resolved else {
             return Ok(found);
         };
-        let frames = self.transfer_frames.borrow();
-        let frame = frames.last();
+        let body = self.body_arguments.last();
         // A found tail fits the bound one when it coerces — a field or
         // element projection converts to its holder's origin, as upstream's
         // `OriginType::covers` walks them — or when both name the same
         // receiver or parameter storage itself: one symbolically, the
         // other as its place. An owned interior of that storage is another
         // origin, which does not fit its owner's.
-        let self_owner = frame.and_then(|frame| frame.self_owner);
-        let is_param_owner = |root| frame.is_some_and(|frame| frame.param_owners.contains(&root));
+        let self_owner = body.and_then(|body| body.receiver);
+        let is_param_owner = |root| body.is_some_and(|body| body.params.contains(&root));
         let receiver = self_owner.map(|root| self.owner_place(root));
         // The receiver's symbolic origin names its place in the body, and
         // each parameter's clause binder its parameter's place.
@@ -201,47 +189,6 @@ impl Checker<'_> {
     ) -> Option<(Expr, bool)> {
         value_result(annotation, reference)
             .map(|annotation| (annotation.clone(), name.contains('$')))
-    }
-
-    /// Abstract a body-level origin to a signature-relative origin for a
-    /// transfer effect. `None` means no caller-side loan is needed
-    /// (static/untracked storage) or the origin is not signature-expressible.
-    /// Interior paths abstract to their root — a coarser, sound
-    /// over-approximation of the transferred loan. A capture-reachable
-    /// enclosing owner keeps its place (owner ids are checker-global),
-    /// grounded where the storage lives.
-    pub(in crate::checker) fn abstract_body_origin(
-        &self,
-        origin: ParamKey,
-        param_owners: &[OwnerId],
-        self_owner: Option<OwnerId>,
-    ) -> Option<ParamKey> {
-        let abstracted = |origin| self.abstract_body_origin(origin, param_owners, self_owner);
-        // An argument's slot is as mutable as its place.
-        let mutability = || or_immutable(origin.mutability(self.ctx));
-        if let Some(owner) = place_owner(self.ctx, origin) {
-            return super::transfer::frame_argument(param_owners, self_owner, owner)
-                .map(|argument| super::argument_slot(self.ctx, argument, mutability()))
-                .or_else(|| {
-                    (self.owner_in_enclosing_scope(owner)).then(|| self.owner_place(owner))
-                });
-        }
-        if origin.isa::<SelfOriginAttr>(self.ctx) {
-            let receiver = CalleeArgument::Receiver;
-            return Some(super::argument_slot(self.ctx, receiver, mutability()));
-        }
-        if let Some(operand) = origin.cast_operand(self.ctx) {
-            return abstracted(operand);
-        }
-        if let Some(origins) = origin.union_members(self.ctx) {
-            let members: Vec<_> = origins.iter().copied().filter_map(abstracted).collect();
-            return (!members.is_empty()).then(|| union(self.ctx, members));
-        }
-        let (root, path) = root_and_path(self.ctx, origin);
-        if path.is_empty() {
-            return None;
-        }
-        Some(stepped(self.ctx, abstracted(root)?, path))
     }
 
     pub(in crate::checker) fn aggregate_origin_escapes(&self, origin: ParamKey) -> bool {

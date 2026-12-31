@@ -5088,9 +5088,8 @@ impl Checker<'_> {
     }
 
     /// `application`, the function lifted for the module constant `name`'s
-    /// initializer `value`, renamed by the constant: a body's facts carried
-    /// from an earlier pass name it, and the emitter lifts it from the
-    /// toplevel under that name. A function-local binding keeps its
+    /// initializer `value`, renamed by the constant, under which name the
+    /// emitter lifts it from the toplevel. A function-local binding keeps its
     /// declaration's name. The application keeps its initializer's type: a
     /// display constant is its literal constructor's `Array`, or the
     /// collection its annotation names, as the pin's alias is that value, and

@@ -1,10 +1,9 @@
 //! Overload and signature support: callable identity/equivalence, lowered
-//! names, transfer-effect wrapping, ranking, and overload selection.
+//! names, ranking, and overload selection.
 
 #[allow(clippy::wildcard_imports, reason = "page of one split module")]
 use super::*;
 use mojito_ast::call::CompileTimeParam;
-use mojito_ast::lang_items::LangMethod;
 use mojito_dialect::call_contract::{
     CallShape, CalleeResults, CalleeSignature, declared_reference,
 };
@@ -349,28 +348,6 @@ pub(super) fn same_callable_signature(ctx: &Context, a: AstType, b: AstType) -> 
             && left.layout.variadic == right.layout.variadic
             && a.takes_same_arguments(ctx, b)
     })
-}
-
-/// Bundled collection mutators store an argument into `self` through
-/// pointer intrinsics the body-level store rule cannot see; their transfer
-/// effects are seeded here (the declared-metadata pattern used for interior
-/// projections) instead of inferred from bodies.
-pub(super) fn seeded_transfer_effects(ctx: &Context) -> HashMap<String, Vec<TransferEffect>> {
-    let slot = |argument| argument_slot(ctx, argument, OriginMutSlot::Known(true));
-    let effect = |src: usize| {
-        vec![TransferEffect {
-            dest: slot(CalleeArgument::Receiver),
-            src: TransferSource::Origin(slot(CalleeArgument::Regular(src))),
-            // `var` element parameters own a moved value: only carried
-            // loans transfer, never the parameter slot's own storage.
-            src_is_place: false,
-            mutable: true,
-        }]
-    };
-    HashMap::from([
-        (LangMethod::ListAppend.symbol().to_string(), effect(0)),
-        (LangMethod::ListInsert.symbol().to_string(), effect(1)),
-    ])
 }
 
 pub(super) fn place_root_name(expr: &Expr) -> Option<&str> {

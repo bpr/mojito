@@ -598,7 +598,6 @@ impl RewriteTypes for CheckedExpr {
             binding: _,
             effects,
             comprehension_bindings,
-            call_transfers: _,
         } = self;
         op.rewrite_types(rewrite);
         ty.rewrite_types(rewrite);
@@ -1427,7 +1426,6 @@ mod tests {
             binding: None,
             effects: EffectFacts::default(),
             comprehension_bindings: Vec::new(),
-            call_transfers: Vec::new(),
         };
         rewritten(ctx, &mut node);
         let is_bool = |ty: AstType| ty.is_equal_canon(ctx, AstType::bool(ctx));

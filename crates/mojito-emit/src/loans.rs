@@ -5,9 +5,7 @@
 //! result's, the places its arguments lend it; an origin-bearing pointer's,
 //! the place its origin names; and any other call's, its arguments'. A
 //! borrowed place a subscript or a call's reference reaches is loaned as the
-//! storage its origins name, with no op ([`Emitter::storage_loans`]). A call's
-//! transfers of its arguments' loans into a destination extend the loans its
-//! destination's root holds ([`Emitter::install_call_transfers`]). The rules
+//! storage its origins name, with no op ([`Emitter::storage_loans`]). The rules
 //! that read only the owner-to-slot and slot-type tables are
 //! [`crate::origin_loans`]'s.
 
@@ -16,15 +14,15 @@ use pliron::context::Context;
 use pliron::r#type::TypeHandle;
 
 use mojito_checked::checked::{
-    AddressOp, CheckedCallArgumentSource, CheckedExpr, CheckedNodeId, CheckedOp,
-    CheckedTransferDest, ConversionSource, ImplicitOp, ValueCategory, VariantOp,
+    AddressOp, CheckedCallArgumentSource, CheckedExpr, CheckedNodeId, CheckedOp, ConversionSource,
+    ImplicitOp, ValueCategory, VariantOp,
 };
 use mojito_common::owner::OwnerId;
 use mojito_common::slot::VarId;
 use mojito_dialect::kgen::param::ParamKey;
-use mojito_dialect::lit::origin::{PayloadSeg, PayloadTag, place_owner, place_parts, step};
+use mojito_dialect::lit::origin::{PayloadSeg, PayloadTag, place_parts, step};
 use mojito_dialect::lit::types::RefType;
-use mojito_dialect::place::{InteriorOrigin, Place, PlaceLoan};
+use mojito_dialect::place::{Place, PlaceLoan};
 use mojito_dialect::pop::memory::pointer_struct;
 use mojito_dialect::type_facts::{carries_references, pointer_or_lit_ref};
 use mojito_hir::hir::HirExpr;
@@ -36,26 +34,8 @@ use crate::exprs::callable_value;
 use crate::origin_loans::{
     LoanSlots, borrowed_ref_arguments, construction_origin_places, field_interior, interior_path,
     is_construction, is_union, lies_in_interior, named_places, place_fields, pointer_origin_loans,
-    pointer_place_loan, source_within, transfer_destinations, transferred_loans,
-    view_type_interior_loans,
+    pointer_place_loan, source_within, view_type_interior_loans,
 };
-
-/// The roots of a call's transfer destinations: its receiver's, and each
-/// argument's by position, each the root of the place it was built at. A root
-/// no transfer reaches stays `None`.
-#[derive(Default)]
-pub struct TransferRoots {
-    receiver: Vec<VarId>,
-    arguments: Vec<Vec<VarId>>,
-}
-
-/// What a call is called on: a method call's receiver operand, or the
-/// root of the place a called value is read from.
-#[derive(Clone, Copy)]
-pub enum CalledOn<'e> {
-    Operand(&'e HirExpr),
-    Root(VarId),
-}
 
 impl Emitter<'_> {
     /// The loans the value of `expression` carries into the slot it is stored
@@ -335,108 +315,6 @@ impl Emitter<'_> {
             loans.extend(self.aggregate_borrows(ctx, argument)?);
         }
         Ok(loans)
-    }
-
-    /// The roots of the destinations call `node`'s transfers name: the
-    /// root of what it is called on, `receiver`, or of its positional
-    /// argument among `args`, under the uses over it, `None` for a default
-    /// the call fills. One reached through a reference is rooted wherever the
-    /// places the reference's origin names are ([`Self::projected_roots`]),
-    /// nowhere when they are no slot's of this frame, whose storage the
-    /// enclosing callable's own effect describes. Any other rooted nowhere,
-    /// such as a filled default, is refused as `call.transfer_destination`.
-    pub fn transfer_roots(
-        &mut self,
-        ctx: &Context,
-        expression: &HirExpr,
-        node: &CheckedExpr,
-        receiver: Option<CalledOn<'_>>,
-        args: &[Option<CheckedNodeId>],
-    ) -> Result<TransferRoots, EmitError> {
-        let mut roots = TransferRoots {
-            receiver: Vec::new(),
-            arguments: vec![Vec::new(); args.len()],
-        };
-        for transfer in &node.call_transfers {
-            let (operand, root) = match transfer.dest {
-                CheckedTransferDest::Receiver => match receiver {
-                    Some(CalledOn::Root(root)) => {
-                        roots.receiver = vec![root];
-                        continue;
-                    }
-                    Some(CalledOn::Operand(receiver)) => (Some(receiver), &mut roots.receiver),
-                    None => (None, &mut roots.receiver),
-                },
-                CheckedTransferDest::Argument(index) if index < args.len() => (
-                    args[index].and_then(|argument| child(expression, argument)),
-                    &mut roots.arguments[index],
-                ),
-                CheckedTransferDest::Argument(_) | CheckedTransferDest::Owner(_) => continue,
-            };
-            let Some(operand) = operand else {
-                return self.refuse("call.transfer_destination");
-            };
-            *root = match self.place(ctx, operand) {
-                Ok(place) => vec![place.root],
-                Err(_) => self.projected_roots(ctx, operand),
-            };
-            if root.is_empty() && self.stands_in_place(operand) {
-                return self.refuse("call.transfer_destination");
-            }
-        }
-        Ok(roots)
-    }
-
-    /// The loans call `node`'s transfers move into their destinations at
-    /// `roots`: each a `mojito.loans_establish` on the destination's root
-    /// ([`transfer_destinations`]) of the loans its domain, the root whole or
-    /// the interior path below it, held with the ones the transfer adds
-    /// ([`transferred_loans`]), its marker at the call and originating in that
-    /// root. A transfer adding no loan installs nothing.
-    pub fn install_call_transfers(
-        &mut self,
-        ctx: &mut Context,
-        node: &CheckedExpr,
-        roots: &TransferRoots,
-    ) -> Result<(), EmitError> {
-        let site = node.location();
-        let installs: Vec<_> = node
-            .call_transfers
-            .iter()
-            .flat_map(|transfer| {
-                let named = (roots.receiver.as_slice(), roots.arguments.as_slice());
-                transfer_destinations(transfer.dest, named, &self.owner_slots, self.n_params)
-                    .into_iter()
-                    .map(move |root| (transfer, root))
-            })
-            .collect();
-        for (transfer, root) in installs {
-            let whole = transfer.dest_path.is_empty();
-            let domain = (root, transfer.dest_path.clone());
-            let held = if whole {
-                self.aggregate_loans.get(&root).cloned()
-            } else {
-                self.transfer_domain_loans.get(&domain).cloned()
-            };
-            let added = self.loaned(ctx, |slots| {
-                let adding = (transfer.sources.as_slice(), transfer.mutable);
-                transferred_loans(slots, adding, held.unwrap_or_default())
-            });
-            let Some(loans) = added else {
-                continue;
-            };
-            let interior = (!whole).then(|| InteriorOrigin {
-                root,
-                path: domain.1.clone(),
-            });
-            if whole {
-                self.aggregate_loans.insert(root, loans.clone());
-            } else {
-                self.transfer_domain_loans.insert(domain, loans.clone());
-            }
-            self.establish_loans_into(ctx, root, &loans, (&site, root), interior.as_ref())?;
-        }
-        Ok(())
     }
 
     /// What `find` finds over the slots this body's loans are placed on.
@@ -781,19 +659,6 @@ impl Emitter<'_> {
         };
         let reached = self.reference_places(ctx, current);
         reached.into_iter().map(projected).collect()
-    }
-
-    /// The slots borrowed place `expression` may lie in when a subscript or a
-    /// call's reference result reaches it ([`Self::projected_origins`]).
-    fn projected_roots(&self, ctx: &Context, expression: &HirExpr) -> Vec<VarId> {
-        let mut roots: Vec<VarId> = self
-            .projected_origins(ctx, expression)
-            .into_iter()
-            .filter_map(|place| self.owner_slots.get(&place_owner(ctx, place)?).copied())
-            .collect();
-        roots.sort_unstable();
-        roots.dedup();
-        roots
     }
 
     /// Whether `expression` reads its place through a subscript or a call's

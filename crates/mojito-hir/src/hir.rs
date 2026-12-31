@@ -158,6 +158,8 @@ pub enum HirInstr {
         error: AstType,
         /// The binding plan's yielded type `raw` holds.
         element_ty: AstType,
+        /// The iterable, where the call is reported.
+        iterable: CheckedNodeId,
     },
     /// Adapt one raw iterator result into the user-visible target. This executes
     /// only in the yielded body, so reference copies and value moves never run on
@@ -2169,6 +2171,7 @@ impl Lower<'_> {
                     call: (*protocol.next).clone(),
                     error: protocol.exhaustion,
                     element_ty: binding_plan.yielded_ty,
+                    iterable: *iter,
                 });
                 Terminator::TryYield
             });

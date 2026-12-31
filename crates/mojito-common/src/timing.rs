@@ -4,10 +4,9 @@
 //! Disabled — the default — a span is one relaxed atomic load and nothing
 //! else: no clock read, lock, allocation, or formatting. Enabled, each span
 //! records an enter/exit pair, and [`report`] folds the log into one record
-//! per hierarchical phase path (`compile.check.transfer.round[1].check_program`)
-//! with inclusive time, self time, and invocation count, so repeated work
-//! (a checker pass rerun per transfer round) stays distinguishable from a
-//! single slow pass. Counters attach to the innermost open span.
+//! per hierarchical phase path (`compile.check.check_program`) with inclusive
+//! time, self time, and invocation count, so repeated work stays
+//! distinguishable from a single slow pass. Counters attach to the innermost open span.
 //!
 //! Output is the machine-readable `timing\t<path>\t<inclusive_us>` record
 //! the native bench driver already parses, extended with `\t<self_us>\t
@@ -40,13 +39,12 @@ pub fn enabled() -> bool {
 /// Open a timed phase; it closes when the returned guard drops.
 #[inline]
 pub fn span(name: &'static str) -> Span {
-    enter(name, None)
-}
-
-/// Open a timed phase distinguished by an iteration number (`name[n]`).
-#[inline]
-pub fn round(name: &'static str, n: usize) -> Span {
-    enter(name, Some(n))
+    if !enabled() {
+        return Span { armed: false };
+    }
+    let at = Instant::now();
+    EVENTS.with(|events| events.borrow_mut().push(Event::Enter { name, at }));
+    Span { armed: true }
 }
 
 /// Add `n` to a counter attached to the innermost open span.
@@ -108,14 +106,11 @@ pub fn report() -> String {
     let mut stack: Vec<OpenSpan> = Vec::new();
     for event in events {
         match event {
-            Event::Enter { name, round, at } => {
+            Event::Enter { name, at } => {
                 let mut path = stack
                     .last()
                     .map_or_default(|open| format!("{}.", open.path));
                 path.push_str(name);
-                if let Some(n) = round {
-                    let _ = write!(path, "[{n}]");
-                }
                 if !records.contains_key(&path) {
                     order.push(path.clone());
                     records.insert(path.clone(), Record::default());
@@ -206,22 +201,10 @@ thread_local! {
 }
 
 enum Event {
-    Enter {
-        name: &'static str,
-        round: Option<usize>,
-        at: Instant,
-    },
-    Exit {
-        at: Instant,
-    },
-    Count {
-        name: Cow<'static, str>,
-        n: u64,
-    },
-    Note {
-        kind: &'static str,
-        subject: String,
-    },
+    Enter { name: &'static str, at: Instant },
+    Exit { at: Instant },
+    Count { name: Cow<'static, str>, n: u64 },
+    Note { kind: &'static str, subject: String },
 }
 
 #[derive(Default)]
@@ -237,16 +220,6 @@ struct OpenSpan {
     path: String,
     start: Instant,
     children: u128,
-}
-
-#[inline]
-fn enter(name: &'static str, round: Option<usize>) -> Span {
-    if !enabled() {
-        return Span { armed: false };
-    }
-    let at = Instant::now();
-    EVENTS.with(|events| events.borrow_mut().push(Event::Enter { name, round, at }));
-    Span { armed: true }
 }
 
 /// Close the innermost open span at `at`, folding it into its record and
@@ -277,12 +250,12 @@ mod tests {
     }
 
     #[test]
-    fn report_folds_paths_rounds_and_counters() {
+    fn report_folds_paths_and_counters() {
         enable();
         {
             let _total = span("total");
-            for n in 0..2 {
-                let _r = round("round", n);
+            for _ in 0..2 {
+                let _outer = span("outer");
                 let _inner = span("inner");
                 count("items", 5);
             }
@@ -297,13 +270,7 @@ mod tests {
         assert!(
             lines
                 .iter()
-                .any(|l| l.starts_with("timing\ttotal.round[0].inner\t")),
-            "{report}"
-        );
-        assert!(
-            lines
-                .iter()
-                .any(|l| l.starts_with("timing\ttotal.round[1].inner\t")),
+                .any(|l| l.starts_with("timing\ttotal.outer.inner\t") && l.ends_with("\t2")),
             "{report}"
         );
         let twice = lines
@@ -317,7 +284,7 @@ mod tests {
             .expect("nested twice");
         assert!(nested.ends_with("\t1"), "{nested}");
         assert!(
-            lines.contains(&"count\ttotal.round[0].inner.items\t5"),
+            lines.contains(&"count\ttotal.outer.inner.items\t10"),
             "{report}"
         );
         // Self time never exceeds inclusive time.

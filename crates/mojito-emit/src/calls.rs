@@ -41,9 +41,7 @@
 //! at its consumer's setup: its elements' lvalue work where written, then
 //! its element reads, its construction, and its temporary's binding and
 //! forward at the setup ([`Emitter::bound_operand`]); one a receiver or an
-//! operator takes is built where written. A call's transfers of its
-//! arguments' loans into a destination follow its `kgen.call`, before its
-//! error region ([`Emitter::call_op`]).
+//! operator takes is built where written.
 //!
 //! A call's written arguments are evaluated in source order, a keyword
 //! one after the positional ones, and passed one per declared parameter
@@ -131,7 +129,6 @@ use crate::conversions::owned_temporary;
 use crate::defaults::FilledCall;
 use crate::emitter::{EmitError, Emitter, yields_nothing};
 use crate::exprs::Uses;
-use crate::loans::TransferRoots;
 use crate::origin_loans::anchors_call_arguments;
 use crate::places::read_origin;
 use crate::thunks::crossing;
@@ -294,9 +291,8 @@ pub struct RaiseEdge {
 /// construction's source ([`Emitter::copy_source`]), its compile-time
 /// arguments, its parameter arguments, the instance a static call's
 /// spelled type names, the type its result is read as when not the
-/// node's, whether its positional arguments may anchor the temporaries
-/// borrowing caller storage, and whether it installs the loan transfers its
-/// check recorded, which a static method call does not.
+/// node's, and whether its positional arguments may anchor the temporaries
+/// borrowing caller storage.
 pub struct FunctionCall {
     pub closure: Option<NestedInfo>,
     pub keywords: Vec<CheckedKwArg>,
@@ -306,7 +302,6 @@ pub struct FunctionCall {
     pub receiver: Option<AstType>,
     pub result: Option<TypeHandle>,
     pub anchors: bool,
-    pub transfers: bool,
 }
 
 /// Interior invalidations a call makes, reported at `site`
@@ -318,31 +313,19 @@ pub struct CallInvalidation {
 
 /// What follows a call's op beside its collector's postlude
 /// ([`Emitter::collecting_call_op`]): the interior invalidations it makes,
-/// the raise edge it raises through, its call node with the roots its
-/// transfers name, and what the closures it reaches add to it.
+/// the raise edge it raises through, and what the closures it reaches add
+/// to it.
 #[derive(Default)]
 pub struct CallTail<'a> {
     pub invalidations: Vec<CallInvalidation>,
     pub edge: Option<&'a RaiseEdge>,
-    pub transfers: Option<(&'a CheckedExpr, &'a TransferRoots)>,
     pub captures: CapturedAccesses,
 }
 
-impl<'a>
-    From<(
-        Option<&'a RaiseEdge>,
-        Option<(&'a CheckedExpr, &'a TransferRoots)>,
-    )> for CallTail<'a>
-{
-    fn from(
-        (edge, transfers): (
-            Option<&'a RaiseEdge>,
-            Option<(&'a CheckedExpr, &'a TransferRoots)>,
-        ),
-    ) -> Self {
+impl<'a> From<Option<&'a RaiseEdge>> for CallTail<'a> {
+    fn from(edge: Option<&'a RaiseEdge>) -> Self {
         Self {
             edge,
-            transfers,
             ..Self::default()
         }
     }
@@ -537,7 +520,6 @@ impl<'a> Emitter<'a> {
                 receiver: None,
                 result,
                 anchors: !constructs_own_type && anchors_call_arguments(node),
-                transfers: true,
             },
         )
     }
@@ -597,10 +579,6 @@ impl<'a> Emitter<'a> {
             &mut setup,
         )?);
         self.close_setup(ctx, node, setup);
-        let placed: Vec<Option<CheckedNodeId>> = filled.operands(
-            &written.iter().copied().map(Some).collect::<Vec<_>>(),
-            &vec![None; filled.built()],
-        );
         let callee = self.applied_symbol(ctx, target, call.arguments.clone())?;
         let location = node.location();
         let receiver = match &call.closure {
@@ -619,11 +597,6 @@ impl<'a> Emitter<'a> {
         )?;
         let Some(ty) = call.result.or_else(|| node.ty.map(TypeHandle::from)) else {
             return self.refuse("expr.untyped");
-        };
-        let roots = if call.transfers {
-            self.transfer_roots(ctx, expression, node, None, &placed)?
-        } else {
-            TransferRoots::default()
         };
         self.called.insert(node.id);
         self.call_sites.insert(location.clone().without_syntax());
@@ -659,7 +632,6 @@ impl<'a> Emitter<'a> {
             CallTail {
                 invalidations,
                 edge: edge.as_ref(),
-                transfers: call.transfers.then_some((node, &roots)),
                 captures,
             },
         )
@@ -834,7 +806,7 @@ impl<'a> Emitter<'a> {
         };
         let target = self.witness_call_target(ctx, witness, &initializer.requirement, gap)?;
         let dest = self.fresh(&node.location(), None);
-        self.call_op(ctx, target, operands, (dest, ty.0), (None, None))
+        self.call_op(ctx, target, operands, (dest, ty.0), None)
     }
 
     /// The callee `symbol` names at compile-time arguments `arguments`, each
@@ -907,10 +879,8 @@ impl<'a> Emitter<'a> {
     /// its result, typed, after the flag of `tail`'s edge when it raises,
     /// the root slots of the captured owners it accesses its trailing
     /// operands; then what keeps the owners its closure arguments capture
-    /// alive; given `tail`'s transfers, the loans its call node transfers
-    /// into the destinations at its roots
-    /// ([`Emitter::install_call_transfers`]); what keeps the called closure's
-    /// owners alive; then its error region.
+    /// alive; what keeps the called closure's owners alive; then its error
+    /// region.
     pub fn call_op<'t>(
         &mut self,
         ctx: &mut Context,
@@ -925,7 +895,7 @@ impl<'a> Emitter<'a> {
     /// [`Self::call_op`] of a call passing a collector of its callee's
     /// `*args` at operand `spread`, given, the postlude keeping its
     /// referents live built at the call's location right after the call op,
-    /// ahead of its transfers and its error region ([`crate::collectors`]).
+    /// ahead of its error region ([`crate::collectors`]).
     pub fn collecting_call_op<'t>(
         &mut self,
         ctx: &mut Context,
@@ -936,7 +906,6 @@ impl<'a> Emitter<'a> {
         let CallTail {
             invalidations,
             edge,
-            transfers,
             captures,
         } = tail.into();
         let spread = collector.as_ref().map(|collector| collector.position);
@@ -1003,9 +972,6 @@ impl<'a> Emitter<'a> {
         if let Some(last) = kept.last() {
             self.postludes.insert(op, *last);
         }
-        if let Some((node, roots)) = transfers {
-            self.install_call_transfers(ctx, node, roots)?;
-        }
         if let Some(edge) = edge {
             let flag = op.deref(ctx).get_result(0);
             self.value_tys.insert(flag, AstType::bool(ctx).0);
@@ -1058,8 +1024,7 @@ impl<'a> Emitter<'a> {
     /// The `external_call` `node`, of `symbol`, which `expression` evaluates:
     /// its operands bound as a call's, the interior invalidations the call
     /// makes, and the `pop.external_call`, its result typed as the node, then
-    /// the loans the call transfers into its arguments, and a `None` constant
-    /// when the node is `None`.
+    /// a `None` constant when the node is `None`.
     pub fn external_call(
         &mut self,
         ctx: &mut Context,
@@ -1083,9 +1048,6 @@ impl<'a> Emitter<'a> {
             .get_operation();
         self.define(ctx, op, dest.as_slice());
         self.invalidate_after_call(ctx, &invalidations)?;
-        let arguments: Vec<Option<CheckedNodeId>> = args.iter().copied().map(Some).collect();
-        let roots = self.transfer_roots(ctx, expression, node, None, &arguments)?;
-        self.install_call_transfers(ctx, node, &roots)?;
         self.called.insert(node.id);
         self.call_sites.insert(location.clone().without_syntax());
         let ty = ty.0;

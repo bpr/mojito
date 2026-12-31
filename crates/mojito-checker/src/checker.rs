@@ -27,10 +27,6 @@ use comptime_validation::*;
 use constraints::ConstraintEnvironment;
 #[allow(clippy::wildcard_imports, reason = "pages of this split module")]
 use declarations::*;
-use effects::{
-    CallThroughArg, CallThroughCallee, CallThroughEffect, Effect, TransferEffect, TransferSource,
-    add_effect,
-};
 use function_symbol::FunctionSymbol;
 #[allow(clippy::wildcard_imports, reason = "pages of this split module")]
 use generics::*;
@@ -138,7 +134,7 @@ pub fn check_program_in(
     installed: Option<&InstalledInterfaces<'_>>,
     context: &mut CheckContext,
 ) -> Result<mojito_checked::checked::CheckedProgram, TypeError> {
-    let handoff = check_program_carrying(ctx, stmts, installed, context)?;
+    let handoff = check_to_handoff(ctx, stmts, installed, context)?;
     let _arena = timing::span("arena");
     timing::count("arena_builds", 1);
     handoff.into_program(ctx)
@@ -150,9 +146,6 @@ pub fn check_program_in(
 /// check and reads it back; every other entry point checks in a default one.
 #[derive(Debug)]
 pub struct CheckContext {
-    /// Carry an unchanged body's raw facts from one checker pass to the
-    /// next instead of inferring it again (`checker/body_carry.rs`).
-    body_fact_reuse: bool,
     /// Whether the check exports each library module's declaration
     /// interface, as a package build's does.
     record_interfaces: bool,
@@ -164,7 +157,6 @@ pub struct CheckContext {
 impl CheckContext {
     pub const fn new() -> Self {
         Self {
-            body_fact_reuse: true,
             record_interfaces: false,
             interfaces: None,
         }
@@ -188,16 +180,6 @@ impl CheckContext {
             .take()
             .unwrap_or_else(|| Err("the check exported no interface".to_string()))
     }
-
-    /// Whether a body whose inputs are unchanged since the previous checker
-    /// pass takes its facts from that pass.
-    pub const fn body_fact_reuse(&self) -> bool {
-        self.body_fact_reuse
-    }
-
-    pub const fn set_body_fact_reuse(&mut self, reuse: bool) {
-        self.body_fact_reuse = reuse;
-    }
 }
 
 impl Default for CheckContext {
@@ -206,41 +188,13 @@ impl Default for CheckContext {
     }
 }
 
-/// [`check_program_in`]'s passes, returning the final pass's checked
-/// handoff.
-///
-/// Each transfer pass after the first starts from the previous pass's
-/// committed effect maps and serves every body site whose effect reads are
-/// still current from that pass instead of inferring it (`body_carry`).
-fn check_program_carrying(
+/// [`check_program_in`], returning the checked handoff.
+fn check_to_handoff(
     ctx: &Context,
     stmts: &[Stmt],
     installed: Option<&InstalledInterfaces<'_>>,
     context: &mut CheckContext,
 ) -> Result<HandoffStores, TypeError> {
-    // Two-phase transfer effects: a call site checked before its callee's
-    // body only sees effects already committed, so the check reruns — seeded
-    // with the prior round's committed map — whenever some call site
-    // observed a stale (since-grown) callee entry. Effects grow
-    // monotonically over a finite lattice, so the fixpoint is small; the cap
-    // guards checker defects, not user programs.
-    const TRANSFER_EFFECT_ROUNDS: usize = 4;
-
-    fn first_stale<E: Effect>(
-        ctx: &Context,
-        committed: &HashMap<String, Vec<E>>,
-        observations: &HashMap<String, Vec<E>>,
-    ) -> Option<String> {
-        observations
-            .iter()
-            .find(|(name, seen)| {
-                let now = committed.get(*name).map_or(&[][..], Vec::as_slice);
-                let known = |effect: &E| seen.iter().any(|seen| seen.is_same(ctx, effect));
-                now.len() != seen.len() || !now.iter().all(known)
-            })
-            .map(|(name, _)| name.clone())
-    }
-
     let mut expanded = stmts.to_vec();
     // Source locations survive elaboration clones and therefore cannot identify
     // semantic occurrences. Re-key the final checked tree after the last
@@ -249,60 +203,18 @@ fn check_program_carrying(
         let _rekey = timing::span("syntax_rekey");
         mojito_ast::ast::rekey_syntax(&mut expanded);
     }
-    // The previous pass: none for the first, then each stale pass for the
-    // next. Its committed maps seed the pass and its records serve the
-    // unchanged bodies.
-    let mut previous: Option<PassCarry> = None;
-    let mut rounds = 0;
-    let checker = loop {
-        let _round = timing::round("transfer.round", rounds);
-        let (transfer_seed, call_through_seed) = previous.as_ref().map_or_default(PassCarry::seeds);
-        let mut checker = Checker::new_seeded(ctx, transfer_seed, call_through_seed);
-        if let Some(installed) = installed {
-            checker.attach_interfaces(installed)?;
-        }
-        if let Some(previous) = &previous {
-            checker.next_owner.set(previous.next_owner());
-            checker.fresh_owner_cursor.set(previous.next_owner());
-        }
-        checker.previous = previous.take();
-        checker.context.replace(std::mem::take(context));
-        let body_check = {
-            let _check = timing::span("check_program");
-            checker.check_program(&expanded)
-        };
-        *context = checker.context.take();
-        body_check?;
-        // The previous pass has served every site it could.
-        checker.previous = None;
-        {
-            let _reads = timing::span("reference_reads");
-            checker.check_reference_result_reads()?;
-        }
-        let stale = first_stale(
-            ctx,
-            &checker.transfer_effects.borrow(),
-            &checker.effect_observations.borrow(),
-        )
-        .or_else(|| {
-            first_stale(
-                ctx,
-                &checker.call_through_effects.borrow(),
-                &checker.call_through_observations.borrow(),
-            )
-        });
-        let Some(callable) = stale else {
-            break checker;
-        };
-        rounds += 1;
-        if rounds > TRANSFER_EFFECT_ROUNDS {
-            return Err(TypeError::TransferEffectDivergence {
-                rounds: TRANSFER_EFFECT_ROUNDS,
-                callable,
-            });
-        }
-        previous = Some(checker.into_carry());
-    };
+    let mut checker = Checker::new(ctx);
+    if let Some(installed) = installed {
+        checker.attach_interfaces(installed)?;
+    }
+    {
+        let _check = timing::span("check_program");
+        checker.check_program(&expanded)?;
+    }
+    {
+        let _reads = timing::span("reference_reads");
+        checker.check_reference_result_reads()?;
+    }
     // A package build exports its interfaces; an importer's check exports
     // nothing.
     if context.record_interfaces {
@@ -332,12 +244,11 @@ fn check_program_carrying(
 }
 
 mod argument_memo;
-mod body_carry;
 mod declaration_table;
 mod demand;
-mod effects;
 mod emit;
 mod function_symbol;
+mod handoff;
 mod member_object_memo;
 mod mlir_spelling;
 pub(crate) use declaration_table::DeclarationTable;
@@ -350,7 +261,7 @@ mod node_facts;
 pub use interface::{DeclarationInterfaces, InstalledInterfaces, InterfaceExport};
 mod overload_support;
 mod probe;
-use body_carry::{HandoffStores, PassCarry};
+use handoff::HandoffStores;
 pub use overload_support::is_bundled_module_source;
 mod trait_defaults;
 mod traits_support;
@@ -458,16 +369,6 @@ pub struct Checker<'c> {
     /// borrow-source temporaries mint anonymous owners from shared-borrow
     /// inference contexts.
     next_owner: std::cell::Cell<u32>,
-    /// The first identity above every range a previous pass recorded, where
-    /// a body without a range of its own, or one that outgrew its range,
-    /// allocates (`reserve_owners`).
-    fresh_owner_cursor: std::cell::Cell<u32>,
-    /// While a body is inferred again inside the range it had, the first
-    /// identity past that range.
-    owner_ceiling: std::cell::Cell<Option<u32>>,
-    /// Whether the body being inferred outgrew its range, so its locals no
-    /// longer form one.
-    owner_range_split: std::cell::Cell<bool>,
     /// How many leading parameters of `enclosing_params` are the enclosing
     /// STRUCT's own parameters (method-own parameters are appended after
     /// them while a method checks). Member origin clauses reject bare
@@ -873,32 +774,12 @@ pub struct Checker<'c> {
     /// the trait metatype, a value of one is destroyed by the generic
     /// default, and a pack's `Ts.values` is a list of `Tr`.
     trait_bounded_binders: RefCell<HashMap<mojito_dialect::kgen::param::binder::ParamId, ParamRef>>,
-    /// The types a generic `def` call solved for the callee's binders, held
-    /// from the call's typing until its transfer replay takes them.
-    call_bindings: RefCell<FactMap<SourceSpan, SolvedTypes>>,
     /// The contract a direct call's typing bound
     /// ([`Self::bound_call_contract`]), held from that typing until
     /// [`Self::infer_call`] names its target and records it.
     bound_direct_calls: RefCell<FactMap<SourceSpan, mojito_checked::checked::CheckedCallContract>>,
-    /// Per-body accumulation frames for inferred loan-transfer effects.
-    transfer_frames: RefCell<Vec<TransferFrame>>,
-    /// Inferred per-callable transfer effects, keyed by callable name
-    /// (`name` / `Struct.method`); consulted at later call sites.
-    transfer_effects: RefCell<FactMap<String, Vec<TransferEffect>>>,
-    /// First-seen callee effects per `apply_transfer_effects` lookup. The
-    /// two-phase pass reruns the check when a callee's final committed
-    /// effects differ from what its stalest call-site query observed.
-    effect_observations: RefCell<HashMap<String, Vec<TransferEffect>>>,
-    /// Inferred higher-order call-through residues per callable, keyed like
-    /// `transfer_effects`; each call site resolves them against the concrete
-    /// callable it supplies.
-    call_through_effects: RefCell<FactMap<String, Vec<CallThroughEffect>>>,
-    /// First-seen call-through observations, mirroring `effect_observations`.
-    call_through_observations: RefCell<HashMap<String, Vec<CallThroughEffect>>>,
-    /// Origins transferred into a binding by a callee's store (keyed by the
-    /// binding's owner) — an interior-mutability overlay over the
-    /// aggregate-origin scopes, merged on lookup.
-    transferred_origins: RefCell<FactMap<OwnerId, Vec<ParamKey>>>,
+    /// The bindings of each open body's arguments, innermost body last.
+    body_arguments: Vec<BodyArguments>,
     /// Innermost-last observation frames recording whether a raising
     /// operation that escapes the bracketed region was checked inside it.
     /// Owned iteration over linear elements pushes one around its body —
@@ -977,7 +858,7 @@ pub struct Checker<'c> {
     >,
     /// Each desugared statement's replacement (a `with` statement or a
     /// sequence destructuring assignment, keyed by the statement), spliced
-    /// into the final tree after the last transfer round.
+    /// into the checked tree when the check ends.
     statement_desugars: RefCell<FactMap<SourceSpan, desugar::StatementDesugar>>,
     /// Positive site-sensitive drop facts retained for the later explicit-
     /// destroy CFG pass. Conditional conformances are meaningful only in the
@@ -1062,28 +943,169 @@ pub struct Checker<'c> {
     /// only what their bodies raise ([`Self::check_try`]).
     with_cleanup_tries: RefCell<HashSet<SyntaxId>>,
     uninitialized: RefCell<HashSet<OwnerId>>,
-    /// The compilation's check context. The driver lends it for one check
-    /// and takes it back; every other entry point checks in a default one.
-    context: RefCell<CheckContext>,
     /// The module and name of the struct whose method is being checked, for
     /// the method's display name.
     method_site: Option<(Option<String>, String)>,
-    /// The identity of every module-level callable and method whose body
-    /// this pass checked, whose effect summaries a package keeps.
-    top_level_callables: RefCell<HashSet<String>>,
-    /// The previous checker pass, whose facts a body site with unchanged
-    /// inputs takes instead of being inferred (`body_carry`).
-    previous: Option<PassCarry>,
-    /// What each body site of this pass wrote, for the next pass.
-    body_records: RefCell<HashMap<SourceSpan, body_carry::BodyRecord>>,
-    /// The effect entries the open body site has read, exactly as read.
-    site_reads: RefCell<Option<Vec<(String, body_carry::ObservedEffects)>>>,
 }
 
 impl<'c> Checker<'c> {
     /// A checker over `ctx`, whose dialects are registered.
     pub fn new(ctx: &'c Context) -> Self {
-        Self::new_seeded(ctx, HashMap::new(), HashMap::new())
+        Self {
+            ctx,
+            scopes: vec![HashMap::new()],
+            signature_scopes: 0,
+            signature_arguments: RefCell::new(Vec::new()),
+            mutable_scopes: vec![HashMap::new()],
+            owner_scopes: vec![HashMap::new()],
+            aggregate_origin_scopes: vec![HashMap::new()],
+            aggregate_field_origin_scopes: vec![HashMap::new()],
+            storage_origin_demand_scopes: vec![HashMap::new()],
+            call_result_origins: RefCell::new(FactMap::default()),
+            reference_parameter_scopes: vec![HashMap::new()],
+            reference_parameter_binders: HashMap::new(),
+            callable_origin_scopes: vec![HashMap::new()],
+            next_owner: std::cell::Cell::new(0),
+            signature_origin_leniency: std::cell::Cell::new(false),
+            enclosing_struct_type_params: std::cell::Cell::new(0),
+            function_bases: Vec::new(),
+            aggregate_escape_contexts: Vec::new(),
+            capture_contexts: RefCell::new(Vec::new()),
+            structs: declaration_table::DeclarationTable::default(),
+            closure_sites: HashMap::new(),
+            declared_structs: declaration_table::DeclarationSet::default(),
+            overload_sets: std::sync::Arc::default(),
+            program_constants: std::sync::Arc::default(),
+            default_wrappers: Vec::new(),
+            trait_members: Vec::new(),
+            predeclared_structs: HashSet::new(),
+            shells_awaiting_defaults: Vec::new(),
+            declared_aliases: HashSet::new(),
+            module_trait_constants: HashSet::new(),
+            predeclared_constants: HashSet::new(),
+            predeclared_functions: HashSet::new(),
+            module_defs: HashMap::new(),
+            pending_functions: HashSet::new(),
+            demanded_functions: RefCell::new(std::collections::BTreeSet::new()),
+            constrained_module_constants: HashMap::new(),
+            constrained_local_constants: HashMap::new(),
+            projected_object: RefCell::new(None),
+            predeclared_traits: HashSet::new(),
+            traits: declaration_table::DeclarationTable::default(),
+            param_scopes: RefCell::new(ParamScopes::default()),
+            pack_element_views: RefCell::new(HashMap::new()),
+            self_params: TableParams::empty(ctx),
+            assumptions: RefCell::new(Vec::new()),
+            local_type_aliases: vec![HashMap::new()],
+            local_type_alias_values: vec![HashMap::new()],
+            local_comptime_values: vec![HashMap::new()],
+            local_comptime_parameters: vec![HashMap::new()],
+            local_comptime_list_types: vec![HashMap::new()],
+            local_comptime_displays: vec![HashMap::new()],
+            comptime_binding_owners: HashSet::new(),
+            installed: None,
+            lifting_positions: std::rc::Rc::default(),
+            instance_inferences: RefCell::new(HashSet::new()),
+            argument_memo: RefCell::default(),
+            built_operands: RefCell::default(),
+            member_object_memo: RefCell::default(),
+            probing_literal: std::cell::Cell::new(false),
+            applicable_functions: declaration_table::DeclarationTable::default(),
+            folded_builtins: declaration_table::DeclarationTable::default(),
+            imported_applicables: elsa::FrozenMap::new(),
+            imported_families: elsa::FrozenMap::new(),
+            builtin_procedures: HashSet::new(),
+            builtin_ordinary_calls: HashSet::new(),
+            asserting_builtin_spellings: RefCell::new(HashMap::new()),
+            folded_builtin_calls: RefCell::new(HashMap::new()),
+            builtin_folds: builtin_fold::BuiltinFolds::default(),
+            module_def_results: declaration_table::DeclarationTable::default(),
+            lifted_applications: RefCell::new(Vec::new()),
+            temporary_owners: RefCell::new(HashMap::new()),
+            lifting_owner: None,
+            lifted_counts: RefCell::new(HashMap::new()),
+            declaration_symbols: RefCell::new(HashMap::new()),
+            comptime_iterator_elements: RefCell::new(HashMap::new()),
+            lifted_displays: RefCell::new(HashMap::new()),
+            lifted_expressions: RefCell::new(FactMap::default()),
+            owned_packs: HashSet::new(),
+            value_parameter_owners: HashSet::new(),
+            nested_function_owners: HashSet::new(),
+            nested_scopes: Vec::new(),
+            nested_applications: HashMap::new(),
+            nested_symbols: HashMap::new(),
+            declared_defaults: RefCell::new(Vec::new()),
+            reference_binders: HashSet::new(),
+            owned_value_binders: HashSet::new(),
+            ref_bindings: HashSet::new(),
+            inplace_element: RefCell::new(None),
+            result_slot: RefCell::new(None),
+            collector_names: declaration_table::DeclarationTable::default(),
+            compile_time_bindings: vec![HashSet::new()],
+            comptime_positions: std::rc::Rc::default(),
+            enclosing_type_params: Vec::new(),
+            enclosing_params: TableParams::empty(ctx),
+            classifying_params: std::cell::RefCell::new(ParamList::new(ctx)),
+            self_ty: None,
+            trait_self_comptime: Vec::new(),
+            comptimes: declaration_table::DeclarationTable::default(),
+            comptime_literals: declaration_table::DeclarationTable::default(),
+            module_values: declaration_table::DeclarationTable::default(),
+            comptime_applied: declaration_table::DeclarationTable::default(),
+            comptime_dtypes: vec![HashMap::new()],
+            comptime_aliases: declaration_table::DeclarationTable::default(),
+            origin_values: declaration_table::DeclarationTable::default(),
+            self_mutable: false,
+            self_initializing: false,
+            self_lent: false,
+            bundled_stdlib_declaration: false,
+            enum_declaration: false,
+            emitter: RefCell::new(Emitter::default()),
+            trait_bounded_binders: RefCell::new(HashMap::new()),
+            bound_direct_calls: RefCell::new(FactMap::default()),
+            body_arguments: Vec::new(),
+            resolving_parameter_annotation: std::cell::Cell::new(false),
+            resolving_accessor_only: std::cell::Cell::new(false),
+            raise_observation_frames: RefCell::new(Vec::new()),
+            strict_storage_annotation: std::cell::Cell::new(StorageStrictness::Off),
+            annotation_depth: std::cell::Cell::new(0),
+            inline_callable_depth: std::cell::Cell::new(0),
+            callable_params: RefCell::new(Vec::new()),
+            generated_declaration: std::cell::Cell::new(false),
+            storage_origin_demands: RefCell::new(None),
+            comprehension_iterables: RefCell::new(FactMap::default()),
+            nested_def_params: RefCell::new(FactMap::default()),
+            view_result_interiors: RefCell::new(FactMap::default()),
+            declaration_types: RefCell::new(FactMap::default()),
+            generic_parameters: RefCell::new(FactMap::default()),
+            declaration_effects: RefCell::new(FactMap::default()),
+            statement_desugars: RefCell::new(FactMap::default()),
+            explicit_destroy_deletability: RefCell::new(
+                crate::explicit_destroy::CheckedDeletability::default(),
+            ),
+            copyable_reference_result_reads: RefCell::new(FactSet::default()),
+            storage_contexts: RefCell::new(FactMap::default()),
+            discarded_reference_results: RefCell::new(FactSet::default()),
+            discarded_transfers: RefCell::new(Vec::new()),
+            borrowed_reference_receivers: RefCell::new(FactSet::default()),
+            spelled_instances: RefCell::new(HashMap::new()),
+            spelled_initializer_args: RefCell::new(HashMap::new()),
+            consumed_parameter_reads: RefCell::new(FactSet::default()),
+            unconsumed_temporaries: RefCell::new(FactSet::default()),
+            linear_temporaries: RefCell::new(FactMap::default()),
+            abandoned_defaults: RefCell::new(FactMap::default()),
+            raising_iterations: RefCell::new(FactSet::default()),
+            return_ref_contracts: Vec::new(),
+            return_annotations: Vec::new(),
+            named_result_context: Vec::new(),
+            deferred_result_bodies: Vec::new(),
+            raising_context: Vec::new(),
+            handled_raise_depth: 0,
+            handled_raise_sites: RefCell::new(Vec::new()),
+            with_cleanup_tries: RefCell::new(HashSet::new()),
+            uninitialized: RefCell::new(HashSet::new()),
+            method_site: None,
+        }
     }
 
     /// Whether the program's link declares the lang struct `item`, as every
@@ -1341,191 +1363,6 @@ impl<'c> Checker<'c> {
                     .is_some_and(|ty| self.declared_by_address(*convention, *ty))
             })
             .collect()
-    }
-
-    fn new_seeded(
-        ctx: &'c Context,
-        transfer_seed: HashMap<String, Vec<TransferEffect>>,
-        call_through_seed: HashMap<String, Vec<CallThroughEffect>>,
-    ) -> Self {
-        // The bundled seeds are never inferred from bodies, so a prior
-        // round's committed map overlays them rather than replacing them.
-        let mut transfer_effects = seeded_transfer_effects(ctx);
-        for (callable, effects) in transfer_seed {
-            let entry = transfer_effects.entry(callable).or_default();
-            for effect in effects {
-                add_effect(ctx, entry, effect);
-            }
-        }
-        Self {
-            ctx,
-            scopes: vec![HashMap::new()],
-            signature_scopes: 0,
-            signature_arguments: RefCell::new(Vec::new()),
-            mutable_scopes: vec![HashMap::new()],
-            owner_scopes: vec![HashMap::new()],
-            aggregate_origin_scopes: vec![HashMap::new()],
-            aggregate_field_origin_scopes: vec![HashMap::new()],
-            storage_origin_demand_scopes: vec![HashMap::new()],
-            call_result_origins: RefCell::new(FactMap::default()),
-            reference_parameter_scopes: vec![HashMap::new()],
-            reference_parameter_binders: HashMap::new(),
-            callable_origin_scopes: vec![HashMap::new()],
-            next_owner: std::cell::Cell::new(0),
-            fresh_owner_cursor: std::cell::Cell::new(0),
-            owner_ceiling: std::cell::Cell::new(None),
-            owner_range_split: std::cell::Cell::new(false),
-            signature_origin_leniency: std::cell::Cell::new(false),
-            enclosing_struct_type_params: std::cell::Cell::new(0),
-            function_bases: Vec::new(),
-            aggregate_escape_contexts: Vec::new(),
-            capture_contexts: RefCell::new(Vec::new()),
-            structs: declaration_table::DeclarationTable::default(),
-            closure_sites: HashMap::new(),
-            declared_structs: declaration_table::DeclarationSet::default(),
-            overload_sets: std::sync::Arc::default(),
-            program_constants: std::sync::Arc::default(),
-            default_wrappers: Vec::new(),
-            trait_members: Vec::new(),
-            predeclared_structs: HashSet::new(),
-            shells_awaiting_defaults: Vec::new(),
-            declared_aliases: HashSet::new(),
-            module_trait_constants: HashSet::new(),
-            predeclared_constants: HashSet::new(),
-            predeclared_functions: HashSet::new(),
-            module_defs: HashMap::new(),
-            pending_functions: HashSet::new(),
-            demanded_functions: RefCell::new(std::collections::BTreeSet::new()),
-            constrained_module_constants: HashMap::new(),
-            constrained_local_constants: HashMap::new(),
-            projected_object: RefCell::new(None),
-            predeclared_traits: HashSet::new(),
-            traits: declaration_table::DeclarationTable::default(),
-            param_scopes: RefCell::new(ParamScopes::default()),
-            pack_element_views: RefCell::new(HashMap::new()),
-            self_params: TableParams::empty(ctx),
-            assumptions: RefCell::new(Vec::new()),
-            local_type_aliases: vec![HashMap::new()],
-            local_type_alias_values: vec![HashMap::new()],
-            local_comptime_values: vec![HashMap::new()],
-            local_comptime_parameters: vec![HashMap::new()],
-            local_comptime_list_types: vec![HashMap::new()],
-            local_comptime_displays: vec![HashMap::new()],
-            comptime_binding_owners: HashSet::new(),
-            installed: None,
-            lifting_positions: std::rc::Rc::default(),
-            instance_inferences: RefCell::new(HashSet::new()),
-            argument_memo: RefCell::default(),
-            built_operands: RefCell::default(),
-            member_object_memo: RefCell::default(),
-            probing_literal: std::cell::Cell::new(false),
-            applicable_functions: declaration_table::DeclarationTable::default(),
-            folded_builtins: declaration_table::DeclarationTable::default(),
-            imported_applicables: elsa::FrozenMap::new(),
-            imported_families: elsa::FrozenMap::new(),
-            builtin_procedures: HashSet::new(),
-            builtin_ordinary_calls: HashSet::new(),
-            asserting_builtin_spellings: RefCell::new(HashMap::new()),
-            folded_builtin_calls: RefCell::new(HashMap::new()),
-            builtin_folds: builtin_fold::BuiltinFolds::default(),
-            module_def_results: declaration_table::DeclarationTable::default(),
-            lifted_applications: RefCell::new(Vec::new()),
-            temporary_owners: RefCell::new(HashMap::new()),
-            lifting_owner: None,
-            lifted_counts: RefCell::new(HashMap::new()),
-            declaration_symbols: RefCell::new(HashMap::new()),
-            comptime_iterator_elements: RefCell::new(HashMap::new()),
-            lifted_displays: RefCell::new(HashMap::new()),
-            lifted_expressions: RefCell::new(FactMap::default()),
-            owned_packs: HashSet::new(),
-            value_parameter_owners: HashSet::new(),
-            nested_function_owners: HashSet::new(),
-            nested_scopes: Vec::new(),
-            nested_applications: HashMap::new(),
-            nested_symbols: HashMap::new(),
-            declared_defaults: RefCell::new(Vec::new()),
-            reference_binders: HashSet::new(),
-            owned_value_binders: HashSet::new(),
-            ref_bindings: HashSet::new(),
-            inplace_element: RefCell::new(None),
-            result_slot: RefCell::new(None),
-            collector_names: declaration_table::DeclarationTable::default(),
-            compile_time_bindings: vec![HashSet::new()],
-            comptime_positions: std::rc::Rc::default(),
-            enclosing_type_params: Vec::new(),
-            enclosing_params: TableParams::empty(ctx),
-            classifying_params: std::cell::RefCell::new(ParamList::new(ctx)),
-            self_ty: None,
-            trait_self_comptime: Vec::new(),
-            comptimes: declaration_table::DeclarationTable::default(),
-            comptime_literals: declaration_table::DeclarationTable::default(),
-            module_values: declaration_table::DeclarationTable::default(),
-            comptime_applied: declaration_table::DeclarationTable::default(),
-            comptime_dtypes: vec![HashMap::new()],
-            comptime_aliases: declaration_table::DeclarationTable::default(),
-            origin_values: declaration_table::DeclarationTable::default(),
-            self_mutable: false,
-            self_initializing: false,
-            self_lent: false,
-            bundled_stdlib_declaration: false,
-            enum_declaration: false,
-            emitter: RefCell::new(Emitter::default()),
-            trait_bounded_binders: RefCell::new(HashMap::new()),
-            call_bindings: RefCell::new(FactMap::default()),
-            bound_direct_calls: RefCell::new(FactMap::default()),
-            transfer_frames: RefCell::new(Vec::new()),
-            transfer_effects: RefCell::new(transfer_effects.into()),
-            resolving_parameter_annotation: std::cell::Cell::new(false),
-            resolving_accessor_only: std::cell::Cell::new(false),
-            effect_observations: RefCell::new(HashMap::new()),
-            call_through_effects: RefCell::new(call_through_seed.into()),
-            call_through_observations: RefCell::new(HashMap::new()),
-            transferred_origins: RefCell::new(FactMap::default()),
-            raise_observation_frames: RefCell::new(Vec::new()),
-            strict_storage_annotation: std::cell::Cell::new(StorageStrictness::Off),
-            annotation_depth: std::cell::Cell::new(0),
-            inline_callable_depth: std::cell::Cell::new(0),
-            callable_params: RefCell::new(Vec::new()),
-            generated_declaration: std::cell::Cell::new(false),
-            storage_origin_demands: RefCell::new(None),
-            comprehension_iterables: RefCell::new(FactMap::default()),
-            nested_def_params: RefCell::new(FactMap::default()),
-            view_result_interiors: RefCell::new(FactMap::default()),
-            declaration_types: RefCell::new(FactMap::default()),
-            generic_parameters: RefCell::new(FactMap::default()),
-            declaration_effects: RefCell::new(FactMap::default()),
-            statement_desugars: RefCell::new(FactMap::default()),
-            explicit_destroy_deletability: RefCell::new(
-                crate::explicit_destroy::CheckedDeletability::default(),
-            ),
-            copyable_reference_result_reads: RefCell::new(FactSet::default()),
-            storage_contexts: RefCell::new(FactMap::default()),
-            discarded_reference_results: RefCell::new(FactSet::default()),
-            discarded_transfers: RefCell::new(Vec::new()),
-            borrowed_reference_receivers: RefCell::new(FactSet::default()),
-            spelled_instances: RefCell::new(HashMap::new()),
-            spelled_initializer_args: RefCell::new(HashMap::new()),
-            consumed_parameter_reads: RefCell::new(FactSet::default()),
-            unconsumed_temporaries: RefCell::new(FactSet::default()),
-            linear_temporaries: RefCell::new(FactMap::default()),
-            abandoned_defaults: RefCell::new(FactMap::default()),
-            raising_iterations: RefCell::new(FactSet::default()),
-            return_ref_contracts: Vec::new(),
-            return_annotations: Vec::new(),
-            named_result_context: Vec::new(),
-            deferred_result_bodies: Vec::new(),
-            raising_context: Vec::new(),
-            handled_raise_depth: 0,
-            handled_raise_sites: RefCell::new(Vec::new()),
-            with_cleanup_tries: RefCell::new(HashSet::new()),
-            uninitialized: RefCell::new(HashSet::new()),
-            context: RefCell::new(CheckContext::default()),
-            top_level_callables: RefCell::new(HashSet::new()),
-            method_site: None,
-            previous: None,
-            body_records: RefCell::new(HashMap::new()),
-            site_reads: RefCell::new(None),
-        }
     }
 
     fn raising_allowed(&self) -> bool {
@@ -4787,69 +4624,15 @@ struct TraitInfo {
     requirements: Vec<(String, usize, usize)>,
 }
 
+/// The bindings of one body's arguments: its regular ones in order, and its
+/// receiver.
+struct BodyArguments {
+    params: Vec<OwnerId>,
+    receiver: Option<OwnerId>,
+}
+
 /// A concrete method candidate after receiver-type substitution and argument
 /// scoring. Named fields keep overload resolution readable as it evolves.
-/// One body's transfer-effect accumulation frame: the callable's key and
-/// its ordered parameter owners, so accepted outliving stores abstract to
-/// signature-relative effects.
-struct TransferFrame {
-    callable: String,
-    param_owners: Vec<OwnerId>,
-    /// Whether each parameter's convention borrows caller storage
-    /// (`mut`/`ref`) rather than owning a moved value.
-    param_borrowed: Vec<bool>,
-    self_owner: Option<OwnerId>,
-    /// Compile-time callable value parameters (decl names) in scope in this
-    /// body — call-through recording keys on them.
-    value_callables: Vec<String>,
-    effects: Vec<TransferEffect>,
-    /// Every effect recorded on this frame, in order, with the stored type
-    /// of each latent one: an outward store of a symbolic value that may
-    /// carry a loan once instantiated. A latent effect is not published; it
-    /// is kept for an instance derived from this body, whose own check would
-    /// record it at a loan-carrying argument.
-    recorded: Vec<(TransferEffect, Option<AstType>)>,
-    /// A latent store whose origin would escape: an instance at a
-    /// loan-carrying argument rejects the store, so the body's facts are not
-    /// captured for one to be derived from.
-    latent_escapes: bool,
-    call_throughs: Vec<CallThroughEffect>,
-}
-
-impl TransferFrame {
-    /// Record `effect`, published unless `latent` names the stored type
-    /// that makes it latent. An effect already recorded keeps its place in
-    /// the order, and a latent one recorded again for real is published.
-    fn record(&mut self, ctx: &Context, effect: TransferEffect, latent: Option<AstType>) {
-        let published = latent.is_none();
-        let kept = (self.recorded.iter_mut()).find(|(kept, _)| kept.is_same(ctx, &effect));
-        if let Some((_, kept_latent)) = kept {
-            if published && kept_latent.take().is_some() {
-                self.effects.push(effect);
-            }
-            return;
-        }
-        if published {
-            self.effects.push(effect.clone());
-        }
-        self.recorded.push((effect, latent));
-    }
-
-    /// Whether the summary origin `src` is an argument's slot whose own
-    /// storage the caller lends: a borrowed (`mut`/`ref`) parameter's or the
-    /// receiver's. An owned parameter only forwards loans its moved value
-    /// carries.
-    fn lends_place(&self, ctx: &Context, src: ParamKey) -> bool {
-        match slot_argument(ctx, src) {
-            Some(CalleeArgument::Regular(at)) => {
-                self.param_borrowed.get(at).copied().unwrap_or(false)
-            }
-            Some(CalleeArgument::Receiver) => true,
-            None => false,
-        }
-    }
-}
-
 struct MethodCallResolution {
     conversion_score: usize,
     /// How many arguments with a lane the signature binds to a bare type

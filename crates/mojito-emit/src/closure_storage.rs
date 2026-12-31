@@ -165,7 +165,7 @@ impl Emitter<'_> {
             CallTarget::function(callee),
             operands,
             (dest, ty.0),
-            (None, None),
+            None,
         )
     }
 

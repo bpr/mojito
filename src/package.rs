@@ -335,9 +335,8 @@ fn unit_emission(package: &Arc<Package>) -> UnitEmission {
 }
 
 /// Build the package of the library under `root`: compile a program that
-/// imports every one of its modules, keep each module's link record, its
-/// checked effect summaries, the declarations of its declarations, and each
-/// emission unit as the check left it, and write them, every file named
+/// imports every one of its modules, keep each module's link record, the
+/// declarations of its declarations, and each emission unit as the check left it, and write them, every file named
 /// relative to `root`.
 ///
 /// The build refuses a package that names `root` itself anywhere, so that

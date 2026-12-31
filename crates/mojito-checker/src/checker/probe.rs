@@ -4,7 +4,6 @@
 //! upstream's checked IR holds the chosen call's ops alone.
 
 use super::Checker;
-use super::body_carry::carried_stores;
 use super::emit::EmitProbe;
 use mojito_checked::fact_store::ProbeMark;
 
@@ -72,15 +71,14 @@ struct OpenProbe {
 }
 
 macro_rules! define_probe {
-    ($($loc:ident $kind:ident $carry:ident = $field:ident;)*) => {
-        /// Every store's position when a probe opened: the carried stores,
-        /// the deletability verdicts beside them, the per-call bindings,
+    ($($field:ident,)*) => {
+        /// Every store's position when a probe opened: each fact store,
+        /// the deletability verdicts beside them, the bound direct calls,
         /// and the emitter's nodes and records.
         struct ProbeMarks {
-            $($carry: ProbeMark,)*
+            $($field: ProbeMark,)*
             linear_declarations: ProbeMark,
             linear_bindings: ProbeMark,
-            call_bindings: ProbeMark,
             bound_direct_calls: ProbeMark,
             emitter: EmitProbe,
         }
@@ -89,21 +87,19 @@ macro_rules! define_probe {
             fn open_probe_marks(&self) -> ProbeMarks {
                 let mut deletability = self.explicit_destroy_deletability.borrow_mut();
                 ProbeMarks {
-                    $($carry: self.$field.borrow_mut().open_probe(),)*
+                    $($field: self.$field.borrow_mut().open_probe(),)*
                     linear_declarations: deletability.declarations.open_probe(),
                     linear_bindings: deletability.bindings.open_probe(),
-                    call_bindings: self.call_bindings.borrow_mut().open_probe(),
                     bound_direct_calls: self.bound_direct_calls.borrow_mut().open_probe(),
                     emitter: self.emitter.borrow_mut().open_probe(),
                 }
             }
 
             fn roll_back_to(&self, marks: ProbeMarks) {
-                $(self.$field.borrow_mut().roll_back(marks.$carry);)*
+                $(self.$field.borrow_mut().roll_back(marks.$field);)*
                 let mut deletability = self.explicit_destroy_deletability.borrow_mut();
                 deletability.declarations.roll_back(marks.linear_declarations);
                 deletability.bindings.roll_back(marks.linear_bindings);
-                self.call_bindings.borrow_mut().roll_back(marks.call_bindings);
                 self.bound_direct_calls
                     .borrow_mut()
                     .roll_back(marks.bound_direct_calls);
@@ -112,4 +108,22 @@ macro_rules! define_probe {
         }
     };
 }
-carried_stores!(define_probe);
+define_probe! {
+    declaration_types,
+    generic_parameters,
+    declaration_effects,
+    call_result_origins,
+    comprehension_iterables,
+    nested_def_params,
+    view_result_interiors,
+    statement_desugars,
+    lifted_expressions,
+    copyable_reference_result_reads,
+    storage_contexts,
+    discarded_reference_results,
+    borrowed_reference_receivers,
+    unconsumed_temporaries,
+    linear_temporaries,
+    abandoned_defaults,
+    raising_iterations,
+}

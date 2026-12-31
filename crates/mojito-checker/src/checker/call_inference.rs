@@ -1040,26 +1040,6 @@ impl Checker<'_> {
                                 args,
                                 kwargs,
                             )?;
-                            // Overloads share the bare-name effect entry (a
-                            // conservative union); replay it and any call-through
-                            // residues exactly like the single-callable path.
-                            let bindings = self.call_bindings.borrow_mut().remove(&span);
-                            self.apply_transfer_effects(
-                                name,
-                                None,
-                                args,
-                                &span,
-                                &bindings.unwrap_or_default(),
-                            )?;
-                            self.record_call_through(name, prepared, args);
-                            self.apply_call_through_effects(
-                                name,
-                                prepared.generic_func(self.ctx).as_deref(),
-                                None,
-                                param_args,
-                                args,
-                                &span,
-                            )?;
                             self.record_free_call_result_origins(
                                 &span,
                                 prepared,
@@ -1216,41 +1196,6 @@ impl Checker<'_> {
             .borrow_mut()
             .remove(&span)
             .filter(|_| indirect_target.is_none() || nested.is_some());
-        // Replay the callee's loan-transfer effects against the actuals.
-        let bindings = self.call_bindings.borrow_mut().remove(&span);
-        self.apply_transfer_effects(name, None, args, &span, &bindings.unwrap_or_default())?;
-        // A call through one of the current body's own callable parameters
-        // records a higher-order residue for this body's callers to resolve;
-        // a call to a callee WITH such residues resolves them against the
-        // concrete callables this call supplies.
-        self.record_call_through(name, ty, args);
-        self.apply_call_through_effects(
-            name,
-            ty.generic_func(self.ctx).as_deref(),
-            None,
-            param_args,
-            args,
-            &span,
-        )?;
-        // A callable struct value dispatches `Struct.__call__`; replay its
-        // effects with the callee binding as the receiver actual.
-        if let Some(applied) = ty.non_pointer_struct(self.ctx) {
-            let callee_value = Expr {
-                kind: ExprKind::Identifier(name.to_string()),
-                span: span.span,
-                source: span.source.clone(),
-                syntax_id: mojito_common::token::SyntaxId::fresh(),
-            };
-            let method_key = format!("{}.__call__", applied.symbol);
-            let effect_key = indirect_target.as_deref().unwrap_or(&method_key);
-            self.apply_transfer_effects(
-                effect_key,
-                Some(&callee_value),
-                args,
-                &span,
-                &SolvedTypes::default(),
-            )?;
-        }
         self.record_call_environment_effects(
             span.clone(),
             ty,
@@ -2051,7 +1996,6 @@ impl Checker<'_> {
             (referent, return_ref.as_ref(), error),
         );
         let result = self.free_call_result(span, return_ref, referent)?;
-        self.call_bindings.borrow_mut().insert(span.clone(), subst);
         attributes.merge(folded_parameter_attributes(
             self.ctx, &list, param_args, &tyargs,
         ));

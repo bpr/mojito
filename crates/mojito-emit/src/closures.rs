@@ -292,7 +292,6 @@ impl Emitter<'_> {
                 receiver: None,
                 result,
                 anchors: anchors_call_arguments(node),
-                transfers: true,
             },
         )
     }

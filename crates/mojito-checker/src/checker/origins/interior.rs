@@ -145,18 +145,7 @@ impl Checker<'_> {
         self.record_origin_invalidation(site, base, None);
     }
 
-    pub(in crate::checker) fn lookup_aggregate_origins(&self, name: &str) -> Vec<ParamKey> {
-        let mut origins = self.lookup_scoped_aggregate_origins(name);
-        // Merge origins a callee's store transferred into this binding.
-        if let Some(owner) = self.lookup_owner(name)
-            && let Some(transferred) = self.transferred_origins.borrow().get(&owner)
-        {
-            append_origins(self.ctx, &mut origins, transferred.iter().copied());
-        }
-        origins
-    }
-
-    pub(super) fn lookup_scoped_aggregate_origins(&self, name: &str) -> Vec<ParamKey> {
+    pub(super) fn lookup_aggregate_origins(&self, name: &str) -> Vec<ParamKey> {
         self.aggregate_origin_scopes
             .iter()
             .rev()

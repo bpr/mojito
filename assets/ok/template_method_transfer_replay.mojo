@@ -1,13 +1,7 @@
-# A checked template whose body replays a callee's transfer summary is
-# reused across every transfer round, and its instances replay the same
-# transfers on their own bindings (`docs/notes/instantiation-from-template.md`,
-# class MethodBody, feature `REPLAYED_TRANSFERS`, obligation 14). The template
-# retains each replayed transfer, the origins it merged, and the effect its
-# frame derived, every source by the binding it is rooted at: a `var`
-# parameter moved into `self`, and a local moved into `self`. An instance
-# keeps a source whose binding may still carry a loan and drops one whose
-# binding is plain data, so the instances below record nothing at the calls,
-# as their own checks would.
+# A generic method that stores its argument through a callee is checked once,
+# with the struct's parameter symbolic, and runs at each instance: a `var`
+# parameter moved into `self`, and a local moved into `self`. The instances
+# hold plain data, whose type names no loan.
 struct Bag[T: Copyable & Deinitable](Movable):
     var items: List[Self.T]
 

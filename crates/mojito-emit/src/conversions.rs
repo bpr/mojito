@@ -217,7 +217,7 @@ impl Emitter<'_> {
             ctx,
             (CallTarget::function(callee), operands, collector),
             (dest, conversion.ty.0),
-            (edge.as_ref(), None),
+            edge.as_ref(),
         )
     }
 
@@ -270,7 +270,7 @@ impl Emitter<'_> {
             ctx,
             (CallTarget::function(callee), operands, collector),
             (dest, conversion.ty.0),
-            (edge.as_ref(), None),
+            edge.as_ref(),
         )
     }
 
@@ -306,7 +306,7 @@ impl Emitter<'_> {
             ctx,
             (CallTarget::function(callee), operands, collector),
             (dest, conversion.ty.0),
-            (None, None),
+            None,
         )
     }
 
@@ -611,7 +611,7 @@ impl Emitter<'_> {
                         CallTarget::function(callee),
                         vec![value],
                         (dest, ty),
-                        (None, None),
+                        None,
                     )?
                 }
                 _ => return self.refuse("call.adjustment"),
@@ -828,7 +828,7 @@ impl Emitter<'_> {
             ctx,
             (CallTarget::function(callee), operands, collector),
             (dest, conversion.ty.0),
-            (edge.as_ref(), None),
+            edge.as_ref(),
         )?;
         let loans = if self.names_place(ctx, source) {
             self.view_loans(ctx, (source, conversion.ty.0), mutable)?
@@ -953,7 +953,7 @@ impl Emitter<'_> {
             ctx,
             (CallTarget::function(callee), operands, collector),
             (dest, conversion.ty.0),
-            (edge.as_ref(), None),
+            edge.as_ref(),
         )?;
         let mutable = match conversion.source {
             ConversionSource::Borrow { mutable }
@@ -1009,7 +1009,7 @@ impl Emitter<'_> {
             CallTarget::function(callee),
             vec![value],
             (dest, ty),
-            (None, None),
+            None,
         )
     }
 
@@ -1039,7 +1039,7 @@ impl Emitter<'_> {
             CallTarget::function(callee),
             vec![value],
             (dest, ty),
-            (None, None),
+            None,
         )?;
         if !materialization.reads || !owns_droppable_storage(ctx, ty) {
             return Ok(built);

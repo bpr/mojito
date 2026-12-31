@@ -27,7 +27,7 @@ use pliron::value::Value;
 
 use mojito_ast::call::ArgSlot;
 use mojito_checked::checked::{
-    CheckedCallee, CheckedConstruction, CheckedExpr, CheckedKwArg, CheckedNodeId, CheckedOp,
+    CheckedCallee, CheckedConstruction, CheckedExpr, CheckedKwArg, CheckedOp,
 };
 use mojito_common::slot::VarId;
 use mojito_common::token::SourceSpan;
@@ -55,16 +55,13 @@ use crate::calls::{
 use crate::defaults::FilledCall;
 use crate::emitter::{EmitError, Emitter};
 use crate::exprs::callable_value;
-use crate::loans::CalledOn;
 use crate::methods::Address;
 use crate::origin_loans::anchors_call_arguments;
 
 /// The value a call calls: a function value, or the reference to a
-/// `def(...)` bound's, the place it was read from, which the call borrows,
-/// when it has one, and its type.
+/// `def(...)` bound's, and its type.
 struct ValueCallee {
     value: Value,
-    place: Option<Place>,
     ty: TypeHandle,
 }
 
@@ -111,12 +108,8 @@ impl Emitter<'_> {
             };
             let constant = Const::Param(constant);
             let value = self.constant_at(ctx, &location, (Some(ty), None), &constant)?;
-            let callee = ValueCallee {
-                value,
-                place: None,
-                ty,
-            };
-            return self.value_call(ctx, (expression, node), callee, result);
+            let callee = ValueCallee { value, ty };
+            return self.value_call(ctx, (expression, node), &callee, result);
         }
         let slot = self.local_slot(node)?;
         if self.aliases.contains_key(&slot) {
@@ -136,12 +129,8 @@ impl Emitter<'_> {
         } else {
             self.borrowed_slot(ctx, slot, ty, &location)?
         };
-        let callee = ValueCallee {
-            value,
-            place: Some(place),
-            ty,
-        };
-        self.value_call(ctx, (expression, node), callee, result)
+        let callee = ValueCallee { value, ty };
+        self.value_call(ctx, (expression, node), &callee, result)
     }
 
     /// The invocation `node`, which `expression` evaluates, of its callee
@@ -201,8 +190,8 @@ impl Emitter<'_> {
             };
             let mut place = self.place(ctx, object)?;
             place.project(Proj::Field(field.clone()), ty);
-            let callee = self.placed_callee(ctx, place, ty, (&location, node))?;
-            return self.value_call(ctx, (expression, node), callee, result);
+            let callee = self.placed_callee(ctx, &place, ty, (&location, node))?;
+            return self.value_call(ctx, (expression, node), &callee, result);
         }
         let value = self.value(ctx, callee)?;
         let ty = match &callee_node.ty {
@@ -215,15 +204,11 @@ impl Emitter<'_> {
         let callee = if matches!(callee_node.op, CheckedOp::Lambda { .. }) {
             let slot = self.hold(ctx, value, ty)?;
             let place = Place::root(slot, Some(ty));
-            self.placed_callee(ctx, place, ty, (&location, node))?
+            self.placed_callee(ctx, &place, ty, (&location, node))?
         } else {
-            ValueCallee {
-                value,
-                place: None,
-                ty,
-            }
+            ValueCallee { value, ty }
         };
-        self.value_call(ctx, (expression, node), callee, result)
+        self.value_call(ctx, (expression, node), &callee, result)
     }
 
     /// The payload, a `payload`, that variant construction `node` builds by
@@ -262,7 +247,7 @@ impl Emitter<'_> {
         };
         let dest = self.fresh(&node.location(), None);
         let target = self.call_target(ctx, ty, ValueCall::default())?;
-        self.call_op(ctx, target, vec![callee], (dest, payload), (None, None))
+        self.call_op(ctx, target, vec![callee], (dest, payload), None)
     }
 
     /// The callee of type `ty` at `place`, read for call `node` at
@@ -271,22 +256,18 @@ impl Emitter<'_> {
     fn placed_callee(
         &mut self,
         ctx: &mut Context,
-        place: Place,
+        place: &Place,
         ty: TypeHandle,
         (location, node): (&SourceSpan, &CheckedExpr),
     ) -> Result<ValueCallee, EmitError> {
         let value = if Self::is_callable_bound(ctx, ty) {
-            self.bound_callee(ctx, &place, (location, node))?
+            self.bound_callee(ctx, place, (location, node))?
         } else {
-            let value = self.load_place(ctx, &place, ty, (location, place.root))?;
+            let value = self.load_place(ctx, place, ty, (location, place.root))?;
             self.value_tys.insert(value, ty);
             value
         };
-        Ok(ValueCallee {
-            value,
-            place: Some(place),
-            ty,
-        })
+        Ok(ValueCallee { value, ty })
     }
 
     /// The receiver a `def(...)` bound's `__call__` takes of the callee at
@@ -325,13 +306,12 @@ impl Emitter<'_> {
 
     /// The call `node`, which `expression` evaluates, of `callee`, already
     /// built: its operands, the interior invalidations it makes, its call op
-    /// ([`Self::value_target`]), the loans it transfers, the callee's place
-    /// its receiver's, and, when it raises, its error region.
+    /// ([`Self::value_target`]), and, when it raises, its error region.
     fn value_call(
         &mut self,
         ctx: &mut Context,
         (expression, node): (&HirExpr, &CheckedExpr),
-        callee: ValueCallee,
+        callee: &ValueCallee,
         result: Option<TypeHandle>,
     ) -> Result<Value, EmitError> {
         let Some((args, keywords)) = node.op.call_arguments() else {
@@ -397,12 +377,6 @@ impl Emitter<'_> {
         let Some(ty) = result.or_else(|| node.ty.map(TypeHandle::from)) else {
             return self.refuse("expr.untyped");
         };
-        let placed: Vec<Option<CheckedNodeId>> = filled.operands(
-            &written.iter().copied().map(Some).collect::<Vec<_>>(),
-            &vec![None; filled.built()],
-        );
-        let called_on = callee.place.map(|place| CalledOn::Root(place.root));
-        let roots = self.transfer_roots(ctx, expression, node, called_on, &placed)?;
         self.called.insert(node.id);
         self.call_sites.insert(location.clone().without_syntax());
         let target = self.value_target(ctx, node, callee.ty, filled.collector_position())?;
@@ -428,7 +402,6 @@ impl Emitter<'_> {
             CallTail {
                 invalidations,
                 edge: edge.as_ref(),
-                transfers: Some((node, &roots)),
                 captures,
             },
         )

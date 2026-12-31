@@ -645,6 +645,7 @@ assets/ok/generic_iterable_explicit_iter.mojo	main	exe-differential	sanitized
 assets/ok/generic_keyword_reference_result_store.mojo	main	exe-differential	sanitized
 assets/ok/generic_lambda_callable_bound_argument.mojo	main	exe-differential	sanitized
 assets/ok/generic_method_per_call_clones.mojo	main	exe-differential	sanitized
+assets/ok/generic_method_transfer_into_mut_local.mojo	main	exe-differential	sanitized
 assets/ok/generic_nested_def_captures.mojo	main	exe-differential	sanitized
 assets/ok/generic_nested_def_var_capture.mojo	main	exe-differential	sanitized
 assets/ok/generic_operator_pattern_inference.mojo	main	exe-differential	sanitized
@@ -773,6 +774,7 @@ assets/ok/leading_dot_bracket_argument.mojo	main	exe-differential	sanitized
 assets/ok/leading_dot_equality_operand.mojo	main	exe-differential	sanitized
 assets/ok/leading_dot_parameter_default.mojo	main	exe-differential	sanitized
 assets/ok/len_library_overloads.mojo	main	exe-differential	sanitized
+assets/ok/len_of_dereferenced_pointer_field.mojo	main	exe-differential	sanitized
 assets/ok/library_declared_conformances.mojo	main	exe-differential	sanitized
 assets/ok/library_snake_case_members.mojo	main	exe-differential	sanitized
 assets/ok/lifecycle_deprecated_spellings.mojo	main	exe-differential	sanitized
@@ -788,6 +790,7 @@ assets/ok/list_contiguous_slice_view.mojo	main	exe-differential	sanitized
 assets/ok/list_display_linear_elements.mojo	main	exe-differential	sanitized
 assets/ok/list_display_literal_constructor.mojo	main	exe-differential	sanitized
 assets/ok/list_display_nested_contextual_elements.mojo	main	exe-differential	sanitized
+assets/ok/list_element_copy_appended_elsewhere.mojo	main	exe-differential	sanitized
 assets/ok/list_element_view_method_result.mojo	main	exe-differential	sanitized
 assets/ok/list_fill_copies_once.mojo	main	exe-differential	sanitized
 assets/ok/list_from_iterable.mojo	main	exe-differential	sanitized
@@ -947,6 +950,7 @@ assets/ok/module_type_alias_reads.mojo	main	exe-differential	sanitized
 assets/ok/movable_where_false_explicit_destroy.mojo	main	exe-differential	sanitized
 assets/ok/move_after_last_raise_in_try.mojo	main	exe-differential	sanitized
 assets/ok/move_capture_of_value_bindings.mojo	main	exe-differential	sanitized
+assets/ok/moved_parameter_into_local_list.mojo	main	exe-differential	sanitized
 assets/ok/mut_callable_parameter_write_back.mojo	main	exe-differential	sanitized
 assets/ok/mut_origin_binder_view_conversion.mojo	main	exe-differential	sanitized
 assets/ok/mut_owned_params.mojo	main	exe-differential	sanitized
@@ -1214,6 +1218,7 @@ assets/ok/partial_move_mut_parameter_reinit.mojo	main	exe-differential	sanitized
 assets/ok/partial_move_reinit_sibling_use.mojo	main	exe-differential	sanitized
 assets/ok/partially_bound_alias.mojo	main	exe-differential	sanitized
 assets/ok/path_operations.mojo	main	exe-differential	sanitized
+assets/ok/per_call_clone_copied_loan.mojo	main	exe-differential	sanitized
 assets/ok/per_call_clone_loan_carrying_argument.mojo	main	exe-differential	sanitized
 assets/ok/pin_window_library_members.mojo	main	exe-differential	sanitized
 assets/ok/pliron_alloc_roundtrip.mojo	main	exe-differential	sanitized
@@ -1294,6 +1299,7 @@ assets/ok/pointer_bound_copy.mojo	main	exe-differential	sanitized
 assets/ok/pointer_bracket_declared_binding.mojo	main	exe-differential	sanitized
 assets/ok/pointer_byte_view_kept_bytes.mojo	main	exe-differential	sanitized
 assets/ok/pointer_converts_to_mixed_union_origin.mojo	main	exe-differential	sanitized
+assets/ok/pointer_copied_into_struct_keeps_loan.mojo	main	exe-differential	sanitized
 assets/ok/pointer_declared_casts.mojo	main	exe-differential	sanitized
 assets/ok/pointer_declared_comparisons.mojo	main	exe-differential	sanitized
 assets/ok/pointer_declared_import.mojo	main	exe-differential	sanitized
@@ -1642,6 +1648,7 @@ assets/ok/some_parameter_nested_def_binder.mojo	main	exe-differential	sanitized
 assets/ok/some_trait_parameter.mojo	main	exe-differential	sanitized
 assets/ok/span_converted_view_keeps_owner.mojo	main	exe-differential	sanitized
 assets/ok/span_element_implicit_string_slice_conversion.mojo	main	exe-differential	sanitized
+assets/ok/span_elements_appended_elsewhere.mojo	main	exe-differential	sanitized
 assets/ok/span_from_array.mojo	main	exe-differential	sanitized
 assets/ok/span_generic_free_def_view.mojo	main	exe-differential	sanitized
 assets/ok/span_implicit_from_list.mojo	main	exe-differential	sanitized

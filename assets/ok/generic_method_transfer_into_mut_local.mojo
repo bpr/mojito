@@ -1,3 +1,6 @@
+# A generic method moves its `var` parameter into a sibling call's `mut`
+# argument, a local list. The list's type names no place of the method, so it
+# holds no loan on the moved parameter.
 struct Bag[T: Copyable & Deinitable](Movable):
     var items: List[Self.T]
 

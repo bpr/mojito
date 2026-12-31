@@ -1,34 +1,26 @@
-//! Fact stores that log every key written, so a body's entries can be told
-//! apart from every other body's without walking its syntax.
+//! Fact stores that undo writes.
 //!
-//! A checker pass writes its facts into these stores; a body site notes the
-//! log position before and after its check, and the next pass copies exactly
-//! the logged range when the body's inputs are unchanged (the checker's
-//! `body_carry` module). Reads go through `Deref` to the inner collection;
-//! every writer is a method here, so nothing escapes the log.
-//!
-//! A store also undoes writes. Between `open_probe` and `roll_back` every
-//! write journals what it overwrote, and rolling back restores it and
-//! truncates the log, so a speculative check (an overload candidate) leaves
-//! neither a fact nor a logged key behind. Probes nest: a mark is a position,
-//! and rolling back pops only what was written after it.
+//! Between `open_probe` and `roll_back` every write journals what it
+//! overwrote, and rolling back restores it, so a speculative check (an
+//! overload candidate) leaves no fact behind. Probes nest: a mark is a
+//! position, and rolling back pops only what was written after it. Reads go
+//! through `Deref` to the inner collection; every writer is a method here,
+//! so nothing escapes the journal.
 
 use std::collections::{HashMap, HashSet};
 use std::hash::Hash;
-use std::ops::{Deref, Range};
+use std::ops::Deref;
 
-/// A store's log and journal positions when a probe opened.
+/// A store's journal position when a probe opened.
 #[derive(Debug, Clone, Copy)]
 pub struct ProbeMark {
-    log: usize,
     undo: usize,
 }
 
-/// A `HashMap` whose writes are logged by key.
+/// A `HashMap` whose writes a probe undoes.
 #[derive(Debug, Clone)]
 pub struct FactMap<K, V> {
     map: HashMap<K, V>,
-    log: Vec<K>,
     /// Each probed write's key and the value it displaced, oldest first.
     undo: Vec<(K, Option<V>)>,
     probes: u32,
@@ -38,7 +30,6 @@ impl<K, V> Default for FactMap<K, V> {
     fn default() -> Self {
         Self {
             map: HashMap::new(),
-            log: Vec::new(),
             undo: Vec::new(),
             probes: 0,
         }
@@ -53,27 +44,7 @@ impl<K, V> Deref for FactMap<K, V> {
     }
 }
 
-impl<K, V> From<HashMap<K, V>> for FactMap<K, V> {
-    /// Seed entries are not logged: no body of this pass wrote them.
-    fn from(map: HashMap<K, V>) -> Self {
-        Self {
-            map,
-            ..Self::default()
-        }
-    }
-}
-
 impl<K, V> FactMap<K, V> {
-    /// The log position: keys written from here on are `logged(mark..)`.
-    pub const fn mark(&self) -> usize {
-        self.log.len()
-    }
-
-    /// The keys written in `range` of the log, repeats included.
-    pub fn logged(&self, range: Range<usize>) -> &[K] {
-        &self.log[range]
-    }
-
     pub fn into_inner(self) -> HashMap<K, V> {
         self.map
     }
@@ -81,7 +52,6 @@ impl<K, V> FactMap<K, V> {
 
 impl<K: Eq + Hash + Clone, V: Clone> FactMap<K, V> {
     pub fn insert(&mut self, key: K, value: V) -> Option<V> {
-        self.log.push(key.clone());
         if self.probes == 0 {
             return self.map.insert(key, value);
         }
@@ -90,10 +60,7 @@ impl<K: Eq + Hash + Clone, V: Clone> FactMap<K, V> {
         previous
     }
 
-    /// The entry is logged whether or not the caller fills it: an empty
-    /// logged key is skipped when copied.
     pub fn entry(&mut self, key: K) -> std::collections::hash_map::Entry<'_, K, V> {
-        self.log.push(key.clone());
         self.journal(&key);
         self.map.entry(key)
     }
@@ -103,7 +70,6 @@ impl<K: Eq + Hash + Clone, V: Clone> FactMap<K, V> {
         if !self.map.contains_key(key) {
             return None;
         }
-        self.log.push(key.clone());
         self.journal(key);
         self.map.get_mut(key)
     }
@@ -150,13 +116,11 @@ impl<K: Eq + Hash + Clone, V: Clone> FactMap<K, V> {
     pub const fn open_probe(&mut self) -> ProbeMark {
         self.probes += 1;
         ProbeMark {
-            log: self.log.len(),
             undo: self.undo.len(),
         }
     }
 
-    /// Undo every write since `mark` was opened, newest first, and drop
-    /// the keys it logged.
+    /// Undo every write since `mark` was opened, newest first.
     pub fn roll_back(&mut self, mark: ProbeMark) {
         for (key, previous) in self.undo.drain(mark.undo..).rev() {
             match previous {
@@ -164,7 +128,6 @@ impl<K: Eq + Hash + Clone, V: Clone> FactMap<K, V> {
                 None => self.map.remove(&key),
             };
         }
-        self.log.truncate(mark.log);
         self.probes -= 1;
     }
 
@@ -175,11 +138,10 @@ impl<K: Eq + Hash + Clone, V: Clone> FactMap<K, V> {
     }
 }
 
-/// A `HashSet` whose insertions are logged.
+/// A `HashSet` whose changes a probe undoes.
 #[derive(Debug, Clone)]
 pub struct FactSet<K> {
     set: HashSet<K>,
-    log: Vec<K>,
     /// Each probed change's key and whether it was present before.
     undo: Vec<(K, bool)>,
     probes: u32,
@@ -189,7 +151,6 @@ impl<K> Default for FactSet<K> {
     fn default() -> Self {
         Self {
             set: HashSet::new(),
-            log: Vec::new(),
             undo: Vec::new(),
             probes: 0,
         }
@@ -204,18 +165,8 @@ impl<K> Deref for FactSet<K> {
     }
 }
 
-impl<K> From<HashSet<K>> for FactSet<K> {
-    fn from(set: HashSet<K>) -> Self {
-        Self {
-            set,
-            ..Self::default()
-        }
-    }
-}
-
 impl<K: Eq + Hash + Clone> FactSet<K> {
     pub fn insert(&mut self, key: K) -> bool {
-        self.log.push(key.clone());
         if self.probes == 0 {
             return self.set.insert(key);
         }
@@ -261,13 +212,11 @@ impl<K: Eq + Hash + Clone> FactSet<K> {
     pub const fn open_probe(&mut self) -> ProbeMark {
         self.probes += 1;
         ProbeMark {
-            log: self.log.len(),
             undo: self.undo.len(),
         }
     }
 
-    /// Undo every change since `mark` was opened and drop the keys it
-    /// logged.
+    /// Undo every change since `mark` was opened.
     pub fn roll_back(&mut self, mark: ProbeMark) {
         for (key, present) in self.undo.drain(mark.undo..).rev() {
             if present {
@@ -276,16 +225,7 @@ impl<K: Eq + Hash + Clone> FactSet<K> {
                 self.set.remove(&key);
             }
         }
-        self.log.truncate(mark.log);
         self.probes -= 1;
-    }
-
-    pub const fn mark(&self) -> usize {
-        self.log.len()
-    }
-
-    pub fn logged(&self, range: Range<usize>) -> &[K] {
-        &self.log[range]
     }
 
     pub fn into_inner(self) -> HashSet<K> {

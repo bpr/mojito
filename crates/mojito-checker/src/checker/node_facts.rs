@@ -3,9 +3,8 @@
 //! pending record until a node holds it), as upstream sets each decided
 //! fact as an attribute on the occurrence's op.
 //!
-//! Every write goes through the emitter, which logs and journals it, so a
-//! body site's records are carried and a probe's are undone as any other
-//! fact store's entries are. Syntax typed only to evaluate it is typed
+//! Every write goes through the emitter, which journals it, so a probe's
+//! records are undone as any other fact store's entries are. Syntax typed only to evaluate it is typed
 //! inside [`Checker::evaluating`], which erases its records afterwards.
 
 use super::Checker;

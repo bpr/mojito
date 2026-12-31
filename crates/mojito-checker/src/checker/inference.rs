@@ -896,19 +896,6 @@ impl Checker<'_> {
                 )?;
                 self.record_declared_attributes(expr.source_span(), &attributes);
                 let attributes = attributes.source_order();
-                // Replay a callable struct's `Struct.__call__` entry with
-                // the callee expression as the receiver actual.
-                if let Some(applied) = applied {
-                    let method_key = format!("{}.__call__", applied.symbol);
-                    let effect_key = target.as_deref().unwrap_or(&method_key);
-                    self.apply_transfer_effects(
-                        effect_key,
-                        Some(callee),
-                        args,
-                        &expr.source_span(),
-                        &SolvedTypes::default(),
-                    )?;
-                }
                 self.record_call_environment_effects(
                     expr.source_span(),
                     callable,

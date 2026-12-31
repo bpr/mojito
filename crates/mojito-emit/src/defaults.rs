@@ -109,13 +109,6 @@ impl FilledCall {
         self.collected.is_some() || self.keywords.is_some()
     }
 
-    /// How many operands the call builds beside the written ones.
-    pub fn built(&self) -> usize {
-        self.defaults.len()
-            + usize::from(self.keywords.is_some())
-            + usize::from(self.collected.is_some())
-    }
-
     /// The position of the collector among the placed operands, when the
     /// call passes one.
     pub fn collector_position(&self) -> Option<usize> {

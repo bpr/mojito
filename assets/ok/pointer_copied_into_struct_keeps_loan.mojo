@@ -1,12 +1,6 @@
-# PROBE: a pointer handed to a struct's constructor, read through the struct after the pointee's last direct use.
-#
-# **Matches.** Both print 2, 2, 2 and 3: the type of the cell names `xs`, which
-# keeps it alive. `docs/roadmap.md` R3589 promotes this file to `assets/ok/`
-# with its manifest rows.
-#
-# Observed 2026-12-30 against `Mojo 1.4.0.dev2026122505 (4a28708a)`.
-#
-# Run:    mojo run pointer_copied_into_struct_keeps_loan.mojo
+# A pointer handed to a struct's constructor, read through the struct after the
+# pointee's last direct use. The struct's type names `xs`, which keeps it
+# alive.
 struct Cell[T: Copyable & Deinitable](Movable):
     var item: Self.T
 

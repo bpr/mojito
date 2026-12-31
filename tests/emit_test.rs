@@ -2976,62 +2976,6 @@ fn emits_consuming_method_calls() {
     emits(include_str!("../assets/ok/lane_keyed_hash.mojo"), &["fnv"]);
 }
 
-/// A call's transfers of its arguments' loans: `filled` transfers into an
-/// argument, `pushed` into its receiver's interior domain, its second
-/// `push` adding no loan, so installing nothing.
-const CALL_TRANSFERS: &str = "\
-struct Bag[T: Copyable & Deinitable](Movable):
-    var items: List[Self.T]
-
-    def __init__(out self):
-        self.items = List[Self.T]()
-
-    def push(mut self, var value: Self.T):
-        self.items.append(value^)
-
-def fill[T: Copyable & Deinitable](mut b: Bag[T], var value: T):
-    b.push(value^)
-
-def filled() -> Int:
-    var xs = List[Int]()
-    var b = Bag[Span[Int, ImmOrigin(origin_of(xs)._get_owned_interior[\"element\"])]]()
-    var p: Span[Int, ImmOrigin(origin_of(xs)._get_owned_interior[\"element\"])] = Span(xs)
-    fill(b, p)
-    return 1
-
-def pushed() -> Int:
-    var xs = List[Int]()
-    var b = Bag[Span[Int, ImmOrigin(origin_of(xs)._get_owned_interior[\"element\"])]]()
-    var p: Span[Int, ImmOrigin(origin_of(xs)._get_owned_interior[\"element\"])] = Span(xs)
-    b.push(p)
-    b.push(p)
-    return 1
-
-def main():
-    print(filled(), pushed())
-";
-
-#[test]
-fn emits_call_transfers() {
-    emits(CALL_TRANSFERS, &["filled", "pushed"]);
-    emits(
-        include_str!("../assets/ok/element_store_from_same_list.mojo"),
-        &["Shelf.add"],
-    );
-    emits(
-        include_str!("../assets/ok/immutable_origin_struct_argument_exclusivity.mojo"),
-        &["Bag.push"],
-    );
-    emits(
-        include_str!("../assets/ok/transferred_view_loan_stays_shared.mojo"),
-        &["from_read_parameter"],
-    );
-    emits(
-        include_str!("../assets/ok/template_served_loan_carrying_instance.mojo"),
-        &["Bag.push", "Cell.put", "fill"],
-    );
-}
-
 /// Calls through a trait bound and membership tests: a requirement
 /// called on a bound receiver, and `in` and `not in` over a struct
 /// declaring `__contains__` and over a `List`.

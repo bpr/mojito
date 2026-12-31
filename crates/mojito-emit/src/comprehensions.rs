@@ -100,7 +100,7 @@ impl Emitter<'_> {
             CallTarget::function(callee),
             Vec::new(),
             (dest, target.0),
-            (None, None),
+            None,
         )?;
         let slot = self.synthetic_slot(ctx, target.0)?;
         self.store_binding(ctx, slot, empty, target.0)?;
@@ -216,6 +216,7 @@ impl Emitter<'_> {
         let label = self.loop_label();
         let name = loop_label_name(label);
         let op = LoopOp::new(ctx, Vec::new(), Vec::new(), Some(name.clone())).get_operation();
+        let location = self.location_of(iterable.node);
         self.in_region(ctx, (op, 0), |this, ctx| {
             let plan = &binding.plan;
             let raw = this.intern_slot(ctx, &format!("$compyield{var}${}", binding.owner.0))?;
@@ -224,7 +225,7 @@ impl Emitter<'_> {
             this.next_or_break(
                 ctx,
                 (iterator, raw, yielded),
-                (&protocol.next, exhaustion),
+                (&protocol.next, exhaustion, &location),
                 label,
             )?;
             this.bind_iteration(ctx, plan, (raw, dest, iterator), binding.owner)?;
@@ -291,7 +292,7 @@ impl Emitter<'_> {
             CallTarget::function(callee),
             std::iter::once(receiver).chain(element).collect(),
             (dest, AstType::none(ctx).0),
-            (None, None),
+            None,
         )?;
         Ok(())
     }

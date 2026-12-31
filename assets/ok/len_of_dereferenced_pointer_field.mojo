@@ -1,11 +1,5 @@
-# PROBE: `len` of a list reached through a pointer held in a struct field.
-#
-# **Matches.** Both print 3. `docs/roadmap.md` R3589 promotes this file to
-# `assets/ok/` with its manifest rows.
-#
-# Observed 2026-12-30 against `Mojo 1.4.0.dev2026122505 (4a28708a)`.
-#
-# Run:    mojo run len_of_dereferenced_pointer_field.mojo
+# `len` of a list reached through a pointer held in a struct field. The
+# struct's type names `xs`, which keeps it alive.
 struct Cell[T: Copyable & Deinitable](Movable):
     var item: Self.T
 

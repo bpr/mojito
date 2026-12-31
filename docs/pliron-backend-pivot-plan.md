@@ -1353,8 +1353,8 @@ package's checked syntax.
 |---|---|---|---|---|
 | W8.1 | R3588 (landed 2026-12-30) | A callee's loans are inferred from its body, where upstream reads them from its signature. Landed as the count and the pin's answers: no inferred effect is needed. What was found is below. | The list and the pin's answers are in the pivot plan, and this track's other entries agree with it. | W7.17 |
 | W8.1b | R3838 (landed 2026-12-30) | A local `comptime` integer replaces a module constant of its name in every later body. | The probe prints what the pin does, and the undeclared name is refused. | none |
-| W8.2 | R3589 | A call replays the effects inferred from its callee's body. | No body's check writes a fact its caller's check reads. The replay is deleted and nothing takes its place. | W8.1b |
-| W8.3 | R3590 | The check of a program runs in rounds. | Each body is checked once. | W8.2 |
+| W8.2 | R3589 (landed 2026-12-30) | A call replays the effects inferred from its callee's body. Landed as the deletion, with one loan the replay had hidden the lack of. What was found is below. | No body's check writes a fact its caller's check reads. | W8.1b |
+| W8.3 | R3590 (landed 2026-12-30, with W8.2) | The check of a program runs in rounds. | Each body is checked once. | W8.2 |
 | W8.4 | R3591 | A pass over the checked program settles how each reference result is read. | Both functions are deleted. | W8.3 |
 | W8.5 | R3592 | Conformances are collected for the emitter after every body is checked. | A body's facts can be read before the next body is checked. | W8.3 |
 | W8.6 | R3593 | An `@explicit_destroy` value that is abandoned whole is found by an AST walk. | `explicit_destroy.rs` no longer reports a whole value, and each fixture's diagnostic is unchanged. | W6.17 |
@@ -2924,7 +2924,7 @@ package's checked syntax.
   - `SigOrigin::Carried` was no origin but the type a body stores
     (`TransferSource::Stored`).
   - Upstream has neither a view result nor an effect beside a signature. R3785
-    ends the first and R3588 and R3589 the second.
+    ends the first, and R3589 ended the second.
   - `Seam` keeps the three callers R3784 lists. The package's `Ty` section has no
     entry, and the format is 386.
   - `check` over the 3,846 fixtures and `emit-mir` over the 558 programs sampled
@@ -3229,6 +3229,31 @@ package's checked syntax.
     argument lent (R2461). The replay supplies neither.
   - R87, R122, R125, and R126 ran as at the pin already, with the replay and
     without it, and are closed.
+- What R3589 (W8.2 and W8.3) found, on 2026-12-30:
+  - One loan was missing, and the replay had hidden it. The iterator of a `for`
+    loop took no loan on an interior its type names, so growing a list inside a
+    loop over a span of it was refused only when the loop variable was what the
+    program appended. The iterator now lends what its type names
+    (`Emitter::get_iter`), as at the pin:
+
+    | Program | Pin | Before | Now |
+    |---|---|---|---|
+    | `for x in Span(xs): xs.append(x)` | refused | refused | refused |
+    | The same, appending `7`, or `xs.clear()` | refused | runs | refused |
+    | Over `xs[0:2]`, or the span of a `mut` parameter | refused | runs | refused |
+    | `for c in s.codepoint_slices(): s += "x"` | refused | runs | refused |
+    | An append, then `break` at once | runs | runs | runs |
+    | `ys.append(x)` in the loop, `xs.append(9)` after it | runs | refused | runs |
+    | `var it = Span(xs).__iter__()`, `next`, append, `next` | refused | runs | runs (R2461) |
+
+  - The rounds went with the replay. With no effect to compare, the loop over the
+    check had no condition left and `PassCarry` had no reader.
+  - `own` over 6,846 programs and `run` over 4,942, the ones inside the Rust tests
+    among them, differ for the programs R49 and R167 pinned, which run as at the
+    pin. The other 14 differences are where the note of an error points.
+  - The first build of the library's package takes 4.9 s, from 8.4 s, and peaks at
+    275 MB, from 363 MB. The package format is 405.
+  - Nothing sets the interior domain of `mojito.loans_establish` any more (R3841).
 - Not yet known of W6 to W10, and the entry that asks:
   - how many of the 205 `record_at` calls write to a node whose check has
     ended (W9.9).

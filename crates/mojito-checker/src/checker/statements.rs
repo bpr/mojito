@@ -1104,7 +1104,6 @@ impl Checker<'_> {
         });
         self.inplace_element.replace(None);
         self.pop_scope();
-        self.transferred_origins.borrow_mut().remove(&temporary);
         if self.next_owner.get() == temporary.0 + 1 {
             self.next_owner.set(temporary.0);
         }
@@ -1118,66 +1117,6 @@ impl Checker<'_> {
         call: mojito_checked::checked::CheckedCallContract,
     ) {
         self.record_at(span).augmented_in_place = Some(Box::new(call));
-    }
-
-    /// The store-outward escape rule shared by ordinary place assignment and
-    /// unpack-into-place: a store whose destination roots at outliving
-    /// storage (a parameter or `self`) must not smuggle a frame-local loan
-    /// outward — the symmetric twin of the Return escape check. Rebinding a
-    /// `ref` destination counts even when the value type carries no loan:
-    /// the destination handle itself becomes the loan. An accepted store
-    /// records its transfer effect for call-site replay.
-    pub(super) fn check_outward_store(
-        &self,
-        place: &Expr,
-        value: &Expr,
-        found: AstType,
-        reference: Option<&RefType>,
-    ) -> Result<(), TypeError> {
-        // Outward storage: the frame's outliving owners (`self`, `mut`/`ref`
-        // parameters, capture-reachable extensions), or ANY enclosing-frame
-        // binding a nested def reaches through captures — a store into either
-        // outlives this frame, so a frame-locally rooted loan dangles.
-        let outward = self
-            .aggregate_escape_contexts
-            .last()
-            .is_some_and(|(_, allowed)| {
-                self.stored_into(place).0.is_some_and(|owner| {
-                    allowed.contains(&owner) || self.owner_in_enclosing_scope(owner)
-                })
-            });
-        if outward && (self.type_carries_loans(found) || reference.is_some()) {
-            let mut origins = self.aggregate_origins(value);
-            // A rebinding store's loan roots at the right-hand place
-            // itself, which a plain value expression does not surface
-            // as an aggregate origin.
-            if reference.is_some()
-                && let Ok(rhs) = self.place_origin(value)
-            {
-                origins.push(rhs);
-            }
-            if (origins.iter()).any(|origin| self.aggregate_origin_escapes(*origin)) {
-                return Err(TypeError::StoredReferenceEscapesOrigin);
-            }
-            // Accepted: every origin is caller-visible. Record the
-            // transfer so later call sites install the caller-side
-            // loan this store implies.
-            self.record_transfer_effect(place, &origins, reference, None);
-        } else if outward && found.is_symbolic(self.ctx) && self.type_may_carry_loans(found) {
-            // A symbolic value carries no loan here, but an instance at a
-            // loan-carrying argument records this store's effect: keep it
-            // latent for the instances derived from this body.
-            let origins = self.aggregate_origins(value);
-            if (origins.iter()).any(|origin| self.aggregate_origin_escapes(*origin)) {
-                if let Some(frame) = self.transfer_frames.borrow_mut().last_mut() {
-                    frame.latent_escapes = true;
-                }
-                self.record_transfer_effect(place, &[], reference, Some(found));
-            } else {
-                self.record_transfer_effect(place, &origins, reference, Some(found));
-            }
-        }
-        Ok(())
     }
 
     /// The synthetic element reads of unpacking a value of tuple type `vt`:
@@ -2711,15 +2650,6 @@ impl Checker<'_> {
         // collection display materializes against it (`self.items =
         // [7, 8, 9]` stays `List[Int]` for a List-typed field).
         let found = self.infer_assigned(value, target, || self.designated_places(place))?;
-        // A store into storage that outlives this frame (a parameter
-        // or `self` root) must not smuggle a frame-local loan outward
-        // — the symmetric twin of the Return escape check. Nominal
-        // subscript assignment (early-returned above) needs no twin:
-        // a `List[ref T]` subscript reaches the referent only
-        // (augmented writes), and handle replacement or ref-append is
-        // not offered by any overload, so no collection store can
-        // install a frame-local handle.
-        self.check_outward_store(place, value, found, reference.as_ref())?;
         if let Some(expected_reference) = &reference {
             if !expected_reference.is_mutable(self.ctx) {
                 return Err(TypeError::ImmutableBinding(
@@ -3459,228 +3389,165 @@ impl Checker<'_> {
         // A callable body raises into its own error, not into a `try` of
         // the body enclosing it.
         let enclosing_handled = std::mem::take(&mut self.handled_raise_depth);
-        let mut result = Ok(());
-        // A module-level body is a carry site: its parameter bindings, its
-        // frames, and its inference are what the previous pass recorded for
-        // it, or what this pass records.
-        let site = (module_level && self.carries_bodies()).then(|| stmt.source_span());
-        let carried = match &site {
-            Some(key) => self.carry_body(key, name)?,
-            None => false,
+        let mut result = self.declare_value_parameters(&declared);
+        let callee = CalleeType::of(self.ctx, fn_ty);
+        let writable: Vec<bool> = {
+            let mut position = 0;
+            (params.iter())
+                .map(|param| {
+                    let clause = super::origins::is_regular_argument(param)
+                        .then(|| {
+                            position += 1;
+                            callee.as_ref()?.ref_argument(self.ctx, position - 1)
+                        })
+                        .flatten();
+                    self.parameter_binding_is_writable(param, clause.as_ref())
+                })
+                .collect()
         };
-        let site_start = if carried {
-            None
-        } else {
-            site.as_ref().map(|key| self.enter_body_site(key))
-        };
-        if carried {
-            // Nothing to bind or infer: the pops below balance the pushes above.
-        } else {
-            result = self.declare_value_parameters(&declared);
-            let callee = CalleeType::of(self.ctx, fn_ty);
-            let writable: Vec<bool> = {
-                let mut position = 0;
-                (params.iter())
-                    .map(|param| {
-                        let clause = super::origins::is_regular_argument(param)
-                            .then(|| {
-                                position += 1;
-                                callee.as_ref()?.ref_argument(self.ctx, position - 1)
-                            })
-                            .flatten();
-                        self.parameter_binding_is_writable(param, clause.as_ref())
-                    })
-                    .collect()
-            };
-            if result.is_ok() {
-                for (((param, ty), opaque), &writable) in params
-                    .iter()
-                    .zip(&param_tys)
-                    .zip(&opaque_params)
-                    .zip(&writable)
+        if result.is_ok() {
+            for (((param, ty), opaque), &writable) in params
+                .iter()
+                .zip(&param_tys)
+                .zip(&opaque_params)
+                .zip(&writable)
+            {
+                let bind_ty = match param.kind {
+                    mojito_ast::ast::ParamKind::Variadic => {
+                        self.variadic_collector_ty(*ty, (&param.name, param.convention), &declared)
+                    }
+                    mojito_ast::ast::ParamKind::KwVariadic => self
+                        .kwargs_collector_ty(*ty, &format!("keyword collector '{}'", param.name))?,
+                    mojito_ast::ast::ParamKind::Regular => (*opaque).unwrap_or(*ty),
+                };
+                // Duplicate parameter names are a redeclaration.
+                result = self.declare_with_mutability(
+                    &param.name,
+                    bind_ty,
+                    param.kind == mojito_ast::ast::ParamKind::KwVariadic
+                        || matches!(param.convention, Some(mojito_ast::ast::ArgConvention::Out))
+                        || writable,
+                );
+                if result.is_ok() {
+                    self.record_owned_pack(&param.name, param.kind, param.convention);
+                }
+                if result.is_ok()
+                    && matches!(param.convention, Some(mojito_ast::ast::ArgConvention::Ref))
                 {
-                    let bind_ty = match param.kind {
-                        mojito_ast::ast::ParamKind::Variadic => self.variadic_collector_ty(
-                            *ty,
-                            (&param.name, param.convention),
-                            &declared,
-                        ),
-                        mojito_ast::ast::ParamKind::KwVariadic => self.kwargs_collector_ty(
-                            *ty,
-                            &format!("keyword collector '{}'", param.name),
-                        )?,
-                        mojito_ast::ast::ParamKind::Regular => (*opaque).unwrap_or(*ty),
-                    };
-                    // Duplicate parameter names are a redeclaration.
-                    result = self.declare_with_mutability(
+                    let binder = self.reference_parameter_clause_binder(param.origin.as_deref());
+                    self.register_reference_parameter(&param.name, bind_ty, binder);
+                    self.register_reference_binder(
                         &param.name,
-                        bind_ty,
-                        param.kind == mojito_ast::ast::ParamKind::KwVariadic
-                            || matches!(
-                                param.convention,
-                                Some(mojito_ast::ast::ArgConvention::Out)
-                            )
-                            || writable,
+                        param.convention,
+                        param.origin.as_deref(),
                     );
-                    if result.is_ok() {
-                        self.record_owned_pack(&param.name, param.kind, param.convention);
-                    }
-                    if result.is_ok()
-                        && matches!(param.convention, Some(mojito_ast::ast::ArgConvention::Ref))
-                    {
-                        let binder =
-                            self.reference_parameter_clause_binder(param.origin.as_deref());
-                        self.register_reference_parameter(&param.name, bind_ty, binder);
-                        self.register_reference_binder(
-                            &param.name,
-                            param.convention,
-                            param.origin.as_deref(),
-                        );
-                    }
-                    if result.is_ok()
-                        && self.type_carries_loans(bind_ty)
-                        && let Some(owner) = self.lookup_owner(&param.name)
-                    {
-                        self.set_aggregate_origins(&param.name, vec![self.owner_place(owner)]);
-                    }
-                    if result.is_err() {
-                        break;
-                    }
+                }
+                if result.is_ok()
+                    && self.type_carries_loans(bind_ty)
+                    && let Some(owner) = self.lookup_owner(&param.name)
+                {
+                    self.set_aggregate_origins(&param.name, vec![self.owner_place(owner)]);
+                }
+                if result.is_err() {
+                    break;
                 }
             }
-            // A function body is a fresh loop context: `break`/`continue`
-            // do not cross into a nested `def`.
-            if result.is_ok() {
-                let owners: Vec<_> = caller_regular
+        }
+        // A function body is a fresh loop context: `break`/`continue`
+        // do not cross into a nested `def`.
+        if result.is_ok() {
+            let owners: Vec<_> = caller_regular
+                .iter()
+                .map(|param| {
+                    self.lookup_owner(&param.name)
+                        .expect("bound function parameter")
+                })
+                .collect();
+            let base = *self
+                .function_bases
+                .last()
+                .expect("function scope is active");
+            let mut allowed: std::collections::HashSet<_> = owners.iter().copied().collect();
+            // Variadic collectors are parameters too (see the method
+            // twin in declarations.rs).
+            allowed.extend(
+                params
+                    .iter()
+                    .filter(|param| param.kind != mojito_ast::ast::ParamKind::Regular)
+                    .filter_map(|param| self.lookup_owner(&param.name)),
+            );
+            // A nested def can reach the enclosing callable's outliving
+            // storage (`self`, parameters) through captures; a reference
+            // it returns may name those owners, with this def's own frame
+            // deciding source locality.
+            if let Some((_, enclosing)) = self.aggregate_escape_contexts.last() {
+                allowed.extend(enclosing.iter().copied());
+            }
+            self.aggregate_escape_contexts.push((base, allowed));
+            // A nested `def`'s bindings, its `out` result among them, in
+            // declaration order.
+            if !module_level && !lambda {
+                let declared = regular
                     .iter()
                     .map(|param| {
                         self.lookup_owner(&param.name)
                             .expect("bound function parameter")
                     })
                     .collect();
-                let base = *self
-                    .function_bases
-                    .last()
-                    .expect("function scope is active");
-                let mut allowed: std::collections::HashSet<_> = owners.iter().copied().collect();
-                // Variadic collectors are parameters too (see the method
-                // twin in declarations.rs).
-                allowed.extend(
-                    params
-                        .iter()
-                        .filter(|param| param.kind != mojito_ast::ast::ParamKind::Regular)
-                        .filter_map(|param| self.lookup_owner(&param.name)),
-                );
-                // A nested def can reach the enclosing callable's outliving
-                // storage (`self`, parameters) through captures; stores
-                // into those owners face the same store-outward rule, with
-                // this def's own frame deciding source locality.
-                if let Some((_, enclosing)) = self.aggregate_escape_contexts.last() {
-                    allowed.extend(enclosing.iter().copied());
-                }
-                self.aggregate_escape_contexts.push((base, allowed));
-                // A nested `def`'s bindings, its `out` result among them, in
-                // declaration order.
-                if !module_level && !lambda {
-                    let declared = regular
-                        .iter()
-                        .map(|param| {
-                            self.lookup_owner(&param.name)
-                                .expect("bound function parameter")
-                        })
-                        .collect();
-                    self.nested_def_params
-                        .borrow_mut()
-                        .insert(stmt.source_span(), declared);
-                }
-                self.transfer_frames.borrow_mut().push(TransferFrame {
-                    callable: name.clone(),
-                    param_owners: owners.clone(),
-                    param_borrowed: caller_regular
-                        .iter()
-                        .map(|param| {
-                            matches!(
-                                param.convention,
-                                Some(
-                                    mojito_ast::ast::ArgConvention::Mut
-                                        | mojito_ast::ast::ArgConvention::Ref
-                                )
-                            )
-                        })
-                        .collect(),
-                    self_owner: None,
-                    value_callables: super::param_lists::callable_names(self.ctx, &arguments),
-                    effects: Vec::new(),
-                    recorded: Vec::new(),
-                    latent_escapes: false,
-                    call_throughs: Vec::new(),
-                });
-                self.raise_observation_frames
+                self.nested_def_params
                     .borrow_mut()
-                    .push((self.handled_raise_depth, false));
-                let references = callee.as_ref().map(|callee| {
-                    super::CallReferences::of(self.ctx, callee, &arguments, &|_| true, &|_| None)
-                });
-                let contract = references
-                    .and_then(|references| ReturnRefContract::of(self, &references, owners, None));
-                self.return_ref_contracts.push(contract);
-                self.return_annotations.push(Self::body_return_annotation(
-                    ret_anno.as_ref(),
-                    ret_reference.as_ref(),
-                    name,
-                ));
-                self.named_result_context.push(if named_result.is_some() {
-                    super::BodyResult::Named
-                } else {
-                    super::BodyResult::Returned
-                });
-                self.deferred_result_bodies
-                    .push(ret_ty.isa::<DeferredType>(self.ctx));
-                if module_level {
-                    self.pack_element_views.borrow_mut().clear();
-                }
-                count_body_inference(!arguments.is_empty(self.ctx), || name.clone());
-                // A nested `def` or a lambda lifts under its enclosing
-                // declaration.
-                let enclosing = if module_level {
-                    self.lifting_owner.replace(symbol)
-                } else {
-                    self.lifting_owner.clone()
-                };
-                result = self.check_block(body, Some(ret_ty), false);
-                if result.is_ok()
-                    && let Some(error) = self.builtin_call_rejection(decorators, body)
-                {
-                    result = Err(error);
-                }
-                self.lifting_owner = enclosing;
-                self.named_result_context.pop();
-                self.deferred_result_bodies.pop();
-                self.return_annotations.pop();
-                self.return_ref_contracts.pop();
-                self.raise_observation_frames.borrow_mut().pop();
-                if let Some(frame) = self.transfer_frames.borrow_mut().pop() {
-                    if module_level {
-                        self.top_level_callables
-                            .borrow_mut()
-                            .insert(frame.callable.clone());
-                    }
-                    if !frame.effects.is_empty() {
-                        self.transfer_effects
-                            .borrow_mut()
-                            .insert(frame.callable.clone(), frame.effects);
-                    }
-                    if !frame.call_throughs.is_empty() {
-                        self.call_through_effects
-                            .borrow_mut()
-                            .insert(frame.callable, frame.call_throughs);
-                    }
-                }
-                self.aggregate_escape_contexts.pop();
+                    .insert(stmt.source_span(), declared);
             }
-        }
-        if let (Some(key), Some(start)) = (site, site_start) {
-            self.leave_body_site(key, name, &start);
+            self.body_arguments.push(BodyArguments {
+                params: owners.clone(),
+                receiver: None,
+            });
+            self.raise_observation_frames
+                .borrow_mut()
+                .push((self.handled_raise_depth, false));
+            let references = callee.as_ref().map(|callee| {
+                super::CallReferences::of(self.ctx, callee, &arguments, &|_| true, &|_| None)
+            });
+            let contract = references
+                .and_then(|references| ReturnRefContract::of(self, &references, owners, None));
+            self.return_ref_contracts.push(contract);
+            self.return_annotations.push(Self::body_return_annotation(
+                ret_anno.as_ref(),
+                ret_reference.as_ref(),
+                name,
+            ));
+            self.named_result_context.push(if named_result.is_some() {
+                super::BodyResult::Named
+            } else {
+                super::BodyResult::Returned
+            });
+            self.deferred_result_bodies
+                .push(ret_ty.isa::<DeferredType>(self.ctx));
+            if module_level {
+                self.pack_element_views.borrow_mut().clear();
+            }
+            count_body_inference(!arguments.is_empty(self.ctx), || name.clone());
+            // A nested `def` or a lambda lifts under its enclosing
+            // declaration.
+            let enclosing = if module_level {
+                self.lifting_owner.replace(symbol)
+            } else {
+                self.lifting_owner.clone()
+            };
+            result = self.check_block(body, Some(ret_ty), false);
+            if result.is_ok()
+                && let Some(error) = self.builtin_call_rejection(decorators, body)
+            {
+                result = Err(error);
+            }
+            self.lifting_owner = enclosing;
+            self.named_result_context.pop();
+            self.deferred_result_bodies.pop();
+            self.return_annotations.pop();
+            self.return_ref_contracts.pop();
+            self.raise_observation_frames.borrow_mut().pop();
+            self.body_arguments.pop();
+            self.aggregate_escape_contexts.pop();
         }
         // A function with a non-`None` return type must return on every
         // path (falling off the end would yield `None`).

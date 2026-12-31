@@ -77,40 +77,17 @@ impl Checker<'_> {
 
     /// The identity the next `fresh_owner` returns.
     pub(super) const fn peek_owner(&self) -> OwnerId {
-        OwnerId(self.owner_cursor(1))
+        OwnerId(self.next_owner.get())
     }
 
     /// Allocate `count` consecutive identities and return the first.
-    ///
-    /// A body inferred again under a record allocates from the range it had
-    /// (`body_carry`); a block that would cross that range's ceiling moves
-    /// to the fresh region above every recorded range, once, and notes the
-    /// split (`owner_range_split`).
     pub(super) fn reserve_owners(&self, count: u32) -> Result<u32, TypeError> {
-        let start = self.owner_cursor(count);
-        if start != self.next_owner.get() {
-            self.owner_ceiling.set(None);
-            self.owner_range_split.set(true);
-        }
+        let start = self.next_owner.get();
         let end = start.checked_add(count).ok_or_else(|| {
             TypeError::InvariantViolation("checker exhausted binding identities".to_string())
         })?;
         self.next_owner.set(end);
-        if self.owner_ceiling.get().is_none() {
-            self.fresh_owner_cursor
-                .set(self.fresh_owner_cursor.get().max(end));
-        }
         Ok(start)
-    }
-
-    /// Where a block of `count` identities starts: the cursor, or the fresh
-    /// region when the block would cross the current ceiling.
-    const fn owner_cursor(&self, count: u32) -> u32 {
-        let next = self.next_owner.get();
-        match self.owner_ceiling.get() {
-            Some(ceiling) if next.saturating_add(count) > ceiling => self.fresh_owner_cursor.get(),
-            _ => next,
-        }
     }
 
     /// Bind `name` in the innermost scope. Repeated function declarations form an

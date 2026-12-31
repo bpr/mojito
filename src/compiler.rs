@@ -594,10 +594,6 @@ pub struct Compiler {
     link_options: LinkOptions,
     backend: BackendKind,
     allow_executable_module_scope: bool,
-    /// Carry an unchanged body's facts from one checker pass to the next
-    /// instead of inferring it again. `None` defers to the
-    /// `MOJITO_BODY_FACT_REUSE` environment variable (`0` disables).
-    body_fact_reuse: Option<bool>,
     /// The native target the elaborator answers layout queries for: the
     /// `--target`/`--target-cpu`/`--target-features` of a native compile or
     /// a run, otherwise the host with the host CPU. `None` on a host
@@ -675,7 +671,6 @@ impl Compiler {
             link_options,
             backend,
             allow_executable_module_scope: false,
-            body_fact_reuse: None,
             std_package: None,
             pre_elaboration: None,
             exports: Vec::new(),
@@ -704,13 +699,6 @@ impl Compiler {
                 .into_iter()
                 .map(|(name, value)| (name.into(), value.into())),
         );
-        self
-    }
-    /// Turn body-fact carry-over on or off, whatever the environment says:
-    /// off, every checker pass infers every body.
-    #[must_use]
-    pub const fn with_body_fact_reuse(mut self, reuse: bool) -> Self {
-        self.body_fact_reuse = Some(reuse);
         self
     }
     /// Import the bundled library's compiled package, or compile the
@@ -1015,9 +1003,6 @@ impl Compiler {
             prepare_importing(linked.to_vec(), installed.as_ref())
                 .map_err(CompilerError::Comptime)?
         };
-        context.set_body_fact_reuse(self.body_fact_reuse.unwrap_or_else(|| {
-            std::env::var_os("MOJITO_BODY_FACT_REUSE").is_none_or(|value| value != "0")
-        }));
         // One elaboration and one check: every body is checked once with every
         // `comptime if` arm and `comptime for` body open and its binders
         // symbolic, and the elaborator decides, unrolls, and finds the

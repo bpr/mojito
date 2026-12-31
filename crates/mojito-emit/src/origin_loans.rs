@@ -6,11 +6,8 @@
 //! slot-type tables the emitter passes.
 
 use std::collections::HashMap;
-use std::hash::BuildHasher;
 
-use mojito_checked::checked::{
-    CheckedCallArgumentSource, CheckedExpr, CheckedOp, CheckedTransferDest,
-};
+use mojito_checked::checked::{CheckedCallArgumentSource, CheckedExpr, CheckedOp};
 use mojito_common::owner::OwnerId;
 use mojito_common::slot::VarId;
 use mojito_dialect::kgen::param::ParamKey;
@@ -35,13 +32,6 @@ use mojito_dialect::kgen::param::attrs::UnknownAttr;
 /// binder or the receiver names the storage the `ref` arguments bound to
 /// it reach.
 pub type ConstructionPlaces = (Vec<(ParamKey, Option<bool>)>, bool);
-
-/// The loans a call's transfers gave each interior destination domain,
-/// keyed by its root slot and its path below that root.
-///
-/// A whole destination's loans are its aggregate loans instead. Sibling
-/// domains of one root keep independent generations.
-pub type TransferDomains = HashMap<(VarId, Vec<PayloadSeg>), Vec<PlaceLoan>>;
 
 /// The slots the loans are placed on: each owner's, and each slot's type.
 pub struct LoanSlots<'t> {
@@ -84,80 +74,11 @@ pub fn borrowed_ref_arguments(op: &CheckedOp) -> Option<&[(CheckedCallArgumentSo
 /// Whether call `node`'s argument list may anchor the loan-carrying
 /// temporaries its arguments build.
 ///
-/// It may unless another channel already carries their loans: the call's
-/// recorded loan transfers, or a checker-selected `ref` argument it lends,
-/// either of which would make the anchor a conflicting duplicate borrow.
+/// It may unless a checker-selected `ref` argument it lends already carries
+/// their loans, which would make the anchor a conflicting duplicate borrow.
 #[must_use]
 pub fn anchors_call_arguments(node: &CheckedExpr) -> bool {
-    node.call_transfers.is_empty() && borrowed_ref_arguments(&node.op).is_none()
-}
-
-/// The slots a call's transfer into `dest` installs its loans on.
-///
-/// The receiver's or argument's roots among `roots` (the call's receiver
-/// roots and its arguments' roots), several when it is a reference to one
-/// of several places, or a captured owner's slot in `owners`.
-/// None when no slot of this frame holds the destination: a captured
-/// owner of an ancestor frame, whose verbatim-propagated effect installs
-/// it where the storage lives. None too for a root among the frame's
-/// first `params` slots, its parameters: the enclosing callable's own
-/// effect installs the loan at its caller, where the storage lives, and
-/// installing here would read source slots the callee may have moved.
-#[must_use]
-pub fn transfer_destinations<S: BuildHasher>(
-    dest: CheckedTransferDest,
-    (receiver, arguments): (&[VarId], &[Vec<VarId>]),
-    owners: &HashMap<OwnerId, VarId, S>,
-    params: usize,
-) -> Vec<VarId> {
-    let mut roots = match dest {
-        CheckedTransferDest::Receiver => receiver.to_vec(),
-        CheckedTransferDest::Argument(index) => arguments.get(index).cloned().unwrap_or_default(),
-        CheckedTransferDest::Owner(owner) => owners.get(&owner).copied().into_iter().collect(),
-    };
-    roots.retain(|root| (*root as usize) >= params);
-    roots
-}
-
-/// The loans `held`, a destination domain's loans, with the ones a transfer
-/// of `sources`, lent mutably or not, adds.
-///
-/// Each place the sources name ([`places`]) resolves to its owner's
-/// slot in `slots` ([`LoanSlots::interior_origin`]) and adds one loan unless the domain already lends that root whole or on the same
-/// path: a second transfer (a loop iteration, another append) extends the
-/// domain's generation rather than replacing it. A path reaching into an
-/// owned interior becomes the loan's interior domain ([`interior_path`]).
-/// `None` when the transfer adds no loan.
-pub fn transferred_loans(
-    slots: &mut LoanSlots<'_>,
-    (sources, mutable): (&[ParamKey], bool),
-    held: Vec<PlaceLoan>,
-) -> Option<Vec<PlaceLoan>> {
-    let ctx = slots.ctx;
-    let mut loans = held;
-    let before = loans.len();
-    for place in sources.iter().flat_map(|origin| places(ctx, *origin)) {
-        let Some(canonical) = slots.interior_origin(place, None) else {
-            continue;
-        };
-        if loans.iter().any(|loan| {
-            loan.place.root == canonical.root
-                && loan
-                    .interior
-                    .as_ref()
-                    .is_none_or(|interior| same_path(ctx, interior, &canonical))
-        }) {
-            continue;
-        }
-        loans.push(PlaceLoan {
-            place: slots.whole(canonical.root),
-            mutable,
-            interior: interior_path(&canonical),
-            shared: false,
-            setup: false,
-        });
-    }
-    (loans.len() > before).then_some(loans)
+    borrowed_ref_arguments(&node.op).is_none()
 }
 
 /// Whether the call `op` builds a value.
@@ -382,6 +303,14 @@ pub fn view_type_interior_loans(
             setup: false,
         })
         .collect()
+}
+
+/// Whether one of `held` already lends the interior `loan` does.
+pub fn lends_interior(ctx: &Context, held: &[PlaceLoan], loan: &PlaceLoan) -> bool {
+    loan.interior.as_ref().is_some_and(|interior| {
+        (held.iter().filter_map(|held| held.interior.as_ref()))
+            .any(|lent| lent.root == interior.root && same_path(ctx, lent, interior))
+    })
 }
 
 /// Whether the place `origin` lies in an owned interior or a subtree of its
