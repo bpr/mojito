@@ -175,11 +175,6 @@ pub enum TypeError {
         transferable: bool,
         copyable: bool,
     },
-    ExplicitDestroy {
-        var: String,
-        message: String,
-        problem: String,
-    },
     /// A name used in call position is not function-typed.
     NotCallable {
         name: String,
@@ -708,14 +703,6 @@ pub enum TypeError {
         var: String,
         message: String,
     },
-    /// A value that must be explicitly destroyed (an `@explicit_destroy`
-    /// value, or `linear`: one typed by a non-`Deinitable` type parameter)
-    /// was still owned where an error is thrown past it.
-    AbandonedOnRaise {
-        var: String,
-        message: String,
-        linear: bool,
-    },
     /// A `ref[<exact origin>]` parameter (`ImmStaticOrigin`,
     /// `ImmUntrackedOrigin`, `MutUntrackedOrigin`) received an actual whose
     /// origin is not that origin. The call site rewrites it into a `BadCall`
@@ -898,14 +885,6 @@ impl fmt::Display for TypeError {
                 }
                 Ok(())
             }
-            Self::ExplicitDestroy {
-                var,
-                message,
-                problem,
-            } => write!(
-                f,
-                "explicit-destroy obligation for '{var}' {problem}: {message}"
-            ),
             Self::NotCallable { name, ty } => {
                 write!(f, "'{name}' has type {ty} and is not callable")
             }
@@ -1445,20 +1424,6 @@ impl fmt::Display for TypeError {
                 f,
                 "'{var}' abandoned without being explicitly destroyed: {message}\nnote: consider adding trait conformance to Deinitable"
             ),
-            Self::AbandonedOnRaise {
-                var,
-                message,
-                linear,
-            } => {
-                write!(
-                    f,
-                    "'{var}' abandoned without being explicitly destroyed: {message}\nnote: value was not consumed when an error is thrown"
-                )?;
-                if *linear {
-                    write!(f, "\nnote: consider adding trait conformance to Deinitable")?;
-                }
-                Ok(())
-            }
             Self::RefOriginMismatch {
                 slot,
                 ty,
@@ -1560,6 +1525,8 @@ pub enum OwnershipError {
         /// Whether its type is a parameter, which a bound could make
         /// `Deinitable`.
         archetype: bool,
+        /// Whether a call's error left it behind.
+        thrown: bool,
         span: crate::token::SourceSpan,
     },
 }
@@ -1609,12 +1576,16 @@ impl fmt::Display for OwnershipError {
                 var,
                 message,
                 archetype,
+                thrown,
                 ..
             } => {
                 write!(
                     f,
                     "'{var}' abandoned without being explicitly destroyed: {message}"
                 )?;
+                if *thrown {
+                    write!(f, "\nnote: value was not consumed when an error is thrown")?;
+                }
                 if *archetype {
                     write!(f, "\nnote: consider adding trait conformance to Deinitable")?;
                 }

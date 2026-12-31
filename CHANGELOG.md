@@ -14,6 +14,20 @@ to evolve under the `0.x` compatibility rules.
   (R3287). No behavior changes yet. The three slices R751 asked for are R3593
   to R3595.
 
+- A value that must be explicitly destroyed and is lost on a raise, or in part, is
+  found by `check-lifetimes` too (R3594), so the walk over the syntax is deleted, and
+  the syntax kept for it (R3595). No program's verdict changes. The messages now
+  match the pin's:
+  - a value one branch alone consumes is abandoned, not "conditionally destroyed",
+    and one with a field moved out is no longer "incomplete";
+  - "value was not consumed when an error is thrown" is a note on a call's error, and
+    no longer on a `raise` statement or on the end of a `for` loop;
+  - a field destroyed out of the middle of a value is named down to the part whose
+    destruction runs code, and the first of two is named, not the last.
+  `ownership` reports what `check` did as a type error, so ten fixtures moved. The
+  library drops `TypeError::ExplicitDestroy`, `TypeError::AbandonedOnRaise`, and the
+  `explicit_destroy` module. The artifact format is 26.0 and the package format 408.
+
 - A value that must be explicitly destroyed and is abandoned whole is found by
   `check-lifetimes`, as upstream finds it (R3593), where a walk over the syntax found
   it. The messages are unchanged. Programs change as at the pin:

@@ -1,7 +1,7 @@
 builtin.module @main 
 {
   ^block1v1():
-    lit.struct_decl () [] [builtin_sym_name: builtin.identifier P, mojito_symbol: builtin.string "P", params: builtin.type kgen.generator <[lit.trait <"Copyable", "Deinitable">], kgen.none , <[<"T", PosOrKw, NotVararg, Absent>] {}>, [Type<"P", 0, Absent, Absent>]>, canonicalTrait: builtin.type lit.trait <"Copyable", "Movable">, convention: lit.type_convention <MemoryOnly>, transparentWrapper: builtin.unit , mojito_struct_decl: mojito.struct_decl <"", [[Bool(true)], [Bool(true)]], [<"__copyinit__", "P.__copyinit__">, <"__deinit__", "P.__deinit__">, <"__moveinit__", "P.__moveinit__">], [], false, [], [], [], []>]: <() -> ()>
+    lit.struct_decl () [] [builtin_sym_name: builtin.identifier P, mojito_symbol: builtin.string "P", params: builtin.type kgen.generator <[lit.trait <"Copyable", "Deinitable">], kgen.none , <[<"T", PosOrKw, NotVararg, Absent>] {}>, [Type<"P", 0, Absent, Absent>]>, canonicalTrait: builtin.type lit.trait <"Copyable", "Movable">, convention: lit.type_convention <MemoryOnly>, transparentWrapper: builtin.unit , mojito_struct_decl: mojito.struct_decl <"", [[Bool(true)], [Bool(true)]], [<"__copyinit__", "P.__copyinit__">, <"__deinit__", "P.__deinit__">, <"__moveinit__", "P.__moveinit__">], [], false, [], [], []>]: <() -> ()>
     {
       ^block2v1():
         lit.struct_field () [] [name: builtin.string "x", type: builtin.type kgen.param <Binder<<"P", 0, "T"> ["Copyable", "Deinitable"]; ; >>]: <() -> ()>;

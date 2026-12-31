@@ -1,12 +1,12 @@
 builtin.module @main 
 {
   ^block1v1():
-    lit.struct_decl () [] [builtin_sym_name: builtin.identifier Mark, mojito_symbol: builtin.string "Mark", params: builtin.type kgen.generator <[], kgen.none , <[] {}>, []>, canonicalTrait: builtin.type lit.trait <>, convention: lit.type_convention <MemoryOnly>, mojito_struct_decl: mojito.struct_decl <"generator_receiver", [], [], [], false, [], [], [], []>]: <() -> ()>
+    lit.struct_decl () [] [builtin_sym_name: builtin.identifier Mark, mojito_symbol: builtin.string "Mark", params: builtin.type kgen.generator <[], kgen.none , <[] {}>, []>, canonicalTrait: builtin.type lit.trait <>, convention: lit.type_convention <MemoryOnly>, mojito_struct_decl: mojito.struct_decl <"generator_receiver", [], [], [], false, [], [], []>]: <() -> ()>
     {
       ^block2v1():
         
     };
-    lit.struct_decl () [] [builtin_sym_name: builtin.identifier Held, mojito_symbol: builtin.string "Held", params: builtin.type kgen.generator <[lit.trait <"AnyType">], kgen.none , <[<"T", PosOrKw, NotVararg, Absent>] {}>, [Type<"Held", 0, Absent, Absent>]>, canonicalTrait: builtin.type lit.trait <>, convention: lit.type_convention <MemoryOnly>, mojito_struct_decl: mojito.struct_decl <"generator_receiver", [], [], [], false, [], [], [], []>]: <() -> ()>
+    lit.struct_decl () [] [builtin_sym_name: builtin.identifier Held, mojito_symbol: builtin.string "Held", params: builtin.type kgen.generator <[lit.trait <"AnyType">], kgen.none , <[<"T", PosOrKw, NotVararg, Absent>] {}>, [Type<"Held", 0, Absent, Absent>]>, canonicalTrait: builtin.type lit.trait <>, convention: lit.type_convention <MemoryOnly>, mojito_struct_decl: mojito.struct_decl <"generator_receiver", [], [], [], false, [], [], []>]: <() -> ()>
     {
       ^block3v1():
         

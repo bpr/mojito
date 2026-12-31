@@ -63,7 +63,6 @@ impl Checker<'_> {
 
         let scope_base = self.scopes.len();
         let mut bindings = Vec::new();
-        let mut iterables = Vec::new();
         self.raise_observation_frames
             .borrow_mut()
             .push((self.handled_raise_depth, false));
@@ -92,11 +91,6 @@ impl Checker<'_> {
                             source,
                             source_mutable,
                         )?;
-                        if !raises.is_empty() {
-                            self.raising_iterations
-                                .borrow_mut()
-                                .insert(iter.source_span());
-                        }
                         for (operation, error) in raises {
                             self.require_error(operation, error)?;
                         }
@@ -110,7 +104,6 @@ impl Checker<'_> {
                             Some(Box::new(protocol));
                         let binding_ty = binding_plan.binding_ty;
                         let deinitable = self.is_deinitable(binding_ty);
-                        self.record_binding_verdict(iter.source_span(), binding_ty);
                         // A generator binder scopes everything to its right, but
                         // not its own iterable. Giving every generator a lexical
                         // scope also permits a later generator to shadow the same
@@ -122,7 +115,6 @@ impl Checker<'_> {
                                 "comprehension binder '{var}' has no stable owner"
                             ))
                         })?;
-                        iterables.push(iter.source_span());
                         bindings.push(mojito_checked::checked::CheckedComprehensionBinding {
                             name: var.to_string(),
                             owner,
@@ -182,9 +174,6 @@ impl Checker<'_> {
             self.record_type(&expression.source_span(), result_ty);
             self.record_at(expression.source_span())
                 .comprehension_bindings = Some(bindings.clone());
-            self.comprehension_iterables
-                .borrow_mut()
-                .insert(expression.source_span(), iterables.clone());
             Ok(())
         })();
         while self.scopes.len() > scope_base {
@@ -538,7 +527,6 @@ impl Checker<'_> {
             }
             self.record_folded_builtin_call(expr);
             self.record_type(&expr.source_span(), found);
-            self.record_linear_temporary(expr, found);
             self.materialize_parameter_read(expr, found);
             let place_ty = match &expr.kind {
                 ExprKind::Identifier(_) | ExprKind::Member { .. } => self.place_storage_ty(expr),
@@ -1082,8 +1070,6 @@ impl Checker<'_> {
             },
             ExprKind::Member { object, field } => {
                 self.reject_direct_trait_member(object)?;
-                // A field read out of a temporary destroys the rest of it.
-                self.record_unconsumed_temporary(object);
                 let projected = self.projected_object.replace(Some(object.source_span()));
                 let member = self.infer_member(expr.source_span(), object, field);
                 *self.projected_object.borrow_mut() = projected;

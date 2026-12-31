@@ -1,7 +1,7 @@
 builtin.module @main 
 {
   ^block1v1():
-    lit.struct_decl () [] [builtin_sym_name: builtin.identifier H, mojito_symbol: builtin.string "H", params: builtin.type kgen.generator <[], kgen.none , <[] {}>, []>, canonicalTrait: builtin.type lit.trait <"TrivialRegisterPassable">, convention: lit.type_convention <RegisterPassable>, mojito_struct_decl: mojito.struct_decl <"probe", [[Bool(true)]], [], [], false, [], [], [], []>]: <() -> ()>
+    lit.struct_decl () [] [builtin_sym_name: builtin.identifier H, mojito_symbol: builtin.string "H", params: builtin.type kgen.generator <[], kgen.none , <[] {}>, []>, canonicalTrait: builtin.type lit.trait <"TrivialRegisterPassable">, convention: lit.type_convention <RegisterPassable>, mojito_struct_decl: mojito.struct_decl <"probe", [[Bool(true)]], [], [], false, [], [], []>]: <() -> ()>
     {
       ^block2v1():
         lit.struct_field () [] [name: builtin.string "p", type: builtin.type lit.struct <"Pointer" [Val(mojito.param <lit.struct <"Bool" []> | Constant(Bool(true))>), Ty(lit.struct <"SIMD" [Val(mojito.param <lit.struct <"DType" []> | Constant(Struct<"DType" ["_mlir_value": Dtype(int)]>)>), Val(mojito.param <lit.struct <"SIMDLength" []> | Constant(Struct<"SIMDLength" ["_mlir_value": Index(1)]>)>)]>), Origin<lit.origin_union [] : lit.origin <Known(true)>>, Val(mojito.param <lit.struct <"AddressSpace" []> | Constant(Struct<"AddressSpace" ["_value": Struct<"SIMDLength" ["_mlir_value": Index(0)]>]>)>)]>]: <() -> ()>

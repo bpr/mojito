@@ -1,12 +1,12 @@
 builtin.module @main 
 {
   ^block1v1():
-    lit.struct_decl () [] [builtin_sym_name: builtin.identifier Mem, mojito_symbol: builtin.string "Mem", params: builtin.type kgen.generator <[], kgen.none , <[] {}>, []>, canonicalTrait: builtin.type lit.trait <"ImplicitlyCopyable", "Movable">, convention: lit.type_convention <MemoryOnly>, mojito_struct_decl: mojito.struct_decl <"call_method_adapter", [[Bool(true)], [Bool(true)]], [<"__copyinit__", "Mem.__copyinit__">], [], false, [], [], [], []>]: <() -> ()>
+    lit.struct_decl () [] [builtin_sym_name: builtin.identifier Mem, mojito_symbol: builtin.string "Mem", params: builtin.type kgen.generator <[], kgen.none , <[] {}>, []>, canonicalTrait: builtin.type lit.trait <"ImplicitlyCopyable", "Movable">, convention: lit.type_convention <MemoryOnly>, mojito_struct_decl: mojito.struct_decl <"call_method_adapter", [[Bool(true)], [Bool(true)]], [<"__copyinit__", "Mem.__copyinit__">], [], false, [], [], []>]: <() -> ()>
     {
       ^block2v1():
         lit.struct_field () [] [name: builtin.string "x", type: builtin.type lit.struct <"SIMD" [Val(mojito.param <lit.struct <"DType" []> | Constant(Struct<"DType" ["_mlir_value": Dtype(int)]>)>), Val(mojito.param <lit.struct <"SIMDLength" []> | Constant(Struct<"SIMDLength" ["_mlir_value": Index(1)]>)>)]>]: <() -> ()>
     };
-    lit.struct_decl () [] [builtin_sym_name: builtin.identifier Each, mojito_symbol: builtin.string "Each", params: builtin.type kgen.generator <[], kgen.none , <[] {}>, []>, canonicalTrait: builtin.type lit.trait <>, convention: lit.type_convention <MemoryOnly>, mojito_struct_decl: mojito.struct_decl <"call_method_adapter", [], [], [], false, [], [], [], []>]: <() -> ()>
+    lit.struct_decl () [] [builtin_sym_name: builtin.identifier Each, mojito_symbol: builtin.string "Each", params: builtin.type kgen.generator <[], kgen.none , <[] {}>, []>, canonicalTrait: builtin.type lit.trait <>, convention: lit.type_convention <MemoryOnly>, mojito_struct_decl: mojito.struct_decl <"call_method_adapter", [], [], [], false, [], [], []>]: <() -> ()>
     {
       ^block3v1():
         lit.struct_field () [] [name: builtin.string "mem", type: builtin.type lit.struct <"Mem" []>]: <() -> ()>

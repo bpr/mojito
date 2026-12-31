@@ -133,11 +133,6 @@ impl Checker<'_> {
                 self.settle_passing(&span);
             }
         }
-        // A temporary receiver the method only borrows is destroyed once the
-        // call returns.
-        if !resolved.consumes_receiver {
-            self.record_unconsumed_temporary(object);
-        }
         // A `deinit self` call always consumes its receiver. Mojo may satisfy
         // that consumption by implicitly copying an `ImplicitlyCopyable` place;
         // a merely movable (or explicitly-copy-only) place still requires `^`.

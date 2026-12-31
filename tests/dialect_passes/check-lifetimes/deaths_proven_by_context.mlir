@@ -1,7 +1,7 @@
 builtin.module @main 
 {
   ^block1v1():
-    lit.struct_decl () [] [builtin_sym_name: builtin.identifier Box, mojito_symbol: builtin.string "Box", params: builtin.type kgen.generator <[lit.trait <"Movable">], kgen.none , <[<"T", PosOrKw, NotVararg, Absent>] {}>, [Type<"Box", 0, Absent, Absent>]>, canonicalTrait: builtin.type lit.trait <"Deinitable", "Movable">, convention: lit.type_convention <MemoryOnly>, linearTypeErrorMsg: builtin.string "type 'Box' does not conditionally conform to 'Deinitable' for these parameters", mojito_struct_decl: mojito.struct_decl <"deaths_proven_by_context", [[Conforms<Param(<"Box", 0, "T">), "Deinitable">], [Bool(true)]], [<"__deinit__", "Box.__deinit__">, <"__moveinit__", "Box.__moveinit__">], [], false, [], [], [], []>]: <() -> ()>
+    lit.struct_decl () [] [builtin_sym_name: builtin.identifier Box, mojito_symbol: builtin.string "Box", params: builtin.type kgen.generator <[lit.trait <"Movable">], kgen.none , <[<"T", PosOrKw, NotVararg, Absent>] {}>, [Type<"Box", 0, Absent, Absent>]>, canonicalTrait: builtin.type lit.trait <"Deinitable", "Movable">, convention: lit.type_convention <MemoryOnly>, linearTypeErrorMsg: builtin.string "type 'Box' does not conditionally conform to 'Deinitable' for these parameters", mojito_struct_decl: mojito.struct_decl <"deaths_proven_by_context", [[Conforms<Param(<"Box", 0, "T">), "Deinitable">], [Bool(true)]], [<"__deinit__", "Box.__deinit__">, <"__moveinit__", "Box.__moveinit__">], [], false, [], [], []>]: <() -> ()>
     {
       ^block2v1():
         lit.struct_field () [] [name: builtin.string "v", type: builtin.type kgen.param <Binder<<"Box", 0, "T"> ["Movable"]; ; >>]: <() -> ()>;

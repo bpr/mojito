@@ -174,11 +174,6 @@ impl<'c, V: 'static> DeclarationTable<'c, V> {
         self.own.iter().chain(installed.into_iter().flatten())
     }
 
-    /// Whether the table has no entry, decoding nothing.
-    pub fn is_empty(&self) -> bool {
-        self.keys().next().is_none()
-    }
-
     /// The own entries: those registered from the program's own
     /// statements.
     pub(super) const fn own(&self) -> &HashMap<String, V> {

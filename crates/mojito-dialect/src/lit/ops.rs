@@ -12,7 +12,7 @@
 //! one is built with upstream's stub, which passes its arguments through
 //! ([`crate::import`]).
 
-use pliron::builtin::attributes::IntegerAttr;
+use pliron::builtin::attributes::{IntegerAttr, UnitAttr};
 use pliron::builtin::op_interfaces::{
     IsTerminatorInterface, NResultsInterface, SingleBlockRegionInterface,
 };
@@ -39,7 +39,9 @@ use crate::hlcf::ops::{
 };
 use crate::kgen::ops::{FuncOp, FunctionLikeInterface, Signature, signature_func};
 use crate::kgen::param::ParamKey;
-use crate::mojito::{ATTR_KEY_MOJITO_TRY_ERROR_SLOTS, TryErrorSlotsAttr};
+use crate::mojito::{
+    ATTR_KEY_MOJITO_LOOP_STEP, ATTR_KEY_MOJITO_TRY_ERROR_SLOTS, TryErrorSlotsAttr,
+};
 use crate::place::TryLabel;
 
 pliron::dict_key!(
@@ -103,6 +105,23 @@ impl TryOp {
             .attributes
             .set(ATTR_KEY_MOJITO_TRY_ERROR_SLOTS.clone(), error_slots);
         op
+    }
+
+    /// Make the `try` a `for` loop's step ([`ATTR_KEY_MOJITO_LOOP_STEP`]).
+    pub fn mark_loop_step(&self, ctx: &Context) {
+        self.get_operation()
+            .deref_mut(ctx)
+            .attributes
+            .set(ATTR_KEY_MOJITO_LOOP_STEP.clone(), UnitAttr::new());
+    }
+
+    /// Whether the `try` is a `for` loop's step, whose raise ends the loop.
+    pub fn is_loop_step(&self, ctx: &Context) -> bool {
+        self.get_operation()
+            .deref(ctx)
+            .attributes
+            .get::<UnitAttr>(&ATTR_KEY_MOJITO_LOOP_STEP)
+            .is_some()
     }
 
     /// The number of `except` regions.

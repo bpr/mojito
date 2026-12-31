@@ -1,4 +1,4 @@
-# expect: is incomplete and cannot use a whole-value destructor
+# expect: use of uninitialized value 'resource.name'
 # The moved field owns storage: a transfer out of a trivial `Int` field has no
 # effect in the pinned Mojo, so it would leave the value whole.
 @explicit_destroy("close the resource")

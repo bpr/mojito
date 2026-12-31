@@ -683,10 +683,6 @@ pub(super) struct DeclarationInterface {
     def_results: Vec<(String, Expr)>,
     #[serde(with = "keyless")]
     collector_names: Vec<(String, String)>,
-    /// The explicit-destruction obligation of a struct whose self-type is
-    /// not `Deinitable`; a projected struct's is its lowered declaration's.
-    #[serde(with = "keyless")]
-    explicit_destroy: Vec<(String, mojito_dialect::declaration::ExplicitDestroyInfo)>,
     /// The declaration's module-scope bindings: a `def`, its overloads
     /// merged, or a module constant.
     bindings: Vec<ModuleBinding>,
@@ -896,12 +892,6 @@ impl<'c> Checker<'c> {
             Table::CollectorNames,
             collector_names
         );
-        export_map!(
-            self.explicit_destroy_types,
-            builtin.structs,
-            Table::ExplicitDestroy,
-            explicit_destroy
-        );
         export_set!(
             self.declared_structs,
             builtin.declared_structs,
@@ -1076,22 +1066,6 @@ impl<'c> Checker<'c> {
             .is_some_and(|(installed, _)| installed.keys(table).next().is_some())
     }
 
-    /// The explicit-destruction obligations `own` gives the program's own
-    /// structs, over the installed structs' as the package build's check
-    /// resolved them.
-    pub(super) fn explicit_destroy_table(
-        &self,
-        own: HashMap<String, mojito_dialect::declaration::ExplicitDestroyInfo>,
-    ) -> DeclarationTable<'c, mojito_dialect::declaration::ExplicitDestroyInfo> {
-        let mut table = DeclarationTable::default();
-        table.extend(own);
-        if let Some((installed, _)) = &self.installed {
-            table.attach(installed, Table::ExplicitDestroy, |record| {
-                &record.explicit_destroy
-            });
-        }
-        table
-    }
     /// The module-scope fact `table` holds for `name` in the installed
     /// declaration owning it, decoded on first lookup.
     fn installed_fact<V>(
@@ -1270,12 +1244,7 @@ impl DeclarationInterface {
             let Some((declaration, types)) = lowered.structure(ctx, name) else {
                 continue;
             };
-            let row = self
-                .explicit_destroy
-                .iter()
-                .find(|(owner, _)| owner == name)
-                .map(|(_, row)| row);
-            if let Some(fact) = struct_projection_differs(info, row, (declaration, &types)) {
+            if let Some(fact) = struct_projection_differs(info, (declaration, &types)) {
                 return Err(format!(
                     "the lowered declaration of struct `{name}` says other than its check of \
                      its {fact}"
@@ -1295,12 +1264,6 @@ impl DeclarationInterface {
                 methods,
             });
         }
-        self.explicit_destroy.retain(|(owner, _)| {
-            !self
-                .projected_structs
-                .iter()
-                .any(|projected| projected.name == *owner)
-        });
         for binding in &mut self.bindings {
             let (Some(projected), Some((declaration, types))) = (
                 binding
@@ -1375,11 +1338,7 @@ impl DeclarationInterface {
                 .clone_from(&declaration.explicit_destructors);
             info.provided_defaults
                 .clone_from(&declaration.provided_defaults);
-            if let Some(obligation) = declaration.explicit_destroy_info() {
-                info.explicit_destroy_message =
-                    obligation.declared.then(|| obligation.message.clone());
-                self.explicit_destroy.push((name.clone(), obligation));
-            }
+            info.explicit_destroy_message = declared_message(declaration).cloned();
             for residue in projected.methods.into_iter().flatten() {
                 let (function, types) = lowered
                     .function_at(ctx, residue.function as usize)?
@@ -1404,7 +1363,6 @@ impl DeclarationInterface {
                     .push(sig);
             }
         }
-        by_name(&mut self.explicit_destroy);
         self.comptimes
             .extend(keys.iter().filter_map(|(table, key)| {
                 (*table == Table::Comptimes)
@@ -1453,7 +1411,7 @@ impl DeclarationInterface {
     }
 
     /// Each column of names the encoded residue leaves to the directory.
-    fn key_columns(&mut self) -> [(KeyColumn, Vec<&mut String>); 18] {
+    fn key_columns(&mut self) -> [(KeyColumn, Vec<&mut String>); 17] {
         fn keys<V>(entries: &mut [(String, V)]) -> Vec<&mut String> {
             entries.iter_mut().map(|(key, _)| key).collect()
         }
@@ -1488,10 +1446,6 @@ impl DeclarationInterface {
             (
                 KeyColumn::Table(Table::CollectorNames),
                 keys(&mut self.collector_names),
-            ),
-            (
-                KeyColumn::Table(Table::ExplicitDestroy),
-                keys(&mut self.explicit_destroy),
             ),
             (
                 KeyColumn::Table(Table::Bindings),
@@ -1544,7 +1498,6 @@ impl DeclarationInterface {
         by_name(&mut self.folded_builtins);
         by_name(&mut self.def_results);
         by_name(&mut self.collector_names);
-        by_name(&mut self.explicit_destroy);
         by_name(&mut self.comptime_dtypes);
         by_name(&mut self.comptime_parameters);
         by_name(&mut self.comptime_values);
@@ -1558,17 +1511,25 @@ impl DeclarationInterface {
     }
 }
 
-/// The first fact of a struct's row (`info`, and its explicit-destruction
-/// `row`) its lowered `declaration` does not say, or `None`.
+/// The message `declaration`'s source declares for a value of it that is
+/// abandoned.
+fn declared_message(declaration: &StructDeclaration) -> Option<&String> {
+    declaration
+        .explicit_destroy
+        .as_ref()
+        .filter(|obligation| obligation.declared)
+        .map(|obligation| &obligation.message)
+}
+
+/// The first fact of a struct's row `info` its lowered `declaration` does not
+/// say, or `None`.
 fn struct_projection_differs(
     info: &StructInfo,
-    row: Option<&mojito_dialect::declaration::ExplicitDestroyInfo>,
     (declaration, types): (&StructDeclaration, &StructTypes),
 ) -> Option<&'static str> {
     fn sorted(map: &HashMap<String, bool>) -> BTreeMap<&String, &bool> {
         map.iter().collect()
     }
-    let obligation = declaration.explicit_destroy.as_ref();
     [
         (
             "parameters",
@@ -1585,10 +1546,7 @@ fn struct_projection_differs(
         ),
         (
             "explicit-destroy message",
-            info.explicit_destroy_message.as_ref()
-                == obligation
-                    .filter(|obligation| obligation.declared)
-                    .map(|obligation| &obligation.message),
+            info.explicit_destroy_message.as_ref() == declared_message(declaration),
         ),
         (
             "destructors",
@@ -1597,10 +1555,6 @@ fn struct_projection_differs(
         (
             "provided defaults",
             info.provided_defaults == declaration.provided_defaults,
-        ),
-        (
-            "explicit-destruction obligation",
-            row == declaration.explicit_destroy_info().as_ref(),
         ),
     ]
     .into_iter()
@@ -2015,9 +1969,6 @@ fn implied_keys<'k>(
             .map(|(_, key)| *key)
     };
     match column {
-        KeyColumn::Table(Table::ExplicitDestroy) => of(Table::ExplicitDestroy)
-            .filter(|key| struct_index(lowered, key).is_none())
-            .collect(),
         KeyColumn::Table(Table::Comptimes) => of(Table::Comptimes)
             .filter(|key| lowered.constant(key).is_none())
             .collect(),

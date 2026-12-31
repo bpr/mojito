@@ -28,7 +28,7 @@ use crate::conformance::{
     Conformance, TYPE_OF_ALL_TYPES, TrivialLifecycle, compiler_trait_parents, leaf_conforms,
     trivial_predicate_name, trivial_predicate_spelling,
 };
-use crate::declaration::{ExplicitDestroyInfo, TraitDeclaration};
+use crate::declaration::{ExplicitDestroyObligation, TraitDeclaration};
 use crate::kgen::declared_params::DeclaredParams;
 use crate::kgen::module::KgenModule;
 use crate::kgen::param::attrs::ParamListGetAttr;
@@ -467,7 +467,7 @@ impl TypeDeclInfo {
         }
         let message = declaration.linear_type_error_msg(ctx).unwrap_or_else(|| {
             let name = declaration.symbol(ctx).unwrap_or_default();
-            ExplicitDestroyInfo::default_message(&name, true)
+            ExplicitDestroyObligation::default_message(&name, true)
         });
         Ok(SpecialMemberInfo::Unavailable {
             message,

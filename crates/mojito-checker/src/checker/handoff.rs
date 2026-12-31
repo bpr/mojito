@@ -10,7 +10,7 @@ use mojito_checked::checked::{
 use mojito_checked::fact_store::FactMap;
 use mojito_common::error::TypeError;
 use mojito_common::token::SourceSpan;
-use mojito_dialect::declaration::ExplicitDestroyInfo;
+use mojito_dialect::declaration::ExplicitDestroyObligation;
 use pliron::context::Context;
 use std::collections::HashMap;
 use std::sync::Arc;
@@ -25,7 +25,7 @@ pub struct HandoffStores {
     checked_types: FactMap<AnnotationSite, AstType>,
     generic_parameters: FactMap<GenericSite, AstType>,
     declaration_effects: FactMap<AnnotationSite, DeclarationEffect>,
-    explicit_destroy_types: HashMap<String, ExplicitDestroyInfo>,
+    explicit_destroy_types: HashMap<String, ExplicitDestroyObligation>,
     struct_destructors: HashMap<String, HashMap<String, bool>>,
     provided_defaults: HashMap<String, Vec<(String, usize)>>,
     struct_modules: HashMap<String, String>,

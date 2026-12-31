@@ -355,7 +355,7 @@ impl ValueSet {
     /// The part of `root` missing where the level holding it dies whole, its
     /// bits in `dying` dying: what `destroyValueIfNeeded` diagnoses, since no
     /// destructor runs on a value missing a part.
-    pub fn hole(&self, root: VarId, dying: &DenseSet) -> Option<Vec<OwnedStep>> {
+    pub fn hole(&self, root: VarId, dying: &DenseSet) -> Option<Part> {
         let level = self.layouts.get(&root)?;
         if self.dies_whole(root, level, dying) {
             level.first_missing(dying)
@@ -532,7 +532,7 @@ pub struct Part {
 
 impl Part {
     /// The type of the part: the one its last step reaches.
-    fn ty(&self) -> TypeHandle {
+    pub fn ty(&self) -> TypeHandle {
         self.steps.last().map_or(self.root_ty, |(_, ty)| *ty)
     }
 }
@@ -818,7 +818,7 @@ impl Level {
     }
 
     /// The hole [`ValueSet::hole`] finds in this level or one below it.
-    fn hole(&self, dying: &DenseSet) -> Option<Vec<OwnedStep>> {
+    fn hole(&self, dying: &DenseSet) -> Option<Part> {
         if dying.contains(self.whole) {
             return self.first_missing(dying);
         }
@@ -826,22 +826,21 @@ impl Level {
     }
 
     /// The hole [`ValueSet::hole`] finds in a level below this one.
-    fn field_hole(&self, dying: &DenseSet) -> Option<Vec<OwnedStep>> {
+    fn field_hole(&self, dying: &DenseSet) -> Option<Part> {
         self.fields.iter().find_map(|field| match &field.node {
-            Node::Level(level) => Some(below(&field.step, level.hole(dying)?)),
+            Node::Level(level) => level.hole(dying),
             Node::Leaf(_) => None,
         })
     }
 
-    /// The path of the first and largest part of this level none of which is
-    /// in `dying`.
-    fn first_missing(&self, dying: &DenseSet) -> Option<Vec<OwnedStep>> {
+    /// The first and largest part of this level none of which is in `dying`.
+    fn first_missing(&self, dying: &DenseSet) -> Option<Part> {
         self.fields.iter().find_map(|field| match &field.node {
-            Node::Leaf(bit) => (!dying.contains(*bit)).then(|| vec![field.step.clone()]),
+            Node::Leaf(bit) => (!dying.contains(*bit)).then(|| field.part.clone()),
             Node::Level(level) if !level.range().any(|bit| dying.contains(bit)) => {
-                Some(vec![field.step.clone()])
+                Some(field.part.clone())
             }
-            Node::Level(level) => Some(below(&field.step, level.first_missing(dying)?)),
+            Node::Level(level) => level.first_missing(dying),
         })
     }
 
@@ -884,10 +883,12 @@ impl Level {
 }
 
 /// The fields of a value of type `ty` in declaration order, each with its
-/// step and its type: a tuple's elements, or a struct's fields
+/// step and its type.
+///
+/// They are a tuple's elements, or a struct's fields
 /// ([`TypeDeclInfo::field_types`], or the declared ones of a struct's own
 /// `Self`), the public `Tuple`'s `storage` included.
-fn level_fields(
+pub fn level_fields(
     ctx: &Context,
     info: &TypeDeclInfo,
     ty: TypeHandle,

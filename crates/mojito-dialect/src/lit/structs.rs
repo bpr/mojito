@@ -75,7 +75,7 @@ use crate::kgen::types::{GeneratorType, NoneType, TypeType};
 use crate::mojito::{
     ATTR_KEY_MOJITO_STRUCT_DECL, ATTR_KEY_MOJITO_SYMBOL, Conditions, ConditionsAttr,
     PayloadAssociatedParameter, PayloadAssociatedType, PayloadAssociatedValue, PayloadDestructor,
-    PayloadMember, PayloadObligatedField, PayloadProvidedDefault, StructDeclAttr,
+    PayloadMember, PayloadProvidedDefault, StructDeclAttr,
 };
 use crate::types::{PayloadTyArg, dyn_cast, isa};
 
@@ -612,9 +612,7 @@ impl Verify for StructDeclOp {
         let has_message = attributes
             .get::<StringAttr>(&ATTR_KEY_LINEAR_TYPE_ERROR_MSG)
             .is_some();
-        if !has_message
-            && (extra.explicit_destroy_declared || !extra.explicit_destroy_fields.is_empty())
-        {
+        if !has_message && extra.explicit_destroy_declared {
             return verify_err!(
                 self.loc(ctx),
                 "a `lit.struct_decl` without a `linearTypeErrorMsg` has no explicit-destroy facts"
@@ -1116,24 +1114,6 @@ fn struct_extra(declared: &DeclaredStruct) -> StructDeclAttr {
         })
         .collect();
     destructors.sort_by(|left, right| left.name.cmp(&right.name));
-    let (declared, mut fields) =
-        declaration
-            .explicit_destroy
-            .as_ref()
-            .map_or((false, Vec::new()), |obligation| {
-                (
-                    obligation.declared,
-                    obligation
-                        .fields
-                        .iter()
-                        .map(|(field, owner)| PayloadObligatedField {
-                            field: field.clone(),
-                            owner: owner.clone(),
-                        })
-                        .collect(),
-                )
-            });
-    fields.sort_by(|left, right| left.field.cmp(&right.field));
     StructDeclAttr {
         module: declaration.module.clone(),
         declared: types
@@ -1152,8 +1132,10 @@ fn struct_extra(declared: &DeclaredStruct) -> StructDeclAttr {
             })
             .collect(),
         explicit_destructors: destructors,
-        explicit_destroy_declared: declared,
-        explicit_destroy_fields: fields,
+        explicit_destroy_declared: declaration
+            .explicit_destroy
+            .as_ref()
+            .is_some_and(|obligation| obligation.declared),
         provided_defaults: declaration
             .provided_defaults
             .iter()

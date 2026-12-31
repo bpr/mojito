@@ -298,7 +298,9 @@ impl Emitter<'_> {
         self.next_try += 1;
         let slot = self.try_error_slot(ctx, try_label, None, 0)?;
         let slots = TryErrorSlotsAttr(vec![PayloadErrorSlot::Var(slot)]);
-        let op = TryOp::new(ctx, try_label, Vec::new(), slots).get_operation();
+        let step = TryOp::new(ctx, try_label, Vec::new(), slots);
+        step.mark_loop_step(ctx);
+        let op = step.get_operation();
         let enclosing = self.raise_target.replace(TryTarget {
             label: try_label,
             slots: vec![slot],

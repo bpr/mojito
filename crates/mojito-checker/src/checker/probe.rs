@@ -73,23 +73,18 @@ struct OpenProbe {
 macro_rules! define_probe {
     ($($field:ident,)*) => {
         /// Every store's position when a probe opened: each fact store,
-        /// the deletability verdicts beside them, the bound direct calls,
+        /// the bound direct calls,
         /// and the emitter's nodes and records.
         struct ProbeMarks {
             $($field: ProbeMark,)*
-            linear_declarations: ProbeMark,
-            linear_bindings: ProbeMark,
             bound_direct_calls: ProbeMark,
             emitter: EmitProbe,
         }
 
         impl Checker<'_> {
             fn open_probe_marks(&self) -> ProbeMarks {
-                let mut deletability = self.explicit_destroy_deletability.borrow_mut();
                 ProbeMarks {
                     $($field: self.$field.borrow_mut().open_probe(),)*
-                    linear_declarations: deletability.declarations.open_probe(),
-                    linear_bindings: deletability.bindings.open_probe(),
                     bound_direct_calls: self.bound_direct_calls.borrow_mut().open_probe(),
                     emitter: self.emitter.borrow_mut().open_probe(),
                 }
@@ -97,9 +92,6 @@ macro_rules! define_probe {
 
             fn roll_back_to(&self, marks: ProbeMarks) {
                 $(self.$field.borrow_mut().roll_back(marks.$field);)*
-                let mut deletability = self.explicit_destroy_deletability.borrow_mut();
-                deletability.declarations.roll_back(marks.linear_declarations);
-                deletability.bindings.roll_back(marks.linear_bindings);
                 self.bound_direct_calls
                     .borrow_mut()
                     .roll_back(marks.bound_direct_calls);
@@ -113,13 +105,9 @@ define_probe! {
     generic_parameters,
     declaration_effects,
     call_result_origins,
-    comprehension_iterables,
     nested_def_params,
     view_result_interiors,
     statement_desugars,
     lifted_expressions,
     storage_contexts,
-    unconsumed_temporaries,
-    linear_temporaries,
-    raising_iterations,
 }

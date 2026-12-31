@@ -2161,32 +2161,6 @@ impl Checker<'_> {
         ));
         self.push_assumptions(assumptions);
         let result = (|| {
-            for param in 0..m.params.len() {
-                let site = mojito_checked::checked::AnnotationSite::MethodParam {
-                    module: module.cloned(),
-                    declaration: declaration.to_string(),
-                    method: method_index,
-                    param,
-                };
-                let ty = self
-                    .declaration_types
-                    .borrow()
-                    .get(&site)
-                    .copied()
-                    .ok_or_else(|| {
-                        TypeError::InvariantViolation(format!(
-                            "method parameter {} for '{}.{}' has no checked type",
-                            param, declaration, m.name
-                        ))
-                    })?;
-                // A positional variadic pack (`var *values: T`) is
-                // never linear: upstream destroys its elements
-                // implicitly even for a non-`Deinitable` `T`.
-                let verdict = (m.params[param].kind != mojito_ast::ast::ParamKind::Variadic)
-                    .then(|| self.destruction_verdict(ty))
-                    .flatten();
-                self.record_declaration_verdict(site, verdict);
-            }
             let default_solves = self.check_method_inner(self_ty, m, owner, signature, symbol)?;
             for (param, solved) in default_solves.iter().enumerate() {
                 if let Some(solved) = solved {

@@ -4,9 +4,8 @@
 //! Each desugar is checked in place, recorded by its statement (a loop
 //! target's by the target), and the seal splices its statements' nodes in the
 //! desugared statement's place, so the HIR, the ops, and the backends see only
-//! the ordinary statements; [`splice_desugars`] splices the syntax the same
-//! way for `explicit_destroy`'s walk. A loop target's desugar names the hidden
-//! binder the loop binds instead: a `for` statement starts its body with the
+//! the ordinary statements. A loop target's desugar names the hidden binder
+//! the loop binds instead: a `for` statement starts its body with the
 //! target's statements, and a comprehension clause keeps its one tuple
 //! `Destructure` as the clause's `unpack`, which the emitter lowers. [`Synth`]
 //! builds the synthesized nodes, for these desugars and for `match`'s
@@ -14,8 +13,8 @@
 
 #[allow(clippy::wildcard_imports, reason = "page of one split module")]
 use super::*;
-use mojito_ast::ast::{ComprehensionClause, DestructureTarget, DestructureTargetKind};
-use mojito_ast::visit::{MutVisitor, walk_block_mut};
+use mojito_ast::ast::{DestructureTarget, DestructureTargetKind};
+use mojito_ast::visit::MutVisitor;
 use mojito_common::literal::IntLiteral;
 use mojito_common::token::SyntaxId;
 
@@ -26,19 +25,6 @@ pub(super) struct StatementDesugar {
     /// A loop or comprehension target's desugar: the loop binds `binder`,
     /// and `statements` run first in each iteration.
     pub(super) binder: Option<String>,
-}
-
-/// Replace every desugared statement in `stmts` (recursively, through every
-/// nested block, declaration body, and lambda) by its recorded desugar, and
-/// every desugared loop target by its binder. A `with` or destructuring
-/// assignment without a recorded desugar stays as written.
-pub(super) fn splice_desugars(
-    stmts: &mut Vec<Stmt>,
-    desugars: &HashMap<SourceSpan, StatementDesugar>,
-) {
-    let mut splice = Splice(desugars);
-    splice.block(stmts);
-    walk_block_mut(&mut splice, stmts);
 }
 
 /// A node factory for syntax the check synthesizes on behalf of statement
@@ -157,122 +143,5 @@ impl Synth {
         let ordinal = self.next.get();
         self.next.set(ordinal + 1);
         SyntaxId::derived(self.parent, ordinal)
-    }
-}
-
-/// The splice's walk: each statement's child blocks are spliced before
-/// the walk descends into them.
-struct Splice<'a>(&'a HashMap<SourceSpan, StatementDesugar>);
-
-impl Splice<'_> {
-    /// Splice `stmts`' own statements; a replacement may itself hold a
-    /// nested desugared statement (a later item of a multi-item `with`, or
-    /// a nested sequence target), so it is re-examined from the same index.
-    fn block(&self, stmts: &mut Vec<Stmt>) {
-        let mut index = 0;
-        while index < stmts.len() {
-            if matches!(
-                stmts[index].kind,
-                StmtKind::With { .. } | StmtKind::Destructure { .. }
-            ) && let Some(replacement) = self.0.get(&stmts[index].source_span())
-                && replacement.binder.is_none()
-            {
-                stmts.splice(index..=index, replacement.statements.iter().cloned());
-                continue;
-            }
-            index += 1;
-        }
-    }
-
-    /// The desugar of a loop target, which names its binder.
-    fn loop_target(&self, target: &DestructureTarget) -> Option<(&str, &[Stmt])> {
-        self.0.get(&target.source_span()).and_then(|desugar| {
-            desugar
-                .binder
-                .as_deref()
-                .map(|binder| (binder, desugar.statements.as_slice()))
-        })
-    }
-}
-
-impl MutVisitor for Splice<'_> {
-    fn visit_stmt_mut(&mut self, statement: &mut Stmt) {
-        if let StmtKind::For { target, body, .. } = &mut statement.kind
-            && let Some((binder, statements)) = self.loop_target(target)
-        {
-            body.splice(0..0, statements.iter().cloned());
-            *target = binder_target(target, binder);
-        }
-        for block in child_blocks(statement) {
-            self.block(block);
-        }
-    }
-
-    fn visit_expr_mut(&mut self, expr: &mut Expr) {
-        let ExprKind::Comprehension { clauses, .. } = &mut expr.kind else {
-            return;
-        };
-        for clause in clauses {
-            if let ComprehensionClause::For { target, unpack, .. } = clause
-                && let Some((binder, statements)) = self.loop_target(target)
-            {
-                *unpack = statements.first().cloned().map(Box::new);
-                **target = binder_target(target, binder);
-            }
-        }
-    }
-}
-
-/// The one-leaf target binding `binder` in place of `target`.
-fn binder_target(target: &DestructureTarget, binder: &str) -> DestructureTarget {
-    let mut leaf = DestructureTarget::new(
-        DestructureTargetKind::Declare {
-            name: binder.to_string(),
-            mode: mojito_ast::ast::BindingMode::Immutable,
-        },
-        target.span,
-    );
-    leaf.source.clone_from(&target.source);
-    leaf.syntax_id = target.syntax_id;
-    leaf
-}
-
-/// The statement's directly nested blocks.
-fn child_blocks(stmt: &mut Stmt) -> Vec<&mut Vec<Stmt>> {
-    match &mut stmt.kind {
-        StmtKind::If { branches, orelse } | StmtKind::ComptimeIf { branches, orelse } => branches
-            .iter_mut()
-            .map(|(_, block)| block)
-            .chain(orelse.as_mut())
-            .collect(),
-        StmtKind::While { body, orelse, .. } | StmtKind::For { body, orelse, .. } => {
-            std::iter::once(body).chain(orelse.as_mut()).collect()
-        }
-        StmtKind::ComptimeFor { body, .. }
-        | StmtKind::With { body, .. }
-        | StmtKind::Scope(body)
-        | StmtKind::Guard { orelse: body, .. }
-        | StmtKind::Def { body, .. } => vec![body],
-        StmtKind::Match { cases, .. } | StmtKind::ComptimeMatch { cases, .. } => {
-            cases.iter_mut().map(|case| &mut case.body).collect()
-        }
-        StmtKind::Try {
-            body,
-            handlers,
-            orelse,
-            finalbody,
-        } => std::iter::once(body)
-            .chain(handlers.iter_mut().map(|clause| &mut clause.body))
-            .chain(orelse.as_mut())
-            .chain(finalbody.as_mut())
-            .collect(),
-        StmtKind::Struct { methods, .. } => {
-            methods.iter_mut().map(|method| &mut method.body).collect()
-        }
-        StmtKind::Trait { methods, .. } => methods
-            .iter_mut()
-            .filter_map(|method| method.default_body.as_mut())
-            .collect(),
-        _ => Vec::new(),
     }
 }

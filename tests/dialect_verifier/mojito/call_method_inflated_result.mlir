@@ -1,12 +1,12 @@
 builtin.module @main 
 {
   ^block1v1():
-    lit.struct_decl () [] [builtin_sym_name: builtin.identifier Reg, mojito_symbol: builtin.string "Reg", params: builtin.type kgen.generator <[], kgen.none , <[] {}>, []>, canonicalTrait: builtin.type lit.trait <"TrivialRegisterPassable">, convention: lit.type_convention <RegisterPassable>, mojito_struct_decl: mojito.struct_decl <"call_method", [[Bool(true)]], [], [], false, [], [], [], []>]: <() -> ()>
+    lit.struct_decl () [] [builtin_sym_name: builtin.identifier Reg, mojito_symbol: builtin.string "Reg", params: builtin.type kgen.generator <[], kgen.none , <[] {}>, []>, canonicalTrait: builtin.type lit.trait <"TrivialRegisterPassable">, convention: lit.type_convention <RegisterPassable>, mojito_struct_decl: mojito.struct_decl <"call_method", [[Bool(true)]], [], [], false, [], [], []>]: <() -> ()>
     {
       ^block2v1():
         
     };
-    lit.struct_decl () [] [builtin_sym_name: builtin.identifier _inflated_36bbf864675f6739, mojito_symbol: builtin.string "$inflated$36bbf864675f6739", params: builtin.type kgen.generator <[kgen.func <builtin.function <(lit.struct <"Reg" []>) -> (lit.struct <"Mem" []>)>, <[Unspelled], <false, false>, <0, Thin>>, <[<"x", PosOrKw, NotVararg, Absent>] {}>>], kgen.none , <[<"__CALL__", PosOrKw, NotVararg, Absent>] {}>, [Value<"$inflated$36bbf864675f6739", 0>]>, canonicalTrait: builtin.type lit.trait <"Movable", "Copyable", "ImplicitlyCopyable", "RegisterPassable", "TrivialRegisterPassable", "Deinitable">, convention: lit.type_convention <RegisterPassable>, mojito_struct_decl: mojito.struct_decl <"", [[Bool(true)], [Bool(true)], [Bool(true)], [Bool(true)], [Bool(true)], [Bool(true)]], [], [], false, [], [], [], []>]: <() -> ()>
+    lit.struct_decl () [] [builtin_sym_name: builtin.identifier _inflated_36bbf864675f6739, mojito_symbol: builtin.string "$inflated$36bbf864675f6739", params: builtin.type kgen.generator <[kgen.func <builtin.function <(lit.struct <"Reg" []>) -> (lit.struct <"Mem" []>)>, <[Unspelled], <false, false>, <0, Thin>>, <[<"x", PosOrKw, NotVararg, Absent>] {}>>], kgen.none , <[<"__CALL__", PosOrKw, NotVararg, Absent>] {}>, [Value<"$inflated$36bbf864675f6739", 0>]>, canonicalTrait: builtin.type lit.trait <"Movable", "Copyable", "ImplicitlyCopyable", "RegisterPassable", "TrivialRegisterPassable", "Deinitable">, convention: lit.type_convention <RegisterPassable>, mojito_struct_decl: mojito.struct_decl <"", [[Bool(true)], [Bool(true)], [Bool(true)], [Bool(true)], [Bool(true)], [Bool(true)]], [], [], false, [], [], []>]: <() -> ()>
     {
       ^block3v1():
         

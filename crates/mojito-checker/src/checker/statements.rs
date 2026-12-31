@@ -1474,7 +1474,6 @@ impl Checker<'_> {
                     self.record_literal_materializations(value, found, declared)?;
                 }
                 self.record_at(value.source_span()).binding_ty = Some(declared);
-                self.record_binding_verdict(value.source_span(), declared);
                 let (aggregate_origins, aggregate_field_origins) =
                     if self.type_may_carry_loans(declared) {
                         (
@@ -1519,9 +1518,6 @@ impl Checker<'_> {
                     if !self.discards_place(value) && !self.reads_through_reference(value) {
                         self.check_consuming(value, found, "discard assignment")?;
                     }
-                    // The discard destroys the value implicitly: a linear
-                    // one is abandoned there, as a statement expression's is.
-                    self.record_unconsumed_temporary(value);
                     self.record_discarded_owned_address_value(value);
                     return Ok(());
                 }
@@ -2325,11 +2321,6 @@ impl Checker<'_> {
                     source_mutable,
                 )?;
                 let source_mode = protocol.mode;
-                if !raises.is_empty() {
-                    self.raising_iterations
-                        .borrow_mut()
-                        .insert(iter.source_span());
-                }
                 for (operation, error) in raises {
                     self.require_error(operation, error)?;
                 }
@@ -2364,7 +2355,6 @@ impl Checker<'_> {
                 self.record_at(iter.source_span()).iteration_protocol = Some(Box::new(protocol));
                 self.push_scope();
                 self.record_at(stmt.source_span()).binding_ty = Some(binding_ty);
-                self.record_binding_verdict(stmt.source_span(), binding_ty);
                 if linear_element.is_some() {
                     let baseline = self.handled_raise_depth;
                     self.raise_observation_frames
@@ -2607,7 +2597,6 @@ impl Checker<'_> {
                 self.register_named_bindings(expr)?;
                 let found = self.infer_discarded(expr)?;
                 self.record_discarded_metatype(expr, found);
-                self.record_unconsumed_temporary(expr);
                 Ok(())
             }
         }
@@ -3346,25 +3335,6 @@ impl Checker<'_> {
                 Ok(Some(AstType(ParamType::get(self.ctx, opaque).into())))
             })
             .collect::<Result<_, TypeError>>()?;
-        for (param, (ty, opaque)) in param_tys.iter().zip(&opaque_params).enumerate() {
-            let site = mojito_checked::checked::AnnotationSite::FunctionParam {
-                module: stmt.module.clone(),
-                declaration: stmt.span,
-                syntax: stmt.syntax_id,
-                param,
-            };
-            // A positional variadic pack (`var *values: T`) is never linear:
-            // upstream destroys its elements implicitly (a `**kwargs` pack
-            // stays linear).
-            let verdict = if params[param].kind == mojito_ast::ast::ParamKind::Variadic {
-                None
-            } else if let Some(opaque) = opaque {
-                self.archetype_verdict(*opaque)
-            } else {
-                self.destruction_verdict(*ty)
-            };
-            self.record_declaration_verdict(site, verdict);
-        }
         // A body nested here is applied to the whole declared list, origins
         // erased ([`Self::enter_nested_scope`]).
         let module_level = self.function_bases.is_empty() && !lambda;
@@ -5000,15 +4970,7 @@ impl Checker<'_> {
         self.call_result_origins.borrow_mut().remove(span);
         self.view_result_interiors.borrow_mut().remove(span);
         self.statement_desugars.borrow_mut().remove(span);
-        self.comprehension_iterables.borrow_mut().remove(span);
         self.nested_def_params.borrow_mut().remove(span);
-        self.unconsumed_temporaries.borrow_mut().remove(span);
-        self.linear_temporaries.borrow_mut().remove(span);
-        self.raising_iterations.borrow_mut().remove(span);
-        self.explicit_destroy_deletability
-            .borrow_mut()
-            .bindings
-            .remove(span);
     }
 }
 

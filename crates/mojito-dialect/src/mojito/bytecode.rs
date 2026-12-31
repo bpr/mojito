@@ -12,8 +12,8 @@ use super::param::{
 use super::{
     ComptimeListType, Conditions, FnDeclAttr, IndexType, InferType, MetaListType, MetaTupleType,
     OptionalName, PayloadAssociatedParameter, PayloadAssociatedType, PayloadAssociatedValue,
-    PayloadDestructor, PayloadMember, PayloadObligatedField, PayloadProvidedDefault,
-    RuntimePackType, StructDeclAttr, TraitDeclAttr, TraitFnAttr, VariadicPackType,
+    PayloadDestructor, PayloadMember, PayloadProvidedDefault, RuntimePackType, StructDeclAttr,
+    TraitDeclAttr, TraitFnAttr, VariadicPackType,
 };
 use crate::bytecode::{Bytecode, Reader, Writer, bytecode, expressions, types};
 use crate::kgen::param::ParamPayload;
@@ -59,7 +59,6 @@ bytecode! {
         members,
         explicit_destructors,
         explicit_destroy_declared,
-        explicit_destroy_fields,
         provided_defaults,
         parameterized_associated_types,
         parameterized_associated_values,
@@ -67,7 +66,6 @@ bytecode! {
     struct Conditions { conditions }
     struct PayloadMember { member, symbol }
     struct PayloadDestructor { name, raises }
-    struct PayloadObligatedField { field, owner }
     struct PayloadProvidedDefault { name, arity }
     struct PayloadAssociatedType { name, params, template }
     struct PayloadAssociatedValue { name, params, body }

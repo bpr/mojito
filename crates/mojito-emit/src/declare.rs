@@ -24,9 +24,9 @@ use mojito_checked::checked::{
 use mojito_checked::unit::{LoweringUnit, MemberOwner};
 use mojito_common::token::SourceSpan;
 use mojito_dialect::declaration::{
-    CheckedConst, DeclaredCollector, DeclaredFunction, DeclaredStruct, ExplicitDestroyObligation,
-    FunctionDeclaration, FunctionProvenance, FunctionTypes, InlineLevel, ReceiverPassing,
-    ResultConvention, StructConformance, StructDeclaration, StructTypes, TraitDeclaration,
+    CheckedConst, DeclaredCollector, DeclaredFunction, DeclaredStruct, FunctionDeclaration,
+    FunctionProvenance, FunctionTypes, InlineLevel, ReceiverPassing, ResultConvention,
+    StructConformance, StructDeclaration, StructTypes, TraitDeclaration,
 };
 use mojito_dialect::declarations::{Declarations, link_declarations};
 use mojito_dialect::import::GeneratorModule;
@@ -1464,10 +1464,7 @@ fn struct_declaration(
             .get(name)
             .cloned()
             .unwrap_or_default(),
-        explicit_destroy: checked
-            .explicit_destroy_types()
-            .get(name)
-            .map(ExplicitDestroyObligation::of),
+        explicit_destroy: checked.explicit_destroy_types().get(name).cloned(),
         register_passable: false,
         transparent_wrapper: *transparent_wrapper,
         members: Vec::new(),

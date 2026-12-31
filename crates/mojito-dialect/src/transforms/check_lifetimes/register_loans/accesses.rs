@@ -36,9 +36,9 @@ pub struct OpAccesses {
     /// Whether it consumes the places it reads: a move out of a place, a
     /// place's death, or a place marked destroyed.
     pub consuming: bool,
-    /// Whether it makes a handle only a rewritten parameter's whole
-    /// writes go through, which reads nothing.
-    pub write_handle: bool,
+    /// The address it makes, when the ops the address reaches say what becomes
+    /// of the storage.
+    pub handle: Option<Handle>,
     /// The rewritten parameter it writes whole.
     pub rewrite: Option<VarId>,
     /// The slot a mark of its whole value initializes.
@@ -51,6 +51,15 @@ pub struct OpAccesses {
     pub teardown: Option<VarId>,
     /// The slots it moves out or ends whole.
     pub moved: Vec<VarId>,
+}
+
+/// An address whose making reads nothing.
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub enum Handle {
+    /// Only a rewritten parameter's whole writes go through it.
+    Write,
+    /// It is a receiver's, which a `deinit`-receiver call consumes.
+    Receiver,
 }
 
 /// One read of an op: a slot, or a place.
@@ -98,11 +107,14 @@ impl StepReader<'_> {
             }
         } else if let Some(make) = Operation::get_op::<RefMakeOp>(op, ctx) {
             if values.is_write_handle(make.get_result(ctx)) {
-                accesses.write_handle = true;
+                accesses.handle = Some(Handle::Write);
             } else {
                 let attr = make.place(ctx).map_or_else(|| body.shape(), Ok)?;
                 let place = self.place_use(make.get_operand(ctx), through(&attr), false)?;
                 accesses.used.push(place);
+                accesses.handle = self
+                    .is_consumed_receiver(make.get_result(ctx))?
+                    .then_some(Handle::Receiver);
             }
         } else if Operation::is_op::<RefLoadOp>(op, ctx)
             || Operation::is_op::<LoadConsumeOp>(op, ctx)
@@ -201,6 +213,20 @@ impl StepReader<'_> {
             }
         }
         Ok(accesses)
+    }
+
+    /// Whether every use of the address `reference` is as the receiver a
+    /// `deinit`-receiver call consumes.
+    fn is_consumed_receiver(&self, reference: Value) -> Result<bool> {
+        let ctx = self.ctx;
+        let uses = reference.uses(ctx);
+        for using in &uses {
+            let module = self.body.reader.types.module();
+            if deinit_receiver(ctx, using.user_op(), module)? != Some(reference) {
+                return Ok(false);
+            }
+        }
+        Ok(!uses.is_empty())
     }
 
     /// The place `reference` reaches, accessed through `through`, as drop

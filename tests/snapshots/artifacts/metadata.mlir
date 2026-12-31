@@ -1,8 +1,8 @@
 builtin.module @main 
-  [mojito_artifact_version: mojito.artifact_version <25, 1>]
+  [mojito_artifact_version: mojito.artifact_version <26, 0>]
 {
   ^block1v1():
-    lit.struct_decl () [] [builtin_sym_name: builtin.identifier Box, mojito_symbol: builtin.string "Box", params: builtin.type kgen.generator <[lit.trait <"Copyable">], kgen.none , <[<"T", PosOrKw, NotVararg, Absent>] {}>, [Type<"$test:T", 0, Absent, Absent>]>, canonicalTrait: builtin.type lit.trait <>, convention: lit.type_convention <MemoryOnly>, linearTypeErrorMsg: builtin.string "call destroy() first", mojito_struct_decl: mojito.struct_decl <"", [], [], [<"_finish", true>], true, [], [], [], []>]: <() -> ()>
+    lit.struct_decl () [] [builtin_sym_name: builtin.identifier Box, mojito_symbol: builtin.string "Box", params: builtin.type kgen.generator <[lit.trait <"Copyable">], kgen.none , <[<"T", PosOrKw, NotVararg, Absent>] {}>, [Type<"$test:T", 0, Absent, Absent>]>, canonicalTrait: builtin.type lit.trait <>, convention: lit.type_convention <MemoryOnly>, linearTypeErrorMsg: builtin.string "call destroy() first", mojito_struct_decl: mojito.struct_decl <"", [], [], [<"_finish", true>], true, [], [], []>]: <() -> ()>
     {
       ^block2v1():
         lit.struct_field () [] [name: builtin.string "value", type: builtin.type lit.struct <"SIMD" [Val(mojito.param <lit.struct <"DType" []> | Constant(Struct<"DType" ["_mlir_value": Dtype(int)]>)>), Val(mojito.param <lit.struct <"SIMDLength" []> | Constant(Struct<"SIMDLength" ["_mlir_value": Index(1)]>)>)]>]: <() -> ()>

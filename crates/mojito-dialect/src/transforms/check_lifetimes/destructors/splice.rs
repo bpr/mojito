@@ -20,13 +20,17 @@ use pliron::location::Location;
 use pliron::op::Op;
 use pliron::operation::Operation;
 use pliron::result::Result;
+use pliron::r#type::TypeHandle;
+use pliron::r#type::Typed;
 use pliron::value::Value;
 
 use super::super::facts::{VarId, place_step};
 use super::super::region_walk::region_op;
 use super::super::register_loans::accesses::OpAccesses;
 use super::super::values::Death;
-use super::{DropLiveness, DropPlan, Exit, Hole, Need, ends_in_never_call, loan_extras};
+use super::{
+    DropLiveness, DropPlan, Exit, Fault, FaultKind, Site, ends_in_never_call, loan_extras,
+};
 use crate::call_contract::CalleeSignature;
 use crate::hlcf::ops::{ComptimeIfOp, IfOp, UnreachableOp};
 use crate::import::place_reference;
@@ -36,11 +40,11 @@ use crate::lit::var::VarDeclOp;
 use crate::loan_lattice::LoanGenerationState;
 use crate::location::fused_location;
 use crate::mojito::lifecycle::{DestroyOp, DropRegOp};
-use crate::mojito::slot::{PlaceAttr, RefMakeOp};
+use crate::mojito::slot::{PlaceAttr, RefMakeOp, referent};
 use crate::place::{OwnedStep, Place, Proj};
 use crate::register_loan_lattice::{RegisterUses, active_drop_loan_roots};
 use crate::rewriter::{nested_ops, region_block, region_blocks};
-use crate::value_set::{DenseSet, ValueRef, droppable_root, overlap};
+use crate::value_set::{DenseSet, Part, ValueRef, droppable_root, level_fields, overlap};
 
 /// The edits drop elaboration makes to one body: where its deaths go, and
 /// which of its slots are `deinit` parameters, whose whole death ends them
@@ -328,8 +332,8 @@ pub(super) struct Splice<'a> {
     slots: Vec<Value>,
     /// Each rewritten parameter's whole referent through itself.
     referents: HashMap<VarId, PlaceAttr>,
-    /// The holes the deaths placed so far meet, for their check.
-    holes: RefCell<Vec<Hole>>,
+    /// What the deaths placed so far could be wrong for, for their check.
+    faults: RefCell<Vec<Fault>>,
 }
 
 impl<'a> Splice<'a> {
@@ -379,16 +383,16 @@ impl<'a> Splice<'a> {
             receiver,
             slots,
             referents,
-            holes: RefCell::default(),
+            faults: RefCell::default(),
         })
     }
 
-    /// The holes the deaths [`Self::edits`] placed meet.
-    pub(super) fn into_holes(self) -> Vec<Hole> {
-        self.holes.into_inner()
+    /// The faults of the deaths [`Self::edits`] placed.
+    pub(super) fn into_faults(self) -> Vec<Fault> {
+        self.faults.into_inner()
     }
 
-    /// Whether the splice is for the check of holes.
+    /// Whether the splice is for the check of faults.
     const fn checks(&self) -> bool {
         self.liveness.checks
     }
@@ -416,7 +420,7 @@ impl<'a> Splice<'a> {
                 .filter(|bit| !live.contains(*bit))
                 .collect();
             for v in parameters {
-                self.deaths(v, &dying, &mut entry_dead);
+                self.deaths(v, &dying, Site::Entry(entry), &mut entry_dead);
             }
         }
         let mut edits = Vec::new();
@@ -448,37 +452,106 @@ impl<'a> Splice<'a> {
             || self.liveness.values.is_rewritten(v)
     }
 
-    /// The deaths of `root` whose bits in `dying` die, whole only where it is
-    /// droppable.
-    fn deaths(&self, root: VarId, dying: &DenseSet, out: &mut Vec<Death>) {
-        if self.checks()
-            && let Some(part) = self.liveness.set.hole(root, dying)
-        {
-            let need = Need::Destruction;
-            self.holes.borrow_mut().push(Hole { root, part, need });
-        }
+    /// The deaths at `site` of `root` whose bits in `dying` die, whole only
+    /// where it is droppable. The check records them, or the hole in the way of
+    /// them, which leaves no death.
+    fn deaths(&self, root: VarId, dying: &DenseSet, site: Site, out: &mut Vec<Death>) {
+        let first = out.len();
         self.liveness
             .values
             .deaths(root, dying, self.droppable(root), out);
+        if !self.checks() || self.liveness.set.is_register_root(root) {
+            return;
+        }
+        let fault = |kind| Fault { root, site, kind };
+        let mut faults = self.faults.borrow_mut();
+        if let Some(part) = self.liveness.set.hole(root, dying) {
+            out.truncate(first);
+            faults.push(fault(FaultKind::Hole(self.innermost(part))));
+            return;
+        }
+        faults.extend(out[first..].iter().map(|death| {
+            let part = death.part().map(Part::ty);
+            let whole = || referent(self.ctx, self.slots[root as usize].get_type(self.ctx));
+            fault(FaultKind::Death(part.or_else(whole)))
+        }));
     }
 
-    /// Record as holes the parts `consumed` an op moves out while `live`,
-    /// live after it, still holds some of them: a path from the op needs the
-    /// value and does not restore them.
-    fn used_later(&self, consumed: &[(VarId, std::ops::Range<u32>)], live: &DenseSet) {
+    /// The path a diagnostic names the missing `part` by, as upstream's
+    /// `digIntoTypeAtFieldOffset` follows it to the first run of missing bits:
+    /// down to the value that run starts and covers, or whose whole-object bit
+    /// it starts at.
+    fn innermost(&self, mut part: Part) -> Vec<OwnedStep> {
+        let bits = self.missing_bits(part.ty());
+        let mut first = bits.iter().take_while(|missing| !**missing).count();
+        let mut end = first + bits[first..].iter().take_while(|missing| **missing).count();
+        let mut size = bits.len();
+        while if first == 0 {
+            end < size
+        } else {
+            first + 1 < size
+        } {
+            let mut start = 0;
+            let Some((step, ty, width)) = self.fields(part.ty()).find_map(|(step, ty)| {
+                let width = self.missing_bits(ty).len();
+                start += width;
+                (first < start).then_some((step, ty, width))
+            }) else {
+                break;
+            };
+            let offset = start - width;
+            (first, end, size) = (first - offset, end - offset, width);
+            part.steps.push((step, ty));
+        }
+        part.steps.into_iter().map(|(step, _)| step).collect()
+    }
+
+    /// Whether each bit of a consumed value of type `ty` is missing: its
+    /// fields', then its whole-object bit. Upstream's bits of a value whose
+    /// destruction runs no code never are.
+    fn missing_bits(&self, ty: TypeHandle) -> Vec<bool> {
+        let info = self.liveness.body.reader.types.type_decl_info();
+        let missing = !info.drop_runs_no_code(self.ctx, ty).unwrap_or(true);
+        let mut bits: Vec<_> = self
+            .fields(ty)
+            .flat_map(|(_, field)| self.missing_bits(field))
+            .map(|bit| bit && missing)
+            .collect();
+        bits.push(missing);
+        bits
+    }
+
+    /// The fields of a value of type `ty`, none when it has no layout.
+    fn fields(&self, ty: TypeHandle) -> impl Iterator<Item = (OwnedStep, TypeHandle)> + use<> {
+        let info = self.liveness.body.reader.types.type_decl_info();
+        level_fields(self.ctx, info, ty).into_iter().flatten()
+    }
+
+    /// Record the parts `consumed` the op `op` moves out while `live`, live
+    /// after it, still holds some of them: a path from the op needs the value
+    /// and does not restore them.
+    fn used_later(
+        &self,
+        op: Ptr<Operation>,
+        consumed: &[(VarId, std::ops::Range<u32>)],
+        live: &DenseSet,
+    ) {
         let set = self.liveness.set;
-        let need = Need::LaterUse;
-        self.holes.borrow_mut().extend(
+        self.faults.borrow_mut().extend(
             consumed
                 .iter()
                 .filter(|(_, bits)| bits.clone().any(|bit| live.contains(bit)))
                 .filter_map(|(root, bits)| Some((*root, set.path(*root, bits)?)))
-                .map(|(root, part)| Hole { root, part, need }),
+                .map(|(root, part)| Fault {
+                    root,
+                    site: Site::Op(op),
+                    kind: FaultKind::LaterUse(part),
+                }),
         );
     }
 
-    /// The deaths of every root with bits in `dying`.
-    fn all_deaths(&self, dying: &DenseSet) -> Vec<Death> {
+    /// The deaths at `site` of every root with bits in `dying`.
+    fn all_deaths(&self, dying: &DenseSet, site: Site) -> Vec<Death> {
         let set = self.liveness.set;
         let mut roots: Vec<VarId> = dying
             .iter()
@@ -488,7 +561,7 @@ impl<'a> Splice<'a> {
         roots.dedup();
         let mut deaths = Vec::new();
         for root in roots {
-            self.deaths(root, dying, &mut deaths);
+            self.deaths(root, dying, site, &mut deaths);
         }
         deaths
     }
@@ -598,6 +671,7 @@ impl<'a> Splice<'a> {
         let replay = BlockReplay {
             units,
             steps,
+            terminator,
             end: facts.end(block),
             yielded: facts.yielded(block),
             term_ended: facts.term_ended(block),
@@ -695,7 +769,7 @@ impl<'a> Splice<'a> {
             .flat_map(ValueRef::bits)
             .filter(|bit| !live.contains(*bit))
             .collect();
-        let mut deaths = self.all_deaths(&dying);
+        let mut deaths = self.all_deaths(&dying, Site::Entry(region));
         order_deaths(&mut deaths);
         deaths
     }
@@ -715,10 +789,9 @@ impl<'a> Splice<'a> {
             let next = self.region_live_in(regions[arm + 1], state);
             let mut unified = taken.clone();
             self.liveness.set.unify(&mut unified, &next);
-            deaths[arm] = self.dying(&taken, &unified);
-            deaths[arm + 1] = self.dying(&next, &unified);
+            deaths[arm] = self.dying(regions[arm], &taken, &unified);
+            deaths[arm + 1] = self.dying(regions[arm + 1], &next, &unified);
         }
-        self.clear_unreached(regions, &mut deaths);
         deaths
     }
 
@@ -739,33 +812,37 @@ impl<'a> Splice<'a> {
             }
             let mut unified = taken.clone();
             set.unify(&mut unified, &rest);
-            deaths[arm].extend(self.dying(&taken, &unified));
-            let on = self.dying(&rest, &unified);
+            deaths[arm].extend(self.dying(regions[arm], &taken, &unified));
+            let on = self.dying(regions[arm + 1], &rest, &unified);
             for later in &mut deaths[arm + 1..] {
                 later.extend(on.iter().cloned());
             }
         }
-        self.clear_unreached(regions, &mut deaths);
-        deaths
-    }
-
-    /// Drop the entry deaths of each region of `regions` that is only
-    /// `hlcf.unreachable`: nothing dies where no control arrives.
-    fn clear_unreached(&self, regions: &[Ptr<BasicBlock>], deaths: &mut [Vec<Death>]) {
-        for (region, deaths) in regions.iter().zip(deaths) {
-            let first = region.deref(self.ctx).get_head();
-            if first.is_some_and(|op| Operation::is_op::<UnreachableOp>(op, self.ctx)) {
+        for (region, deaths) in regions.iter().zip(&mut deaths) {
+            if self.destroys_nothing(*region) {
                 deaths.clear();
             }
         }
+        deaths
     }
 
-    /// What dies entering a region whose effective live-in is `live` when
+    /// Whether nothing dies entering `region`: it is only `hlcf.unreachable`,
+    /// where no control arrives, or ends in a call that never returns.
+    fn destroys_nothing(&self, region: Ptr<BasicBlock>) -> bool {
+        let first = region.deref(self.ctx).get_head();
+        first.is_some_and(|op| Operation::is_op::<UnreachableOp>(op, self.ctx))
+            || ends_in_never_call(self.ctx, region)
+    }
+
+    /// What dies entering `region`, whose effective live-in is `live`, when
     /// the unified live-in of it and its siblings is `unified`, in drop
-    /// order.
-    fn dying(&self, live: &DenseSet, unified: &DenseSet) -> Vec<Death> {
+    /// order: nothing where the region [`Self::destroys_nothing`].
+    fn dying(&self, region: Ptr<BasicBlock>, live: &DenseSet, unified: &DenseSet) -> Vec<Death> {
+        if self.destroys_nothing(region) {
+            return Vec::new();
+        }
         let dying: DenseSet = unified.iter().filter(|bit| !live.contains(*bit)).collect();
-        let mut deaths = self.all_deaths(&dying);
+        let mut deaths = self.all_deaths(&dying, Site::Entry(region));
         order_deaths(&mut deaths);
         deaths
     }
@@ -815,6 +892,7 @@ struct BlockReplay<'a> {
     /// Its ops, and its region ops.
     units: Vec<Ptr<Operation>>,
     steps: Vec<Step<'a>>,
+    terminator: Ptr<Operation>,
     /// The generations at the terminator; `None` when it is unreachable.
     end: Option<&'a LoanGenerationState>,
     /// The parts the values the terminator hands on consume.
@@ -868,7 +946,8 @@ impl BlockReplay<'_> {
                 .chain(extra_before.iter())
                 .filter(|bit| !live_after.contains(*bit) && !term_ended.contains(*bit))
                 .collect();
-            splice.push_reversed(&mut reversed, splice.all_deaths(&dying), &Location::Unknown);
+            let deaths = splice.all_deaths(&dying, Site::Op(self.terminator));
+            splice.push_reversed(&mut reversed, deaths, &Location::Unknown);
         }
         live.union(&term_ended);
         // An in-place binding's deaths, held until its producer is reached
@@ -890,7 +969,11 @@ impl BlockReplay<'_> {
                     .flat_map(ValueRef::bits)
                     .filter(|bit| !live.contains(*bit))
                     .collect();
-                splice.push_reversed(&mut reversed, splice.all_deaths(&unread), &location);
+                splice.push_reversed(
+                    &mut reversed,
+                    splice.all_deaths(&unread, Site::Op(op)),
+                    &location,
+                );
                 live = live_in.clone();
                 reversed.push(Item::Op(op));
                 continue;
@@ -911,7 +994,7 @@ impl BlockReplay<'_> {
                 .effects(&mut live, step.accesses, register_uses);
             splice.liveness.demands.keep_unbuilt(set, &mut live, op);
             if splice.checks() {
-                splice.used_later(&effects.consumed, &live_after);
+                splice.used_later(op, &effects.consumed, &live_after);
             }
             let extra_before = loan_extras(&live, generation_before, loan_roots, set);
 
@@ -950,7 +1033,7 @@ impl BlockReplay<'_> {
                 )
                 .filter(|bit| !live_after.contains(*bit) && !ended.contains(*bit))
                 .collect();
-            let mut dying = splice.all_deaths(&dying);
+            let mut dying = splice.all_deaths(&dying, Site::Op(op));
             // An owner whose last use is a scalar the op loads by value
             // dies at that load, before the op runs: the first loaded part
             // its bits hold ranks it.

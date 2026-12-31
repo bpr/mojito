@@ -1499,7 +1499,12 @@ impl Emitter<'_> {
             .iter()
             .map(|slot| PayloadErrorSlot::Var(*slot))
             .collect();
-        let op = TryOp::new(ctx, label, Vec::new(), TryErrorSlotsAttr(error_slots)).get_operation();
+        let guarded = TryOp::new(ctx, label, Vec::new(), TryErrorSlotsAttr(error_slots));
+        let guards = self.cfg.g[body.block].instrs.as_slice();
+        if matches!(guards, [HirInstr::CallNext { .. }]) {
+            guarded.mark_loop_step(ctx);
+        }
+        let op = guarded.get_operation();
         self.try_depth += 1;
         let built = (|| {
             let enclosing = self.raise_target.replace(TryTarget {

@@ -82,9 +82,6 @@ impl Checker<'_> {
             designates_place,
         );
         read.extend(read_temporary_receiver(receiver, designates_place));
-        self.unconsumed_temporaries
-            .borrow_mut()
-            .extend(read.iter().cloned());
         for span in read.into_iter().filter(occurs) {
             self.record_at(span.clone()).read_temporary_argument = true;
             self.settle_passing(&span);
@@ -290,17 +287,6 @@ impl Checker<'_> {
         }))
     }
 
-    /// Record an expression whose value nothing takes ownership of: a
-    /// temporary a callee only borrows, or a discarded statement expression.
-    /// A linear one is abandoned there ([`Self::record_linear_temporary`]).
-    pub(super) fn record_unconsumed_temporary(&self, expr: &Expr) {
-        if !self.designates_place(expr) && !matches!(expr.kind, ExprKind::Transfer(_)) {
-            self.unconsumed_temporaries
-                .borrow_mut()
-                .insert(expr.source_span());
-        }
-    }
-
     /// Record an owned temporary a builtin reads, as a `read` parameter
     /// binds one ([`read_temporary_arguments`]): the caller destroys it once
     /// the call returns.
@@ -309,7 +295,6 @@ impl Checker<'_> {
             self.record_at(expr.source_span()).read_temporary_argument = true;
             self.settle_passing(&expr.source_span());
         }
-        self.record_unconsumed_temporary(expr);
     }
 
     /// Record the convention `site` binds its one run-time operand
@@ -334,56 +319,6 @@ impl Checker<'_> {
                 convention,
                 by_address,
             }]);
-    }
-
-    /// Record a temporary the enclosing body owns but cannot destroy — a
-    /// reference result is none: a call result or display whose type's
-    /// [`Self::destruction_verdict`] denies its implicit destruction.
-    pub(super) fn record_linear_temporary(&self, expr: &Expr, ty: AstType) {
-        if !matches!(
-            expr.kind,
-            ExprKind::Call { .. }
-                | ExprKind::MethodCall { .. }
-                | ExprKind::Invoke { .. }
-                | ExprKind::ListLit(_)
-                | ExprKind::TupleLit(_)
-        ) {
-            return;
-        }
-        // A variant's `unsafe_get[T]()` projects its payload in place, as
-        // upstream's `ref [self] T` result does.
-        if !self.is_variant_projection(expr)
-            && let Some(linear) = self.destruction_verdict(ty)
-            && self.infer_reference_value(expr).is_none()
-        {
-            self.linear_temporaries
-                .borrow_mut()
-                .insert(expr.source_span(), linear);
-        }
-    }
-
-    /// Record the verdict of the binding introduced at `span` with type
-    /// `ty`: linear, or `Deinitable` (no entry).
-    pub(super) fn record_binding_verdict(&self, span: SourceSpan, ty: AstType) {
-        let verdict = self.destruction_verdict(ty);
-        let mut deletability = self.explicit_destroy_deletability.borrow_mut();
-        match verdict {
-            Some(linear) => deletability.bindings.insert(span, linear),
-            None => deletability.bindings.remove(&span),
-        };
-    }
-
-    /// Record `verdict` for the parameter declared at `site`.
-    pub(super) fn record_declaration_verdict(
-        &self,
-        site: mojito_checked::checked::AnnotationSite,
-        verdict: Option<crate::explicit_destroy::Linear>,
-    ) {
-        let mut deletability = self.explicit_destroy_deletability.borrow_mut();
-        match verdict {
-            Some(linear) => deletability.declarations.insert(site, linear),
-            None => deletability.declarations.remove(&site),
-        };
     }
 
     /// Reject a write through a reference (`ref r = x; r = v`, or

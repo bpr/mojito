@@ -1,0 +1,2 @@
+[fused<mojito.span <1348, 1355, Absent>>["loop_end.mojo": line: 57, column: 19]] Compilation error: invalid input program.
+'l' abandoned without being explicitly destroyed: close it

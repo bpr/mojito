@@ -1209,32 +1209,6 @@ fn comprehension_binders_are_lexical_and_enforce_linear_cleanup() {
 }
 
 #[test]
-fn explicit_destroy_values_owned_at_a_raise_edge_are_abandoned() {
-    let linear = "@explicit_destroy(\"close L\")\nstruct L(Movable, Deinitable where False):\n    var v: Int\n    def __init__(out self, v: Int):\n        self.v = v\n    def close(deinit self):\n        pass\n\ndef take(var a: L, n: Int):\n    a^.close()\n\ndef boom(n: Int) raises -> Int:\n    return n\n\n";
-    // The call consumes `L(1)` only after `boom` ran, so `boom`'s raise
-    // abandons the in-flight temporary.
-    assert!(matches!(
-        err(&format!("{linear}def main() raises:\n    take(L(1), boom(1))\n")),
-        TypeError::AbandonedOnRaise { var, .. } if var == "(expression temporary)"
-    ));
-    // A `raise` inside a `try` reaches the arm, not the function's exit: the
-    // outer `l` flows through it and is closed after the statement.
-    ok(&format!(
-        "{linear}def main():\n    var l = L(1)\n    try:\n        raise Error(\"x\")\n    except e:\n        print(e)\n    l^.close()\n"
-    ));
-}
-
-#[test]
-fn explicit_destroy_deinit_parameter_is_torn_down_by_parts() {
-    let linear = "@explicit_destroy(\"use eat\")\nstruct W(Movable, Deinitable where False):\n    var v: Int\n    def __init__(out self, v: Int):\n        self.v = v\n";
-    // A `deinit` parameter's destructor is disabled, as a `deinit self`
-    // receiver's: it owes no whole-value destruction.
-    ok(&format!(
-        "{linear}    def eat(deinit self, deinit other: W):\n        pass\n\ndef main():\n    var w = W(1)\n    w^.eat(W(2))\n"
-    ));
-}
-
-#[test]
 fn collection_displays_use_parameter_and_return_context() {
     ok_std(
         "from std.collections.set import Set\n\ndef consume(values: Set[Float64]):\n    pass\n\ndef empty() -> Set[Float64]:\n    return {}\n\ndef numbers() -> Set[Float64]:\n    return {1, 2}\n\ndef main():\n    consume({})\n    consume({1, 2})\n    print(empty(), numbers())\n",
@@ -6167,18 +6141,6 @@ fn nightly_implicit_deletion_controls_linearity_independently_of_the_decorator()
         err("@explicit_destroy(\"unused diagnostic\")\n@fieldwise_init\nstruct Ordinary:\n    var id: Int\n"),
         TypeError::InvalidDecorator(message)
             if message == "@explicit_destroy is not valid on `struct` with unconditional conformance to `Deinitable`"
-    ));
-}
-
-#[test]
-fn conditional_deletability_is_retained_at_checked_binding_sites() {
-    let conditional = "@explicit_destroy(\"close Box\")\nstruct Box[T: Movable](\n    Deinitable where conforms_to(T, Deinitable)\n):\n    var value: Self.T\n    def __init__(out self, value: Self.T):\n        self.value = value\n    def close(deinit self) -> Self.T:\n        return self.value^\n\n";
-
-    // A positive `where` fact applies to both the consuming parameter and the
-    // local that receives it. The explicit-destroy pass must consume the exact
-    // checked-site facts rather than reclassifying the nominal `Box[T]` later.
-    ok(&format!(
-        "{conditional}def consume[T: Movable](var incoming: Box[T]) where conforms_to(T, Deinitable):\n    var local = incoming^\n\nstruct Owner[T: Movable]:\n    def consume(self, var incoming: Box[Self.T]) where conforms_to(Self.T, Deinitable):\n        var local = incoming^\n"
     ));
 }
 

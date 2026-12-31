@@ -237,7 +237,6 @@ pub enum InterfaceTable {
     DefResults,
     CollectorNames,
     DeclaredStructs,
-    ExplicitDestroy,
     Bindings,
     /// The module scope's compile-time facts, each under its binding's
     /// name: a bound dtype, a lifted constant's application, and a kept
@@ -263,7 +262,6 @@ impl InterfaceTable {
         Self::DefResults,
         Self::CollectorNames,
         Self::DeclaredStructs,
-        Self::ExplicitDestroy,
         Self::Bindings,
         Self::ComptimeDtypes,
         Self::ComptimeParameters,

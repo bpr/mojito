@@ -759,9 +759,6 @@ impl Checker<'_> {
         }
         self.clear_flag(&value_source, |facts| &mut facts.read_temporary_argument);
         self.settle_passing(&value_source);
-        self.unconsumed_temporaries
-            .borrow_mut()
-            .remove(&value_source);
         for argument in &mut setter.boundary.arguments {
             if argument.value_source == value_source {
                 argument.value_source.clone_from(site);

@@ -218,14 +218,6 @@ fn check_to_handoff(
         let _export = timing::span("export_interfaces");
         context.interfaces = Some(checker.export_interfaces(&expanded));
     }
-    // Context managers and sequence destructuring are desugared by the
-    // checker; the explicit-destroy walk sees only the ordinary statements
-    // it checked, as the seal splices them into the checked tables.
-    desugar::splice_desugars(&mut expanded, &checker.statement_desugars.borrow());
-    {
-        let _finish = timing::span("explicit_destroy");
-        run_explicit_destroy(&checker, &expanded)?;
-    }
     let _carry = timing::span("carry");
     Ok(checker.into_handoff())
 }
@@ -238,7 +230,6 @@ mod function_symbol;
 mod handoff;
 mod member_object_memo;
 mod mlir_spelling;
-pub(crate) use declaration_table::DeclarationTable;
 pub(crate) use emit::Emitter;
 mod interface;
 mod method_table;
@@ -412,7 +403,7 @@ pub struct Checker<'c> {
     conformances: mojito_checked::checked::ConformanceFacts,
     /// The obligation of each own struct whose self-type is not
     /// `Deinitable`, stated with its conformances.
-    explicit_destroy_types: HashMap<String, mojito_dialect::declaration::ExplicitDestroyInfo>,
+    explicit_destroy_types: HashMap<String, mojito_dialect::declaration::ExplicitDestroyObligation>,
     /// Structs whose shell registered without a parameter default that
     /// applies a function (`_mlir_value: T = f()`), which selects only once
     /// every function's constraints compile; `check_program` then adds it
@@ -827,13 +818,6 @@ pub struct Checker<'c> {
     /// from one — resolves a pointer field's symbolic binder exactly as a
     /// direct construction does.
     call_result_origins: RefCell<FactMap<SourceSpan, Vec<CallResultOrigin>>>,
-    /// Per unpacked value, what [`Self::tuple_unpack_plan`] built the plan
-    /// from beside the value's type. Checker-only: a template keeps it as the
-    /// recipe of its plan.
-    /// Per comprehension, the iterable of the clause that declares each of
-    /// its generator binders, in clause order. Checker-only: a template keeps
-    /// it as the recipe of each binder's plan.
-    comprehension_iterables: RefCell<FactMap<SourceSpan, Vec<SourceSpan>>>,
     /// Per nested `def` statement, the bindings of its runtime parameters,
     /// in declaration order. Checker-only: a template keeps them as locals
     /// its statement declares.
@@ -857,10 +841,6 @@ pub struct Checker<'c> {
     /// sequence destructuring assignment, keyed by the statement), spliced
     /// into the checked tree when the check ends.
     statement_desugars: RefCell<FactMap<SourceSpan, desugar::StatementDesugar>>,
-    /// Positive site-sensitive drop facts retained for the later explicit-
-    /// destroy CFG pass. Conditional conformances are meaningful only in the
-    /// constraint environment in which a binding was checked.
-    explicit_destroy_deletability: RefCell<crate::explicit_destroy::CheckedDeletability>,
     /// Conditional expressions and tuple displays emitted under a
     /// contextual type, as upstream's storage sites emit them
     /// ([`Self::infer_in_context`]): a conditional's arms convert to it
@@ -892,17 +872,6 @@ pub struct Checker<'c> {
     /// passed to a `var` parameter). Each materializes no temporary, however
     /// often its span is re-inferred.
     consumed_parameter_reads: RefCell<FactSet<SourceSpan>>,
-    /// Expressions whose value nothing takes ownership of: a temporary bound
-    /// to a read parameter, an argument of `print`, a discarded statement
-    /// expression. A linear one is abandoned there.
-    unconsumed_temporaries: RefCell<FactSet<SourceSpan>>,
-    /// Call results typed by one of the enclosing body's own type parameters
-    /// whose bounds do not prove `Deinitable`: the caller owns each and cannot
-    /// destroy it (`explicit_destroy`'s abandoned-temporary rule).
-    linear_temporaries: RefCell<FactMap<SourceSpan, crate::explicit_destroy::Linear>>,
-    /// Iterables whose selected `__iter__` raises: the loop header is a
-    /// raise point (`explicit_destroy`'s raise edges).
-    raising_iterations: RefCell<FactSet<SourceSpan>>,
     return_ref_contracts: Vec<Option<ReturnRefContract>>,
     /// The enclosing body's value-return annotation expression, re-resolved
     /// over the
@@ -1059,25 +1028,18 @@ impl<'c> Checker<'c> {
             callable_params: RefCell::new(Vec::new()),
             generated_declaration: std::cell::Cell::new(false),
             storage_origin_demands: RefCell::new(None),
-            comprehension_iterables: RefCell::new(FactMap::default()),
             nested_def_params: RefCell::new(FactMap::default()),
             view_result_interiors: RefCell::new(FactMap::default()),
             declaration_types: RefCell::new(FactMap::default()),
             generic_parameters: RefCell::new(FactMap::default()),
             declaration_effects: RefCell::new(FactMap::default()),
             statement_desugars: RefCell::new(FactMap::default()),
-            explicit_destroy_deletability: RefCell::new(
-                crate::explicit_destroy::CheckedDeletability::default(),
-            ),
             storage_contexts: RefCell::new(FactMap::default()),
             discarded_transfers: RefCell::new(Vec::new()),
             ranking_overloads: std::cell::Cell::new(false),
             spelled_instances: RefCell::new(HashMap::new()),
             spelled_initializer_args: RefCell::new(HashMap::new()),
             consumed_parameter_reads: RefCell::new(FactSet::default()),
-            unconsumed_temporaries: RefCell::new(FactSet::default()),
-            linear_temporaries: RefCell::new(FactMap::default()),
-            raising_iterations: RefCell::new(FactSet::default()),
             return_ref_contracts: Vec::new(),
             return_annotations: Vec::new(),
             named_result_context: Vec::new(),
@@ -4024,68 +3986,6 @@ fn runtime_param_arg_expressions<'a>(
             mojito_ast::ast::ParamArg::Named { .. } => None,
         })
         .collect()
-}
-
-/// Run the explicit-destruction analysis over `program` with the facts
-/// `checker` recorded for it.
-fn run_explicit_destroy(checker: &Checker, program: &[Stmt]) -> Result<(), TypeError> {
-    let emitter = checker.emitter.borrow();
-    let deletability = checker.explicit_destroy_deletability.borrow();
-    // An installed struct's entry is the package build's.
-    let types = checker.explicit_destroy_table(checker.explicit_destroy_types.clone());
-    // A non-`Deinitable` temporary in a position that takes ownership of it
-    // is owned in flight until the operation that consumes it.
-    let unconsumed = checker.unconsumed_temporaries.borrow();
-    let owned_temporaries: HashMap<_, _> = checker
-        .linear_temporaries
-        .borrow()
-        .iter()
-        .filter(|(span, _)| !unconsumed.contains(span))
-        .map(|(span, linear)| (span.clone(), linear.clone()))
-        .collect();
-    crate::explicit_destroy::check(
-        program,
-        &emitter,
-        &deletability,
-        &types,
-        crate::explicit_destroy::SpanFacts {
-            diverging: emitter
-                .iter()
-                .filter(|(_, facts)| facts.ty.as_ref().is_some_and(|ty| checker.is_never(*ty)))
-                .map(|(span, _)| span.clone())
-                .collect(),
-            lent: emitter
-                .iter()
-                .filter(|(_, facts)| facts.borrowed_read_call_place)
-                .map(|(span, _)| span.clone())
-                .collect(),
-            owned_temporaries,
-            generators: checker
-                .comprehension_iterables
-                .borrow()
-                .values()
-                .flatten()
-                .filter_map(|span| {
-                    deletability
-                        .bindings
-                        .get(span)
-                        .map(|linear| (span.clone(), linear.clone()))
-                })
-                .collect(),
-            raise_points: emitter
-                .iter()
-                .filter(|(_, facts)| {
-                    facts.effects.as_ref().is_some_and(|e| e.raises.is_some())
-                        || facts
-                            .implicit_conversion
-                            .as_ref()
-                            .is_some_and(|conversion| conversion.raises.is_some())
-                })
-                .map(|(span, _)| span.clone())
-                .chain(checker.raising_iterations.borrow().iter().cloned())
-                .collect(),
-        },
-    )
 }
 
 /// Whether an `@implicit` constructor's `parameter` takes a `from` value in

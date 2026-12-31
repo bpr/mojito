@@ -7,7 +7,6 @@ use super::decorators::DecoratorSite;
 use super::demand::{Demand, DemandDriver};
 #[allow(clippy::wildcard_imports, reason = "page of one split module")]
 use super::*;
-use crate::explicit_destroy::Linear;
 use mojito_ast::ast::trait_entry_names;
 use mojito_ast::lang_items::LangItem;
 use mojito_checked::ast_type::AstType;
@@ -17,7 +16,7 @@ use mojito_dialect::conformance::{
     struct_trait_rule,
 };
 use mojito_dialect::declaration::{
-    DeclaredCollector, DeclaredTrait, ExplicitDestroyInfo, FunctionTypes, ReceiverPassing,
+    DeclaredCollector, DeclaredTrait, ExplicitDestroyObligation, FunctionTypes, ReceiverPassing,
     StructConformance, TraitDeclaration, TraitRequirement, Witness, WitnessTable,
 };
 use mojito_dialect::kgen::constraint::{canonical, condition_and_message, conforms};
@@ -82,6 +81,17 @@ pub(super) enum RegisterPassability {
     Possible,
     /// It does not conform.
     Excluded,
+}
+
+/// Why a value cannot be implicitly destroyed, upstream's
+/// `SpecialMemberInfo::unavailable`.
+pub(super) struct Linear {
+    /// The denying message: an archetype's first linear trait's, or the
+    /// struct's.
+    pub(super) message: String,
+    /// An archetype (a type parameter, an associated projection, an opaque
+    /// pack element): its diagnostic carries upstream's `Deinitable` note.
+    pub(super) archetype: bool,
 }
 
 /// A trait's own defaulted `comptime` requirements, each as the member a
@@ -3168,22 +3178,16 @@ impl Checker<'_> {
 
     /// What a value of the own struct `name` owes its owner where the
     /// struct's self-type is not `Deinitable`; `None` where it is.
-    fn destruction_obligation(&self, name: &str, info: &StructInfo) -> Option<ExplicitDestroyInfo> {
-        if self.is_deinitable(info.self_instance(self.ctx, name)) {
-            return None;
-        }
-        Some(ExplicitDestroyInfo {
-            message: self.linear_struct_message(name, info),
-            declared: info.explicit_destroy_message.is_some(),
-            destructors: info.explicit_destructors.clone(),
-            fields: info
-                .fields
-                .iter()
-                .filter_map(|(field, ty)| {
-                    let applied = ty.non_pointer_struct(self.ctx)?;
-                    (!self.is_deinitable(*ty)).then(|| (field.clone(), applied.symbol.clone()))
-                })
-                .collect(),
+    fn destruction_obligation(
+        &self,
+        name: &str,
+        info: &StructInfo,
+    ) -> Option<ExplicitDestroyObligation> {
+        (!self.is_deinitable(info.self_instance(self.ctx, name))).then(|| {
+            ExplicitDestroyObligation {
+                message: self.linear_struct_message(name, info),
+                declared: info.explicit_destroy_message.is_some(),
+            }
         })
     }
 
@@ -4048,33 +4052,31 @@ impl Checker<'_> {
         Some(Linear {
             message: self.linear_struct_message(name, info),
             archetype: false,
-            destroy_type: Some(name.to_string()),
         })
     }
 
     /// The message a value of the struct `name` is abandoned with: the one it
-    /// declares, else [`ExplicitDestroyInfo::default_message`].
+    /// declares, else [`ExplicitDestroyObligation::default_message`].
     fn linear_struct_message(&self, name: &str, info: &StructInfo) -> String {
         info.explicit_destroy_message.clone().unwrap_or_else(|| {
             let conditional = info.conforms.iter().any(|row| row == "Deinitable")
                 && declared_condition(self.ctx, info, "Deinitable").is_some_and(|condition| {
                     !matches!(condition.get(self.ctx), ConstraintPayload::Bool(false))
                 });
-            ExplicitDestroyInfo::default_message(name, conditional)
+            ExplicitDestroyObligation::default_message(name, conditional)
         })
     }
 
     /// [`Self::destruction_verdict`] for an archetype: linear unless its
     /// refined bound proves `Deinitable`, with the message of its first
     /// linear trait ([`Self::linear_trait_message`]).
-    pub(super) fn archetype_verdict(&self, ty: AstType) -> Option<Linear> {
+    fn archetype_verdict(&self, ty: AstType) -> Option<Linear> {
         if self.is_deinitable(ty) {
             return None;
         }
         Some(Linear {
             message: self.linear_trait_message(&self.refined_bound(ty).unwrap_or_default()),
             archetype: true,
-            destroy_type: None,
         })
     }
 

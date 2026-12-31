@@ -3,7 +3,7 @@ pub use mojito_checked::ast_type;
 pub use mojito_checked::checked;
 pub use mojito_checked::package as checked_package;
 pub use mojito_checked::unit as checked_unit;
-pub use mojito_checker::{checker, explicit_destroy};
+pub use mojito_checker::checker;
 pub use mojito_common::{error, literal, slot, timing, token};
 pub use mojito_comptime::comptime;
 pub use mojito_dialect as dialect;

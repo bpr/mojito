@@ -29,12 +29,13 @@ use pliron::context::{Context, Ptr};
 use pliron::linked_list::LinkedList;
 use pliron::op::op_cast;
 use pliron::operation::Operation;
+use pliron::result::Result as PlironResult;
 use pliron::value::Value;
 
 use mojito_common::error::OwnershipError;
 use mojito_common::token::SourceSpan;
 
-use super::destructors::{Hole, Need, Reached, Traps};
+use super::destructors::{Fault, FaultKind, Reached, Traps};
 use super::facts::{Effect, MoveFacts, OpFacts, Touch, VarId};
 use super::region_walk::{ForwardObserver, ForwardScan, walk_forward};
 use crate::destructor_rules::{entry_states, refills_maybe_moved};
@@ -50,7 +51,7 @@ use crate::place::OwnedStep;
 /// every way out against the caller's storage it leaves moved. An
 /// initializer's `out self`, `receiver`, is the caller's where the function
 /// returns, and where it raises dies field by field, whose holes
-/// [`hole_error`] reports.
+/// [`fault_error`] reports.
 pub(super) fn check_lifetimes(
     ctx: &Context,
     facts: &MoveFacts,
@@ -140,35 +141,47 @@ pub(super) fn check_module_scope_refills(
     refill.map_or(Ok(()), Err)
 }
 
-/// The error of the first in source order of `holes`, the holes the deaths of
-/// the body `facts` reads would meet. A slot's part moved out where the slot
-/// is needed later is that error alone, which upstream meets first, walking
-/// backward.
-pub(super) fn hole_error(facts: &MoveFacts, holes: Vec<Hole>) -> Option<OwnershipError> {
-    let mut first: HashMap<VarId, (Hole, SourceSpan)> = HashMap::new();
-    for hole in holes {
-        let path: Vec<Key> = hole.part.iter().map(owned_key).collect();
-        let span = partial_move_span(facts, hole.root, &path);
-        let order = |hole: &Hole, span: &SourceSpan| (hole.need, span.span);
-        match first.get(&hole.root) {
-            Some((earlier, at)) if order(earlier, at) <= order(&hole, &span) => {}
-            _ => {
-                first.insert(hole.root, (hole, span));
+/// The first in source order of the errors of `faults`, in the order the
+/// backward walk of the body `facts` reads meets them. A slot has one error, its
+/// first, as upstream diagnoses a value once. `judge` says whether the death of
+/// a value at a fault is one.
+///
+/// # Errors
+///
+/// As `judge`.
+pub(super) fn fault_error(
+    facts: &MoveFacts,
+    faults: &[Fault],
+    mut judge: impl FnMut(&Fault) -> PlironResult<Option<OwnershipError>>,
+) -> PlironResult<Option<OwnershipError>> {
+    let mut first: HashMap<VarId, OwnershipError> = HashMap::new();
+    for fault in faults {
+        if first.contains_key(&fault.root) {
+            continue;
+        }
+        let name = &facts.names[fault.root as usize];
+        let missing = |part: &[OwnedStep]| {
+            let path: Vec<Key> = part.iter().map(owned_key).collect();
+            let span = partial_move_span(facts, fault.root, &path);
+            (place_display(name, &path), span)
+        };
+        let error = match &fault.kind {
+            FaultKind::LaterUse(part) => {
+                let (field, span) = missing(part);
+                let var = name.clone();
+                Some(OwnershipError::ConsumedFieldUsedLater { field, var, span })
             }
+            FaultKind::Hole(part) => {
+                let (field, span) = missing(part);
+                Some(OwnershipError::FieldDestroyedOutOfTheMiddle { field, span })
+            }
+            FaultKind::Death(_) => judge(fault)?,
+        };
+        if let Some(error) = error {
+            first.insert(fault.root, error);
         }
     }
-    let (hole, span) = first.into_values().min_by_key(|(_, span)| span.span)?;
-    let path: Vec<Key> = hole.part.iter().map(owned_key).collect();
-    let name = &facts.names[hole.root as usize];
-    let field = place_display(name, &path);
-    Some(match hole.need {
-        Need::LaterUse => OwnershipError::ConsumedFieldUsedLater {
-            field,
-            var: name.clone(),
-            span,
-        },
-        Need::Destruction => OwnershipError::FieldDestroyedOutOfTheMiddle { field, span },
-    })
+    Ok(first.into_values().min_by_key(OwnershipError::span))
 }
 
 /// The slots holding a whole value at the call that never returns ending each
@@ -600,13 +613,13 @@ fn owned_key(step: &OwnedStep) -> Key {
     }
 }
 
-/// The source span of the transfer that moved `path` out of `var`: the blamed
-/// hole's own `^`, the first in source order.
+/// The source span of the transfer that moved `path`, or what holds it, out of
+/// `var`: the blamed hole's own `^`, the first in source order.
 fn partial_move_span(facts: &MoveFacts, var: VarId, path: &[Key]) -> SourceSpan {
     facts
         .consumers
         .iter()
-        .find(|(root, moved, _)| *root == var && moved == path)
+        .find(|(root, moved, _)| *root == var && path.starts_with(moved))
         .map_or_else(
             || SourceSpan::new(None, (0, 0)),
             |(_, _, span)| span.clone(),

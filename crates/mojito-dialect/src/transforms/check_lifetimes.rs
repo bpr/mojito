@@ -41,6 +41,7 @@ use pliron::result::Result;
 use pliron::value::Value;
 
 use crate::call_contract::CalleeSignature;
+use crate::export::ordered_ops;
 use crate::fold::FoldAdaptor;
 use crate::kgen::ops::{GeneratorOp, Signature as GeneratorSignature};
 use crate::kgen::param::ParamKey;
@@ -163,7 +164,7 @@ impl LifetimeCheck {
         if judged
             && symbol != MODULE_INITIALIZER
             && body.may_leave_a_hole()
-            && let Some(error) = Self::check_holes(ctx, function, &reader, &body)?
+            && let Some(error) = self.check_holes(ctx, function, &reader, &body)?
         {
             return Ok(Err(error));
         }
@@ -441,9 +442,12 @@ impl LifetimeCheck {
         Ok(loans::check_loans(ctx, &facts))
     }
 
-    /// The first hole a move of a part leaves where the body `moves` reads
-    /// needs or destroys the rest of the value ([`destructors::holes`]).
+    /// The first error of a value a move of a part leaves a hole in, where the
+    /// body `moves` reads needs or destroys the rest of it
+    /// ([`destructors::faults`]): the hole, or that the value must be explicitly
+    /// destroyed where it dies ([`abandoned`]).
     fn check_holes(
+        &self,
         ctx: &Context,
         function: Ptr<Operation>,
         reader: &facts::Reader<'_>,
@@ -461,8 +465,11 @@ impl LifetimeCheck {
             Ok(exits) => exits,
             Err(error) => return Ok(Some(error)),
         };
-        let holes = destructors::holes(ctx, function, &body, &values, &facts, exits)?;
-        Ok(moves::hole_error(moves, holes))
+        let faults = destructors::faults(ctx, function, &body, &values, &facts, exits)?;
+        let ops = ordered_ops(ctx, function);
+        let info = self.types.type_decl_info();
+        let mut deaths = abandoned::Deaths::new(ctx, function, info, &slots, &ops);
+        moves::fault_error(moves, &faults, |fault| deaths.judge_fault(fault))
     }
 
     /// The whole check of the generator `function`:

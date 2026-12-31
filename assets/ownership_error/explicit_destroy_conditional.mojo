@@ -1,4 +1,4 @@
-# expect: was conditionally destroyed
+# expect: 'resource' abandoned without being explicitly destroyed: close the resource
 # The condition is decided at run time: a constant `if True:` is folded by the
 # pinned Mojo, which then sees an unconditional destroy and accepts.
 @explicit_destroy("close the resource")

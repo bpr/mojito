@@ -76,9 +76,6 @@ fn written(ctx: &Context) -> DeclaredStruct {
         explicit_destroy: Some(ExplicitDestroyObligation {
             message: "close it".to_string(),
             declared: true,
-            fields: strings(&[("inner", "T"), ("other", "U")])
-                .into_iter()
-                .collect(),
         }),
         register_passable: true,
         transparent_wrapper: true,

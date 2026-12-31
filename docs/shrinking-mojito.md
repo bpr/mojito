@@ -109,11 +109,10 @@ Horizon 3 (Long-Range — `docs/road-ahead.md` post-bytecode block)
 Per [road-ahead.md](road-ahead.md), the tracks runnable before a Pliron release
 carries bytecode are:
 
-1. **`waist-w8`** *(in progress)* — Bodies are final when checking ends:
-   - Deletes `crates/mojito-checker/src/explicit_destroy.rs` (**1.6k lines**,
-     folded into `check-lifetimes`) and spliced-syntax retention. The passes
-     that completed facts after the check (R3591, R3592), multi-round checking,
-     and the body-inferred callee loan/effect replay (R3589, R3590) are gone.
+1. **`waist-w8`** *(landed but for R3844)* — Bodies are final when checking ends:
+   - `crates/mojito-checker/src/explicit_destroy.rs` (**1.6k lines**), the
+     passes that completed facts after the check, multi-round checking, and the
+     body-inferred callee loan/effect replay are gone.
 2. **`waist-w7d`** — Compile-time constants become attribute classes:
    - Structurally cleaner, but expect it to be **roughly line-neutral or
      slightly additive** (+1k–3k lines) until `pliron-build` generates attribute

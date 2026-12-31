@@ -19,7 +19,7 @@ builtin.module @main
             hlcf.unreachable () [] []: <() -> ()>
         }
     };
-    lit.struct_decl () [] [builtin_sym_name: builtin.identifier Cell, mojito_symbol: builtin.string "Cell", params: builtin.type kgen.generator <[], kgen.none , <[] {}>, []>, canonicalTrait: builtin.type lit.trait <"Viewed">, convention: lit.type_convention <MemoryOnly>, mojito_struct_decl: mojito.struct_decl <"d2", [[Bool(true)]], [], [], false, [], [], [], []>]: <() -> ()>
+    lit.struct_decl () [] [builtin_sym_name: builtin.identifier Cell, mojito_symbol: builtin.string "Cell", params: builtin.type kgen.generator <[], kgen.none , <[] {}>, []>, canonicalTrait: builtin.type lit.trait <"Viewed">, convention: lit.type_convention <MemoryOnly>, mojito_struct_decl: mojito.struct_decl <"d2", [[Bool(true)]], [], [], false, [], [], []>]: <() -> ()>
     {
       ^block6v1():
         lit.struct_field () [] [name: builtin.string "v", type: builtin.type lit.struct <"SIMD" [Val(mojito.param <lit.struct <"DType" []> | Constant(Struct<"DType" ["_mlir_value": Dtype(int)]>)>), Val(mojito.param <lit.struct <"SIMDLength" []> | Constant(Struct<"SIMDLength" ["_mlir_value": Index(1)]>)>)]>]: <() -> ()>;
@@ -64,7 +64,7 @@ builtin.module @main
             kgen.witness () [] [mojito_symbol: builtin.string "__trait_dispatch.view$ov$", value: builtin.string "Cell.view"]: <() -> ()>
         }
     };
-    lit.struct_decl () [] [builtin_sym_name: builtin.identifier M, mojito_symbol: builtin.string "M", params: builtin.type kgen.generator <[], kgen.none , <[] {}>, []>, canonicalTrait: builtin.type lit.trait <"Scaled">, convention: lit.type_convention <MemoryOnly>, mojito_struct_decl: mojito.struct_decl <"d2", [[Bool(true)]], [], [], false, [], [], [], []>]: <() -> ()>
+    lit.struct_decl () [] [builtin_sym_name: builtin.identifier M, mojito_symbol: builtin.string "M", params: builtin.type kgen.generator <[], kgen.none , <[] {}>, []>, canonicalTrait: builtin.type lit.trait <"Scaled">, convention: lit.type_convention <MemoryOnly>, mojito_struct_decl: mojito.struct_decl <"d2", [[Bool(true)]], [], [], false, [], [], []>]: <() -> ()>
     {
       ^block15v1():
         lit.struct_field () [] [name: builtin.string "v", type: builtin.type lit.struct <"SIMD" [Val(mojito.param <lit.struct <"DType" []> | Constant(Struct<"DType" ["_mlir_value": Dtype(int)]>)>), Val(mojito.param <lit.struct <"SIMDLength" []> | Constant(Struct<"SIMDLength" ["_mlir_value": Index(1)]>)>)]>]: <() -> ()>;

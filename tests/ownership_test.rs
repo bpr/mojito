@@ -997,7 +997,7 @@ fn a_conditional_destructor_is_proven_by_the_enclosing_clauses() {
     let conditional = "@explicit_destroy(\"close Box\")\nstruct Box[T: Movable](\n    Movable, Deinitable where conforms_to(T, Deinitable)\n):\n    var value: Self.T\n    def __init__(out self, var value: Self.T):\n        self.value = value^\n\n";
     assert!(
         own_linked(&format!(
-            "{conditional}def consume[T: Movable](var incoming: Box[T]) where conforms_to(T, Deinitable):\n    var local = incoming^\n\ndef main():\n    pass\n"
+            "{conditional}def consume[T: Movable](var incoming: Box[T]) where conforms_to(T, Deinitable):\n    var local = incoming^\n\nstruct Owner[T: Movable]:\n    def consume(self, var incoming: Box[Self.T]) where conforms_to(Self.T, Deinitable):\n        var local = incoming^\n\ndef main():\n    pass\n"
         ))
         .is_ok()
     );
@@ -1005,6 +1005,41 @@ fn a_conditional_destructor_is_proven_by_the_enclosing_clauses() {
         "{conditional}def abandon[T: Movable](var incoming: Box[T]):\n    var local = incoming^\n\ndef main():\n    pass\n"
     ));
     assert_eq!((var.as_str(), message.as_str()), ("local", "close Box"));
+}
+
+#[test]
+fn a_value_a_raise_leaves_behind_is_abandoned_at_the_call() {
+    let linear = "@explicit_destroy(\"close L\")\nstruct L(Movable, Deinitable where False):\n    var v: Int\n    def __init__(out self, v: Int):\n        self.v = v\n    def close(deinit self):\n        pass\n\ndef take(var a: L, n: Int):\n    a^.close()\n\ndef boom(n: Int) raises -> Int:\n    return n\n\n";
+    // The call consumes `L(1)` only after `boom` ran, so `boom`'s error
+    // abandons the temporary.
+    let source = format!("{linear}def main() raises:\n    take(L(1), boom(1))\n");
+    let Err(error) = own_linked(&source) else {
+        panic!("expected an abandoned value");
+    };
+    assert!(
+        matches!(&error, OwnershipError::Abandoned { var, thrown: true, .. } if var == "(expression temporary)"),
+        "{error:?}"
+    );
+    let (start, _) = error.span();
+    assert!(source[start..].starts_with("boom(1)"), "{start}");
+    // An error a handler in the function catches leaves behind nothing a
+    // later statement consumes.
+    assert!(
+        own_linked(&format!(
+            "{linear}def main():\n    var l = L(1)\n    try:\n        raise Error(\"x\")\n    except e:\n        print(e)\n    l^.close()\n"
+        ))
+        .is_ok()
+    );
+}
+
+#[test]
+fn a_loop_ending_is_no_error_that_abandons_a_value() {
+    let source = "@explicit_destroy(\"close L\")\nstruct L(Movable, Deinitable where False):\n    def __init__(out self):\n        pass\n    def close(deinit self):\n        pass\n\ndef main():\n    var l = L()\n    for _ in range(3):\n        print(1)\n";
+    let error = own_linked(source).expect_err("expected an abandoned value");
+    assert!(
+        matches!(&error, OwnershipError::Abandoned { thrown: false, .. }),
+        "{error:?}"
+    );
 }
 
 #[test]

@@ -1,7 +1,7 @@
 builtin.module @main 
 {
   ^block1v1():
-    lit.struct_decl () [] [builtin_sym_name: builtin.identifier Arr, mojito_symbol: builtin.string "Arr", params: builtin.type kgen.generator <[kgen.simd <Known(1), Known(int)>], kgen.none , <[<"n", PosOrKw, NotVararg, Absent>] {}>, [Value<"Arr", 0>]>, canonicalTrait: builtin.type lit.trait <>, convention: lit.type_convention <MemoryOnly>, mojito_struct_decl: mojito.struct_decl <"erased_layout", [], [], [], false, [], [], [], []>]: <() -> ()>
+    lit.struct_decl () [] [builtin_sym_name: builtin.identifier Arr, mojito_symbol: builtin.string "Arr", params: builtin.type kgen.generator <[kgen.simd <Known(1), Known(int)>], kgen.none , <[<"n", PosOrKw, NotVararg, Absent>] {}>, [Value<"Arr", 0>]>, canonicalTrait: builtin.type lit.trait <>, convention: lit.type_convention <MemoryOnly>, mojito_struct_decl: mojito.struct_decl <"erased_layout", [], [], [], false, [], [], []>]: <() -> ()>
     {
       ^block2v1():
         lit.struct_field () [] [name: builtin.string "v", type: builtin.type pop.array <Expr(kgen.cast_to_builtin <kgen.param_decl_ref <"Arr", 0, "n"> : kgen.simd <Known(1), Known(int)>> : mojito.index ), kgen.simd <Known(1), Known(int)>>]: <() -> ()>

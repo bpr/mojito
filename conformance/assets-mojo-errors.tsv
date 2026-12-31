@@ -33,7 +33,7 @@
 #
 # Lifting a mask moves a row to another family rather than closing it: the pin
 # reports one complaint at a time.
-# swept-count	1663
+# swept-count	1665
 assets/type_error/address_space_unknown_leading_dot.mojo	compile-reject	agree	error: function instantiation failed
 assets/type_error/address_space_unknown_name.mojo	compile-reject	agree	error: function instantiation failed
 assets/type_error/array_literal_constructor_length_mismatch.mojo	compile-reject	agree	error: no matching function in initialization
@@ -283,8 +283,18 @@ assets/ownership_error/element_call_after_container_move.mojo	compile-reject	agr
 assets/ownership_error/element_field_pointer_stale_after_append.mojo	compile-reject	agree	error: use of invalidated interior reference 'rows["element"]'
 assets/ownership_error/element_field_view_stale_after_store.mojo	compile-reject	agree	error: use of invalidated interior reference 'rows["element"].name["bytes"]'
 assets/ownership_error/element_reference_under_projected_binder_stale.mojo	compile-reject	agree	error: use of invalidated interior reference 'l["element"]'
+assets/ownership_error/explicit_destroy_conditional.mojo	compile-reject	agree	error: 'resource' abandoned without being explicitly destroyed: close the resource
+assets/ownership_error/explicit_destroy_consumed_after_raise_in_try.mojo	compile-reject	agree	error: 'l' abandoned without being explicitly destroyed: L must be closed
 assets/ownership_error/explicit_destroy_discard.mojo	compile-reject	agree	error: 'tx' abandoned without being explicitly destroyed: call commit or rollback
+assets/ownership_error/explicit_destroy_double.mojo	compile-reject	agree	error: use of uninitialized value 'resource'
+assets/ownership_error/explicit_destroy_local_abandoned_on_raise.mojo	compile-reject	agree	error: 'l' abandoned without being explicitly destroyed: L must be closed
 assets/ownership_error/explicit_destroy_not_yet_executable.mojo	compile-reject	agree	error: 'resource' abandoned without being explicitly destroyed: close the resource
+assets/ownership_error/explicit_destroy_part_left_on_raise.mojo	compile-reject	agree	error: 'pair' abandoned without being explicitly destroyed: finish the pair
+assets/ownership_error/explicit_destroy_partial_move.mojo	compile-reject	agree	error: use of uninitialized value 'resource.name'
+assets/ownership_error/explicit_destroy_raising.mojo	compile-reject	agree	error: use of uninitialized value 'transaction'
+assets/ownership_error/explicit_destroy_temporary_abandoned_on_raise.mojo	compile-reject	agree	error: '(expression temporary)' abandoned without being explicitly destroyed: L must be closed
+assets/ownership_error/explicit_destroy_transfer_abandoned_on_raise.mojo	compile-reject	agree	error: 'l' abandoned without being explicitly destroyed: L must be closed
+assets/ownership_error/file_descriptor_abandoned.mojo	compile-reject	agree	error: 'copy' abandoned without being explicitly destroyed: close it with `fd^.close()`, since closing can fail
 assets/ownership_error/file_read_closed_handle.mojo	compile-reject	agree	error: use of uninitialized value 'f'
 assets/ownership_error/for_target_source_moved.mojo	compile-reject	agree	error: use of uninitialized value 'pairs'
 assets/ownership_error/generic_abandoned_temporary.mojo	compile-reject	agree	error: '(expression temporary)' abandoned without being explicitly destroyed: unhandled explicitly destroyed type 'Writable'
@@ -299,6 +309,7 @@ assets/ownership_error/interior_tag_ref_call_result_names_result.mojo	compile-re
 assets/ownership_error/interior_view_consume_after_mutation.mojo	compile-reject	agree	error: no matching function in initialization
 assets/ownership_error/interior_view_destroy_after_mutation.mojo	compile-reject	agree	error: no matching function in initialization
 assets/ownership_error/linear_bound_message_sorts_by_module.mojo	compile-reject	agree	error: 'x' abandoned without being explicitly destroyed: unhandled explicitly destroyed type 'Comparable'
+assets/ownership_error/linear_parameter_abandoned_on_raise.mojo	compile-reject	agree	error: 't' abandoned without being explicitly destroyed: unhandled explicitly destroyed type 'AnyType'
 assets/ownership_error/list_dunder_iter_stale_after_reassign.mojo	compile-reject	agree	error: use of invalidated interior reference 'l["element"]'
 assets/ownership_error/list_element_view_stale_after_append.mojo	compile-reject	agree	error: use of invalidated interior reference 'ys["element"]'
 assets/ownership_error/list_element_view_stale_after_break_from_try.mojo	compile-reject	agree	error: use of invalidated interior reference 'ys["element"]'
@@ -327,6 +338,7 @@ assets/ownership_error/owned_pointer_linear_pointee_must_be_consumed.mojo	compil
 assets/ownership_error/owned_pointer_ptr_stale_after_reassign.mojo	compile-reject	agree	error: use of invalidated interior reference 'o["value"]'
 assets/ownership_error/pack_struct_use_after_move.mojo	compile-reject	agree	error: use of uninitialized value 'p'
 assets/ownership_error/parameterized_method_view_owner_moved.mojo	compile-reject	agree	error: use of uninitialized value 'b'
+assets/ownership_error/partial_destructor_calls_leave_a_hole.mojo	compile-reject	agree	error: field 'pair.first.name' destroyed out of the middle of a value, preventing the overall value from being destroyed
 assets/ownership_error/partial_move_before_abort.mojo	compile-reject	agree	error: value 'pair.first' cannot be consumed, because 'pair' is used later
 assets/ownership_error/partial_move_before_infinite_loop.mojo	compile-reject	agree	error: value 'pair.first' cannot be consumed, because 'pair' is used later
 assets/ownership_error/partial_move_before_nested_infinite_loop.mojo	compile-reject	agree	error: value 'pair.first' cannot be consumed, because 'pair' is used later
@@ -798,20 +810,11 @@ assets/type_error/entry_redeclares_imported_name.mojo	compile-reject	agree	error
 assets/type_error/equatable_no_ordering.mojo	compile-reject	agree	error: 'T' does not implement the '__lt__' method
 assets/type_error/erased_origin_parameter.mojo	compile-reject	agree	error: 'List' parameter 'T' has 'AnyType' type, but value has type 'AnyStruct[RefBox[_]]'
 assets/type_error/except_unreachable_handler_reads_binding.mojo	compile-reject	agree	error: use of uninitialized value 'e'
-assets/type_error/explicit_destroy_conditional.mojo	compile-reject	agree	error: 'resource' abandoned without being explicitly destroyed: close the resource
-assets/type_error/explicit_destroy_consumed_after_raise_in_try.mojo	compile-reject	agree	error: 'l' abandoned without being explicitly destroyed: L must be closed
-assets/type_error/explicit_destroy_double.mojo	compile-reject	agree	error: use of uninitialized value 'resource'
-assets/type_error/explicit_destroy_local_abandoned_on_raise.mojo	compile-reject	agree	error: 'l' abandoned without being explicitly destroyed: L must be closed
-assets/type_error/explicit_destroy_partial_move.mojo	compile-reject	agree	error: use of uninitialized value 'resource.name'
-assets/type_error/explicit_destroy_raising.mojo	compile-reject	agree	error: use of uninitialized value 'transaction'
-assets/type_error/explicit_destroy_temporary_abandoned_on_raise.mojo	compile-reject	agree	error: '(expression temporary)' abandoned without being explicitly destroyed: L must be closed
-assets/type_error/explicit_destroy_transfer_abandoned_on_raise.mojo	compile-reject	agree	error: 'l' abandoned without being explicitly destroyed: L must be closed
 assets/type_error/explicit_destroy_unconditional_deinitable.mojo	compile-reject	agree	error: @explicit_destroy is not valid on `struct` with unconditional conformance to `Deinitable`
 assets/type_error/external_call_string_argument.mojo	compile-reject	agree	error: function instantiation failed
 assets/type_error/external_call_unknown_callee.mojo	runs	subset	the pin runs it; Mojito rejects: a callee outside its libc allowlist
 assets/type_error/fieldwise_anytype_field.mojo	compile-reject	agree	error: field 'a' has non-'Deinitable' type 'T'
 assets/type_error/fieldwise_unknown_keyword.mojo	compile-reject	agree	error: no matching function in initialization
-assets/type_error/file_descriptor_abandoned.mojo	compile-reject	agree	error: 'copy' abandoned without being explicitly destroyed: close it with `fd^.close()`, since closing can fail
 assets/type_error/float32_from_intable.mojo	compile-reject	agree	error: function instantiation failed
 assets/type_error/float_literal_argument_to_int32.mojo	compile-reject	agree	error: function instantiation failed
 assets/type_error/float_literal_element_list_int.mojo	compile-reject	agree	error: function instantiation failed
@@ -977,7 +980,6 @@ assets/type_error/lane_gather_template_slice_bounds.mojo	compile-reject	agree	er
 assets/type_error/legacy_implicitly_deletable.mojo	compile-reject	agree	error: use of unknown declaration 'ImplicitlyDestructible'
 assets/type_error/len_sized_raising_cannot_raise.mojo	compile-reject	agree	error: cannot call function that may raise in a context that cannot raise
 assets/type_error/len_undeclared_sized_struct.mojo	compile-reject	agree	error: no matching function in call to 'len'
-assets/type_error/linear_parameter_abandoned_on_raise.mojo	compile-reject	agree	error: 't' abandoned without being explicitly destroyed: unhandled explicitly destroyed type 'AnyType'
 assets/type_error/list_anytype_append_requires_movable.mojo	compile-reject	agree	error: invalid call to 'append': violated constraint
 assets/type_error/list_display_int_float_literal_ambiguous_merge.mojo	compile-reject	agree	error: ambiguous merge: left value has type 'IntLiteral[1]' and right value has type 'FloatLiteral[2.5]', and both convert to each other
 assets/type_error/list_display_int_then_float_literal.mojo	compile-reject	agree	error: function instantiation failed

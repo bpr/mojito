@@ -1560,30 +1560,13 @@ Track: `waist-w8`.
 
 Stage W8 of `docs/pliron-backend-pivot-plan.md`. Upstream checks a body once
 and its ops are then final. Mojito checks each body once too, and no pass over
-the whole program completes a body's facts afterward (R3591, R3592). One walk
-over it is left, which reports what `@explicit_destroy` values owe.
+the whole program completes a body's facts afterward (R3591, R3592) or walks it
+at all (R3594). What is left is a report the checker makes and upstream's
+`CheckLifetimes` does.
 
 - No effect is inferred from a body: a loan is read off a type, as at the pin
   (R3589, whose findings are in the pivot plan).
 - A program whose verdict changes must change toward the pin's.
-
-- [ ] **R3594 An `@explicit_destroy` value lost on a raise, or in part, is
-  found by an AST walk**
-
-  Slice W8.7 of `docs/pliron-backend-pivot-plan.md`.
-  - The walk models raise edges, operands in flight, and `try` joins by hand
-    (R749). The pass already has those edges.
-  - A value still whole where control leaves is already the pass's to report
-    (`check_lifetimes/abandoned.rs`, R3593).
-  - The pass must add upstream's note "value was not consumed when an error is
-    thrown" to a death on a raise. A value the walk misses there is reported
-    without it.
-  - The walk says "was conditionally destroyed" of a value one branch alone
-    consumes, where the pin says it is abandoned.
-  - Done when `check-lifetimes` makes every report `explicit_destroy.rs`
-    makes.
-  - Depends on R3593 (W8.6).
-  - Model: Opus, Not Planned.
 
 - [ ] **R3844 An overwritten value that must be explicitly destroyed is
   reported by the checker**
@@ -1605,17 +1588,6 @@ over it is left, which reports what `@explicit_destroy` values owe.
   - Done when both functions are gone and the three fixtures are ownership
     errors.
   - Depends on R3593.
-  - Model: Opus, Not Planned.
-
-- [ ] **R3595 The spliced syntax is kept for the explicit-destruction walk
-  alone**
-
-  Slice W8.8 of `docs/pliron-backend-pivot-plan.md`.
-  - Delete `explicit_destroy.rs` (1,623 lines), `run_explicit_destroy`, and
-    `splice_desugars`, whose syntax only that walk reads.
-  - Done when nothing walks the program between its last body's check and the
-    handoff.
-  - Depends on R3592 (W8.5), R3594 (W8.7).
   - Model: Opus, Not Planned.
 
 ### The Check Emits: Bodies And Statements
@@ -1674,6 +1646,11 @@ hands over tables, builds a region tree, and emits from that.
   Slice W9.4 of `docs/pliron-backend-pivot-plan.md`.
   - As R3598 (W9.3), for `try`, `except`, `else`, `finally`, and `with`.
   - Fact: `try_handling`.
+  - Probe: a `with` whose two `__exit__` methods both raise, above
+    `r^.close()`. The pin reports `r` abandoned with no note. Mojito adds "value
+    was not consumed when an error is thrown". Upstream calls both from one
+    `finally`, the error one last (`ParserStmts.cpp`). Mojito's plain
+    `__exit__` comes last.
   - Done when `mojito-hir` lowers neither.
   - Depends on R3598 (W9.3).
   - Model: Opus, Not Planned.
@@ -3237,8 +3214,8 @@ Every catch-up track closes a gap between Mojito and the pinned Mojo. Within the
     declares an `Element` upstream does not.
   - The lever: `TypeDeclInfo::destructor_for_type`
     (`crates/mojito-dialect/src/lit/type_decl_info.rs`), whose `composition`
-    asks nothing of an `Assoc`. `destruction_verdict` needs the same arm while
-    the walk reads it (R3594).
+    asks nothing of an `Assoc`. `destruction_verdict` needs the same arm until
+    the checker stops reporting overwritten values (R3844).
   - Probe: `x.first() > y.first()` in `def bigger[C: Holder](x: C, y: C)`,
     for `comptime Elem: Comparable & ImplicitlyCopyable` in `trait Holder`,
     runs in Mojito, where the pin rejects both operand temporaries

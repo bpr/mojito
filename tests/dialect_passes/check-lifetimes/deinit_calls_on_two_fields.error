@@ -1,0 +1,2 @@
+[fused<mojito.span <1356, 1362, Some(0)>>["two_parts.mojo": line: 57, column: 5]] Compilation error: invalid input program.
+field 'pair.a' destroyed out of the middle of a value, preventing the overall value from being destroyed

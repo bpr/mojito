@@ -104,6 +104,14 @@ pliron::dict_key!(
     "mojito_try_error_slots"
 );
 
+pliron::dict_key!(
+    /// The key of the unit a `lit.try` around a `for` loop's `__next__` carries:
+    /// a raise into it is the end of the iteration, not an error, as upstream's
+    /// `lit.loop.break.else` there says.
+    ATTR_KEY_MOJITO_LOOP_STEP,
+    "mojito_loop_step"
+);
+
 /// `mojito.infer`: the type of a slot an argument has yet to decide.
 ///
 /// It is also the type of a constant whose value does not carry its own (a frozen pointer, a stored reference, a function
@@ -365,9 +373,9 @@ impl FnDeclAttr {
 ///   constraint per symbol.
 /// - `members`: the member table, where upstream nests the member
 ///   functions in the declaration.
-/// - `explicit_destructors`, `explicit_destroy_declared`, and
-///   `explicit_destroy_fields`: the explicit-destroy facts beyond
-///   `linearTypeErrorMsg`, each map sorted by key.
+/// - `explicit_destructors`, sorted by name, and
+///   `explicit_destroy_declared`: the explicit-destroy facts beyond
+///   `linearTypeErrorMsg`.
 /// - `provided_defaults`: the inherited defaults an own member provides,
 ///   the stubs upstream declares and drops.
 /// - `parameterized_associated_types` and
@@ -375,7 +383,7 @@ impl FnDeclAttr {
 ///   parameters of their own, which no `lit.alias_decl` holds.
 #[pliron_attr(
     name = "mojito.struct_decl",
-    format = "`<` $module `, [` vec($declared, CharSpace(`,`)) `], [` vec($members, CharSpace(`,`)) `], [` vec($explicit_destructors, CharSpace(`,`)) `], ` $explicit_destroy_declared `, [` vec($explicit_destroy_fields, CharSpace(`,`)) `], [` vec($provided_defaults, CharSpace(`,`)) `], [` vec($parameterized_associated_types, CharSpace(`,`)) `], [` vec($parameterized_associated_values, CharSpace(`,`)) `]>`",
+    format = "`<` $module `, [` vec($declared, CharSpace(`,`)) `], [` vec($members, CharSpace(`,`)) `], [` vec($explicit_destructors, CharSpace(`,`)) `], ` $explicit_destroy_declared `, [` vec($provided_defaults, CharSpace(`,`)) `], [` vec($parameterized_associated_types, CharSpace(`,`)) `], [` vec($parameterized_associated_values, CharSpace(`,`)) `]>`",
     verifier = "succ"
 )]
 #[derive(
@@ -387,7 +395,6 @@ pub struct StructDeclAttr {
     pub members: Vec<PayloadMember>,
     pub explicit_destructors: Vec<PayloadDestructor>,
     pub explicit_destroy_declared: bool,
-    pub explicit_destroy_fields: Vec<PayloadObligatedField>,
     pub provided_defaults: Vec<PayloadProvidedDefault>,
     pub parameterized_associated_types: Vec<PayloadAssociatedType>,
     pub parameterized_associated_values: Vec<PayloadAssociatedValue>,
@@ -457,15 +464,6 @@ pub struct PayloadMember {
 pub struct PayloadDestructor {
     pub name: String,
     pub raises: bool,
-}
-
-/// A field whose type carries its own explicit-destroy obligation, and
-/// that type's struct.
-#[format("`<` $field `, ` $owner `>`")]
-#[derive(Hash, PartialEq, Eq, Debug, Clone, CloneIntoContext, StableHash)]
-pub struct PayloadObligatedField {
-    pub field: String,
-    pub owner: String,
 }
 
 /// An inherited default an own member provides: its method name and

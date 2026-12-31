@@ -545,7 +545,7 @@ import (every compilation that links the bundled library):
   which its signature alone determines, is its own record under no module
   (`package::SYNTHESIZED_MODULE`), found by name and reached by no link — and
   strips from each struct row its parameters, fields, destructors, and
-  explicit-destruction obligation (the row keeps its fieldwise bit, the check's
+  explicit-destroy message (the row keeps its fieldwise bit, the check's
   own until R218 makes the synthesized initializer an overload, since no
   lowered fact restates it), from each method its signature apart from what the
   emitter does not carry, and from a `def`'s type the same, after comparing
@@ -597,7 +597,7 @@ import (every compilation that links the bundled library):
   upstream's importer takes a package declaration `loadedFromBytecode`: its
   rows of the checker's tables, by linked name — a struct's or trait's checked
   signature (`StructInfo`, `TraitInfo`, a method's parametric origin writes
-  included) and a struct's explicit-destruction obligation, an alias or module
+  included), an alias or module
   constant, its module-scope binding's type and callable origin facts, and the
   applicable functions and declared results a compile-time call reads. A table
   key belongs to the declaration it names, an overload's signature-qualified
@@ -688,7 +688,7 @@ import (every compilation that links the bundled library):
   read a package declaration resolved, never its syntax. The check is given the
   program's own statements alone: it attaches the declaration records of the
   modules the link reached to its `Checker` (`Checker::attach_interfaces`),
-  copying nothing in, then scans and checks the own statements over them. The checked arena, explicit destruction, and lowering therefore see
+  copying nothing in, then scans and checks the own statements over them. The checked arena and lowering therefore see
   the program's own statements alone.
 - **Declaration** (`mojito_emit::declare_program`, `declare.rs`) declares the
   program's structs and frames before any body, as upstream's emitter declares
@@ -2095,16 +2095,11 @@ so a type error in an untaken arm rejects as upstream rejects it, a guard such
 as `T == Int` narrows nothing, and an unused template still checks. A `rebind`
 is a call of one of the library's two overloads (`std/builtin/rebind.mojo`),
 whose `DestType` the call binds whatever the operand's type, exactly as
-upstream does; the equality is asserted per instance by the elaborator. The
-explicit-destruction analysis runs over the whole program once
-(`explicit_destroy::check`): an arm whose condition names one of the body's
-parameters may assume nothing about the instantiation, so such arms join as
-`if` branches do: a value one arm alone destroys is abandoned, or uninitialized
-if used afterwards, even when every instantiation selects that arm, as upstream
-(`explicit_destroy::check_comptime_if`,
-`assets/ownership_error/comptime_if_arm_conditional_destroy.mojo`). A condition
-naming no parameter folds to one arm, and its arms join as alternatives. A
-`comptime for` body must leave every outer obligation as it found it. There is
+upstream does; the equality is asserted per instance by the elaborator.
+`check-lifetimes` joins the arms of a `comptime if` as it does an `if`'s: a value
+one arm alone destroys is abandoned, or uninitialized if used afterwards, even when
+every instantiation selects that arm, as upstream
+(`assets/ownership_error/comptime_if_arm_conditional_destroy.mojo`). There is
 no second checker run: source validation and its tolerance for a body it could
 not type (`SymbolicBoundary`) are gone, so a body with no symbolic rule is
 rejected (R519).
@@ -3576,9 +3571,7 @@ caller keeps for the emitter. `check` returns no program and makes its own.
 whole-handoff entry phase tests and direct clients use, in a default
 `CheckContext`. The compiler driver calls `check_program_in` with the
 compilation's context (the interfaces a package build exports), which checks
-each body once, runs every rejecting check —
-reference-result reads, context-manager
-splicing, explicit destruction — and then seals its own module, as
+each body once and then seals its own module, as
 upstream's parser finishes the module it emitted: the check's
 `HandoffStores` (`Checker::into_handoff`) seals the emitted nodes,
 each holding its facts as one `NodeFacts` record, as an op holds its
@@ -3742,9 +3735,8 @@ module's roots and each default wrapper's body are the nodes the check entered
 for them (`EmittedNodes::roots`, recorded as `check_module_block` enters each
 root statement, and `EmittedNodes::wrapper_bodies`, by the wrapper's position),
 as upstream's module op holds its body ops, and the seal splices each root's
-desugar as it does every body's. `explicit_destroy` still walks the spliced
-syntax with span-keyed facts (R3594 and R3595), the one reader left of the
-syntax half of `desugar::splice_desugars`. An overload candidate — of a free call or of an
+desugar as it does every body's. Nothing walks the program between its last
+body's check and the seal. An overload candidate — of a free call or of an
 overloaded function value — is checked inside `Checker::probe`
 (`checker/probe.rs`): every store journals what a write displaces while a probe
 is open, and closing it restores those values and truncates the log (and the
@@ -7193,7 +7185,7 @@ Rules:
 - using a `MaybeMoved` variable is a conditional-move error
 - moving a field marks that field moved; the value's other parts stay usable,
   and the whole value is needed again only after the field is written back,
-  which the backward walk checks (`destructors::holes`)
+  which the backward walk checks (`destructors::faults`)
 - a whole redefinition of the variable, or the function's exit, while a field
   is moved out is an error (the value cannot be destroyed as a whole)
 - a `deinit` parameter's direct fields are independent values: each may be
@@ -7285,11 +7277,13 @@ the emitter built:
   region's or the function's entry is unlocated, the latter after the entry
   block's `lit.var_decl`s. The same walk is where upstream reports a field moved
   out of a value that a path then needs whole. `LifetimeCheck::check_function`
-  runs it for that alone (`destructors::holes`) on a body that moves a part out
+  runs it for that alone (`destructors::faults`) on a body that moves a part out
   or stores into a part of a part,
   before anything is inserted, with slots laid out along the moved parts too:
-  a part moved while it is live below (`Need::LaterUse`), or a value dying
-  without one (`Need::Destruction`, `ValueSet::hole`). A call that never returns
+  a part moved while it is live below (`FaultKind::LaterUse`), or a value dying
+  without one (`FaultKind::Hole`, `ValueSet::hole`). The deaths of such a value
+  (`FaultKind::Death`) are listed among them in the walk's order, since upstream
+  reports a value once, at the first fault it meets. A call that never returns
   keeps the values whole at it (`moves::whole_at_traps`), as upstream's
   `liveValueIdsAfterNoReturnCall` does.
 - `check_lifetimes/destructors/stores.rs` is the deaths upstream's
@@ -7401,7 +7395,10 @@ whether the dying type has a destructor
 (`check_lifetimes/abandoned.rs`, `TypeDeclInfo::destructor_for_type`). The
 context of the death proves the type's bounds (`lit::assumptions`): the
 function's `where` clauses, and the condition of each `comptime if` arm around
-it. Upstream's backward walk reports the later of two values first, so the pass
+it. A death that opens the error region of a call, when the region raises, adds
+upstream's note "value was not consumed when an error is thrown". A `for` loop's
+step ends the loop from there instead, which its `lit.try` says
+(`TryOp::is_loop_step`). Upstream's backward walk reports the later of two values first, so the pass
 asks the last death first, and reports one. A death of a part names the whole
 variable. A death in a region that is only `hlcf.unreachable` is not placed.
 At the pin a `comptime assert` narrows the type of a value made after it. No
@@ -8849,23 +8846,19 @@ refined bound proves `Deinitable`, with the message of the first trait of the
 bound's ancestor-closed composition in symbol-path order
 (`getMessageIfTraitIsLinear` over `sortAndDeduplicateTraitSymbols`); a struct
 instance is linear unless its `Deinitable` condition holds under the scope's
-assumptions, with the struct's message. `check-lifetimes` reports a value
-abandoned whole, from the deaths it places and the same verdict read off the ops
-(Stage 6, `TypeDeclInfo::destructor_for_type`). The checker records its
-verdict per parameter, binding, and temporary (`CheckedDeletability`,
-`linear_temporaries`), and the walk of the rest reads it rather than any type's
-shape or spelled name.
+assumptions, with the struct's message. `check-lifetimes` reports every abandoned
+value, from the deaths it places and the same verdict read off the ops
+(Stage 6, `TypeDeclInfo::destructor_for_type`). The checker asks for the verdict
+only where a store overwrites a value (R3844).
 The optional `@explicit_destroy("message")` decorator does not control
 linearity; it supplies the required user-facing diagnostic when an obligation
-is violated and is inert on an implicitly deletable type. A checked,
-stable-binding obligation analysis requires every initialized linear value to
-reach exactly one named `deinit self` method on every exit. It rejects a value
-left in part, one lost on a raise, and inconsistent branch or loop states. A write through
+is violated and is inert on an implicitly deletable type. Every initialized
+linear value must reach exactly one named `deinit self` method on every exit, a
+raise included. A death placed where a call's error leaves the body carries
+upstream's note "value was not consumed when an error is thrown". A write through
 a reference (`ref r = x; r = v`, `same(x) = v`) is an overwrite the checker
-rejects at the store itself, since the reference owns no obligation the
-analysis could track. The ops keep the resulting declaration metadata. The
-checked obligation ensures that an intact linear value is consumed before it
-can reach automatic `mojito.destroy`; the VM therefore does not guess concrete
+rejects at the store itself. The ops keep the resulting declaration metadata. No
+intact linear value reaches automatic `mojito.destroy`; the VM therefore does not guess concrete
 deletability from an open generic struct name. If any aggregate field has
 already moved, drop glue skips the whole-value `__deinit__` for every struct
 and recursively destroys only its initialized residual fields.
@@ -8913,19 +8906,13 @@ enclosing target.
 
 ### Explicit-Destruction Partial Moves
 
-An intact linear binding begins with one whole-value obligation. Moving a field
-decomposes that obligation into stable paths for its directly linear child
-fields. A moved linear field carries a new obligation at its destination;
-ordinary residual fields remain eligible for automatic reverse-order dropping.
-The aggregate's whole-value destructor is unavailable while any field is moved,
-but a projected linear field can use its own named destructor. Reinitializing all
-moved fields reconstructs the intact state and restores the whole destructor.
-
-Obligation paths are part of structured control-flow state. Branches and
-loop backedges must agree on both the remaining
-obligations and moved fields, preventing a partial state from being hidden by a
-join. A `deinit`-receiver call on a part preserves sibling storage, and drop elaboration
-destroys only the ordinary residual fields of an incomplete linear aggregate.
+A linear value with a field moved out follows the rules of any other value. The
+whole is needed again only once the field is written back, so its named
+destructor cannot be called before that, and a path that leaves the value in
+part has a fault: a hole where the rest would be destroyed, or an abandoned value
+where the rest has no destructor. A projected linear field can use its own named
+destructor. A `deinit`-receiver call on a part consumes that part's storage alone
+and preserves its siblings'.
 
 ### Region Drops
 

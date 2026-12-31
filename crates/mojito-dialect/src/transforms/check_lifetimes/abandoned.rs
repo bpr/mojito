@@ -6,18 +6,27 @@
 //! ([`Assumptions`]), is the error.
 
 use std::collections::HashMap;
+use std::iter;
 
+use pliron::basic_block::BasicBlock;
 use pliron::builtin::op_interfaces::OneOpdInterface;
 use pliron::context::{Context, Ptr};
+use pliron::linked_list::{ContainsLinkedList, LinkedList};
+use pliron::op::op_cast;
 use pliron::operation::Operation;
 use pliron::result::Result;
 use pliron::r#type::{TypeHandle, Typed};
 use pliron::value::Value;
 
 use super::destructor_calls::dying_place;
-use super::facts::{Slots, VarId};
+use super::destructors::{Fault, FaultKind, Site};
+use super::facts::{Slots, VarId, place_step};
 use crate::export::ordered_ops;
+use crate::hlcf::ops::IfOp;
+use crate::kgen::call::RaiseEdgeInterface;
 use crate::lit::assumptions::Assumptions;
+use crate::lit::ops::{ErrorReturnOp, TryRaiseOp};
+use crate::lit::ownership::MarkInitializedOp;
 use crate::lit::type_decl_info::{SpecialMemberInfo, TypeDeclInfo};
 use crate::location::own_span;
 use crate::mojito::lifecycle::{DestroyOp, DropRegOp};
@@ -38,17 +47,10 @@ pub(super) fn abandoned(
 ) -> Result<Option<OwnershipError>> {
     let slots = Slots::of(ctx, function)?;
     let ops = ordered_ops(ctx, function);
-    let mut body = Abandoned {
-        ctx,
-        function,
-        types,
-        slots: &slots,
-        ops: &ops,
-        makers: None,
-    };
+    let mut deaths = Deaths::new(ctx, function, types, &slots, &ops);
     for op in ops.iter().rev() {
-        if let Some(dying) = body.dying(*op)?
-            && let Some(error) = body.judge(*op, &dying)?
+        if let Some(dying) = deaths.dying(*op)?
+            && let Some(error) = deaths.judge(Site::Op(*op), thrown(ctx, *op), &dying)?
         {
             return Ok(Some(error));
         }
@@ -56,8 +58,8 @@ pub(super) fn abandoned(
     Ok(None)
 }
 
-/// One body being asked what it abandons.
-struct Abandoned<'a> {
+/// The deaths of one body, being asked which abandon a value.
+pub(super) struct Deaths<'a> {
     ctx: &'a Context,
     function: Ptr<Operation>,
     types: &'a TypeDeclInfo,
@@ -79,7 +81,48 @@ enum Holder {
     Register(Value),
 }
 
-impl Abandoned<'_> {
+impl<'a> Deaths<'a> {
+    /// The deaths of the generator `function`, whose slots are `slots` and
+    /// whose ops are `ops`, in instruction order.
+    pub(super) const fn new(
+        ctx: &'a Context,
+        function: Ptr<Operation>,
+        types: &'a TypeDeclInfo,
+        slots: &'a Slots,
+        ops: &'a [Ptr<Operation>],
+    ) -> Self {
+        Self {
+            ctx,
+            function,
+            types,
+            slots,
+            ops,
+            makers: None,
+        }
+    }
+
+    /// The error of `fault`, a death [`super::destructors::faults`] found that
+    /// is not in the body: none where it is no death.
+    ///
+    /// # Errors
+    ///
+    /// As [`abandoned`].
+    pub(super) fn judge_fault(&mut self, fault: &Fault) -> Result<Option<OwnershipError>> {
+        let FaultKind::Death(Some(ty)) = fault.kind else {
+            return Ok(None);
+        };
+        let ctx = self.ctx;
+        let thrown = match fault.site {
+            Site::Op(_) => false,
+            Site::Entry(block) => {
+                let first = block.deref(ctx).get_head();
+                first.is_some_and(|op| thrown(ctx, op))
+            }
+        };
+        let holder = Holder::Slot(fault.root);
+        self.judge(fault.site, thrown, &Dying { ty, holder })
+    }
+
     /// What the op `op` ends, when it is a death.
     fn dying(&self, op: Ptr<Operation>) -> Result<Option<Dying>> {
         let ctx = self.ctx;
@@ -99,15 +142,19 @@ impl Abandoned<'_> {
         }))
     }
 
-    /// The error of the death `op`, where nothing around it proves that what
-    /// dies has a destructor.
-    fn judge(&mut self, op: Ptr<Operation>, dying: &Dying) -> Result<Option<OwnershipError>> {
+    /// The error of a death at `site`, where nothing around it proves that what
+    /// dies has a destructor: `thrown` when a call's error left it behind.
+    fn judge(&mut self, site: Site, thrown: bool, dying: &Dying) -> Result<Option<OwnershipError>> {
         let ctx = self.ctx;
         let alone = Assumptions::default();
         if self.types.destructor_for_type(ctx, dying.ty, &alone)? == SpecialMemberInfo::Available {
             return Ok(None);
         }
-        let mut known = Assumptions::at(ctx, self.function, op)?;
+        let inside = match site {
+            Site::Op(op) => Some(op),
+            Site::Entry(block) => block.deref(ctx).get_head(),
+        };
+        let mut known = Assumptions::at(ctx, self.function, inside.unwrap_or(self.function))?;
         let made = self.maker(&dying.holder);
         if let Some(made) = made {
             known.assume_asserted(ctx, self.function, made);
@@ -121,7 +168,8 @@ impl Abandoned<'_> {
             var: self.name(&dying.holder),
             message,
             archetype,
-            span: self.span(op, made)?,
+            thrown,
+            span: self.span(site, made)?,
         }))
     }
 
@@ -163,12 +211,17 @@ impl Abandoned<'_> {
         .map_or_else(|| OwnershipError::TEMPORARY.to_string(), Clone::clone)
     }
 
-    /// Where the death `op` of the value `made` makes is reported: at its own
-    /// location, else its nearest located enclosing op's, else where the value
-    /// was made. A body locating none of them is reported at its first value.
-    fn span(&self, op: Ptr<Operation>, made: Option<Ptr<Operation>>) -> Result<SourceSpan> {
+    /// Where a death at `site` of the value `made` makes is reported: at its
+    /// op's location, else its nearest located enclosing op's, else where the
+    /// value was made. A body locating none of them is reported at its first
+    /// value.
+    fn span(&self, site: Site, made: Option<Ptr<Operation>>) -> Result<SourceSpan> {
         let ctx = self.ctx;
-        for start in [Some(op), made].into_iter().flatten() {
+        let dies = match site {
+            Site::Op(op) => Some(op),
+            Site::Entry(block) => block.deref(ctx).get_parent_op(ctx),
+        };
+        for start in [dies, made].into_iter().flatten() {
             let mut at = Some(start);
             while let Some(op) = at.filter(|op| *op != self.function) {
                 if let Some(span) = own_span(ctx, op)? {
@@ -179,4 +232,49 @@ impl Abandoned<'_> {
         }
         Ok(self.slots.register_zero.clone())
     }
+}
+
+/// Whether a death at `op` is of a value a call's error leaves behind: it is
+/// among those entering the call's error region, ahead of the mark of its error
+/// slot, and the region raises.
+///
+/// Upstream asks the same of the `lit.ownership.mark_consumed` its own error
+/// region starts with. A `for` loop's step ends the loop from there, which
+/// throws nothing.
+fn thrown(ctx: &Context, op: Ptr<Operation>) -> bool {
+    let Some(block) = op.deref(ctx).get_parent_block() else {
+        return false;
+    };
+    let raises = block.deref(ctx).get_terminator(ctx).is_some_and(|last| {
+        Operation::is_op::<ErrorReturnOp>(last, ctx)
+            || Operation::get_op::<TryRaiseOp>(last, ctx)
+                .and_then(|raise| raise.matching_try(ctx))
+                .is_some_and(|entered| !entered.is_loop_step(ctx))
+    });
+    let dies = |op: &Ptr<Operation>| {
+        Operation::is_op::<DestroyOp>(*op, ctx)
+            || Operation::is_op::<DropRegOp>(*op, ctx)
+            || place_step(ctx, *op)
+    };
+    raises
+        && on_raise_flag(ctx, block)
+        && iter::successors(Some(op), |op| op.deref(ctx).get_next())
+            .find(|op| !dies(op))
+            .is_some_and(|op| Operation::is_op::<MarkInitializedOp>(op, ctx))
+}
+
+/// Whether `block` is in an `hlcf.if` on the flag of a raising call.
+fn on_raise_flag(ctx: &Context, block: Ptr<BasicBlock>) -> bool {
+    let on_flag = |edge: Ptr<Operation>| {
+        let flag = Operation::is_op::<IfOp>(edge, ctx).then(|| edge.deref(ctx).get_operand(0))?;
+        let call = Operation::get_op_dyn(flag.defining_op()?, ctx);
+        op_cast::<dyn RaiseEdgeInterface>(call.as_ref())?
+            .raise_flag(ctx)
+            .filter(|raised| *raised == flag)
+    };
+    block
+        .deref(ctx)
+        .get_parent_op(ctx)
+        .and_then(on_flag)
+        .is_some()
 }

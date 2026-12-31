@@ -14,6 +14,7 @@
 //! after an op goes after the op itself, one placed before it before its first
 //! step.
 
+use std::cmp::Reverse;
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use std::ops::Range;
 
@@ -22,14 +23,15 @@ use pliron::context::{Context, Ptr};
 use pliron::linked_list::{ContainsLinkedList, LinkedList};
 use pliron::operation::Operation;
 use pliron::result::Result;
-use pliron::r#type::Typed;
+use pliron::r#type::{TypeHandle, Typed};
 use pliron::value::Value;
 
 use super::facts::{Body, VarId};
 use super::region_walk::{BackwardRecorder, BackwardScan, BlockLiveness, region_op, walk_backward};
 use super::register_loans::DropFacts;
-use super::register_loans::accesses::{OpAccesses, Used};
+use super::register_loans::accesses::{Handle, OpAccesses, Used};
 use super::values::DropValues;
+use crate::export::ordered_ops;
 use crate::hlcf::ops::{ReturnOp, UnreachableOp};
 use crate::kgen::types::NeverType;
 use crate::lit::ops::ErrorReturnOp;
@@ -37,6 +39,7 @@ use crate::loan_lattice::LoanGenerationState;
 use crate::mojito::{ATTR_KEY_MOJITO_BODY, BodyAttr};
 use crate::place::OwnedStep;
 use crate::register_loan_lattice::{DropLoanGeneration, RegisterUses};
+use crate::rewriter::region_blocks;
 use crate::types::isa;
 use crate::value::ErrorSlot;
 use crate::value_set::{DenseSet, ValueSet};
@@ -63,9 +66,10 @@ pub(super) fn plan(
     deaths(ctx, function, body, values, facts, exits, false).map(|(edits, _)| edits)
 }
 
-/// The holes the deaths of the generator `function` would meet, upstream's
-/// diagnostics of `DestructorInsertion`, `values` laid out along the parts the
-/// body moves out too, and `exits` as [`plan`] takes it.
+/// What upstream's `DestructorInsertion` could report of each value of the
+/// generator `function` a part is missing from somewhere, in the order its
+/// backward walk meets it, `values` laid out along the parts the body moves
+/// out too, and `exits` as [`plan`] takes it.
 ///
 /// Upstream finds them as it inserts the destructors. Here a caller may want
 /// the verdict alone, so the same walk runs over the body before any goes in,
@@ -74,15 +78,27 @@ pub(super) fn plan(
 /// # Errors
 ///
 /// As [`plan`].
-pub(super) fn holes(
+pub(super) fn faults(
     ctx: &Context,
     function: Ptr<Operation>,
     body: &Body<'_>,
     values: &DropValues,
     facts: &DropFacts,
     exits: Reached,
-) -> Result<Vec<Hole>> {
-    deaths(ctx, function, body, values, facts, exits, true).map(|(_, holes)| holes)
+) -> Result<Vec<Fault>> {
+    let (_, mut faults) = deaths(ctx, function, body, values, facts, exits, true)?;
+    let holed: HashSet<VarId> = faults
+        .iter()
+        .filter(|fault| !matches!(fault.kind, FaultKind::Death(_)))
+        .map(|fault| fault.root)
+        .collect();
+    faults.retain(|fault| holed.contains(&fault.root));
+    if !faults.is_empty() {
+        let positions: HashMap<Ptr<Operation>, usize> =
+            ordered_ops(ctx, function).into_iter().zip(1..).collect();
+        faults.sort_by_key(|fault| fault.order(ctx, &positions));
+    }
+    Ok(faults)
 }
 
 /// The slots holding a whole value at the call that never returns ending each
@@ -99,20 +115,62 @@ pub(super) struct Reached {
     pub traps: Traps,
 }
 
-/// A part of a slot missing where the rest of the value is needed.
-pub(super) struct Hole {
+/// Something wrong with a slot's value at a point of the body.
+pub(super) struct Fault {
     pub(super) root: VarId,
-    pub(super) part: Vec<OwnedStep>,
-    pub(super) need: Need,
+    pub(super) site: Site,
+    pub(super) kind: FaultKind,
 }
 
-/// What needs the value a part was moved out of.
-#[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
-pub(super) enum Need {
-    /// A path from the move that does not restore the part: `checkConsume`.
-    LaterUse,
-    /// The value's own death: `destroyValueIfNeeded`.
-    Destruction,
+impl Fault {
+    /// The sort key of the order the backward walk meets faults in: the op
+    /// later in `positions` first, its deaths before what it moves out, and an
+    /// op's regions, entered once each is walked, in their order.
+    fn order(
+        &self,
+        ctx: &Context,
+        positions: &HashMap<Ptr<Operation>, usize>,
+    ) -> (Reverse<usize>, usize) {
+        let position = |op: Option<Ptr<Operation>>| {
+            Reverse(op.and_then(|op| positions.get(&op)).copied().unwrap_or(0))
+        };
+        match self.site {
+            Site::Op(op) => {
+                let moved = matches!(self.kind, FaultKind::LaterUse(_));
+                (position(Some(op)), usize::from(moved))
+            }
+            Site::Entry(block) => {
+                let holder = block.deref(ctx).get_parent_op(ctx);
+                let region = holder.and_then(|op| {
+                    region_blocks(ctx, op)
+                        .iter()
+                        .position(|region| *region == block)
+                });
+                (position(holder), region.unwrap_or(0))
+            }
+        }
+    }
+}
+
+/// Where a value dies or loses a part.
+#[derive(Clone, Copy)]
+pub(super) enum Site {
+    /// At an op of the body.
+    Op(Ptr<Operation>),
+    /// Entering a region.
+    Entry(Ptr<BasicBlock>),
+}
+
+/// What is wrong with a value.
+pub(super) enum FaultKind {
+    /// The part an op moves out that a path from there needs and does not
+    /// restore: `checkConsume`.
+    LaterUse(Vec<OwnedStep>),
+    /// The part missing where the value dies: `destroyValueIfNeeded`.
+    Hole(Vec<OwnedStep>),
+    /// The death of the value, or of the part whose type it is, which is wrong
+    /// where that type must be explicitly destroyed: `emitDestructorCall`.
+    Death(Option<TypeHandle>),
 }
 
 /// Whether `block` ends in `hlcf.unreachable` right after an op with a
@@ -133,7 +191,7 @@ pub(super) fn ends_in_never_call(ctx: &Context, block: Ptr<BasicBlock>) -> bool 
     })
 }
 
-/// The edits [`plan`] makes, and with `checks` the [`holes`].
+/// The edits [`plan`] makes, and with `checks` the [`faults`], unordered.
 fn deaths(
     ctx: &Context,
     function: Ptr<Operation>,
@@ -145,7 +203,7 @@ fn deaths(
         traps,
     }: Reached,
     checks: bool,
-) -> Result<(splice::Edits, Vec<Hole>)> {
+) -> Result<(splice::Edits, Vec<Fault>)> {
     let slots = body.slots;
     let signature = body.reader.types.module().signature(ctx, &slots.symbol)?;
     let receiver = slots.receiver(&signature);
@@ -194,7 +252,7 @@ fn deaths(
     walk_backward(ctx, &liveness, slots.entry, &mut plan);
     let splice = splice::Splice::new(&liveness, &plan, (&signature, receiver))?;
     let edits = splice.edits();
-    Ok((edits, splice.into_holes()))
+    Ok((edits, splice.into_faults()))
 }
 
 /// What the backward walk reports for the splice.
@@ -484,7 +542,13 @@ fn effects(
 ) -> Effects {
     // A rewritten parameter's write handle is an address, not a use; the
     // write through it defines the parameter, as upstream's `checkDef`.
-    if op.write_handle {
+    // Nor is the address of a receiver its call consumes.
+    let unread = match op.handle {
+        Some(Handle::Write) => true,
+        Some(Handle::Receiver) => exact,
+        None => false,
+    };
+    if unread {
         return Effects::default();
     }
     let mut effects = Effects {
@@ -562,6 +626,13 @@ fn effects(
         .chain(uses.loaded.iter().map(|(_, part)| part))
         .filter(|part| op.rewrite != Some(part.root))
     {
+        // What the call consumes is no borrow of the rest of its value.
+        let ended = |(root, bits): &(VarId, Range<u32>)| {
+            *root == part.root && bits.start <= part.bits().start && part.bits().end <= bits.end
+        };
+        if exact && effects.consumed.iter().any(ended) {
+            continue;
+        }
         effects.marked.push(set.mark_ref(live, *part));
     }
     effects

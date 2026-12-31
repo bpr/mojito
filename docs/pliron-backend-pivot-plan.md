@@ -1358,8 +1358,8 @@ package's checked syntax.
 | W8.4 | R3591 (landed 2026-12-30) | A pass over the checked program settles how each reference result is read. Landed as the deletion of that pass and of the one that settled how each value is passed. What was found is below. | Both functions are deleted. | W8.3 |
 | W8.5 | R3592 (landed 2026-12-30) | Conformances are collected for the emitter after every body is checked. Landed with each struct's facts stated before any body, and with the lifted applications recorded as each body ends. What was found is below. | A body's facts can be read before the next body is checked. | W8.3 |
 | W8.6 | R3593 (landed 2026-12-30) | An `@explicit_destroy` value that is abandoned whole is found by an AST walk. Landed in `check-lifetimes`, which asks each death it places for a destructor. What was found is below. | `explicit_destroy.rs` no longer reports a whole value, and each fixture's diagnostic is unchanged. | W6.17 |
-| W8.7 | R3594 | An `@explicit_destroy` value lost on a raise, or in part, is found by an AST walk. | `check-lifetimes` makes every report `explicit_destroy.rs` makes. | W8.6 |
-| W8.8 | R3595 | The spliced syntax is kept for the explicit-destruction walk alone. | Nothing walks the program between its last body's check and the handoff. | W8.4, W8.5, W8.7 |
+| W8.7 | R3594 (landed 2026-12-30) | An `@explicit_destroy` value lost on a raise, or in part, is found by an AST walk. Landed in `check-lifetimes`, with upstream's note on a thrown error. What was found is below. | `check-lifetimes` makes every report `explicit_destroy.rs` makes. | W8.6 |
+| W8.8 | R3595 (landed 2026-12-30, with W8.7) | The spliced syntax is kept for the explicit-destruction walk alone. | Nothing walks the program between its last body's check and the handoff. | W8.4, W8.5, W8.7 |
 
 #### W9: the check emits
 
@@ -3320,6 +3320,29 @@ package's checked syntax.
     stored operand (R3844).
   - Checking 4,541 programs reports the same text as before, except one probe
     whose field the pin refuses too (R408).
+- What R3594 (W8.7) and R3595 (W8.8) found, on 2026-12-30:
+  - With the walk switched off, no program of 7,127 changed its verdict, and 12
+    changed their text. The pass was missing the note, and the order of its
+    reports.
+  - Upstream reports a value once, at the first fault its backward walk meets. A
+    hole, a later use, and an abandonment are therefore one list
+    (`destructors::faults`), where the pass had reported holes first.
+  - Upstream adds "value was not consumed when an error is thrown" to a death that
+    opens a call's error region, when the region raises (`emitDestructorCall`).
+    A `for` loop's step breaks from there. Here it raises to a `try` around the
+    step, which `mojito_loop_step` now marks.
+  - A call that consumes a field also counted as a use of the whole value, since it
+    borrowed its receiver to do so. It hid the first of two consumed fields.
+  - A missing part is named by the bits missing in it, and a trivial value's never
+    are (`digIntoTypeAtFieldOffset`): `p.a.s` for a field with a `String` in it,
+    `p.a` for one that starts with a value whose `__del__` runs.
+  - 233 probes were run at the pin, and seven differ. Five do for another reason,
+    and two are a `with` whose two `__exit__` methods raise (R3599).
+  - The walk was wrong four ways the pin is not: it said "conditionally destroyed"
+    or "incomplete", noted a thrown error at a `raise` statement and at a loop's
+    end, and hid a hole behind an abandonment.
+  - A struct's record of its fields that must be explicitly destroyed had no other
+    reader, and an installed struct's obligation none. Both are gone.
 - Not yet known of W6 to W10, and the entry that asks:
   - how many of the 205 `record_at` calls write to a node whose check has
     ended (W9.9).

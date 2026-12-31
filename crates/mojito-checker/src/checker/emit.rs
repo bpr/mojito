@@ -84,16 +84,6 @@ impl Emitter {
         }
     }
 
-    /// Every record: the nodes' in allocation order, then the pending.
-    pub fn iter(&self) -> impl Iterator<Item = (&SourceSpan, &NodeFacts)> {
-        self.statements
-            .iter()
-            .map(|node| (&node.at, &node.facts))
-            .chain(self.expressions.iter().map(|node| (&node.at, &node.facts)))
-            .filter_map(|(at, facts)| Some((at, facts.as_deref()?)))
-            .chain(self.pending.iter())
-    }
-
     /// Emit `statement` and every statement and expression under it,
     /// unless the check entered it before: the statement's node either way,
     /// none only when an expression holds its occurrence.
@@ -601,8 +591,18 @@ mod tests {
 
     /// Every record the check can read, pending ones included.
     fn records(emitter: &Emitter) -> HashMap<SourceSpan, bool> {
-        emitter
+        let statements = emitter
+            .statements
             .iter()
+            .map(|node| (&node.at, &node.facts));
+        let expressions = emitter
+            .expressions
+            .iter()
+            .map(|node| (&node.at, &node.facts));
+        statements
+            .chain(expressions)
+            .filter_map(|(at, facts)| Some((at, facts.as_deref()?)))
+            .chain(emitter.pending.iter())
             .map(|(at, facts)| (at.clone(), facts.truthiness_condition))
             .collect()
     }

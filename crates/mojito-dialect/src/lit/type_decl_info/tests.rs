@@ -1,7 +1,5 @@
 //! What the declarations of a module say of a type.
 
-use std::collections::HashMap;
-
 use mojito_ast::ast::{Dtype, InfixOp};
 
 use super::*;
@@ -80,7 +78,6 @@ fn message() -> ExplicitDestroyObligation {
     ExplicitDestroyObligation {
         message: "destroy it".to_string(),
         declared: true,
-        fields: HashMap::new(),
     }
 }
 
@@ -744,7 +741,7 @@ fn a_struct_s_destructor_is_its_declared_conformance_s() {
         message,
         archetype: false,
     };
-    let open = || unavailable(ExplicitDestroyInfo::default_message("Box", true));
+    let open = || unavailable(ExplicitDestroyObligation::default_message("Box", true));
     for (ty, expected) in [
         (plain, SpecialMemberInfo::Available),
         (linear, unavailable("destroy it".to_string())),

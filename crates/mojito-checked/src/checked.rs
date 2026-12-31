@@ -8,7 +8,7 @@ use mojito_ast::ast::{
 use mojito_common::literal::{FloatLiteral, IntLiteral};
 use mojito_common::owner::OwnerId;
 use mojito_common::token::{SourceSpan, Span, SyntaxId};
-use mojito_dialect::declaration::{ExplicitDestroyInfo, ResultConvention, StructConformance};
+use mojito_dialect::declaration::{ExplicitDestroyObligation, ResultConvention, StructConformance};
 pub use mojito_dialect::kgen::memory::GepIndex;
 pub use mojito_dialect::kgen::param::ParamKey;
 use mojito_dialect::kgen::param::binder::{ParamId, ParamRef};
@@ -5713,7 +5713,7 @@ impl mojito_ast::ast::DeclaredParam for SignatureParam {
 /// [`CheckedProgram::new`]'s declaration-level input.
 #[derive(Debug, Clone)]
 pub struct DeclarationTables {
-    pub explicit_destroy_types: HashMap<String, ExplicitDestroyInfo>,
+    pub explicit_destroy_types: HashMap<String, ExplicitDestroyObligation>,
     /// Each struct's named destructors (`deinit self` methods), by struct,
     /// beside whether each raises; a struct declaring none has no entry.
     pub struct_destructors: HashMap<String, HashMap<String, bool>>,
@@ -5776,7 +5776,7 @@ pub struct CheckedProgram {
     checked_types: HashMap<AnnotationSite, AstType>,
     generic_parameters: HashMap<GenericSite, AstType>,
     tables: Arc<CheckedTables>,
-    explicit_destroy_types: HashMap<String, ExplicitDestroyInfo>,
+    explicit_destroy_types: HashMap<String, ExplicitDestroyObligation>,
     struct_destructors: HashMap<String, HashMap<String, bool>>,
     provided_defaults: HashMap<String, Vec<(String, usize)>>,
     struct_modules: HashMap<String, String>,
@@ -6177,7 +6177,7 @@ impl CheckedProgram {
         self.tables.expression(id)
     }
 
-    pub const fn explicit_destroy_types(&self) -> &HashMap<String, ExplicitDestroyInfo> {
+    pub const fn explicit_destroy_types(&self) -> &HashMap<String, ExplicitDestroyObligation> {
         &self.explicit_destroy_types
     }
 

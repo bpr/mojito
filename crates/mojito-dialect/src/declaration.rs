@@ -320,19 +320,6 @@ impl StructDeclaration {
             );
         }
     }
-
-    /// The struct's explicit-destruction obligation, its destructors
-    /// joined, as the check analyzes one.
-    pub fn explicit_destroy_info(&self) -> Option<ExplicitDestroyInfo> {
-        self.explicit_destroy
-            .as_ref()
-            .map(|obligation| ExplicitDestroyInfo {
-                message: obligation.message.clone(),
-                declared: obligation.declared,
-                destructors: self.explicit_destructors.clone(),
-                fields: obligation.fields.clone(),
-            })
-    }
 }
 
 /// One struct's conformance to one trait: it holds for the instances whose
@@ -383,42 +370,6 @@ impl ResultConvention {
     /// [`Self::Slot`] for a result passed in memory, else [`Self::Direct`].
     pub const fn slot_if(in_memory: bool) -> Self {
         if in_memory { Self::Slot } else { Self::Direct }
-    }
-}
-
-/// A struct's explicit-destruction obligation, which its declaration carries
-/// for each struct that has one.
-#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
-pub struct ExplicitDestroyInfo {
-    /// The `@explicit_destroy` message, or the reason a `not Deinitable
-    /// else "reason"` opt-out gives, or [`Self::default_message`].
-    pub message: String,
-    /// Whether `@explicit_destroy` or the opt-out declared `message`.
-    pub declared: bool,
-    #[serde(serialize_with = "sorted_map")]
-    pub destructors: HashMap<String, bool>,
-    /// Direct fields whose types carry their own explicit-destroy obligation.
-    #[serde(serialize_with = "sorted_map")]
-    pub fields: HashMap<String, String>,
-}
-
-impl ExplicitDestroyInfo {
-    /// The message of a struct `name` that is not `Deinitable` without
-    /// declaring `@explicit_destroy`, upstream's
-    /// `getDefaultLinearTypeErrorMsg`: `conditional` where it declares the
-    /// conformance under a condition its arguments do not prove.
-    pub fn default_message(name: &str, conditional: bool) -> String {
-        let shown = mojito_symbol::symbol::unqualified_struct_name(name);
-        if conditional {
-            format!(
-                "type '{shown}' does not conditionally conform to 'Deinitable' for these \
-                 parameters"
-            )
-        } else {
-            format!(
-                "type '{shown}' does not conform to 'Deinitable' and must be explicitly destroyed"
-            )
-        }
     }
 }
 
@@ -698,24 +649,29 @@ impl TraitRequirement {
 /// which every struct may declare.
 #[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub struct ExplicitDestroyObligation {
-    /// The `@explicit_destroy` message, or
-    /// [`ExplicitDestroyInfo::default_message`].
+    /// The `@explicit_destroy` message, or the reason a `not Deinitable
+    /// else "reason"` opt-out gives, or [`Self::default_message`].
     pub message: String,
-    /// Whether `@explicit_destroy` declared `message`.
+    /// Whether `@explicit_destroy` or the opt-out declared `message`.
     pub declared: bool,
-    /// Each direct field whose type carries its own obligation, beside that
-    /// type's struct.
-    #[serde(serialize_with = "sorted_map")]
-    pub fields: HashMap<String, String>,
 }
 
 impl ExplicitDestroyObligation {
-    /// `info` without its destructors.
-    pub fn of(info: &ExplicitDestroyInfo) -> Self {
-        Self {
-            message: info.message.clone(),
-            declared: info.declared,
-            fields: info.fields.clone(),
+    /// The message of a struct `name` that is not `Deinitable` without
+    /// declaring `@explicit_destroy`, upstream's
+    /// `getDefaultLinearTypeErrorMsg`: `conditional` where it declares the
+    /// conformance under a condition its arguments do not prove.
+    pub fn default_message(name: &str, conditional: bool) -> String {
+        let shown = mojito_symbol::symbol::unqualified_struct_name(name);
+        if conditional {
+            format!(
+                "type '{shown}' does not conditionally conform to 'Deinitable' for these \
+                 parameters"
+            )
+        } else {
+            format!(
+                "type '{shown}' does not conform to 'Deinitable' and must be explicitly destroyed"
+            )
         }
     }
 }
