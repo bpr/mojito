@@ -14,6 +14,12 @@ to evolve under the `0.x` compatibility rules.
   (R3287). No behavior changes yet. The three slices R751 asked for are R3593
   to R3595.
 
+- The copy a call makes of a receiver it consumes is the call's use of the receiver
+  (R3608), as an owned argument's copy is. 12 facts are still written after their
+  expression's check, from 13.
+  - A compile-time value consumed by a `var self` method (`comptime q = S(3)`, then
+    `q.own()`) is destroyed once, by the method. Its caller destroyed it again.
+
 - How a call takes an argument or a receiver is recorded as the call's use of the value
   (R3607), as upstream's consumer makes a new value from the one `emitExpr` returns. 13
   facts are still written after their expression's check, from 30.

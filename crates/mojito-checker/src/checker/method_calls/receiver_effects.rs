@@ -158,8 +158,8 @@ impl Checker<'_> {
                     copyable: true,
                 });
             }
-            self.record_at(object.source_span())
-                .implicitly_copied_consuming_receiver = true;
+            self.use_at(object.source_span()).copied = true;
+            self.consume_parameter_read(object);
         }
         // A `var self` receiver takes ownership by move, so a declared
         // `Movable where False` opt-out rejects it; `deinit self` is

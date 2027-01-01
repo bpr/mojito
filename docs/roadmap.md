@@ -1544,7 +1544,7 @@ op cannot be built until the statement is done. Upstream's value is final, and
 its consumer converts it.
 
 - The rule is that a node whose check has ended takes no fact. A debug build stops
-  on a late write since R3604 (2027-01-01), but for the 13 facts of `WRITTEN_LATE`
+  on a late write since R3604 (2027-01-01), but for the 12 facts of `WRITTEN_LATE`
   (`checker/emit/checks.rs`).
 - Each entry owns a row of that table and deletes it. The pivot plan lists every
   fact with its count and its writer, under what R3604 (W9.9) found. `check
@@ -1553,20 +1553,8 @@ its consumer converts it.
   (`mojito-checked/src/emitted.rs`), since R3604: its conversion, a copy, a borrow,
   and a temporary's slot since R3605 (2027-01-01), the interiors a write to the
   place ends since R3606 (2027-01-01), and how a call takes it since R3607
-  (2027-01-01). A use is erased where its value's record is, and is final when its
+  (2027-01-01), a consumed receiver's copy since R3608 (2027-01-01). A use is erased where its value's record is, and is final when its
   consumer's statement ends.
-
-- [ ] **R3608 A method call's receiver takes facts from the call**
-
-  Slice W9.13 of `docs/pliron-backend-pivot-plan.md`.
-  - Fact: `implicitly_copied_consuming_receiver`, late at 100 places in 50 programs,
-    and written by `check_consumed_receiver`. The other two it had are late no more
-    since R3607.
-  - It seals as an `ImplicitOp::Copy`, as `ValueUse::copied` does, and can become
-    it if nothing tells the two apart.
-  - Done when it is not written late.
-  - Depends on nothing.
-  - Model: Opus, Not Planned.
 
 - [ ] **R3609 An operator, a subscript, or a condition is completed after its
   check**

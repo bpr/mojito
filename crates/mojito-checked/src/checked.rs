@@ -6706,8 +6706,7 @@ pub(crate) fn implicit_ops(
         .truthiness_condition
         .then(|| ImplicitOp::Truthy(facts.truthiness_call.clone()));
     let load = made.loaded.then_some(ImplicitOp::LoadNoCopy);
-    let copy =
-        (made.copied || facts.implicitly_copied_consuming_receiver).then_some(ImplicitOp::Copy);
+    let copy = made.copied.then_some(ImplicitOp::Copy);
     let borrow = made.borrowed.map(|mutable| ImplicitOp::Borrow { mutable });
     let read = facts
         .reference_result
@@ -7388,10 +7387,6 @@ occurrence_record! {
         truthiness_call: Box<CheckedTruthinessCall>,
     }
     flags {
-        /// A consuming receiver place the call copies, its type being
-        /// `ImplicitlyCopyable`, rather than consuming the caller's place
-        /// ([`ImplicitOp::Copy`]).
-        implicitly_copied_consuming_receiver,
         /// See [`CheckedCallee::receiver_value_result`].
         receiver_value_result,
         /// The construction a display sugar was spelled as

@@ -853,6 +853,14 @@ fn float_compile_time_parameter_materializes_at_runtime() {
     assert_eq!(output(src), "1.5\n");
 }
 
+/// A `var self` method owns the temporary a compile-time value materializes
+/// into, and alone destroys it.
+#[test]
+fn consumed_compile_time_receiver_is_destroyed_once() {
+    let src = "struct S(ImplicitlyCopyable):\n    var n: Int\n    var s: String\n\n    def __init__(out self, n: Int):\n        self.n = n\n        self.s = String(n)\n\n    def __init__(out self, *, copy: Self):\n        self.n = copy.n\n        self.s = copy.s\n        print(\"copy\", self.n)\n\n    def __deinit__(deinit self):\n        print(\"del\", self.n)\n\n    def own(var self) -> Int:\n        self.n += 1\n        return self.n\n\ndef owned[q: S]() -> Int:\n    return q.own()\n\ndef main():\n    comptime q = S(3)\n    print(q.own())\n    print(owned[S(20)]())\n";
+    assert_eq!(output(src), "del 4\n4\ndel 21\n21\n");
+}
+
 #[test]
 fn comptime_arithmetic_argument_evaluates() {
     let e = run(&format!(

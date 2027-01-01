@@ -2,7 +2,26 @@
 # consuming method (`or_else` takes `deinit self`) receives it without a
 # copy, and a truth test reads it in storage, here in the lifted bodies of
 # local `comptime` bindings. At run time the value materializes into a
-# typed temporary, which the native backend lowers as any local.
+# typed temporary, which the native backend lowers as any local. A method
+# that takes `var self` owns that temporary and alone destroys it.
+@fieldwise_init
+struct Tag(ImplicitlyCopyable):
+    var id: Int
+    var name: String
+
+    def __init__(out self, *, copy: Self):
+        self.id = copy.id
+        self.name = copy.name
+        print("copy", self.id)
+
+    def __deinit__(deinit self):
+        print("del", self.id, self.name)
+
+    def renamed(var self) -> Int:
+        self.name += "!"
+        return self.id
+
+
 def note_text[note: Optional[String] = None]() -> String:
     comptime text = String(" note: ", note.or_else(""))
     return text
@@ -30,6 +49,10 @@ def run_count[count: Optional[Int] = None]():
         print("no count")
 
 
+def own_tag[tag: Tag]() -> Int:
+    return tag.renamed()
+
+
 def main():
     print(note_text[String("hi")]())
     print(note_text())
@@ -39,3 +62,7 @@ def main():
     run_note()
     run_count[3]()
     run_count()
+    print(own_tag[Tag(1, "parameter")]())
+    comptime tag = Tag(2, "binding")
+    print(tag.renamed())
+    print(tag.renamed() + tag.id)

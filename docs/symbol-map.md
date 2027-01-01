@@ -1365,9 +1365,8 @@ annotation site—must be returned as diagnostics, never encoded with `expect`,
   as `ValueUse::materialized_temporary`, which `CheckedTables::{held,
   materialized_temporary}` and the emitter's `Node::materialized` read, and a
   compile-time load, a copy, and a borrow as `ImplicitOp::{LoadNoCopy, Copy,
-  Borrow}` from `ValueUse::{loaded, copied, borrowed}` and
-  `NodeFacts::implicitly_copied_consuming_receiver`, which
-  `ImplicitOp::is_use` keeps at their operand's place and the emitter's handle
+  Borrow}` from `ValueUse::{loaded, copied, borrowed}` (a consumed receiver's
+  copy too, `Checker::check_consumed_receiver`), which `ImplicitOp::is_use` keeps at their operand's place and the emitter's handle
   folds onto its operand (`Node::uses`, read by `Node::{borrow_mutability,
   copies_place, loads_without_copy}`), and an argument's passing as
   `ImplicitOp::{Retain, Read { in_place, by_address }, Consume { by_address }}`
@@ -4498,7 +4497,7 @@ program to `kgen.generator` ops. `src/emission.rs` is the driver's side of it
   (`Checker::is_parameter_read`, `checker/places.rs`) is a
   `CheckedOp::ParamConstant` that `Checker::infer_member` records, its root
   kept from materializing (`consumed_parameter_reads`, which an owned
-  consumer's operand joins); a borrowed one materializes through its
+  consumer's operand and a consumed receiver join); a borrowed one materializes through its
   `ValueUse::materialized_temporary`, as a collection display's does. Only a pack's
   or a raw list's read takes a slot (`AstType::binder_read_takes_slot`, shared
   with `Checker::value_binder_read`).

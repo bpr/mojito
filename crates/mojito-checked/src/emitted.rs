@@ -135,7 +135,8 @@ occurrence_record! {
     flags {
         /// See [`ImplicitOp::LoadNoCopy`].
         loaded,
-        /// A place copied into an owning context ([`ImplicitOp::Copy`]).
+        /// A place copied into an owning context, or as the receiver a call
+        /// consumes ([`ImplicitOp::Copy`]).
         copied,
         /// A `^` value an explicit destructor call ends
         /// ([`TransferVerdict::Destroy`](crate::checked::TransferVerdict::Destroy)).

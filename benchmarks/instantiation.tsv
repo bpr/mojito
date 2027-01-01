@@ -1180,7 +1180,7 @@ assets/ok/parameter_list_raw_values.mojo	elaborated	50	3265	21	43	1559	2634	312	
 assets/ok/parameter_member_call_receiver.mojo	elaborated	31	2963	8	25	607	1967	199	71	133
 assets/ok/parameter_only_overloads.mojo	elaborated	23	1856	6	20	423	1680	109	47	106
 assets/ok/parameter_shadows_function.mojo	elaborated	35	2356	14	27	624	1442	222	86	117
-assets/ok/parameter_value_consuming_receiver.mojo	elaborated	21	2339	11	18	925	1936	232	102	181
+assets/ok/parameter_value_consuming_receiver.mojo	elaborated	41	3792	19	33	1126	2468	394	141	232
 assets/ok/parameter_value_ref_argument_materializes.mojo	elaborated	41	4145	19	34	1656	3422	473	235	372
 assets/ok/parameterized_assoc_concrete.mojo	elaborated	13	798	6	9	423	662	62	47	50
 assets/ok/parameterized_assoc_origin.mojo	elaborated	12	693	6	9	423	662	53	47	50
@@ -2207,4 +2207,4 @@ benchmarks/compile/stdlib_heavy.mojo	elaborated	59	6608	28	51	1456	4830	657	173	
 benchmarks/compile/trait_defaults.mojo	elaborated	54	11625	17	47	1593	9590	1533	219	1280
 benchmarks/compile/tstring.mojo	elaborated	14	1018	8	11	448	918	87	57	84
 benchmarks/compile/tuple.mojo	elaborated	17	1343	8	14	454	983	104	55	85
-total	2208	53637	5012846	22864	42224	1513541	3188521	459349	191527	271292
+total	2208	53657	5014299	22872	42239	1513742	3189053	459511	191566	271343

@@ -1395,7 +1395,7 @@ package's checked syntax.
 | W9.10 | R3605 (landed 2027-01-01) | A conversion is recorded on the value it converts. Landed with the index normalization and a parameter constant's literal conversion too. What was found is below. | None of them is written late. | W9.9 |
 | W9.11 | R3606 (landed 2027-01-01) | A place learns from its consumer how it is read. Landed with each of the five facts moved for its own reason. What was found is below. | None of them is written late. | W9.10 |
 | W9.12 | R3607 (landed 2027-01-01) | A call's operands take facts from the call. Landed with an in-place dunder and an accessor pair's setter checked as calls of their own. What was found is below. | None of them is written late. | W9.11 |
-| W9.13 | R3608 | A method call's receiver takes facts from the call. | None of them is written late. | W9.12 |
+| W9.13 | R3608 (landed 2027-01-01) | A method call's receiver takes facts from the call. Landed with the copy made the call's use of its receiver. What was found is below. | None of them is written late. | W9.12 |
 | W9.14 | R3609 | An operator, a subscript, or a condition is completed after its check. | None of them is written late. | W9.13 |
 | W9.15 | R3610 | A construction or a display is completed by the type it is consumed at. | None of them is written late. | W9.13 |
 | W9.16 | R3611 | A closure's captures are completed after its body. | No fact in the program is written late, and `WRITTEN_LATE` is gone. | W9.14, W9.15 |
@@ -1431,8 +1431,8 @@ package's checked syntax.
   - `hello.mojo`, warm, takes 0.306 s, 4 ms of it in the front end. The
     emitter's copying of types costs almost nothing, so these stages are for
     structure, not speed.
-  - `NodeFacts` has 62 facts, since R3604 deleted two, and R3605 and R3607 each moved
-    eight to `ValueUse`. 13 of them are written late, since R3607. The list under R3604 (W9.9), below,
+  - `NodeFacts` has 61 facts, since R3604 deleted two, R3605 and R3607 each moved
+    eight to `ValueUse`, and R3608 one. 12 of them are written late, since R3608. The list under R3604 (W9.9), below,
     names the entry of each.
   - Outside the tests, 49 files call `export_type`, `mojito-dialect` names `Ty`
     386 times, and `mojito-native` 277. The checker names `TyKind` 1,096
@@ -3953,7 +3953,7 @@ package's checked syntax.
   - A debug build of the standard library takes 66.1 s with the check, and 65.5 s without.
   - The modules of 4,572 programs are unchanged, but for the numbers of some owners, and
     a build with debug assertions checks 7,669 with no stop.
-  - The facts still written late, less those R3605 to R3607 moved. A place is an expression that ends with the fact changed,
+  - The facts still written late, less those R3605 to R3608 moved. A place is an expression that ends with the fact changed,
     over the check of 7,669 programs, and then over the build of `std`:
 
     | Fact | Entry | Places | Programs | In `std` | Written mostly by |
@@ -3967,7 +3967,6 @@ package's checked syntax.
     | `truthiness_condition` | R3609 | 282 | 66 | 30 | `record_truthiness` |
     | `truthiness_call` | R3609 | 201 | 52 | 18 | `record_truthiness` |
     | `tuple_unpack_plan` | R3610 | 194 | 67 | 14 | `check_destructure` |
-    | `implicitly_copied_consuming_receiver` | R3608 | 100 | 50 | 19 | `check_consumed_receiver` |
     | `subscript_write_back` | R3609 | 47 | 12 | 0 | `record_subscript_write_back` |
     | `operation` | R3609 | 8 | 6 | 0 | `record_folded_literal` |
     | `instance_assertions` | R3609 | 4 | 4 | 0 | `record_instance_constraint` |
@@ -4065,6 +4064,17 @@ package's checked syntax.
     emitted, 42 of them lose a second `mojito.interiors_invalidate` of an interior that
     the op before it ends: a dunder's through a `ref` binding, or the store's after a
     setter's, which upstream's `emitStore` does not have either.
+- What R3608 (W9.13) found, on 2027-01-01:
+  - Upstream's call takes a consumed receiver as it takes an owned argument: a place is
+    copied into a new value (`emitCopyOfValue`), and an rvalue is taken. So the copy of
+    a receiver is the one an owned argument's place has (`ValueUse::copied`), and the
+    seal never told the two apart.
+  - One rule of an owned argument was missing for a receiver. A compile-time value
+    materializes into a temporary that its consumer owns, and a `var self` method left
+    it to its caller too, which destroyed it a second time. Such a read hands its value
+    over now (`Checker::consume_parameter_read`), as at the pin.
+  - The 7,669 programs leave the other 12 facts late. The modules of 4,572 programs are
+    unchanged, since none of them consumed a compile-time receiver by `var self`.
 - The slice sizes of W2 to W5 are estimates from line counts. The first entry
   of each stage corrects the stage's other entries against the tree it finds.
   In W6 to W10 the first entry of each part does.
