@@ -5,10 +5,10 @@ edition.workspace = true
 rust-version.workspace = true
 publish = false
 
-# The emitter builds a body's ops straight from the checked program and its
-# HIR region tree, through the dialects' builders, as upstream's
-# `IREmitter` is a library over `LITDialect` and `HLCFDialect`. It builds
-# no other form.
+# The emitter builds a body's ops straight from the checked program, over the
+# slots and the remaining region trees HIR holds, through the dialects'
+# builders, as upstream's `IREmitter` is a library over `LITDialect` and
+# `HLCFDialect`. It builds no other form.
 [dependencies]
 mojito-ast = { path = "../mojito-ast" }
 mojito-checked = { path = "../mojito-checked" }

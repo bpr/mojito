@@ -3,10 +3,11 @@
 //! `ParserStmts.cpp` and `ParserExprs.cpp`) builds `lit`, `hlcf`, and
 //! `kgen` ops as it parses.
 //!
-//! It walks a body's HIR region tree ([`mojito_hir::hir::Cfg`]), building each
-//! straight-line statement from its checked node, and builds the
-//! `kgen.generator` of it: each slot a `lit.var.decl` or an entry
-//! argument, and each value named `r<N>`, its register.
+//! It walks a body's checked statements and builds the `kgen.generator` of
+//! it: each slot a `lit.var.decl` or an entry argument, numbered by
+//! [`mojito_hir::hir::Cfg`], and each value named `r<N>`, its register. A
+//! `try`, a `match`, and a compile-time statement come from the region tree
+//! HIR holds of each.
 //! [`ProgramEmitter`] takes a program's bodies one at a time, each from the
 //! check where its own ends, and builds its module.
 //!
@@ -26,8 +27,8 @@
 //! for its parameters' evaluated defaults and its compile-time
 //! expressions ([`thunks`]), each returning one checked expression.
 //!
-//! It builds the statements and the structured control flow
-//! ([`stmts`]): bindings, `ref` declarations over a place, stores into a
+//! It builds the loops and the conditionals ([`control_flow`]), and the
+//! other statements ([`stmts`]): bindings, `ref` declarations over a place, stores into a
 //! field place, `try` regions and raises, `comptime` bindings, a value
 //! stored to its slot and a display built where it crosses to run time, a
 //! `with`'s keep-alive, and a `for` loop's iteration protocol, built as
@@ -112,6 +113,7 @@ mod collector_rules;
 mod collectors;
 mod comprehensions;
 mod comptime_thunks;
+mod control_flow;
 mod conversions;
 mod declare;
 mod defaults;

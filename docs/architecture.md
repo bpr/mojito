@@ -133,7 +133,7 @@ and the callees and lifecycle members a body runs from
 `mojito-checked`, `mojito-common`, `mojito-hir`, `mojito-symbol`,
 `mojito-dialect`, and `pliron`: it is the emitter, upstream's
 `IREmitter`, which builds a body's `kgen.generator` straight from the checked
-program's HIR region tree through the dialects' builders (stage W4 of
+program's statements through the dialects' builders (stage W4 of
 [`docs/pliron-backend-pivot-plan.md`](pliron-backend-pivot-plan.md)). It
 declares the program before it emits a body, as upstream's emitter does
 (`declare.rs`, over the closure analysis of `closure_analysis.rs` and the lifted
@@ -3870,7 +3870,7 @@ the top level's from `CheckedTables::roots`, a nested `def`'s or lambda's from
 its `CheckedDef`, a `try` region's from the op, and an expression thunk's its
 prologue bindings' nodes and its returned value's node
 (`Cfg::build_checked_thunk`). No checked statement is found by its source
-location. The emitter builds a straight-line statement and a `try` by matching
+location. The emitter builds a statement by matching
 its `CheckedStmtOp` alone, each expression operand the node the op names; it
 reads each declaration's symbol, signature, and field types from its op, looking up no
 declaration-site row, and finds nested `def`s and lambdas by walking statement
@@ -3883,61 +3883,61 @@ Call targets, implicit conversions, moves, explicit-destruction decisions, and
 reference-handle preservation are stored canonically on checked nodes, as op
 attributes (`CheckedCallee`, a `CheckedOp::Transfer`'s verdict) and as
 implicit-operation nodes (`CheckedOp::Implicit`). `HirExpr` names its node and
-recursively retains its operands' trees in `CheckedOp::operands` order, with
-the place each denotes, all read from the tables alone (`HirExpr::of`); it
-holds no syntax and no copy of a node attribute. The emitter rebuilds no syntax
-for a body expression or statement; a local name is spelled as its checked
-binding's slot (`Cfg::spelling`, over `Cfg::bindings`) only where the emitter
-names a slot. The emitter reads every checked
-fact off the checked node HIR's tree names, operand `i` being the `i`th of the
-op's `CheckedOp::operands`, as upstream's emitter reads an operation's operands
-and attributes off it, and the loans and capture accesses that also need the
-function being emitted are `Emitter` methods (`loans.rs`). `Emitter::value`,
-its adjustments, `reference_handle`, the place builders, the compile-time
-argument slots, and the call-site argument, receiver, anchor, and invalidation
-emission take a node's id and read operands off it, and so does every
-expression family `core` dispatches to, and so does statement emission: a
-binding's value, a store's place and value, an augmented assignment's place and
-operand, a subscript store's slice bounds and multi-subscript arguments (the
-ids the op names), and a parameter default's binder scan
-(`EnclosingBinders::read_by`, a `CheckedTables::walk_expression` over the
-default's node that reads only resolved attributes: a bracket argument's
-`PayloadTyArg`, a type operand's type, and a lambda's checked function type,
-never a nested signature's annotation syntax). A local display binding holds its
-value's node, which every crossing builds in place (`Emitter::display_read`).
-Literals and name reads lower by matching the node's `CheckedOp`, reading the
-node's own attributes (`Emitter::constant`); a name's slot is its binding's
-(`Emitter::local_slot`), and the name predicates of the other families match the op too. Calls,
+recursively retains its operands' trees in `CheckedOp::operands` order, with the
+place each denotes, all read from the tables alone (`HirExpr::of`); it holds no
+syntax and no copy of a node attribute. The emitter rebuilds no syntax for a
+body expression or statement; a local name is spelled as its checked binding's
+slot (`Cfg::spelling`, over `Cfg::bindings`) only where the emitter names a
+slot. The emitter reads every checked fact off the checked node HIR's tree
+names, operand `i` being the `i`th of the op's `CheckedOp::operands`, as
+upstream's emitter reads an operation's operands and attributes off it, and the
+loans and capture accesses that also need the function being emitted are
+`Emitter` methods (`loans.rs`). `Emitter::value`, its adjustments,
+`reference_handle`, the place builders, the compile-time argument slots, and the
+call-site argument, receiver, anchor, and invalidation emission take a node's id
+and read operands off it, and so does every expression family `core` dispatches
+to, and so does statement emission: a binding's value, a store's place and
+value, an augmented assignment's place and operand, a subscript store's slice
+bounds and multi-subscript arguments (the ids the op names), and a parameter
+default's binder scan (`EnclosingBinders::read_by`, a
+`CheckedTables::walk_expression` over the default's node that reads only
+resolved attributes: a bracket argument's `PayloadTyArg`, a type operand's type,
+and a lambda's checked function type, never a nested signature's annotation
+syntax). A local display binding holds its value's node, which every crossing
+builds in place (`Emitter::display_read`). Literals and name reads lower by
+matching the node's `CheckedOp`, reading the node's own attributes
+(`Emitter::constant`); a name's slot is its binding's (`Emitter::local_slot`),
+and the name predicates of the other families match the op too. Calls,
 callable-value invocations, method calls, and callable type applications
 dispatch the same way (`Emitter::core`): the op decides, the entry points read
-the callee, the method, and every adjustment from the node. Member reads, subscripts, slices,
-multi-subscripts, and `Variant` projections dispatch the same way
-(`Emitter::core`), reading the field name, the subscript arguments' kinds and
-keywords, and every adjustment from the node; the place builders, the subscript
-stores, and the projection predicates decide by the op too, and each operand (a
-slice bound, a subscript argument) is the handle of the id the op names. List,
-brace, and tuple displays and comprehensions dispatch the same way
+the callee, the method, and every adjustment from the node. Member reads,
+subscripts, slices, multi-subscripts, and `Variant` projections dispatch the
+same way (`Emitter::core`), reading the field name, the subscript arguments'
+kinds and keywords, and every adjustment from the node; the place builders, the
+subscript stores, and the projection predicates decide by the op too, and each
+operand (a slice bound, a subscript argument) is the handle of the id the op
+names. List, brace, and tuple displays and comprehensions dispatch the same way
 (`Emitter::core`): the constructor and a comprehension's insertion method come
 from the node's construction adjustment (a list or set display reaches lowering
 as the construction the check spelled for it, so none carries a literal marker)
 (an empty `{}` whose literal constructor's `where` clause fails calls the empty
-`__init__`, upstream's initializer-list fallback), a comprehension's clauses are the loops and conditionals HIR lowered them to
-(`HirComprehension`), and a display without a checked
-construction is an explicit `Unsupported` boundary, never a collection guessed
-from its delimiters. Operators, comparison chains, ternaries, transfers,
-spreads, and lambdas dispatch the same way (`Emitter::core`): the operator
-comes from the op, and each operand is the handle of the id the op names, so no
-expression family is chosen from syntax and an expression without its checked
-node is one explicit `Unsupported` boundary. A static call's receiver is a type
-because its node is a name the check bound to nothing and typed as no value,
-never because no local shares its spelling. A subscript accessor's compile-time
-value argument names its operand by bracket position
-(`CheckedCallParameterArgument::operand`), as upstream's accessor call carries
-its parameters positionally, and reuses the register already evaluated at that
-position. Register spans serve diagnostics only. SIMD dtype and width selection
-is likewise a checked adjustment rather than emitter-side syntax evaluation.
-Span-indexed call/conversion maps remain only as public compatibility queries
-and are not part of lowering.
+`__init__`, upstream's initializer-list fallback), a comprehension's clauses are
+the loops and conditionals their statements are (`Emitter::clauses`), and a
+display without a checked construction is an explicit `Unsupported` boundary,
+never a collection guessed from its delimiters. Operators, comparison chains,
+ternaries, transfers, spreads, and lambdas dispatch the same way
+(`Emitter::core`): the operator comes from the op, and each operand is the
+handle of the id the op names, so no expression family is chosen from syntax and
+an expression without its checked node is one explicit `Unsupported` boundary. A
+static call's receiver is a type because its node is a name the check bound to
+nothing and typed as no value, never because no local shares its spelling. A
+subscript accessor's compile-time value argument names its operand by bracket
+position (`CheckedCallParameterArgument::operand`), as upstream's accessor call
+carries its parameters positionally, and reuses the register already evaluated
+at that position. Register spans serve diagnostics only. SIMD dtype and width
+selection is likewise a checked adjustment rather than emitter-side syntax
+evaluation. Span-indexed call/conversion maps remain only as public
+compatibility queries and are not part of lowering.
 
 Specialization values include nominal `LITStructAttr` constants (a
 `DType` among them, the struct over its `DTypeConstantAttr`),
@@ -5267,23 +5267,30 @@ Main type:
 hir::Cfg
 ```
 
-HIR is the first control-flow-aware representation. It is a region tree of
-basic blocks, the blocks nodes of one `petgraph::StableGraph`, built by walking
-the checked statement and expression nodes (`CheckedStmtOp`, `CheckedOp`), as
-upstream's control-flow lowering consumes typed ops. HIR lowers statement
-control flow alone. A straight-line statement (an expression statement, a
-declaration, an assignment or another store, a `comptime` binding, a nested
-`def`, a `return`, or a `raise`) is one `HirStmt`: its statement node and the
-slots it declares or writes. The emitter builds it from the node
-(`Emitter::statement`), as upstream's `StmtParser` emits one from its
-expression. HIR numbers the slots because a loop's and a `match`'s are counted
-between the statements' own. What a discard `_ = e` does with its value is one
-answer both read (`CheckedTables::discard`, a `Discard`): only a value no place
-or reference holds takes a slot.
+HIR holds what a body's emission reads beside its checked statements. The
+emitter builds a statement from its checked node, as upstream's `StmtParser`
+emits one while it parses: a straight-line statement (an expression statement,
+a declaration, an assignment or another store, a `comptime` binding, a nested
+`def`, a `return`, or a `raise`) by `Emitter::statement`, and an `if`, a
+`while`, a `for`, a `guard`, a `break`, and a `continue` by
+`Emitter::control_flow`, which walks the suites each nests. What HIR keeps of a
+statement is an `HirStmt`, in `Cfg::statements`:
 
-A control-flow op's condition or iterable is a `HirExpr`: a checked node, its
-operands' trees, and its checked place; its type, category, effects, and
-adjustments are the node's own attributes.
+- the slots it declares or writes. HIR numbers every slot of the body in one
+  walk, since a loop's and a `match`'s are counted between the statements' own.
+  What a discard `_ = e` does with its value is one answer both read
+  (`CheckedTables::discard`, a `Discard`): only a value no place or reference
+  holds takes a slot.
+- the commands of each `case` condition of an `if`, a `while`, or a `guard`
+  (`HirStmt::conditions`), a region like a `match` case's.
+- the region tree of a `try`, a `match`, or a compile-time statement
+  (`HirStmt::lowered`), which `Emitter::region` builds. It holds basic blocks,
+  nodes of one `petgraph::StableGraph`, and each statement it nests is that
+  statement's checked node again.
+
+A control-flow op's condition or iterable is a checked node, whose type,
+category, effects, and adjustments are its own attributes. A `HirExpr` is such
+a node with its operands' trees and its checked place.
 
 A use names its definition rather than a spelling. Every name the check
 resolves to a local carries its binding, a walrus's target included, and the
@@ -5294,82 +5301,81 @@ bound at its first read, by its spelling. HIR keeps no name scopes. A `try`'s
 parts are regions of the function's own walk (`Lower::try_statement`), and an
 `except` region declares its handler binding's slot first (`HirExcept`).
 
-Statement control flow is structured, as upstream's parser and
-`LowerSemanticCF` build `hlcf` ops. `Cfg::root` is the body's region: its
-blocks, entry first. A run-time `if` is an `HirInstr::If` (`hlcf.if`) whose
-first condition is its operand and each `elif` a condition region ended by
-`Terminator::ElifCond`; every arm that completes ends in `Terminator::Yield`. A
-`while` or `for` is an `HirInstr::Loop` (`hlcf.loop`) labeled uniquely in its
-function, as `LowerSemanticCF` numbers loops: its body opens with an `If` on
-the condition, or on the `Bool` slot the iterator protocol wrote
-(`HirCond::Slot`), whose else arm holds the loop's `else` body and then
-`Terminator::Break(label)`; the body ends in `Terminator::Continue(label)`. The
-`else` body lowers outside its loop's frame, so its own `break`/`continue` name
-the enclosing loop (`lowerLITLoop`). A `comptime for` is an
-`HirInstr::ComptimeFor` (`hlcf.comptime.for`), left with `ComptimeBreak` and
-iterated with `ComptimeContinue`; its `orelse` is the stop arm, ended by
-`ComptimeBreak`, which the emitter puts in the else arm of the `hlcf.comptime_if` on
-`has_next` the op's body opens with, as `LowerSemanticCF` leaves upstream's
-body. The elaborator unrolls the body N+1 times, the exhausted iterator's copy
-keeping only the stop arm. A `comptime if` is an `HirInstr::ComptimeIf`
-(`hlcf.comptime.if`): its conditions, computed first as upstream's parser does,
-then one arm region per condition and an else region, each arm that completes
-ended by `Terminator::ComptimeYield`. A `match` is emitted as upstream's
-`emitCases` emits it, from the `MatchEmission` the check records beside each
-case's command list (the decision needs coverage, so the checker plans it, as
-upstream's `PatternMatchBuilder` owns the residual coverage, and HIR, whose
-region ops are `hlcf`, emits it). The cases' runs are cut by `findClusterSize`:
-a run of neighboring cases whose first command tests a spelled literal or an
-enum case on one path is a cluster, an `HirInstr::If` that reads the leading
-value once (an `EnumTag` command declares the discriminant `$tag<id>` so a
-cluster reads it once), then tests it against each distinct key in key order,
-each arm running its members' residuals — the remaining tests, then the
-bindings — as a nested list of its own, the else arm the trailing complement. A
-list holding one case whose commands all bind is emitted inline. Any other list
-is an `HirInstr::Match` (`hlcf.match`): one region per run, holding a case's
-tests as nested `If` ops whose failing arms end in `Terminator::MatchNext` (a
-sequence pattern's `ListLength` test, the call to
+Statement control flow is structured, as upstream's parser and `LowerSemanticCF`
+build `hlcf` ops. A run-time `if` is an `hlcf.if` (`Emitter::if_statement`)
+whose first condition is its operand and each `elif` a condition region ended by
+`hlcf.if_elifcond_yield`; every arm that completes ends in `hlcf.yield`. A
+`while` or `for` is an `hlcf.loop` (`Emitter::{while_loop, for_loop}`) labeled
+uniquely in its function, as `LowerSemanticCF` numbers loops. A `while`'s body
+opens with an `hlcf.if` on the condition, whose else arm holds the loop's `else`
+body and then a break naming the loop; a `for`'s opens with the `try` around
+`__next__`, whose handler holds them. The body ends in a continue naming the
+loop. The `else` body is built outside its loop, so its own `break`/`continue`
+name the enclosing loop (`lowerLITLoop`): the emitter keeps the loops around a
+statement (`LoopTarget`), whether an `hlcf.loop` or a `comptime for`. A
+`comptime for` is an `HirInstr::ComptimeFor` (`hlcf.comptime.for`), left with
+`ComptimeBreak` and iterated with `ComptimeContinue`; its `orelse` is the stop
+arm, ended by `ComptimeBreak`, which the emitter puts in the else arm of the
+`hlcf.comptime_if` on `has_next` the op's body opens with, as `LowerSemanticCF`
+leaves upstream's body. The elaborator unrolls the body N+1 times, the exhausted
+iterator's copy keeping only the stop arm. A `comptime if` is an
+`HirInstr::ComptimeIf` (`hlcf.comptime.if`): its conditions, computed first as
+upstream's parser does, then one arm region per condition and an else region,
+each arm that completes ended by `Terminator::ComptimeYield`. A `match` is
+emitted as upstream's `emitCases` emits it, from the `MatchEmission` the check
+records beside each case's command list (the decision needs coverage, so the
+checker plans it, as upstream's `PatternMatchBuilder` owns the residual
+coverage, and HIR, whose region ops are `hlcf`, plans its regions). The cases'
+runs are cut by `findClusterSize`: a run of neighboring cases whose first
+command tests a spelled literal or an enum case on one path is a cluster, an
+`HirInstr::If` that reads the leading value once (an `EnumTag` command declares
+the discriminant `$tag<id>` so a cluster reads it once), then tests it against
+each distinct key in key order, each arm running its members' residuals — the
+remaining tests, then the bindings — as a nested list of its own, the else arm
+the trailing complement. A list holding one case whose commands all bind is
+emitted inline. Any other list is an `HirInstr::Match` (`hlcf.match`): one
+region per run, holding a case's tests as nested `If` ops whose failing arms end
+in `Terminator::MatchNext` (a sequence pattern's `ListLength` test, the call to
 `std.builtin._stubs.list_length_matches`, among them), its bindings, its guard,
-and its body, ended by `Terminator::MatchComplete`, then an else region ended
-by `Yield` for the fall-through, or by `Terminator::Unreachable` when a case
+and its body, ended by `Terminator::MatchComplete`, then an else region ended by
+`Yield` for the fall-through, or by `Terminator::Unreachable` when a case
 concludes the list. Inside an enclosing case a nested list's else region
 advances that case and `match.complete` follows it, where the pin falls through
 (`docs/non-goals.md`). A case earlier ones cover is a region sealed
 `Unreachable`. A command names the chain of path reads its path needs — the
-hidden `$elem<id>` declarations of sequence elements, slices, and union
-payloads (`parent._unsafe_get_union_payload[case]()`) — and the emission makes
-each when the first command it emits needs it, through a per-region
-`PatternState`, upstream's `getPathValue` memo: a cluster's members name the
-shared read (`HirInstr::Alias`, which each case region that reads it binds
-again), and a `|` alternative starts from a copy of the
-state, so it re-reads what the commands before it did not. A starred sequence
-pattern adds no command kind: its from-end elements and its slice are reads of
-ordinary subscripts (`$match<id>[$match<id>.__len__() - k]`,
-`$match<id>[i:$match<id>.__len__() - k]`). A `guard` is upstream's
-`parseGuardStmt` emission: a `case` condition's anchor in the enclosing scope,
-then one `HirInstr::Match` whose case region tests the condition — the
-pattern's commands, or a boolean's `hlcf.if { yield } else { match.next }` —
-and ends `hlcf.match_complete`, and whose else region holds the `else` block, sealed
-`Terminator::Unreachable` since the check proved it does not fall through. The
-regions push no name scope, so the bindings stay in the enclosing one for the
-rest of the block, as upstream's `installBindings` puts them; HIR slots are
-frame-wide, so the case region's declarations are the slots the continuation
-reads. A `comptime guard` reaches no phase past the parser, which nests the
-rest of its block as its `comptime if` arm. No HIR terminator jumps between
-blocks, so `Cfg::g` holds no edge. HIR lowers only a body's live statements
-(`CheckedTables::live_statements`): the statements after a `return`, `break`,
-`continue`, `raise`, a `comptime assert` that folds to `False`, an expression
-statement whose value is `Never` (a call that never returns,
-`CheckedTables::never_returns`, after which the emitter ends the block with an
-`hlcf.unreachable`), an `if` or `comptime if` with an `else` whose every
-arm ends that way, a `while True` with no `break` of its own, or a `try` whose
-`finally`, or whose normal path and every handler, end that way are erased
-before they lower, as `LowerSemanticCF`'s `eraseOpToEndOfBlock` erases the ops
-after a terminator, so they reach no slot, block, or nested function
-(`CheckedTables::nested_defs` reads the same rule). The emitter builds the
-matching region ops (`Emitter::region`), which every later pass reads; only
-Pliron lowers them to blocks (`kgen_to_llvm/lower_control_flow.rs`), as
-upstream's `LowerControlFlow` lowers `hlcf` on its way to LLVM.
+hidden `$elem<id>` declarations of sequence elements, slices, and union payloads
+(`parent._unsafe_get_union_payload[case]()`) — and the emission makes each when
+the first command it emits needs it, through a per-region `PatternState`,
+upstream's `getPathValue` memo: a cluster's members name the shared read
+(`HirInstr::Alias`, which each case region that reads it binds again), and a `|`
+alternative starts from a copy of the state, so it re-reads what the commands
+before it did not. A starred sequence pattern adds no command kind: its from-end
+elements and its slice are reads of ordinary subscripts
+(`$match<id>[$match<id>.__len__() - k]`, `$match<id>[i:$match<id>.__len__() -
+k]`). A `guard` is upstream's `parseGuardStmt` emission: a `case` condition's
+anchor in the enclosing scope, then one `hlcf.match` (`Emitter::guard`) whose
+case region tests the condition — the pattern's commands, or a boolean's
+`hlcf.if { yield } else { match.next }` — and ends `hlcf.match_complete`, and
+whose else region holds the `else` block, sealed unreachable since the check
+proved it does not fall through. The regions push no name scope, so the bindings
+stay in the enclosing one for the rest of the block, as upstream's
+`installBindings` puts them; HIR slots are frame-wide, so the case region's
+declarations are the slots the continuation reads. A `comptime guard` reaches no
+phase past the parser, which nests the rest of its block as its `comptime if`
+arm. No HIR terminator jumps between blocks, so `Cfg::g` holds no edge. HIR
+lowers only a body's live statements (`CheckedTables::live_statements`): the
+statements after a `return`, `break`, `continue`, `raise`, a `comptime assert`
+that folds to `False`, an expression statement whose value is `Never` (a call
+that never returns, `CheckedTables::never_returns`, after which the emitter ends
+the block with an `hlcf.unreachable`), an `if` or `comptime if` with an `else`
+whose every arm ends that way, a `while True` with no `break` of its own, or a
+`try` whose `finally`, or whose normal path and every handler, end that way are
+erased before they lower, as `LowerSemanticCF`'s `eraseOpToEndOfBlock` erases
+the ops after a terminator, so they reach no slot, block, or nested function
+(`CheckedTables::nested_defs` and `Emitter::suite` read the same rule). Every
+later pass reads the region ops; only Pliron lowers them to blocks
+(`kgen_to_llvm/lower_control_flow.rs`), as upstream's `LowerControlFlow` lowers
+`hlcf` on its way to LLVM.
 
 Each HIR block has:
 
@@ -5380,18 +5386,15 @@ pub struct BasicBlock {
 }
 ```
 
-Each block is sealed with exactly one terminator:
+A block takes a terminator, unless its last statement ends it (a `return`, a
+`raise`, a `break`, a `continue`, or a call whose result is `Never`), as an
+emitted block that already has one takes no other (`Emitter::block_ended`):
 
 ```rust
 pub enum Terminator {
-    End(Option<CheckedNodeId>),
-    Statement,
     TryYield,
     Yield,
     ComptimeYield,
-    ElifCond(HirExpr),
-    Break(u32),
-    Continue(u32),
     ComptimeBreak,
     ComptimeContinue,
     MatchNext,
@@ -5400,25 +5403,22 @@ pub enum Terminator {
 }
 ```
 
-`Terminator::End` is the end of the body, with the value of a function lifted
-for one expression. `Terminator::Statement` says the block's last statement
-ends it, so the emitter adds no op: a `return`, a `raise`, or a call whose
-result is `Never`. The emitter lowers a `raise` to a store of the error into the
-nearest error slot followed by a `lit.try_raise` inside a `try` body, the
-`try`'s slot, and by a `lit.error_return` outside every body, the function's.
+A function lifted for one expression returns `Cfg::returned`. The emitter lowers
+a `raise` to a store of the error into the nearest error slot followed by a
+`lit.try_raise` inside a `try` body, the `try`'s slot, and by a
+`lit.error_return` outside every body, the function's.
 
 A source `return` inside an iterator-driven loop bypasses the loop's common
 exit. The return expression is materialized first, then the emitter keeps the
 current loop binding and synthetic iterator owners alive into the return's
-block, where drop elaboration ends them. Each `HirInstr::BindIteration` lists
-its loop's owners (`cleanup`), which the emitter holds for the rest of that
-loop's body (`Emitter::loop_cleanups`), so a `return` in the loop's `else` does
-not keep them.
+block, where drop elaboration ends them. The emitter holds a loop's owners from
+the binding of its target to the end of its body (`Emitter::loop_cleanups`), so
+a `return` in the loop's `else` does not keep them.
 
 The core invariant is:
 
-> Every block has one terminator, and terminators and region ops own the
-> control-flow shape.
+> Every emitted block has one terminator, and terminators and region ops own
+> the control-flow shape.
 
 That invariant makes emission and the later passes structure-driven rather than
 syntax-driven.
@@ -5584,7 +5584,7 @@ branches, loops, handlers, comprehensions, nested definitions, generic
 parameters, and individual struct methods. A same-spelled local therefore gets
 a different identity, leaving an unsupported ordinary spread for the checker,
 while leaving the scope restores the outer pack. Presence in the binding map —
-not a nonzero length — identifies an empty pack. HIR loop lowering follows the
+not a nonzero length — identifies an empty pack. A loop follows the
 same rule by assigning the loop target a scoped runtime slot instead of
 reusing/leaking an outer same-named slot.
 
@@ -5675,8 +5675,8 @@ alike. The checker records a borrowed origin for a named source — a concrete
 List/Set/Dict place gains an `element` `Interior` segment, while a named
 user-struct iterable records the *whole* source place — and for the reference a
 call or a conditional expression yields, whose origin may be the union of
-several places. HIR `BorrowIter` preserves that origin instead of invoking the
-source's value copy lifecycle. The emitter
+several places. `Emitter::iteration_source` preserves that origin instead of
+invoking the source's value copy lifecycle. The emitter
 always binds the retained source as a genuine reference (a `mojito.ref_make`
 into a `RefType`-typed retained-source slot; a borrowed `__iter__(ref
 self)` re-roots at the source, so the handle is read only by the `__iter__`
@@ -5783,16 +5783,15 @@ value. The loop's `else` body runs inside the handler before its `break`, as
 upstream's `LowerSemanticCF` splices the `lit.loop`'s `else` region in place
 of `lit.loop.break.else`.
 
-A nonraising `__next__` has no loop shape: the checker rejects it with upstream's
-`__has_next__` diagnostic. A loop over a homogeneous collector is an
-ordinary nominal loop over its `VariadicList`, yielding element references;
-a transfer of one (`for var v in xs^`) borrows it too, since `VariadicList`
-declares no `__iter__(var self)`, so a `var` target copies each element, as
-the pin's does.
-For a concrete borrowed List, Set, or Dict place, the preheader carries its
-checked interior origin through `BorrowIter`; `for ref` binds the protocol's
-yielded reference handles directly — the former List-only indexed-place
-desugaring is gone.
+A nonraising `__next__` has no loop shape: the checker rejects it with
+upstream's `__has_next__` diagnostic. A loop over a homogeneous collector is an
+ordinary nominal loop over its `VariadicList`, yielding element references; a
+transfer of one (`for var v in xs^`) borrows it too, since `VariadicList`
+declares no `__iter__(var self)`, so a `var` target copies each element, as the
+pin's does. For a concrete borrowed List, Set, or Dict place, the preheader
+carries its checked interior origin to the retained-source slot; `for ref` binds
+the protocol's yielded reference handles directly — the former List-only
+indexed-place desugaring is gone.
 
 Concrete iterator selection retains an exact checked `__next__` operation:
 target, raising effect, executable result type, and (when present) the
@@ -5821,9 +5820,10 @@ callee frame before that temporary frame storage is discarded.
 `try` is represented structurally rather than fully inlining all exceptional
 edges into the surrounding CFG.
 
-HIR emits an `HirInstr::Try` whose parts are regions of the same walk, so a
-part knows the loops around it (`LoopTarget`: the label or `comptime for` a
-`break`/`continue` names). This is needed for source like:
+HIR holds an `HirInstr::Try` whose parts are regions, each built by the
+emitter's own walk, so a statement in a part knows the loops around it
+(`LoopTarget`: the label or `comptime for` a `break`/`continue` names). This is
+needed for source like:
 
 ```mojo
 for i in range(10):
@@ -5833,8 +5833,8 @@ for i in range(10):
         print(i)
 ```
 
-The `break` targets a loop outside the `try` region. It is a
-`Terminator::Break(label)` naming that loop, and the dialects'
+The `break` targets a loop outside the `try` region. It is an
+`hlcf.break` naming that loop, and the dialects'
 `lower-semantic-cf` copies the `finally` before it
 (`transforms/lower_semantic_cf.rs`, as upstream's `lowerTryFinally` pastes
 it). The VM's region cursor resolves the `break`
@@ -7770,7 +7770,7 @@ fact that its caller's check reads, so each body is checked once, in any order.
 - **A `for` loop.** The iterator the loop makes lends the interiors its type
   names (`Emitter::get_iter`, `origin_loans::view_type_interior_loans`), so
   growing `xs` inside `for x in Span(xs)` makes the iterator stale. The error is
-  at the iterable, as at the pin (`HirInstr::CallNext`'s `iterable`). A
+  at the iterable, as at the pin (`Emitter::next_element`). A
   reference the loop binds holds the iterator's interiors at its own mutability
   (`Emitter::bind_iteration`).
 - **What a type names and Mojito does not lend.** An origin of a call's result
@@ -7986,47 +7986,48 @@ for i in range(3):
 The back-edge makes the moved state flow to the next iteration. The analysis can
 therefore reject the second iteration's attempted move.
 
-Borrowed iteration, and consuming iteration for a type with `__iter__(var self)`,
-first call the checker-selected nominal `__iter__` once, as upstream's
-`emitForStmt` does; the checker rejects an `__iter__` whose result is not
-itself an iterator, as the pin does, so the loop names at most one. Every
-borrowed source is retained in its own slot — statement loops and comprehension
-clauses share the rule — and `__iter__` writes the normalized iterator into a
-distinct iterator-object slot, so the source stays live in its own slot through
-the loop rather than being overwritten during normalization. Whether the loop
-keeps that source alive is the checked `IterationProtocol::source_retained`
-fact: the normalized iterator may refer to its source only when its declaration
-binds an `Origin`/`OriginSet` parameter, holds a reference or pointer field, or
-its `__next__` returns a reference. When it cannot, nothing extends the
-source's lifetime and ASAP destruction runs its `__deinit__` right after
-the `__iter__` call, as upstream does. Otherwise a borrowed **temporary** — the only
-owner of its storage — is held in a slot (`HirInstr::HoldIterable`) and kept live by a `lit.ownership_use` liveness
-anchor at the loop exit, then destroyed exactly once after the loop. A borrowed
-**named** source is instead `mojito.ref_make`-bound (a genuine reference, no copy) and
-its dependency is recorded as a loan — a whole-place shared loan, or an
-interior `element` generation for a concrete collection place — re-established
-on the long-lived iterator-object slot: the loan keeps the source live through
-the loop (no `lit.ownership_use` needed) and rejects conflicting mutation of the source
+Borrowed iteration, and consuming iteration for a type with `__iter__(var
+self)`, first call the checker-selected nominal `__iter__` once, as upstream's
+`emitForStmt` does; the checker rejects an `__iter__` whose result is not itself
+an iterator, as the pin does, so the loop names at most one. Every borrowed
+source is retained in its own slot — statement loops and comprehension clauses
+share the rule — and `__iter__` writes the normalized iterator into a distinct
+iterator-object slot, so the source stays live in its own slot through the loop
+rather than being overwritten during normalization. Whether the loop keeps that
+source alive is the checked `IterationProtocol::source_retained` fact: the
+normalized iterator may refer to its source only when its declaration binds an
+`Origin`/`OriginSet` parameter, holds a reference or pointer field, or its
+`__next__` returns a reference. When it cannot, nothing extends the source's
+lifetime and ASAP destruction runs its `__deinit__` right after the `__iter__`
+call, as upstream does. Otherwise a borrowed **temporary** — the only owner of
+its storage — is held in a slot (`Emitter::iteration_source`) and kept live by a
+`lit.ownership_use` liveness anchor at the loop exit, then destroyed exactly
+once after the loop. A borrowed **named** source is instead
+`mojito.ref_make`-bound (a genuine reference, no copy) and its dependency is
+recorded as a loan — a whole-place shared loan, or an interior `element`
+generation for a concrete collection place — re-established on the long-lived
+iterator-object slot: the loan keeps the source live through the loop (no
+`lit.ownership_use` needed) and rejects conflicting mutation of the source
 during iteration; the reference slot is read only by the `__iter__` call and
-dropped afterward as a no-op. Owned iteration's `__iter__(var self)`
-consumes the source into the iterator.
-The checker selects it for a `^` transfer of a type declaring it (a
-transfer of any other type iterates through its borrowed `__iter__`, as
-the pin's does), and for a temporary (no place
-expression) of a struct declaring it whenever its owned protocol applies, as
-the pin's `__iter__` call on an rvalue selects the consuming overload, else
-for a temporary whose borrowed `__iter__` does not apply
-(`loop_site_protocol`). A temporary borrowed instead lends immutably.
-Bundled borrowed paths cover List, Set, Dict, and Range; the bundled owned path
-is currently List-specific. For a current typed-raising iterator, the loop
-calls `__next__(mut self)` as a raising `mojito.call_method` on the iterator slot,
-which writes the mutated iterator back, inside a `try` whose handler leaves
-the loop once it raises `StopIteration`; a generic `Iterable` bound takes the same path through the
-`Iterator.__next__` requirement, and a named source of a parameter
-type is borrowed in place as a nominal one is, not copied into the loop. Bundled Range/list/set/dict iterators
-and concrete user iterators use that nominal path, and no loop takes any
-other: the checker's protocol always names an `__iter__` and a `__next__`,
-and a checker without the linked library rejects iterating a collection.
+dropped afterward as a no-op. Owned iteration's `__iter__(var self)` consumes
+the source into the iterator. The checker selects it for a `^` transfer of a
+type declaring it (a transfer of any other type iterates through its borrowed
+`__iter__`, as the pin's does), and for a temporary (no place expression) of a
+struct declaring it whenever its owned protocol applies, as the pin's `__iter__`
+call on an rvalue selects the consuming overload, else for a temporary whose
+borrowed `__iter__` does not apply (`loop_site_protocol`). A temporary borrowed
+instead lends immutably. Bundled borrowed paths cover List, Set, Dict, and
+Range; the bundled owned path is currently List-specific. For a current
+typed-raising iterator, the loop calls `__next__(mut self)` as a raising
+`mojito.call_method` on the iterator slot, which writes the mutated iterator
+back, inside a `try` whose handler leaves the loop once it raises
+`StopIteration`; a generic `Iterable` bound takes the same path through the
+`Iterator.__next__` requirement, and a named source of a parameter type is
+borrowed in place as a nominal one is, not copied into the loop. Bundled
+Range/list/set/dict iterators and concrete user iterators use that nominal path,
+and no loop takes any other: the checker's protocol always names an `__iter__`
+and a `__next__`, and a checker without the linked library rejects iterating a
+collection.
 
 Borrowed concrete List, Set, and Dict place iteration retains an `element`
 interior-origin loan for the live iterator. For List, nonstructural replacement
@@ -9137,12 +9138,12 @@ result's `$call_result_tmp_r`) is read back from the slot (`lit.ref_load`),
 never from the register the store consumed.
 
 Iterator-driven loops also place an explicit drop at their common exhaustion or
-`break` exit. A `return` cannot reach that block, so HIR lists each loop's
-current binding and iterator owners on its `HirInstr::BindIteration`, and the
-emitter keeps each alive into the return's block (`lit.ownership_use`) after the return value is
-evaluated; drop elaboration then ends them there, after any `finally` copied
-before the return, which goes before the `lit.ownership_use` run (R828 moves their
-death to the last `__next__`).
+`break` exit. A `return` cannot reach that block, so the emitter lists each
+loop's current binding and iterator owners (`Emitter::loop_cleanups`) and keeps
+each alive into the return's block (`lit.ownership_use`) after the return value
+is evaluated; drop elaboration then ends them there, after any `finally` copied
+before the return, which goes before the `lit.ownership_use` run (R828 moves
+their death to the last `__next__`).
 
 ### Pre-Elaboration Pipeline
 
@@ -11253,25 +11254,27 @@ A destructuring `for` target (`for a, b in pairs`, `for [f, *rest] in rows`,
 loop binds each element to a hidden immutable `$for<id>` through the ordinary
 iteration protocol, so a yielded reference is never copied, and the target's
 store (`target = $for<id>`, `place = $for<id>`) is checked as the first
-statement of the body, its bare names declaring immutable leaves. The desugar
-is recorded by the target and names its binder; the splice rewrites the target
-to that one leaf and prepends the store to the body, whose own sequence desugar
-is then spliced in turn. A comprehension clause binds the same hidden binder and holds the
-same statements (`CheckedComprehensionClause::For::target`), spliced alike, which
-HIR lowers at the start of the clause's loop. The splice is a `MutVisitor` that reaches every block before the
-walk descends into it, lambda bodies included. HIR declares the leaves of a
-destructuring statement, in source order and after its value
-(`HirStmt::slots`), so a leaf that shadows a parameter has a slot of its
-own. HIR lowers a comprehension when it lowers the statement that evaluates it
-(`Lower::lower_comprehensions`): a `HirComprehension`, held by the node in
-`Cfg::comprehensions`, is the slot of its collection and a block holding the
-nest of its clauses, each `for` clause built by the `for` statement's own
-`Lower::for_loop` with the rest of the clauses as its body, as upstream's
-`emitComprehensionsAnd` calls `emitForStmt`, each filter an `HirInstr::If`, and
-the innermost step an `HirInstr::InsertElement`. The emitter splices that block
-where the expression is evaluated (`Emitter::comprehension`), between the
-construction of the empty collection and its move out of its slot. A binding HIR gives no slot (a nested `def`'s, a local
-`comptime`'s) is resolved by the emitter, as every name is, by its binding.
+statement of the body, its bare names declaring immutable leaves. The desugar is
+recorded by the target and names its binder; the splice rewrites the target to
+that one leaf and prepends the store to the body, whose own sequence desugar is
+then spliced in turn. A comprehension clause binds the same hidden binder and
+holds the same statements (`CheckedComprehensionClause::For::target`), spliced
+alike, which the emitter builds at the start of the clause's loop. The splice is
+a `MutVisitor` that reaches every block before the walk descends into it, lambda
+bodies included. HIR declares the leaves of a destructuring statement, in source
+order and after its value (`HirStmt::slots`), so a leaf that shadows a parameter
+has a slot of its own. HIR numbers a comprehension's slots when it walks the
+statement that evaluates it (`Lower::lower_comprehensions`): a
+`HirComprehension`, held by the node in `Cfg::comprehensions`, is the slot of
+its collection and those of each `for` clause's loop. The emitter builds the
+nest from the checked clauses where the expression is evaluated
+(`Emitter::comprehension`), between the construction of the empty collection and
+its move out of its slot: each `for` clause by the `for` statement's own
+`Emitter::for_loop` with the rest of the clauses as its body, as upstream's
+`emitComprehensionsAnd` calls `emitForStmt`, each filter an `hlcf.if`, and the
+innermost step the element's insertion. A binding HIR gives no slot (a nested
+`def`'s, a local `comptime`'s) is resolved by the emitter, as every name is, by
+its binding.
 
 A call through a trait bound that leaves out a requirement's default runs the
 requirement's default, as in current Mojo, even though an instance clone
@@ -11381,12 +11384,12 @@ expressions, types, and calls.
 
 ### HIR vs Ops
 
-HIR owns statement-level control flow while expressions remain nested.
+HIR owns the number of each slot, and the regions of a `try`, a `match`, and a
+compile-time statement.
 
-The emitter owns expression flattening, places, and which op does what.
-
-If a feature needs to know the order of subexpression evaluation, it belongs in
-the emitter or later. If it needs only branch/loop shape, HIR is the right layer.
+The emitter owns every other statement, expression flattening, places, and
+which op does what. A feature that needs a loop's or an `if`'s shape, or the
+order of subexpression evaluation, belongs there or later.
 
 ### Ops vs VM
 
@@ -11476,7 +11479,7 @@ The main pressure points are:
 Read the compiler from the middle outward:
 
 1. The dialects' ops are the contract.
-2. HIR exists to make control flow explicit before emission.
+2. HIR numbers a body's slots before its emission.
 3. Module linking assembles imported declarations into one program.
 4. Comptime elaboration erases compile-time control and materializes constants
    before runtime checking.

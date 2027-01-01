@@ -1377,7 +1377,7 @@ package's checked syntax.
 | W9.1e | R3867 (landed 2026-12-31) | Every body is sealed after the last body's check. Landed with every declaration sealed before the first body, and each body sealed and lifted where its check ends. What was found is below. | A body's nodes can be read before the next body is checked. | W9.1b, W9.1d |
 | W9.1f | R3868 (landed 2026-12-31) | The check hands no body to the emitter. Landed with the emitter opened once every declaration is sealed, and given each body where its check ends. What was found is below. | Compiling a source program emits each body before the next is checked. | W9.1c, W9.1e |
 | W9.2 | R3597 (landed 2026-12-31) | A straight-line statement goes through a region tree before it is emitted. Landed for every straight-line kind, fourteen of them, built from the checked node. The region tree only lists each with the slots it declares or writes. What was found is below. | `mojito-hir` lowers none of them. | W9.1f |
-| W9.3 | R3598 | A loop or an `if` is emitted from a region tree. | `mojito-hir` lowers no loop and no `if`. | W9.2, R1227 |
+| W9.3 | R3598 (landed 2026-12-31) | A loop or an `if` is emitted from a region tree. Landed for `if`, `while`, `for`, `guard`, `break`, `continue`, and a comprehension's clauses, each op and its regions built from the checked statement. HIR keeps their slots, and the commands of a `case` condition until W9.5. What was found is below. | `mojito-hir` lowers no loop and no `if`. | W9.2, R1227 |
 | W9.4 | R3599 | A `try` or a `with` is emitted from a region tree. | `mojito-hir` lowers neither. | W9.3 |
 | W9.5 | R3600 | A `match` is emitted from a planned list of commands. | `mojito-hir` lowers no `match`. | W9.3, R2042 (a pattern's value is one node) |
 | W9.6 | R3601 | Compile-time control flow is emitted from a region tree. | `mojito-hir` lowers no compile-time statement. | W9.4, W9.5 |
@@ -3678,6 +3678,19 @@ package's checked syntax.
   - A `|` pattern runs one declaration twice, with a slot each time, so a
     statement carries its own slots.
   - The 7,669 programs emitted the same module text or reported the same error.
+- What R3598 (W9.3) found, on 2026-12-31:
+  - The emitter walks a body's suites itself now, so a statement a `try`, a
+    `match`, or a compile-time statement nests is reached by its checked node,
+    and HIR's region tree is one statement's, not the body's.
+  - A loop's label is the emitter's own count, and its text did not change.
+  - A `guard` is an `hlcf.match` over one `case`, built with the `if` and the
+    loops. The commands of every `case` condition wait for W9.5.
+  - A pattern's reads run one declaration more than once, so they keep their
+    slots where they stand in the `match`'s tree, and only a suite's
+    statements are found by node.
+  - A `for` clause's loop takes the location of the statement that holds the
+    comprehension, under an `if` clause too.
+  - The 7,671 programs emitted the same module text or reported the same error.
 - Not yet known of W6 to W10, and the entry that asks:
   - how many of the 184 `record_at` calls write to a node whose check has
     ended (W9.9).

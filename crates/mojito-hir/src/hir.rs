@@ -1,32 +1,28 @@
-//! Stage 4: lower the checked statement and expression nodes into a
-//! **region tree** of basic blocks, as upstream's parser and
-//! `LowerSemanticCF` build `hlcf` ops.
+//! Stage 4: what a body's emission reads beside its checked statements.
 //!
-//! A straight-line statement is an [`HirStmt`], its checked node and the slots
-//! it declares or writes, which the emitter builds from the node as upstream's
-//! `StmtParser` does. The condition or iterable of a control-flow op stays a
-//! *nested* expression over checked nodes ([`HirExpr`]).
+//! The emitter builds a statement from its checked node, as upstream's
+//! `StmtParser` does: a straight-line one, an `if`, a `while`, a `for`, a
+//! `guard`, and a `break` or `continue`. A [`Cfg`] holds the slot of every
+//! declaration of the body, numbered in one walk of its statements
+//! ([`HirStmt::slots`], [`HirComprehension`]), and the **region tree** of each
+//! statement the emitter does not build from its node yet
+//! ([`HirStmt::lowered`]).
 //!
-//! A [`Cfg`] is built per function body (or the top-level statement list) via
-//! [`Cfg::build_checked_fn`]. Its [`Cfg::root`] region holds the body's
-//! blocks, entry first; every block ends in exactly one [`Terminator`]. A
-//! run-time `if` is an [`HirInstr::If`] (`hlcf.if`), a `while`/`for` a
-//! labeled [`HirInstr::Loop`] (`hlcf.loop`), a `comptime if` an
-//! [`HirInstr::ComptimeIf`] (`hlcf.comptime.if`), and a `comptime for` an
-//! [`HirInstr::ComptimeFor`] (`hlcf.comptime.for`), and a `try` an
-//! [`HirInstr::Try`] (`lit.try`), each holding its own regions;
-//! `break`/`continue` are region terminators naming their loop, no
-//! terminator jumps between blocks, and every region is one block. A
-//! comprehension's clauses lower to the same loops and conditionals, a nest of
-//! its own beside the statement that evaluates it ([`HirComprehension`]). Each
-//! declaration's slot is numbered here and recorded by its checked binding in
-//! [`Cfg::bindings`], by which the emitter resolves a name.
+//! A region tree holds basic blocks, as upstream's parser and `LowerSemanticCF`
+//! build `hlcf` ops: a `comptime if` is an [`HirInstr::ComptimeIf`]
+//! (`hlcf.comptime.if`), a `comptime for` an [`HirInstr::ComptimeFor`]
+//! (`hlcf.comptime.for`), a `try` an [`HirInstr::Try`] (`lit.try`), and a
+//! `match` an [`HirInstr::Match`] (`hlcf.match`) whose tests are
+//! [`HirInstr::If`]s, each holding its own regions. Every region is one block,
+//! no terminator jumps between blocks, and a nested statement is its checked
+//! node ([`HirInstr::Stmt`]). Each declaration's slot is recorded by its checked
+//! binding in [`Cfg::bindings`], by which the emitter resolves a name.
 
 use mojito_checked::ast_type::{AstType, TableParam};
 use mojito_checked::checked::{
     CaseCluster, CheckedCommand, CheckedComprehensionBinding, CheckedComprehensionClause,
     CheckedCondition, CheckedExpr, CheckedMatchCase, CheckedNodeId, CheckedOp, CheckedPathRead,
-    CheckedStmtId, CheckedStmtOp, CheckedTables, Discard, EmittedArm, GepIndex, IterationProtocol,
+    CheckedStmt, CheckedStmtId, CheckedStmtOp, CheckedTables, Discard, EmittedArm, GepIndex,
     MatchEmission, ResidualCase,
 };
 use mojito_common::owner::OwnerId;
@@ -171,15 +167,29 @@ pub enum HirPlaceProjectionKind {
     Variant(GepIndex),
 }
 
-/// One straight-line checked statement, which the emitter builds from its node.
+/// The slots of a `for` loop, in the order they are numbered: the iterable's,
+/// its iterator's, the loop target's, and the one `__next__`'s result is
+/// stored in.
+pub type LoopSlots = [VarId; 4];
+
+/// What HIR holds of one checked statement for the emitter, which builds the
+/// statement from its node.
 #[derive(Debug, Clone)]
 pub struct HirStmt {
     pub node: CheckedStmtId,
     /// The slots the statement declares or writes, under HIR's runtime names
     /// for them: a declaration's or an assignment's one, a `_` discard's fresh
-    /// one when it binds its value, or those of the leaves a destructuring's
-    /// target declares, in source order.
+    /// one when it binds its value, those of the leaves a destructuring's
+    /// target declares, in source order, or a `for` loop's ([`LoopSlots`]).
     pub slots: Vec<VarId>,
+    /// The commands of each condition of an `if`, a `while`, or a `guard`, in
+    /// order: for a `case` condition, a block that runs inside its case region,
+    /// past the value's anchor and ahead of the branch's body.
+    pub conditions: Vec<Option<HirRegion>>,
+    /// The instructions of a `try`, a `match`, or a compile-time statement, run
+    /// in the block the statement stands in, which the block's terminator ends
+    /// when it has one.
+    pub lowered: Option<HirRegion>,
 }
 
 pub type BlockId = NodeIndex;
@@ -188,84 +198,13 @@ pub type BlockId = NodeIndex;
 /// block's [`Terminator`], never here.
 #[derive(Debug, Clone)]
 pub enum HirInstr {
-    /// Hold an owned iterable in the slot `dest`, which its `__iter__` reads.
-    HoldIterable { dest: VarId, expr: HirExpr },
-    /// Bind a concrete borrowed collection place without invoking its
-    /// value-copy lifecycle. `origin` names the checker-proven interior
-    /// generation retained by the iterator. The emitter lowers this to an
-    /// explicit place load plus a `mojito.loans_establish`; it is not a VM
-    /// type-name special case.
-    BorrowIter {
-        dest: VarId,
-        expr: HirExpr,
-        origin: mojito_checked::checked::ParamKey,
-        /// Whether the loop binds the yielded references mutably (`for ref x`
-        /// over a mutable source): the retained loan is then exclusive against
-        /// a whole-place loan of the same source, a value loop's is shared.
-        mutable: bool,
-    },
-    /// A straight-line statement.
+    /// A statement the emitter builds from its node. A pattern's read may be
+    /// here several times, each with a slot of its own.
     Stmt(HirStmt),
-    /// The innermost step of comprehension `comprehension`'s clauses: insert
-    /// the element `value`, under `key` in a dictionary, into the slot
-    /// `collection`, by the insertion method the check selected.
-    InsertElement {
-        comprehension: CheckedNodeId,
-        collection: VarId,
-        key: Option<HirExpr>,
-        value: HirExpr,
-    },
     /// `binding`, whose declaration a `match`'s emission does not run, names
     /// `slot`, which holds its value: another case's read of the same path, or
     /// a cluster's discriminant.
     Alias { binding: OwnerId, slot: VarId },
-    /// A liveness anchor: `var` is read for analysis but not at runtime. Emitted at
-    /// a loop exit to keep a split iteration source live through the loop (its only
-    /// other use is `GetIter` before the loop), so ASAP-drop does not destroy it
-    /// while a borrowing iterator still refers to its storage.
-    KeepAlive(VarId),
-    /// Iterator protocol: `dest = source.__iter__()`, the iterable in
-    /// `source` normalized to the *iterator* in `dest`. `source` retains the
-    /// live iterable (kept in its own slot and dropped after the loop) so a
-    /// borrowing iterator does not clobber its only owner. Emitted once
-    /// before the loop header.
-    GetIter {
-        source: VarId,
-        dest: VarId,
-        protocol: mojito_checked::checked::IterationProtocol,
-    },
-    /// Iterator protocol: `raw = iter.__next__()`, a call of the
-    /// typed-raising `__next__` whose error leaves through the enclosing
-    /// [`HirInstr::Try`], as upstream's `emitForStmt` calls it inside a
-    /// `lit.try` whose handler leaves the loop.
-    CallNext {
-        iter: VarId,
-        raw: VarId,
-        /// Exact checker-selected reference/value result and effect contract.
-        call: mojito_checked::checked::CheckedIteratorCall,
-        /// The checked exhaustion type the call raises.
-        error: AstType,
-        /// The binding plan's yielded type `raw` holds.
-        element_ty: AstType,
-        /// The iterable, where the call is reported.
-        iterable: CheckedNodeId,
-    },
-    /// Adapt one raw iterator result into the user-visible target. This executes
-    /// only in the yielded body, so reference copies and value moves never run on
-    /// the `StopIteration` edge. `iter` is the iterator-object slot whose source
-    /// loans a borrowed reference binding re-establishes on itself.
-    BindIteration {
-        raw: VarId,
-        dest: VarId,
-        iter: VarId,
-        plan: mojito_checked::checked::CheckedIterationBinding,
-        binding: mojito_common::owner::OwnerId,
-        /// The slots a `return` in the loop's body keeps live until its value
-        /// is read: the current element, then the iterator, then an iterable
-        /// the loop holds. The yielded slot is not listed, since the binding
-        /// always consumes it.
-        cleanup: Vec<VarId>,
-    },
     /// `lit.try`: `body`, then the `except` handler a raise names when it
     /// raises, `orelse` when it completes, and `finalbody` on every exit.
     /// Every part that completes ends in [`Terminator::TryYield`]; a
@@ -284,11 +223,11 @@ pub enum HirInstr {
         error_ty: Option<AstType>,
         reraise_conversion: Option<Box<mojito_checked::checked::ConversionMaterialization>>,
     },
-    /// `hlcf.if`: `then` when the checked condition `cond` holds, else each
-    /// of `elifs` in order, else `orelse`. Every arm that completes ends in
-    /// [`Terminator::Yield`].
+    /// `hlcf.if`, a `match` case's or cluster's test: `then` when the checked
+    /// condition `cond` holds, else each of `elifs` in order, else `orelse`.
+    /// Every arm that completes ends in [`Terminator::Yield`].
     If {
-        cond: HirExpr,
+        cond: CheckedNodeId,
         then: HirRegion,
         elifs: Vec<HirElif>,
         orelse: HirRegion,
@@ -312,13 +251,6 @@ pub enum HirInstr {
         value: Option<TableParam>,
         message: Option<TableParam>,
     },
-    /// `hlcf.loop`, labeled `label` (unique in its function, as
-    /// `LowerSemanticCF` numbers loops): `body` runs until a
-    /// [`Terminator::Break`] names it, and [`Terminator::Continue`] starts
-    /// the next iteration. A `while`/`for` body opens with an [`HirInstr::If`]
-    /// on its condition or has-next flag whose else arm holds the loop's
-    /// `else` body and then breaks.
-    Loop { label: u32, body: HirRegion },
     /// `hlcf.comptime.for`: the iterable is a compile-time sequence the
     /// emitter lowers as parameter expressions, stepped by the iterator
     /// protocol `iteration` the check recorded, the op's attributes (`None`
@@ -330,7 +262,7 @@ pub enum HirInstr {
     /// [`Terminator::ComptimeBreak`]: the emitter opens the body with that
     /// test, as `LowerSemanticCF` leaves it. The elaborator unrolls it.
     ComptimeFor {
-        iter: HirExpr,
+        iter: CheckedNodeId,
         iteration: Option<Box<mojito_checked::checked::ComptimeIteration>>,
         var: String,
         binding: Option<mojito_common::owner::OwnerId>,
@@ -356,11 +288,10 @@ pub struct HirRegion {
     pub block: BlockId,
 }
 
-/// One `elif` arm: the region computing its condition, ended by
-/// [`Terminator::ElifCond`], and the arm itself.
+/// One `elif` arm: its checked condition, and the arm itself.
 #[derive(Debug, Clone)]
 pub struct HirElif {
-    pub cond: HirRegion,
+    pub cond: CheckedNodeId,
     pub then: HirRegion,
 }
 
@@ -375,36 +306,19 @@ pub struct HirExcept {
     pub body: HirRegion,
 }
 
-/// A comprehension, as upstream's `emitComprehension` emits it.
-///
-/// The slot `collection` holds the collection it builds, and `clauses` is the
-/// nest of `for` loops and `hlcf.if`s around the element's insertion
-/// ([`HirInstr::InsertElement`]). Their block has no terminator: its
-/// instructions run where the expression is evaluated, between the
-/// collection's construction and its move out of its slot.
-#[derive(Debug, Clone)]
+/// The slots of a comprehension, whose clauses the emitter builds from its
+/// checked node: the collection's, and those of each `for` clause's loop, in
+/// clause order.
+#[derive(Debug, Clone, Default)]
 pub struct HirComprehension {
     pub collection: VarId,
-    pub clauses: HirRegion,
+    pub loops: Vec<LoopSlots>,
 }
 
-/// The loop a `break`/`continue` leaves: a labeled [`HirInstr::Loop`] or
-/// the innermost [`HirInstr::ComptimeFor`].
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum LoopTarget {
-    Loop(u32),
-    ComptimeFor,
-}
-
-/// How a block hands control to its successor(s). Exactly one per block.
-#[derive(Debug, Clone)]
+/// How a block hands control to its successor(s), unless a statement of it has
+/// ended it.
+#[derive(Debug, Clone, Copy)]
 pub enum Terminator {
-    /// The end of the body: falls off it, or returns the value of a function
-    /// lifted for one expression.
-    End(Option<CheckedNodeId>),
-    /// The block's last statement ends it: a `return`, a `raise`, or a call
-    /// whose result is `Never`.
-    Statement,
     /// `lit.try.yield`: an [`HirInstr::Try`] part completed, and the `try`
     /// continues to its `else`/`finally`.
     TryYield,
@@ -412,12 +326,6 @@ pub enum Terminator {
     Yield,
     /// `hlcf.comptime.yield`: an [`HirInstr::ComptimeIf`] arm completed.
     ComptimeYield,
-    /// `hlcf.if.elifcond.yield`: an elif condition region's `Bool`.
-    ElifCond(HirExpr),
-    /// `hlcf.break`: leave the [`HirInstr::Loop`] labeled so.
-    Break(u32),
-    /// `hlcf.continue`: start the next iteration of the loop labeled so.
-    Continue(u32),
     /// `hlcf.comptime.for.break`: leave the innermost
     /// [`HirInstr::ComptimeFor`].
     ComptimeBreak,
@@ -440,9 +348,7 @@ pub enum Terminator {
 #[derive(Debug, Default)]
 pub struct BasicBlock {
     pub instrs: Vec<HirInstr>,
-    /// The checked statement each of `instrs` lowers, at the same index, whose
-    /// location the ops the emitter lowers it to take.
-    pub statements: Vec<Option<CheckedStmtId>>,
+    /// `None` for the block of a [`HirStmt`], which goes on past it.
     pub term: Option<Terminator>,
 }
 
@@ -453,14 +359,11 @@ pub struct BasicBlock {
 /// initializer.
 pub const DISCARD_SLOT: &str = "$discard_s";
 
-/// The region tree for one function body / statement list: [`Cfg::g`] is the
-/// block arena, and holds no edges.
+/// What one function body / statement list lowers to: [`Cfg::g`] is the block
+/// arena of its statements' region trees, and holds no edges.
 #[derive(Debug)]
 pub struct Cfg {
     pub g: StableGraph<BasicBlock, ()>,
-    /// The body's region: its blocks, entry first. Region ops nest the rest.
-    pub root: HirRegion,
-    pub entry: BlockId,
     /// The variable interner table: `vars[id as usize]` is the name that `id`
     /// was assigned. Exposed so the emitter can seed its own interner and keep
     /// `VarId`s consistent across the two IRs.
@@ -479,16 +382,20 @@ pub struct Cfg {
     pub bindings: HashMap<OwnerId, VarId>,
     /// Each comprehension this CFG's expressions evaluate, by its node.
     pub comprehensions: HashMap<CheckedNodeId, HirComprehension>,
-    /// The statement nodes of the body this CFG lowers.
+    /// What HIR holds of each live statement of the suites the emitter walks:
+    /// the body, and those nested in a statement it builds from its node.
+    pub statements: HashMap<CheckedStmtId, HirStmt>,
+    /// The live statements of the body this CFG lowers, in order.
     pub body: Vec<CheckedStmtId>,
+    /// The value a function lifted for one expression returns.
+    pub returned: Option<CheckedNodeId>,
 }
 
 impl Cfg {
     /// Lower a function body whose `params` (in declaration order) seed the
     /// variable interner **first**, so `VarId`s `0..params.len()` are the
     /// parameters — the call ABI the emitter and the VM rely on to bind
-    /// arguments. The final fall-through block gets an implicit `return None`.
-    /// `checked` holds the body's nodes, and `ctx` the types they were checked in.
+    /// arguments. `checked` holds the body's nodes, and `ctx` the types they were checked in.
     pub fn build_checked_fn(
         ctx: &Context,
         checked: &Arc<CheckedTables>,
@@ -545,19 +452,15 @@ impl Cfg {
             .map_or(written, String::as_str)
     }
 
-    // --- Read-only accessors (so tests/analysis need not import `petgraph`) ---
-
-    pub fn node_count(&self) -> usize {
-        self.g.node_count()
-    }
-    pub fn edge_count(&self) -> usize {
-        self.g.edge_count()
-    }
-    pub fn block(&self, b: BlockId) -> &BasicBlock {
-        &self.g[b]
-    }
-    pub fn term(&self, b: BlockId) -> Option<&Terminator> {
-        self.g[b].term.as_ref()
+    /// Every statement held, wherever it stands.
+    pub fn held(&self) -> impl Iterator<Item = &HirStmt> {
+        let nested = self.g.node_weights().flat_map(|block| &block.instrs);
+        self.statements
+            .values()
+            .chain(nested.filter_map(|instruction| match instruction {
+                HirInstr::Stmt(statement) => Some(statement),
+                _ => None,
+            }))
     }
 
     fn build_fn_with_context(
@@ -568,21 +471,17 @@ impl Cfg {
         returned: Option<CheckedNodeId>,
         checked: Arc<CheckedTables>,
     ) -> Self {
-        let mut g = StableGraph::new();
-        let entry = g.add_node(BasicBlock::default());
         let mut vars = params.to_vec();
         let mut lower = Lower {
             ctx,
-            g,
-            cur: entry,
-            loops: Vec::new(),
-            next_label: 0,
+            g: StableGraph::new(),
+            cur: NodeIndex::end(),
             vars: Vec::new(),
             captures: shadow_captures,
             checked,
             bindings: HashMap::new(),
             comprehensions: HashMap::new(),
-            statement: None,
+            statements: HashMap::new(),
         };
         let checked = Arc::clone(&lower.checked);
         let body = checked.live_statements(ctx, body);
@@ -597,11 +496,18 @@ impl Cfg {
             }
         }
         lower.vars = vars;
-        for id in body {
-            lower.stmt(*id);
+        lower.suite(body);
+        Self {
+            g: lower.g,
+            vars: lower.vars,
+            n_params: params.len(),
+            bindings: lower.bindings,
+            comprehensions: lower.comprehensions,
+            statements: lower.statements,
+            body: body.to_vec(),
+            returned,
+            checked,
         }
-        lower.seal(Terminator::End(returned));
-        lower.finish(entry, params.len(), body.to_vec())
     }
 }
 
@@ -672,36 +578,14 @@ struct PatternState {
     paths: HashMap<u32, VarId>,
 }
 
-/// What a `for` loop binds and iterates: a `for` statement's, or a
-/// comprehension's `for` clause's.
-struct ForHeader<'a> {
-    var: &'a str,
-    binding: OwnerId,
-    iter: CheckedNodeId,
-    protocol: Option<&'a IterationProtocol>,
-}
-
-/// The comprehension whose clauses are lowered, and the element its innermost
-/// clause inserts.
-struct ClauseNest {
-    comprehension: CheckedNodeId,
-    collection: VarId,
-    key: Option<CheckedNodeId>,
-    value: CheckedNodeId,
-}
-
-/// Lowering cursor: appends to the "current" block of the region being
-/// built. Invariant: `cur` is the current insertion point; a block gets its
-/// terminator exactly once, via [`Lower::seal`].
+/// Lowering cursor: numbers the slots of each statement in order, and appends
+/// to the "current" block of the region being built, of which a block gets its
+/// terminator at most once, via [`Lower::seal`].
 struct Lower<'c> {
     /// The context the checked types are held in.
     ctx: &'c Context,
     g: StableGraph<BasicBlock, ()>,
     cur: BlockId,
-    /// Innermost-last stack of enclosing loops.
-    loops: Vec<LoopTarget>,
-    /// The next loop label free in this function.
-    next_label: u32,
     /// Interner: a variable name's first appearance assigns its `VarId`.
     vars: Vec<String>,
     captures: HashSet<String>,
@@ -711,28 +595,29 @@ struct Lower<'c> {
     bindings: HashMap<OwnerId, VarId>,
     /// The comprehensions lowered so far.
     comprehensions: HashMap<CheckedNodeId, HirComprehension>,
-    /// The statement being lowered, which each instruction pushed lowers.
-    statement: Option<CheckedStmtId>,
+    /// What is held of each statement lowered so far.
+    statements: HashMap<CheckedStmtId, HirStmt>,
 }
 
 impl Lower<'_> {
     /// A region of its own: a fresh block that `build` lowers into, sealed
-    /// with the terminator `build` returns unless a `return`, `break`, or
-    /// `continue` sealed it already.
+    /// with the terminator `build` returns unless a part of it sealed it
+    /// already.
     fn region(&mut self, build: impl FnOnce(&mut Self) -> Terminator) -> HirRegion {
-        let cur = self.cur;
-        let block = self.g.add_node(BasicBlock::default());
-        self.cur = block;
-        let end = build(self);
-        self.seal(end);
-        self.cur = cur;
-        HirRegion { block }
+        self.instructions(|this| {
+            let end = build(this);
+            this.seal(end);
+        })
     }
 
-    /// A fresh loop label.
-    const fn label(&mut self) -> u32 {
-        self.next_label += 1;
-        self.next_label - 1
+    /// The instructions `build` lowers, in a fresh block it may leave without a
+    /// terminator.
+    fn instructions(&mut self, build: impl FnOnce(&mut Self)) -> HirRegion {
+        let block = self.g.add_node(BasicBlock::default());
+        let enclosing = std::mem::replace(&mut self.cur, block);
+        build(self);
+        self.cur = enclosing;
+        HirRegion { block }
     }
 
     /// Append `i` to the current block. Dead statements are erased before
@@ -742,13 +627,10 @@ impl Lower<'_> {
         let block = &mut self.g[self.cur];
         if block.term.is_none() {
             block.instrs.push(i);
-            block.statements.push(self.statement);
         }
     }
 
-    /// Give `cur` its terminator — but only if it isn't already sealed (a
-    /// `break`/`continue`/`return` inside a body may have sealed it first, in
-    /// which case this is a no-op).
+    /// Give `cur` its terminator, but only if it isn't already sealed.
     fn seal(&mut self, t: Terminator) {
         if self.g[self.cur].term.is_none() {
             self.g[self.cur].term = Some(t);
@@ -762,20 +644,6 @@ impl Lower<'_> {
         } else {
             self.vars.push(name.to_string());
             (self.vars.len() - 1) as VarId
-        }
-    }
-
-    fn finish(self, entry: BlockId, n_params: usize, body: Vec<CheckedStmtId>) -> Cfg {
-        Cfg {
-            g: self.g,
-            root: HirRegion { block: entry },
-            entry,
-            vars: self.vars,
-            n_params,
-            checked: self.checked,
-            bindings: self.bindings,
-            comprehensions: self.comprehensions,
-            body,
         }
     }
 
@@ -824,13 +692,7 @@ impl Lower<'_> {
         slot
     }
 
-    /// Expression `id` evaluated in this frame, its comprehensions lowered.
-    fn expr(&mut self, id: CheckedNodeId) -> HirExpr {
-        self.lower_comprehensions(id);
-        HirExpr::of(&self.checked, id)
-    }
-
-    /// Lower the comprehensions under `id`. Compile-time parameter arguments,
+    /// Number the slots of the comprehensions under `id`. Compile-time parameter arguments,
     /// t-string parts, and a lambda's `def` are of no slot of this frame, so
     /// the walk skips them.
     fn lower_comprehensions(&mut self, id: CheckedNodeId) {
@@ -850,101 +712,57 @@ impl Lower<'_> {
             }
             return;
         };
-        let collection = self.var(&format!("$comprehension{}", self.vars.len()));
-        let block = self.g.add_node(BasicBlock::default());
-        let enclosing = std::mem::replace(&mut self.cur, block);
-        let nest = ClauseNest {
-            comprehension: id,
-            collection,
-            key: *key,
-            value: *value,
+        let mut slots = HirComprehension {
+            collection: self.var(&format!("$comprehension{}", self.vars.len())),
+            loops: Vec::new(),
         };
-        self.clauses(&nest, clauses, &node.comprehension_bindings);
-        self.cur = enclosing;
-        let clauses = HirRegion { block };
-        self.comprehensions.insert(
-            id,
-            HirComprehension {
-                collection,
-                clauses,
-            },
-        );
+        self.clauses(&mut slots, clauses, &node.comprehension_bindings);
+        for operand in key.iter().chain([value]) {
+            self.lower_comprehensions(*operand);
+        }
+        self.comprehensions.insert(id, slots);
     }
 
-    /// Clauses `clauses` in source order, each a `for` loop or an `hlcf.if`
-    /// whose body is the rest of them, as upstream's `emitComprehensionsAnd`
-    /// nests them, around the element's insertion. `bindings` holds the binder
-    /// of each `for` clause left.
+    /// Number the slots of `clauses` in source order, each `for` clause's loop
+    /// into `slots`. `bindings` holds the binder of each `for` clause.
     fn clauses(
         &mut self,
-        nest: &ClauseNest,
+        slots: &mut HirComprehension,
         clauses: &[CheckedComprehensionClause],
         bindings: &[CheckedComprehensionBinding],
     ) {
-        let Some((clause, clauses)) = clauses.split_first() else {
-            let key = nest.key.map(|key| self.expr(key));
-            let value = self.expr(nest.value);
-            self.push(HirInstr::InsertElement {
-                comprehension: nest.comprehension,
-                collection: nest.collection,
-                key,
-                value,
-            });
-            return;
-        };
-        match clause {
-            CheckedComprehensionClause::For {
-                var,
-                iter,
-                target,
-                protocol,
-                ..
-            } => {
-                let (binding, bindings) = bindings
-                    .split_first()
-                    .expect("checked comprehension clause has a binding");
-                let header = ForHeader {
-                    var,
-                    binding: binding.owner,
-                    iter: *iter,
-                    protocol: protocol.as_deref(),
-                };
-                self.for_loop(&header, None, |this| {
-                    this.block(target);
-                    this.clauses(nest, clauses, bindings);
-                });
-            }
-            CheckedComprehensionClause::If(condition) => {
-                let cond = self.expr(*condition);
-                let then = self.region(|this| {
-                    this.clauses(nest, clauses, bindings);
-                    Terminator::Yield
-                });
-                let orelse = self.arm(None);
-                self.push(HirInstr::If {
-                    cond,
-                    then,
-                    elifs: Vec::new(),
-                    orelse,
-                });
+        let mut bindings = bindings.iter();
+        for clause in clauses {
+            match clause {
+                CheckedComprehensionClause::For {
+                    var, iter, target, ..
+                } => {
+                    let binding = bindings
+                        .next()
+                        .expect("checked comprehension clause has a binding");
+                    self.lower_comprehensions(*iter);
+                    slots.loops.push(self.loop_slots(var, Some(binding.owner)));
+                    self.suite(target);
+                }
+                CheckedComprehensionClause::If(condition) => self.lower_comprehensions(*condition),
             }
         }
     }
 
-    /// Append straight-line statement `id`, which the emitter builds from its
-    /// node, with the slots it declares or writes.
-    fn push_statement(&mut self, id: CheckedStmtId) {
-        let slots = self.statement_slots(id);
-        self.push(HirInstr::Stmt(HirStmt { node: id, slots }));
+    /// The slots of a `for` loop over `var`, its checked `binding`. `$` names
+    /// can't be produced by the parser, so they never collide with user
+    /// variables, and a monotone `vars.len()` suffix keeps them unique.
+    fn loop_slots(&mut self, var: &str, binding: Option<OwnerId>) -> LoopSlots {
+        let iterable = self.var(&format!("$iter{}", self.vars.len()));
+        let iterator = self.var(&format!("$iterobj{}", self.vars.len()));
+        let target = self.declare_binding(var, binding);
+        let yielded = self.var(&format!("$yield{}", self.vars.len()));
+        [iterable, iterator, target, yielded]
     }
 
-    /// The slots statement `id` declares or writes ([`HirStmt::slots`]), after
+    /// The slots straight-line `statement` declares or writes, after
     /// those of its expressions' comprehensions, which it lowers.
-    fn statement_slots(&mut self, id: CheckedStmtId) -> Vec<VarId> {
-        let checked = Arc::clone(&self.checked);
-        let Some(statement) = checked.statement(id) else {
-            return Vec::new();
-        };
+    fn statement_slots(&mut self, statement: &CheckedStmt) -> Vec<VarId> {
         for root in checked_statement_roots(&statement.op) {
             self.lower_comprehensions(root);
         }
@@ -958,7 +776,7 @@ impl Lower<'_> {
                 .map(|(name, binding)| self.declare_binding(name, binding))
                 .collect(),
             CheckedStmtOp::Assign { name, value, .. } if name == "_" => {
-                match checked.discard(self.ctx, *value) {
+                match self.checked.discard(self.ctx, *value) {
                     Discard::Bound => {
                         vec![self.var(&format!("{DISCARD_SLOT}{}", self.vars.len()))]
                     }
@@ -998,29 +816,117 @@ impl Lower<'_> {
         }
     }
 
+    /// Append statement `id` to the current block.
     fn stmt(&mut self, id: CheckedStmtId) {
-        let enclosing = self.statement.replace(id);
-        self.stmt_op(id);
-        self.statement = enclosing;
+        let held = self.statement(id);
+        self.push(HirInstr::Stmt(held));
     }
 
-    fn stmt_op(&mut self, id: CheckedStmtId) {
+    /// The live statements of `body`, each held in [`Cfg::statements`] and in no
+    /// block: the emitter walks `body` itself.
+    fn suite(&mut self, body: &[CheckedStmtId]) {
         let checked = Arc::clone(&self.checked);
-        let s = checked
+        for id in checked.live_statements(self.ctx, body) {
+            self.hold(*id);
+        }
+    }
+
+    /// Hold statement `id` in [`Cfg::statements`].
+    fn hold(&mut self, id: CheckedStmtId) {
+        let held = self.statement(id);
+        let earlier = self.statements.insert(id, held);
+        debug_assert!(earlier.is_none(), "a suite's statement is held once");
+    }
+
+    /// What is held of statement `id`, its nested ones lowered: its slots,
+    /// numbered in the order the emitter reaches them.
+    fn statement(&mut self, id: CheckedStmtId) -> HirStmt {
+        let checked = Arc::clone(&self.checked);
+        let statement = checked
             .statement(id)
             .expect("a checked body names a statement node of its tables");
-        match &s.op {
+        let mut held = HirStmt {
+            node: id,
+            slots: Vec::new(),
+            conditions: Vec::new(),
+            lowered: None,
+        };
+        match &statement.op {
             CheckedStmtOp::If { branches, orelse } => {
-                self.if_statement(id, branches, orelse.as_deref());
+                for (cond, body) in branches {
+                    self.condition_subject(cond);
+                    held.conditions.push(self.condition_commands(cond));
+                    self.suite(body);
+                }
+                self.suite(orelse.as_deref().unwrap_or_default());
             }
+            CheckedStmtOp::While { cond, body, orelse } => {
+                self.condition_subject(cond);
+                self.suite(orelse.as_deref().unwrap_or_default());
+                held.conditions.push(self.condition_commands(cond));
+                self.suite(body);
+            }
+            CheckedStmtOp::For {
+                var,
+                iter,
+                body,
+                orelse,
+                ..
+            } => {
+                self.lower_comprehensions(*iter);
+                held.slots = self.loop_slots(var, statement.binding).to_vec();
+                self.suite(orelse.as_deref().unwrap_or_default());
+                self.suite(body);
+            }
+            CheckedStmtOp::Guard { cond, orelse } => {
+                self.condition_subject(cond);
+                held.conditions.push(self.condition_commands(cond));
+                self.suite(orelse);
+            }
+            CheckedStmtOp::Scope(body) => self.suite(body),
+            _ if lowers(&statement.op) => {
+                held.lowered = Some(self.instructions(|this| this.lower(statement)));
+            }
+            _ => held.slots = self.statement_slots(statement),
+        }
+        held
+    }
+
+    /// Lower the value condition `cond` tests: a boolean's comprehensions, or
+    /// the anchor of a `case` condition.
+    fn condition_subject(&mut self, cond: &CheckedCondition) {
+        match cond {
+            CheckedCondition::Expr(test) => self.lower_comprehensions(*test),
+            CheckedCondition::Case { anchor, .. } => {
+                if let Some(anchor) = anchor {
+                    self.hold(*anchor);
+                }
+            }
+        }
+    }
+
+    /// The commands of condition `cond`, when it is a `case` one
+    /// ([`HirStmt::conditions`]).
+    fn condition_commands(&mut self, cond: &CheckedCondition) -> Option<HirRegion> {
+        let CheckedCondition::Case {
+            commands, reads, ..
+        } = cond
+        else {
+            return None;
+        };
+        Some(self.instructions(|this| {
+            this.case_commands(reads, commands, &mut PatternState::default());
+        }))
+    }
+
+    /// Lower `statement`, one that [`lowers`], into the current block.
+    fn lower(&mut self, statement: &CheckedStmt) {
+        match &statement.op {
             CheckedStmtOp::ComptimeIf {
                 branches,
                 values,
                 orelse,
-            } => {
-                self.comptime_if(id, branches, values, orelse.as_deref());
-            }
-            CheckedStmtOp::Scope(body) => self.block(body),
+            } => self.comptime_if(branches, values, orelse.as_deref()),
             CheckedStmtOp::ComptimeAssert {
                 value,
                 denotes,
@@ -1040,58 +946,13 @@ impl Lower<'_> {
                 iter,
                 body,
                 iteration,
-            } => {
-                self.comptime_for(var, (*iter, iteration.clone()), s.binding, body);
-            }
-            CheckedStmtOp::While { cond, body, orelse } => {
-                self.while_loop(cond, body, orelse.as_deref());
-            }
-            CheckedStmtOp::Guard { cond, orelse } => self.guard(cond, orelse),
+            } => self.comptime_for(var, (*iter, iteration.clone()), statement.binding, body),
             CheckedStmtOp::Match {
                 anchor: Some(anchor),
                 cases,
                 emission,
             } => self.match_statement(*anchor, cases, emission),
-            CheckedStmtOp::ComptimeMatch { anchor, cases } => {
-                self.comptime_match(*anchor, cases);
-            }
-            CheckedStmtOp::For {
-                var,
-                binding,
-                iter,
-                body,
-                orelse,
-                protocol,
-            } => {
-                debug_assert!(
-                    (protocol.as_deref())
-                        .and_then(|protocol| protocol.binding.as_deref())
-                        .is_some_and(|plan| plan.mode == *binding
-                            && s.binding_ty
-                                .is_some_and(|ty| ty.is_equal_canon(self.ctx, plan.binding_ty)))
-                );
-                let header = ForHeader {
-                    var,
-                    binding: s
-                        .binding
-                        .expect("checked for-loop binding has a stable owner"),
-                    iter: *iter,
-                    protocol: protocol.as_deref(),
-                };
-                self.for_loop(&header, orelse.as_deref(), |this| this.block(body));
-            }
-            CheckedStmtOp::Break => self.leave(id, true),
-            CheckedStmtOp::Continue => self.leave(id, false),
-            CheckedStmtOp::Return(_) | CheckedStmtOp::Raise { .. } => {
-                self.push_statement(id);
-                self.seal(Terminator::Statement);
-            }
-            CheckedStmtOp::Expr(_) => {
-                self.push_statement(id);
-                if checked.never_returns(self.ctx, id) {
-                    self.seal(Terminator::Statement);
-                }
-            }
+            CheckedStmtOp::ComptimeMatch { anchor, cases } => self.comptime_match(*anchor, cases),
             CheckedStmtOp::Try {
                 body,
                 handlers,
@@ -1105,156 +966,15 @@ impl Lower<'_> {
                 (orelse.as_deref(), finalbody.as_deref()),
                 routes,
                 (
-                    handlers.is_empty().then_some(s.binding_ty).flatten(),
+                    handlers
+                        .is_empty()
+                        .then_some(statement.binding_ty)
+                        .flatten(),
                     reraise_conversion.clone(),
                 ),
             ),
-
-            // Every other statement is straight-line.
-            _ => self.push_statement(id),
+            _ => {}
         }
-    }
-    /// `if`/`elif`/`else` as `hlcf.if`: the first condition is the op's
-    /// operand, evaluated here; each later one is an elif condition region.
-    fn if_statement(
-        &mut self,
-        id: CheckedStmtId,
-        branches: &[(CheckedCondition, Vec<CheckedStmtId>)],
-        orelse: Option<&[CheckedStmtId]>,
-    ) {
-        let Some(((first, then), rest)) = branches.split_first() else {
-            return;
-        };
-        // A chain holding a `case` condition is a chain of one-armed
-        // conditionals, each branch's test in the previous one's else.
-        if branches.iter().any(|(cond, _)| cond.boolean().is_none()) {
-            self.conditional_chain(branches, orelse);
-            return;
-        }
-        let Some(first) = first.boolean() else {
-            self.push_statement(id);
-            return;
-        };
-        let cond = self.expr(first);
-        let then = self.arm(Some(then));
-        let mut elifs = Vec::new();
-        for (cond, body) in rest {
-            let Some(cond) = cond.boolean() else {
-                self.push_statement(id);
-                return;
-            };
-            let cond = self.region(|this| Terminator::ElifCond(this.expr(cond)));
-            elifs.push(HirElif {
-                cond,
-                then: self.arm(Some(body)),
-            });
-        }
-        let orelse = self.arm(orelse);
-        self.push(HirInstr::If {
-            cond,
-            then,
-            elifs,
-            orelse,
-        });
-    }
-
-    /// An `if`/`elif`/`else` chain with a `case` condition, one branch at
-    /// a time: a boolean branch is an `hlcf.if` whose else region holds
-    /// the rest of the chain; a `case pattern = value` branch anchors the
-    /// value — evaluated only when the branch is reached — and matches it
-    /// as a one-case `hlcf.match` whose body is the branch's and whose else
-    /// region holds the rest of the chain, so the bindings exist in the
-    /// body alone.
-    fn conditional_chain(
-        &mut self,
-        branches: &[(CheckedCondition, Vec<CheckedStmtId>)],
-        orelse: Option<&[CheckedStmtId]>,
-    ) {
-        let Some(((cond, body), rest)) = branches.split_first() else {
-            if let Some(orelse) = orelse {
-                self.block(orelse);
-            }
-            return;
-        };
-        match cond {
-            CheckedCondition::Expr(node) => {
-                let cond = self.expr(*node);
-                let then = self.arm(Some(body));
-                let orelse = self.region(|this| {
-                    this.conditional_chain(rest, orelse);
-                    Terminator::Yield
-                });
-                self.push(HirInstr::If {
-                    cond,
-                    then,
-                    elifs: Vec::new(),
-                    orelse,
-                });
-            }
-            CheckedCondition::Case {
-                anchor,
-                commands,
-                reads,
-                ..
-            } => {
-                if let Some(anchor) = anchor {
-                    self.stmt(*anchor);
-                }
-                let case = self.region(|this| {
-                    this.case_commands(reads, commands, &mut PatternState::default());
-                    this.block(body);
-                    Terminator::MatchComplete
-                });
-                let orelse = self.region(|this| {
-                    this.conditional_chain(rest, orelse);
-                    Terminator::Yield
-                });
-                self.push(HirInstr::Match {
-                    cases: vec![case],
-                    orelse,
-                });
-            }
-        }
-    }
-
-    /// `guard`, as upstream's `parseGuardStmt` emits it: the anchor of a
-    /// `case` condition declares the subject's slot in the enclosing scope,
-    /// then one `hlcf.match` whose case region tests the condition — the
-    /// pattern's commands, or the boolean's `hlcf.if { yield } else {
-    /// match.next }` — and completes, and whose else region is the `else`
-    /// block, ending unreachable since it does not fall through. The
-    /// regions push no name scope, so the bindings the case region
-    /// declares stay in the enclosing one for the continuation, as
-    /// upstream's `installBindings` puts them.
-    fn guard(&mut self, cond: &CheckedCondition, orelse: &[CheckedStmtId]) {
-        let case = match cond {
-            CheckedCondition::Expr(test) => self.region(|this| {
-                this.case_test(*test);
-                Terminator::MatchComplete
-            }),
-            CheckedCondition::Case {
-                anchor,
-                commands,
-                reads,
-                ..
-            } => {
-                if let Some(anchor) = anchor {
-                    self.stmt(*anchor);
-                }
-                self.region(|this| {
-                    this.case_commands(reads, commands, &mut PatternState::default());
-                    Terminator::MatchComplete
-                })
-            }
-        };
-        let orelse = self.region(|this| {
-            this.block(orelse);
-            Terminator::Unreachable
-        });
-        self.push(HirInstr::Match {
-            cases: vec![case],
-            orelse,
-        });
     }
 
     /// `match` as upstream's `emitCases` emits it: the anchor declares the
@@ -1375,12 +1095,12 @@ impl Lower<'_> {
         let Some(((test, first), rest)) = groups.split_first() else {
             return;
         };
-        let cond = self.expr(*test);
+        let cond = self.tested(*test);
         let then = self.cluster_arm(cases, &first.residuals, &state, in_case);
         let elifs = rest
             .iter()
             .map(|(test, group)| HirElif {
-                cond: self.region(|this| Terminator::ElifCond(this.expr(*test))),
+                cond: self.tested(*test),
                 then: self.cluster_arm(cases, &group.residuals, &state, in_case),
             })
             .collect();
@@ -1450,7 +1170,7 @@ impl Lower<'_> {
                 self.seal(Terminator::MatchComplete);
             }
             (Some(guard), false) => {
-                let cond = self.expr(guard);
+                let cond = self.tested(guard);
                 let then = self.region(|this| {
                     this.block(&case.body);
                     Terminator::Yield
@@ -1582,10 +1302,16 @@ impl Lower<'_> {
         }
     }
 
+    /// Test `test`, the comprehensions under it lowered.
+    fn tested(&mut self, test: CheckedNodeId) -> CheckedNodeId {
+        self.lower_comprehensions(test);
+        test
+    }
+
     /// One test of a case: `hlcf.if` over `test`, whose else arm advances to
     /// the next case.
     fn case_test(&mut self, test: CheckedNodeId) {
-        let cond = self.expr(test);
+        let cond = self.tested(test);
         let then = self.region(|_| Terminator::Yield);
         let orelse = self.region(|_| Terminator::MatchNext);
         self.push(HirInstr::If {
@@ -1652,16 +1378,6 @@ impl Lower<'_> {
         })
     }
 
-    /// An `if` arm: `body` in its own scope, then `yield`.
-    fn arm(&mut self, body: Option<&[CheckedStmtId]>) -> HirRegion {
-        self.region(|this| {
-            if let Some(body) = body {
-                this.block(body);
-            }
-            Terminator::Yield
-        })
-    }
-
     /// `comptime if`/`elif`/`else` as `hlcf.comptime.if`: every condition
     /// first, as the op's attributes, then one region per arm. An arm a
     /// closed condition rules out is a bare `unreachable`, as
@@ -1669,15 +1385,10 @@ impl Lower<'_> {
     /// never see its body ([`CheckedTables::comptime_arms_taken`]).
     fn comptime_if(
         &mut self,
-        id: CheckedStmtId,
         branches: &[(CheckedCondition, Vec<CheckedStmtId>)],
         values: &[Option<TableParam>],
         orelse: Option<&[CheckedStmtId]>,
     ) {
-        if branches.iter().any(|(cond, _)| cond.boolean().is_none()) {
-            self.push_statement(id);
-            return;
-        }
         let (taken, orelse_taken) = CheckedTables::comptime_arms_taken(self.ctx, values);
         let arms = branches
             .iter()
@@ -1785,13 +1496,11 @@ impl Lower<'_> {
         binding: Option<OwnerId>,
         body: &[CheckedStmtId],
     ) {
-        let iter = self.expr(iter);
-        self.loops.push(LoopTarget::ComptimeFor);
+        let iter = self.tested(iter);
         let body = self.region(|this| {
             this.block(body);
             Terminator::ComptimeContinue
         });
-        self.loops.pop();
         let orelse = self.region(|_| Terminator::ComptimeBreak);
         self.push(HirInstr::ComptimeFor {
             iter,
@@ -1800,230 +1509,6 @@ impl Lower<'_> {
             binding,
             body,
             orelse,
-        });
-    }
-
-    /// `while cond: body else: orelse` as a labeled `hlcf.loop` whose body
-    /// tests `cond` first (`lowerLITLoop`).
-    fn while_loop(
-        &mut self,
-        cond: &CheckedCondition,
-        body: &[CheckedStmtId],
-        orelse: Option<&[CheckedStmtId]>,
-    ) {
-        let label = self.label();
-        let body = match cond {
-            CheckedCondition::Expr(cond) => self.region(|this| {
-                let cond = this.expr(*cond);
-                this.loop_test(cond, label, orelse);
-                this.loops.push(LoopTarget::Loop(label));
-                this.block(body);
-                this.loops.pop();
-                Terminator::Continue(label)
-            }),
-            // `while case`: each visit of the header anchors the value
-            // again and matches it; a failed match runs the loop's `else`
-            // and leaves, as a false condition does, and the bindings exist
-            // in the body alone.
-            CheckedCondition::Case {
-                anchor,
-                commands,
-                reads,
-                ..
-            } => self.region(|this| {
-                if let Some(anchor) = anchor {
-                    this.stmt(*anchor);
-                }
-                let orelse = this.region(|this| {
-                    if let Some(body) = orelse {
-                        this.block(body);
-                    }
-                    Terminator::Break(label)
-                });
-                let case = this.region(|this| {
-                    this.case_commands(reads, commands, &mut PatternState::default());
-                    this.loops.push(LoopTarget::Loop(label));
-                    this.block(body);
-                    this.loops.pop();
-                    Terminator::MatchComplete
-                });
-                this.push(HirInstr::Match {
-                    cases: vec![case],
-                    orelse,
-                });
-                Terminator::Continue(label)
-            }),
-        };
-        self.push(HirInstr::Loop { label, body });
-    }
-
-    /// A loop body's opening test: go on when `cond` holds, else run the
-    /// loop's `orelse` body and break. The `else` body lowers outside this
-    /// loop's frame, so its own `break`/`continue` name the enclosing loop,
-    /// as `LowerSemanticCF` lowers it.
-    fn loop_test(&mut self, cond: HirExpr, label: u32, orelse: Option<&[CheckedStmtId]>) {
-        let then = self.region(|_| Terminator::Yield);
-        let orelse = self.loop_exit(label, orelse);
-        self.push(HirInstr::If {
-            cond,
-            then,
-            elifs: Vec::new(),
-            orelse,
-        });
-    }
-
-    /// The region that leaves loop `label` through its `else` body: run
-    /// `orelse`, then break.
-    fn loop_exit(&mut self, label: u32, orelse: Option<&[CheckedStmtId]>) -> HirRegion {
-        self.region(|this| {
-            if let Some(body) = orelse {
-                this.block(body);
-            }
-            Terminator::Break(label)
-        })
-    }
-
-    /// `for x in it: body else: orelse` — a while-shaped loop driving the
-    /// iterator protocol: the iterable is evaluated once into an iterator
-    /// slot before the loop. The loop body calls the iterator's raising
-    /// `__next__` in a `try` whose handler runs `orelse` and breaks, then
-    /// binds the loop variable and runs what `body` lowers: a `for`
-    /// statement's suite, or the clauses a comprehension's `for` clause is
-    /// followed by.
-    fn for_loop(
-        &mut self,
-        header: &ForHeader<'_>,
-        orelse: Option<&[CheckedStmtId]>,
-        body: impl FnOnce(&mut Self),
-    ) {
-        let checked_iter = self.expr(header.iter);
-        let protocol = header
-            .protocol
-            .expect("checked for-loop has an iteration protocol")
-            .clone();
-        let binding_plan = *protocol
-            .binding
-            .clone()
-            .expect("checked for-loop protocol has a binding plan");
-        // Evaluate the iterable once into a fresh iterator variable. `$`
-        // names can't be produced by the parser, so they never collide with
-        // user variables; a monotone `vars.len()` suffix keeps them unique.
-        let it_name = format!("$iter{}", self.vars.len());
-        let it_var = self.var(&it_name);
-        // The iterator `__iter__` returns is a value of its own type in a
-        // slot of its own, apart from `it_var`, which holds either a
-        // `BorrowIter` reference handle to the named source or the
-        // owned temporary it holds: a borrowing `__iter__` must not
-        // clobber the source the iterator still refers to, and an owned
-        // one (`__iter__(var self)`) consumes the source, whose slot is
-        // empty from then on. A `BorrowIter`'d source (borrowed origin present) is a loan of
-        // storage owned elsewhere; only a held borrowed temporary that
-        // the iterator may refer to is kept alive and dropped by the loop.
-        let borrowed = protocol.borrowed_origin.is_some();
-        let loop_owns_source = !borrowed
-            && protocol.source_retained
-            && protocol.mode == mojito_checked::checked::IterationMode::Borrowed;
-        if let Some(origin) = protocol.borrowed_origin {
-            self.push(HirInstr::BorrowIter {
-                dest: it_var,
-                expr: checked_iter,
-                origin,
-                mutable: binding_plan.action
-                    == mojito_checked::checked::IterationBindingAction::BorrowReference
-                    && binding_plan.mutable,
-            });
-        } else {
-            self.push(HirInstr::HoldIterable {
-                dest: it_var,
-                expr: checked_iter,
-            });
-        }
-        let iter_var = self.var(&format!("$iterobj{}", self.vars.len()));
-        // Normalize the iterable to an iterator with its `__iter__`.
-        self.push(HirInstr::GetIter {
-            source: it_var,
-            dest: iter_var,
-            protocol: protocol.clone(),
-        });
-
-        let v = self.declare_binding(header.var, Some(header.binding));
-        let raw_var = self.var(&format!("$yield{}", self.vars.len()));
-        let label = self.label();
-        let mut cleanup = vec![v, iter_var];
-        if loop_owns_source {
-            cleanup.push(it_var);
-        }
-        let body = self.region(|this| {
-            // The typed-raising `__next__` is called in a `try` whose
-            // handler leaves the loop through its `else`, as upstream's
-            // `emitForStmt` does.
-            let advance = this.region(|this| {
-                this.push(HirInstr::CallNext {
-                    iter: iter_var,
-                    raw: raw_var,
-                    call: (*protocol.next).clone(),
-                    error: protocol.exhaustion,
-                    element_ty: binding_plan.yielded_ty,
-                    iterable: header.iter,
-                });
-                Terminator::TryYield
-            });
-            let except = HirExcept {
-                binding: None,
-                slot: None,
-                error_ty: None,
-                body: this.loop_exit(label, orelse),
-            };
-            this.push(HirInstr::Try {
-                body: advance,
-                handlers: vec![except],
-                orelse: None,
-                finalbody: None,
-                routes: Vec::new(),
-                error_ty: None,
-                reraise_conversion: None,
-            });
-            this.push(HirInstr::BindIteration {
-                raw: raw_var,
-                dest: v,
-                iter: iter_var,
-                plan: binding_plan,
-                binding: header.binding,
-                cleanup,
-            });
-            this.loops.push(LoopTarget::Loop(label));
-            body(this);
-            this.loops.pop();
-            Terminator::Continue(label)
-        });
-        self.push(HirInstr::Loop { label, body });
-        // Lowering emits no drops: the synthetic iterator, defined by
-        // `GetIter`, dies on every loop exit edge (`break` included),
-        // where drop elaboration destroys it.
-        if loop_owns_source {
-            // An owned temporary source is used only by `GetIter` before
-            // the loop, so a liveness anchor after it keeps it live
-            // through the loop body, and elaboration destroys it exactly
-            // once, after the loop. A source the iterator cannot refer to
-            // dies right after `GetIter`, and a borrowed named source is
-            // owned by the enclosing scope (dropped there), so the loop
-            // anchors neither.
-            self.push(HirInstr::KeepAlive(it_var));
-        }
-    }
-
-    /// `break` (`exits`) or `continue`: a terminator naming the innermost
-    /// enclosing loop; outside every loop, the statement the emitter rejects.
-    fn leave(&mut self, id: CheckedStmtId, exits: bool) {
-        let Some(&target) = self.loops.last() else {
-            self.push_statement(id);
-            return;
-        };
-        self.seal(match (target, exits) {
-            (LoopTarget::Loop(label), true) => Terminator::Break(label),
-            (LoopTarget::Loop(label), false) => Terminator::Continue(label),
-            (LoopTarget::ComptimeFor, true) => Terminator::ComptimeBreak,
-            (LoopTarget::ComptimeFor, false) => Terminator::ComptimeContinue,
         });
     }
 }
@@ -2097,6 +1582,22 @@ fn explicit_local_names(
     let mut names = HashSet::new();
     walk(ctx, checked, body, &mut names);
     names
+}
+
+/// Whether `op` is lowered to instructions ([`HirStmt::lowered`]). A
+/// `comptime if` with a `case` condition is refused by the emitter.
+fn lowers(op: &CheckedStmtOp) -> bool {
+    match op {
+        CheckedStmtOp::ComptimeIf { branches, .. } => {
+            branches.iter().all(|(cond, _)| cond.boolean().is_some())
+        }
+        CheckedStmtOp::Match { anchor, .. } => anchor.is_some(),
+        CheckedStmtOp::ComptimeAssert { .. }
+        | CheckedStmtOp::ComptimeFor { .. }
+        | CheckedStmtOp::ComptimeMatch { .. }
+        | CheckedStmtOp::Try { .. } => true,
+        _ => false,
+    }
 }
 
 /// The expressions a straight-line statement evaluates in this frame, in

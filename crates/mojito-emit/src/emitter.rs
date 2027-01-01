@@ -60,7 +60,7 @@ use mojito_dialect::place::{PlaceLoan, TryLabel};
 use mojito_dialect::slots::{BINDING_SLOT_TAG, CALL_RESULT_SLOT};
 use mojito_dialect::type_facts::replace_abstract_self;
 use mojito_dialect::types::isa;
-use mojito_hir::hir::{Cfg, HirExpr, HirInstr, HirStmt};
+use mojito_hir::hir::{Cfg, HirExpr, HirStmt};
 use mojito_symbol::symbol::MODULE_INITIALIZER;
 
 use crate::binders::EnclosingBinders;
@@ -69,6 +69,7 @@ use crate::closure_analysis::CaptureSlots;
 use crate::closure_storage::StorageReceiver;
 use crate::closures::ClosureScope;
 use crate::comptime_thunks::ComptimeThunks;
+use crate::control_flow::LoopTarget;
 use crate::declare::{
     DefaultSite, StructMember, UnitFrame, body_parameter_ty, function_binders, member_binders,
     requirement_binders,
@@ -336,9 +337,12 @@ pub struct Emitter<'a> {
     pub next_try: u32,
     /// The `try` whose body is being built, which a raise enters.
     pub raise_target: Option<TryTarget>,
-    /// How many `try`s a part being built is inside, where a block's end is
-    /// the part's and not the frame's.
-    pub try_depth: u32,
+    /// The loops a statement being built is inside, innermost last.
+    pub loops: Vec<LoopTarget>,
+    /// The next loop's number.
+    pub next_loop: u32,
+    /// The location of the statement being built.
+    pub statement: Option<SourceSpan>,
     /// The slot of an initializer's `out self`, which a `return value`
     /// stores into.
     pub receiver_result: Option<VarId>,
@@ -1178,7 +1182,9 @@ impl Frame {
                 error_slot,
                 next_try: 0,
                 raise_target: None,
-                try_depth: 0,
+                loops: Vec::new(),
+                next_loop: 0,
+                statement: None,
                 receiver_result: named_result
                     .as_ref()
                     .filter(|result| result.receiver)
@@ -1217,9 +1223,7 @@ impl Frame {
                     emitter.synthesized_member(ctx, body, named_result.as_ref())
                 }
                 BodySource::StorageCall(call) => emitter.storage_call(ctx, call),
-                BodySource::Statements | BodySource::Expression(_) => {
-                    emitter.region(ctx, &cfg.root)
-                }
+                BodySource::Statements | BodySource::Expression(_) => emitter.body(ctx),
             });
             emitter.emit_unreached_closures(ctx);
             emitter.closures.sort_by_key(|(place, _)| *place);
@@ -1649,7 +1653,7 @@ fn member_functions<P: DeclaredParam>(
 /// The slot of each `ref` declaration of `cfg`, a `ref` binding wherever the
 /// walk reaches it.
 fn ref_binding_slots(cfg: &Cfg) -> HashSet<VarId> {
-    straight_line(cfg)
+    statements(cfg)
         .filter(|(node, _)| matches!(node.op, CheckedStmtOp::RefDecl { .. }))
         .filter_map(|(_, statement)| statement.slots.first().copied())
         .collect()
@@ -1658,7 +1662,7 @@ fn ref_binding_slots(cfg: &Cfg) -> HashSet<VarId> {
 /// Type each slot a declaration without a value declares, before the walk
 /// reaches the declaration.
 fn declared_types(cfg: &Cfg, slot_tys: &mut HashMap<VarId, TypeHandle>) {
-    slot_tys.extend(straight_line(cfg).filter_map(|(node, statement)| {
+    slot_tys.extend(statements(cfg).filter_map(|(node, statement)| {
         let CheckedStmtOp::VarDecl { value, .. } = &node.op else {
             return None;
         };
@@ -1669,13 +1673,8 @@ fn declared_types(cfg: &Cfg, slot_tys: &mut HashMap<VarId, TypeHandle>) {
     }));
 }
 
-/// The straight-line statements of `cfg`, each beside its checked node.
-fn straight_line(cfg: &Cfg) -> impl Iterator<Item = (&CheckedStmt, &HirStmt)> {
-    cfg.g
-        .node_weights()
-        .flat_map(|block| &block.instrs)
-        .filter_map(|instruction| match instruction {
-            HirInstr::Stmt(statement) => Some((cfg.checked.statement(statement.node)?, statement)),
-            _ => None,
-        })
+/// The statements of `cfg`, each beside what HIR holds of it.
+fn statements(cfg: &Cfg) -> impl Iterator<Item = (&CheckedStmt, &HirStmt)> {
+    cfg.held()
+        .filter_map(|held| Some((cfg.checked.statement(held.node)?, held)))
 }

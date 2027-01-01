@@ -1,23 +1,22 @@
-//! Statements and structured control flow, the counterpart of upstream's
-//! `ParserStmts.cpp`: each straight-line statement built from its checked node
-//! ([`Emitter::statement`]), each HIR control-flow instruction its op, each
-//! region its block, and each terminator its op. A `ref` declaration over a
-//! place stores the place's reference in its slot and establishes its loan, a
-//! store into a place writes it after its steps, and answers what it wrote
-//! through, which a walrus yields ([`Stored`]), and a `for` loop's iteration
-//! protocol is built as upstream's `emitForStmt` builds it
-//! ([`crate::iteration`]).
+//! Statements and the regions HIR lowers, the counterpart of upstream's
+//! `ParserStmts.cpp`: each statement built from its checked node
+//! ([`Emitter::statement`]), a loop or a conditional by
+//! [`crate::control_flow`], and a `try`, a `match`, or a compile-time
+//! statement from the region tree HIR holds of it: each instruction its op,
+//! each region its block, and each terminator its op. A `ref` declaration over a
+//! place stores the place's reference in its slot and establishes its loan, and
+//! a store into a place writes it after its steps, and answers what it wrote
+//! through, which a walrus yields ([`Stored`]).
 //!
-//! An instruction's or a statement's ops take the location of the expression it
-//! tests or evaluates, else its statement's, and a `return`'s and a `raise`'s
-//! the location of the construct it leaves. A region op's regions are built in source order (an
-//! `if`'s arm, each `elif`'s test and arm, then its `else`; a `try`'s body,
+//! A statement's ops take the location of the expression it evaluates, else its
+//! own, and a `return`'s and a `raise`'s the location of the construct it
+//! leaves. A region op's regions are built in source order (a `try`'s body,
 //! handlers, `else`, and `finally`), which numbers their values, and placed by
 //! the op's region order; what the argument fill makes in them is numbered in
 //! the finished body's order instead, so a `try`'s re-raising handler, built
 //! after its `finally`, comes ahead of the `else` and the `finally`
 //! ([`Emitter::begin_fill`]). A frame's exits inside a `try` part stay as they
-//! are. The argument anchors an instruction's calls make are kept alive at its
+//! are. The argument anchors a statement's calls make are kept alive at its
 //! end, before its store, after its condition, and after a terminator's
 //! operand.
 
@@ -42,10 +41,9 @@ use mojito_common::owner::OwnerId;
 use mojito_common::slot::VarId;
 use mojito_common::token::{DUMMY_SPAN, SourceSpan};
 use mojito_dialect::hlcf::ops::{
-    BreakOp, ComptimeForBreakOp, ComptimeForContinueOp, ComptimeForOp, ComptimeForSequence,
-    ComptimeIfOp, ComptimeYieldOp, ContinueOp, IfElifCondYieldOp, IfOp, LoopOp, MatchCompleteOp,
-    MatchNextOp, MatchOp, ReturnOp, UnreachableOp, YieldOp, label as hlcf_label, loop_label_name,
-    new_op, set_label,
+    ComptimeForBreakOp, ComptimeForContinueOp, ComptimeForOp, ComptimeForSequence, ComptimeIfOp,
+    ComptimeYieldOp, MatchCompleteOp, MatchNextOp, ReturnOp, UnreachableOp, YieldOp,
+    label as hlcf_label, new_op,
 };
 use mojito_dialect::instantiation::default_literal;
 use mojito_dialect::kgen::comptime::ParamAssertOp;
@@ -68,7 +66,7 @@ use mojito_dialect::mojito::slot::{
     PayloadUseMode, VarDeclareOp, VarStoreAttr, VarUseAttr, referent,
 };
 use mojito_dialect::mojito::{PayloadErrorSlot, TryErrorSlotsAttr};
-use mojito_dialect::place::{LoopLabel, Place, PlaceLoan, TryLabel, UseMode, place_handle_ty};
+use mojito_dialect::place::{Place, PlaceLoan, TryLabel, UseMode, place_handle_ty};
 use mojito_dialect::pop::memory::pointer_struct;
 use mojito_dialect::type_facts::owns_droppable_storage;
 use mojito_dialect::types::isa;
@@ -76,6 +74,7 @@ use mojito_dialect::value::Const;
 use mojito_dialect::variadic_list::element_lit_ref_type;
 use mojito_hir::hir::{DISCARD_SLOT, HirExcept, HirExpr, HirInstr, HirRegion, HirStmt, Terminator};
 
+use crate::control_flow::{Arm, LoopTarget, MatchPart};
 use crate::emitter::{EmitError, Emitter, TryTarget};
 use crate::exprs::Uses;
 use crate::origin_loans::{interior_path, reference_binding_loans};
@@ -83,30 +82,46 @@ use crate::stores::element_store;
 use crate::walruses::Stored;
 
 impl Emitter<'_> {
-    /// The ops of `region`'s block into the block being built: each
-    /// instruction, then its terminator, a region without one ending in
-    /// `lit.try.yield`.
-    pub fn region(&mut self, ctx: &mut Context, region: &HirRegion) -> Result<(), EmitError> {
-        self.instructions(ctx, region)?;
-        let terminator = match &self.cfg.g[region.block].term {
-            Some(terminator) => self.terminator(ctx, terminator)?,
-            None => Some(self.try_yield(ctx)?),
-        };
-        if let Some(terminator) = terminator {
-            self.terminate(ctx, terminator);
+    /// The ops of the body: its statements, then the exit its end is, which
+    /// returns the value of a function lifted for one expression.
+    pub fn body(&mut self, ctx: &mut Context) -> Result<(), EmitError> {
+        let cfg = self.cfg;
+        self.suite(ctx, &cfg.body)?;
+        if self.block_ended(ctx) {
+            return Ok(());
         }
+        let value = cfg
+            .returned
+            .map(|value| self.return_value(ctx, &HirExpr::of(self.tables, value)))
+            .transpose()?;
+        self.flush_anchors(ctx)?;
+        let exit = self.exit(ctx, value)?;
+        self.terminate(ctx, exit);
         Ok(())
     }
 
-    /// The ops of the instructions of `region`'s block into the block being
-    /// built.
-    pub fn instructions(&mut self, ctx: &mut Context, region: &HirRegion) -> Result<(), EmitError> {
+    /// The ops of checked statement `id`, one of a suite.
+    pub fn statement(&mut self, ctx: &mut Context, id: CheckedStmtId) -> Result<(), EmitError> {
+        let cfg = self.cfg;
+        match cfg.statements.get(&id) {
+            Some(held) => self.held_statement(ctx, held),
+            None => self.refuse("stmt.unlowered"),
+        }
+    }
+
+    /// The ops of `region`'s block into the block being built: each
+    /// instruction, then its terminator, when it has one and no statement ended
+    /// the block.
+    pub fn region(&mut self, ctx: &mut Context, region: &HirRegion) -> Result<(), EmitError> {
         let block = &self.cfg.g[region.block];
-        for (instruction, statement) in block.instrs.iter().zip(&block.statements) {
-            match instruction {
-                HirInstr::Stmt(statement) => self.statement(ctx, statement)?,
-                _ => self.instruction(ctx, instruction, *statement)?,
+        for instruction in &block.instrs {
+            if self.block_ended(ctx) {
+                break;
             }
+            self.instruction(ctx, instruction)?;
+        }
+        if let Some(terminator) = block.term {
+            self.terminator(ctx, terminator);
         }
         Ok(())
     }
@@ -414,15 +429,6 @@ impl Emitter<'_> {
         Ok(ReturnOp::new(ctx, value).get_operation())
     }
 
-    /// A block's `lit.try.yield`, or, in a frame returning its named result,
-    /// an exit.
-    fn try_yield(&mut self, ctx: &mut Context) -> Result<Ptr<Operation>, EmitError> {
-        if self.returned_result.is_some() && self.try_depth == 0 {
-            return self.exit(ctx, None);
-        }
-        Ok(terminator_op::<TryYieldOp>(ctx))
-    }
-
     /// The value of slot `var`, typed `ty`, forwarded out of it: a
     /// `lit.load.consume` running no move initializer, its value numbered
     /// after the body's.
@@ -461,6 +467,48 @@ impl Emitter<'_> {
         Ok(slot)
     }
 
+    /// The body of `try` op `op`, whose raises enter `target`, built by
+    /// `body`; each error slot it left untyped is then typed.
+    pub fn guarded_part(
+        &mut self,
+        ctx: &mut Context,
+        op: Ptr<Operation>,
+        target: TryTarget,
+        body: impl FnOnce(&mut Self, &mut Context) -> Result<(), EmitError>,
+    ) -> Result<(), EmitError> {
+        let slots = target.slots.clone();
+        let enclosing = self.raise_target.replace(target);
+        let built = self.try_part(ctx, (op, TRY_REGION), body);
+        self.raise_target = enclosing;
+        built?;
+        for slot in slots {
+            let ty = self.slot_ty(ctx, slot);
+            self.slot_tys.insert(slot, ty);
+        }
+        Ok(())
+    }
+
+    /// A part of a `try`, into region `region`, built by `part`: what its
+    /// statements record of the slots reached through references, and of
+    /// the loans the slots' values hold, goes out of scope with it.
+    pub fn try_part(
+        &mut self,
+        ctx: &mut Context,
+        region: (Ptr<Operation>, usize),
+        part: impl FnOnce(&mut Self, &mut Context) -> Result<(), EmitError>,
+    ) -> Result<(), EmitError> {
+        let runtime_aliases = self.runtime_aliases.clone();
+        let aliases = self.aliases.clone();
+        let aggregate_loans = self.aggregate_loans.clone();
+        let anchors_allowed = std::mem::replace(&mut self.anchors_allowed, false);
+        let built = self.in_region(ctx, region, part);
+        self.anchors_allowed = anchors_allowed;
+        self.runtime_aliases = runtime_aliases;
+        self.aliases = aliases;
+        self.aggregate_loans = aggregate_loans;
+        built
+    }
+
     /// Region `region` as a block holding the terminator `T` alone, as a
     /// `lit.try` without an `else` or a `finally` has it.
     pub fn terminated_region<T: Op>(&mut self, ctx: &mut Context, region: (Ptr<Operation>, usize)) {
@@ -483,18 +531,52 @@ impl Emitter<'_> {
         }
     }
 
-    /// The ops of straight-line `statement` from its checked node, at the
-    /// location of the expression it evaluates, or else its own. A `return`'s
-    /// and a `raise`'s take the location of the construct they leave.
-    fn statement(&mut self, ctx: &mut Context, statement: &HirStmt) -> Result<(), EmitError> {
-        let Some(node) = self.tables.statement(statement.node) else {
+    /// The ops of the statement HIR holds `held` of, from its checked node.
+    fn held_statement(&mut self, ctx: &mut Context, held: &HirStmt) -> Result<(), EmitError> {
+        let Some(node) = self.tables.statement(held.node) else {
             return self.refuse("stmt.unchecked");
         };
+        let enclosing = self.statement.replace(node.location());
+        let built = self.statement_op(ctx, node, held);
+        self.statement = enclosing;
+        built
+    }
+
+    /// The ops of checked statement `node`, of which HIR holds `held`.
+    fn statement_op(
+        &mut self,
+        ctx: &mut Context,
+        node: &CheckedStmt,
+        held: &HirStmt,
+    ) -> Result<(), EmitError> {
+        if let Some(lowered) = &held.lowered {
+            return self.region(ctx, lowered);
+        }
+        match &node.op {
+            CheckedStmtOp::Return(value) => self.return_statement(ctx, *value),
+            CheckedStmtOp::Raise { value, raised } => self.raise_statement(ctx, *value, *raised),
+            CheckedStmtOp::Scope(body) => self.suite(ctx, body),
+            CheckedStmtOp::If { .. }
+            | CheckedStmtOp::While { .. }
+            | CheckedStmtOp::For { .. }
+            | CheckedStmtOp::Guard { .. }
+            | CheckedStmtOp::Break
+            | CheckedStmtOp::Continue => self.located(ctx, Some(node.location()), |this, ctx| {
+                this.control_flow(ctx, node, held)
+            }),
+            _ => self.straight_line(ctx, node, &held.slots),
+        }
+    }
+
+    /// The ops of straight-line statement `node`, which declares or writes
+    /// `slots`, at the location of the expression it evaluates, or else its own.
+    fn straight_line(
+        &mut self,
+        ctx: &mut Context,
+        node: &CheckedStmt,
+        slots: &[VarId],
+    ) -> Result<(), EmitError> {
         let evaluated = match &node.op {
-            CheckedStmtOp::Return(value) => return self.return_statement(ctx, *value),
-            CheckedStmtOp::Raise { value, raised } => {
-                return self.raise_statement(ctx, *value, *raised);
-            }
             CheckedStmtOp::VarDecl { value, .. } => self
                 .tables
                 .expression(*value)
@@ -507,7 +589,7 @@ impl Emitter<'_> {
             .and_then(|value| self.tables.expression(self.tables.held(value)))
             .map_or_else(|| node.location(), CheckedExpr::location);
         self.located(ctx, Some(location), |this, ctx| {
-            this.simple_statement(ctx, node, &statement.slots)
+            this.simple_statement(ctx, node, slots)
         })?;
         if self.tables.never_returns(ctx, node.id) {
             let unreachable = terminator_op::<UnreachableOp>(ctx);
@@ -516,27 +598,11 @@ impl Emitter<'_> {
         Ok(())
     }
 
-    /// The ops of `instruction`, of checked statement `statement`, at its
-    /// location.
-    fn instruction(
-        &mut self,
-        ctx: &mut Context,
-        instruction: &HirInstr,
-        statement: Option<CheckedStmtId>,
-    ) -> Result<(), EmitError> {
-        let location = self.instruction_location(instruction).or_else(|| {
-            statement
-                .and_then(|statement| self.tables.statement(statement))
-                .map(CheckedStmt::location)
-        });
-        self.located(ctx, location, |this, ctx| this.dispatch(ctx, instruction))
-    }
-
     /// What `build` builds at `location`, a statement's or an instruction's:
     /// its written-back subscripts are stored and its argument anchors flushed
     /// at its end. One inside a comprehension leaves those of the statement
     /// evaluating it pending.
-    fn located(
+    pub fn located(
         &mut self,
         ctx: &mut Context,
         location: Option<SourceSpan>,
@@ -732,58 +798,60 @@ impl Emitter<'_> {
         Ok(())
     }
 
-    /// The location of the expression `instruction` evaluates or tests,
-    /// which its ops take before its statement's.
-    fn instruction_location(&self, instruction: &HirInstr) -> Option<SourceSpan> {
-        let (HirInstr::HoldIterable { expr, .. }
-        | HirInstr::BorrowIter { expr, .. }
-        | HirInstr::If { cond: expr, .. }
-        | HirInstr::InsertElement { value: expr, .. }
-        | HirInstr::ComptimeFor { iter: expr, .. }) = instruction
-        else {
-            return None;
-        };
-        self.tables
-            .expression(self.tables.held(expr.node))
-            .map(CheckedExpr::location)
-    }
-
-    fn dispatch(&mut self, ctx: &mut Context, instruction: &HirInstr) -> Result<(), EmitError> {
+    /// The ops of `instruction`, at the location of the expression it tests or
+    /// iterates, else at its statement's.
+    fn instruction(&mut self, ctx: &mut Context, instruction: &HirInstr) -> Result<(), EmitError> {
         match instruction {
-            HirInstr::KeepAlive(var) => self.keep_alive(ctx, *var),
+            HirInstr::Stmt(statement) => self.held_statement(ctx, statement),
             HirInstr::Alias { binding, slot } => {
                 self.owner_slots.insert(*binding, *slot);
                 Ok(())
             }
-            HirInstr::Stmt(statement) => self.statement(ctx, statement),
-            HirInstr::InsertElement {
-                comprehension,
-                collection,
-                key,
-                value,
-            } => self.insert_element(ctx, (*comprehension, *collection), (key.as_ref(), value)),
             HirInstr::If {
                 cond,
                 then,
                 elifs,
                 orelse,
             } => {
-                let cond = self.condition(ctx, cond)?;
-                self.flush_anchors(ctx)?;
-                let op = IfOp::new(ctx, cond, Vec::new(), elifs.len()).get_operation();
-                self.in_region(ctx, (op, 0), |this, ctx| this.region(ctx, then))?;
-                for (index, elif) in elifs.iter().enumerate() {
-                    self.in_region(ctx, (op, 2 + 2 * index), |this, ctx| {
-                        this.region(ctx, &elif.cond)
-                    })?;
-                    self.in_region(ctx, (op, 3 + 2 * index), |this, ctx| {
-                        this.region(ctx, &elif.then)
-                    })?;
-                }
-                self.in_region(ctx, (op, 1), |this, ctx| this.region(ctx, orelse))?;
-                self.define(ctx, op, &[]);
-                Ok(())
+                let conditions: Vec<_> = elifs.iter().map(|elif| elif.cond).collect();
+                self.if_op(ctx, *cond, &conditions, |this, ctx, arm| {
+                    this.region(
+                        ctx,
+                        match arm {
+                            Arm::Then => then,
+                            Arm::Elif(index) => &elifs[index].then,
+                            Arm::Else => orelse,
+                        },
+                    )
+                })
             }
+            HirInstr::Match { cases, orelse } => {
+                self.match_op(ctx, cases.len(), |this, ctx, part| {
+                    this.region(
+                        ctx,
+                        match part {
+                            MatchPart::Case(index) => &cases[index],
+                            MatchPart::Else => orelse,
+                        },
+                    )
+                })
+            }
+            HirInstr::ComptimeFor { iter, .. } => {
+                let location = self.location_of(*iter);
+                self.located(ctx, Some(location), |this, ctx| {
+                    this.dispatch(ctx, instruction)
+                })
+            }
+            _ => {
+                let location = self.statement.clone();
+                self.located(ctx, location, |this, ctx| this.dispatch(ctx, instruction))
+            }
+        }
+    }
+
+    /// The ops of a `try` or a compile-time `instruction`.
+    fn dispatch(&mut self, ctx: &mut Context, instruction: &HirInstr) -> Result<(), EmitError> {
+        match instruction {
             HirInstr::ComptimeIf {
                 values,
                 arms,
@@ -808,24 +876,6 @@ impl Emitter<'_> {
                 self.define(ctx, op, &[]);
                 Ok(())
             }
-            HirInstr::Loop { label, body } => {
-                let label = loop_label_name(LoopLabel(*label));
-                let op = LoopOp::new(ctx, Vec::new(), Vec::new(), Some(label)).get_operation();
-                let enclosing = self.loop_cleanups.len();
-                self.in_region(ctx, (op, 0), |this, ctx| this.region(ctx, body))?;
-                self.loop_cleanups.truncate(enclosing);
-                self.define(ctx, op, &[]);
-                Ok(())
-            }
-            HirInstr::Match { cases, orelse } => {
-                let op = MatchOp::new(ctx, Vec::new(), cases.len()).get_operation();
-                for (index, case) in cases.iter().enumerate() {
-                    self.in_region(ctx, (op, 1 + index), |this, ctx| this.region(ctx, case))?;
-                }
-                self.in_region(ctx, (op, 0), |this, ctx| this.region(ctx, orelse))?;
-                self.define(ctx, op, &[]);
-                Ok(())
-            }
             HirInstr::ComptimeFor {
                 iteration: Some(iteration),
                 binding,
@@ -836,15 +886,6 @@ impl Emitter<'_> {
             HirInstr::ComptimeFor {
                 iteration: None, ..
             } => self.refuse("hir.comptime_for_unsequenced"),
-            HirInstr::HoldIterable { dest, expr } => {
-                self.bind(ctx, (*dest, expr), (None, None), &[])
-            }
-            HirInstr::BorrowIter {
-                dest,
-                expr,
-                origin,
-                mutable,
-            } => self.borrow_iteration_source(ctx, (*dest, expr), *origin, *mutable),
             HirInstr::Try {
                 body,
                 handlers,
@@ -863,75 +904,26 @@ impl Emitter<'_> {
                     reraise_conversion.as_deref(),
                 ),
             ),
-            HirInstr::GetIter {
-                source,
-                dest,
-                protocol,
-            } => self.get_iter(ctx, (*source, *dest), protocol),
-            HirInstr::CallNext {
-                iter,
-                raw,
-                call,
-                error,
-                element_ty,
-                iterable,
-            } => {
-                let location = self.location_of(*iterable);
-                self.call_next(ctx, (*iter, *raw, element_ty.0), call, error.0, &location)
-            }
-            HirInstr::BindIteration {
-                raw,
-                dest,
-                iter,
-                plan,
-                binding,
-                cleanup,
-            } => {
-                self.loop_cleanups.push(cleanup.clone());
-                self.bind_iteration(ctx, plan, (*raw, *dest, *iter), *binding)
-            }
+            HirInstr::Stmt(_)
+            | HirInstr::Alias { .. }
+            | HirInstr::If { .. }
+            | HirInstr::Match { .. } => self.instruction(ctx, instruction),
         }
     }
 
-    /// The op standing for `terminator`, its operands' ops emitted first; none
-    /// for a block its last statement ended.
-    fn terminator(
-        &mut self,
-        ctx: &mut Context,
-        terminator: &Terminator,
-    ) -> Result<Option<Ptr<Operation>>, EmitError> {
-        Ok(Some(match terminator {
-            Terminator::Statement => return Ok(None),
-            Terminator::End(value) => {
-                let value = value
-                    .map(|value| self.return_value(ctx, &HirExpr::of(self.tables, value)))
-                    .transpose()?;
-                self.flush_anchors(ctx)?;
-                self.exit(ctx, value)?
-            }
-            Terminator::ElifCond(cond) => {
-                let cond = self.condition(ctx, cond)?;
-                self.flush_anchors(ctx)?;
-                new_op::<IfElifCondYieldOp>(ctx, Vec::new(), vec![cond], 0).get_operation()
-            }
-            Terminator::Break(label) | Terminator::Continue(label) => {
-                let op = if matches!(terminator, Terminator::Break(_)) {
-                    terminator_op::<BreakOp>(ctx)
-                } else {
-                    terminator_op::<ContinueOp>(ctx)
-                };
-                set_label(ctx, op, Some(loop_label_name(LoopLabel(*label))));
-                op
-            }
-            Terminator::TryYield => self.try_yield(ctx)?,
-            Terminator::Yield => terminator_op::<YieldOp>(ctx),
-            Terminator::ComptimeYield => terminator_op::<ComptimeYieldOp>(ctx),
-            Terminator::ComptimeBreak => terminator_op::<ComptimeForBreakOp>(ctx),
-            Terminator::ComptimeContinue => terminator_op::<ComptimeForContinueOp>(ctx),
-            Terminator::MatchNext => terminator_op::<MatchNextOp>(ctx),
-            Terminator::MatchComplete => terminator_op::<MatchCompleteOp>(ctx),
-            Terminator::Unreachable => terminator_op::<UnreachableOp>(ctx),
-        }))
+    /// End the block being built with `terminator`'s op, unless a statement
+    /// ended it.
+    fn terminator(&self, ctx: &mut Context, terminator: Terminator) {
+        match terminator {
+            Terminator::TryYield => self.end_block::<TryYieldOp>(ctx),
+            Terminator::Yield => self.end_block::<YieldOp>(ctx),
+            Terminator::ComptimeYield => self.end_block::<ComptimeYieldOp>(ctx),
+            Terminator::ComptimeBreak => self.end_block::<ComptimeForBreakOp>(ctx),
+            Terminator::ComptimeContinue => self.end_block::<ComptimeForContinueOp>(ctx),
+            Terminator::MatchNext => self.end_block::<MatchNextOp>(ctx),
+            Terminator::MatchComplete => self.end_block::<MatchCompleteOp>(ctx),
+            Terminator::Unreachable => self.end_block::<UnreachableOp>(ctx),
+        }
     }
 
     /// A `comptime for` over the sequence the check recorded as
@@ -968,7 +960,9 @@ impl Emitter<'_> {
             let outer = this.binders.clone();
             this.binders = outer.with_loops(ctx, std::slice::from_ref(&index));
             let arms = this
-                .in_region(ctx, (test, 0), |this, ctx| this.region(ctx, body))
+                .in_region(ctx, (test, 0), |this, ctx| {
+                    this.within_loop(LoopTarget::ComptimeFor, |this| this.region(ctx, body))
+                })
                 .and_then(|()| {
                     this.in_region(ctx, (test, 1), |this, ctx| this.region(ctx, orelse))
                 });
@@ -1486,7 +1480,7 @@ impl Emitter<'_> {
     /// is written through a reference; the invalidations of the value's
     /// evaluation and the statement's come before the store, which goes
     /// through the reference a reference parameter holds.
-    fn bind(
+    pub fn bind(
         &mut self,
         ctx: &mut Context,
         (dest, expression): (VarId, &HirExpr),
@@ -1631,79 +1625,44 @@ impl Emitter<'_> {
         if let Some(ty) = error_ty {
             self.slot_tys.insert(slots[0], ty);
         }
-        let error_slots = slots
-            .iter()
-            .map(|slot| PayloadErrorSlot::Var(*slot))
-            .collect();
-        let guarded = TryOp::new(ctx, label, Vec::new(), TryErrorSlotsAttr(error_slots));
-        let guards = self.cfg.g[body.block].instrs.as_slice();
-        if matches!(guards, [HirInstr::CallNext { .. }]) {
-            guarded.mark_loop_step(ctx);
+        let op = try_op(ctx, label, &slots).get_operation();
+        let target = TryTarget {
+            label,
+            slots: slots.clone(),
+            routes: routes.to_vec(),
+        };
+        self.guarded_part(ctx, op, target, |this, ctx| this.region(ctx, body))?;
+        for (index, except) in handlers.iter().enumerate() {
+            self.try_part(ctx, (op, FIRST_HANDLER_REGION + index), |this, ctx| {
+                this.region(ctx, &except.body)
+            })?;
         }
-        let op = guarded.get_operation();
-        self.try_depth += 1;
-        let built = (|| {
-            let enclosing = self.raise_target.replace(TryTarget {
-                label,
-                slots: slots.clone(),
-                routes: routes.to_vec(),
-            });
-            let built = self.try_part(ctx, (op, TRY_REGION), body);
-            self.raise_target = enclosing;
-            built?;
-            for slot in &slots {
-                let ty = self.slot_ty(ctx, *slot);
-                self.slot_tys.insert(*slot, ty);
+        match orelse {
+            Some(orelse) => {
+                self.try_part(ctx, (op, ELSE_REGION), |this, ctx| this.region(ctx, orelse))?;
             }
-            for (index, except) in handlers.iter().enumerate() {
-                self.try_part(ctx, (op, FIRST_HANDLER_REGION + index), &except.body)?;
+            None => self.terminated_region::<TryYieldOp>(ctx, (op, ELSE_REGION)),
+        }
+        match finalbody {
+            Some(finalbody) => {
+                self.try_part(ctx, (op, FINALLY_REGION), |this, ctx| {
+                    this.region(ctx, finalbody)
+                })?;
             }
-            match orelse {
-                Some(orelse) => self.try_part(ctx, (op, ELSE_REGION), orelse)?,
-                None => self.terminated_region::<TryYieldOp>(ctx, (op, ELSE_REGION)),
-            }
-            match finalbody {
-                Some(finalbody) => self.try_part(ctx, (op, FINALLY_REGION), finalbody)?,
-                None => self.terminated_region::<UnreachableOp>(ctx, (op, FINALLY_REGION)),
-            }
-            if !handlers.is_empty() {
-                return Ok(());
-            }
+            None => self.terminated_region::<UnreachableOp>(ctx, (op, FINALLY_REGION)),
+        }
+        if handlers.is_empty() {
             let reraises = finalbody.is_some() && raises_to(ctx, op, label);
             self.in_region(ctx, (op, FIRST_HANDLER_REGION), |this, ctx| {
                 if reraises {
                     return this.reraising_handler(ctx, slots[0], conversion);
                 }
-                let unreachable = terminator_op::<UnreachableOp>(ctx);
-                this.terminate(ctx, unreachable);
+                this.end_block::<UnreachableOp>(ctx);
                 Ok(())
-            })
-        })();
-        self.try_depth -= 1;
-        built?;
+            })?;
+        }
         self.define(ctx, op, &[]);
         Ok(())
-    }
-
-    /// Part `part` of a `try`, into region `index` of `op`: what its
-    /// statements record of the slots reached through references, and of
-    /// the loans the slots' values hold, goes out of scope with it.
-    fn try_part(
-        &mut self,
-        ctx: &mut Context,
-        region: (Ptr<Operation>, usize),
-        part: &HirRegion,
-    ) -> Result<(), EmitError> {
-        let runtime_aliases = self.runtime_aliases.clone();
-        let aliases = self.aliases.clone();
-        let aggregate_loans = self.aggregate_loans.clone();
-        let anchors_allowed = std::mem::replace(&mut self.anchors_allowed, false);
-        let built = self.in_region(ctx, region, |this, ctx| this.region(ctx, part));
-        self.anchors_allowed = anchors_allowed;
-        self.runtime_aliases = runtime_aliases;
-        self.aliases = aliases;
-        self.aggregate_loans = aggregate_loans;
-        built
     }
 
     /// The handler a raising `try`/`finally` without an `except` gets: the
@@ -1735,6 +1694,13 @@ impl Emitter<'_> {
         self.terminate(ctx, exit);
         Ok(())
     }
+}
+
+/// The `lit.try` `label` with one handler for each of its error `slots`, its
+/// regions empty.
+pub fn try_op(ctx: &mut Context, label: TryLabel, slots: &[VarId]) -> TryOp {
+    let slots = slots.iter().map(|slot| PayloadErrorSlot::Var(*slot));
+    TryOp::new(ctx, label, Vec::new(), TryErrorSlotsAttr(slots.collect()))
 }
 
 /// A terminator of `T` with no operands.

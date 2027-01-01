@@ -3,11 +3,9 @@
 //! source order around the element's insertion, and the collection moved
 //! out of its slot.
 //!
-//! The clauses are HIR's `for` loops and conditionals
-//! ([`mojito_hir::hir::HirComprehension`]), as upstream's
-//! `emitComprehensionsAnd` emits each `for` clause through `emitForStmt`, so a
-//! clause is emitted as the statement is and only the collection is built
-//! here.
+//! Each `for` clause is the loop a `for` statement is ([`Emitter::for_loop`]),
+//! as upstream's `emitComprehensionsAnd` emits it through `emitForStmt`, so
+//! only the collection is built here.
 
 use mojito_checked::ast_type::AstType;
 use mojito_dialect::lit::types::OriginMutSlot;
@@ -15,13 +13,15 @@ use pliron::context::Context;
 use pliron::value::Value;
 
 use mojito_checked::checked::{
-    CheckedConstruction, CheckedExpr, CheckedNodeId, CollectionConstruction,
+    CheckedComprehensionBinding, CheckedComprehensionClause, CheckedConstruction, CheckedExpr,
+    CheckedNodeId, CheckedOp, CollectionConstruction,
 };
 use mojito_common::slot::VarId;
 use mojito_dialect::place::Place;
-use mojito_hir::hir::HirExpr;
+use mojito_hir::hir::{HirExpr, LoopSlots};
 
 use crate::calls::CallTarget;
+use crate::control_flow::{Arm, ForHeader};
 use crate::emitter::{EmitError, Emitter};
 
 impl Emitter<'_> {
@@ -35,15 +35,36 @@ impl Emitter<'_> {
         node: &CheckedExpr,
     ) -> Result<Value, EmitError> {
         let cfg = self.cfg;
-        let (Some(construction), Some(lowered)) = (
+        let (
+            Some(construction),
+            Some(slots),
+            CheckedOp::Comprehension {
+                clauses,
+                key,
+                value,
+                ..
+            },
+        ) = (
             collection_construction(node),
             cfg.comprehensions.get(&node.id),
-        ) else {
+            &node.op,
+        )
+        else {
             return self.refuse("comprehension.unplanned");
         };
-        let collection = lowered.collection;
+        let collection = slots.collection;
         self.empty_collection(ctx, node, construction, collection)?;
-        self.instructions(ctx, &lowered.clauses)?;
+        let nest = ClauseNest {
+            construction,
+            collection,
+            key: *key,
+            value: *value,
+        };
+        let bound = (
+            node.comprehension_bindings.as_slice(),
+            slots.loops.as_slice(),
+        );
+        self.clauses(ctx, &nest, clauses, bound)?;
         self.move_out_of(
             ctx,
             (collection, construction.target.0),
@@ -51,28 +72,72 @@ impl Emitter<'_> {
         )
     }
 
-    /// The insertion of the element `value`, under `key` in a dictionary, into
-    /// the slot `collection` of comprehension `comprehension`, by `append`,
-    /// `add`, or `__setitem__`: the insertion method's call on the slot's
-    /// mutable reference, located at the value.
-    pub fn insert_element(
+    /// `clauses` in source order, each a `for` loop or an `hlcf.if` whose body
+    /// is the rest of them, as upstream's `emitComprehensionsAnd` nests them,
+    /// around the element's insertion. `bound` holds the binder and the slots of
+    /// each `for` clause left.
+    fn clauses(
         &mut self,
         ctx: &mut Context,
-        (comprehension, collection): (CheckedNodeId, VarId),
-        (key, value): (Option<&HirExpr>, &HirExpr),
+        nest: &ClauseNest<'_>,
+        clauses: &[CheckedComprehensionClause],
+        (binders, loops): (&[CheckedComprehensionBinding], &[LoopSlots]),
     ) -> Result<(), EmitError> {
-        let Some(CollectionConstruction { target, insert, .. }) = self
-            .tables
-            .expression(comprehension)
-            .and_then(collection_construction)
-        else {
-            return self.refuse("comprehension.unplanned");
+        let Some((clause, clauses)) = clauses.split_first() else {
+            let location = self.location_of(nest.value);
+            return self.located(ctx, Some(location), |this, ctx| {
+                this.insert_element(ctx, nest)
+            });
         };
-        let location = self.location_of(value.node);
-        let element = key
-            .into_iter()
-            .chain([value])
-            .map(|operand| self.value(ctx, operand))
+        match clause {
+            CheckedComprehensionClause::For {
+                iter,
+                target,
+                protocol,
+                ..
+            } => {
+                let (Some((binder, binders)), Some((slots, loops)), Some(protocol)) = (
+                    binders.split_first(),
+                    loops.split_first(),
+                    protocol.as_deref(),
+                ) else {
+                    return self.refuse("comprehension.unplanned");
+                };
+                let header = ForHeader {
+                    binding: binder.owner,
+                    iter: *iter,
+                    protocol,
+                    slots: *slots,
+                };
+                self.for_loop(ctx, &header, &[], |this, ctx| {
+                    this.suite(ctx, target)?;
+                    this.clauses(ctx, nest, clauses, (binders, loops))
+                })
+            }
+            CheckedComprehensionClause::If(test) => {
+                self.if_op(ctx, *test, &[], |this, ctx, arm| match arm {
+                    Arm::Then => this.clauses(ctx, nest, clauses, (binders, loops)),
+                    Arm::Elif(_) | Arm::Else => Ok(()),
+                })
+            }
+        }
+    }
+
+    /// The insertion of the element of `nest` into its collection, by `append`,
+    /// `add`, or `__setitem__`: the insertion method's call on the slot's
+    /// mutable reference, located at the value.
+    fn insert_element(
+        &mut self,
+        ctx: &mut Context,
+        nest: &ClauseNest<'_>,
+    ) -> Result<(), EmitError> {
+        let CollectionConstruction { target, insert, .. } = nest.construction;
+        let collection = nest.collection;
+        let location = self.location_of(nest.value);
+        let tables = self.tables;
+        let element = (nest.key.into_iter())
+            .chain([nest.value])
+            .map(|operand| self.value(ctx, &HirExpr::of(tables, operand)))
             .collect::<Result<Vec<_>, _>>()?;
         let place = Place::root(collection, Some(target.0));
         let handle_ty = self.place_handle_ty(ctx, &place, OriginMutSlot::Known(true))?;
@@ -130,6 +195,14 @@ impl Emitter<'_> {
         self.slot_tys.insert(collection, target.0);
         self.store_binding(ctx, collection, empty, target.0)
     }
+}
+
+/// What a comprehension's innermost clause inserts, and into which slot.
+struct ClauseNest<'a> {
+    construction: &'a CollectionConstruction,
+    collection: VarId,
+    key: Option<CheckedNodeId>,
+    value: CheckedNodeId,
 }
 
 /// How the check builds comprehension `node`'s collection.

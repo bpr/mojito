@@ -90,7 +90,8 @@ mojito-dialect     Pliron dialects shaped like upstream's (LLVM-free,
                    emitter and the passes read, and
                    check-lifetimes: ownership/liveness + drop elaboration)
 mojito-checked     the CheckedProgram semantic handoff + the package file
-mojito-hir         checked-AST region-tree lowering
+mojito-hir         a body's slot numbers, and the region trees of the
+                   statements the emitter does not build from their nodes
 mojito-emit        the emitter: the program's declarations, then each
                    body's ops built straight from the checked program's
                    HIR (upstream's IREmitter), with the rules for a call's
@@ -140,7 +141,7 @@ the root `backend-pliron` feature) may, and `scripts/check` excludes it.
    source -> lex -> parse -> link -> prepare -> comptime elaboration
           -> one check (CheckedProgram): every declaration, then a body at a
              time, each emitted where its check ends
-             (HIR region tree -> emitter: kgen.generator ops)
+             (HIR slots and region trees -> emitter: kgen.generator ops)
           -> lower-semantic-cf (each `finally` copied, dead code erased)
           -> check-lifetimes (ownership/liveness, then drop elaboration,
              a function at a time) -> lower-lit

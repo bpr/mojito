@@ -1500,7 +1500,7 @@ Track: `waist-w9a`.
 
 Stage W9 of `docs/pliron-backend-pivot-plan.md`, its first part. Upstream's
 parser emits a statement's ops as it checks it. Mojito checks a whole body,
-builds a region tree of its nodes, and emits from that where the body's check
+numbers its slots in `mojito-hir`, and emits it where the body's check
 ends (`checker/emission.rs`).
 
 - The unit handed to the emitter shrinks: a body (since R3868), then a
@@ -1512,26 +1512,17 @@ ends (`checker/emission.rs`).
 - A package's bodies come from their checked nodes through the same entry
   points until packages hold ops (W5).
 - A straight-line statement is built from its checked node since R3597
-  (2026-12-31).
+  (2026-12-31), and an `if`, a loop, a `guard`, and a comprehension's clauses
+  since R3598 (2026-12-31).
 - A slice leaves the emitted module's text unchanged. R3874 alone renumbers a
   body's slots.
-
-- [ ] **R3598 A loop or an `if` is emitted from a region tree**
-
-  Slice W9.3 of `docs/pliron-backend-pivot-plan.md`.
-  - Emit the op and its regions from the checked statement, `else` and `break`
-    and `continue` included.
-  - Fact: `iteration_protocol`.
-  - A comprehension's clauses are HIR's `for` loops and conditionals too
-    (`Lower::clauses`), so they move with them.
-  - Done when `mojito-hir` lowers no loop and no `if`.
-  - Depends on R3597 (W9.2), R1227.
-  - Model: Opus, Not Planned.
 
 - [ ] **R3599 A `try` or a `with` is emitted from a region tree**
 
   Slice W9.4 of `docs/pliron-backend-pivot-plan.md`.
-  - As R3598 (W9.3), for `try`, `except`, `else`, `finally`, and `with`.
+  - Emit the op and its regions from the checked statement, as
+    `control_flow.rs` in `mojito-emit` does an `if`, for `try`, `except`,
+    `else`, `finally`, and `with`.
   - Fact: `try_handling`.
   - Probe: a `with` whose two `__exit__` methods both raise, above
     `r^.close()`. The pin reports `r` abandoned with no note. Mojito adds "value
@@ -1539,7 +1530,7 @@ ends (`checker/emission.rs`).
     `finally`, the error one last (`ParserStmts.cpp`). Mojito's plain
     `__exit__` comes last.
   - Done when `mojito-hir` lowers neither.
-  - Depends on R3598 (W9.3).
+  - Depends on nothing.
   - Model: Opus, Not Planned.
 
 - [ ] **R3600 A `match` is emitted from a planned list of commands**
@@ -1548,15 +1539,18 @@ ends (`checker/emission.rs`).
   - Emit each `case`'s test from its checked pattern, as `ExprPatterns.cpp`
     does.
   - Fact: `match_plan`.
+  - The commands of an `if`, `while`, or `guard` with a `case` condition are
+    still HIR's too (`HirStmt::conditions`), and move with them.
   - Done when `mojito-hir` lowers no `match`.
-  - Depends on R3598 (W9.3), R2042 (a pattern's value is one node).
+  - Depends on R2042 (a pattern's value is one node).
   - Model: Opus, Not Planned.
 
 - [ ] **R3601 Compile-time control flow is emitted from a region tree**
 
   Slice W9.6 of `docs/pliron-backend-pivot-plan.md`.
-  - As R3598 (W9.3), for `comptime if`, `comptime for`, `comptime match`, and
-    `comptime assert`.
+  - Emit the op and its regions from the checked statement, as
+    `control_flow.rs` in `mojito-emit` does an `if`, for `comptime if`,
+    `comptime for`, `comptime match`, and `comptime assert`.
   - Facts: `comptime_iteration`, `comptime_conditional`, `comptime_condition`,
     and `instance_assertions`.
   - Done when `mojito-hir` lowers no compile-time statement.
@@ -12928,7 +12922,7 @@ deliberately not on this list; they are in [`docs/non-goals.md`](non-goals.md).
   - Upstream passes an `out` result in memory, so its `return` needs no
     value. A raising initializer, whose `out self` Mojito passes in
     memory, runs.
-  - Site: `Emitter::exit` and `try_yield` in
+  - Site: `Emitter::exit` and `try_part` in
     `crates/mojito-emit/src/stmts.rs`.
   - Probe: the program above, and the same with `except: pass` in place
     of the `finally`.
@@ -13995,15 +13989,15 @@ deliberately not on this list; they are in [`docs/non-goals.md`](non-goals.md).
   compile-time argument `mut` a placeholder (ct_deferred)", where the pin
   runs it.
   - HIR binds the temporary into the loop's hidden source slot
-    (`$iter<N>`, `for_loop` in `mojito-hir/src/hir.rs`), but the checker
+    (`$iter<N>`, `loop_slots` in `mojito-hir/src/hir.rs`), but the checker
     names no owner for that slot. `rebase_self_struct_result` therefore
     finds no `reference_actual` for `__iter__`'s receiver
     (`struct_iteration_protocol`), and the iterator keeps `SelfParam`.
   - Lever, upstream's shape: the loop's hidden owned binding is
     `__iter__`'s receiver, so its origin is that binding's. Mint the
     binding's owner at the loop site, as `materialize_borrow_owner` mints
-    one for a temporary method receiver, and have HIR's `HoldIterable` of
-    the source use it.
+    one for a temporary method receiver, and have
+    `Emitter::iteration_source` (`mojito-emit/src/iteration.rs`) use it.
   - No corpus fixture reaches it, and R2669's nested rule found none.
   - Found while landing R2655 (2026-11-27).
   - Depends on nothing.
@@ -15608,11 +15602,9 @@ follow-ups the landed producer stages filed come last.
   edge**
 
   Since R873 no HIR terminator jumps between blocks, so `Cfg::g` is only a
-  block store, and `Cfg::node_count`/`edge_count` describe a graph nothing
-  builds.
+  block store.
   - Lever: a `Vec<BasicBlock>` in `Lower` and `Cfg`, with `BlockId` an
     index, and `mojito-hir`'s `petgraph` dependency dropped.
-  - Callers: `tests/hir_test.rs` uses the counts.
   - Upstream has no HIR, so this only removes a shape upstream lacks.
   - Found while landing R873 (2026-10-14).
   - Depends on nothing.
@@ -16341,7 +16333,8 @@ follow-ups the landed producer stages filed come last.
   - Probe: 533 loops, 561 `break`s, and 543 `continue`s carry a numbered
     label, and none selects a loop other than the nearest
     (`dialect_census --regions`).
-  - Lever: `HirInstr::Loop`'s labels become `None`, after checking that the
+  - Lever: `Emitter::loop_op` (`mojito-emit/src/control_flow.rs`) builds its
+    op with no label, after checking that the
     handler `break` of a `for` loop's `try` still names its loop.
   - Depends on nothing.
   - Model: Opus, Not Planned.

@@ -43,6 +43,15 @@ to evolve under the `0.x` compatibility rules.
   as an `HirComprehension`. `ast::ComprehensionClause::For` loses `unpack` and `hir::Cfg`
   loses `labels`. An imported name inside a clause's place target is now linked.
 
+- The emitter builds an `if`, a `while`, a `for`, a `guard`, a `break`, a `continue`,
+  and a comprehension's clauses from their checked nodes (R3598), each op with its
+  regions, as upstream's `ParserStmts.cpp` does. HIR lowered them to a region tree first,
+  and keeps one only for a `try`, a `match`, and a compile-time statement.
+  `hir::HirInstr` loses `HoldIterable`, `BorrowIter`, `GetIter`, `CallNext`,
+  `BindIteration`, `InsertElement`, `KeepAlive`, and `Loop`, `hir::Terminator` loses
+  `End`, `Statement`, `ElifCond`, `Break`, and `Continue`, and `hir::Cfg` holds each
+  statement in `statements` in place of a `root` region. No program's output changes.
+
 - The emitter builds a straight-line statement from its checked node (R3597), as
   upstream's `StmtParser` does: a declaration, an assignment or another store, a
   discard, an expression statement, a `return`, a `raise`, and the rest. HIR lists each

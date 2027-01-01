@@ -3,11 +3,11 @@
 //! raising `__next__` called each time round inside the loop's `try`, whose
 //! handler leaves the loop, and the loop target bound to each element.
 //!
-//! The protocol is spelled as four HIR instructions: the borrow of the source,
-//! the call of `__iter__`, the call of `__next__`, and the binding of its
-//! result. Both calls go through the ordinary method-call target rule
-//! ([`Emitter::method_call_target`]), over the contracts the check records for
-//! them ([`IterationProtocol::prepare_contract`],
+//! The protocol has four steps, which [`Emitter::for_loop`] takes: the borrow of
+//! the source, or its value held, the call of `__iter__`, the call of `__next__`
+//! in a `try`, and the binding of its result. Both calls go through the ordinary
+//! method-call target rule ([`Emitter::method_call_target`]), over the contracts
+//! the check records for them ([`IterationProtocol::prepare_contract`],
 //! [`CheckedIteratorCall::contract`]). Every register but a borrowed source's
 //! handle is unspanned.
 
@@ -23,24 +23,89 @@ use mojito_checked::checked::{
 use mojito_common::owner::OwnerId;
 use mojito_common::slot::VarId;
 use mojito_common::token::{DUMMY_SPAN, SourceSpan};
+use mojito_dialect::hlcf::ops::UnreachableOp;
 use mojito_dialect::kgen::param::ParamKey;
 use mojito_dialect::kgen::pog::OptionalType;
+use mojito_dialect::lit::ops::{ELSE_REGION, FINALLY_REGION, FIRST_HANDLER_REGION, TryYieldOp};
 use mojito_dialect::lit::origin::{
     PayloadSeg, cast_to, mut_cast, place_owner, place_parts, places, root_and_path, step, union,
 };
 use mojito_dialect::lit::types::{OriginMutSlot, RefType};
 use mojito_dialect::lit::var::{Access, RefLoadOp, RefStoreOp};
 use mojito_dialect::mojito::slot::VarStoreAttr;
-use mojito_dialect::place::{Place, PlaceLoan};
+use mojito_dialect::place::{Place, PlaceLoan, TryLabel};
 use mojito_dialect::types::{PayloadAddressSpace, dyn_cast};
 use mojito_hir::hir::HirExpr;
 
-use crate::emitter::{EmitError, Emitter};
+use crate::control_flow::ForHeader;
+use crate::emitter::{EmitError, Emitter, TryTarget};
 use crate::methods::lent;
 use crate::origin_loans::{lends_interior, view_type_interior_loans};
+use crate::stmts::try_op;
 
 impl Emitter<'_> {
-    /// `BorrowIter`: bind the borrowed iteration source `expression` into its
+    /// Hold the iterable `iter` in slot `dest`, which its `__iter__` reads, at
+    /// its own location: a source the check borrows as a reference to it, which
+    /// lends mutably when the loop binds the yielded references mutably, and any
+    /// other as its value.
+    pub fn iteration_source(
+        &mut self,
+        ctx: &mut Context,
+        (dest, iter): (VarId, CheckedNodeId),
+        protocol: &IterationProtocol,
+        plan: &CheckedIterationBinding,
+    ) -> Result<(), EmitError> {
+        let location = self.location_of(iter);
+        let source = HirExpr::of(self.tables, iter);
+        self.located(ctx, Some(location), |this, ctx| {
+            let Some(origin) = protocol.borrowed_origin else {
+                return this.bind(ctx, (dest, &source), (None, None), &[]);
+            };
+            let mutable = plan.action == IterationBindingAction::BorrowReference && plan.mutable;
+            this.borrow_iteration_source(ctx, (dest, &source), origin, mutable)
+        })
+    }
+
+    /// The `try` a round of loop `header` opens with: its body calls the
+    /// iterator's `__next__` ([`Self::call_next`]), located at the iterable, and
+    /// its one handler, entered when the iterator is spent, is what `exit`
+    /// builds.
+    pub fn next_element(
+        &mut self,
+        ctx: &mut Context,
+        header: &ForHeader<'_>,
+        plan: &CheckedIterationBinding,
+        exit: impl FnOnce(&mut Self, &mut Context) -> Result<(), EmitError>,
+    ) -> Result<(), EmitError> {
+        let [_, iterator, _, yielded] = header.slots;
+        let location = self.location_of(header.iter);
+        let label = TryLabel(self.next_try);
+        self.next_try += 1;
+        let slots = vec![self.try_error_slot(ctx, label, None, 0)?];
+        let guarded = try_op(ctx, label, &slots);
+        guarded.mark_loop_step(ctx);
+        let op = guarded.get_operation();
+        let target = TryTarget {
+            label,
+            slots,
+            routes: Vec::new(),
+        };
+        self.guarded_part(ctx, op, target, |this, ctx| {
+            let raw = (iterator, yielded, plan.yielded_ty.0);
+            let error = header.protocol.exhaustion.0;
+            this.call_next(ctx, raw, &header.protocol.next, error, &location)?;
+            this.flush_anchors(ctx)?;
+            this.end_block::<TryYieldOp>(ctx);
+            Ok(())
+        })?;
+        self.try_part(ctx, (op, FIRST_HANDLER_REGION), exit)?;
+        self.terminated_region::<TryYieldOp>(ctx, (op, ELSE_REGION));
+        self.terminated_region::<UnreachableOp>(ctx, (op, FINALLY_REGION));
+        self.define(ctx, op, &[]);
+        Ok(())
+    }
+
+    /// Bind the borrowed iteration source `expression` into its
     /// retained-source slot `dest`. The slot holds an immutable reference to
     /// the whole source, its origin `origin` up to its first `Interior`
     /// segment, and is a `ref` binding no read goes through; the source is
@@ -54,7 +119,7 @@ impl Emitter<'_> {
     /// so is a subscript's at an origin that is no single place. A field
     /// below such a subscript loans each place `origin` names, and none for
     /// an untracked origin.
-    pub fn borrow_iteration_source(
+    fn borrow_iteration_source(
         &mut self,
         ctx: &mut Context,
         (dest, expression): (VarId, &HirExpr),
@@ -137,7 +202,7 @@ impl Emitter<'_> {
         Ok(())
     }
 
-    /// `GetIter`: call the iterable in slot `source`'s `__iter__` once and
+    /// Call the iterable in slot `source`'s `__iter__` once and
     /// store the iterator in slot `dest`.
     ///
     /// A borrowed source is received through its retained-source slot, as
@@ -227,11 +292,11 @@ impl Emitter<'_> {
         self.establish_copied_loans(ctx, dest, loans)
     }
 
-    /// `CallNext`: call the iterator in slot `iter`'s `__next__`, the
+    /// Call the iterator in slot `iter`'s `__next__`, the
     /// iterator received as a mutable reference, raising `error` to the
     /// enclosing `try` when the iterator is spent, and store its result in
     /// slot `raw`, typed `raw_ty`. A reference result is stored as its handle.
-    pub fn call_next(
+    fn call_next(
         &mut self,
         ctx: &mut Context,
         (iter, raw, raw_ty): (VarId, VarId, TypeHandle),
@@ -277,7 +342,7 @@ impl Emitter<'_> {
             .map_or_else(|| SourceSpan::new(None, DUMMY_SPAN), CheckedExpr::location)
     }
 
-    /// `BindIteration`: bind the loop target `binding`'s slot `dest` to the
+    /// Bind the loop target `binding`'s slot `dest` to the
     /// `__next__` result in slot `raw` by `plan`'s action.
     ///
     /// A value result is moved into `dest`, which takes the interior loans

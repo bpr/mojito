@@ -215,3 +215,132 @@ def break_crossing_try():
             break
         finally:
             print(i)
+
+
+# Each `elif` tests in a region of the one `if`, and a returning arm does not
+# yield.
+# CHECK-LABEL: kgen.generator {{.*}}mojito_symbol: builtin.string "elif_regions"
+# CHECK: hlcf.if ({{.*}}) [] []: <{{.*}} -> ()>
+# CHECK: hlcf.return
+# CHECK-NEXT: }
+# CHECK: hlcf.yield ()
+# CHECK-NEXT: }
+# CHECK: hlcf.if_elifcond_yield ({{.*}})
+# CHECK-NEXT: }
+# CHECK: hlcf.yield ()
+# CHECK-NEXT: }
+# CHECK-NOT: hlcf.if (
+# CHECK: hlcf.return
+def elif_regions(a: Bool, b: Bool) -> Int:
+    var n = 0
+    if a:
+        return 1
+    elif b:
+        n = 2
+    else:
+        n = 3
+    return n
+
+
+# A loop's `else` runs outside the loop, so a `break` of its own leaves the
+# enclosing one.
+# CHECK-LABEL: kgen.generator {{.*}}mojito_symbol: builtin.string "else_break"
+# CHECK: hlcf.loop () [] [label: builtin.string "loop<0>"]
+# CHECK: hlcf.break () [] [label: builtin.string "loop<0>"]
+# CHECK: hlcf.loop () [] [label: builtin.string "loop<1>"]
+# CHECK: hlcf.break () [] [label: builtin.string "loop<0>"]
+# CHECK-NEXT: }
+# CHECK: hlcf.continue () [] [label: builtin.string "loop<1>"]
+# CHECK: hlcf.continue () [] [label: builtin.string "loop<0>"]
+# CHECK-NOT: "loop<
+def else_break(a: Bool, b: Bool):
+    while a:
+        while b:
+            pass
+        else:
+            break
+
+
+# A `case` branch is one `hlcf.match`: its value is anchored only when the
+# branch is reached, and its `else` holds the rest of the chain.
+# CHECK-LABEL: kgen.generator {{.*}}mojito_symbol: builtin.string "case_chain"
+# CHECK: hlcf.if ({{.*}}) [] []: <{{.*}} -> ()>
+# CHECK: hlcf.yield ()
+# CHECK-NEXT: }
+# CHECK: hlcf.match ()
+# CHECK: hlcf.yield ()
+# CHECK-NEXT: }
+# CHECK: hlcf.match_next ()
+# CHECK: hlcf.match_complete ()
+# CHECK: hlcf.yield ()
+def case_chain(a: Bool, n: Int):
+    if a:
+        print("a")
+    elif case 3 = n:
+        print("three")
+    else:
+        print("other")
+
+
+# A `while case` anchors and matches its value each round: the failed match
+# leaves the loop, and a `break` in the body names it.
+# CHECK-LABEL: kgen.generator {{.*}}mojito_symbol: builtin.string "while_case"
+# CHECK: hlcf.loop () [] [label: builtin.string "loop<0>"]
+# CHECK: hlcf.match ()
+# CHECK: hlcf.break () [] [label: builtin.string "loop<0>"]
+# CHECK: hlcf.match_next ()
+# CHECK: hlcf.break () [] [label: builtin.string "loop<0>"]
+# CHECK: hlcf.match_complete ()
+# CHECK: hlcf.continue () [] [label: builtin.string "loop<0>"]
+def while_case(start: Int):
+    var n = start
+    while case 0 = n % 2:
+        n += 1
+        if n > 9:
+            break
+    else:
+        print(n)
+
+
+# A `guard` is an `hlcf.match` whose `else` does not fall through.
+# CHECK-LABEL: kgen.generator {{.*}}mojito_symbol: builtin.string "guarded"
+# CHECK: hlcf.match ()
+# CHECK: hlcf.return
+# CHECK-NEXT: }
+# CHECK: hlcf.if (
+# CHECK: hlcf.yield ()
+# CHECK: hlcf.match_next ()
+# CHECK: hlcf.match_complete ()
+# CHECK: hlcf.return
+def guarded(a: Bool) -> Int:
+    guard a else:
+        return 0
+    return 1
+
+
+# A `break` in an `if` of a `comptime for` leaves that loop.
+# CHECK-LABEL: kgen.generator {{.*}}mojito_symbol: builtin.string "comptime_break"
+# CHECK: hlcf.comptime_for
+# CHECK: hlcf.if (
+# CHECK: hlcf.comptime_for_break
+# CHECK-NEXT: }
+# CHECK: hlcf.comptime_for_continue
+def comptime_break(a: Bool):
+    comptime for i in range(3):
+        if a:
+            break
+        print(i)
+
+
+# An arm of a `comptime if` that returns does not yield.
+# CHECK-LABEL: kgen.generator {{.*}}mojito_symbol: builtin.string "comptime_return"
+# CHECK: hlcf.comptime_if
+# CHECK: hlcf.return
+# CHECK-NEXT: }
+# CHECK: hlcf.comptime_yield ()
+# CHECK-NEXT: }
+# CHECK: hlcf.return
+def comptime_return[n: Int]() -> Int:
+    comptime if n > 0:
+        return 1
+    return 2
