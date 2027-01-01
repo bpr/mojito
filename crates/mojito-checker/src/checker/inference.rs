@@ -1587,7 +1587,7 @@ impl Checker<'_> {
     ///
     /// Candidate scoring uses `record = false`; after overload selection the
     /// checked path repeats this with `record = true`, retaining the chosen
-    /// root type and any element conversions for the HIR and the emitter.
+    /// root type and any element conversions for the emitter.
     #[allow(clippy::too_many_lines, reason = "TODO: split this pass")]
     pub(super) fn infer_with_expected(
         &self,
@@ -1607,7 +1607,7 @@ impl Checker<'_> {
         // root against the expected type and checks the resolved chain,
         // under identities derived from the written chain's, as the
         // construction spelled for it, as upstream emits a leading-dot member
-        // on the base type's reference; the arena hands HIR the construction.
+        // on the base type's reference; the arena hands the emitter the construction.
         if contextual_root_span(expression).is_some() {
             let member = || contextual_member_name(expression);
             let base = match expected.non_pointer_struct(self.ctx) {

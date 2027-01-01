@@ -5911,7 +5911,7 @@ fn emits_tests_of_references() {
     emits(TESTED_REFERENCES, &["loops", "parameters", "bindings"]);
 }
 
-/// A `match` case's declaration HIR does not run, its name another slot's:
+/// A `match` case's declaration is not run, its name another slot's:
 /// an earlier case's read of the same path or a cluster's discriminant, read
 /// as a value, written through, captured, moved out of a copy, and tested
 /// under a `|`.

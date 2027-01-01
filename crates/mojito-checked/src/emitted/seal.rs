@@ -11,7 +11,7 @@
 //! spliced into every body. A spelled sugar's position holds its construction.
 //! Nodes are numbered post-order, each operand before the op that names it, in
 //! the order [`CheckedOp::map_operands`] visits them, and a node reached twice
-//! is sealed twice: the HIR, the ops, and the package read the ids in that
+//! is sealed twice: the emitter, the ops, and the package read the ids in that
 //! order.
 //!
 //! [`Sealing`] adds to one set of tables through the check, in upstream's

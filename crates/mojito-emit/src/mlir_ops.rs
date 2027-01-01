@@ -49,9 +49,9 @@ use mojito_dialect::slots::STORE_OPERAND_SLOT;
 use mojito_dialect::type_facts::owns_droppable_storage;
 use mojito_dialect::types::{PayloadAddressSpace, dyn_cast, isa};
 use mojito_dialect::value::Const;
-use mojito_hir::hir::HirExpr;
 
 use crate::emitter::{EmitError, Emitter};
+use crate::expr_tree::ExprTree;
 
 /// The slot holding a temporary operand of a `pop.array` op.
 const ARRAY_SLOT: &str = "$array_r";
@@ -62,7 +62,7 @@ impl Emitter<'_> {
     pub fn mlir_op(
         &mut self,
         ctx: &mut Context,
-        (expression, node): (&HirExpr, &CheckedExpr),
+        (expression, node): (&ExprTree, &CheckedExpr),
         (op, nodes): (&MlirOpKind, &[CheckedNodeId]),
     ) -> Result<Value, EmitError> {
         let operands = &expression.children;
@@ -161,7 +161,7 @@ impl Emitter<'_> {
     pub fn discard_array_op(
         &mut self,
         ctx: &mut Context,
-        expression: &HirExpr,
+        expression: &ExprTree,
     ) -> Result<bool, EmitError> {
         let unused = self
             .tables
@@ -192,7 +192,11 @@ impl Emitter<'_> {
     }
 
     /// The values of `operands`, in order.
-    fn values(&mut self, ctx: &mut Context, operands: &[HirExpr]) -> Result<Vec<Value>, EmitError> {
+    fn values(
+        &mut self,
+        ctx: &mut Context,
+        operands: &[ExprTree],
+    ) -> Result<Vec<Value>, EmitError> {
         operands
             .iter()
             .map(|operand| self.value(ctx, operand))
@@ -300,7 +304,7 @@ impl Emitter<'_> {
         &mut self,
         ctx: &mut Context,
         ((name, effects), spread): ((TableParam, TableParam), Option<usize>),
-        operands: &[HirExpr],
+        operands: &[ExprTree],
         at: (&SourceSpan, TypeHandle),
     ) -> Result<Value, EmitError> {
         let values = self.values(ctx, operands)?;
@@ -324,7 +328,7 @@ impl Emitter<'_> {
         &mut self,
         ctx: &mut Context,
         index: TableParam,
-        operands: &[HirExpr],
+        operands: &[ExprTree],
         at: (&SourceSpan, TypeHandle),
     ) -> Result<Value, EmitError> {
         let [base] = self.values(ctx, operands)?[..] else {
@@ -353,7 +357,7 @@ impl Emitter<'_> {
     fn rebind_op(
         &mut self,
         ctx: &mut Context,
-        operands: &[HirExpr],
+        operands: &[ExprTree],
         (location, ty): (&SourceSpan, TypeHandle),
     ) -> Result<Value, EmitError> {
         let [operand] = operands else {
@@ -387,7 +391,7 @@ impl Emitter<'_> {
         &mut self,
         ctx: &mut Context,
         op: PointerOp,
-        operands: &[HirExpr],
+        operands: &[ExprTree],
         at: (&SourceSpan, TypeHandle),
     ) -> Result<Value, EmitError> {
         let values = self.values(ctx, operands)?;
@@ -437,7 +441,7 @@ impl Emitter<'_> {
         &mut self,
         ctx: &mut Context,
         (op, attributes): (AtomicOp, AtomicAttributes),
-        operands: &[HirExpr],
+        operands: &[ExprTree],
         at: (&SourceSpan, TypeHandle),
     ) -> Result<Value, EmitError> {
         let mut values = self.values(ctx, operands)?;
@@ -475,7 +479,7 @@ impl Emitter<'_> {
         &mut self,
         ctx: &mut Context,
         op: &MlirOpKind,
-        operands: &[HirExpr],
+        operands: &[ExprTree],
         at: (&SourceSpan, TypeHandle),
     ) -> Result<Value, EmitError> {
         if let (MlirOpKind::ArrayGet { .. }, [array]) = (op, operands)
@@ -511,7 +515,7 @@ impl Emitter<'_> {
     }
 
     /// The value operand of `array` when it is a `pop.array.repeat`.
-    fn repeated_element<'e>(&self, array: &'e HirExpr) -> Option<&'e HirExpr> {
+    fn repeated_element<'e>(&self, array: &'e ExprTree) -> Option<&'e ExprTree> {
         let array = self.handled(array);
         matches!(
             self.tables.expression(array.node)?.op,
@@ -526,7 +530,7 @@ impl Emitter<'_> {
 
     /// The bits of `operand`, an element or array operand of a `pop.array`
     /// op.
-    fn array_operand(&mut self, ctx: &mut Context, operand: &HirExpr) -> Result<Value, EmitError> {
+    fn array_operand(&mut self, ctx: &mut Context, operand: &ExprTree) -> Result<Value, EmitError> {
         let Some(node) = self.tables.expression(self.handled(operand).node) else {
             return self.refuse("expr.unchecked");
         };
@@ -546,7 +550,7 @@ impl Emitter<'_> {
     }
 
     /// The type of `operand` when it is concrete and owns droppable storage.
-    fn owned_operand_ty(&self, ctx: &Context, operand: &HirExpr) -> Option<TypeHandle> {
+    fn owned_operand_ty(&self, ctx: &Context, operand: &ExprTree) -> Option<TypeHandle> {
         self.node_ty(self.handled(operand).node)
             .filter(|ty| owns_droppable_storage(ctx, *ty) && !isa::<ParamType>(ctx, *ty))
     }
@@ -556,7 +560,7 @@ impl Emitter<'_> {
     fn temporary_operand_slot(
         &mut self,
         ctx: &mut Context,
-        operand: &HirExpr,
+        operand: &ExprTree,
         value: Value,
         prefix: &str,
     ) -> Result<VarId, EmitError> {
@@ -628,7 +632,7 @@ impl Emitter<'_> {
     fn ownership_mark(
         &mut self,
         ctx: &mut Context,
-        operands: &[HirExpr],
+        operands: &[ExprTree],
         initialized: bool,
     ) -> Result<(), EmitError> {
         let [address] = operands else {

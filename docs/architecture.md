@@ -15,7 +15,7 @@ When the compiler is running from a file path, the first post-parse stage may
 also parse imported modules and link them into that same shape. Lexing and
 parsing are intentionally out of scope here; see [the frontend guide](frontend.md).
 This file starts where the parser stops and follows a program through module
-linking, compile-time elaboration, semantic checking, HIR lowering, emission,
+linking, compile-time elaboration, semantic checking, emission,
 compiler analyses, drop elaboration, and execution on the register VM.
 
 ## Workspace Layout
@@ -31,10 +31,10 @@ Dependency direction is enforced by Cargo. Bottom-up: `mojito-common`
 binding and the lang-item table) → `mojito-symbol` (callable identity, the
 `SymbolRef` a type or an op names a declaration by) → {`mojito-lexer` →
 `mojito-parser` → `mojito-module`, `mojito-native-core`} →
-`mojito-dialect` → `mojito-checked` → `mojito-hir` → `mojito-emit` →
+`mojito-dialect` → `mojito-checked` → `mojito-emit` →
 `mojito-checker` → `mojito-vm` → {`mojito-native` →
 `mojito-pliron` (feature-gated), `mojito-comptime`} → the root facade.
-`mojito-checked`, `mojito-hir`, `mojito-emit`, and `mojito-checker` sit on
+`mojito-checked`, `mojito-emit`, and `mojito-checker` sit on
 `mojito-dialect`, as upstream's `MojoParser` sits on its dialects, and no
 dialect, pass, VM, or backend depends on any of them. Note that the crate DAG is
 not the pipeline order: `mojito-native` sits **above** the VM because the
@@ -50,9 +50,9 @@ for) alone: it holds the Pliron dialects shaped like upstream's `hlcf`, `kgen`,
 an origin with them, and the tables of the `__mlir_op` operations, LLVM
 intrinsics, and libc functions the library calls (`mlir`, `llvm_intrinsic`,
 `ffi`). It needs `pliron` but never LLVM, so the default build holds it
-([`docs/notes/hlcf-dialect.md`](notes/hlcf-dialect.md)). It never reaches the
-HIR: a slot's number and the tag of a shadowing slot's name
-(`mojito_common::slot`) are below both. A program's declarations
+([`docs/notes/hlcf-dialect.md`](notes/hlcf-dialect.md)). A slot's
+number and the tag of a shadowing slot's name (`mojito_common::slot`) are below
+it. A program's declarations
 (`mojito_dialect::declarations::Declarations`), a package's records of its own
 (`package_declarations`), the values an op holds (registers, constants, a call's
 compile-time arguments and contracts, places, loans, labels, source locations,
@@ -130,7 +130,7 @@ and the callees and lifecycle members a body runs from
 `transforms::callee_reads`. `mojito-dialect` is a dependency of the root,
 `mojito-native`, `mojito-vm`, and `mojito-pliron`, each edge required.
 `mojito-emit` sits directly above `mojito-dialect` and depends on `mojito-ast`,
-`mojito-checked`, `mojito-common`, `mojito-hir`, `mojito-symbol`,
+`mojito-checked`, `mojito-common`, `mojito-symbol`,
 `mojito-dialect`, and `pliron`: it is the emitter, upstream's
 `IREmitter`, which builds a body's `kgen.generator` straight from the checked
 program's statements through the dialects' builders (stage W4 of
@@ -372,8 +372,8 @@ Vec<Stmt>
   -> check: every declaration, then
        their signatures (mojito_emit::declare_signatures)
   -> each body in turn: its check, then its emission
-       (mojito_emit::ProgramEmitter::body): what it declares, then its
-       HIR slots
+       (mojito_emit::ProgramEmitter::body): what it declares, its slots,
+       then its statements
   -> kgen.generator ops (mojito-emit), one module to the end
   -> lower-semantic-cf (each `finally` copied, dead code erased)
   -> check-lifetimes (ownership, borrow, and liveness, then drop elaboration)
@@ -453,8 +453,8 @@ import (every compilation that links the bundled library):
     -> lower-semantic-cf + check-lifetimes (own functions)
     -> lower-lit + the pre-elaboration pipeline (own functions)
     -> the elaborator (native::elaborate), which, when it first reaches a
-       package body, lowers the body's unit (checked arena -> HIR slots
-       -> MIR), inserts its drops, runs lower-lit, and runs the
+       package body, emits the body's unit from the checked
+       arena, inserts its drops, runs lower-lit, and runs the
        pipeline then, before importing it as a kgen.generator
     -> the rest of the post-elaboration pipeline over the kgen.func ops
        (finish_concrete) -> VM
@@ -525,11 +525,11 @@ import (every compilation that links the bundled library):
   encoding numbers each occurrence densely within the unit and the
   decoding draws a fresh identity per number, keeping each derivation
   (`token::{encoding_occurrences, decoding_occurrences}`). A package body
-  enters the pipeline at HIR: the importer installs the unit's tables as
+  enters the pipeline at the emitter: the importer installs the unit's tables as
   its checked program (`CheckedUnit::program`, `CheckedProgram::installed`,
   over the package's own overload sets and constants, rebuilding no
   arena and no syntax: the installed program holds the unit's nodes alone,
-  which HIR and the emitter walk), emits it into the package's context
+  which the emitter walks), emits it into the package's context
   (`emission::emit_package_unit`), and then inserts drops, as
   upstream's importer lowers its semantic control flow and runs its
   lifetime pass on a body it materializes.
@@ -903,9 +903,6 @@ comptime elaborator
 semantic checker
    |
    v
-HIR slots
-   |
-   v
 MIR  <---- stable pre-elaboration waist
    |
    v
@@ -1035,7 +1032,7 @@ program's `kgen.generator`s (`docs/artifact-format.md`), which `exec` reads
 back across that waist and elaborates as `run` does. Moving the waist further
 is staged (`docs/pliron-future.md`, `docs/pliron-backend-pivot-plan.md`, the
 roadmap's `waist` track). A backend consumes the elaborated program; it does
-not import AST, HIR, checker, ownership, or call-binding policy. The native
+not import AST, checker, ownership, or call-binding policy. The native
 interface accepts an emitted program, which it elaborates, a target
 description, and an output kind, and returns textual IR, bitcode, an object, or
 an executable plus structured diagnostics; `run --backend pliron` executes only
@@ -1530,7 +1527,7 @@ checker's final trait-default cloning pass, one exhaustive walk
 uniqueness-normalizes each concrete statement/expression `SyntaxId`: an
 already-unique input identity is retained, while every repeated clone receives
 a new occurrence identity before semantic facts are recorded. The transitional
-`SourceSpan` key carries that optional occurrence discriminator for checker/HIR
+`SourceSpan` key carries that optional occurrence discriminator for checker
 lookups, but provenance comparison and op locations deliberately ignore it.
 Thus two elaborated clones may point at the same source text without sharing a
 type, binding, overload, effect, or declaration fact. Compile-time rewriting
@@ -1556,7 +1553,7 @@ comptime::elaborate(program: Vec<Stmt>) -> Result<Vec<Stmt>, ComptimeError>
 
 `comptime` is implemented as a phase distinction before type checking. The
 elaborator rewrites compile-time constructs into ordinary AST so the checker,
-the HIR, the ops, and VM do not need to carry special semantics for most of
+the emitter, the ops, and VM do not need to carry special semantics for most of
 them. A `comptime if` and a `comptime for` in a generic `def`'s body are the
 exceptions, the constructs that cross the waist as themselves. The template
 keeps a `comptime if`, the checker types every arm with the binders symbolic
@@ -1652,7 +1649,7 @@ display, a display binding, a module constant, an application, `range(...)`, a
 value pack, a reflected field-name list — is iterated by upstream's iterator
 protocol (`Checker::check_comptime_iterator_for`,
 `checker/comptime_iteration.rs`): the check spells the iterable as its
-`__iter__()` call, which the checked arena hands HIR in the iterable's place,
+`__iter__()` call, which the checked arena hands the emitter in the iterable's place,
 and names the function the emitter lifts for it: `ComptimeIteration::initial`,
 its application to the binders the iterable reads (`range(3)`'s takes none), is
 the loop's initial iterator, upstream's `kgen.param.for` operand. The header's
@@ -1764,7 +1761,7 @@ checked nodes with `CheckedTables::walk` and skips a nested declaration's body
 and every statement no path reaches: an untaken `comptime if` arm, the
 statements after a `return`), over the narrowest scope that declares its
 binders. The declaration pass declares those functions by the same walk before
-any body has its HIR (`ComptimeThunks::declared`). The emitter builds those
+any body is emitted (`ComptimeThunks::declared`). The emitter builds those
 functions, and reads the expression as that application wherever it denotes one
 (`ComptimeThunks::application`). Every other position reads the constant as its
 value too, lowered as any parameter constant is, as the pin reads its
@@ -2269,7 +2266,7 @@ by element (`library_names::binds_pack_elementwise`,
 through pointers and end the storage with `lit.ownership_mark_destroyed`.
 `Variant`'s storage operations select upstream's `_get_type_index[T, *Ts]()`
 (`ParamListIndexOfAttr`): the checker records it as a `kgen::memory::GepIndex` in
-the operation's adjustment, HIR and the emitter carry it (`kgen.variant_create`
+the operation's adjustment, the emitter carries it (`kgen.variant_create`
 through `mojito.variant_take`, `Proj::Variant`), and `native::mono` closes it
 per instance (`close_variant_index`), failing the instance at a `T` the pack
 lacks, as upstream's `Variant._check[T]()` does. Ownership keys a symbolic
@@ -2625,7 +2622,7 @@ The implemented forms are:
   used only for compile-time facts. The elaborator clones the needed helper
   call graph, folds compile-time-only operations such as a type comparison (`T
   == U`) and `T.size` out of the cloned bodies, and executes the resulting
-  helper through the HIR, the ops, and the register VM in compile-time mode.
+  helper through the emitter, the ops, and the register VM in compile-time mode.
 - Materialization: module-level `comptime` constants are inlined as runtime
   literals into later code, so a function can use a constant computed at module
   elaboration time.
@@ -2794,8 +2791,8 @@ A scalar `range(...)` the checker selects (`Checker::infer_scalar_range`,
 once no `Int` overload matches) is spelled in the same check as the
 construction of the linked range struct at the inferred dtype
 (`_ZeroStartingRange[DType.int32](…)`), a spelled construction
-(`NodeFacts::spelled_construction`) on the call typed as any generic construction, which the checked arena and
-HIR lower in the call's place (the call's node operand is the
+(`NodeFacts::spelled_construction`) on the call typed as any generic construction, which the checked arena
+holds in the call's place (the call's node operand is the
 construction) as they do an initializer list or a t-string.
 
 `Compiler::compile_linked` elaborates once and checks once (since 2026-10-08):
@@ -3862,15 +3859,15 @@ constructor), and a `CheckedSignature` read from the check's declaration sites
 and its `DeclarationEffect`); a default wrapper holds one too, and a
 struct's op holds each field's checked type (`CheckedField`). A function's root
 statements are its op's body; the tables keep the module's and each default
-wrapper's. A lambda's op names its `def`'s statement node. HIR walks the
-statement and expression nodes, and every CFG builder is handed its body's
-statement ids: a unit's from its declaration's op (a `def`'s body, a method's,
+wrapper's. A lambda's op names its `def`'s statement node. The emitter walks the
+statement and expression nodes, and each body's slots are numbered from its
+statement ids (`BodySlots::of`): a unit's from its declaration's op (a `def`'s body, a method's,
 a trait member's `def` node, which its trait's op names
 (`CheckedTraitMethod::default`), a wrapper's `CheckedTables::wrapper_roots`),
 the top level's from `CheckedTables::roots`, a nested `def`'s or lambda's from
 its `CheckedDef`, a `try` region's from the op, and an expression thunk's its
-prologue bindings' nodes and its returned value's node
-(`Cfg::build_checked_thunk`). No checked statement is found by its source
+prologue bindings' nodes, beside its returned value's node
+(`BodySource::Expression`). No checked statement is found by its source
 location. The emitter builds a statement by matching
 its `CheckedStmtOp` alone, each expression operand the node the op names; it
 reads each declaration's symbol, signature, and field types from its op, looking up no
@@ -3883,13 +3880,13 @@ decision.
 Call targets, implicit conversions, moves, explicit-destruction decisions, and
 reference-handle preservation are stored canonically on checked nodes, as op
 attributes (`CheckedCallee`, a `CheckedOp::Transfer`'s verdict) and as
-implicit-operation nodes (`CheckedOp::Implicit`). `HirExpr` names its node and
+implicit-operation nodes (`CheckedOp::Implicit`). `ExprTree` names its node and
 recursively retains its operands' trees in `CheckedOp::operands` order, with the
-place each denotes, all read from the tables alone (`HirExpr::of`); it holds no
+place each denotes, all read from the tables alone (`ExprTree::of`); it holds no
 syntax and no copy of a node attribute. The emitter rebuilds no syntax for a
 body expression or statement; a local name is spelled as its checked binding's
-slot (`Cfg::spelling`, over `Cfg::bindings`) only where the emitter names a
-slot. The emitter reads every checked fact off the checked node HIR's tree
+slot (`BodySlots::spelling`, over `BodySlots::bindings`) only where the emitter names a
+slot. The emitter reads every checked fact off the checked node the tree
 names, operand `i` being the `i`th of the op's `CheckedOp::operands`, as
 upstream's emitter reads an operation's operands and attributes off it, and the
 loans and capture accesses that also need the function being emitted are
@@ -4000,7 +3997,7 @@ emitter makes, `T(lower, upper, stride, __slice_literal__=None)` of the type
 (`NodeFacts::spelled_construction`), so a slice operand is an ordinary call
 operand of its subscript. Overload selection binds a literal only through a
 parameter type's `__slice_literal__` constructor; arbitrary user `@implicit`
-construction is rejected before the HIR and the emitter. Ordinary index
+construction is rejected before the emitter. Ordinary index
 operands remain recursively checked source expressions and retain their
 selected executable conversions.
 
@@ -4178,7 +4175,7 @@ including same-spelled declarations in sibling scopes produced by compile-time
 unrolling: an unrolled `comptime for` copy or a selected `comptime if` arm that
 declares a binding is an elaborator-emitted `StmtKind::Scope`, a straight-line
 block every phase treats as a lexical scope, and a template derivation counts
-each copy of a declaration as a local of its own (`renumber_locals`). HIR may
+each copy of a declaration as a local of its own (`renumber_locals`). The emitter may
 suffix the internal slot name, but downstream place lookup is by owner
 identity; independently inferred sibling types therefore never merge into one
 slot type. A substituted local `ref` alias has no runtime handle payload, yet
@@ -4286,7 +4283,7 @@ a call op's result) stay the reference value, as upstream's `lit.call` returns
 `!lit.ref`; no reader takes the convention from them, so a call returning a
 reference-typed value is an rvalue of that type.
 
-A statement's node keeps a name's source spelling after HIR has assigned a
+A statement's node keeps a name's source spelling after the emitter has assigned a
 shadowed declaration a suffixed slot, so the emitter resolves
 identifier writes through the checked `OwnerId` exactly as it does reads; the
 two halves of augmented assignment cannot select different same-spelled
@@ -4576,14 +4573,14 @@ Trait method requirements retain `raises` and an optional concrete error type.
 A nonraising implementation may satisfy a raising requirement; a raising
 implementation must not widen the requirement's error family. Bounded method
 selection substitutes that contract, records it on the checked call expression,
-and passes it through HIR to the call op just like direct dispatch.
+and passes it through the emitter to the call op just like direct dispatch.
 
 Mojo defines one additional directional refinement for methods named
 `__next__`: a concrete `ref[o] T` return may satisfy an abstract value return
 `T` when the referent is identical and `T: Copyable`. It does not apply in the
 reverse direction or to linear referents. Trait registration retains the
 concrete reference ABI, while the abstract call contract carries
-`CheckedResultAdapter::CopyIteratorReference`. The adapter survives HIR and
+`CheckedResultAdapter::CopyIteratorReference`. The adapter survives in
 parametric ops; once the elaborator names the witness, it tests that
 declaration's return ABI and, only for a reference ABI, writes the semantic
 read and `__copyinit__` as ops: the `kgen.call` of the witness returns the
@@ -4941,7 +4938,7 @@ The important architecture point is that overload selection is static. The VM
 does not inspect runtime value tags to choose between same-arity candidates.
 The checker records the result on the checked op's callee (`CheckedCallee`: its
 resolved `target`, or the full selected `contract`), as upstream's `kgen.call
-@callee<…>` carries it; HIR carries it into the ops, which preserves the
+@callee<…>` carries it; the emitter carries it into the ops, which preserves the
 selected callee through execution. A source-span map remains only for
 compatibility queries and is not a semantic lowering input.
 
@@ -5254,53 +5251,55 @@ generations for the same reason. The verifier accepts a domain loan whose path
 ends in — but never continues past — the subtree segment, and rejects subtree
 segments in transfer destination domains.
 
-## Stage 4: HIR Lowering
+## Stage 4: A Body's Slots
 
 Module:
 
 ```rust
-crates/mojito-hir/src/hir.rs
+crates/mojito-emit/src/body_slots.rs
 ```
 
 Main type:
 
 ```rust
-hir::Cfg
+BodySlots
 ```
 
-HIR holds what a body's emission reads beside its checked statements. The
-emitter builds a statement from its checked node, as upstream's `StmtParser`
-emits one while it parses: a straight-line statement (an expression statement,
+The emitter numbers the slots of a body before it builds the body's first op:
+a top-level function's, a nested `def`'s (`BodySlots::capturing`, over its
+captures), and that of a function lifted for an expression alike. Upstream
+declares each at its statement instead (R3874). The emitter builds a statement
+from its checked node, as upstream's `StmtParser` emits one while it parses: a straight-line statement (an expression statement,
 a declaration, an assignment or another store, a `comptime` binding, a nested
 `def`, a `return`, or a `raise`) by `Emitter::statement`, and an `if`, a
 `while`, a `for`, a `guard`, a `break`, and a `continue` by
 `Emitter::control_flow`, which walks the suites each nests, a `try` by
 `Emitter::try_statement`, a `match` by `Emitter::match_statement`, and a
 `comptime if`, `for`, `match`, or `assert` by `Emitter::comptime_statement`
-(`comptime_flow.rs`). What HIR keeps of a statement is an `HirStmt`, in
-`Cfg::statements`:
+(`comptime_flow.rs`). The slots of a statement are a `StmtSlots`, in
+`BodySlots::statements`:
 
-- the slots it declares or writes. HIR numbers every slot of the body in one
+- the slots it declares or writes. Every slot of the body is numbered in one
   walk, since a loop's and a `match`'s are counted between the statements' own.
-  What a discard `_ = e` does with its value is one answer both read
-  (`CheckedTables::discard`, a `Discard`): only a value no place or reference
-  holds takes a slot.
+  What a discard `_ = e` does with its value is one answer the
+  numbering and the emission both read (`CheckedTables::discard`, a `Discard`):
+  only a value no place or reference holds takes a slot.
 - the declarations the patterns of a `match`, or of the `case` conditions of an
-  `if`, a `while`, or a `guard`, make (`HirStmt::patterns`), each with its slot,
+  `if`, a `while`, or a `guard`, make (`StmtSlots::patterns`), each with its slot,
   in the order the emitter builds them. One built in two regions, as a path read
   two `|` alternatives make, is there twice, with a slot of its own each time.
 
 A control-flow op's condition or iterable is a checked node, whose type,
-category, effects, and adjustments are its own attributes. A `HirExpr` is such
+category, effects, and adjustments are its own attributes. An `ExprTree` is such
 a node with its operands' trees and its checked place.
 
 A use names its definition rather than a spelling. Every name the check
 resolves to a local carries its binding, a walrus's target included, and the
 emitter takes the binding's slot, as upstream looks up the declaration
-(`Emitter::local_slot`). `Cfg::bindings` records each binding's slot where HIR
-declares it, or where an assignment first writes it. A parameter's slot is
-bound at its first read, by its spelling. HIR keeps no name scopes. A `try`'s
-`HirStmt` lists the slots of its named handlers, each declared ahead of the
+(`Emitter::local_slot`). `BodySlots::bindings` records each binding's slot where
+its declaration is numbered, or where an assignment first writes it. A parameter's slot is
+bound at its first read, by its spelling. The numbering keeps no name scopes. A `try`'s
+`StmtSlots` lists the slots of its named handlers, each declared ahead of the
 slots of its `except` body.
 
 Statement control flow is structured, as upstream's parser and `LowerSemanticCF`
@@ -5366,11 +5365,11 @@ case region tests the condition — the pattern's commands, or a boolean's
 whose else region holds the `else` block, sealed unreachable since the check
 proved it does not fall through. The regions push no name scope, so the bindings
 stay in the enclosing one for the rest of the block, as upstream's
-`installBindings` puts them; HIR slots are frame-wide, so the case region's
+`installBindings` puts them; slots are frame-wide, so the case region's
 declarations are the slots the continuation reads. A `comptime guard` reaches no
 phase past the parser, which nests the rest of its block as its `comptime if`
-arm. HIR
-numbers the slots of only a body's live statements
+arm. Slots
+are numbered for only a body's live statements
 (`CheckedTables::live_statements`): the
 statements after a `return`, `break`, `continue`, `raise`, a `comptime assert`
 that folds to `False`, an expression statement whose value is `Never` (a call
@@ -5390,7 +5389,8 @@ A block takes a terminator, unless its last statement ends it (a `return`, a
 a call whose result is `Never`), as one that already has a terminator takes no
 other (`Emitter::{block_ended, end_block}`).
 
-A function lifted for one expression returns `Cfg::returned`. The emitter lowers
+A function lifted for one expression returns the value its
+`BodySource::Expression` names. The emitter lowers
 a `raise` to a store of the error into the nearest error slot followed by a
 `lit.try_raise` inside a `try` body, the `try`'s slot, and by a
 `lit.error_return` outside every body, the function's.
@@ -5412,7 +5412,7 @@ syntax-driven.
 
 ### Variable Slots
 
-HIR also interns variables into stable `VarId`s.
+The numbering interns variables into stable `VarId`s.
 
 ```rust
 pub type VarId = u32;
@@ -5704,7 +5704,7 @@ in one pass, as the pin does, as the call of the bundled entry point
 `__make_tstring` (named by its linked module path, never looked up in user
 scope) and records it as the literal's spelled construction
 (`NodeFacts::spelled_construction`), the fact an initializer list's
-construction shares; the checked arena and HIR hand the emitter the call in the
+construction shares; the checked arena hands the emitter the call in the
 literal's place, so no op is a t-string. A leading-dot chain (`.red`,
 `.of(7).brighten()`) is a spelled construction the same way: upstream emits it
 as the member of the base type's reference, so the checker checks the chain
@@ -5782,7 +5782,7 @@ indexed-place desugaring is gone.
 
 Concrete iterator selection retains an exact checked `__next__` operation:
 target, raising effect, executable result type, and (when present) the
-origin-bearing reference result. HIR and the emitter carry that contract
+origin-bearing reference result. The emitter carries that contract
 unchanged, and the ops' verification checks it against the selected
 declaration. Thus a reference-yielding iterator writes a `RefType` register
 and binding; the VM is never relied on to smuggle a reference handle through a
@@ -5862,8 +5862,8 @@ below it, which it reads as the constant's checked expression, so the constant
 is declared and emitted at its own statement. A construct the emitter refuses fails the compile by name.
 VM-backed CTFE fragments pass through the same path.
 
-The emitted `kgen.generator` ops are the pre-elaboration waist of the compiler. HIR
-still has nested expressions; the ops name each intermediate value.
+The emitted `kgen.generator` ops are the pre-elaboration waist of the compiler. A
+checked body still has nested expressions; the ops name each intermediate value.
 
 For example:
 
@@ -5912,7 +5912,7 @@ above LLVM. A block is a list of ops, the last its terminator.
 
 Each op carries its own location, as every MLIR op does, whether or not it
 defines a register. The emitter locates an op at the statement or expression it
-emits (its current location, which each HIR instruction and statement sets). A
+emits (its current location, which each checked statement and expression sets). A
 rewrite gives the ops it builds the location of the op they replace, as an MLIR
 rewrite pattern does. An op's location is MLIR's `callsite(callee at caller)`
 chain: lowering gives a span alone, and a splice of a plain `@always_inline` or
@@ -6115,9 +6115,9 @@ need to know the difference between "the value computed by an expression" and
 
 Production checked lowering requires `root_ty`, one result type per projection,
 and the final stored `ty`; the optional wrapper exists only for the deliberately
-unchecked phase-test API. HIR carries the same information earlier as
-`HirPlace`: stable `OwnerId`, root type, typed field/index projections, and
-final storage type.
+unchecked phase-test API. The emitter reads what the check says
+of an expression's storage as an `ExprPlace`: the stable `OwnerId` it is rooted
+at, whether it is the whole of that binding's storage, and its type.
 
 Dynamic `Index(Reg)` projections conservatively overlap every index. A
 `ConstIndex` is emitted only for an exact nonnegative literal selecting an
@@ -6896,7 +6896,7 @@ a nested declaration folds those facts into its concrete callable environment.
 At every direct, indirect, method, constructor, or nominal subscript call, the
 checker collects the concrete environment accesses of both the callee and
 non-escaping callable arguments into `CheckedCallee::capture_accesses`, the
-call op's own attribute. Checked HIR keeps that op; the emitter maps stable
+call op's own attribute. The checked body keeps that op; the emitter maps stable
 owners to local places and stores the result on the call as its capture
 accesses. Verification checks the typed call, and persistent-loan analysis
 treats each entry as an access only for the call's duration. This is why a
@@ -6989,7 +6989,7 @@ not convert to a run-time `def(...)` value or bind a compile-time callable value
 a run-time argument.
 
 Runtime `for`, tuple-unpack, and `except` targets likewise retain checked owner
-identity and storage type across HIR and structured-region lowering. Unpack uses
+identity and storage type across emission. Unpack uses
 each target expression's occurrence/owner facts; loop and handler declarations
 seed exact owner slots. A handler may therefore shadow an outer same-name value,
 host a nested closure over its `Error`, and restore the differently typed outer
@@ -7089,7 +7089,7 @@ expression. No view is stored anywhere: the checker's own tables keep the
 annotation expression (`ApplicableFunction::result`,
 `StructInfo::associated_spellings`) and view it where they read it.
 `AnnotationSite` keys declaration annotations at the checked boundary, after
-which the HIR, the ops, and the VM carry only the resolved type. In particular,
+which the emitter, the ops, and the VM carry only the resolved type. In particular,
 variable initialization and function-entry coercion no longer reinterpret
 source annotations in the backend. Missing checked facts are compiler invariant
 diagnostics carried by the lowering/backend result—not permission for
@@ -7916,8 +7916,8 @@ self, *, ref[Self.origin, Self.address_space] to: Self.T)`, so the checker
 infers the origin, its `mut`, and the address space through the ordinary `ref`
 argument, as for any struct: a place lends its own origin, a pointer
 dereference the pointer's capability, and an rvalue the hidden slot it
-materializes into. The checked pointer type retains that provenance through HIR
-and the emitter while the VM value stays an origin-free address; the body's
+materializes into. The checked pointer type retains that provenance through the
+emitter while the VM value stays an origin-free address; the body's
 `__get_mvalue_as_litref(to)` is the `mojito.ref_make`
 (`AddressOp::MvalueAsLitRef`). The binding's `mojito.loans_establish` loans the
 bound place exactly (`aggregate_borrows`), and a pointer constructed as a call
@@ -8461,11 +8461,11 @@ current Mojo:
   copying read, as an owned argument's is, and a chain's first middle copies
   from a fresh load of its slot, so both copies sit right before their source's
   death. A scan's "cannot raise" is an op having no raise edge holding no
-  region. A `_ = e` statement is the same discard: HIR binds its value to a
+  region. A `_ = e` statement is the same discard: the emitter binds its value to a
   fresh per-statement `$discard_s` slot, typed by that value alone and dead at
   its definition, so `_` never names a function-wide local. A `_ = e` of a
-  reference result binds no slot, as upstream binds no variable for it: HIR
-  evaluates it, and the emitter's discard keeps the reference alone.
+  reference result binds no slot, as upstream binds no variable for it: its
+  discard evaluates it and keeps the reference alone.
 - A result its callee returns through memory gets its storage once, at the
   call, as upstream's call emission passes the callee's synthesized
   `ByRefResult` argument its destination's buffer or a synthesized
@@ -11209,7 +11209,7 @@ The `with` statement is a checker desugar (`checker/with_stmt.rs`, spliced by
 `__enter__`/`__exit__` methods select one of a few ordinary statement shapes
 (`VarDecl`, `Try`, `If`, `Raise`, `Expr`), the checker checks that desugar in a
 block scope, and the seal of the body splices the desugar into the
-checked tree in the statement's place. HIR, the emitter, the ownership
+checked tree in the statement's place. The emitter, the ownership
 analysis, and the backends therefore never see a `With` node. Each synthesized
 node's identity is derived from the statement's (`SyntaxId::derived`), so every
 rebuild of one statement's desugar names the same occurrences. The one
@@ -11263,18 +11263,18 @@ then spliced in turn. A comprehension clause binds the same hidden binder and
 holds the same statements (`CheckedComprehensionClause::For::target`), spliced
 alike, which the emitter builds at the start of the clause's loop. The splice is
 a `MutVisitor` that reaches every block before the walk descends into it, lambda
-bodies included. HIR declares the leaves of a destructuring statement, in source
-order and after its value (`HirStmt::slots`), so a leaf that shadows a parameter
-has a slot of its own. HIR numbers a comprehension's slots when it walks the
-statement that evaluates it (`Lower::lower_comprehensions`): a
-`HirComprehension`, held by the node in `Cfg::comprehensions`, is the slot of
+bodies included. The leaves of a destructuring statement take slots, in source
+order and after its value (`StmtSlots::slots`), so a leaf that shadows a parameter
+has a slot of its own. A comprehension's slots are numbered with the
+statement that evaluates it (`Numbering::comprehension_slots`): a
+`ComprehensionSlots`, held by the node in `BodySlots::comprehensions`, is the slot of
 its collection and those of each `for` clause's loop. The emitter builds the
 nest from the checked clauses where the expression is evaluated
 (`Emitter::comprehension`), between the construction of the empty collection and
 its move out of its slot: each `for` clause by the `for` statement's own
 `Emitter::for_loop` with the rest of the clauses as its body, as upstream's
 `emitComprehensionsAnd` calls `emitForStmt`, each filter an `hlcf.if`, and the
-innermost step the element's insertion. A binding HIR gives no slot (a nested
+innermost step the element's insertion. A binding given no slot there (a nested
 `def`'s, a local `comptime`'s) is resolved by the emitter, as every name is, by
 its binding.
 
@@ -11346,8 +11346,8 @@ The architecture is reflected in test layout:
 
 - parser tests check AST shape
 - checker tests check type and semantic acceptance/rejection
-- HIR tests check which slots a body declares
-- emission tests check what the emitter builds
+- emission tests check what the emitter builds, which slots a body declares
+  included
 - ownership tests check move analysis
 - drops tests check ASAP destruction
 - VM tests check execution
@@ -11384,11 +11384,9 @@ expressions, types, and calls.
 - where should destruction occur?
 - which branch edge needs a cleanup block?
 
-### HIR vs Ops
+### Emitter vs Ops
 
-HIR owns the number of each slot.
-
-The emitter owns every statement, expression flattening, places, and
+The emitter owns the number of each slot, every statement, expression flattening, places, and
 which op does what. A feature that needs a loop's or an `if`'s shape, or the
 order of subexpression evaluation, belongs there or later.
 
@@ -11456,7 +11454,7 @@ The main pressure points are:
 - ABI-sensitive reflection such as byte offsets belongs to the future native
   backends; VM reflection exposes semantic field indexes and checked projections
 - every op is typed and verified; checked capture and
-  binder facts cross HIR without source-name/span reconstruction. The remaining
+  binder facts reach the emitter without source-name/span reconstruction. The remaining
   compatibility boundaries are name-based callee fallbacks kept only for the
   unchecked phase-test path and nominal callable-conformance facts in
   `Declarations`
@@ -11480,7 +11478,7 @@ The main pressure points are:
 Read the compiler from the middle outward:
 
 1. The dialects' ops are the contract.
-2. HIR numbers a body's slots before its emission.
+2. The emitter numbers a body's slots, then builds its statements.
 3. Module linking assembles imported declarations into one program.
 4. Comptime elaboration erases compile-time control and materializes constants
    before runtime checking.

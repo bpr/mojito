@@ -25,11 +25,11 @@ use mojito_dialect::lit::types::RefType;
 use mojito_dialect::place::{Place, PlaceLoan};
 use mojito_dialect::pop::memory::pointer_struct;
 use mojito_dialect::type_facts::{carries_references, pointer_or_lit_ref};
-use mojito_hir::hir::HirExpr;
 
 use crate::calls::child;
 use crate::conversions::fresh_temporary;
 use crate::emitter::{EmitError, Emitter};
+use crate::expr_tree::ExprTree;
 use crate::exprs::callable_value;
 use crate::origin_loans::{
     LoanSlots, borrowed_ref_arguments, construction_origin_places, field_interior, interior_path,
@@ -60,7 +60,7 @@ impl Emitter<'_> {
     pub fn aggregate_borrows(
         &mut self,
         ctx: &Context,
-        expression: &HirExpr,
+        expression: &ExprTree,
     ) -> Result<Vec<PlaceLoan>, EmitError> {
         if let Some((conversion, source)) = self.converted(expression) {
             if let Some(loans) = self
@@ -196,7 +196,7 @@ impl Emitter<'_> {
     fn borrowed_loans(
         &mut self,
         ctx: &Context,
-        (expression, node): (&HirExpr, &CheckedExpr),
+        (expression, node): (&ExprTree, &CheckedExpr),
         mutable: bool,
     ) -> Result<Option<Vec<PlaceLoan>>, EmitError> {
         match &node.op {
@@ -242,7 +242,7 @@ impl Emitter<'_> {
         &mut self,
         ctx: &Context,
         node: &CheckedExpr,
-        object: &HirExpr,
+        object: &ExprTree,
     ) -> Result<Vec<PlaceLoan>, EmitError> {
         if node
             .op
@@ -279,7 +279,7 @@ impl Emitter<'_> {
     pub fn call_loans(
         &mut self,
         ctx: &Context,
-        expression: &HirExpr,
+        expression: &ExprTree,
         node: &CheckedExpr,
     ) -> Result<Vec<PlaceLoan>, EmitError> {
         let Some(ty) = node.ty.map(TypeHandle::from) else {
@@ -332,7 +332,7 @@ impl Emitter<'_> {
     fn place_address_loans(
         &mut self,
         ctx: &Context,
-        expression: &HirExpr,
+        expression: &ExprTree,
         node: &CheckedExpr,
         mutable: bool,
     ) -> Result<Vec<PlaceLoan>, EmitError> {
@@ -393,7 +393,7 @@ impl Emitter<'_> {
     fn method_loans(
         &mut self,
         ctx: &Context,
-        expression: &HirExpr,
+        expression: &ExprTree,
         node: &CheckedExpr,
     ) -> Result<Vec<PlaceLoan>, EmitError> {
         let (Some(object), Some((args, _))) = (
@@ -460,7 +460,7 @@ impl Emitter<'_> {
     fn lent_to_view(
         &mut self,
         ctx: &Context,
-        source: &HirExpr,
+        source: &ExprTree,
         named: &[String],
     ) -> Result<Vec<PlaceLoan>, EmitError> {
         let mut loans = self.aggregate_borrows(ctx, source)?;
@@ -523,7 +523,7 @@ impl Emitter<'_> {
     /// The places the reference value of `expression` may point into: its
     /// interior references, and those the origin of the reference it reads
     /// names.
-    pub fn reference_places(&self, ctx: &Context, expression: &HirExpr) -> Vec<ParamKey> {
+    pub fn reference_places(&self, ctx: &Context, expression: &ExprTree) -> Vec<ParamKey> {
         let interior = match self.computed_op(expression) {
             Some(CheckedOp::Variant {
                 op: VariantOp::Project { interior, .. },
@@ -547,7 +547,7 @@ impl Emitter<'_> {
     pub fn storage_loans(
         &mut self,
         ctx: &Context,
-        source: &HirExpr,
+        source: &ExprTree,
         mutable: bool,
         shared: bool,
     ) -> Result<Vec<PlaceLoan>, EmitError> {
@@ -590,7 +590,7 @@ impl Emitter<'_> {
     fn container_place(
         &mut self,
         ctx: &Context,
-        source: &HirExpr,
+        source: &ExprTree,
     ) -> Result<Option<Place>, EmitError> {
         if self.stands_in_place(source) {
             return self.place(ctx, source).map(Some);
@@ -612,7 +612,7 @@ impl Emitter<'_> {
     /// The origins a view receiver `source` read through a subscript lies
     /// at: those of the reference the subscript returns, below which its
     /// fields lie; none for a receiver no name's subscript reaches.
-    fn subscripted_origins(&self, ctx: &Context, source: &HirExpr) -> Vec<ParamKey> {
+    fn subscripted_origins(&self, ctx: &Context, source: &ExprTree) -> Vec<ParamKey> {
         if self.subscript_root(source).is_none() {
             return Vec::new();
         }
@@ -622,7 +622,7 @@ impl Emitter<'_> {
     /// Whether borrowed place `expression` is reached by fields and
     /// payloads alone, from a name or a temporary's storage, so no op
     /// computes it.
-    fn stands_in_place(&self, expression: &HirExpr) -> bool {
+    fn stands_in_place(&self, expression: &ExprTree) -> bool {
         let mut current = expression;
         loop {
             if self.crosses_reference(current) {
@@ -638,7 +638,7 @@ impl Emitter<'_> {
     /// The places borrowed place `expression` lies in when a subscript or a
     /// call's reference result reaches it: each place that reference may
     /// point into, then the fields projected below it.
-    fn projected_origins(&self, ctx: &Context, expression: &HirExpr) -> Vec<ParamKey> {
+    fn projected_origins(&self, ctx: &Context, expression: &ExprTree) -> Vec<ParamKey> {
         let mut fields = Vec::new();
         let mut current = expression;
         while !self.crosses_reference(current) {
@@ -663,7 +663,7 @@ impl Emitter<'_> {
 
     /// Whether `expression` reads its place through a subscript or a call's
     /// reference result.
-    fn crosses_reference(&self, expression: &HirExpr) -> bool {
+    fn crosses_reference(&self, expression: &ExprTree) -> bool {
         self.read_reference(expression).is_some()
             || matches!(
                 self.computed_op(expression),
@@ -673,7 +673,7 @@ impl Emitter<'_> {
 
     /// The object place `expression` projects under the uses over it: a
     /// field's, a payload's, a subscript's, or a method call's receiver.
-    fn projected_object<'e>(&self, expression: &'e HirExpr) -> Option<&'e HirExpr> {
+    fn projected_object<'e>(&self, expression: &'e ExprTree) -> Option<&'e ExprTree> {
         let (computed, _) = self.lent(expression).ok()?;
         let node = self.tables.expression(computed.node)?;
         if node.op.is_method_call() {
@@ -692,7 +692,7 @@ impl Emitter<'_> {
     }
 
     /// The op `expression` computes under the uses over it.
-    fn computed_op(&self, expression: &HirExpr) -> Option<&CheckedOp> {
+    fn computed_op(&self, expression: &ExprTree) -> Option<&CheckedOp> {
         let (computed, _) = self.lent(expression).ok()?;
         self.tables.expression(computed.node).map(|node| &node.op)
     }
@@ -701,7 +701,10 @@ impl Emitter<'_> {
     /// reads, and assertions over it, and the capability the outermost borrow
     /// over it lends it with, if one does: a call's reference result is its
     /// call, whose loans are any call's.
-    fn lent<'e>(&self, expression: &'e HirExpr) -> Result<(&'e HirExpr, Option<bool>), EmitError> {
+    fn lent<'e>(
+        &self,
+        expression: &'e ExprTree,
+    ) -> Result<(&'e ExprTree, Option<bool>), EmitError> {
         let mut expression = expression;
         let mut borrow = None;
         loop {
@@ -741,7 +744,7 @@ impl Emitter<'_> {
     fn construction_loans(
         &mut self,
         ctx: &Context,
-        expression: &HirExpr,
+        expression: &ExprTree,
         node: &CheckedExpr,
         ty: TypeHandle,
     ) -> Result<Option<Vec<PlaceLoan>>, EmitError> {
@@ -751,7 +754,7 @@ impl Emitter<'_> {
         let result_mutable = pointer_or_lit_ref(ctx, ty)
             .and_then(|reference| reference.origin.mutability(ctx)?.known());
         let recorded = borrowed_ref_arguments(&node.op).unwrap_or_default();
-        let mut candidates: Vec<(&HirExpr, Option<bool>)> = Vec::new();
+        let mut candidates: Vec<(&ExprTree, Option<bool>)> = Vec::new();
         for &(source, mutable) in recorded {
             if let Some(argument) = argument_at(expression, node, source) {
                 candidates.push((argument, Some(mutable)));
@@ -875,7 +878,7 @@ impl Emitter<'_> {
     fn value_argument_loans(
         &mut self,
         ctx: &Context,
-        expression: &HirExpr,
+        expression: &ExprTree,
         node: &CheckedExpr,
     ) -> Result<Vec<PlaceLoan>, EmitError> {
         let mut loans = Vec::new();
@@ -894,7 +897,7 @@ impl Emitter<'_> {
     fn view_result_loans(
         &mut self,
         ctx: &Context,
-        expression: &HirExpr,
+        expression: &ExprTree,
         node: &CheckedExpr,
         ty: TypeHandle,
     ) -> Result<Vec<PlaceLoan>, EmitError> {
@@ -931,7 +934,7 @@ impl Emitter<'_> {
     /// Whether a view result lends it place argument `expression`: a place a
     /// view can borrow whose type is a struct but a `SIMD`, or one its call
     /// retains.
-    fn lends_to_view(&self, ctx: &Context, expression: &HirExpr) -> bool {
+    fn lends_to_view(&self, ctx: &Context, expression: &ExprTree) -> bool {
         self.names_place(ctx, expression)
             && (self
                 .tables
@@ -943,7 +946,7 @@ impl Emitter<'_> {
 
     /// The value category of the node `expression` computes under the
     /// uses over it.
-    fn category(&self, expression: &HirExpr) -> Option<ValueCategory> {
+    fn category(&self, expression: &ExprTree) -> Option<ValueCategory> {
         let (computed, _) = self.lent(expression).ok()?;
         self.tables
             .expression(computed.node)
@@ -952,7 +955,7 @@ impl Emitter<'_> {
 
     /// Whether `expression` is a place spelled by fields alone from a
     /// name, which lowers without evaluating an operand.
-    fn field_path(&self, expression: &HirExpr) -> bool {
+    fn field_path(&self, expression: &ExprTree) -> bool {
         let Ok((computed, _)) = self.lent(expression) else {
             return false;
         };
@@ -967,7 +970,7 @@ impl Emitter<'_> {
     }
 
     /// The owner a subscripted place `expression` is rooted at.
-    fn subscript_root(&self, expression: &HirExpr) -> Option<OwnerId> {
+    fn subscript_root(&self, expression: &ExprTree) -> Option<OwnerId> {
         let (computed, _) = self.lent(expression).ok()?;
         let node = self.tables.expression(computed.node)?;
         match &node.op {
@@ -988,9 +991,9 @@ impl Emitter<'_> {
 /// The arguments of call `node`, which `expression` evaluates: its
 /// positional ones, then its keyword ones.
 pub fn positional_then_keyword<'e>(
-    expression: &'e HirExpr,
+    expression: &'e ExprTree,
     node: &CheckedExpr,
-) -> Vec<&'e HirExpr> {
+) -> Vec<&'e ExprTree> {
     let Some((args, kwargs)) = node.op.call_arguments() else {
         return Vec::new();
     };
@@ -1014,10 +1017,10 @@ fn pointer_loan_parts(ctx: &Context, ty: TypeHandle) -> Option<(ParamKey, bool)>
 /// `source`: its positional or keyword argument at that index; `None` for
 /// a defaulted parameter.
 fn argument_at<'e>(
-    expression: &'e HirExpr,
+    expression: &'e ExprTree,
     node: &CheckedExpr,
     source: CheckedCallArgumentSource,
-) -> Option<&'e HirExpr> {
+) -> Option<&'e ExprTree> {
     let (args, kwargs) = node.op.call_arguments()?;
     let id = match source {
         CheckedCallArgumentSource::Positional(index) => *args.get(index)?,
@@ -1030,7 +1033,7 @@ fn argument_at<'e>(
 /// The arguments of call `node`, which `expression` evaluates: its
 /// keyword ones, then its positional ones, the order a construction's
 /// candidates take.
-fn keyword_then_positional<'e>(expression: &'e HirExpr, node: &CheckedExpr) -> Vec<&'e HirExpr> {
+fn keyword_then_positional<'e>(expression: &'e ExprTree, node: &CheckedExpr) -> Vec<&'e ExprTree> {
     let Some((args, kwargs)) = node.op.call_arguments() else {
         return Vec::new();
     };
@@ -1044,6 +1047,6 @@ fn keyword_then_positional<'e>(expression: &'e HirExpr, node: &CheckedExpr) -> V
 }
 
 /// The children of `expression` evaluating the nodes `ids`, in order.
-fn ids_children(expression: &HirExpr, ids: impl Iterator<Item = CheckedNodeId>) -> Vec<&HirExpr> {
+fn ids_children(expression: &ExprTree, ids: impl Iterator<Item = CheckedNodeId>) -> Vec<&ExprTree> {
     ids.filter_map(|id| child(expression, id)).collect()
 }

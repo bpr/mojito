@@ -45,7 +45,6 @@ use mojito_dialect::mojito::slot::{self, PayloadUseMode, VarUseAttr};
 use mojito_dialect::place::{Place, Proj, UseMode};
 use mojito_dialect::types::PayloadTyArg;
 use mojito_dialect::value::Const;
-use mojito_hir::hir::HirExpr;
 
 use crate::call_defaults::{DefaultBindings, value_bindings};
 use crate::call_shape::ShapedCallee;
@@ -54,6 +53,7 @@ use crate::calls::{
 };
 use crate::defaults::FilledCall;
 use crate::emitter::{EmitError, Emitter};
+use crate::expr_tree::ExprTree;
 use crate::exprs::callable_value;
 use crate::methods::Address;
 use crate::origin_loans::anchors_call_arguments;
@@ -96,7 +96,7 @@ impl Emitter<'_> {
     pub fn named_value_call(
         &mut self,
         ctx: &mut Context,
-        (expression, node): (&HirExpr, &CheckedExpr),
+        (expression, node): (&ExprTree, &CheckedExpr),
         name: &str,
         result: Option<TypeHandle>,
     ) -> Result<Value, EmitError> {
@@ -144,7 +144,7 @@ impl Emitter<'_> {
     pub fn invocation(
         &mut self,
         ctx: &mut Context,
-        (expression, node): (&HirExpr, &CheckedExpr),
+        (expression, node): (&ExprTree, &CheckedExpr),
         result: Option<TypeHandle>,
     ) -> Result<Value, EmitError> {
         let CheckedOp::Invoke {
@@ -219,7 +219,7 @@ impl Emitter<'_> {
         &mut self,
         ctx: &mut Context,
         node: &CheckedExpr,
-        factory: &HirExpr,
+        factory: &ExprTree,
         payload: TypeHandle,
     ) -> Result<Value, EmitError> {
         let core = self.handled(factory);
@@ -310,7 +310,7 @@ impl Emitter<'_> {
     fn value_call(
         &mut self,
         ctx: &mut Context,
-        (expression, node): (&HirExpr, &CheckedExpr),
+        (expression, node): (&ExprTree, &CheckedExpr),
         callee: &ValueCallee,
         result: Option<TypeHandle>,
     ) -> Result<Value, EmitError> {

@@ -60,10 +60,10 @@ use mojito_dialect::place::{PlaceLoan, TryLabel};
 use mojito_dialect::slots::{BINDING_SLOT_TAG, CALL_RESULT_SLOT};
 use mojito_dialect::type_facts::replace_abstract_self;
 use mojito_dialect::types::isa;
-use mojito_hir::hir::{Cfg, HirExpr, HirStmt};
 use mojito_symbol::symbol::MODULE_INITIALIZER;
 
 use crate::binders::EnclosingBinders;
+use crate::body_slots::{BodySlots, StmtSlots};
 use crate::calls::AwaitedSetup;
 use crate::closure_analysis::CaptureSlots;
 use crate::closure_storage::StorageReceiver;
@@ -74,6 +74,7 @@ use crate::declare::{
     DefaultSite, StructMember, UnitFrame, body_parameter_ty, function_binders, member_binders,
     requirement_binders,
 };
+use crate::expr_tree::ExprTree;
 use crate::storage_members::StorageCall;
 use crate::synthesized::{SynthesizedBody, SynthesizedOwner, fieldwise_frame, lifecycle_frame};
 use crate::thunks::{emit_defaults, emit_thunks};
@@ -96,8 +97,8 @@ pub struct EmitInput<'a> {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum EmitError {
     /// The body holds a construct the emitter does not build yet, named by
-    /// a stable label: `frame.*` for a frame, `stmt.<kind>` and `hir.*`
-    /// for a statement, `term.*` for a terminator, and `expr.*` for an
+    /// a stable label: `frame.*` for a frame, `stmt.*` for a
+    /// statement, `term.*` for a terminator, and `expr.*` for an
     /// expression.
     Refused { body: String, construct: String },
     /// A builder refused what the emitter handed it.
@@ -192,7 +193,7 @@ pub fn emit_module_initializer(
     };
     let frame = Frame {
         name: MODULE_INITIALIZER.to_string(),
-        cfg: Cfg::build_checked_fn(ctx, input.checked.tables(), &[], statements),
+        body_slots: BodySlots::of(ctx, input.checked.tables(), &[], statements),
         params: Vec::new(),
         scope,
         error: None,
@@ -236,7 +237,7 @@ pub fn emit_closure_body(
 pub struct Emitter<'a> {
     pub name: &'a str,
     pub tables: &'a CheckedTables,
-    pub cfg: &'a Cfg,
+    pub body_slots: &'a BodySlots,
     /// How many of the frame's leading slots are its parameters and its
     /// named result, those holding its captures aside.
     pub n_params: usize,
@@ -258,7 +259,7 @@ pub struct Emitter<'a> {
     /// among the body's declarations, whose order they are returned in
     /// beside the body's own.
     pub closures: Vec<(usize, Vec<Emitted>)>,
-    /// Each slot's name, by its `VarId`: HIR's, then the error slot's,
+    /// Each slot's name, by its `VarId`: the declarations', then the error slot's,
     /// then each slot the walk interns ([`Self::intern_slot`]).
     pub vars: Vec<String>,
     /// Each slot's reference, by its `VarId`.
@@ -388,7 +389,7 @@ pub struct Emitter<'a> {
     pub appended_after: Option<Ptr<Operation>>,
     /// The value of each local display binding the walk reached, built in
     /// place where it crosses (`materialize[L]()`).
-    pub display_values: HashMap<OwnerId, HirExpr>,
+    pub display_values: HashMap<OwnerId, ExprTree>,
     /// The written-back subscripts whose stores await the end of the
     /// operation using them ([`Self::with_write_backs`]).
     pub pending_write_backs: Vec<PendingWriteBack<'a>>,
@@ -996,13 +997,13 @@ pub enum SlotName {
     PassedVarargs,
 }
 
-/// The frame of one body: its symbol, its HIR, its entry slots' types,
+/// The frame of one body: its symbol, its slots, its entry slots' types,
 /// its binders and closures, the error it raises, its `ref` parameters, its
 /// named result, the slots its captures bind, whether it returns a
 /// reference, and what its body is built from.
 pub struct Frame {
     pub name: String,
-    pub cfg: Cfg,
+    pub body_slots: BodySlots,
     pub params: Vec<AstType>,
     pub scope: ClosureScope,
     pub error: Option<AstType>,
@@ -1021,9 +1022,9 @@ impl Frame {
     pub fn emit(self, ctx: &mut Context, input: &EmitInput<'_>) -> Vec<Emitted> {
         let name = self.name.clone();
         let thunks = match &self.source {
-            BodySource::Expression(_) => Ok(ComptimeThunks::of_expression(&name)),
+            BodySource::Expression(..) => Ok(ComptimeThunks::of_expression(&name)),
             BodySource::Statements | BodySource::Synthesized(_) | BodySource::StorageCall(_) => {
-                ComptimeThunks::of(ctx, &self.cfg, &name, &self.scope.binders)
+                ComptimeThunks::of(ctx, &self.body_slots, &name, &self.scope.binders)
             }
         };
         let thunks = match thunks {
@@ -1049,7 +1050,7 @@ impl Frame {
     ) -> Result<Ptr<Operation>, EmitError> {
         let Self {
             name,
-            cfg,
+            body_slots,
             params,
             scope,
             error,
@@ -1065,7 +1066,7 @@ impl Frame {
             body: name.clone(),
             message: error.err.to_string(),
         };
-        let mut vars = cfg.vars.clone();
+        let mut vars = body_slots.vars.clone();
         let mut slot_tys: HashMap<VarId, TypeHandle> = params
             .iter()
             .enumerate()
@@ -1075,8 +1076,8 @@ impl Frame {
         if let (Some(result), Some(ty)) = (&named_result, returned_ty) {
             slot_tys.insert(result.slot, ty);
         }
-        declared_types(&cfg, &mut slot_tys);
-        let ref_bindings = ref_binding_slots(&cfg);
+        declared_types(&body_slots, &mut slot_tys);
+        let ref_bindings = ref_binding_slots(&body_slots);
         let error_slot = match error {
             Some(ty) => {
                 let slot = vars.len() as VarId;
@@ -1087,7 +1088,7 @@ impl Frame {
             None => None,
         };
         let thunk_result = match &source {
-            BodySource::Expression(ty) => Some(ty.0),
+            BodySource::Expression(_, ty) => Some(ty.0),
             BodySource::Statements | BodySource::Synthesized(_) | BodySource::StorageCall(_) => {
                 None
             }
@@ -1142,9 +1143,9 @@ impl Frame {
             });
             let mut emitter = Emitter {
                 name: &name,
-                tables: &cfg.checked,
-                cfg: &cfg,
-                n_params: cfg.n_params - captures.locals(),
+                tables: &body_slots.checked,
+                body_slots: &body_slots,
+                n_params: body_slots.n_params - captures.locals(),
                 declarations: input.declarations,
                 types: input.types,
                 locate: input.locate,
@@ -1223,7 +1224,8 @@ impl Frame {
                     emitter.synthesized_member(ctx, body, named_result.as_ref())
                 }
                 BodySource::StorageCall(call) => emitter.storage_call(ctx, call),
-                BodySource::Statements | BodySource::Expression(_) => emitter.body(ctx),
+                BodySource::Statements => emitter.body(ctx, None),
+                BodySource::Expression(value, _) => emitter.body(ctx, Some(*value)),
             });
             emitter.emit_unreached_closures(ctx);
             emitter.closures.sort_by_key(|(place, _)| *place);
@@ -1267,16 +1269,16 @@ impl Frame {
 
 /// What a frame's body is built from.
 pub enum BodySource {
-    /// The walk of its HIR.
+    /// The walk of its checked statements.
     Statements,
-    /// The walk of its HIR, which returns one expression at this type: a
-    /// function lifted for a compile-time expression or a default.
-    Expression(AstType),
+    /// The walk of its checked statements, then the return of one expression at
+    /// this type: a function lifted for a compile-time expression or a default.
+    Expression(CheckedNodeId, AstType),
     /// The fields a member the compiler synthesizes initializes, with no
-    /// HIR.
+    /// checked statement.
     Synthesized(SynthesizedBody),
     /// The forward of a closure storage's `__call__` witness to the
-    /// storage's method, with no HIR.
+    /// storage's method, with no checked statement.
     StorageCall(StorageCall),
 }
 
@@ -1508,7 +1510,7 @@ impl<P: DeclaredParam> Callable<'_, P> {
         };
         Ok(Frame {
             name: symbol.to_string(),
-            cfg: Cfg::build_checked_fn_with_captures(
+            body_slots: BodySlots::capturing(
                 ctx,
                 input.checked.tables(),
                 &names,
@@ -1606,8 +1608,13 @@ fn unit_functions(
             frame.emit(ctx, input)
         }
         UnitFrame::Constant(root) => {
-            let cfg = Cfg::build_checked_fn(ctx, checked.tables(), &[], &[root]);
-            match ComptimeThunks::of(ctx, &cfg, MODULE_INITIALIZER, &EnclosingBinders::new(ctx)) {
+            let body_slots = BodySlots::of(ctx, checked.tables(), &[], &[root]);
+            match ComptimeThunks::of(
+                ctx,
+                &body_slots,
+                MODULE_INITIALIZER,
+                &EnclosingBinders::new(ctx),
+            ) {
                 Ok(thunks) => emit_thunks(ctx, input, &thunks, &HashMap::new()),
                 Err(message) => vec![failed(MODULE_INITIALIZER, message)],
             }
@@ -1650,10 +1657,10 @@ fn member_functions<P: DeclaredParam>(
     functions
 }
 
-/// The slot of each `ref` declaration of `cfg`, a `ref` binding wherever the
+/// The slot of each `ref` declaration of `body_slots`, a `ref` binding wherever the
 /// walk reaches it.
-fn ref_binding_slots(cfg: &Cfg) -> HashSet<VarId> {
-    statements(cfg)
+fn ref_binding_slots(body_slots: &BodySlots) -> HashSet<VarId> {
+    statements(body_slots)
         .filter(|(node, _)| matches!(node.op, CheckedStmtOp::RefDecl { .. }))
         .filter_map(|(_, statement)| statement.slots.first().copied())
         .collect()
@@ -1661,20 +1668,22 @@ fn ref_binding_slots(cfg: &Cfg) -> HashSet<VarId> {
 
 /// Type each slot a declaration without a value declares, before the walk
 /// reaches the declaration.
-fn declared_types(cfg: &Cfg, slot_tys: &mut HashMap<VarId, TypeHandle>) {
-    slot_tys.extend(statements(cfg).filter_map(|(node, statement)| {
+fn declared_types(body_slots: &BodySlots, slot_tys: &mut HashMap<VarId, TypeHandle>) {
+    slot_tys.extend(statements(body_slots).filter_map(|(node, statement)| {
         let CheckedStmtOp::VarDecl { value, .. } = &node.op else {
             return None;
         };
-        cfg.checked
+        body_slots
+            .checked
             .expression(*value)
             .filter(|value| matches!(value.op, CheckedOp::Uninitialized))?;
         Some((*statement.slots.first()?, node.binding_ty?.0))
     }));
 }
 
-/// The statements of `cfg`, each beside what HIR holds of it.
-fn statements(cfg: &Cfg) -> impl Iterator<Item = (&CheckedStmt, &HirStmt)> {
-    cfg.held()
-        .filter_map(|held| Some((cfg.checked.statement(held.node)?, held)))
+/// The statements of `body_slots`, each beside its slots.
+fn statements(body_slots: &BodySlots) -> impl Iterator<Item = (&CheckedStmt, &StmtSlots)> {
+    body_slots
+        .held()
+        .filter_map(|held| Some((body_slots.checked.statement(held.node)?, held)))
 }

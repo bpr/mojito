@@ -46,10 +46,10 @@ use mojito_dialect::place::{
 };
 use mojito_dialect::slots::MATERIALIZED_SLOT;
 use mojito_dialect::value::{IntrinsicSubscript, Reg};
-use mojito_hir::hir::HirExpr;
 
 use crate::conversions::fresh_temporary;
 use crate::emitter::{EmitError, Emitter};
+use crate::expr_tree::ExprTree;
 use crate::exprs::{Uses, op_label};
 use crate::write_backs::write_back;
 
@@ -68,9 +68,9 @@ pub fn slot_root<S: BuildHasher>(types: &HashMap<VarId, TypeHandle, S>, slot: Va
 impl Emitter<'_> {
     /// The place `expression` designates under the uses over it: a name's
     /// slot, or the place a `ref` binding of it aliases, reached through the
-    /// binding; then a field step per member, typed as HIR's place types it,
+    /// binding; then a field step per member, typed as its [`ExprPlace`] types it,
     /// else as the check does.
-    pub fn place(&mut self, ctx: &Context, expression: &HirExpr) -> Result<Place, EmitError> {
+    pub fn place(&mut self, ctx: &Context, expression: &ExprTree) -> Result<Place, EmitError> {
         self.place_in(Reach::Named(ctx), expression)
     }
 
@@ -79,14 +79,14 @@ impl Emitter<'_> {
     /// its hidden slot ([`Self::reference_result_place`]), is the base of the
     /// field steps below it, and so is the element a written-back subscript
     /// loads ([`Self::write_back_place`]).
-    pub fn lvalue(&mut self, ctx: &mut Context, expression: &HirExpr) -> Result<Place, EmitError> {
+    pub fn lvalue(&mut self, ctx: &mut Context, expression: &ExprTree) -> Result<Place, EmitError> {
         self.place_in(Reach::Built(ctx), expression)
     }
 
     /// Whether the place `expression` designates is reached through a
     /// call's reference result or a written-back subscript's element, which
     /// only [`Self::lvalue`] builds.
-    pub fn reaches_reference_result(&self, expression: &HirExpr) -> bool {
+    pub fn reaches_reference_result(&self, expression: &ExprTree) -> bool {
         let Ok((used, _)) = self.used(expression, "place") else {
             return false;
         };
@@ -110,7 +110,7 @@ impl Emitter<'_> {
 
     /// Whether `expression` designates a place: a name, a walrus, or a
     /// field, a payload, or a storage element of one.
-    pub fn lends_place(&self, expression: &HirExpr) -> bool {
+    pub fn lends_place(&self, expression: &ExprTree) -> bool {
         let Ok((used, _)) = self.used(expression, "place") else {
             return false;
         };
@@ -144,7 +144,7 @@ impl Emitter<'_> {
     /// Whether the place `expression` designates takes ops of its own to
     /// reach: a walrus's store, or a storage subscript's index, at the root
     /// or below a field or a payload step.
-    pub fn takes_ops(&self, expression: &HirExpr) -> bool {
+    pub fn takes_ops(&self, expression: &ExprTree) -> bool {
         let Ok((used, _)) = self.used(expression, "place") else {
             return false;
         };
@@ -170,7 +170,7 @@ impl Emitter<'_> {
     /// owned expression temporary ([`Self::temporary_root_place`]) or over
     /// one the check materialized that no slot holds yet
     /// ([`Self::unstored_temporary`]), which only [`Self::lvalue`] builds.
-    pub fn rooted_at_temporary(&self, expression: &HirExpr) -> bool {
+    pub fn rooted_at_temporary(&self, expression: &ExprTree) -> bool {
         let Ok((used, _)) = self.used(expression, "place") else {
             return false;
         };
@@ -186,7 +186,7 @@ impl Emitter<'_> {
 
     /// The temporary the check materialized `expression` as, when its
     /// owner's slot does not hold it yet.
-    pub fn unstored_temporary(&self, expression: &HirExpr) -> Option<MaterializedTemporary> {
+    pub fn unstored_temporary(&self, expression: &ExprTree) -> Option<MaterializedTemporary> {
         self.tables
             .materialized_temporary(expression.node)
             .filter(|temporary| !self.owner_slots.contains_key(&temporary.owner))
@@ -194,7 +194,7 @@ impl Emitter<'_> {
 
     /// Whether the place `expression` designates is a field chain over a
     /// temporary the check materialized that no slot holds yet.
-    pub fn rooted_at_unstored(&self, expression: &HirExpr) -> bool {
+    pub fn rooted_at_unstored(&self, expression: &ExprTree) -> bool {
         let Ok((used, _)) = self.used(expression, "place") else {
             return false;
         };
@@ -209,7 +209,7 @@ impl Emitter<'_> {
     /// Whether the place `expression` designates is a field chain over a
     /// temporary the check materialized, whether its slot holds it yet or not:
     /// a place no name reaches.
-    pub fn rooted_at_held(&self, expression: &HirExpr) -> bool {
+    pub fn rooted_at_held(&self, expression: &ExprTree) -> bool {
         let object = self.handled(expression);
         matches!(
             self.tables.expression(object.node).map(|node| &node.op),
@@ -236,9 +236,9 @@ impl Emitter<'_> {
     /// and any other implicit operation are refused, each under `prefix`.
     pub fn used<'e>(
         &self,
-        expression: &'e HirExpr,
+        expression: &'e ExprTree,
         prefix: &str,
-    ) -> Result<(&'e HirExpr, Option<bool>), EmitError> {
+    ) -> Result<(&'e ExprTree, Option<bool>), EmitError> {
         let mut expression = expression;
         let mut borrow = None;
         loop {
@@ -295,7 +295,7 @@ impl Emitter<'_> {
     }
 
     /// Whether `expression`, under the uses over it, is typed as a pointer.
-    pub fn pointer_valued(&self, ctx: &Context, expression: &HirExpr) -> bool {
+    pub fn pointer_valued(&self, ctx: &Context, expression: &ExprTree) -> bool {
         self.tables
             .expression(self.tables.held(expression.node))
             .and_then(|node| node.ty.as_ref())
@@ -381,7 +381,7 @@ impl Emitter<'_> {
     pub fn storage_read(
         &mut self,
         ctx: &mut Context,
-        (expression, node): (&HirExpr, &CheckedExpr),
+        (expression, node): (&ExprTree, &CheckedExpr),
         uses: Uses,
     ) -> Result<Value, EmitError> {
         let [object, index] = expression.children.as_slice() else {
@@ -517,7 +517,11 @@ impl Emitter<'_> {
     /// reference result or an owned expression temporary built into `ctx`
     /// when given, else refused as `place.reference_result` or by the
     /// temporary's label.
-    fn place_in(&mut self, mut reach: Reach<'_>, expression: &HirExpr) -> Result<Place, EmitError> {
+    fn place_in(
+        &mut self,
+        mut reach: Reach<'_>,
+        expression: &ExprTree,
+    ) -> Result<Place, EmitError> {
         let (used, borrow) = self.used(expression, "place")?;
         let Some(node) = self.tables.expression(used.node) else {
             return self.refuse("expr.unchecked");
@@ -649,7 +653,7 @@ impl Emitter<'_> {
     }
 
     /// The element of tuple `object` the integer literal `index` names.
-    fn exact_element(&self, ctx: &Context, object: &HirExpr, index: &HirExpr) -> Option<usize> {
+    fn exact_element(&self, ctx: &Context, object: &ExprTree, index: &ExprTree) -> Option<usize> {
         let object = self.tables.expression(self.handled(object).node)?;
         if !object.ty?.isa::<LiteralStructType>(ctx) {
             return None;
@@ -661,7 +665,7 @@ impl Emitter<'_> {
     }
 
     /// The value of `index`, a storage subscript's, at `Int`.
-    fn index_operand(&mut self, ctx: &mut Context, index: &HirExpr) -> Result<Value, EmitError> {
+    fn index_operand(&mut self, ctx: &mut Context, index: &ExprTree) -> Result<Value, EmitError> {
         let Some(at) = self
             .tables
             .expression(self.handled(index).node)
@@ -677,7 +681,7 @@ impl Emitter<'_> {
     /// whose storage the member projects: a fresh temporary
     /// ([`fresh_temporary`]) or a parameter constant, under the uses over it,
     /// that is no reference result and no temporary the check materialized.
-    pub fn temporary_root(&self, object: &HirExpr) -> bool {
+    pub fn temporary_root(&self, object: &ExprTree) -> bool {
         if self.tables.materialized_temporary(object.node).is_some() {
             return false;
         }
@@ -706,7 +710,7 @@ impl Emitter<'_> {
     fn temporary_root_place(
         &mut self,
         ctx: &mut Context,
-        object: &HirExpr,
+        object: &ExprTree,
     ) -> Result<Place, EmitError> {
         let (used, _) = self.used(object, "place")?;
         let slot = if let Some(slot) = self.own_result_slot(ctx, object)? {
@@ -732,7 +736,7 @@ impl Emitter<'_> {
     pub fn unstored_place(
         &mut self,
         ctx: &mut Context,
-        object: &HirExpr,
+        object: &ExprTree,
         temporary: MaterializedTemporary,
     ) -> Result<Place, EmitError> {
         let (slot, _) = self.stored_temporary(ctx, object, temporary)?;
@@ -744,7 +748,7 @@ impl Emitter<'_> {
     fn temporary_slot(
         &mut self,
         ctx: &mut Context,
-        expression: &HirExpr,
+        expression: &ExprTree,
         value: Value,
     ) -> Result<VarId, EmitError> {
         let ty = self.value_or_node_ty(value, expression.node);
@@ -756,7 +760,7 @@ impl Emitter<'_> {
 
     /// The place name node `node` roots: the place the `ref` binding it names
     /// aliases, reached through the binding, else its slot, typed as the walk
-    /// typed it, else as HIR's place for the name, which the check gives a
+    /// typed it, else as the name's [`ExprPlace`], which the check gives a
     /// name it bound, else as the name reads.
     fn name_place(&mut self, node: &CheckedExpr) -> Result<Place, EmitError> {
         let slot = self.local_slot(node)?;

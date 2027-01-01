@@ -1,17 +1,16 @@
-//! Stage 4: what a body's emission reads beside its checked statements.
+//! The slots of a body's declarations, numbered before its first op.
 //!
 //! The emitter builds every statement from its checked node, as upstream's
-//! `StmtParser` does. A [`Cfg`] holds the slot of every declaration of the body,
-//! numbered in one walk of its statements ([`HirStmt::slots`],
-//! [`HirStmt::patterns`], [`HirComprehension`]). Each declaration's slot is
-//! recorded by its checked binding in [`Cfg::bindings`], by which the emitter
-//! resolves a name.
+//! `StmtParser` does. A [`BodySlots`] holds the slot of every declaration of the
+//! body, numbered in one walk of its statements ([`StmtSlots::slots`],
+//! [`StmtSlots::patterns`], [`ComprehensionSlots`]). Each declaration's slot is
+//! recorded by its checked binding in [`BodySlots::bindings`], by which the
+//! emitter resolves a name.
 
-use mojito_checked::ast_type::AstType;
 use mojito_checked::checked::{
     CheckedCommand, CheckedComprehensionBinding, CheckedComprehensionClause, CheckedCondition,
-    CheckedExpr, CheckedMatchCase, CheckedNodeId, CheckedOp, CheckedPathRead, CheckedStmt,
-    CheckedStmtId, CheckedStmtOp, CheckedTables, Discard, EmittedArm, GepIndex, MatchEmission,
+    CheckedMatchCase, CheckedNodeId, CheckedOp, CheckedPathRead, CheckedStmt, CheckedStmtId,
+    CheckedStmtOp, CheckedTables, Discard, EmittedArm, MatchEmission,
 };
 use mojito_common::owner::OwnerId;
 use mojito_common::slot::{SHADOW_SLOT_TAG, VarId};
@@ -19,153 +18,17 @@ use pliron::context::Context;
 use std::collections::{HashMap, HashSet};
 use std::sync::Arc;
 
-/// One checked expression as the CFG holds it: its node, which carries its
-/// op and attributes, with its operands' trees and the storage it denotes.
-#[derive(Debug, Clone)]
-pub struct HirExpr {
-    pub node: CheckedNodeId,
-    /// The checked operands' trees, in [`CheckedOp::operands`] order.
-    /// Downstream passes use these identities rather than recovering facts by
-    /// comparing source spans.
-    pub children: Vec<Self>,
-    /// Fully checked place shape when this expression denotes storage. This is
-    /// independent of runtime `VarId` assignment and survives name shadowing.
-    pub place: Option<HirPlace>,
-}
-
-impl HirExpr {
-    /// Expression `id` of `tables`: the node, its operands' trees, and the
-    /// place it denotes.
-    ///
-    /// # Panics
-    ///
-    /// When `id` is no node of `tables`.
-    pub fn of(tables: &CheckedTables, id: CheckedNodeId) -> Self {
-        let node = tables
-            .expression(id)
-            .expect("a checked operand names a node of its tables");
-        Self {
-            node: id,
-            children: node
-                .op
-                .operands()
-                .into_iter()
-                .map(|operand| Self::of(tables, operand))
-                .collect(),
-            place: HirPlace::of(tables, node),
-        }
-    }
-}
-
-#[derive(Debug, Clone)]
-pub struct HirPlace {
-    pub owner: mojito_common::owner::OwnerId,
-    pub root_ty: AstType,
-    pub projections: Vec<HirPlaceProjection>,
-    pub ty: AstType,
-}
-
-impl HirPlace {
-    /// The place checked expression `node` of `tables` denotes.
-    fn of(tables: &CheckedTables, node: &CheckedExpr) -> Option<Self> {
-        match &node.op {
-            CheckedOp::Identifier(..) => Some(Self {
-                owner: node.binding?,
-                root_ty: node.place_ty?,
-                projections: Vec::new(),
-                ty: node.place_ty?,
-            }),
-            CheckedOp::Member { object, field, .. } => {
-                let base = tables.expression(*object)?;
-                let mut place = Self::of(tables, base)?;
-                let ty = node.place_ty?;
-                let base_ty = place.ty;
-                place.projections.push(HirPlaceProjection {
-                    kind: HirPlaceProjectionKind::Field(field.clone()),
-                    base_ty,
-                    ty,
-                });
-                place.ty = ty;
-                Some(place)
-            }
-            CheckedOp::Index { object, index, .. } => {
-                let base = tables.expression(*object)?;
-                let mut place = Self::of(tables, base)?;
-                let ty = node.place_ty?;
-                let base_ty = place.ty;
-                // A type-keyed accessor's key is an attribute: its place is
-                // the accessor's reference result, never a projection.
-                let mojito_checked::checked::CheckedParamArg::Value(index) = index else {
-                    return None;
-                };
-                place.projections.push(HirPlaceProjection {
-                    kind: HirPlaceProjectionKind::Index(*index),
-                    base_ty,
-                    ty,
-                });
-                place.ty = ty;
-                Some(place)
-            }
-            // A storage's payload projection (`storage[T]` on a field,
-            // `v[String]`) is the tagged payload place.
-            CheckedOp::Variant {
-                op: mojito_checked::checked::VariantOp::Project { index, .. },
-                operands,
-                ..
-            } => {
-                let base = tables.expression(*operands.first()?)?;
-                let mut place = Self::of(tables, base)?;
-                let ty = node.place_ty?;
-                let base_ty = place.ty;
-                place.projections.push(HirPlaceProjection {
-                    kind: HirPlaceProjectionKind::Variant(*index),
-                    base_ty,
-                    ty,
-                });
-                place.ty = ty;
-                Some(place)
-            }
-            // A `rebind` of a place denotes the place's storage; the emitter
-            // retypes it to the rebind's target. A use of its operand's value
-            // where it lies (a borrow, a copy, an uncopied load, a temporary's
-            // slot) denotes the place its operand denotes.
-            CheckedOp::Implicit { op, operand }
-                if op.is_use()
-                    || matches!(op, mojito_checked::checked::ImplicitOp::Rebind { .. }) =>
-            {
-                Self::of(tables, tables.expression(*operand)?)
-            }
-            _ => None,
-        }
-    }
-}
-
-#[derive(Debug, Clone)]
-pub struct HirPlaceProjection {
-    pub kind: HirPlaceProjectionKind,
-    pub base_ty: AstType,
-    pub ty: AstType,
-}
-
-#[derive(Debug, Clone)]
-pub enum HirPlaceProjectionKind {
-    Field(String),
-    Index(CheckedNodeId),
-    Variant(GepIndex),
-}
-
 /// The slots of a `for` loop, in the order they are numbered: the iterable's,
 /// its iterator's, the loop target's, and the one `__next__`'s result is
 /// stored in.
 pub type LoopSlots = [VarId; 4];
 
-/// What HIR holds of one checked statement for the emitter, which builds the
-/// statement from its node.
+/// The slots of one checked statement, which the emitter builds from its node.
 #[derive(Debug, Clone)]
-pub struct HirStmt {
+pub struct StmtSlots {
     pub node: CheckedStmtId,
-    /// The slots the statement declares or writes, under HIR's runtime names
-    /// for them: a declaration's or an assignment's one, a `_` discard's fresh
+    /// The slots the statement declares or writes, under their runtime
+    /// names: a declaration's or an assignment's one, a `_` discard's fresh
     /// one when it binds its value, those of the leaves a destructuring's
     /// target declares, in source order, a `for` loop's ([`LoopSlots`]), or
     /// those of a `try`'s named handlers, in source order.
@@ -181,7 +44,7 @@ pub struct HirStmt {
 /// checked node: the collection's, and those of each `for` clause's loop, in
 /// clause order.
 #[derive(Debug, Clone, Default)]
-pub struct HirComprehension {
+pub struct ComprehensionSlots {
     pub collection: VarId,
     pub loops: Vec<LoopSlots>,
 }
@@ -193,12 +56,11 @@ pub struct HirComprehension {
 /// initializer.
 pub const DISCARD_SLOT: &str = "$discard_s";
 
-/// What HIR holds of one function body or statement list.
+/// The slots of one function body or statement list.
 #[derive(Debug)]
-pub struct Cfg {
+pub struct BodySlots {
     /// The variable interner table: `vars[id as usize]` is the name that `id`
-    /// was assigned. Exposed so the emitter can seed its own interner and keep
-    /// `VarId`s consistent across the two IRs.
+    /// was assigned. The emitter's own table begins as a copy of it.
     pub vars: Vec<String>,
     /// The number of leading `vars` that are the function's **parameters**, in
     /// declaration order (so `vars[0..n_params]` are the params). The call ABI: a
@@ -206,73 +68,74 @@ pub struct Cfg {
     /// block and for bodies built without a parameter list.
     pub n_params: usize,
     /// The program's typed semantic nodes and declarations, shared (not
-    /// copied) with every other function's lowering. Kept by stable node id;
-    /// a CFG is handed its body's statement ids and finds no node by location.
+    /// copied) with every other body's. Kept by stable node id: a body is the
+    /// ids of its statements, and no node is found by its location.
     pub checked: Arc<CheckedTables>,
-    /// The slot of each checked binding this CFG declared or was seeded
-    /// with, a comprehension clause's included.
+    /// The slot of each checked binding the body declares, a comprehension clause's included.
     pub bindings: HashMap<OwnerId, VarId>,
-    /// Each comprehension this CFG's expressions evaluate, by its node.
-    pub comprehensions: HashMap<CheckedNodeId, HirComprehension>,
-    /// What HIR holds of each live statement of the suites the emitter walks:
+    /// The slots of each comprehension the body evaluates, by its node.
+    pub comprehensions: HashMap<CheckedNodeId, ComprehensionSlots>,
+    /// The slots of each live statement of the suites the emitter walks:
     /// the body, and those nested in a statement it builds from its node.
-    pub statements: HashMap<CheckedStmtId, HirStmt>,
-    /// The live statements of the body this CFG lowers, in order.
+    pub statements: HashMap<CheckedStmtId, StmtSlots>,
+    /// The live statements of the body, in order.
     pub body: Vec<CheckedStmtId>,
-    /// The value a function lifted for one expression returns.
-    pub returned: Option<CheckedNodeId>,
 }
 
-impl Cfg {
-    /// Lower a function body whose `params` (in declaration order) seed the
-    /// variable interner **first**, so `VarId`s `0..params.len()` are the
-    /// parameters — the call ABI the emitter and the VM rely on to bind
-    /// arguments. `checked` holds the body's nodes, and `ctx` the types they were checked in.
-    pub fn build_checked_fn(
+impl BodySlots {
+    /// The slots of the body `body` of a function whose `params`, in declaration
+    /// order, take the leading ones: the call ABI, by which a caller binds its
+    /// arguments to slots `0..params.len()`. `checked` holds the body's nodes, and
+    /// `ctx` the types they were checked in.
+    pub fn of(
         ctx: &Context,
         checked: &Arc<CheckedTables>,
         params: &[String],
         body: &[CheckedStmtId],
     ) -> Self {
-        Self::build_fn_with_context(ctx, params, HashSet::new(), body, None, Arc::clone(checked))
+        Self::capturing(ctx, checked, params, HashSet::new(), body)
     }
 
-    /// [`Cfg::build_checked_fn`] for a nested `def` whose immutable captures
-    /// a body assignment shadows rather than writes.
-    pub fn build_checked_fn_with_captures(
+    /// [`Self::of`] for a nested `def` whose immutable captures, among `params`,
+    /// an assignment of the body shadows rather than writes.
+    pub fn capturing(
         ctx: &Context,
         checked: &Arc<CheckedTables>,
         params: &[String],
         shadow_captures: HashSet<String>,
         body: &[CheckedStmtId],
     ) -> Self {
-        Self::build_fn_with_context(
+        let body = checked.live_statements(ctx, body);
+        let explicit = explicit_local_names(ctx, checked, body);
+        let mut implicit = HashSet::new();
+        collect_function_implicit_names(ctx, checked, body, &explicit, &mut implicit);
+        let mut implicit: Vec<_> = implicit.into_iter().collect();
+        implicit.sort();
+        let mut vars = params.to_vec();
+        for name in implicit {
+            if !vars.contains(&name) {
+                vars.push(name);
+            }
+        }
+        let mut numbering = Numbering {
             ctx,
-            params,
-            shadow_captures,
-            body,
-            None,
-            Arc::clone(checked),
-        )
-    }
-
-    /// [`Cfg::build_checked_fn`] for an expression thunk: the `prologue`
-    /// statements, then `return value`.
-    pub fn build_checked_thunk(
-        ctx: &Context,
-        checked: &Arc<CheckedTables>,
-        params: &[String],
-        prologue: &[CheckedStmtId],
-        value: CheckedNodeId,
-    ) -> Self {
-        Self::build_fn_with_context(
-            ctx,
-            params,
-            HashSet::new(),
-            prologue,
-            Some(value),
-            Arc::clone(checked),
-        )
+            vars,
+            captures: shadow_captures,
+            checked: Arc::clone(checked),
+            bindings: HashMap::new(),
+            comprehensions: HashMap::new(),
+            statements: HashMap::new(),
+        };
+        numbering.suite(body);
+        Self {
+            vars: numbering.vars,
+            n_params: params.len(),
+            bindings: numbering.bindings,
+            comprehensions: numbering.comprehensions,
+            statements: numbering.statements,
+            body: body.to_vec(),
+            checked: numbering.checked,
+        }
     }
 
     /// The run-time spelling of a read of `binding`, written `written`: its
@@ -286,54 +149,10 @@ impl Cfg {
 
     /// Every statement held, wherever it stands, a pattern's declarations
     /// included.
-    pub fn held(&self) -> impl Iterator<Item = &HirStmt> {
+    pub fn held(&self) -> impl Iterator<Item = &StmtSlots> {
         self.statements
             .values()
             .flat_map(|held| std::iter::once(held).chain(&held.patterns))
-    }
-
-    fn build_fn_with_context(
-        ctx: &Context,
-        params: &[String],
-        shadow_captures: HashSet<String>,
-        body: &[CheckedStmtId],
-        returned: Option<CheckedNodeId>,
-        checked: Arc<CheckedTables>,
-    ) -> Self {
-        let mut vars = params.to_vec();
-        let mut lower = Lower {
-            ctx,
-            vars: Vec::new(),
-            captures: shadow_captures,
-            checked,
-            bindings: HashMap::new(),
-            comprehensions: HashMap::new(),
-            statements: HashMap::new(),
-        };
-        let checked = Arc::clone(&lower.checked);
-        let body = checked.live_statements(ctx, body);
-        let explicit = explicit_local_names(ctx, &checked, body);
-        let mut implicit = HashSet::new();
-        collect_function_implicit_names(ctx, &checked, body, &explicit, &mut implicit);
-        let mut implicit: Vec<_> = implicit.into_iter().collect();
-        implicit.sort();
-        for name in implicit {
-            if !vars.contains(&name) {
-                vars.push(name);
-            }
-        }
-        lower.vars = vars;
-        lower.suite(body);
-        Self {
-            vars: lower.vars,
-            n_params: params.len(),
-            bindings: lower.bindings,
-            comprehensions: lower.comprehensions,
-            statements: lower.statements,
-            body: body.to_vec(),
-            returned,
-            checked,
-        }
     }
 }
 
@@ -400,23 +219,23 @@ fn collect_function_implicit_names(
 type PathSlots = HashMap<u32, VarId>;
 
 /// The walk of a body that numbers the slots of each statement in order.
-struct Lower<'c> {
+struct Numbering<'c> {
     /// The context the checked types are held in.
     ctx: &'c Context,
     /// Interner: a variable name's first appearance assigns its `VarId`.
     vars: Vec<String>,
     captures: HashSet<String>,
-    /// The program's checked tables, shared with every other lowering.
+    /// The program's checked tables, shared with every other body's.
     checked: Arc<CheckedTables>,
     /// The slot of each checked binding declared so far.
     bindings: HashMap<OwnerId, VarId>,
-    /// The comprehensions lowered so far.
-    comprehensions: HashMap<CheckedNodeId, HirComprehension>,
-    /// What is held of each statement lowered so far.
-    statements: HashMap<CheckedStmtId, HirStmt>,
+    /// The slots of the comprehensions numbered so far.
+    comprehensions: HashMap<CheckedNodeId, ComprehensionSlots>,
+    /// The slots of each statement numbered so far.
+    statements: HashMap<CheckedStmtId, StmtSlots>,
 }
 
-impl Lower<'_> {
+impl Numbering<'_> {
     /// Intern a variable name to a stable `VarId`.
     fn var(&mut self, name: &str) -> VarId {
         if let Some(i) = self.vars.iter().position(|n| n == name) {
@@ -443,7 +262,7 @@ impl Lower<'_> {
         self.var(&format!("{name}{SHADOW_SLOT_TAG}{}", self.vars.len()))
     }
 
-    /// [`Lower::declare_var`] for a declaration of checked `binding`, whose
+    /// [`Numbering::declare_var`] for a declaration of checked `binding`, whose
     /// slot later reads of the binding resolve to.
     fn declare_binding(&mut self, name: &str, binding: Option<OwnerId>) -> VarId {
         let slot = self.declare_var(name);
@@ -475,7 +294,7 @@ impl Lower<'_> {
     /// Number the slots of the comprehensions under `id`. Compile-time parameter arguments,
     /// t-string parts, and a lambda's `def` are of no slot of this frame, so
     /// the walk skips them.
-    fn lower_comprehensions(&mut self, id: CheckedNodeId) {
+    fn comprehension_slots(&mut self, id: CheckedNodeId) {
         let checked = Arc::clone(&self.checked);
         let Some(node) = checked.expression(id) else {
             return;
@@ -488,17 +307,17 @@ impl Lower<'_> {
         } = &node.op
         else {
             for operand in named_operands(&node.op) {
-                self.lower_comprehensions(operand);
+                self.comprehension_slots(operand);
             }
             return;
         };
-        let mut slots = HirComprehension {
+        let mut slots = ComprehensionSlots {
             collection: self.var(&format!("$comprehension{}", self.vars.len())),
             loops: Vec::new(),
         };
         self.clauses(&mut slots, clauses, &node.comprehension_bindings);
         for operand in key.iter().chain([value]) {
-            self.lower_comprehensions(*operand);
+            self.comprehension_slots(*operand);
         }
         self.comprehensions.insert(id, slots);
     }
@@ -507,7 +326,7 @@ impl Lower<'_> {
     /// into `slots`. `bindings` holds the binder of each `for` clause.
     fn clauses(
         &mut self,
-        slots: &mut HirComprehension,
+        slots: &mut ComprehensionSlots,
         clauses: &[CheckedComprehensionClause],
         bindings: &[CheckedComprehensionBinding],
     ) {
@@ -520,11 +339,11 @@ impl Lower<'_> {
                     let binding = bindings
                         .next()
                         .expect("checked comprehension clause has a binding");
-                    self.lower_comprehensions(*iter);
+                    self.comprehension_slots(*iter);
                     slots.loops.push(self.loop_slots(var, Some(binding.owner)));
                     self.suite(target);
                 }
-                CheckedComprehensionClause::If(condition) => self.lower_comprehensions(*condition),
+                CheckedComprehensionClause::If(condition) => self.comprehension_slots(*condition),
             }
         }
     }
@@ -541,10 +360,10 @@ impl Lower<'_> {
     }
 
     /// The slots straight-line `statement` declares or writes, after
-    /// those of its expressions' comprehensions, which it lowers.
+    /// those of its expressions' comprehensions.
     fn statement_slots(&mut self, statement: &CheckedStmt) -> Vec<VarId> {
         for root in checked_statement_roots(&statement.op) {
-            self.lower_comprehensions(root);
+            self.comprehension_slots(root);
         }
         match &statement.op {
             CheckedStmtOp::VarDecl { name, .. } | CheckedStmtOp::RefDecl { name, .. } => {
@@ -589,7 +408,7 @@ impl Lower<'_> {
         slot
     }
 
-    /// The live statements of `body`, each held in [`Cfg::statements`]: the
+    /// The live statements of `body`, each held in [`BodySlots::statements`]: the
     /// emitter walks `body` itself.
     fn suite(&mut self, body: &[CheckedStmtId]) {
         let checked = Arc::clone(&self.checked);
@@ -598,21 +417,21 @@ impl Lower<'_> {
         }
     }
 
-    /// Hold statement `id` in [`Cfg::statements`].
+    /// Hold statement `id` in [`BodySlots::statements`].
     fn hold(&mut self, id: CheckedStmtId) {
         let held = self.statement(id);
         let earlier = self.statements.insert(id, held);
         debug_assert!(earlier.is_none(), "a suite's statement is held once");
     }
 
-    /// What is held of statement `id`, its nested ones lowered: its slots,
+    /// The slots of statement `id`, its nested ones numbered: its own,
     /// numbered in the order the emitter reaches them.
-    fn statement(&mut self, id: CheckedStmtId) -> HirStmt {
+    fn statement(&mut self, id: CheckedStmtId) -> StmtSlots {
         let checked = Arc::clone(&self.checked);
         let statement = checked
             .statement(id)
             .expect("a checked body names a statement node of its tables");
-        let mut held = HirStmt {
+        let mut held = StmtSlots {
             node: id,
             slots: Vec::new(),
             patterns: Vec::new(),
@@ -639,7 +458,7 @@ impl Lower<'_> {
                 orelse,
                 ..
             } => {
-                self.lower_comprehensions(*iter);
+                self.comprehension_slots(*iter);
                 held.slots = self.loop_slots(var, statement.binding).to_vec();
                 self.suite(orelse.as_deref().unwrap_or_default());
                 self.suite(body);
@@ -689,7 +508,7 @@ impl Lower<'_> {
                 }
             }
             CheckedStmtOp::ComptimeFor { iter, body, .. } => {
-                self.lower_comprehensions(*iter);
+                self.comprehension_slots(*iter);
                 self.suite(body);
             }
             CheckedStmtOp::ComptimeMatch { anchor, cases } => {
@@ -709,11 +528,11 @@ impl Lower<'_> {
         held
     }
 
-    /// Lower the value condition `cond` tests: a boolean's comprehensions, or
+    /// Number the slots of the value condition `cond` tests: a boolean's, or those of
     /// the anchor of a `case` condition.
     fn condition_subject(&mut self, cond: &CheckedCondition) {
         match cond {
-            CheckedCondition::Expr(test) => self.lower_comprehensions(*test),
+            CheckedCondition::Expr(test) => self.comprehension_slots(*test),
             CheckedCondition::Case { subject, .. } => {
                 if let Some(anchor) = subject.anchor() {
                     self.hold(*anchor);
@@ -724,7 +543,7 @@ impl Lower<'_> {
 
     /// Number the slots of the commands of condition `cond`, when it is a `case`
     /// one, into `patterns`.
-    fn condition_slots(&mut self, cond: &CheckedCondition, patterns: &mut Vec<HirStmt>) {
+    fn condition_slots(&mut self, cond: &CheckedCondition, patterns: &mut Vec<StmtSlots>) {
         if let CheckedCondition::Case {
             commands, reads, ..
         } = cond
@@ -744,7 +563,7 @@ impl Lower<'_> {
         cases: &[CheckedMatchCase],
         emission: &MatchEmission,
         paths: &PathSlots,
-        patterns: &mut Vec<HirStmt>,
+        patterns: &mut Vec<StmtSlots>,
     ) {
         for arm in &emission.arms {
             let mut paths = paths.clone();
@@ -756,7 +575,7 @@ impl Lower<'_> {
                     }
                     self.command_slots(&case.reads, &commands, &mut paths, patterns);
                     if let Some(guard) = case.guard {
-                        self.lower_comprehensions(guard);
+                        self.comprehension_slots(guard);
                     }
                     self.suite(&case.body);
                 }
@@ -783,7 +602,7 @@ impl Lower<'_> {
                     }
                     for (test, residuals) in tests {
                         if let Some(test) = test {
-                            self.lower_comprehensions(test);
+                            self.comprehension_slots(test);
                         }
                         self.case_slots(cases, residuals, &paths, patterns);
                     }
@@ -805,7 +624,7 @@ impl Lower<'_> {
         reads: &[CheckedPathRead],
         commands: &[&CheckedCommand],
         paths: &mut PathSlots,
-        patterns: &mut Vec<HirStmt>,
+        patterns: &mut Vec<StmtSlots>,
     ) {
         let mut consumed = false;
         for command in commands {
@@ -817,7 +636,7 @@ impl Lower<'_> {
                 patterns.push(self.statement(*tag));
             }
             if let Some(test) = command.test() {
-                self.lower_comprehensions(test);
+                self.comprehension_slots(test);
             }
             if let CheckedCommand::Alternatives(alternatives) = command {
                 for commands in alternatives {
@@ -844,7 +663,7 @@ impl Lower<'_> {
         reads: &[CheckedPathRead],
         chain: &[u32],
         paths: &mut PathSlots,
-        patterns: &mut Vec<HirStmt>,
+        patterns: &mut Vec<StmtSlots>,
     ) {
         for read in chain.iter().filter_map(|index| reads.get(*index as usize)) {
             if let Some(&slot) = paths.get(&read.path) {
@@ -948,7 +767,7 @@ fn explicit_local_names(
 }
 
 /// The expressions a straight-line statement evaluates in this frame, in
-/// source order. A nested body's are its own CFG's.
+/// source order. A nested body's are numbered with it.
 fn checked_statement_roots(statement: &CheckedStmtOp) -> Vec<CheckedNodeId> {
     match statement {
         CheckedStmtOp::VarDecl { value, .. }
@@ -964,8 +783,8 @@ fn checked_statement_roots(statement: &CheckedStmtOp) -> Vec<CheckedNodeId> {
             target.expressions().into_iter().chain([*value]).collect()
         }
         CheckedStmtOp::Return(Some(value)) | CheckedStmtOp::Raise { value, .. } => vec![*value],
-        // HIR takes a structured statement apart, and a declaration's body has a
-        // CFG of its own.
+        // A structured statement's are numbered where its parts are, and a
+        // declaration's body has slots of its own.
         _ => Vec::new(),
     }
 }

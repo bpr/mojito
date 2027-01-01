@@ -529,7 +529,7 @@ are limited to the explicitly implemented type constructors.
 Current Mojo also permits a function type as a generic bound (`F: def(Int) ->
 Int`). Mojito retains that shape as a dependent checked callable constraint:
 conventions, effects, reference origins, and the result type survive substitution,
-nominal conformance, bounded indirect dispatch, HIR, and the verified ops. Traits
+nominal conformance, bounded indirect dispatch, and the verified ops. Traits
 compose with the function type as further requirements of the binder, on
 either side of it (`F: ImplicitlyCopyable & RegisterPassable & def[width:
 SIMDLength](SIMD[DType.int32, width]) -> SIMD[DType.int32, width]`, `F:
@@ -1227,7 +1227,7 @@ Notes:
   compiler-internal `$contextual` base; the checker resolves it against the
   expected type (concrete structs only) and checks the chain rooted at the
   base type, under identities derived from the written chain's, as the
-  construction spelled for it; the arena hands HIR that construction. Without a
+  construction spelled for it; the arena hands the emitter that construction. Without a
   contextual type the form rejects with a targeted diagnostic. Implemented
   first slice: static-method calls with postfix chains in expected-type
   positions, and bare `.member` comptime value members (`return .RED`, read
@@ -1434,7 +1434,7 @@ function pointer; the default function type can carry an environment. These fact
 parse into the `ExprKind::FunctionType` expression node (upstream's), in an
 annotation, a bracket operand, or an alias body alike, whose parameter types,
 result, and typed error are annotation expressions; they participate in callable conformance, escape and
-indirect-call checking, and are preserved in checked HIR and the call ops.
+indirect-call checking, and are preserved in the checked program and the call ops.
 Own `def[...]` binders form a nested generic scope for a callable constraint or
 compile-time callable value; a parametric function type is not an ordinary
 runtime-parameter annotation.
@@ -1615,7 +1615,7 @@ does not consume loop fuel. Shared compile-time values
 are `Int`/`Bool`/`String`/`Tuple`/`List` (integer arithmetic & comparisons, `and`/`or`/
 `not`, `String` `+`/`==`, indexing a comptime tuple/list) and it reads `comptime NAME`
 constants. **CTFE:** a `comptime` context may call a **pure top-level function** through
-the same HIR, elaborator, and register-VM execution machinery as runtime code, under a shared fuel
+the same emitter, elaborator, and register-VM execution machinery as runtime code, under a shared fuel
 budget (`comptime CAP = next_power_of_two(17)`).
 **Materialization:** module-level `comptime` constants are inlined as literals into runtime
 code (values, value-parameter arguments), so a top-level comptime value is usable inside

@@ -26,9 +26,9 @@ use mojito_dialect::mojito::slot::VarStoreAttr;
 use mojito_dialect::place::Place;
 use mojito_dialect::pop::memory::pointer_struct;
 use mojito_dialect::types::isa;
-use mojito_hir::hir::HirExpr;
 
 use crate::emitter::{EmitError, Emitter};
+use crate::expr_tree::ExprTree;
 use crate::exprs::Uses;
 
 /// What a store wrote through.
@@ -57,7 +57,7 @@ impl<'a> Emitter<'a> {
     pub fn walrus_read(
         &mut self,
         ctx: &mut Context,
-        (expression, node): (&HirExpr, &CheckedExpr),
+        (expression, node): (&ExprTree, &CheckedExpr),
         uses: Uses,
     ) -> Result<Value, EmitError> {
         let [target, value] = expression.children.as_slice() else {
@@ -88,7 +88,7 @@ impl<'a> Emitter<'a> {
 
     /// Whether the walrus `node`, which `expression` evaluates, yields its
     /// stored destination.
-    pub fn yields_destination(&self, expression: &HirExpr, node: &CheckedExpr) -> bool {
+    pub fn yields_destination(&self, expression: &ExprTree, node: &CheckedExpr) -> bool {
         matches!(
             node.op,
             CheckedOp::Named {
@@ -103,7 +103,7 @@ impl<'a> Emitter<'a> {
 
     /// Whether `expression` is a field chain over a value no slot holds: a
     /// walrus that yields its value, a literal, or a chained comparison.
-    pub fn rooted_at_value(&self, expression: &HirExpr) -> bool {
+    pub fn rooted_at_value(&self, expression: &ExprTree) -> bool {
         self.walrus_root(expression)
             .is_some_and(|(walrus, node)| !self.yields_destination(walrus, node))
             || self.rooted_at_literal(expression)
@@ -114,7 +114,7 @@ impl<'a> Emitter<'a> {
     pub fn store_walrus_root(
         &mut self,
         ctx: &mut Context,
-        operand: &HirExpr,
+        operand: &ExprTree,
     ) -> Result<(), EmitError> {
         let operand = self
             .converted(operand)
@@ -132,7 +132,7 @@ impl<'a> Emitter<'a> {
     pub fn walrus_transfer(
         &mut self,
         ctx: &mut Context,
-        operand: &HirExpr,
+        operand: &ExprTree,
         node: &CheckedExpr,
     ) -> Result<Value, EmitError> {
         let place = self.lvalue(ctx, operand)?;
@@ -154,7 +154,7 @@ impl<'a> Emitter<'a> {
     pub fn walrus_place(
         &mut self,
         ctx: &mut Context,
-        walrus: (&HirExpr, &CheckedExpr),
+        walrus: (&ExprTree, &CheckedExpr),
     ) -> Result<Place, EmitError> {
         if let Some(place) = self.walrus_destinations.get(&walrus.1.id) {
             return Ok(place.clone());
@@ -171,7 +171,7 @@ impl<'a> Emitter<'a> {
     pub fn yield_stored(
         &mut self,
         ctx: &mut Context,
-        expression: &HirExpr,
+        expression: &ExprTree,
         value: Value,
     ) -> Result<(), EmitError> {
         let node = self.handled(expression).node;
@@ -196,7 +196,7 @@ impl<'a> Emitter<'a> {
 
     /// Whether an assignment to `target` calls a setter, which leaves no
     /// place to read.
-    fn stores_through_setter(&self, target: &HirExpr) -> bool {
+    fn stores_through_setter(&self, target: &ExprTree) -> bool {
         self.tables
             .expression(self.handled(target).node)
             .is_some_and(|target| {
@@ -208,7 +208,7 @@ impl<'a> Emitter<'a> {
     }
 
     /// The walrus the field chain `expression` is rooted at, and its node.
-    fn walrus_root<'e>(&self, expression: &'e HirExpr) -> Option<(&'e HirExpr, &'a CheckedExpr)> {
+    fn walrus_root<'e>(&self, expression: &'e ExprTree) -> Option<(&'e ExprTree, &'a CheckedExpr)> {
         let (used, _) = self.used(expression, "place").ok()?;
         let node = self.tables.expression(used.node)?;
         match &node.op {
@@ -220,7 +220,7 @@ impl<'a> Emitter<'a> {
 
     /// Whether `expression` is a field chain over a literal or a chained
     /// comparison.
-    fn rooted_at_literal(&self, expression: &HirExpr) -> bool {
+    fn rooted_at_literal(&self, expression: &ExprTree) -> bool {
         let used = self.handled(expression);
         let Some(CheckedOp::Member { .. }) = self.tables.expression(used.node).map(|node| &node.op)
         else {
@@ -247,7 +247,7 @@ impl<'a> Emitter<'a> {
     fn stored_walrus_place(
         &mut self,
         ctx: &mut Context,
-        expression: &HirExpr,
+        expression: &ExprTree,
     ) -> Result<Place, EmitError> {
         let [target, value] = expression.children.as_slice() else {
             return self.refuse("place.Named");
@@ -273,7 +273,7 @@ impl<'a> Emitter<'a> {
         &mut self,
         ctx: &mut Context,
         target: &CheckedExpr,
-        value: &HirExpr,
+        value: &ExprTree,
     ) -> Result<Place, EmitError> {
         let Some(at) = self
             .tables
@@ -304,7 +304,7 @@ impl<'a> Emitter<'a> {
     fn stored_reference_place(
         &mut self,
         ctx: &mut Context,
-        (target, node): (&HirExpr, &CheckedExpr),
+        (target, node): (&ExprTree, &CheckedExpr),
         handle: Value,
     ) -> Result<Place, EmitError> {
         let Some(ty) = self.value_tys.get(&handle).copied() else {

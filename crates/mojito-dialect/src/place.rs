@@ -83,7 +83,7 @@ pub enum Proj {
 pub struct Place {
     pub root: VarId,
     /// Checked type of the root slot before projections. `None` is permitted
-    /// only for compatibility HIR built without a `CheckedProgram`; the
+    /// only for a place built without a `CheckedProgram`; the
     /// emitter types every place it builds.
     pub root_ty: Option<TypeHandle>,
     pub proj: Vec<Proj>,
@@ -213,7 +213,7 @@ pub struct TryLabel(pub u32);
 ///
 /// A projection through an existing capability preserves that capability's
 /// permission; borrowing ordinary storage creates a new handle with the
-/// requested permission (mutable for legacy unchecked HIR). `binds_root` says
+/// requested permission (mutable for an unchecked place). `binds_root` says
 /// whether the root slot is a `ref` binding: only then is a reference-typed
 /// root an existing capability, as upstream decides from the declaration; any
 /// other root is ordinary storage, a reference value among them.

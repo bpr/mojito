@@ -46,8 +46,7 @@ source
   -> module link
   -> comptime elaboration
   -> check
-  -> HIR (slot numbers)
-  -> kgen.generator ops (Pliron dialects)
+  -> emitter: kgen.generator ops (Pliron dialects)
   -> ownership / borrow / liveness analysis
   -> drop elaboration
   -> pre-elaboration passes

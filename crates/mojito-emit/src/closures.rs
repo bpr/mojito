@@ -39,7 +39,6 @@ use mojito_common::token::SourceSpan;
 use mojito_dialect::attr_type_replacer::replace_generator;
 use mojito_dialect::kgen::ops::GeneratorOp;
 use mojito_dialect::mojito::aggregate::ClosureMakeOp;
-use mojito_hir::hir::HirExpr;
 
 use crate::binders::EnclosingBinders;
 use crate::calls::{FunctionCall, unnamed_param_args};
@@ -51,6 +50,7 @@ use crate::closure_storage::StorageReceiver;
 use crate::declare::DefaultSite;
 use crate::declare::nested::nested_binders;
 use crate::emitter::{EmitError, EmitInput, Emitted, Emitter, emit_closure_body, failed, refused};
+use crate::expr_tree::ExprTree;
 use crate::origin_loans::anchors_call_arguments;
 use crate::storage_binders::StorageReplacement;
 use crate::thunks::emit_defaults;
@@ -253,7 +253,7 @@ impl Emitter<'_> {
     pub fn nested_call(
         &mut self,
         ctx: &mut Context,
-        (expression, node): (&HirExpr, &CheckedExpr),
+        (expression, node): (&ExprTree, &CheckedExpr),
         info: &NestedInfo,
         result: Option<TypeHandle>,
     ) -> Result<Value, EmitError> {

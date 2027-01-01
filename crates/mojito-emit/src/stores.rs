@@ -7,6 +7,7 @@ use pliron::op::Op;
 use pliron::r#type::TypeHandle;
 use pliron::value::Value;
 
+use crate::expr_tree::ExprTree;
 use crate::operand_bindings::{OperandBinding, reads_receiver_by_value};
 use mojito_ast::ast::ArgConvention;
 use mojito_checked::checked::{
@@ -26,7 +27,6 @@ use mojito_dialect::place::Place;
 use mojito_dialect::type_facts::{literal_materializes_to, owns_droppable_storage};
 use mojito_dialect::types::isa;
 use mojito_dialect::value::Const;
-use mojito_hir::hir::HirExpr;
 
 use crate::calls::{CallInvalidation, CallSetup, CallTail, binding, child, raise_conversion};
 use crate::emitter::{EmitError, Emitter};
@@ -57,9 +57,9 @@ pub fn element_store(node: &CheckedExpr) -> Option<&CheckedSubscriptStore> {
 /// and index nodes, the source the setter takes its value as, and the call
 /// over the receiver and the indexes.
 pub struct OpenSetter<'e, 'n> {
-    target: &'e HirExpr,
+    target: &'e ExprTree,
     node: &'n CheckedExpr,
-    object: &'e HirExpr,
+    object: &'e ExprTree,
     indexes: Vec<CheckedNodeId>,
     value_source: CheckedCallArgumentSource,
     call: AccessorCall<'n>,
@@ -81,9 +81,9 @@ impl<'a> Emitter<'a> {
     pub fn augmented_assignment(
         &mut self,
         ctx: &mut Context,
-        place: &HirExpr,
+        place: &ExprTree,
         inplace: Option<&CheckedCallContract>,
-        value: &HirExpr,
+        value: &ExprTree,
     ) -> Result<(), EmitError> {
         let (core, borrow) = self.used(place, "aug")?;
         let Some(core_node) = self.tables.expression(core.node) else {
@@ -127,8 +127,8 @@ impl<'a> Emitter<'a> {
     pub fn subscript_store(
         &mut self,
         ctx: &mut Context,
-        (target, node): (&HirExpr, &CheckedExpr),
-        value: &HirExpr,
+        (target, node): (&ExprTree, &CheckedExpr),
+        value: &ExprTree,
     ) -> Result<Stored, EmitError> {
         match node.op.subscript_lvalue() {
             Some(CheckedSubscriptLValue::Store(plan)) if plan.setter.is_none() => {
@@ -154,7 +154,7 @@ impl<'a> Emitter<'a> {
     pub fn open_setter<'e, 'n, R>(
         &mut self,
         ctx: &mut Context,
-        (target, node): (&'e HirExpr, &'n CheckedExpr),
+        (target, node): (&'e ExprTree, &'n CheckedExpr),
         between: impl FnOnce(
             &mut Self,
             &mut Context,
@@ -251,7 +251,7 @@ impl<'a> Emitter<'a> {
     pub fn subscript_dlvalue(
         &mut self,
         ctx: &mut Context,
-        (target, node): (&HirExpr, &CheckedExpr),
+        (target, node): (&ExprTree, &CheckedExpr),
         (getter, setter): (&CheckedCallContract, &CheckedCallContract),
     ) -> Result<SubscriptDLValue, EmitError> {
         let (object, indexes, sources) = self.subscript_operands(node)?;
@@ -287,7 +287,7 @@ impl<'a> Emitter<'a> {
     pub fn load_subscript(
         &mut self,
         ctx: &mut Context,
-        (target, node): (&HirExpr, &CheckedExpr),
+        (target, node): (&ExprTree, &CheckedExpr),
         lvalue: &SubscriptDLValue,
         (getter, element): (&CheckedCallContract, TypeHandle),
     ) -> Result<Place, EmitError> {
@@ -324,7 +324,7 @@ impl<'a> Emitter<'a> {
     pub fn store_subscript(
         &mut self,
         ctx: &mut Context,
-        (target, node): (&HirExpr, &CheckedExpr),
+        (target, node): (&ExprTree, &CheckedExpr),
         lvalue: &SubscriptDLValue,
         (getter, setter): (&CheckedCallContract, &CheckedCallContract),
         element: &Place,
@@ -416,7 +416,7 @@ impl<'a> Emitter<'a> {
     pub fn element_place(
         &mut self,
         ctx: &mut Context,
-        (target, node): (&HirExpr, &CheckedExpr),
+        (target, node): (&ExprTree, &CheckedExpr),
         plan: &CheckedSubscriptStore,
         written: bool,
     ) -> Result<Place, EmitError> {
@@ -446,7 +446,7 @@ impl<'a> Emitter<'a> {
         &mut self,
         ctx: &mut Context,
         contract: &CheckedCallContract,
-        receiver: &HirExpr,
+        receiver: &ExprTree,
     ) -> Result<Value, EmitError> {
         let target = self.method_callee(&contract.target)?;
         let lends = self.method_lends(&target, contract, (1, false))?;
@@ -460,7 +460,7 @@ impl<'a> Emitter<'a> {
         &mut self,
         ctx: &mut Context,
         contract: &CheckedCallContract,
-        value: &HirExpr,
+        value: &ExprTree,
     ) -> Result<Value, EmitError> {
         let mut setup = CallSetup::default();
         let binding =
@@ -527,9 +527,9 @@ impl<'a> Emitter<'a> {
     fn augmented_reference(
         &mut self,
         ctx: &mut Context,
-        (target, node): (&HirExpr, &CheckedExpr),
+        (target, node): (&ExprTree, &CheckedExpr),
         (plan, inplace): (&CheckedSubscriptStore, &CheckedCallContract),
-        value: &HirExpr,
+        value: &ExprTree,
     ) -> Result<(), EmitError> {
         let held = matches!(node.op, CheckedOp::Index { .. });
         let location = node.location();
@@ -567,13 +567,13 @@ impl<'a> Emitter<'a> {
     fn augmented_setter(
         &mut self,
         ctx: &mut Context,
-        (target, node): (&HirExpr, &CheckedExpr),
+        (target, node): (&ExprTree, &CheckedExpr),
         (plan, setter, inplace): (
             &CheckedSubscriptStore,
             &CheckedCallContract,
             &CheckedCallContract,
         ),
-        value: &HirExpr,
+        value: &ExprTree,
     ) -> Result<(), EmitError> {
         let location = node.location();
         let lvalue = self.subscript_dlvalue(ctx, (target, node), (&plan.getter, setter))?;
@@ -700,7 +700,7 @@ impl<'a> Emitter<'a> {
     }
 
     /// `expression` under the borrows over it.
-    fn unborrowed<'e>(&self, expression: &'e HirExpr) -> &'e HirExpr {
+    fn unborrowed<'e>(&self, expression: &'e ExprTree) -> &'e ExprTree {
         let mut expression = expression;
         while let Some(operand) = expression.children.first().filter(|_| {
             self.tables.expression(expression.node).is_some_and(|node| {
@@ -724,9 +724,9 @@ impl<'a> Emitter<'a> {
     fn write_through(
         &mut self,
         ctx: &mut Context,
-        (target, node): (&HirExpr, &CheckedExpr),
+        (target, node): (&ExprTree, &CheckedExpr),
         handle: Value,
-        (value, element): (&HirExpr, TypeHandle),
+        (value, element): (&ExprTree, TypeHandle),
     ) -> Result<(), EmitError> {
         let src = self.value(ctx, value)?;
         self.interior_invalidations(ctx, target)?;
@@ -777,8 +777,8 @@ impl<'a> Emitter<'a> {
     fn setter_store(
         &mut self,
         ctx: &mut Context,
-        (target, node): (&HirExpr, &CheckedExpr),
-        value: &HirExpr,
+        (target, node): (&ExprTree, &CheckedExpr),
+        value: &ExprTree,
     ) -> Result<(), EmitError> {
         let (setter, stored) =
             self.open_setter(ctx, (target, node), |this, ctx, contract, source| {
@@ -795,7 +795,7 @@ impl<'a> Emitter<'a> {
         &mut self,
         ctx: &mut Context,
         setter: OpenSetter<'_, '_>,
-        (stored, value): (Value, Option<&HirExpr>),
+        (stored, value): (Value, Option<&ExprTree>),
     ) -> Result<(), EmitError> {
         let OpenSetter {
             target,
@@ -838,7 +838,7 @@ impl<'a> Emitter<'a> {
         ctx: &mut Context,
         (node, contract): (&CheckedExpr, &CheckedCallContract),
         source: CheckedCallArgumentSource,
-        value: &HirExpr,
+        value: &ExprTree,
     ) -> Result<Value, EmitError> {
         let bound = binding(node, source);
         let by_address = bound == Some(OperandBinding::Read { by_address: true });
@@ -891,7 +891,7 @@ impl<'a> Emitter<'a> {
     fn store_getter(
         &mut self,
         ctx: &mut Context,
-        (target, node): (&HirExpr, &CheckedExpr),
+        (target, node): (&ExprTree, &CheckedExpr),
         getter: &CheckedCallContract,
         held: bool,
     ) -> Result<Value, EmitError> {
@@ -949,11 +949,11 @@ impl<'a> Emitter<'a> {
     fn raw_indexes<'e>(
         &mut self,
         ctx: &mut Context,
-        target: &'e HirExpr,
+        target: &'e ExprTree,
         (indexes, sources): (&[CheckedNodeId], &[CheckedCallArgumentSource]),
         accessors: [Option<&CheckedCallContract>; 2],
         held: Option<&AccessorShape>,
-    ) -> Result<Vec<(&'e HirExpr, Value, Held)>, EmitError> {
+    ) -> Result<Vec<(&'e ExprTree, Value, Held)>, EmitError> {
         let mut raw = Vec::new();
         for (written, (index, source)) in indexes.iter().zip(sources).enumerate() {
             let collected = held.is_some_and(|shape| shape.filled.gathers(written));
@@ -1035,7 +1035,7 @@ impl<'a> Emitter<'a> {
     fn retained_index(
         &mut self,
         ctx: &mut Context,
-        operand: &HirExpr,
+        operand: &ExprTree,
         (first, source): (Option<&CheckedCallContract>, CheckedCallArgumentSource),
     ) -> Result<(Value, Place), EmitError> {
         let Some(node) = self.tables.expression(operand.node) else {
@@ -1093,7 +1093,7 @@ impl<'a> Emitter<'a> {
     fn adapted_indexes(
         &mut self,
         ctx: &mut Context,
-        target: &HirExpr,
+        target: &ExprTree,
         lvalue: &SubscriptDLValue,
         (contract, earlier): (&CheckedCallContract, Option<&CheckedCallContract>),
     ) -> Result<(Vec<Value>, Vec<CheckedCallArgumentSource>), EmitError> {
@@ -1134,7 +1134,7 @@ impl<'a> Emitter<'a> {
         ctx: &mut Context,
         (contract, earlier): (&CheckedCallContract, Option<&CheckedCallContract>),
         source: CheckedCallArgumentSource,
-        (operand, mut value): (&HirExpr, Value),
+        (operand, mut value): (&ExprTree, Value),
         held: &Held,
     ) -> Result<Value, EmitError> {
         let Some(location) = self
@@ -1216,7 +1216,7 @@ impl<'a> Emitter<'a> {
     fn hold_index(
         &mut self,
         ctx: &mut Context,
-        operand: &HirExpr,
+        operand: &ExprTree,
         (value, ty): (Value, TypeHandle),
         (first, source): (Option<&CheckedCallContract>, CheckedCallArgumentSource),
     ) -> Result<(Value, Held), EmitError> {

@@ -169,7 +169,7 @@ impl Checker<'_> {
     /// concrete non-Int scalar, so the ordinary no-match error stands. On
     /// success the call is spelled as the construction of the linked range
     /// struct at the dtype (`NodeFacts::spelled_construction`), typed
-    /// as any construction is, and the checked arena hands HIR that
+    /// as any construction is, and the checked arena hands the emitter that
     /// construction in the call's place.
     pub(super) fn infer_scalar_range(
         &self,

@@ -5,7 +5,7 @@
 //!
 //! It walks a body's checked statements and builds the `kgen.generator` of
 //! it: each slot a `lit.var.decl` or an entry argument, numbered by
-//! [`mojito_hir::hir::Cfg`], and each value named `r<N>`, its register.
+//! [`body_slots::BodySlots`], and each value named `r<N>`, its register.
 //! [`ProgramEmitter`] takes a program's bodies one at a time, each from the
 //! check where its own ends, and builds its module.
 //!
@@ -102,6 +102,7 @@
 
 mod address_ops;
 mod binders;
+mod body_slots;
 mod call_defaults;
 mod call_shape;
 mod callables;
@@ -120,6 +121,7 @@ mod declare;
 mod defaults;
 mod destructuring;
 mod emitter;
+mod expr_tree;
 mod exprs;
 mod iteration;
 mod keyword_collectors;

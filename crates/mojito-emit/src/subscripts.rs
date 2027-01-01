@@ -33,6 +33,7 @@ use pliron::operation::Operation;
 use pliron::r#type::TypeHandle;
 use pliron::value::{DefiningEntity, Value};
 
+use crate::expr_tree::ExprTree;
 use crate::operand_bindings::reads_receiver_by_value;
 use mojito_checked::checked::{
     CheckedCallArgumentSource, CheckedCallContract, CheckedExpr, CheckedNodeId, CheckedOp,
@@ -43,7 +44,6 @@ use mojito_dialect::call_contract::{CallShape, CalleeSignature};
 use mojito_dialect::effects::would_be_trivially_dead;
 use mojito_dialect::mojito::call::{OptionalParam, PayloadParamArg, optional_name};
 use mojito_dialect::type_facts::literal_materializes_to;
-use mojito_hir::hir::HirExpr;
 
 use crate::call_defaults::DefaultBindings;
 use crate::call_shape::{resolve_callee, subscript_keyword_names};
@@ -123,7 +123,7 @@ impl Emitter<'_> {
     pub fn subscript_call(
         &mut self,
         ctx: &mut Context,
-        expression: &HirExpr,
+        expression: &ExprTree,
         node: &CheckedExpr,
     ) -> Result<Value, EmitError> {
         self.subscript_call_returning(ctx, expression, node, None)
@@ -136,7 +136,7 @@ impl Emitter<'_> {
     pub fn subscript_call_returning(
         &mut self,
         ctx: &mut Context,
-        expression: &HirExpr,
+        expression: &ExprTree,
         node: &CheckedExpr,
         result: Option<TypeHandle>,
     ) -> Result<Value, EmitError> {
@@ -149,7 +149,7 @@ impl Emitter<'_> {
     pub fn accessor_shape(
         &self,
         ctx: &Context,
-        expression: &HirExpr,
+        expression: &ExprTree,
         (node, contract): (&CheckedExpr, &CheckedCallContract),
         sources: &[CheckedCallArgumentSource],
     ) -> Result<AccessorShape, EmitError> {
@@ -368,7 +368,7 @@ impl Emitter<'_> {
         &self,
         ctx: &Context,
         target: &MethodCallee,
-        receiver: &HirExpr,
+        receiver: &ExprTree,
         contract: &CheckedCallContract,
         sources: &[CheckedCallArgumentSource],
         arguments: &[PayloadTyArg],
@@ -426,7 +426,7 @@ impl Emitter<'_> {
     fn accessor_call(
         &mut self,
         ctx: &mut Context,
-        (expression, node): (&HirExpr, &CheckedExpr),
+        (expression, node): (&ExprTree, &CheckedExpr),
         result: Option<TypeHandle>,
     ) -> Result<Value, EmitError> {
         let Some(contract) = node.op.selected_call() else {
@@ -497,7 +497,7 @@ impl Emitter<'_> {
     fn type_keyed_read(
         &mut self,
         ctx: &mut Context,
-        (expression, node): (&HirExpr, &CheckedExpr),
+        (expression, node): (&ExprTree, &CheckedExpr),
         (object, contract): (CheckedNodeId, &CheckedCallContract),
         result: Option<TypeHandle>,
     ) -> Result<Value, EmitError> {

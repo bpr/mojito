@@ -44,7 +44,6 @@ LLVM, MLIR, and >95k lines of sibling Modular C++ in `Support/`, `Target/`,
 | `crates/mojito-comptime` | 9 | 4,444 |
 | `crates/mojito-common` | 8 | 3,635 |
 | `crates/mojito-module` | 3 | 3,131 |
-| `crates/mojito-hir` | 2 | 2,433 |
 | `crates/mojito-symbol` | 4 | 2,048 |
 | `crates/mojito-native-core` | 5 | 1,320 |
 | `crates/mojito-lexer` | 2 | 1,063 |
@@ -118,8 +117,8 @@ carries bytecode are:
      slightly additive** (+1k–3k lines) until `pliron-build` generates attribute
      boilerplate.
 3. **`waist-w9a`** — Checker emits statements directly:
-   - Deletes `crates/mojito-hir` (**2.4k lines**, W9.8) and `tests/hir_test.rs`
-     (0.9k).
+   - `crates/mojito-hir` and `tests/hir_test.rs` are gone (R3602), the slot
+     numbering it still held (0.8k) now the emitter's until R3874.
 4. **`waist-w9b`** — Every expression is final when its check ends:
    - Eliminates all late mutations of the 79 `NodeFacts`.
 
@@ -130,7 +129,7 @@ if ever run early, but Horizon 2 does not require it.)*
 
 **Expected size impact of Horizon 1:** **~3k–8k net lines removed** (436k →
 ~428k–433k). That is normal and expected: Horizon 1 establishes the structural
-preconditions (`mojito-hir` gone, single-pass bodies, final expressions), while
+preconditions (single-pass bodies, final expressions), while
 `mojito-checked` (19.2k) and the bulk of `mojito-emit` (31.7k) stay until
 `waist-w9c` and `waist-w10` run after bytecode lands.
 

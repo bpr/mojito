@@ -73,11 +73,11 @@ use mojito_dialect::place::{Place, PlaceLoan, UseMode, place_handle_ty};
 use mojito_dialect::type_facts::{literal_materializes_to, owns_droppable_storage, simd_storage};
 use mojito_dialect::types::isa;
 use mojito_dialect::value::Const;
-use mojito_hir::hir::HirExpr;
 use mojito_symbol::symbol::OverloadLookup;
 use mojito_symbol::symbol_ref::SymbolRef;
 
 use crate::emitter::{EmitError, Emitter};
+use crate::expr_tree::ExprTree;
 use crate::operators::contracted;
 
 /// How a consumer takes an operand's value: whether the check copies it
@@ -129,13 +129,13 @@ impl<'a> Emitter<'a> {
     pub fn condition(
         &mut self,
         ctx: &mut Context,
-        expression: &HirExpr,
+        expression: &ExprTree,
     ) -> Result<Value, EmitError> {
         self.value(ctx, expression)
     }
 
     /// The value of `expression`.
-    pub fn value(&mut self, ctx: &mut Context, expression: &HirExpr) -> Result<Value, EmitError> {
+    pub fn value(&mut self, ctx: &mut Context, expression: &ExprTree) -> Result<Value, EmitError> {
         self.operand(ctx, expression, Uses::default())
     }
 
@@ -143,7 +143,7 @@ impl<'a> Emitter<'a> {
     pub fn operand(
         &mut self,
         ctx: &mut Context,
-        expression: &HirExpr,
+        expression: &ExprTree,
         uses: Uses,
     ) -> Result<Value, EmitError> {
         let Some(node) = self.tables.expression(expression.node) else {
@@ -180,7 +180,7 @@ impl<'a> Emitter<'a> {
     pub fn return_value(
         &mut self,
         ctx: &mut Context,
-        expression: &HirExpr,
+        expression: &ExprTree,
     ) -> Result<Value, EmitError> {
         // A lifted condition leaf returns its `Bool(x)` conversion, and no
         // check recorded the conversion to the function's type.
@@ -199,7 +199,7 @@ impl<'a> Emitter<'a> {
             return self.value(ctx, expression);
         }
         let forwards_handle = expression.place.as_ref().is_some_and(|place| {
-            place.projections.is_empty()
+            place.whole
                 && place.ty.isa::<RefType>(ctx)
                 && self
                     .owner_slots
@@ -271,7 +271,7 @@ impl<'a> Emitter<'a> {
 
     /// The node `expression` evaluates once the copies over it are
     /// folded onto its read: the node whose type its value has.
-    pub fn held<'e>(&self, expression: &'e HirExpr) -> &'e HirExpr {
+    pub fn held<'e>(&self, expression: &'e ExprTree) -> &'e ExprTree {
         match self.tables.expression(expression.node).map(|node| &node.op) {
             Some(CheckedOp::Implicit {
                 op: ImplicitOp::Copy,
@@ -286,7 +286,7 @@ impl<'a> Emitter<'a> {
 
     /// The node `expression` computes under every implicit operation
     /// over it, which makes the interior invalidations of its evaluation.
-    pub fn core<'e>(&self, expression: &'e HirExpr) -> &'e HirExpr {
+    pub fn core<'e>(&self, expression: &'e ExprTree) -> &'e ExprTree {
         match self.tables.expression(expression.node).map(|node| &node.op) {
             Some(CheckedOp::Implicit { .. }) => expression
                 .children
@@ -421,7 +421,7 @@ impl<'a> Emitter<'a> {
     pub fn call_result_operand(
         &mut self,
         ctx: &mut Context,
-        expression: &HirExpr,
+        expression: &ExprTree,
         value: Value,
     ) -> Result<Value, EmitError> {
         let Some(slot) = self.result_storage(ctx, expression, value)? else {
@@ -667,7 +667,7 @@ impl<'a> Emitter<'a> {
     pub fn parameter_receiver(
         &mut self,
         ctx: &mut Context,
-        expression: &HirExpr,
+        expression: &ExprTree,
     ) -> Result<(), EmitError> {
         for object in &expression.children {
             let evaluated = self
@@ -715,8 +715,8 @@ impl<'a> Emitter<'a> {
     /// outermost first, each its condition and message, and that value.
     pub fn assertions<'e>(
         &self,
-        expression: &'e HirExpr,
-    ) -> (Vec<(TableParam, &'a str)>, &'e HirExpr) {
+        expression: &'e ExprTree,
+    ) -> (Vec<(TableParam, &'a str)>, &'e ExprTree) {
         let mut assertions = Vec::new();
         let mut operand = expression;
         while let Some(CheckedOp::Implicit {
@@ -779,7 +779,7 @@ impl<'a> Emitter<'a> {
         &mut self,
         ctx: &mut Context,
         (node, op): (&CheckedExpr, &ImplicitOp),
-        operand: &HirExpr,
+        operand: &ExprTree,
         uses: Uses,
     ) -> Result<Value, EmitError> {
         match op {
@@ -837,7 +837,7 @@ impl<'a> Emitter<'a> {
         &mut self,
         ctx: &mut Context,
         node: &CheckedExpr,
-        operand: &HirExpr,
+        operand: &ExprTree,
         (source, dest): (TypeHandle, TypeHandle),
         uses: Uses,
     ) -> Result<Value, EmitError> {
@@ -862,7 +862,7 @@ impl<'a> Emitter<'a> {
     fn asserted(
         &mut self,
         ctx: &mut Context,
-        expression: &HirExpr,
+        expression: &ExprTree,
         uses: Uses,
     ) -> Result<Value, EmitError> {
         let (assertions, operand) = self.assertions(expression);
@@ -885,7 +885,7 @@ impl<'a> Emitter<'a> {
 
     /// Whether `operand` is a call: a function's, a method's, or a
     /// value's invocation.
-    fn calls(&self, operand: &HirExpr) -> bool {
+    fn calls(&self, operand: &ExprTree) -> bool {
         self.tables.expression(operand.node).is_some_and(|node| {
             matches!(
                 node.op,
@@ -899,7 +899,7 @@ impl<'a> Emitter<'a> {
     fn located_value(
         &mut self,
         ctx: &mut Context,
-        expression: &HirExpr,
+        expression: &ExprTree,
         node: &CheckedExpr,
         uses: Uses,
     ) -> Result<Value, EmitError> {
@@ -1058,7 +1058,7 @@ impl<'a> Emitter<'a> {
     /// constant, a literal's materialization, a callable constant, or a
     /// parameter read through a value, a fresh value a copy of which is the
     /// value itself.
-    fn is_constant_value(&self, ctx: &Context, expression: &HirExpr) -> bool {
+    fn is_constant_value(&self, ctx: &Context, expression: &ExprTree) -> bool {
         self.tables
             .expression(self.held(expression).node)
             .is_some_and(|node| {
@@ -1082,7 +1082,7 @@ impl<'a> Emitter<'a> {
     /// Whether `expression` reads the referent of a call's reference result
     /// as a value: its [`ImplicitOp::ReadReference`], under the copies and
     /// uncopied loads over it.
-    fn reads_reference_value(&self, expression: &HirExpr) -> bool {
+    fn reads_reference_value(&self, expression: &ExprTree) -> bool {
         match self.tables.expression(expression.node).map(|node| &node.op) {
             Some(CheckedOp::Implicit {
                 op: ImplicitOp::ReadReference { .. },
@@ -1102,7 +1102,7 @@ impl<'a> Emitter<'a> {
     /// Whether `expression` is a name, a member read, or a copy of or an
     /// assertion over one: a read of a place, which copies where the check
     /// copies it.
-    fn reads_place(&self, expression: &HirExpr) -> bool {
+    fn reads_place(&self, expression: &ExprTree) -> bool {
         match self.tables.expression(expression.node).map(|node| &node.op) {
             Some(
                 CheckedOp::Identifier(..)
@@ -1129,8 +1129,8 @@ impl<'a> Emitter<'a> {
     /// temporaries, reference reads, and assertions over it, and its source.
     pub fn converted<'e>(
         &self,
-        expression: &'e HirExpr,
-    ) -> Option<(&'e ImplicitConstruct, &'e HirExpr)>
+        expression: &'e ExprTree,
+    ) -> Option<(&'e ImplicitConstruct, &'e ExprTree)>
     where
         'a: 'e,
     {
@@ -1146,7 +1146,7 @@ impl<'a> Emitter<'a> {
 
     /// The node `expression` is built as: the node under the uses,
     /// temporaries, reference reads, and assertions over it.
-    pub fn handled<'e>(&self, expression: &'e HirExpr) -> &'e HirExpr {
+    pub fn handled<'e>(&self, expression: &'e ExprTree) -> &'e ExprTree {
         match self.tables.expression(expression.node).map(|node| &node.op) {
             Some(CheckedOp::Implicit {
                 op:
@@ -1180,7 +1180,7 @@ impl<'a> Emitter<'a> {
     fn member_read(
         &mut self,
         ctx: &mut Context,
-        expression: &HirExpr,
+        expression: &ExprTree,
         node: &CheckedExpr,
         field: &str,
         uses: Uses,
@@ -1241,7 +1241,7 @@ impl<'a> Emitter<'a> {
     fn callable_constant(
         &mut self,
         ctx: &mut Context,
-        expression: &HirExpr,
+        expression: &ExprTree,
         node: &CheckedExpr,
         function: &str,
     ) -> Result<Value, EmitError> {
@@ -1269,7 +1269,7 @@ impl<'a> Emitter<'a> {
     /// The struct instance a static member read as a value through
     /// `expression`, a member or a bracket over one, is a member of
     /// ([`CheckedExpr::static_value_receiver`] of the member's object).
-    fn static_value_receiver(&self, ctx: &Context, expression: &HirExpr) -> Option<AstType> {
+    fn static_value_receiver(&self, ctx: &Context, expression: &ExprTree) -> Option<AstType> {
         let node = self.tables.expression(expression.node)?;
         let member = match node.op {
             CheckedOp::Member { .. } => expression,
@@ -1414,7 +1414,7 @@ impl<'a> Emitter<'a> {
         &mut self,
         ctx: &mut Context,
         node: &CheckedExpr,
-        operand: &HirExpr,
+        operand: &ExprTree,
         verdict: Option<TransferVerdict>,
         uses: Uses,
     ) -> Result<Value, EmitError> {

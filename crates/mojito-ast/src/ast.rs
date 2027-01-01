@@ -15,8 +15,8 @@ use mojito_common::token::Span;
 
 /// The compiler-internal base of a leading-dot
 /// contextual member reference (`.red`); unspellable in source, resolved
-/// against the expected type during checking and substituted during HIR syntax
-/// renaming.
+/// against the expected type during checking and spelled out in the
+/// checked program.
 pub const CONTEXTUAL_SENTINEL: &str = "$contextual";
 
 /// The infer-only binder auto-parameterization declares for parameter

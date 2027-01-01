@@ -1,6 +1,8 @@
 mod module_ops;
 
-use mojito::checked::{CheckedOp, CheckedStmtOp, ImplicitOp, WalkResult, Walked};
+use mojito::checked::{
+    CheckedOp, CheckedStmtId, CheckedStmtOp, CheckedTables, ImplicitOp, WalkResult, Walked,
+};
 use mojito::checker::{CheckContext, EmitInto, check_and_emit};
 use mojito::declarations::Declarations;
 use mojito::dialect::export::ordered_ops;
@@ -1527,6 +1529,71 @@ fn generic_def_declares_no_clone() {
         .expect("literal node");
     let value = literal.ty.and_then(|ty| ty.int_literal_value(&ctx));
     assert_eq!(value.map(|value| value.to_string()).as_deref(), Some("7"));
+}
+
+/// How many parameter constants of a lifted expression the checked walk
+/// reaches from `body`, given what it does at a nested `def`.
+fn lifted_applications_reached(
+    tables: &CheckedTables,
+    body: &[CheckedStmtId],
+    at_def: WalkResult,
+) -> usize {
+    let mut reached = 0;
+    tables.walk(body, &mut |node| match node {
+        Walked::Statement(statement) if matches!(statement.op, CheckedStmtOp::Def(_)) => at_def,
+        Walked::Statement(_) => WalkResult::Advance,
+        Walked::Expression(expression) => {
+            reached += usize::from(matches!(
+                expression.op,
+                CheckedOp::ParamConstant {
+                    lifted: Some(_),
+                    ..
+                }
+            ));
+            WalkResult::Advance
+        }
+    });
+    reached
+}
+
+// The application spelled only in a local's annotation is reached through
+// the declaration's op, though no operand names it; a nested `def`'s is
+// reached only when the walk enters the def's body.
+#[test]
+fn checked_walk_reaches_annotation_applications_and_skips_nested_bodies() {
+    let source = "\
+def h(x: Int) -> Int:
+    return x * 2
+
+def f[n: Int]():
+    comptime vals = [n, n * 2]
+    var v: SIMD[DType.int32, h(vals[0]) - vals[0]] = 5
+    print(v)
+
+def outer[n: Int]():
+    def inner():
+        var v: SIMD[DType.int32, h(n) - n] = 5
+        print(v)
+    inner()
+";
+    let compiled = Compiler::default()
+        .compile_unlinked(source)
+        .expect("compile");
+    let tables = compiled.checked().tables();
+    let body = |function| {
+        tables
+            .roots()
+            .iter()
+            .find_map(|root| match &tables.statement(*root)?.op {
+                CheckedStmtOp::Def(def) if def.name == function => Some(def.body.as_slice()),
+                _ => None,
+            })
+            .expect("function body")
+    };
+    let reached = |function, at_def| lifted_applications_reached(tables, body(function), at_def);
+    assert!(reached("f", WalkResult::Advance) > 0);
+    assert!(reached("outer", WalkResult::Advance) > 0);
+    assert_eq!(reached("outer", WalkResult::SkipBodies), 0);
 }
 
 fn run_source(source: &str) -> String {

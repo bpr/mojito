@@ -26,14 +26,14 @@ use mojito_checked::checked::{
 };
 use mojito_common::slot::VarId;
 use mojito_dialect::hlcf::ops::{MatchCompleteOp, MatchNextOp, UnreachableOp, YieldOp};
-use mojito_hir::hir::HirStmt;
 
+use crate::body_slots::StmtSlots;
 use crate::control_flow::{Arm, MatchPart};
 use crate::emitter::{EmitError, Emitter};
 
 /// The declarations a statement's patterns make that are still to be built, in
-/// the order HIR numbered their slots ([`HirStmt::patterns`]).
-pub type PatternDeclarations<'a> = std::slice::Iter<'a, HirStmt>;
+/// the order their slots are numbered ([`StmtSlots::patterns`]).
+pub type PatternDeclarations<'a> = std::slice::Iter<'a, StmtSlots>;
 
 /// What a list's emission has read, upstream's `PatternEmitState::pathValues`:
 /// per match-wide path, the slot holding its value. Each case region, cluster
@@ -52,13 +52,13 @@ struct Cases<'a> {
 }
 
 impl Emitter<'_> {
-    /// `match` statement `node`, of which HIR holds `held`: the declaration
+    /// `match` statement `node`, whose slots are `held`: the declaration
     /// anchoring its subject in the enclosing scope, then its cases.
     pub fn match_statement(
         &mut self,
         ctx: &mut Context,
         node: &CheckedStmt,
-        held: &HirStmt,
+        held: &StmtSlots,
     ) -> Result<(), EmitError> {
         let CheckedStmtOp::Match {
             anchor: Some(anchor),

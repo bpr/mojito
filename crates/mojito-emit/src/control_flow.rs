@@ -31,9 +31,10 @@ use mojito_dialect::hlcf::ops::{
     set_label,
 };
 use mojito_dialect::place::LoopLabel;
-use mojito_hir::hir::{HirExpr, HirStmt, LoopSlots};
 
+use crate::body_slots::{LoopSlots, StmtSlots};
 use crate::emitter::{EmitError, Emitter};
+use crate::expr_tree::ExprTree;
 use crate::patterns::PatternDeclarations;
 use crate::stmts::terminator_op;
 
@@ -75,12 +76,12 @@ pub struct ForHeader<'a> {
 type Branches = [(CheckedCondition, Vec<CheckedStmtId>)];
 
 impl Emitter<'_> {
-    /// Loop, conditional, or jump `node`, of which HIR holds `held`.
+    /// Loop, conditional, or jump `node`, whose slots are `held`.
     pub fn control_flow(
         &mut self,
         ctx: &mut Context,
         node: &CheckedStmt,
-        held: &HirStmt,
+        held: &StmtSlots,
     ) -> Result<(), EmitError> {
         let declarations = &mut held.patterns.iter();
         match &node.op {
@@ -512,7 +513,7 @@ impl Emitter<'_> {
         ctx: &mut Context,
         cond: CheckedNodeId,
     ) -> Result<pliron::value::Value, EmitError> {
-        let tested = self.condition(ctx, &HirExpr::of(self.tables, cond))?;
+        let tested = self.condition(ctx, &ExprTree::of(self.tables, cond))?;
         self.flush_anchors(ctx)?;
         Ok(tested)
     }

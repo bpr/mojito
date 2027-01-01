@@ -14,6 +14,13 @@ to evolve under the `0.x` compatibility rules.
   (R3287). No behavior changes yet. The three slices R751 asked for are R3593
   to R3595.
 
+- The emitter numbers the slots of every body itself, a nested `def`'s and a lifted
+  function's included (R3602), and the `mojito-hir` crate, whose last contents those
+  were, is gone (R3603), as upstream's parser has no form between its checked
+  expressions and its ops. No program's emitted ops change. `mojito::hir` is gone from the
+  facade, with `hir::{Cfg, HirStmt, HirComprehension, HirExpr, HirPlace}`, and the
+  refusal label `hir.keep_alive_call` is `stmt.keep_alive_call`.
+
 - The emitter builds a `comptime if`, `comptime for`, `comptime match`, and `comptime
   assert` from their checked nodes (R3601), as upstream's `parseIf`, `parseComptimeFor`,
   and `emitComptimeCases` do, where HIR lowered a region tree for each first. No

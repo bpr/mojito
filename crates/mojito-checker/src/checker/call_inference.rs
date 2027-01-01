@@ -160,8 +160,8 @@ impl Checker<'_> {
                 )
             }
             // The `with` desugar's liveness anchor: a named local kept
-            // alive to this statement without a copy or a move (HIR
-            // lowers the statement to `KeepAlive`).
+            // alive to this statement without a copy or a move (the
+            // emitter builds the statement as an ownership use).
             name if name == with_stmt::KEEP_ALIVE_BUILTIN => {
                 let [argument] = args else {
                     return Err(TypeError::ArityMismatch {
@@ -770,8 +770,8 @@ impl Checker<'_> {
 
     /// Type the call `Self.f(args)` (or `S[g].f(args)`) of a struct's
     /// callable value parameter `f` as the call of the value `Self.f`, as the pin
-    /// calls the `#kgen.func.symbol` it binds. The checked arena hands HIR
-    /// the spelled `(Self.f)(args)` in the call's place. `None` when `f`
+    /// calls the `#kgen.func.symbol` it binds. The checked arena hands the
+    /// emitter the spelled `(Self.f)(args)` in the call's place. `None` when `f`
     /// is no such parameter.
     pub(super) fn infer_struct_callable_parameter_call(
         &self,
@@ -842,8 +842,8 @@ impl Checker<'_> {
     /// method call `receiver.__call__(args)`, as upstream's `CallNode`
     /// resolves a callee that is no function: a struct value declaring
     /// `__call__`, or a value of a type parameter whose bounds declare it.
-    /// The checked arena hands HIR the spelled method call in the call's
-    /// place. `None` for any other callee.
+    /// The checked arena hands the emitter the spelled method call in the
+    /// call's place. `None` for any other callee.
     pub(super) fn infer_call_method(
         &self,
         call: &Expr,

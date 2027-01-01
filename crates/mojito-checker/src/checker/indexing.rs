@@ -1059,7 +1059,7 @@ impl Checker<'_> {
         // hook, not only the dependent accessor family synthesized for
         // variadic structs. Pass the source index as a checked value parameter
         // and no runtime argument; ordinary generic-method specialization then
-        // leaves an exact callable target for the HIR and the emitter.
+        // leaves an exact callable target for the emitter.
         if self.subscript_getter(obj_ty) == Some(SubscriptGetter::Param) {
             let parameter_arguments = [mojito_ast::ast::subscript_param_arg(index)];
             return self.infer_method_call(

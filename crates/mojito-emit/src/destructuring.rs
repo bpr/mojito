@@ -39,10 +39,10 @@ use mojito_dialect::mojito::call::{OptionalParam, PayloadParamArg, optional_name
 use mojito_dialect::mojito::lifecycle::PointerTakeOp;
 use mojito_dialect::place::{Place, PlaceLoan};
 use mojito_dialect::value::Const;
-use mojito_hir::hir::HirExpr;
 
 use crate::calls::CallTarget;
 use crate::emitter::{EmitError, Emitter};
+use crate::expr_tree::ExprTree;
 use crate::methods::{lends_mutably, lent};
 use crate::origin_loans::reference_binding_loans;
 use crate::stores::{OpenSetter, element_store};
@@ -57,7 +57,7 @@ impl<'a> Emitter<'a> {
         &mut self,
         ctx: &mut Context,
         (target, plan): (&CheckedTarget, &[CheckedTupleUnpackElement]),
-        (places, value): (&'e [HirExpr], &'e HirExpr),
+        (places, value): (&'e [ExprTree], &'e ExprTree),
         declared: &[VarId],
     ) -> Result<(), EmitError>
     where
@@ -99,7 +99,7 @@ impl<'a> Emitter<'a> {
     fn leaf_destination<'e>(
         &mut self,
         ctx: &mut Context,
-        place: &'e HirExpr,
+        place: &'e ExprTree,
     ) -> Result<Destination<'e, 'a>, EmitError>
     where
         'a: 'e,
@@ -131,7 +131,7 @@ impl<'a> Emitter<'a> {
     fn destructured_source(
         &mut self,
         ctx: &mut Context,
-        value: &HirExpr,
+        value: &ExprTree,
         plan: &[CheckedTupleUnpackElement],
     ) -> Result<Place, EmitError> {
         let Some(owner) = plan.first().and_then(|element| element.temporary) else {
@@ -441,7 +441,7 @@ impl<'a> Emitter<'a> {
     fn invalidate_leaf(
         &mut self,
         ctx: &mut Context,
-        leaf: &HirExpr,
+        leaf: &ExprTree,
         root: VarId,
     ) -> Result<SourceSpan, EmitError> {
         let invalidations = self
@@ -460,8 +460,8 @@ impl<'a> Emitter<'a> {
 /// a name's slot, typed as the name's binding, the place a leaf designates,
 /// or an open setter.
 enum Destination<'e, 'a> {
-    Name(&'e HirExpr, VarId, AstType),
-    Place(&'e HirExpr, Place),
+    Name(&'e ExprTree, VarId, AstType),
+    Place(&'e ExprTree, Place),
     Setter(Box<OpenSetter<'e, 'a>>),
 }
 

@@ -22,9 +22,9 @@ use mojito_dialect::mojito::lifecycle::{PointerDestroyOp, PointerTakeOp};
 use mojito_dialect::place::Place;
 use mojito_dialect::types::dyn_cast;
 use mojito_dialect::value::Const;
-use mojito_hir::hir::HirExpr;
 
 use crate::emitter::{EmitError, Emitter};
+use crate::expr_tree::ExprTree;
 
 impl Emitter<'_> {
     /// The value of address builtin `node`, over its operator `op` and
@@ -35,7 +35,7 @@ impl Emitter<'_> {
     pub fn address_op(
         &mut self,
         ctx: &mut Context,
-        (expression, node): (&HirExpr, &CheckedExpr),
+        (expression, node): (&ExprTree, &CheckedExpr),
         op: &AddressOp,
         (owned, result): (bool, Option<TypeHandle>),
     ) -> Result<Value, EmitError> {
@@ -106,9 +106,9 @@ impl Emitter<'_> {
     pub fn store_uninitialized(
         &mut self,
         ctx: &mut Context,
-        (target, node): (&HirExpr, &CheckedExpr),
+        (target, node): (&ExprTree, &CheckedExpr),
         element: TypeHandle,
-        value: &HirExpr,
+        value: &ExprTree,
     ) -> Result<(), EmitError> {
         let Some(at) = self
             .tables
@@ -141,7 +141,7 @@ impl Emitter<'_> {
         &mut self,
         ctx: &mut Context,
         location: &SourceSpan,
-        address: &HirExpr,
+        address: &ExprTree,
     ) -> Result<(Value, TypeHandle), EmitError> {
         let value = self.value(ctx, address)?;
         let address = self.node_ty(self.handled(address).node);

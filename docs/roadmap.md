@@ -1500,7 +1500,7 @@ Track: `waist-w9a`.
 
 Stage W9 of `docs/pliron-backend-pivot-plan.md`, its first part. Upstream's
 parser emits a statement's ops as it checks it. Mojito checks a whole body,
-numbers its slots in `mojito-hir`, and emits it where the body's check
+numbers its slots (`body_slots.rs`), and emits it where the body's check
 ends (`checker/emission.rs`).
 
 - The unit handed to the emitter shrinks: a body (since R3868), then a
@@ -1514,21 +1514,10 @@ ends (`checker/emission.rs`).
   since R3598 (2026-12-31), a `try` and a `with` since R3599 (2026-12-31), a
   `match` and every `case` condition since R3600 (2026-12-31), and a `comptime
   if`, `for`, `match`, and `assert` since R3601 (2026-12-31).
+- The emitter numbers a body's slots itself since R3602 (2026-12-31), a nested
+  function's and a thunk's included, and `mojito-hir` is gone (R3603).
 - A slice leaves the emitted module's text unchanged. R3874 alone renumbers a
   body's slots.
-
-- [ ] **R3602 Nested functions and thunks are built from a region tree**
-
-  Slice W9.7 of `docs/pliron-backend-pivot-plan.md`.
-  - Sites: the callers of `Cfg::build_checked_fn` (`emitter.rs`,
-    `storage_members.rs`, and `synthesized.rs`), of
-    `build_checked_fn_with_captures` (`emitter.rs`), and of
-    `build_checked_thunk` (`thunks.rs`).
-  - Move `HirExpr` and `HirPlace` to `mojito-emit`. 23 of its files name them,
-    and R3612 (W9.17) removes them only after the crate is gone.
-  - Done when `mojito-emit` calls nothing in `mojito-hir`.
-  - Depends on R3601 (W9.6).
-  - Model: Opus, Not Planned.
 
 - [ ] **R3874 A body's slots are declared before its first op**
 
@@ -1540,8 +1529,8 @@ ends (`checker/emission.rs`).
     - `declare_slots`, and the slot numbers in a slot's label, a shadow's tag,
       and a `$sc<N>` name.
     - `declared_types` and `ref_binding_slots` (`emitter.rs`).
-    - `collect_function_implicit_names` (`hir.rs`), which gives each name that
-      is only assigned a slot ahead of the body.
+    - `collect_function_implicit_names` (`body_slots.rs`), which gives each
+      name that is only assigned a slot ahead of the body.
     - `declare_binding_slot`, which tags a `comptime` name that any slot of the
       body shares.
   - It changes the emitted module's text, and no program's output.
@@ -1560,16 +1549,6 @@ ends (`checker/emission.rs`).
   - Done when a statement's ops exist before the next statement is checked.
   - Depends on R3602 (W9.7), R3874 (W9.7a).
   - Model: Opus, Planned.
-
-- [ ] **R3603 The region tree has no reader left**
-
-  Slice W9.8 of `docs/pliron-backend-pivot-plan.md`.
-  - Delete `mojito-hir` and `tests/hir_test.rs` with it. `mojito-vm` and
-    `mojito-native` name the crate in Cargo and nowhere else.
-  - Update `AGENTS.md`, `docs/architecture.md`, and `docs/symbol-map.md`.
-  - Done when the crate is gone from the workspace.
-  - Depends on R3602 (W9.7).
-  - Model: Opus, Not Planned.
 
 ### The Check Emits: An Expression Is Final When Its Check Ends
 
@@ -9325,7 +9304,7 @@ Track: `divergences`.
   `var (a, b) = (1, 2)` then `a = 5` checks, and the run then stops with
   "`main`: slot.untyped is not emitted yet". The pin prints `5 2` for
   `print(a, b)`.
-  - Cause: `collect_function_implicit_names` (`crates/mojito-hir/src/hir.rs`)
+  - Cause: `collect_function_implicit_names` (`mojito-emit/src/body_slots.rs`)
     gives a slot to each assigned name that `explicit_local_names` does not
     find, and that finds only `var` and `ref` declarations. The second slot has
     no use and no type, which the end of the body's emission refuses.
@@ -13766,11 +13745,11 @@ deliberately not on this list; they are in [`docs/non-goals.md`](non-goals.md).
 
 - [ ] **R753 The emitter declares a nested `def`'s closure slot itself**
 
-  HIR's `Cfg::bindings` lacks the slot of a nested `def`'s closure, which
-  the emitter declares through `Emitter::declare_binding_slot`
+  `BodySlots::bindings` lacks the slot of a nested `def`'s closure, which
+  the emitter declares as it reaches it, through `Emitter::declare_binding_slot`
   (`crates/mojito-emit/src/closures.rs`).
-  - The lever: HIR declares every binding's slot into `Cfg::bindings`, and
-    the emitter looks each up.
+  - The lever: number every binding's slot into `BodySlots::bindings`, and
+    look each up.
   - Done when no emitter code declares a slot for a checked binding and the
     emitted ops are unchanged.
   - Found while landing R636 (2026-10-13).
@@ -13929,9 +13908,9 @@ deliberately not on this list; they are in [`docs/non-goals.md`](non-goals.md).
   stops with "call of 'StringSpan.__init__$ov$String' leaves its
   compile-time argument `mut` a placeholder (ct_deferred)", where the pin
   runs it.
-  - HIR binds the temporary into the loop's hidden source slot
-    (`$iter<N>`, `loop_slots` in `mojito-hir/src/hir.rs`), but the checker
-    names no owner for that slot. `rebase_self_struct_result` therefore
+  - The emitter binds the temporary into the loop's hidden source slot
+    (`$iter<N>`, `loop_slots` in `mojito-emit/src/body_slots.rs`), but the
+    checker names no owner for that slot. `rebase_self_struct_result` therefore
     finds no `reference_actual` for `__iter__`'s receiver
     (`struct_iteration_protocol`), and the iterator keeps `SelfParam`.
   - Lever, upstream's shape: the loop's hidden owned binding is

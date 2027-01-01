@@ -20,7 +20,7 @@ impl Checker<'_> {
     /// derived from the display's, checked as any construction is, so the
     /// display keeps the type its context sees while the construction keeps
     /// its own facts. The construction is recorded for the checked arena,
-    /// which hands HIR the construction in the display's place. A display's
+    /// which hands the emitter the construction in the display's place. A display's
     /// construction is marked as one
     /// ([`mojito_checked::checked::CheckedCallee::display`]), which a slice
     /// literal's is not. Overload ranking spells the sugar at each
@@ -355,7 +355,7 @@ impl Checker<'_> {
     /// member through the alias is the type's (`Q.make()` over `comptime Q =
     /// P` is `P.make()`), as is one through a struct's `comptime` type
     /// member (`T[4].other.answer()`, `T[4].other(10)`). The checked arena
-    /// hands HIR the spelling in the expression's place. `None` when no
+    /// hands the emitter the spelling in the expression's place. `None` when no
     /// type alias heads `expression`.
     pub(super) fn infer_type_alias_read(
         &self,
@@ -496,8 +496,8 @@ impl Checker<'_> {
     /// call denotes, as upstream reads `type_of`'s result as that type
     /// (`type_of(v)(2)` over a `Float32` `v` is `SIMD[DType.float32,
     /// 1](2)`), and a receiver through it over a type parameter as that
-    /// parameter's binder. The checked arena hands HIR the spelling in the
-    /// expression's place. Any other receiver is the type itself
+    /// parameter's binder. The checked arena hands the emitter the
+    /// spelling in the expression's place. Any other receiver is the type itself
     /// ([`Self::type_of_receiver`]). `None` when no `type_of` heads
     /// `expression`.
     pub(super) fn infer_type_of_read(
@@ -600,8 +600,8 @@ impl Checker<'_> {
 
     /// Record that the sugar `expression` checked as `construction` of type
     /// `ty`: the sugar answers with the construction's type, and its record
-    /// names the construction's node, which the checked arena hands HIR in
-    /// the sugar's place.
+    /// names the construction's node, which the checked arena hands the
+    /// emitter in the sugar's place.
     pub(super) fn record_spelled_construction(
         &self,
         expression: &Expr,

@@ -83,8 +83,8 @@ pub struct EffectFacts {
 /// One source argument after ordinary call binding selected a concrete method
 /// parameter.
 ///
-/// Keeping the source slot and effective convention together lets the HIR and
-/// the emitter retain caller storage without rebuilding keyword/default
+/// Keeping the source slot and effective convention together lets the
+/// emitter retain caller storage without rebuilding keyword/default
 /// binding or origin-dependent `ref` mutability.
 #[derive(Debug, Clone, serde::Serialize, serde::Deserialize)]
 pub struct CheckedCallArgument {
@@ -484,7 +484,7 @@ pub struct IterationProtocol {
     /// Concrete borrowed collection storage retained by this iteration, a
     /// union where the source is a reference to one of several places. The
     /// checker records the canonical owner identity and interior generation;
-    /// the HIR and the emitter use it both to avoid an accidental value copy
+    /// the emitter uses it both to avoid an accidental value copy
     /// and to keep the owner live while rejecting a use of an iterator after
     /// structural invalidation. Generic `Iterable` remains `None`: its
     /// abstract `Iterator.__next__` requirement yields `Element` values, so a
@@ -5073,8 +5073,8 @@ pub enum WalkResult {
 
 /// The whole program's checked expression and statement nodes.
 ///
-/// Every function's HIR lowering and the emitter share them through one `Arc`:
-/// lowering a function never copies program-wide tables. A package unit
+/// The slots and the emission of every body share them through one `Arc`:
+/// emitting a body never copies program-wide tables. A package unit
 /// encodes its own, less each node's identity, which [`Self::reindexed`]
 /// gives back from its position.
 #[derive(Debug, Default, Clone, serde::Serialize, serde::Deserialize)]
@@ -6162,8 +6162,8 @@ impl CheckedProgram {
         &self.tables.expressions
     }
 
-    /// The shared expression and statement tables that HIR lowering and the emitter
-    /// borrow per function.
+    /// The shared expression and statement tables that the emitter borrows per
+    /// body.
     pub const fn tables(&self) -> &Arc<CheckedTables> {
         &self.tables
     }

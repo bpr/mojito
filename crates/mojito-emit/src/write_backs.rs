@@ -9,16 +9,16 @@ use mojito_checked::checked::{
     CheckedExpr, CheckedNodeId, CheckedSubscriptLValue, CheckedSubscriptWriteBack,
 };
 use mojito_dialect::place::Place;
-use mojito_hir::hir::HirExpr;
 
 use crate::emitter::{EmitError, Emitter};
+use crate::expr_tree::ExprTree;
 use crate::stores::SubscriptDLValue;
 
 /// One written-back subscript whose store awaits the end of the operation
 /// using it: the subscript `target`, whose core is `node`, its accessor
 /// `plan`, its formed `lvalue`, and the `element` its getter loaded.
 pub struct PendingWriteBack<'a> {
-    target: HirExpr,
+    target: ExprTree,
     node: &'a CheckedExpr,
     plan: &'a CheckedSubscriptWriteBack,
     lvalue: SubscriptDLValue,
@@ -43,7 +43,7 @@ impl Emitter<'_> {
     pub fn write_back_place(
         &mut self,
         ctx: &mut Context,
-        target: &HirExpr,
+        target: &ExprTree,
     ) -> Result<Place, EmitError> {
         let tables = self.tables;
         let Some((node, plan)) = tables
@@ -71,7 +71,7 @@ impl Emitter<'_> {
     /// written back: its getter runs at the setup of the call it is an
     /// operand of, as upstream loads a `SubscriptDLValue` where the call
     /// uses it.
-    pub fn written_back(&self, expression: &HirExpr) -> Option<CheckedNodeId> {
+    pub fn written_back(&self, expression: &ExprTree) -> Option<CheckedNodeId> {
         let node = self.tables.expression(self.handled(expression).node)?;
         write_back(node).map(|_| node.id)
     }

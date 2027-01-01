@@ -32,15 +32,16 @@ use mojito_dialect::mojito::constant::StoreToMemOp;
 use mojito_dialect::mojito::slot::{VarStoreAttr, referent};
 use mojito_dialect::place::Place;
 use mojito_dialect::types::PayloadAddressSpace;
-use mojito_hir::hir::{Cfg, HirExpr};
 
 use crate::binders::EnclosingBinders;
+use crate::body_slots::BodySlots;
 use crate::calls::child;
 use crate::closure_analysis::{CaptureSlots, NestedInfo, thunk_callables};
 use crate::closures::ClosureScope;
 use crate::comptime_thunks::{ComptimeThunks, DisplayBinding};
 use crate::declare::{DefaultSite, ParameterDefault};
 use crate::emitter::{BodySource, EmitError, EmitInput, Emitted, Emitter, Frame, failed};
+use crate::expr_tree::ExprTree;
 
 /// The function of each default among `sites` that is not a constant, over the
 /// binders the default reads.
@@ -97,7 +98,7 @@ pub fn emit_thunks(
 
 /// The operand the call `node` takes to run time explicitly
 /// (`materialize[X]()`, `comptime(e)`).
-pub fn crossing<'e>(expression: &'e HirExpr, node: &CheckedExpr) -> Option<&'e HirExpr> {
+pub fn crossing<'e>(expression: &'e ExprTree, node: &CheckedExpr) -> Option<&'e ExprTree> {
     let CheckedOp::Call {
         name,
         param_args,
@@ -130,7 +131,7 @@ impl Emitter<'_> {
     pub fn display_read(
         &mut self,
         ctx: &mut Context,
-        expression: &HirExpr,
+        expression: &ExprTree,
     ) -> Result<Option<Value>, EmitError> {
         let held = self.held(expression);
         let Some(node) = self.tables.expression(self.tables.held(held.node)) else {
@@ -168,7 +169,7 @@ impl Emitter<'_> {
     pub fn crossing_operand(
         &mut self,
         ctx: &mut Context,
-        operand: &HirExpr,
+        operand: &ExprTree,
     ) -> Result<Value, EmitError> {
         let named = self
             .tables
@@ -263,7 +264,7 @@ impl Emitter<'_> {
 
     /// The value of a local display binding, whose statement every read of
     /// it follows.
-    fn display_value(&self, display: &DisplayBinding) -> Result<HirExpr, EmitError> {
+    fn display_value(&self, display: &DisplayBinding) -> Result<ExprTree, EmitError> {
         self.display_values
             .get(&display.owner)
             .cloned()
@@ -295,13 +296,7 @@ impl LiftedExpression<'_> {
         match ClosureScope::of_expression(ctx, input.checked, expression, binders, callables) {
             Ok(scope) => Frame {
                 name: self.name.to_string(),
-                cfg: Cfg::build_checked_thunk(
-                    ctx,
-                    input.checked.tables(),
-                    &[],
-                    self.prologue,
-                    self.node,
-                ),
+                body_slots: BodySlots::of(ctx, input.checked.tables(), &[], self.prologue),
                 params: Vec::new(),
                 scope,
                 error: None,
@@ -311,7 +306,7 @@ impl LiftedExpression<'_> {
                 named_result: None,
                 captures: CaptureSlots::default(),
                 returns_reference: false,
-                source: BodySource::Expression(self.ty),
+                source: BodySource::Expression(self.node, self.ty),
             }
             .emit(ctx, input),
             Err(message) => vec![failed(self.name, message)],

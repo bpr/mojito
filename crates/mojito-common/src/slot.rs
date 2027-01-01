@@ -1,4 +1,4 @@
-//! A function's slots, named by number: what the HIR allocates, the emitter
+//! A function's slots, named by number: what the emitter numbers and
 //! declares, and the dialects' ownership rules follow.
 
 /// A slot of a function's frame, by its index in slot order.

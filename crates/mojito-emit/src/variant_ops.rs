@@ -19,9 +19,9 @@ use mojito_dialect::kgen::memory::GepIndex;
 use mojito_dialect::kgen::variant::{VariantCreateOp, VariantGetOp, VariantIsOp};
 use mojito_dialect::mojito::variant::{VariantTagOp, VariantTakeOp};
 use mojito_dialect::place::UseMode;
-use mojito_hir::hir::HirExpr;
 
 use crate::emitter::{EmitError, Emitter};
+use crate::expr_tree::ExprTree;
 use crate::exprs::Uses;
 
 impl Emitter<'_> {
@@ -30,7 +30,7 @@ impl Emitter<'_> {
     pub fn variant_op(
         &mut self,
         ctx: &mut Context,
-        (expression, node): (&HirExpr, &CheckedExpr),
+        (expression, node): (&ExprTree, &CheckedExpr),
         op: &VariantOp,
         uses: Uses,
     ) -> Result<Value, EmitError> {
@@ -101,7 +101,7 @@ impl Emitter<'_> {
     fn payload_read(
         &mut self,
         ctx: &mut Context,
-        (expression, node): (&HirExpr, &CheckedExpr),
+        (expression, node): (&ExprTree, &CheckedExpr),
         ty: TypeHandle,
         uses: Uses,
     ) -> Result<Value, EmitError> {
@@ -121,7 +121,7 @@ impl Emitter<'_> {
     fn storage_op(
         &mut self,
         ctx: &mut Context,
-        (operand, node): (&HirExpr, &CheckedExpr),
+        (operand, node): (&ExprTree, &CheckedExpr),
         ty: TypeHandle,
         build: impl FnOnce(&mut Context, Value, TypeHandle) -> Ptr<Operation>,
     ) -> Result<Value, EmitError> {

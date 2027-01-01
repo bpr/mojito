@@ -14,7 +14,7 @@
 //! `run --backend pliron` executes the advertised subset through a temporary
 //! executable; every unsupported construct fails with a contextual diagnostic
 //! rather than falling back to the VM. The backend consumes the elaborator's
-//! `kgen.func` ops exclusively ([`StagedProgram`]); it imports no AST, HIR,
+//! `kgen.func` ops exclusively ([`StagedProgram`]); it imports no AST,
 //! or checker representation.
 //! Pins, divergence policies, and design notes: `docs/notes/pliron-stage4.md`
 //! (earlier stages: `pliron-stage1.md` through `pliron-stage3.md`).

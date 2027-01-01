@@ -53,9 +53,10 @@ use mojito_dialect::pop::memory::pointer_struct;
 use mojito_dialect::type_facts::owns_droppable_storage;
 use mojito_dialect::types::isa;
 use mojito_dialect::variadic_list::element_lit_ref_type;
-use mojito_hir::hir::{DISCARD_SLOT, HirExpr, HirStmt};
 
+use crate::body_slots::{DISCARD_SLOT, StmtSlots};
 use crate::emitter::{EmitError, Emitter};
+use crate::expr_tree::ExprTree;
 use crate::exprs::Uses;
 use crate::origin_loans::{interior_path, reference_binding_loans};
 use crate::stores::element_store;
@@ -63,16 +64,19 @@ use crate::walruses::Stored;
 
 impl Emitter<'_> {
     /// The ops of the body: its statements, then the exit its end is, which
-    /// returns the value of a function lifted for one expression.
-    pub fn body(&mut self, ctx: &mut Context) -> Result<(), EmitError> {
-        let cfg = self.cfg;
-        self.suite(ctx, &cfg.body)?;
+    /// returns `returned`, the value of a function lifted for one expression.
+    pub fn body(
+        &mut self,
+        ctx: &mut Context,
+        returned: Option<CheckedNodeId>,
+    ) -> Result<(), EmitError> {
+        let body_slots = self.body_slots;
+        self.suite(ctx, &body_slots.body)?;
         if self.block_ended(ctx) {
             return Ok(());
         }
-        let value = cfg
-            .returned
-            .map(|value| self.return_value(ctx, &HirExpr::of(self.tables, value)))
+        let value = returned
+            .map(|value| self.return_value(ctx, &ExprTree::of(self.tables, value)))
             .transpose()?;
         self.flush_anchors(ctx)?;
         let exit = self.exit(ctx, value)?;
@@ -82,8 +86,8 @@ impl Emitter<'_> {
 
     /// The ops of checked statement `id`, one of a suite.
     pub fn statement(&mut self, ctx: &mut Context, id: CheckedStmtId) -> Result<(), EmitError> {
-        let cfg = self.cfg;
-        match cfg.statements.get(&id) {
+        let body_slots = self.body_slots;
+        match body_slots.statements.get(&id) {
             Some(held) => self.held_statement(ctx, held),
             None => self.refuse("stmt.unlowered"),
         }
@@ -247,8 +251,8 @@ impl Emitter<'_> {
     pub fn store_place(
         &mut self,
         ctx: &mut Context,
-        target: &HirExpr,
-        value: &HirExpr,
+        target: &ExprTree,
+        value: &ExprTree,
     ) -> Result<Stored, EmitError> {
         let (designated, borrow) = self.used(target, "store")?;
         let Some(core) = self.tables.expression(designated.node) else {
@@ -411,8 +415,8 @@ impl Emitter<'_> {
         Ok(op.deref(ctx).get_result(0))
     }
 
-    /// The ops of the statement HIR holds `held` of, from its checked node.
-    pub fn held_statement(&mut self, ctx: &mut Context, held: &HirStmt) -> Result<(), EmitError> {
+    /// The ops of the statement whose slots are `held`, from its checked node.
+    pub fn held_statement(&mut self, ctx: &mut Context, held: &StmtSlots) -> Result<(), EmitError> {
         let Some(node) = self.tables.statement(held.node) else {
             return self.refuse("stmt.unchecked");
         };
@@ -422,12 +426,12 @@ impl Emitter<'_> {
         built
     }
 
-    /// The ops of checked statement `node`, of which HIR holds `held`.
+    /// The ops of checked statement `node`, whose slots are `held`.
     fn statement_op(
         &mut self,
         ctx: &mut Context,
         node: &CheckedStmt,
-        held: &HirStmt,
+        held: &StmtSlots,
     ) -> Result<(), EmitError> {
         match &node.op {
             CheckedStmtOp::Return(value) => self.return_statement(ctx, *value),
@@ -512,7 +516,7 @@ impl Emitter<'_> {
         slots: &[VarId],
     ) -> Result<(), EmitError> {
         let tables = self.tables;
-        let expression = |id| HirExpr::of(tables, id);
+        let expression = |id| ExprTree::of(tables, id);
         match (&node.op, slots) {
             (
                 CheckedStmtOp::Pass
@@ -637,7 +641,7 @@ impl Emitter<'_> {
         if self.tables.discard(ctx, id) == Discard::Nothing {
             return Ok(());
         }
-        let expression = HirExpr::of(self.tables, id);
+        let expression = ExprTree::of(self.tables, id);
         match self.kept_alive(&expression) {
             Some(kept) => {
                 let var = self.kept_alive_slot(kept)?;
@@ -656,7 +660,7 @@ impl Emitter<'_> {
         value: Option<CheckedNodeId>,
     ) -> Result<(), EmitError> {
         let value = value
-            .map(|value| self.return_value(ctx, &HirExpr::of(self.tables, value)))
+            .map(|value| self.return_value(ctx, &ExprTree::of(self.tables, value)))
             .transpose()?;
         self.flush_anchors(ctx)?;
         for var in self.loop_cleanups.clone().into_iter().rev().flatten() {
@@ -676,7 +680,7 @@ impl Emitter<'_> {
         value: CheckedNodeId,
         raised: Option<AstType>,
     ) -> Result<(), EmitError> {
-        let value = self.value(ctx, &HirExpr::of(self.tables, value))?;
+        let value = self.value(ctx, &ExprTree::of(self.tables, value))?;
         self.flush_anchors(ctx)?;
         let exit = self.raise_exit(ctx, value, raised.map(TypeHandle::from))?;
         self.terminate(ctx, exit);
@@ -695,7 +699,7 @@ impl Emitter<'_> {
         ctx: &mut Context,
         (name, binding): (&str, Option<OwnerId>),
         (denotes, display): (bool, bool),
-        value: &HirExpr,
+        value: &ExprTree,
     ) -> Result<(), EmitError> {
         let lifted = self.binders.lifted;
         if display && !lifted {
@@ -735,7 +739,7 @@ impl Emitter<'_> {
         &mut self,
         ctx: &mut Context,
         (name, binding): (&str, Option<OwnerId>),
-        value: &HirExpr,
+        value: &ExprTree,
         source: Value,
     ) -> Result<(), EmitError> {
         let lifted = self.binders.lifted;
@@ -790,9 +794,9 @@ impl Emitter<'_> {
 
     /// The `_mojito_keep_alive(name)` call the check's `with` desugar
     /// anchors a manager's liveness with, as its argument's checked
-    /// binding and its spelling in this frame: the name of the slot HIR
-    /// resolved it to, else its own.
-    fn kept_alive(&self, expression: &HirExpr) -> Option<(Option<OwnerId>, String)> {
+    /// binding and its spelling in this frame: the name of the slot it
+    /// resolves to, else its own.
+    fn kept_alive(&self, expression: &ExprTree) -> Option<(Option<OwnerId>, String)> {
         let node = self.tables.expression(self.tables.held(expression.node))?;
         let CheckedOp::Call { name, args, .. } = &node.op else {
             return None;
@@ -807,7 +811,10 @@ impl Emitter<'_> {
         if name != "_mojito_keep_alive" {
             return None;
         }
-        let local = self.cfg.spelling(argument.binding, local).to_string();
+        let local = self
+            .body_slots
+            .spelling(argument.binding, local)
+            .to_string();
         Some((argument.binding, local))
     }
 
@@ -822,7 +829,7 @@ impl Emitter<'_> {
             return Ok(*slot);
         }
         let Some(slot) = self.vars.iter().position(|var| *var == name) else {
-            return self.refuse("hir.keep_alive_call");
+            return self.refuse("stmt.keep_alive_call");
         };
         let slot = slot as VarId;
         if let Some(binding) = binding {
@@ -831,7 +838,7 @@ impl Emitter<'_> {
                 .iter()
                 .any(|(owner, bound)| *owner != binding && *bound == slot)
             {
-                return self.refuse("hir.keep_alive_call");
+                return self.refuse("stmt.keep_alive_call");
             }
             self.owner_slots.insert(binding, slot);
         }
@@ -857,7 +864,7 @@ impl Emitter<'_> {
         &mut self,
         ctx: &mut Context,
         node: &CheckedStmt,
-        value: &HirExpr,
+        value: &ExprTree,
         reference: VarId,
     ) -> Result<(), EmitError> {
         if let Some(binding) = node.binding {
@@ -951,7 +958,7 @@ impl Emitter<'_> {
         &mut self,
         ctx: &mut Context,
         node: &CheckedStmt,
-        (value, reference): (&HirExpr, VarId),
+        (value, reference): (&ExprTree, VarId),
         temporary: MaterializedTemporary,
     ) -> Result<(), EmitError> {
         let Some(core) = self.tables.expression(self.core(value).node) else {
@@ -981,7 +988,7 @@ impl Emitter<'_> {
     fn bind_place(
         &mut self,
         ctx: &mut Context,
-        (node, value): (&CheckedStmt, &HirExpr),
+        (node, value): (&CheckedStmt, &ExprTree),
         reference: VarId,
         (place, mutable): (Place, bool),
     ) -> Result<(), EmitError> {
@@ -1069,7 +1076,7 @@ impl Emitter<'_> {
     /// dropped in a hidden slot of its own when its type owns storage. Any
     /// other expression
     /// is evaluated and its value dropped.
-    fn eval(&mut self, ctx: &mut Context, expression: &HirExpr) -> Result<(), EmitError> {
+    fn eval(&mut self, ctx: &mut Context, expression: &ExprTree) -> Result<(), EmitError> {
         if let Some((reference, call)) = self.read_reference(expression) {
             self.reference_handle(ctx, call, reference)?;
             return Ok(());
@@ -1138,7 +1145,7 @@ impl Emitter<'_> {
     /// The discard `_ = expression` of a name, a field, or a walrus: the place
     /// it designates used ([`Self::discard_place`]), or a name of no storage
     /// evaluated.
-    fn discard(&mut self, ctx: &mut Context, expression: &HirExpr) -> Result<(), EmitError> {
+    fn discard(&mut self, ctx: &mut Context, expression: &ExprTree) -> Result<(), EmitError> {
         if self.discard_place(ctx, expression)? {
             return Ok(());
         }
@@ -1151,7 +1158,7 @@ impl Emitter<'_> {
     fn discard_place(
         &mut self,
         ctx: &mut Context,
-        expression: &HirExpr,
+        expression: &ExprTree,
     ) -> Result<bool, EmitError> {
         let mut used = self.handled(expression);
         let node = loop {
@@ -1188,7 +1195,7 @@ impl Emitter<'_> {
     pub fn bind(
         &mut self,
         ctx: &mut Context,
-        (dest, expression): (VarId, &HirExpr),
+        (dest, expression): (VarId, &ExprTree),
         (binding_ty, binding): (Option<TypeHandle>, Option<OwnerId>),
         invalidations: &[InteriorInvalidation],
     ) -> Result<(), EmitError> {

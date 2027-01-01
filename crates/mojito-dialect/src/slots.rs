@@ -71,7 +71,7 @@ pub const VIEW_SLOT: &str = "$conv_view_r";
 pub const BINDING_SLOT_TAG: &str = "$binding";
 
 /// The source spelling of the binding a slot named `slot` holds: the name
-/// without its [`BINDING_SLOT_TAG`] or HIR's [`SHADOW_SLOT_TAG`] suffix.
+/// without its [`BINDING_SLOT_TAG`] or [`SHADOW_SLOT_TAG`] suffix.
 pub fn binding_slot_spelling(slot: &str) -> &str {
     [BINDING_SLOT_TAG, SHADOW_SLOT_TAG]
         .into_iter()

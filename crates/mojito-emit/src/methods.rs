@@ -46,6 +46,7 @@ use pliron::op::Op;
 use pliron::r#type::TypeHandle;
 use pliron::value::Value;
 
+use crate::expr_tree::ExprTree;
 use crate::operand_bindings::{OperandBinding, reads_receiver_by_value, receiver_by_address};
 use mojito_ast::ast::{ArgConvention, PrefixOp};
 use mojito_checked::checked::{
@@ -71,7 +72,6 @@ use mojito_dialect::slots::VIEW_RECEIVER_SLOT;
 use mojito_dialect::type_facts::{owns_droppable_storage, simd_storage};
 use mojito_dialect::types::{PayloadTyArg, dyn_cast, isa};
 use mojito_dialect::value::ResultAdapter;
-use mojito_hir::hir::HirExpr;
 use mojito_symbol::symbol::{is_trait_dispatch_symbol, requirement_method, split_method_symbol};
 use mojito_symbol::symbol_ref::SymbolRef;
 
@@ -104,7 +104,7 @@ impl Emitter<'_> {
     pub fn method_call(
         &mut self,
         ctx: &mut Context,
-        expression: &HirExpr,
+        expression: &ExprTree,
         node: &CheckedExpr,
     ) -> Result<Value, EmitError> {
         self.method_call_returning(ctx, expression, node, None)
@@ -121,7 +121,7 @@ impl Emitter<'_> {
     pub fn method_call_returning(
         &mut self,
         ctx: &mut Context,
-        expression: &HirExpr,
+        expression: &ExprTree,
         node: &CheckedExpr,
         result: Option<TypeHandle>,
     ) -> Result<Value, EmitError> {
@@ -209,9 +209,9 @@ impl Emitter<'_> {
     /// `None` for any other node.
     pub fn method_receiver<'e>(
         &self,
-        expression: &'e HirExpr,
+        expression: &'e ExprTree,
         node: &CheckedExpr,
-    ) -> Option<&'e HirExpr> {
+    ) -> Option<&'e ExprTree> {
         let receiver = self.tables.method_receiver(&node.op)?;
         match &node.op {
             CheckedOp::Invoke { callee, .. } => {
@@ -229,7 +229,7 @@ impl Emitter<'_> {
     pub fn operator_call(
         &mut self,
         ctx: &mut Context,
-        expression: &HirExpr,
+        expression: &ExprTree,
         node: &CheckedExpr,
     ) -> Result<Value, EmitError> {
         match (&node.op, expression.children.as_slice()) {
@@ -269,8 +269,8 @@ impl Emitter<'_> {
     fn member_call(
         &mut self,
         ctx: &mut Context,
-        (expression, node): (&HirExpr, &CheckedExpr),
-        (receiver, args): (&HirExpr, &[CheckedNodeId]),
+        (expression, node): (&ExprTree, &CheckedExpr),
+        (receiver, args): (&ExprTree, &[CheckedNodeId]),
         (reflected, result): (bool, Option<TypeHandle>),
     ) -> Result<Value, EmitError> {
         let Some(contract) = node.op.selected_call() else {
@@ -418,7 +418,7 @@ impl Emitter<'_> {
         &self,
         ctx: &Context,
         target: &MethodCallee,
-        receiver: &HirExpr,
+        receiver: &ExprTree,
         contract: &CheckedCallContract,
         (args, keywords): (&[CheckedNodeId], &[CheckedKwArg]),
         arguments: &[PayloadTyArg],
@@ -458,8 +458,8 @@ impl Emitter<'_> {
     pub fn contains_call(
         &mut self,
         ctx: &mut Context,
-        (expression, node): (&HirExpr, &CheckedExpr),
-        container: &HirExpr,
+        (expression, node): (&ExprTree, &CheckedExpr),
+        container: &ExprTree,
         negated: bool,
     ) -> Result<Value, EmitError> {
         let CheckedOp::Infix(_, value, ..) = &node.op else {
@@ -563,7 +563,7 @@ impl Emitter<'_> {
         &mut self,
         ctx: &mut Context,
         contract: &CheckedCallContract,
-        receiver: &HirExpr,
+        receiver: &ExprTree,
         (setup, by_value, lends_immutably): (&mut CallSetup, bool, bool),
     ) -> Result<Value, EmitError> {
         if contract.receiver_convention == Some(ArgConvention::Var) {
@@ -646,7 +646,7 @@ impl Emitter<'_> {
         &mut self,
         ctx: &mut Context,
         contract: &CheckedCallContract,
-        receiver: &HirExpr,
+        receiver: &ExprTree,
         lends_immutably: bool,
     ) -> Result<Value, EmitError> {
         match contract.receiver_convention {
@@ -782,7 +782,7 @@ impl Emitter<'_> {
         &mut self,
         ctx: &mut Context,
         setter: &CheckedCallContract,
-        receiver: &HirExpr,
+        receiver: &ExprTree,
         (raw, place): (Value, Option<&Place>),
         getter_mutates: bool,
     ) -> Result<Value, EmitError> {
@@ -888,7 +888,7 @@ impl Emitter<'_> {
         ctx: &mut Context,
         node: &CheckedExpr,
         truthiness: &CheckedTruthinessCall,
-        operand: &HirExpr,
+        operand: &ExprTree,
     ) -> Result<Value, EmitError> {
         let contract = &*truthiness.call;
         let by_value = self.tables.expression(operand.node).is_some_and(|node| {
@@ -994,7 +994,7 @@ impl Emitter<'_> {
     /// rather than a value: a bracket's base type name, `type_of(operand)`'s
     /// instance, or a name the check bound to nothing that is no binder of the
     /// enclosing declaration.
-    pub fn type_receiver(&self, ctx: &Context, receiver: &HirExpr) -> Option<String> {
+    pub fn type_receiver(&self, ctx: &Context, receiver: &ExprTree) -> Option<String> {
         let receiver = self.handled(receiver);
         let node = self.tables.expression(receiver.node)?;
         match &node.op {
@@ -1091,8 +1091,8 @@ impl Emitter<'_> {
     fn parameterized_method_call(
         &mut self,
         ctx: &mut Context,
-        (expression, node): (&HirExpr, &CheckedExpr),
-        receiver: &HirExpr,
+        (expression, node): (&ExprTree, &CheckedExpr),
+        receiver: &ExprTree,
         (args, kwargs): (&[CheckedNodeId], &[CheckedKwArg]),
         result: Option<TypeHandle>,
     ) -> Result<Value, EmitError> {
@@ -1140,8 +1140,8 @@ impl Emitter<'_> {
     fn static_method_call(
         &mut self,
         ctx: &mut Context,
-        (expression, node): (&HirExpr, &CheckedExpr),
-        receiver: &HirExpr,
+        (expression, node): (&ExprTree, &CheckedExpr),
+        receiver: &ExprTree,
         (args, kwargs): (&[CheckedNodeId], &[CheckedKwArg]),
         (target, arguments, param_args): (&str, Vec<PayloadTyArg>, Vec<PayloadParamArg>),
         result: Option<TypeHandle>,
@@ -1170,8 +1170,8 @@ impl Emitter<'_> {
     fn elided_receiver_call(
         &mut self,
         ctx: &mut Context,
-        (expression, node): (&HirExpr, &CheckedExpr),
-        (receiver, contract): (&HirExpr, &CheckedCallContract),
+        (expression, node): (&ExprTree, &CheckedExpr),
+        (receiver, contract): (&ExprTree, &CheckedCallContract),
         (args, kwargs): (&[CheckedNodeId], &[CheckedKwArg]),
         result: Option<TypeHandle>,
     ) -> Result<Value, EmitError> {
@@ -1205,7 +1205,7 @@ impl Emitter<'_> {
         &mut self,
         ctx: &mut Context,
         contract: &CheckedCallContract,
-        receiver: &HirExpr,
+        receiver: &ExprTree,
     ) -> Result<(), EmitError> {
         let (core, _) = self.receiver_core(receiver)?;
         let Some(node) = self.tables.expression(core.node) else {
@@ -1228,7 +1228,7 @@ impl Emitter<'_> {
     }
 
     /// The instance a static call's spelled receiver `receiver` names.
-    fn static_receiver(&self, ctx: &Context, receiver: &HirExpr) -> Option<AstType> {
+    fn static_receiver(&self, ctx: &Context, receiver: &ExprTree) -> Option<AstType> {
         self.tables
             .expression(self.handled(receiver).node)
             .and_then(|receiver| receiver.static_receiver(ctx))
@@ -1293,8 +1293,8 @@ impl Emitter<'_> {
     fn temporary_receiver(
         &mut self,
         ctx: &mut Context,
-        (core, core_node): (&HirExpr, &CheckedExpr),
-        (receiver, anchored): (&HirExpr, bool),
+        (core, core_node): (&ExprTree, &CheckedExpr),
+        (receiver, anchored): (&ExprTree, bool),
         wanted: Option<Address>,
     ) -> Result<Value, EmitError> {
         if core_node
@@ -1337,7 +1337,7 @@ impl Emitter<'_> {
     fn anchored_receiver(
         &mut self,
         ctx: &mut Context,
-        (core, core_node): (&HirExpr, &CheckedExpr),
+        (core, core_node): (&ExprTree, &CheckedExpr),
         value: Value,
         loans: Vec<PlaceLoan>,
     ) -> Result<VarId, EmitError> {
@@ -1367,7 +1367,7 @@ impl Emitter<'_> {
     fn rebound_receiver(
         &mut self,
         ctx: &mut Context,
-        (core, core_node): (&HirExpr, &CheckedExpr),
+        (core, core_node): (&ExprTree, &CheckedExpr),
         (rebind, written): (CheckedNodeId, bool),
         wanted: Option<Address>,
     ) -> Result<Value, EmitError> {
@@ -1425,7 +1425,7 @@ impl Emitter<'_> {
     fn addressed_value(
         &mut self,
         ctx: &mut Context,
-        expression: &HirExpr,
+        expression: &ExprTree,
         value: Value,
         wanted: Option<Address>,
     ) -> Result<Value, EmitError> {
@@ -1458,7 +1458,7 @@ impl Emitter<'_> {
     fn consuming_receiver(
         &mut self,
         ctx: &mut Context,
-        receiver: &HirExpr,
+        receiver: &ExprTree,
     ) -> Result<Value, EmitError> {
         let mut expression = receiver;
         let mut by_value = false;
@@ -1539,7 +1539,7 @@ impl Emitter<'_> {
     fn consumed_copy(
         &mut self,
         ctx: &mut Context,
-        copy: &HirExpr,
+        copy: &ExprTree,
         by_value: bool,
     ) -> Result<Value, EmitError> {
         let Some(copy_node) = self.tables.expression(copy.node) else {
@@ -1566,7 +1566,7 @@ impl Emitter<'_> {
 
     /// The field a copy `copy` the check made of a consuming receiver
     /// copies, when it is a field of no expression temporary.
-    fn copied_field<'e>(&self, copy: &'e HirExpr) -> Option<&'e HirExpr> {
+    fn copied_field<'e>(&self, copy: &'e ExprTree) -> Option<&'e ExprTree> {
         copy.children.first().filter(|source| {
             self.tables
                 .expression(source.node)
@@ -1581,7 +1581,7 @@ impl Emitter<'_> {
     fn field_copy(
         &mut self,
         ctx: &mut Context,
-        source: &HirExpr,
+        source: &ExprTree,
         copy_node: &CheckedExpr,
     ) -> Result<Value, EmitError> {
         let location = copy_node.location();
@@ -1605,7 +1605,7 @@ impl Emitter<'_> {
     fn literal_index(
         &mut self,
         ctx: &mut Context,
-        receiver: &HirExpr,
+        receiver: &ExprTree,
         location: &SourceSpan,
     ) -> Result<Value, EmitError> {
         let value = self.value(ctx, receiver)?;
@@ -1634,8 +1634,8 @@ impl Emitter<'_> {
     /// refused.
     fn receiver_core<'e>(
         &self,
-        receiver: &'e HirExpr,
-    ) -> Result<(&'e HirExpr, ReceiverUses), EmitError> {
+        receiver: &'e ExprTree,
+    ) -> Result<(&'e ExprTree, ReceiverUses), EmitError> {
         let mut expression = receiver;
         let mut uses = ReceiverUses::default();
         let mut read = None;

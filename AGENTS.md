@@ -90,11 +90,11 @@ mojito-dialect     Pliron dialects shaped like upstream's (LLVM-free,
                    emitter and the passes read, and
                    check-lifetimes: ownership/liveness + drop elaboration)
 mojito-checked     the CheckedProgram semantic handoff + the package file
-mojito-hir         a body's slot numbers
 mojito-emit        the emitter: the program's declarations, then each
-                   body's ops built straight from its checked statements
-                   (upstream's IREmitter), with the rules for a call's
-                   defaults, collectors, and loans it alone reads
+                   body's slots numbered and its ops built straight from
+                   its checked statements (upstream's IREmitter), with the
+                   rules for a call's defaults, collectors, and loans it
+                   alone reads
 mojito-checker     semantic checking (+ explicit_destroy), handing each body
                    to mojito-emit where its check ends, in the one Pliron
                    context both use
@@ -140,7 +140,7 @@ the root `backend-pliron` feature) may, and `scripts/check` excludes it.
    source -> lex -> parse -> link -> prepare -> comptime elaboration
           -> one check (CheckedProgram): every declaration, then a body at a
              time, each emitted where its check ends
-             (HIR slots -> emitter: kgen.generator ops)
+             (emitter: its slots, then kgen.generator ops)
           -> lower-semantic-cf (each `finally` copied, dead code erased)
           -> check-lifetimes (ownership/liveness, then drop elaboration,
              a function at a time) -> lower-lit
@@ -323,7 +323,7 @@ run.
 
 ## Test and Fixture Ownership
 
-Integration tests are grouped by phase: lexer, parser, checker, comptime, HIR,
+Integration tests are grouped by phase: lexer, parser, checker, comptime,
 emission, dialects, ownership, drops, VM, modules, symbols, compiler driver, and self-hosted
 stdlib. `tests/evaluator_test.rs` is a historical filename; it exercises the
 compiler-and-VM execution path.

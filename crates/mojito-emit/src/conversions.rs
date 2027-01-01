@@ -60,13 +60,13 @@ use mojito_dialect::pop::memory::pointer_struct;
 use mojito_dialect::slots::{MATERIALIZED_SLOT, VIEW_SLOT};
 use mojito_dialect::type_facts::owns_droppable_storage;
 use mojito_dialect::types::{PayloadTyArg, isa};
-use mojito_hir::hir::HirExpr;
 use mojito_symbol::symbol::single_nominal_string_ctor;
 
 use crate::call_shape::ShapedCallee;
 use crate::calls::{CallTarget, CollectorOperand};
 use crate::collectors::Gathered;
 use crate::emitter::{EmitError, Emitter};
+use crate::expr_tree::ExprTree;
 use crate::exprs::{Uses, callable_value};
 use crate::origin_loans::{construction_origin_places, pointer_place_loan};
 use crate::places::read_origin;
@@ -148,7 +148,7 @@ impl Emitter<'_> {
         &mut self,
         ctx: &mut Context,
         (id, conversion): (CheckedNodeId, &ImplicitConstruct),
-        source: &HirExpr,
+        source: &ExprTree,
         uses: Uses,
     ) -> Result<Value, EmitError> {
         let Some(source_node) = self.tables.expression(source.node) else {
@@ -316,7 +316,7 @@ impl Emitter<'_> {
     pub fn view_loans(
         &mut self,
         ctx: &Context,
-        (source, built): (&HirExpr, TypeHandle),
+        (source, built): (&ExprTree, TypeHandle),
         mutable: bool,
     ) -> Result<Vec<PlaceLoan>, EmitError> {
         if !self.names_place(ctx, source) {
@@ -371,7 +371,7 @@ impl Emitter<'_> {
     pub fn materialize_in_slot(
         &mut self,
         ctx: &mut Context,
-        expression: &HirExpr,
+        expression: &ExprTree,
         value: Value,
         ty: TypeHandle,
     ) -> Result<Value, EmitError> {
@@ -401,7 +401,7 @@ impl Emitter<'_> {
     pub fn stored_temporary(
         &mut self,
         ctx: &mut Context,
-        expression: &HirExpr,
+        expression: &ExprTree,
         temporary: MaterializedTemporary,
     ) -> Result<(VarId, Option<Value>), EmitError> {
         if let Some(slot) = self.holding_slot(ctx, temporary) {
@@ -428,7 +428,7 @@ impl Emitter<'_> {
     pub fn materialized_operand(
         &mut self,
         ctx: &mut Context,
-        expression: &HirExpr,
+        expression: &ExprTree,
         temporary: MaterializedTemporary,
         wanted: Option<OriginMutSlot>,
     ) -> Result<Value, EmitError> {
@@ -458,7 +458,7 @@ impl Emitter<'_> {
 
     /// Whether `expression` applies an `@implicit` conversion under the
     /// implicit operations over it.
-    pub fn converts(&self, expression: &HirExpr) -> bool {
+    pub fn converts(&self, expression: &ExprTree) -> bool {
         match self.tables.expression(expression.node).map(|node| &node.op) {
             Some(CheckedOp::Implicit {
                 op: ImplicitOp::Construct(_),
@@ -507,7 +507,7 @@ impl Emitter<'_> {
 
     /// Whether `expression`, under the uses over it, names a place a view can
     /// borrow: a name of a local, or a field read.
-    pub fn names_place(&self, ctx: &Context, expression: &HirExpr) -> bool {
+    pub fn names_place(&self, ctx: &Context, expression: &ExprTree) -> bool {
         self.tables
             .expression(self.handled(expression).node)
             .is_some_and(|node| match &node.op {
@@ -526,7 +526,7 @@ impl Emitter<'_> {
     pub fn materialized_slot(
         &mut self,
         ctx: &mut Context,
-        (inner, value): (&HirExpr, Value),
+        (inner, value): (&ExprTree, Value),
         temporary: MaterializedTemporary,
         location: &SourceSpan,
     ) -> Result<VarId, EmitError> {
@@ -567,7 +567,7 @@ impl Emitter<'_> {
     /// temporary a hidden slot may own and destroy: a value, not a reference
     /// to one, that is a fresh temporary, a transfer, or a value the body
     /// defines fresh ([`owned_temporary`]).
-    pub fn materializable(&self, ctx: &Context, expression: &HirExpr, value: Value) -> bool {
+    pub fn materializable(&self, ctx: &Context, expression: &ExprTree, value: Value) -> bool {
         let Some(node) = self.tables.expression(self.handled(expression).node) else {
             return false;
         };
@@ -737,7 +737,7 @@ impl Emitter<'_> {
     fn read_source(
         &mut self,
         ctx: &mut Context,
-        source: &HirExpr,
+        source: &ExprTree,
     ) -> Result<ReadSource, EmitError> {
         let Some(node) = self.tables.expression(self.handled(source).node) else {
             return self.refuse("expr.unchecked");
@@ -789,7 +789,7 @@ impl Emitter<'_> {
         &mut self,
         ctx: &mut Context,
         (id, conversion): (CheckedNodeId, &ImplicitConstruct),
-        (source, location): (&HirExpr, &SourceSpan),
+        (source, location): (&ExprTree, &SourceSpan),
         (mutable, uses): (bool, Uses),
     ) -> Result<Value, EmitError> {
         if conversion.source_literal.is_some() || conversion.materialization.is_some() {
@@ -891,7 +891,7 @@ impl Emitter<'_> {
         &mut self,
         ctx: &mut Context,
         (id, conversion): (CheckedNodeId, &ImplicitConstruct),
-        (source, location): (&HirExpr, &SourceSpan),
+        (source, location): (&ExprTree, &SourceSpan),
         (temporary, uses): (MaterializedTemporary, Uses),
     ) -> Result<Value, EmitError> {
         let borrows = matches!(conversion.source, ConversionSource::Borrow { .. });

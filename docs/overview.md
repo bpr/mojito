@@ -33,10 +33,9 @@ mojito currently has:
 - arbitrary-precision `IntLiteral` and exact finite `FloatLiteral` evaluation,
   with checked, explicit materialization into wrapping integer and rounded
   floating runtime scalars
-- a HIR lowering of each checked body into a tree of structured region ops
-  (`hlcf`)
 - an emitter of dialect ops with explicit registers, variables, places, moves,
-  drops, calls, method calls, exceptions, and loop control
+  drops, calls, method calls, exceptions, and loop control, control flow being
+  structured region ops (`hlcf`)
 - complete checked contracts for method-dispatched nominal subscripts,
   including raising/reference results and one-evaluation augmented assignment
   through either value-getter/setter or mutable-reference-getter paths
@@ -152,7 +151,6 @@ source
   -> module link
   -> comptime elaboration
   -> check
-  -> HIR region tree
   -> emitter: kgen.generator ops
   -> ownership / borrow / liveness analysis
   -> drop elaboration
@@ -177,7 +175,6 @@ are:
 - `mojito-checker`: type checking, trait checks, overload resolution, call
   matching, and value-parameter checks, producing the `CheckedProgram`
   handoff (`mojito-checked`)
-- `mojito-hir`: lowering of checked bodies into structured region ops
 - `mojito-dialect`: the Pliron dialects shaped like upstream's, with each
   type's native layout, ownership, borrow, and liveness analysis, drop
   elaboration, and the passes
@@ -190,7 +187,7 @@ are:
 - `src/`: the `Compiler` driver and the CLI
 - `stdlib/`: the bundled `std` library, written in Mojo
 - `assets/`: executable and negative test fixtures
-- `tests/`: parser, checker, HIR, emission, dialect, VM, ownership, and drop tests
+- `tests/`: parser, checker, emission, dialect, VM, ownership, and drop tests
 
 For code navigation and responsibility ownership, see the
 [symbol-level architecture map](symbol-map.md). For the complete pipeline,

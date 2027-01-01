@@ -39,10 +39,10 @@ use mojito_dialect::mojito::slot::{VarStoreAttr, referent};
 use mojito_dialect::place::{Place, PlaceLoan, Proj};
 use mojito_dialect::slots::CALL_REF_SLOT;
 use mojito_dialect::types::{dyn_cast, isa};
-use mojito_hir::hir::HirExpr;
 
 use crate::calls::child;
 use crate::emitter::{EmitError, Emitter};
+use crate::expr_tree::ExprTree;
 use crate::exprs::op_label;
 use crate::loans::positional_then_keyword;
 use crate::origin_loans::{
@@ -55,7 +55,10 @@ impl<'a> Emitter<'a> {
     /// it, and the node returning it: the reference a call's `ref` result
     /// convention returns, which the check reads through
     /// ([`ImplicitOp::ReadReference`]); `None` for any other expression.
-    pub fn read_reference<'e>(&self, expression: &'e HirExpr) -> Option<(&'e RefType, &'e HirExpr)>
+    pub fn read_reference<'e>(
+        &self,
+        expression: &'e ExprTree,
+    ) -> Option<(&'e RefType, &'e ExprTree)>
     where
         'a: 'e,
     {
@@ -92,7 +95,7 @@ impl<'a> Emitter<'a> {
     pub fn reference_handle(
         &mut self,
         ctx: &mut Context,
-        call: &HirExpr,
+        call: &ExprTree,
         reference: &RefType,
     ) -> Result<Value, EmitError> {
         let Some(node) = self.tables.expression(call.node) else {
@@ -140,7 +143,7 @@ impl<'a> Emitter<'a> {
     pub fn reflected_place(
         &mut self,
         ctx: &mut Context,
-        (call, node): (&HirExpr, &CheckedExpr),
+        (call, node): (&ExprTree, &CheckedExpr),
         step: &ReflectedFieldStep,
     ) -> Result<Place, EmitError> {
         let Some(argument) = call.children.first() else {
@@ -164,7 +167,7 @@ impl<'a> Emitter<'a> {
     /// Whether the read of the reference the accessor chain `call` returns may
     /// be its consumer's setup's: no object it reads through is a temporary
     /// the check materialized, and its root, when it has one, is a place.
-    pub fn chain_root_reads_place(&mut self, ctx: &Context, call: &HirExpr) -> bool {
+    pub fn chain_root_reads_place(&mut self, ctx: &Context, call: &ExprTree) -> bool {
         if self
             .chain_objects(ctx, call)
             .any(|object| self.uses_materialized(object))
@@ -192,7 +195,7 @@ impl<'a> Emitter<'a> {
     pub fn reference_result_place(
         &mut self,
         ctx: &mut Context,
-        expression: &HirExpr,
+        expression: &ExprTree,
         (setup, written): (bool, bool),
     ) -> Result<Place, EmitError> {
         let Some((reference, call)) = self.read_reference(expression) else {
@@ -221,7 +224,7 @@ impl<'a> Emitter<'a> {
     pub fn held_reference_place(
         &mut self,
         ctx: &mut Context,
-        (call, node): (&HirExpr, &CheckedExpr),
+        (call, node): (&ExprTree, &CheckedExpr),
         (storage_ty, handle): (TypeHandle, Value),
         (setup, written, awaited): (bool, bool, bool),
     ) -> Result<Place, EmitError> {
@@ -309,7 +312,7 @@ impl<'a> Emitter<'a> {
     pub fn reference_value(
         &mut self,
         ctx: &mut Context,
-        expression: &HirExpr,
+        expression: &ExprTree,
         setup: bool,
     ) -> Result<Value, EmitError> {
         let Some((_, call)) = self.read_reference(expression) else {
@@ -354,7 +357,7 @@ impl<'a> Emitter<'a> {
     pub fn uncopied_reference_value(
         &mut self,
         ctx: &mut Context,
-        expression: &HirExpr,
+        expression: &ExprTree,
     ) -> Result<Value, EmitError> {
         self.placed_reference_read(ctx, expression, false)
     }
@@ -365,7 +368,7 @@ impl<'a> Emitter<'a> {
     pub fn placed_reference_read(
         &mut self,
         ctx: &mut Context,
-        expression: &HirExpr,
+        expression: &ExprTree,
         setup: bool,
     ) -> Result<Value, EmitError> {
         let Some((_, call)) = self.read_reference(expression) else {
@@ -397,7 +400,7 @@ impl<'a> Emitter<'a> {
     pub fn reference_binding(
         &mut self,
         ctx: &mut Context,
-        (value, reference): (&HirExpr, VarId),
+        (value, reference): (&ExprTree, VarId),
         (mutable, origin): (bool, Option<ParamKey>),
         site: &mojito_common::token::SourceSpan,
     ) -> Result<(), EmitError> {
@@ -413,7 +416,7 @@ impl<'a> Emitter<'a> {
         self.slot_tys.insert(reference, binding_ty);
         self.store_handle(ctx, handle, reference, binding_ty)?;
         let mut candidates = Vec::new();
-        let arguments: Vec<&HirExpr> = match &node.op {
+        let arguments: Vec<&ExprTree> = match &node.op {
             CheckedOp::Index { .. } | CheckedOp::MultiIndex { .. } => Vec::new(),
             CheckedOp::Invoke { .. } => self
                 .method_receiver(call, node)
@@ -487,7 +490,7 @@ impl<'a> Emitter<'a> {
 
     /// Whether the check loads `expression`'s value with no copy
     /// ([`ImplicitOp::LoadNoCopy`]), under the uses over it.
-    fn loads_without_copy(&self, expression: &HirExpr) -> bool {
+    fn loads_without_copy(&self, expression: &ExprTree) -> bool {
         let mut expression = expression;
         loop {
             match self.tables.expression(expression.node).map(|node| &node.op) {
@@ -505,8 +508,8 @@ impl<'a> Emitter<'a> {
     }
 
     /// The checked binding a call argument `argument` is a place of, under
-    /// the uses over it: its name's, or the binding its HIR place roots at.
-    fn place_owner(&self, argument: &HirExpr) -> Option<mojito_common::owner::OwnerId> {
+    /// the uses over it: its name's, or the binding its [`ExprPlace`] roots at.
+    fn place_owner(&self, argument: &ExprTree) -> Option<mojito_common::owner::OwnerId> {
         let (used, _) = self.used(argument, "arg").ok()?;
         let node = self.tables.expression(used.node)?;
         node.binding
@@ -515,7 +518,7 @@ impl<'a> Emitter<'a> {
 
     /// The objects the accessor chain `call` reads through, innermost last,
     /// each under its uses.
-    fn place_chain<'e>(&self, ctx: &Context, call: &'e HirExpr) -> Vec<&'e HirExpr> {
+    fn place_chain<'e>(&self, ctx: &Context, call: &'e ExprTree) -> Vec<&'e ExprTree> {
         self.chain_objects(ctx, call)
             .map(|object| self.handled(object))
             .collect()
@@ -526,8 +529,8 @@ impl<'a> Emitter<'a> {
     fn chain_objects<'e>(
         &self,
         ctx: &Context,
-        call: &'e HirExpr,
-    ) -> impl Iterator<Item = &'e HirExpr> {
+        call: &'e ExprTree,
+    ) -> impl Iterator<Item = &'e ExprTree> {
         std::iter::successors(self.chain_object(ctx, call), |object| {
             self.chain_object(ctx, self.handled(object))
         })
@@ -535,7 +538,7 @@ impl<'a> Emitter<'a> {
 
     /// The object `call` reads through; `None` for a call that ends its
     /// chain, a free one or a static one, whose receiver is a type.
-    fn chain_object<'e>(&self, ctx: &Context, call: &'e HirExpr) -> Option<&'e HirExpr> {
+    fn chain_object<'e>(&self, ctx: &Context, call: &'e ExprTree) -> Option<&'e ExprTree> {
         let node = self.tables.expression(call.node)?;
         if node.op.is_method_call() {
             return self
@@ -558,7 +561,7 @@ impl<'a> Emitter<'a> {
 
     /// Whether the check materialized `expression`, or its value under one
     /// of the uses over it, into a temporary.
-    fn uses_materialized(&self, expression: &HirExpr) -> bool {
+    fn uses_materialized(&self, expression: &ExprTree) -> bool {
         let handled = self.handled(expression).node;
         std::iter::successors(Some(expression), |used| {
             (used.node != handled)

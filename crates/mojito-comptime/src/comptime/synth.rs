@@ -19,7 +19,7 @@ use mojito_dialect::types::isa;
 /// trait refining it (`ImplicitlyCopyable`, `TrivialRegisterPassable`), whose
 /// parents the program's own trait declarations or the `installed` package's
 /// answer — gains the method here as ordinary source AST, keeping the checker,
-/// the HIR, the ops, and VM on their existing method and constructor paths.
+/// the emitter, the ops, and VM on their existing method and constructor paths.
 /// The body is upstream's `Self(copy=self)` for every struct: a declared copy
 /// constructor answers it (propagating its raising effect), and otherwise the
 /// synthesized fieldwise copy lifecycle does. A conditional conformance gates

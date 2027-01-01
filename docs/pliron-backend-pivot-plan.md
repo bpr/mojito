@@ -354,7 +354,7 @@ above `lit` (R3287, planned 2026-12-24).
 9. **A new crate, `mojito-emit`, holds the emitter** (R3277, W4.2), as
    upstream's `IREmitter` is a library apart from the dialects it builds.
    It sits directly above `mojito-dialect` and depends on `mojito-ast`,
-   `mojito-checked`, `mojito-common`, `mojito-hir`, `mojito-symbol`,
+   `mojito-checked`, `mojito-common`, `mojito-symbol`,
    `mojito-types`, `mojito-dialect`, and `pliron`, every edge pointing up the crate list, and never on `mojito-mir`, so the rule
    that it builds no MIR instruction is Cargo's. The root depends on it.
 10. **The check moves above the dialects** (W7), as upstream's `MojoParser`
@@ -1381,10 +1381,10 @@ package's checked syntax.
 | W9.4 | R3599 (landed 2026-12-31) | A `try` or a `with` is emitted from a region tree. Landed for both, a `with` being the `try` its desugar holds, whose one `finally` calls either `__exit__`. HIR keeps the slots of the named handlers. What was found is below. | `mojito-hir` lowers neither. | W9.3 |
 | W9.5 | R3600 (landed 2026-12-31) | A `match` is emitted from a planned list of commands. Landed for a `match` and for the `case` condition of an `if`, a `while`, or a `guard`, each built from its `CheckedCommand`s. HIR keeps the slots of the patterns' declarations, and a `comptime match` until W9.6. What was found is below. | `mojito-hir` lowers no `match`. | W9.3, R2042 (a pattern's value is one node) |
 | W9.6 | R3601 (landed 2026-12-31) | Compile-time control flow is emitted from a region tree. Landed for `comptime if`, `for`, `match`, and `assert`, each op and its regions built from the checked statement. HIR holds a body's slots alone. What was found is below. | `mojito-hir` lowers no compile-time statement. | W9.4, W9.5 |
-| W9.7 | R3602 | Nested functions and thunks are built from a region tree. | `mojito-emit` calls nothing in `mojito-hir`. | W9.6 |
+| W9.7 | R3602 (landed 2026-12-31) | Nested functions and thunks are built from a region tree. Landed with the slot numbering and the expression tree moved to `mojito-emit`, which left `mojito-hir` empty (W9.8). What was found is below. | `mojito-emit` calls nothing in `mojito-hir`. | W9.6 |
 | W9.7a | R3874 | A body's slots are declared before its first op. | A slot is numbered, typed, and declared at its statement. | W9.7 |
 | W9.7b | R3869 | A body is emitted after its last statement is checked. | A statement's ops exist before the next statement is checked. | W9.7, W9.7a |
-| W9.8 | R3603 | The region tree has no reader left. | The crate is gone from the workspace. | W9.7 |
+| W9.8 | R3603 (landed 2026-12-31) | The region tree has no reader left. Landed with W9.7. | The crate is gone from the workspace. | W9.7 |
 | W9.9 | R3604 | A checked node takes facts after its check has ended. | The list is in the pivot plan, and the facts of literals, names, and constants are never late. | W9.1e |
 | W9.10 | R3605 | A conversion is recorded on the value it converts. | None of them is written late. | W9.9 |
 | W9.11 | R3606 | A place learns from its consumer how it is read. | None of them is written late. | W9.10 |
@@ -3730,6 +3730,19 @@ package's checked syntax.
   - Upstream gives a covered case, and the test of a concluding one, an arm that
     Mojito leaves out (R3878).
   - No region tree is left, so `Cfg` is the slots of a body (R892).
+  - Of the 7,671 programs, none changed its module text.
+- What R3602 (W9.7) found, on 2026-12-31:
+  - No region tree was left to replace. The three builders of a `Cfg` differed
+    only in the captures a nested `def` shadows and in a thunk's returned value,
+    which is the frame's (`BodySource::Expression`), not a slot's.
+  - Moving the code emptied `mojito-hir`, so W9.8 landed here. `HirExpr` is
+    `ExprTree`, `Cfg` is `BodySlots`, and `HirStmt` is `StmtSlots`.
+  - Nothing read the projections of a `HirPlace`, which hid behind the crate's
+    public interface. An `ExprPlace` is its binding, its type, and whether it is
+    the whole of the binding's storage.
+  - Of `tests/hir_test.rs`, the claims about slots are the emission case
+    `decls/slot_identity.mojo`, and the one about the checked walk is in
+    `tests/compiler_test.rs`.
   - Of the 7,671 programs, none changed its module text.
 - Not yet known of W6 to W10, and the entry that asks:
   - how many of the 184 `record_at` calls write to a node whose check has

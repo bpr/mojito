@@ -35,10 +35,10 @@ use mojito_dialect::lit::var::{Access, RefLoadOp, RefStoreOp};
 use mojito_dialect::mojito::slot::VarStoreAttr;
 use mojito_dialect::place::{Place, PlaceLoan, TryLabel};
 use mojito_dialect::types::{PayloadAddressSpace, dyn_cast};
-use mojito_hir::hir::HirExpr;
 
 use crate::control_flow::ForHeader;
 use crate::emitter::{EmitError, Emitter, TryTarget};
+use crate::expr_tree::ExprTree;
 use crate::methods::lent;
 use crate::origin_loans::{lends_interior, view_type_interior_loans};
 use crate::try_stmt::try_op;
@@ -56,7 +56,7 @@ impl Emitter<'_> {
         plan: &CheckedIterationBinding,
     ) -> Result<(), EmitError> {
         let location = self.location_of(iter);
-        let source = HirExpr::of(self.tables, iter);
+        let source = ExprTree::of(self.tables, iter);
         self.located(ctx, Some(location), |this, ctx| {
             let Some(origin) = protocol.borrowed_origin else {
                 return this.bind(ctx, (dest, &source), (None, None), &[]);
@@ -122,7 +122,7 @@ impl Emitter<'_> {
     fn borrow_iteration_source(
         &mut self,
         ctx: &mut Context,
-        (dest, expression): (VarId, &HirExpr),
+        (dest, expression): (VarId, &ExprTree),
         origin: ParamKey,
         mutable: bool,
     ) -> Result<(), EmitError> {

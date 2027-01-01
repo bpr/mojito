@@ -3,11 +3,11 @@
 //! (`destructure.rs`), and a destructuring loop target (`destructure.rs`).
 //! Each desugar is checked in place, recorded by its statement (a loop
 //! target's by the target), and the seal splices its statements' nodes in the
-//! desugared statement's place, so the HIR, the ops, and the backends see only
+//! desugared statement's place, so the emitter, the ops, and the backends see only
 //! the ordinary statements. A loop target's desugar names the hidden binder
 //! the loop binds instead: a `for` statement starts its body with the
 //! target's statements, and a comprehension clause holds them as its
-//! `target`, which HIR lowers at the start of the clause's loop. [`Synth`]
+//! `target`, which the emitter builds at the start of the clause's loop. [`Synth`]
 //! builds the synthesized nodes, for these desugars and for `match`'s
 //! commands.
 

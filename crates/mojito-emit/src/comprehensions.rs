@@ -18,11 +18,12 @@ use mojito_checked::checked::{
 };
 use mojito_common::slot::VarId;
 use mojito_dialect::place::Place;
-use mojito_hir::hir::{HirExpr, LoopSlots};
 
+use crate::body_slots::LoopSlots;
 use crate::calls::CallTarget;
 use crate::control_flow::{Arm, ForHeader};
 use crate::emitter::{EmitError, Emitter};
+use crate::expr_tree::ExprTree;
 
 impl Emitter<'_> {
     /// Comprehension `node`: its collection built empty by the initializer
@@ -34,7 +35,7 @@ impl Emitter<'_> {
         ctx: &mut Context,
         node: &CheckedExpr,
     ) -> Result<Value, EmitError> {
-        let cfg = self.cfg;
+        let body_slots = self.body_slots;
         let (
             Some(construction),
             Some(slots),
@@ -46,7 +47,7 @@ impl Emitter<'_> {
             },
         ) = (
             collection_construction(node),
-            cfg.comprehensions.get(&node.id),
+            body_slots.comprehensions.get(&node.id),
             &node.op,
         )
         else {
@@ -137,7 +138,7 @@ impl Emitter<'_> {
         let tables = self.tables;
         let element = (nest.key.into_iter())
             .chain([nest.value])
-            .map(|operand| self.value(ctx, &HirExpr::of(tables, operand)))
+            .map(|operand| self.value(ctx, &ExprTree::of(tables, operand)))
             .collect::<Result<Vec<_>, _>>()?;
         let place = Place::root(collection, Some(target.0));
         let handle_ty = self.place_handle_ty(ctx, &place, OriginMutSlot::Known(true))?;
