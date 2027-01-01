@@ -532,7 +532,6 @@ impl Checker<'_> {
         if self.condition_truthiness(lt, &context)? {
             self.record_truthiness(left, lt)?;
         }
-        self.record_folded_literal(left, lt);
         for (operand, operand_ty) in [(left, lt), (right, rt)] {
             self.copy_selected_place(operand, operand_ty, &context)?;
         }
@@ -540,23 +539,6 @@ impl Checker<'_> {
             self.record_at(span).register_passable_result = true;
         }
         Ok(ty)
-    }
-
-    /// Record operand `operand` as the literal its arithmetic folds to
-    /// (`c - 3` of a `comptime c = 3`), as upstream's parser folds one, so its
-    /// truth is a constant's.
-    fn record_folded_literal(&self, operand: &Expr, ty: AstType) {
-        if !ty.is_int_literal(self.ctx)
-            || !matches!(operand.kind, ExprKind::Infix(..) | ExprKind::Prefix(..))
-            || !self.crosses_to_runtime()
-        {
-            return;
-        }
-        if let Ok(value) = self.compile_dependent_ct_expr(operand)
-            && value.is_constant(self.ctx)
-        {
-            self.record_param_read(operand.source_span(), value);
-        }
     }
 
     /// The type a right `SIMDLength` operand takes beside a left `lt`:
@@ -1001,14 +983,16 @@ impl Checker<'_> {
         }
     }
 
-    /// Record at `span` the `comptime assert Self.length == 1, message` of
-    /// the builtin `SIMD` dunder or constructor applied there, over `width`
-    /// lanes, for each reached instance to judge, its `Bool` value the
+    /// Record of the value at `span` the `comptime assert Self.length == 1,
+    /// message` of the builtin `SIMD` constructor its consumer converts it
+    /// through, over `width` lanes
+    /// ([`ValueUse::conversion_assertions`](mojito_checked::emitted::ValueUse::conversion_assertions)),
+    /// for each reached instance to judge, its `Bool` value the
     /// lanes' `==` with `1` as the pin's parameter emitter builds it. A
     /// width-one application holds it already, and a compile-time position
     /// folds the application, dropping it, as the pin's fold of a builtin
     /// call does.
-    pub(super) fn record_instance_assertion(
+    pub(super) fn record_conversion_assertion(
         &self,
         span: &SourceSpan,
         width: &SimdWidthSlot,
@@ -1025,7 +1009,8 @@ impl Checker<'_> {
         };
         let one = ParamKey::int(self.ctx, 1);
         let value = operator::infix(self.ctx, InfixOp::Eq, lanes, one).map_err(param_error)?;
-        self.record_instance_constraint(span, value, message);
+        let mut made = self.use_at(span.clone());
+        self.assert_once(&mut made.conversion_assertions, value, message);
         Ok(())
     }
 
@@ -1039,7 +1024,18 @@ impl Checker<'_> {
         message: &str,
     ) {
         let mut record = self.record_at(span.clone());
-        let assertions = record.instance_assertions.get_or_insert_with(Vec::new);
+        self.assert_once(&mut record.instance_assertions, value, message);
+    }
+
+    /// Add the assertion whose `Bool` parameter value is `value`, failing with
+    /// `message`, to `assertions`, once.
+    fn assert_once(
+        &self,
+        assertions: &mut Option<Vec<(TableParam, String)>>,
+        value: ParamKey,
+        message: &str,
+    ) {
+        let assertions = assertions.get_or_insert_with(Vec::new);
         let recorded = assertions.iter().any(|(assertion, failure)| {
             failure == message && same(self.ctx, assertion.key(), value)
         });

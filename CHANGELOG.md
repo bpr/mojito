@@ -14,6 +14,12 @@ to evolve under the `0.x` compatibility rules.
   (R3287). No behavior changes yet. The three slices R751 asked for are R3593
   to R3595.
 
+- A store through a subscript and a condition's test of a value are recorded as the
+  consumer's use of the value, and a loop's iteration protocol and an augmented
+  assignment's in-place dunder on the statement (R3609), as upstream's `emitStore`,
+  `emitScalarBool`, and `emitForStmt` hold them. 3 facts are still written after their
+  expression's check, from 12. No program's output changes.
+
 - The copy a call makes of a receiver it consumes is the call's use of the receiver
   (R3608), as an owned argument's copy is. 12 facts are still written after their
   expression's check, from 13.

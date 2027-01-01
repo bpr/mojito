@@ -74,6 +74,7 @@ impl Checker<'_> {
 
         let scope_base = self.scopes.len();
         let mut bindings = Vec::new();
+        let mut protocols = Vec::new();
         self.raise_observation_frames
             .borrow_mut()
             .push((self.handled_raise_depth, false));
@@ -111,8 +112,7 @@ impl Checker<'_> {
                                     "a loop protocol lost its binding plan".into(),
                                 )
                             })?;
-                        self.record_at(iter.source_span()).iteration_protocol =
-                            Some(Box::new(protocol));
+                        protocols.push(protocol);
                         let binding_ty = binding_plan.binding_ty;
                         let deinitable = self.is_deinitable(binding_ty);
                         // A generator binder scopes everything to its right, but
@@ -186,8 +186,9 @@ impl Checker<'_> {
             self.check_declared_application(result_ty)?;
             self.record_comprehension_construction(expression.source_span(), result_ty)?;
             self.record_type(&expression.source_span(), result_ty);
-            self.record_at(expression.source_span())
-                .comprehension_bindings = Some(bindings.clone());
+            let mut record = self.record_at(expression.source_span());
+            record.comprehension_bindings = Some(bindings.clone());
+            record.iteration_protocols = Some(protocols);
             Ok(())
         })();
         while self.scopes.len() > scope_base {

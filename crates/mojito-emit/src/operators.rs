@@ -603,7 +603,9 @@ impl<'a> Emitter<'a> {
                 op: ImplicitOp::Materialize { .. },
                 ..
             } => self.constant_truth(ctx, source.children.first()?),
-            _ => None,
+            // An operator over literals folds into its type (`c - 3` of a
+            // `comptime c = 3` is an `IntLiteral[0]`).
+            _ => (node.ty?.int_literal_value(ctx)).map(|value| !value.is_zero()),
         }
     }
 

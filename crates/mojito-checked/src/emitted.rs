@@ -21,7 +21,8 @@ pub use seal::{OpenStmt, SealSource, Sealing};
 
 use crate::ast_type::{AstType, TableParam};
 use crate::checked::{
-    CheckedNodeId, CheckedOp, CheckedStmtId, ImplicitConstruct, ImplicitOp, InteriorInvalidation,
+    CheckedNodeId, CheckedOp, CheckedStmtId, CheckedSubscriptStore, CheckedSubscriptWriteBack,
+    CheckedTruthinessCall, ImplicitConstruct, ImplicitOp, InteriorInvalidation,
     MaterializedTemporary, NodeFacts, RebindAssertion, occurrence_record,
 };
 use crate::fact_store::FactMap;
@@ -131,10 +132,44 @@ occurrence_record! {
         /// them after those the expression's own evaluation ends
         /// ([`EffectFacts::invalidations`](crate::checked::EffectFacts::invalidations)).
         written: Vec<InteriorInvalidation>,
+        /// The accessor pair a store or an augmented assignment writes the
+        /// subscript's place through ([`CheckedSubscriptLValue::Store`]). The
+        /// seal reads no value of the place then, and leaves out of its effects
+        /// those of the getter's call, as it does for
+        /// [`Self::subscript_write_back`].
+        ///
+        /// [`CheckedSubscriptLValue::Store`]: crate::checked::CheckedSubscriptLValue::Store
+        subscript_store: Box<CheckedSubscriptStore>,
+        /// The accessor pair a mutable borrow of the subscript's place is loaded
+        /// and written back through ([`CheckedSubscriptLValue::WriteBack`]).
+        ///
+        /// [`CheckedSubscriptLValue::WriteBack`]: crate::checked::CheckedSubscriptLValue::WriteBack
+        subscript_write_back: Box<CheckedSubscriptWriteBack>,
+        /// The `__bool__` call a truthiness test of the value makes
+        /// ([`ImplicitOp::Truthy`]).
+        truthiness_call: Box<CheckedTruthinessCall>,
+        /// The `Bool` parameter value a compile-time test of the condition takes,
+        /// which the seal installs as the testing op's attribute
+        /// ([`CheckedStmtOp::ComptimeIf`]'s `values`,
+        /// [`CheckedStmtOp::ComptimeAssert`]'s `value`,
+        /// [`CheckedMatchCase::condition_value`], [`CheckedOp::IfExpr`]'s
+        /// `comptime`).
+        ///
+        /// [`CheckedStmtOp::ComptimeIf`]: crate::checked::CheckedStmtOp::ComptimeIf
+        /// [`CheckedStmtOp::ComptimeAssert`]: crate::checked::CheckedStmtOp::ComptimeAssert
+        /// [`CheckedMatchCase::condition_value`]: crate::checked::CheckedMatchCase::condition_value
+        comptime_condition: TableParam,
+        /// The `comptime assert`s of the builtin constructors a conversion of
+        /// the value applies, as [`NodeFacts::instance_assertions`] holds those
+        /// of the value's own op.
+        conversion_assertions: Vec<(TableParam, String)>,
     }
     flags {
         /// See [`ImplicitOp::LoadNoCopy`].
         loaded,
+        /// A condition tested for its truth, which is no `Bool`
+        /// ([`ImplicitOp::Truthy`]).
+        truthiness_condition,
         /// A place copied into an owning context, or as the receiver a call
         /// consumes ([`ImplicitOp::Copy`]).
         copied,

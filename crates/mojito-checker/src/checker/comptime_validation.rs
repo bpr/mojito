@@ -1451,7 +1451,7 @@ impl Checker<'_> {
     ) -> Result<CompiledCondition, TypeError> {
         let _position = self.comptime_position();
         let condition = self.reading_inlined(cond, |cond| self.check_ct_bool(cond, test))?;
-        self.record_at(cond.source_span()).comptime_condition = Some(condition.value.into());
+        self.use_at(cond.source_span()).comptime_condition = Some(condition.value.into());
         Ok(condition)
     }
 

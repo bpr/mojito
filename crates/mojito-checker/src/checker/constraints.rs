@@ -194,7 +194,7 @@ impl Checker<'_> {
             return;
         }
         let ty = ty.as_ref().filter(|annotation| !annotation.is_sentinel());
-        let closed = self.closed_module_constant(value);
+        let closed = self.query(|| self.closed_module_constant(value));
         // A `SIMD` annotation converts a scalar initializer to its
         // dtype, splatting it across the lanes, as `SIMD`'s implicit
         // scalar constructor does: `comptime Q: UInt8 = 5` is the

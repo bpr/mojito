@@ -655,7 +655,7 @@ impl Checker<'_> {
         } else if super::traits::literal_default(value) {
             self.comptime_literals.insert(name.clone(), value.clone());
             self.infer(value).ok()
-        } else if let Ok(folded) = self.fold_ct_expr(value)
+        } else if let Ok(folded) = self.query(|| self.fold_ct_expr(value))
             && folded.is_constant(self.ctx)
         {
             if super::constraints::is_module_constant_attribute(self.ctx, folded) {
@@ -806,7 +806,7 @@ impl Checker<'_> {
                 .is_some()
                 || !matches!(self.partially_bound_generator(type_params, value), Ok(None));
             if !hoists {
-                match self.evaluating(|| self.compile_dependent_ct_expr(value)) {
+                match self.query(|| self.compile_dependent_ct_expr(value)) {
                     Ok(built) if is_type(self.ctx, built.ty(self.ctx)) => {}
                     Ok(_) => return Ok(()),
                     Err(built) => {
@@ -1149,15 +1149,6 @@ impl Checker<'_> {
             self.next_owner.set(temporary.0);
         }
         selection
-    }
-
-    /// Record the in-place dunder `call` selected for the place at `span`.
-    pub(super) fn record_augmented_in_place(
-        &self,
-        span: SourceSpan,
-        call: mojito_checked::checked::CheckedCallContract,
-    ) {
-        self.record_at(span).augmented_in_place = Some(Box::new(call));
     }
 
     /// The synthetic element reads of unpacking a value of tuple type `vt`:
@@ -1898,7 +1889,8 @@ impl Checker<'_> {
                     } else {
                         self.select_inplace_operator(place, *op, value, target)?
                     };
-                    self.record_augmented_in_place(place.source_span(), contract);
+                    self.record_at(stmt.source_span()).augmented_in_place =
+                        Some(Box::new(contract));
                     return Ok(());
                 }
                 // A user-struct subscript element dispatches augmented assignment
@@ -1906,10 +1898,12 @@ impl Checker<'_> {
                 // a native element keeps the binary operator + setter path. The
                 // mutated element keeps its own type, so `result` is the element
                 // type and the value-getter's `__setitem__` selection binds it.
-                let (result, inplace_contract) = if nominal_subscript && inplace_operand {
+                let result = if nominal_subscript && inplace_operand {
                     let contract =
                         self.select_subscript_inplace_operator(place, *op, value, target)?;
-                    (target, Some(contract))
+                    self.record_at(stmt.source_span()).augmented_in_place =
+                        Some(Box::new(contract));
+                    target
                 } else {
                     let result = self.infer_infix(None, *op, place, value)?;
                     if !self.converts_by_origins(result, target) {
@@ -1919,7 +1913,7 @@ impl Checker<'_> {
                             context: "augmented assignment".to_string(),
                         });
                     }
-                    (result, None)
+                    result
                 };
                 if nominal_subscript {
                     let site = place.source_span();
@@ -1931,15 +1925,13 @@ impl Checker<'_> {
                         self.record_type(&site, target);
                         // The occurrence is the accessor pair, whose getter's
                         // contract carries the reference it writes through.
-                        let mut record = self.record_at(site);
-                        record.subscript_store =
+                        self.use_at(site).subscript_store =
                             Some(Box::new(mojito_checked::checked::CheckedSubscriptStore {
                                 getter,
                                 setter: None,
                                 operand_ty: target,
                                 result_ty: result,
                             }));
-                        record.augmented_in_place = inplace_contract.map(Box::new);
                         return Ok(());
                     }
                     let Some(SubscriptLValue::GetterSetter { value_name, .. }) = &lvalue else {
@@ -1962,15 +1954,13 @@ impl Checker<'_> {
                     self.record_type(&site, target);
                     // The occurrence is the accessor pair, whose getter's
                     // contract carries the reference it reads through.
-                    let mut record = self.record_at(site);
-                    record.subscript_store =
+                    self.use_at(site).subscript_store =
                         Some(Box::new(mojito_checked::checked::CheckedSubscriptStore {
                             getter,
                             setter: Some(setter),
                             operand_ty: target,
                             result_ty: result,
                         }));
-                    record.augmented_in_place = inplace_contract.map(Box::new);
                 }
                 Ok(())
             }
@@ -2434,7 +2424,7 @@ impl Checker<'_> {
                     && !self.is_deinitable(binding_plan.binding_ty))
                 .then_some(binding_plan.binding_ty);
                 let binding_ty = binding_plan.binding_ty;
-                self.record_at(iter.source_span()).iteration_protocol = Some(Box::new(protocol));
+                self.record_at(stmt.source_span()).iteration_protocols = Some(vec![protocol]);
                 self.push_scope();
                 self.record_at(stmt.source_span()).binding_ty = Some(binding_ty);
                 if linear_element.is_some() {

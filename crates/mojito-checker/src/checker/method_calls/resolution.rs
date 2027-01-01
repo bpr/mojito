@@ -192,7 +192,6 @@ impl Checker<'_> {
             return;
         }
         let declared = resolved.whole_instantiation().unwrap_or_default();
-        self.record_dtype_parameter_arguments(param_args, arguments);
         self.record_folded_bracket_attributes(
             span,
             &crate::checker::call_inference::folded_parameter_attributes(

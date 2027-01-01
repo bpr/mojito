@@ -586,7 +586,6 @@ impl Checker<'_> {
         // A generic static records its instantiation, as an instance call
         // does: the elaborator instantiates its template per call.
         if let Some(arguments) = &selected.instantiation {
-            self.record_dtype_parameter_arguments(param_args, arguments);
             self.record_at(span.clone()).method_instantiation =
                 Some(selected.whole_instantiation().unwrap_or_default().to_vec());
             self.record_folded_bracket_attributes(

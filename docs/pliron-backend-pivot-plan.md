@@ -1396,7 +1396,7 @@ package's checked syntax.
 | W9.11 | R3606 (landed 2027-01-01) | A place learns from its consumer how it is read. Landed with each of the five facts moved for its own reason. What was found is below. | None of them is written late. | W9.10 |
 | W9.12 | R3607 (landed 2027-01-01) | A call's operands take facts from the call. Landed with an in-place dunder and an accessor pair's setter checked as calls of their own. What was found is below. | None of them is written late. | W9.11 |
 | W9.13 | R3608 (landed 2027-01-01) | A method call's receiver takes facts from the call. Landed with the copy made the call's use of its receiver. What was found is below. | None of them is written late. | W9.12 |
-| W9.14 | R3609 | An operator, a subscript, or a condition is completed after its check. | None of them is written late. | W9.13 |
+| W9.14 | R3609 (landed 2027-01-01) | An operator, a subscript, or a condition is completed after its check. Landed with a store through a subscript and a condition's test made the consumer's use. What was found is below. | None of them is written late. | W9.13 |
 | W9.15 | R3610 | A construction or a display is completed by the type it is consumed at. | None of them is written late. | W9.13 |
 | W9.16 | R3611 | A closure's captures are completed after its body. | No fact in the program is written late, and `WRITTEN_LATE` is gone. | W9.14, W9.15 |
 | W9.17 | R3612 | The emitter reads an expression's operands from the checked nodes. | Only one walk in `mojito-emit` reads a checked node. | W9.7h, W9.8, W9.16 |
@@ -1431,9 +1431,9 @@ package's checked syntax.
   - `hello.mojo`, warm, takes 0.306 s, 4 ms of it in the front end. The
     emitter's copying of types costs almost nothing, so these stages are for
     structure, not speed.
-  - `NodeFacts` has 61 facts, since R3604 deleted two, R3605 and R3607 each moved
-    eight to `ValueUse`, and R3608 one. 12 of them are written late, since R3608. The list under R3604 (W9.9), below,
-    names the entry of each.
+  - `NodeFacts` has 56 facts, since R3604 deleted two, R3605 and R3607 each moved
+    eight to `ValueUse`, R3608 one, and R3609 five. 3 of them are written late, all
+    R3610's. The list under R3604 (W9.9), below, has their counts.
   - Outside the tests, 49 files call `export_type`, `mojito-dialect` names `Ty`
     386 times, and `mojito-native` 277. The checker names `TyKind` 1,096
     times.
@@ -3953,23 +3953,14 @@ package's checked syntax.
   - A debug build of the standard library takes 66.1 s with the check, and 65.5 s without.
   - The modules of 4,572 programs are unchanged, but for the numbers of some owners, and
     a build with debug assertions checks 7,669 with no stop.
-  - The facts still written late, less those R3605 to R3608 moved. A place is an expression that ends with the fact changed,
+  - The facts still written late, less those R3605 to R3609 ended. A place is an expression that ends with the fact changed,
     over the check of 7,669 programs, and then over the build of `std`:
 
     | Fact | Entry | Places | Programs | In `std` | Written mostly by |
     |---|---|---|---|---|---|
-    | `augmented_in_place` | R3609 | 2,019 | 808 | 236 | `record_augmented_in_place` |
     | `display_construction` | R3610 | 1,963 | 819 | 91 | `infer_initializer_list` |
-    | `iteration_protocol` | R3609 | 839 | 473 | 57 | `check_stmt_kind`, `check_clauses` |
-    | `subscript_store` | R3609 | 544 | 268 | 43 | `check_subscript_reference_assignment` |
-    | `comptime_condition` | R3609 | 527 | 317 | 290 | `compile_comptime_condition` |
     | `spelled_construction` | R3610 | 283 | 104 | 35 | `record_spelled_construction` |
-    | `truthiness_condition` | R3609 | 282 | 66 | 30 | `record_truthiness` |
-    | `truthiness_call` | R3609 | 201 | 52 | 18 | `record_truthiness` |
     | `tuple_unpack_plan` | R3610 | 194 | 67 | 14 | `check_destructure` |
-    | `subscript_write_back` | R3609 | 47 | 12 | 0 | `record_subscript_write_back` |
-    | `operation` | R3609 | 8 | 6 | 0 | `record_folded_literal` |
-    | `instance_assertions` | R3609 | 4 | 4 | 0 | `record_instance_constraint` |
 
   - Late writes that leave the fact as it was do not count. `parameter_attributes` is set
     and replaced (116 places).
@@ -4075,6 +4066,38 @@ package's checked syntax.
     over now (`Checker::consume_parameter_read`), as at the pin.
   - The 7,669 programs leave the other 12 facts late. The modules of 4,572 programs are
     unchanged, since none of them consumed a compile-time receiver by `var self`.
+- What R3609 (W9.14) found, on 2027-01-01:
+  - The nine facts had three causes:
+    - Five say what a consumer makes of the value, and are its `ValueUse` now: the store
+      or the write-back through a subscript (`subscript_store`, `subscript_write_back`),
+      the test of a condition's operand (`truthiness_condition`, `truthiness_call`), and
+      the value a compile-time test closes it to (`comptime_condition`). Upstream's
+      consumers are `SubscriptDLValue::emitStore`, `emitScalarBool`, and
+      `emitComptimeConditionalClauses`.
+    - Two belong to the statement and are recorded on it: the in-place dunder of an
+      augmented assignment (`augmented_in_place`), and a loop's protocol, as upstream's
+      `emitForStmt` holds it. A comprehension holds one for each `for` clause
+      (`iteration_protocols`).
+    - Two mixed the value with its conversion. An assertion of the `SIMD` constructor a
+      value converts through is the conversion's (`ValueUse::conversion_assertions`), and
+      `instance_assertions` keeps those of the node's own call. `operation` is below.
+  - `operation` had three writers:
+    - `and` and `or` recorded their folded left operand over its call
+      (`record_folded_literal`). The type of `c - 3` is already `IntLiteral[0]`, so the
+      emitter reads the constant there (`constant_truth`), and the operand is emitted as
+      any operator over literals is. Folding each where it is built is R2052's.
+    - A module constant was folded three times before its statement typed it, and each fold
+      left records that ended its check. The three are questions now
+      (`fold_module_constant`, `predeclared_constant_type`, `evaluate_module_alias`), the
+      first of the two typings R3604 left.
+    - A member of a parameter value read twice was recorded twice. A second read of one
+      value keeps the first (`record_member_value`).
+  - `record_dtype_parameter_arguments` recorded nothing any reader used, and is gone.
+  - The 7,669 programs leave R3610's 3 facts late, and their verdicts and diagnostics are
+    unchanged. Of 4,572 programs the modules of one changed: the folded left operand of
+    `and` and `or` is a call in it. The output of R3606's 495 generated programs is
+    unchanged, and so is that of 324 that test a value, 27 kinds of value by 12 places a
+    condition stands.
 - The slice sizes of W2 to W5 are estimates from line counts. The first entry
   of each stage corrects the stage's other entries against the tree it finds.
   In W6 to W10 the first entry of each part does.

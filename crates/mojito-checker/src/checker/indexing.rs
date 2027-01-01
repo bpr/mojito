@@ -880,7 +880,7 @@ impl Checker<'_> {
         self.release_synthetic_store_value(&site, &value, &mut setter);
         self.restore_value_adjustments(&shared);
         self.remove_argument_invalidations(&setter.boundary);
-        self.record_at(site).subscript_write_back = Some(Box::new(
+        self.use_at(site).subscript_write_back = Some(Box::new(
             mojito_checked::checked::CheckedSubscriptWriteBack {
                 getter,
                 setter,
@@ -947,7 +947,7 @@ impl Checker<'_> {
         self.record_type(&site, element);
         // The occurrence is the accessor pair, whose getter's contract
         // carries the reference it writes through: the seal reads no value.
-        self.record_at(site).subscript_store =
+        self.use_at(site).subscript_store =
             Some(Box::new(mojito_checked::checked::CheckedSubscriptStore {
                 getter,
                 setter: None,
@@ -1823,16 +1823,11 @@ impl Checker<'_> {
         self.read_attribute(expr.source_span(), value, ty)
     }
 
-    /// Record `value` as the member read at `span`. A read re-inferred
-    /// keeps the conversion its use already applied to the literal.
+    /// Record `value` as the member read at `span`. A read typed again is the
+    /// value it was, with what its consumer already made of it.
     pub(super) fn record_member_value(&self, span: SourceSpan, value: ParamKey) {
-        let converted = self
-            .reads_parameter_value(&span, value)
-            .then(|| self.value_use(&span).implicit_operation.clone())
-            .flatten();
-        self.record_param_read(span.clone(), value);
-        if converted.is_some() {
-            self.use_at(span).implicit_operation = converted;
+        if !self.reads_parameter_value(&span, value) {
+            self.record_param_read(span, value);
         }
     }
 

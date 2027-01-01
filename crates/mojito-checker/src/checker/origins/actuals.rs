@@ -65,14 +65,17 @@ impl Checker<'_> {
             // materializes the value, as over any other owned call result.
             // A store's setter selection names the element place it writes.
             ExprKind::Index { .. }
-                if self.has_fact(&expr.source_span(), |facts| {
-                    facts.subscript_write_back.is_none()
-                        && facts.selected_call.as_deref().is_some_and(|getter| {
+                if self
+                    .value_use(&expr.source_span())
+                    .subscript_write_back
+                    .is_none()
+                    && self.has_fact(&expr.source_span(), |facts| {
+                        facts.selected_call.as_deref().is_some_and(|getter| {
                             getter.reference_result.is_none()
                                 && mojito_symbol::symbol::split_method_symbol(&getter.target)
                                     .is_some_and(|(_, member)| member.starts_with("__getitem__"))
                         })
-                }) =>
+                    }) =>
             {
                 Err(TypeError::Unsupported(
                     "reference binding to a non-place expression".to_string(),

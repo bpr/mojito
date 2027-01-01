@@ -810,7 +810,7 @@ mod tests {
             .chain(expressions)
             .filter_map(|(at, facts)| Some((at, facts.as_deref()?)))
             .chain(emitter.pending.iter())
-            .map(|(at, facts)| (at.clone(), facts.truthiness_condition))
+            .map(|(at, facts)| (at.clone(), facts.indirect_result))
             .collect()
     }
 
@@ -821,27 +821,21 @@ mod tests {
         emitter.enter_statement(&entered);
         emitter
             .record(value(&entered).source_span())
-            .truthiness_condition = true;
-        emitter
-            .record(synthesized.source_span())
-            .truthiness_condition = true;
+            .indirect_result = true;
+        emitter.record(synthesized.source_span()).indirect_result = true;
         let mut before = Emitter::default();
         before.enter_statement(&entered);
-        before
-            .record(value(&entered).source_span())
-            .truthiness_condition = true;
-        before
-            .record(synthesized.source_span())
-            .truthiness_condition = true;
+        before.record(value(&entered).source_span()).indirect_result = true;
+        before.record(synthesized.source_span()).indirect_result = true;
 
         let probe = emitter.open_probe();
         emitter
             .record(value(&entered).source_span())
-            .truthiness_condition = false;
+            .indirect_result = false;
         emitter.enter_statement(&synthesized);
         emitter
             .record(value(&synthesized).source_span())
-            .truthiness_condition = true;
+            .indirect_result = true;
         assert!(emitter.nodes.index.contains_key(&synthesized.source_span()));
         emitter.roll_back(probe);
 
@@ -862,13 +856,13 @@ mod tests {
         let mut emitter = Emitter::default();
         emitter.enter_statement(&entered);
         let outer = emitter.open_probe();
-        emitter.record(at.clone()).truthiness_condition = true;
+        emitter.record(at.clone()).indirect_result = true;
         let inner = emitter.open_probe();
-        emitter.record(at.clone()).truthiness_condition = false;
+        emitter.record(at.clone()).indirect_result = false;
         emitter.remove(&at);
         emitter.roll_back(inner);
         assert_eq!(
-            emitter.get(&at).map(|facts| facts.truthiness_condition),
+            emitter.get(&at).map(|facts| facts.indirect_result),
             Some(true)
         );
         emitter.roll_back(outer);
@@ -879,21 +873,18 @@ mod tests {
     fn a_kept_probe_keeps_its_writes_until_the_one_around_it_rolls_back() {
         let entered = statement();
         let at = value(&entered).source_span();
-        let written = |emitter: &Emitter| {
-            emitter
-                .get(&at)
-                .is_some_and(|facts| facts.truthiness_condition)
-        };
+        let written =
+            |emitter: &Emitter| emitter.get(&at).is_some_and(|facts| facts.indirect_result);
         let mut emitter = Emitter::default();
         let _ = emitter.open_probe();
         emitter.enter_statement(&entered);
-        emitter.record(at.clone()).truthiness_condition = true;
+        emitter.record(at.clone()).indirect_result = true;
         emitter.keep_probed();
         assert!(written(&emitter));
 
         let outer = emitter.open_probe();
         let _ = emitter.open_probe();
-        emitter.record(at.clone()).truthiness_condition = false;
+        emitter.record(at.clone()).indirect_result = false;
         emitter.keep_probed();
         assert!(!written(&emitter));
         emitter.roll_back(outer);
@@ -904,9 +895,7 @@ mod tests {
     fn an_entered_expression_takes_its_pending_record() {
         let construction = truth();
         let mut emitter = Emitter::default();
-        emitter
-            .record(construction.source_span())
-            .truthiness_condition = true;
+        emitter.record(construction.source_span()).indirect_result = true;
         let slot = emitter.enter_expression(&construction);
         assert!(matches!(
             emitter.nodes.index.get(&construction.source_span()),
@@ -917,7 +906,7 @@ mod tests {
             nodes
                 .expression(&construction.source_span())
                 .and_then(|node| node.facts.as_deref())
-                .is_some_and(|facts| facts.truthiness_condition)
+                .is_some_and(|facts| facts.indirect_result)
         );
         assert!(matches!(
             nodes.expressions[0].op,
@@ -932,7 +921,7 @@ mod tests {
         let (entered, evaluated) = (statement(), truth());
         let mut emitter = Emitter::default();
         emitter.enter_statement(&entered);
-        emitter.record(evaluated.source_span()).truthiness_condition = true;
+        emitter.record(evaluated.source_span()).indirect_result = true;
         emitter.into_nodes();
     }
 
@@ -947,7 +936,7 @@ mod tests {
         emitter.close([sealed]);
         emitter
             .record(value(&entered).source_span())
-            .truthiness_condition = true;
+            .indirect_result = true;
     }
 
     #[test]
@@ -962,7 +951,7 @@ mod tests {
         emitter.open_probe();
         emitter
             .record(value(&entered).source_span())
-            .truthiness_condition = true;
+            .indirect_result = true;
         emitter.keep_probed();
     }
 
@@ -976,7 +965,7 @@ mod tests {
         let probe = emitter.open_probe();
         emitter
             .record(value(&entered).source_span())
-            .truthiness_condition = true;
+            .indirect_result = true;
         emitter.roll_back(probe);
         assert!(records(&emitter).is_empty());
     }
@@ -995,26 +984,26 @@ mod tests {
 
     #[test]
     #[cfg(debug_assertions)]
-    #[should_panic(expected = "truthiness_condition changed after its statement's check ended")]
+    #[should_panic(expected = "indirect_result changed after its statement's check ended")]
     fn an_ended_statement_takes_no_new_fact() {
         let entered = statement();
         let mut emitter = ended(&entered);
         emitter
             .record(value(&entered).source_span())
-            .truthiness_condition = true;
+            .indirect_result = true;
         emitter.close([]);
     }
 
     #[test]
     #[cfg(debug_assertions)]
-    #[should_panic(expected = "truthiness_condition changed after its statement's check ended")]
+    #[should_panic(expected = "indirect_result changed after its statement's check ended")]
     fn an_ended_statement_takes_no_new_fact_a_probe_keeps() {
         let entered = statement();
         let mut emitter = ended(&entered);
         emitter.open_probe();
         emitter
             .record(value(&entered).source_span())
-            .truthiness_condition = true;
+            .indirect_result = true;
         emitter.keep_probed();
         emitter.close([]);
     }
@@ -1037,13 +1026,13 @@ mod tests {
         emitter.remove(&at);
         emitter.record(at.clone()).comptime_conditional = true;
         let probe = emitter.open_probe();
-        emitter.record(at.clone()).truthiness_condition = true;
+        emitter.record(at.clone()).indirect_result = true;
         emitter.roll_back(probe);
         emitter.close([]);
         assert!(
             emitter
                 .get(&at)
-                .is_some_and(|facts| facts.comptime_conditional && !facts.truthiness_condition)
+                .is_some_and(|facts| facts.comptime_conditional && !facts.indirect_result)
         );
     }
 
@@ -1090,7 +1079,7 @@ mod tests {
         emitter.remove(&at);
         let record = emitter.record(at.clone());
         record.comptime_conditional = true;
-        record.truthiness_condition = true;
+        record.display_construction = true;
         let probe = emitter.open_probe();
         emitter.record(at).failing_assertion = true;
         emitter.roll_back(probe);
@@ -1308,25 +1297,25 @@ mod tests {
         let (entered, existing, evaluated) = (statement(), truth(), truth());
         let mut emitter = Emitter::default();
         emitter.enter_statement(&entered);
-        emitter.record(existing.source_span()).truthiness_condition = true;
+        emitter.record(existing.source_span()).indirect_result = true;
         let evaluation = emitter.open_evaluation();
         emitter
             .record(value(&entered).source_span())
-            .truthiness_condition = true;
-        emitter.record(existing.source_span()).truthiness_condition = false;
-        emitter.record(evaluated.source_span()).truthiness_condition = true;
+            .indirect_result = true;
+        emitter.record(existing.source_span()).indirect_result = false;
+        emitter.record(evaluated.source_span()).indirect_result = true;
         emitter.close_evaluation(evaluation);
         assert!(emitter.get(&evaluated.source_span()).is_none());
         assert_eq!(
             emitter
                 .get(&existing.source_span())
-                .map(|facts| facts.truthiness_condition),
+                .map(|facts| facts.indirect_result),
             Some(false)
         );
         assert_eq!(
             emitter
                 .get(&value(&entered).source_span())
-                .map(|facts| facts.truthiness_condition),
+                .map(|facts| facts.indirect_result),
             Some(true)
         );
     }
@@ -1358,11 +1347,11 @@ mod tests {
     fn a_probe_around_an_evaluation_rolls_its_erasure_back() {
         let (existing, evaluated) = (truth(), truth());
         let mut emitter = Emitter::default();
-        emitter.record(existing.source_span()).truthiness_condition = true;
+        emitter.record(existing.source_span()).indirect_result = true;
         let before = records(&emitter);
         let probe = emitter.open_probe();
         let evaluation = emitter.open_evaluation();
-        emitter.record(evaluated.source_span()).truthiness_condition = true;
+        emitter.record(evaluated.source_span()).indirect_result = true;
         emitter.close_evaluation(evaluation);
         emitter.discard_unheld(&existing);
         assert!(records(&emitter).is_empty());

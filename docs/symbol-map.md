@@ -602,7 +602,8 @@ annotation site—must be returned as diagnostics, never encoded with `expect`,
   value getter's result used as a mutable place (`record_subscript_write_back`,
   which selects both accessors over the shared index operands,
   `subscript_argument_sources`, and records them as a
-  `mojito_checked::checked::CheckedSubscriptWriteBack`, which the seal makes
+  `mojito_checked::checked::CheckedSubscriptWriteBack`
+  (`ValueUse::subscript_write_back`), which the seal makes
   the subscript op's `CheckedSubscriptLValue::WriteBack`
   (`CheckedOp::subscript_lvalue`), upstream's `SubscriptDLValue` loaded,
   modified, and stored; a `mut` argument reaches it through
@@ -620,7 +621,7 @@ annotation site—must be returned as diagnostics, never encoded with `expect`,
   over in the literal's place; at a compile-time position
   `selected_application` applies that construction as the receiver's
   `__getitem__` argument; a store through `__setitem__` records
-  `NodeFacts::setter_value_keyword`, the subscript op's
+  `NodeFacts::setter_value_keyword` and `ValueUse::subscript_store`, the subscript op's
   `CheckedSubscriptLValue::Set`, where an accessor pair's setter, `pair_setter`, is a
   call of its own, `call_of_its_own`, whose contract `Checker::take_call` takes off
   its record, as an in-place dunder's is), the getter a struct subscript reads through
@@ -1378,7 +1379,7 @@ annotation site—must be returned as diagnostics, never encoded with `expect`,
   reads_by_value, consumes_by_value}`, and a reference result's read,
   innermost, as `ImplicitOp::ReadReference { reference }` from
   `NodeFacts::reference_result` (`Checker::record_reference_result`), but for a
-  subscript a store writes (`NodeFacts::subscript_store`), folded
+  subscript a store writes (`ValueUse::subscript_store`), folded
   onto its call too and read by `Node::{read_reference, reference_result}`;
   `Seal::shape_expression` replaces a `reflect[T].field_ref[idx](s)` call by
   `CheckedOp::FieldRef { base, step }` from `NodeFacts::reflected_field`, and
@@ -2089,8 +2090,9 @@ annotation site—must be returned as diagnostics, never encoded with `expect`,
 - `checker/operators.rs` and `checker/iteration.rs` own operator/SIMD inference
   and iterator-protocol selection respectively. `iteration.rs` accepts only a
   `StopIteration`-raising `__next__` (upstream's `__has_next__` rejection for a
-  nonraising one) and records the protocol at the iterable
-  (`NodeFacts::iteration_protocol`), which the seal makes the loop's own field
+  nonraising one) and records the protocol at the loop
+  (`NodeFacts::iteration_protocols`, a comprehension's one per `for` clause in
+  order), which the seal makes the loop's own field
   (`CheckedStmtOp::For::protocol`, a comprehension clause's
   `CheckedComprehensionClause::For::protocol`), as upstream's `emitForStmt`
   calls what it selected. It records `IterationProtocol::source_retained`,
@@ -3753,8 +3755,7 @@ program to `kgen.generator` ops. `src/emission.rs` is the driver's side of it
   reach the ops only in this record — and `infer_call` binds a construction's
   from its declaration's first parameter); the checker closes a method's own
   value binders, and its member reads on concrete subjects, in its result
-  (`Checker::close_method_values`, through the bound-receiver path too) and
-  types a spelled `DType` argument (`record_dtype_parameter_arguments`);
+  (`Checker::close_method_values`, through the bound-receiver path too);
   `split_method_symbol` splits a lowered method symbol from its receiver at the
   last `.` outside brackets (an instance's baked `SIMD[DType.float32, 2]` keeps
   its `.`; the ops' verifiers and the monomorphizer parse method symbols
@@ -5281,7 +5282,7 @@ program to `kgen.generator` ops. `src/emission.rs` is the driver's side of it
   (`CheckedStmtOp::ComptimeIf::values`, `CheckedMatchCase::condition`,
   `CheckedStmtOp::ComptimeAssert::value`) through `Emitter::comptime_test`,
   which respells a binder no enclosing declaration is by name (recorded in the
-  whole condition's `NodeFacts::comptime_condition`, which the seal installs,
+  whole condition's `ValueUse::comptime_condition`, which the seal installs,
   the value composed leaf by leaf in `Checker::check_ct_bool` with `and`/`or`
   as `POC::Cond` (`boolean::short_circuit`), by
   `Checker::check_comptime_condition`, `checker/comptime_validation.rs`, per

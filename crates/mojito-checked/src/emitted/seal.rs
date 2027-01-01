@@ -33,9 +33,10 @@ use crate::checked::{
     CheckedParameter, CheckedPathRead, CheckedStmt, CheckedStmtId, CheckedStmtOp, CheckedStruct,
     CheckedStructComptime, CheckedTables, CheckedTarget, CheckedTargetKind, CheckedTrait,
     CheckedTraitComptime, CheckedTraitDefault, CheckedTraitMethod, CheckedTupleUnpackElement,
-    DecidedOp, DeclaredLeaf, ImplicitOp, MatchPlan, NodeFacts, NodeMap, Outermost, Signatures,
-    TransferVerdict, expression_node, implicit_node, implicit_ops, lifted_node, map_params,
-    parameter_layout, spelled_construction, statement_node, subscript_attribute,
+    DecidedOp, DeclaredLeaf, ImplicitOp, IterationProtocol, MatchPlan, NodeFacts, NodeMap,
+    Outermost, Signatures, TransferVerdict, expression_node, implicit_node, implicit_ops,
+    lifted_node, map_params, parameter_layout, spelled_construction, statement_node,
+    subscript_attribute,
 };
 use crate::steps::StmtPart;
 use crate::unit::LoweringUnit;
@@ -434,7 +435,7 @@ impl NodeMap for Seal<'_> {
             id,
             op,
             (node.at.span, node.at.source.clone(), syntax),
-            facts,
+            (facts, emitted.value_use(&node.at)),
             bracket_base,
         ));
         let ended = &mut self.tables.expressions[id.0 as usize].effects.invalidations;
@@ -511,7 +512,7 @@ impl<'a> Seal<'a> {
                 selected: None,
             },
             (member.at.span, member.at.source.clone(), syntax),
-            &member.facts,
+            (&member.facts, self.emitted.value_use(&member.at)),
             None,
         ));
         self.wrap(id, &member.at, &member.facts)
@@ -980,23 +981,24 @@ impl<'a> Seal<'a> {
                 clauses,
                 result,
                 selected,
-            } => CheckedOp::Comprehension {
-                result: *result,
-                selected: selected.clone(),
-                kind: *kind,
-                key: *key,
-                value: *value,
-                clauses: clauses
-                    .iter()
-                    .enumerate()
-                    .map(|(index, clause)| {
-                        self.clause(
-                            clause,
-                            node.loop_targets.get(index).and_then(Option::as_ref),
-                        )
-                    })
-                    .collect(),
-            },
+            } => {
+                let mut protocols = facts.iteration_protocols.iter().flatten();
+                CheckedOp::Comprehension {
+                    result: *result,
+                    selected: selected.clone(),
+                    kind: *kind,
+                    key: *key,
+                    value: *value,
+                    clauses: clauses
+                        .iter()
+                        .enumerate()
+                        .map(|(index, clause)| {
+                            let target = node.loop_targets.get(index).and_then(Option::as_ref);
+                            self.clause(clause, target, &mut protocols)
+                        })
+                        .collect(),
+                }
+            }
             op => op.clone(),
         }
     }
@@ -1065,14 +1067,15 @@ impl<'a> Seal<'a> {
         }
     }
 
-    /// A comprehension clause with the iteration protocol the check
-    /// resolved for its iterable. One whose written target `target` the
-    /// check desugared binds the desugar's binder, and holds the desugar's
+    /// A comprehension clause, a `for` with the next of `protocols`, those
+    /// the check resolved for the comprehension's `for` clauses. One whose written
+    /// target `target` the check desugared binds the desugar's binder, and holds the desugar's
     /// statements, spliced as a body's are.
     fn clause(
         &self,
         clause: &CheckedComprehensionClause,
         target: Option<&SourceSpan>,
+        protocols: &mut impl Iterator<Item = &'a IterationProtocol>,
     ) -> CheckedComprehensionClause {
         let CheckedComprehensionClause::For {
             var, binding, iter, ..
@@ -1080,7 +1083,7 @@ impl<'a> Seal<'a> {
         else {
             return clause.clone();
         };
-        let protocol = self.expression_facts(*iter).iteration_protocol.clone();
+        let protocol = protocols.next().cloned().map(Box::new);
         match self.loop_desugar(target) {
             Some((binder, statements)) => CheckedComprehensionClause::For {
                 var: binder.to_string(),
@@ -1131,7 +1134,7 @@ impl<'a> Seal<'a> {
                 place: *place,
                 op: *op,
                 value: *value,
-                inplace: self.constructed_facts(*place).augmented_in_place.clone(),
+                inplace: facts.augmented_in_place.clone(),
             },
             CheckedStmtOp::Comptime {
                 name,
@@ -1210,7 +1213,9 @@ impl<'a> Seal<'a> {
                 orelse,
                 ..
             } => {
-                let protocol = self.expression_facts(*iter).iteration_protocol.clone();
+                let protocol = (facts.iteration_protocols.iter().flatten().next())
+                    .cloned()
+                    .map(Box::new);
                 match self.loop_desugar(node.loop_target.as_ref()) {
                     Some((binder, statements)) => CheckedStmtOp::For {
                         var: binder.to_string(),
@@ -1280,7 +1285,8 @@ impl<'a> Seal<'a> {
     /// test whose condition is the emitted node `slot`: the `i1` attribute
     /// of the op testing it.
     fn comptime_condition(&self, slot: CheckedNodeId) -> Option<TableParam> {
-        self.expression_facts(slot).comptime_condition
+        let node = self.emitted.expressions.get(slot.0 as usize)?;
+        self.emitted.value_use(&node.at).comptime_condition
     }
 
     fn expression_facts(&self, slot: CheckedNodeId) -> &'a NodeFacts {
@@ -1289,14 +1295,6 @@ impl<'a> Seal<'a> {
             .expressions
             .get(slot.0 as usize)
             .map_or(&NodeFacts::EMPTY, |node| held(node.facts.as_deref()))
-    }
-
-    /// The facts of the node `slot` seals as: a spelled sugar's
-    /// construction's ([`spelled_construction`]), any other node's own.
-    fn constructed_facts(&self, slot: CheckedNodeId) -> &'a NodeFacts {
-        let facts = self.expression_facts(slot);
-        spelled_construction(facts)
-            .map_or(facts, |construction| self.constructed_facts(construction))
     }
 
     /// The per-element extraction the check selected for the destructured
@@ -1524,7 +1522,7 @@ impl<'a> Seal<'a> {
             id,
             CheckedOp::None,
             (Span::default(), None, SyntaxId(0)),
-            &NodeFacts::EMPTY,
+            (&NodeFacts::EMPTY, &super::ValueUse::EMPTY),
             None,
         ));
         id
@@ -2213,6 +2211,7 @@ mod tests {
                     target: AstType::int(ctx),
                 })),
                 materialized_temporary: Some(temporary),
+                truthiness_condition: true,
                 ..ValueUse::default()
             },
         );
@@ -2220,7 +2219,6 @@ mod tests {
             literal.source_span(),
             NodeFacts {
                 ty: Some(AstType(int_literal(ctx, &5_i64.into()))),
-                truthiness_condition: true,
                 ..NodeFacts::default()
             },
         )]);
@@ -2324,33 +2322,36 @@ mod tests {
         emitted.stmt(&statement, CheckedStmtOp::Expr(slot));
         let getter = contract_ending(ctx, vec![ended(2)]);
         let setter = contract_ending(ctx, Vec::new());
-        let of = |facts: NodeFacts| {
-            let facts = NodeFacts {
+        let facts = HashMap::from([(
+            place.source_span(),
+            NodeFacts {
                 interior_invalidations: Some(vec![ended(1), ended(2)]),
-                ..facts
-            };
-            let facts = HashMap::from([(place.source_span(), facts)]);
+                ..NodeFacts::default()
+            },
+        )]);
+        let mut of = |made: ValueUse| {
+            emitted.used(&place, made);
             let sealed = sealed(ctx, &emitted.0, std::slice::from_ref(&statement), &facts);
             let sealed = sealed.expect("every node was emitted");
             sealed.expressions[0].effects.invalidations.clone()
         };
-        let stored = |setter| NodeFacts {
+        let stored = |setter| ValueUse {
             subscript_store: Some(Box::new(CheckedSubscriptStore {
                 getter: getter.clone(),
                 setter,
                 operand_ty: AstType::int(ctx),
                 result_ty: AstType::int(ctx),
             })),
-            ..NodeFacts::default()
+            ..ValueUse::default()
         };
-        let written_back = NodeFacts {
+        let written_back = ValueUse {
             subscript_write_back: Some(Box::new(CheckedSubscriptWriteBack {
                 getter: getter.clone(),
                 setter: setter.clone(),
                 value_keyword: "value".to_string(),
                 element: AstType::int(ctx),
             })),
-            ..NodeFacts::default()
+            ..ValueUse::default()
         };
         assert_eq!(of(written_back), [ended(1)]);
         assert_eq!(of(stored(Some(setter.clone()))), [ended(1)]);

@@ -1544,7 +1544,7 @@ op cannot be built until the statement is done. Upstream's value is final, and
 its consumer converts it.
 
 - The rule is that a node whose check has ended takes no fact. A debug build stops
-  on a late write since R3604 (2027-01-01), but for the 12 facts of `WRITTEN_LATE`
+  on a late write since R3604 (2027-01-01), but for the 3 facts of `WRITTEN_LATE`
   (`checker/emit/checks.rs`).
 - Each entry owns a row of that table and deletes it. The pivot plan lists every
   fact with its count and its writer, under what R3604 (W9.9) found. `check
@@ -1552,31 +1552,11 @@ its consumer converts it.
 - What a consumer makes of a value is held beside its node, as a `ValueUse`
   (`mojito-checked/src/emitted.rs`), since R3604: its conversion, a copy, a borrow,
   and a temporary's slot since R3605 (2027-01-01), the interiors a write to the
-  place ends since R3606 (2027-01-01), and how a call takes it since R3607
-  (2027-01-01), a consumed receiver's copy since R3608 (2027-01-01). A use is erased where its value's record is, and is final when its
-  consumer's statement ends.
-
-- [ ] **R3609 An operator, a subscript, or a condition is completed after its
-  check**
-
-  Slice W9.14 of `docs/pliron-backend-pivot-plan.md`.
-  - Facts: `operation`, `truthiness_call`, `truthiness_condition`,
-    `subscript_write_back`, `subscript_store`, `augmented_in_place`,
-    `comptime_condition`, `instance_assertions`, and `iteration_protocol`, which is
-    the loop's and is recorded on its iterable.
-  - `operation` is late at 8 places in 6 programs since R3606, and nowhere in
-    `std`. One writer is `record_folded_literal`, which `and` and `or` call on their
-    left operand (`assets/ok/constant_condition_kills_arm.mojo`). The others are not
-    traced.
-  - An in-place dunder and an accessor pair's setter are calls of their own since
-    R3607 (`call_of_its_own`), as a truthiness test's `__bool__` is. What is late is
-    the plan that holds their contracts, which the statement writes to the place.
-  - The seal reads no value (`implicit_ops`) and leaves out what the getter ends
-    (`own_invalidations`) where `subscript_store` or `subscript_write_back` is
-    recorded, so moving those two moves the tests with them.
-  - Done when none of them is written late.
-  - Depends on R3608 (W9.13).
-  - Model: Opus, Not Planned.
+  place ends since R3606 (2027-01-01), how a call takes it since R3607
+  (2027-01-01), a consumed receiver's copy since R3608 (2027-01-01), and a store
+  through its subscript and a condition's test of it since R3609 (2027-01-01). A use
+  is erased where its value's record is, and is final when its consumer's statement
+  ends.
 
 - [ ] **R3610 A construction or a display is completed by the type it is
   consumed at**
@@ -4350,6 +4330,14 @@ Within the track, an entry Mojito runs to a wrong result, or accepts where the p
   - Probe: `o[0][0] += 3`, both levels a value getter and a setter, prints
     `get`, `get`, `inner set`, `set` at the pin, while Mojito prints one
     `get`.
+  - The same reload is missing where no store follows. `w[1] or w[2]` calls the
+    getter to test its left operand and again for the value at the pin. Mojito
+    calls it once and moves the tested value. `w[3] if b else w[4]` loads the
+    arm straight into the result at the pin, where Mojito moves it. A type with
+    no setter does as Mojito does at both.
+  - Probe: `var x = w[1] or w[2]`, `w` with a value getter and a setter over an
+    `F` whose getter and destructor print, prints `get 1`, `del 1`, `get 1` at
+    the pin, while Mojito prints `get 1`.
   - The same reload is missing from a plain nested write-back, `s[0, 1][2].x
     = 7` or `s[0, 1][2].bump(7)`: the pin calls the outer getter once to
     load the inner element and again before the inner setter stores.
@@ -14701,6 +14689,13 @@ deliberately not on this list; they are in [`docs/non-goals.md`](non-goals.md).
     constant over that constant, the one same-value pair R2827 left, as a
     module constant's lifted function names it at every read. Folded on
     demand, the constant is closed and denotes `True`.
+  - Probe: `c - 3 and f.n` of a `comptime c = 3` in
+    `assets/ok/constant_condition_kills_arm.mojo` emits `c - 3` as a call of
+    `IntLiteral.__sub__`, as every operator over literals is, though its type is
+    `IntLiteral[0]`, which the emitter reads for the condition
+    (`constant_truth`, `mojito-emit/src/operators.rs`). Recording the folded
+    literal in the operator's own check instead hands `SIMD.__le__` an
+    `IntLiteral` while the stdlib packages.
   - Found while landing R1994 (2026-11-08).
   - Depends on R2695 (the callee is the resolved overload), R2747, and
     R2759 (a builtin fold's reads register at first demand, which folding

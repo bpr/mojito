@@ -6597,7 +6597,7 @@ pub(crate) fn expression_node(
     id: CheckedNodeId,
     op: CheckedOp,
     at: (Span, Option<String>, SyntaxId),
-    facts: &NodeFacts,
+    (facts, made): (&NodeFacts, &ValueUse),
     bracket_base: Option<&str>,
 ) -> CheckedExpr {
     let (span, source, syntax_id) = at;
@@ -6613,7 +6613,7 @@ pub(crate) fn expression_node(
     let op = op
         .with_result(result)
         .with_callee(node_callee(facts))
-        .with_subscript_lvalue(node_subscript_lvalue(facts))
+        .with_subscript_lvalue(node_subscript_lvalue(facts, made))
         .with_projected_interior(facts.interior_reference);
     CheckedExpr {
         id,
@@ -6626,18 +6626,19 @@ pub(crate) fn expression_node(
         place_ty: facts.place_ty,
         binding: facts.binding,
         effects: EffectFacts {
-            invalidations: own_invalidations(facts),
+            invalidations: own_invalidations(facts, made),
             ..facts.effects.clone().unwrap_or_default()
         },
         comprehension_bindings: facts.comprehension_bindings.clone().unwrap_or_default(),
     }
 }
 
-/// What evaluating the node with the check's `facts` ends. An accessor pair's
-/// getter carries the effects of its own call in its contract, which the pair's
-/// place is loaded by, so they are left out here.
-fn own_invalidations(facts: &NodeFacts) -> Vec<InteriorInvalidation> {
-    let getter = match (&facts.subscript_write_back, &facts.subscript_store) {
+/// What evaluating the node with the check's `facts` ends. Where its consumer
+/// writes it through an accessor pair (`made`), the getter carries the effects of
+/// its own call in its contract, which the pair's place is loaded by, so they are
+/// left out here.
+fn own_invalidations(facts: &NodeFacts, made: &ValueUse) -> Vec<InteriorInvalidation> {
+    let getter = match (&made.subscript_write_back, &made.subscript_store) {
         (Some(pair), _) => Some(&pair.getter),
         (None, Some(pair)) => pair.setter.as_ref().map(|_| &pair.getter),
         (None, None) => None,
@@ -6702,21 +6703,19 @@ pub(crate) fn implicit_ops(
             operand: assertion.operand,
             dest: assertion.dest,
         });
-    let truthy = facts
+    let truthy = made
         .truthiness_condition
-        .then(|| ImplicitOp::Truthy(facts.truthiness_call.clone()));
+        .then(|| ImplicitOp::Truthy(made.truthiness_call.clone()));
     let load = made.loaded.then_some(ImplicitOp::LoadNoCopy);
     let copy = made.copied.then_some(ImplicitOp::Copy);
     let borrow = made.borrowed.map(|mutable| ImplicitOp::Borrow { mutable });
     let read = facts
         .reference_result
         .clone()
-        .filter(|_| facts.subscript_store.is_none())
+        .filter(|_| made.subscript_store.is_none())
         .map(|reference| ImplicitOp::ReadReference { reference });
-    let assertions = facts
-        .instance_assertions
-        .iter()
-        .flatten()
+    let assertions = (facts.instance_assertions.iter().flatten())
+        .chain(made.conversion_assertions.iter().flatten())
         .map(|(value, message)| ImplicitOp::ParamAssert {
             value: *value,
             message: message.clone(),
@@ -6734,23 +6733,22 @@ pub(crate) fn implicit_ops(
             method: method.clone(),
         }))
         .chain(rebind)
-        .chain(argument_ops(facts, made))
+        .chain(argument_ops(made))
         .chain(truthy)
         .collect()
 }
 
-/// How the call the check's `facts` at a node record it an argument of
-/// passes its value, in the value category upstream's call emission emits
-/// it as: a `mut` or `ref` argument kept at its place
+/// How the consumer of a value (`made`) passes it to a call, in the value
+/// category upstream's call emission emits it as: a `mut` or `ref` argument kept at its place
 /// ([`ImplicitOp::Retain`]), a `read` one by value or by address
 /// ([`ImplicitOp::Read`]), and a `deinit` receiver consumed
 /// ([`ImplicitOp::Consume`]).
-fn argument_ops(facts: &NodeFacts, made: &ValueUse) -> impl Iterator<Item = ImplicitOp> + use<> {
+fn argument_ops(made: &ValueUse) -> impl Iterator<Item = ImplicitOp> + use<> {
     let retain = made.call_place_use.then_some(ImplicitOp::Retain);
     let read = (made.borrowed_read_call_place
         || made.read_temporary_argument
         || made.read_place_receiver
-        || facts.truthiness_condition
+        || made.truthiness_condition
         || made.register_passable_read)
         .then_some(ImplicitOp::Read {
             in_place: made.borrowed_read_call_place,
@@ -7155,17 +7153,19 @@ fn node_callee(facts: &NodeFacts) -> Option<Box<CheckedCallee>> {
     (!callee.is_empty()).then(|| Box::new(callee))
 }
 
-/// The accessor pair the check's `facts` at a subscript record it applies
-/// as a place, as the op's own attribute ([`CheckedSubscriptLValue`]).
-fn node_subscript_lvalue(facts: &NodeFacts) -> Option<Box<CheckedSubscriptLValue>> {
-    facts
-        .subscript_store
+/// The accessor pair the consumer of a subscript writes its place through
+/// (`made`), or the setter the check's `facts` at a store's own subscript
+/// selected, as the op's own attribute ([`CheckedSubscriptLValue`]).
+fn node_subscript_lvalue(
+    facts: &NodeFacts,
+    made: &ValueUse,
+) -> Option<Box<CheckedSubscriptLValue>> {
+    made.subscript_store
         .as_deref()
         .cloned()
         .map(CheckedSubscriptLValue::Store)
         .or_else(|| {
-            facts
-                .subscript_write_back
+            made.subscript_write_back
                 .as_deref()
                 .cloned()
                 .map(CheckedSubscriptLValue::WriteBack)
@@ -7278,18 +7278,16 @@ occurrence_record! {
         callable_defaults: Box<FunctionReference>,
         /// See [`CheckedSubscriptLValue::Set`].
         setter_value_keyword: String,
-        /// See [`CheckedStmtOp::For`]'s `protocol`.
-        iteration_protocol: Box<IterationProtocol>,
+        /// The protocol each loop of the node steps its iterable by: a `for`
+        /// statement's one ([`CheckedStmtOp::For`]'s `protocol`), or each `for`
+        /// clause's of a comprehension, in order.
+        iteration_protocols: Vec<IterationProtocol>,
         /// The protocol a `comptime for` steps the construction spelled
         /// for its iterable by (`seq.__iter__()`), recorded on the iterable
         /// as written ([`CheckedStmtOp::ComptimeFor`]'s `iteration`).
         comptime_iteration: Box<ComptimeIteration>,
-        /// See [`CheckedSubscriptLValue::WriteBack`].
-        subscript_write_back: Box<CheckedSubscriptWriteBack>,
-        /// See [`CheckedSubscriptLValue::Store`].
-        subscript_store: Box<CheckedSubscriptStore>,
-        /// The in-place dunder an augmented store's place takes
-        /// ([`CheckedStmtOp::AugAssign`]'s `inplace`).
+        /// The in-place dunder an augmented assignment's place takes, recorded
+        /// on its statement ([`CheckedStmtOp::AugAssign`]'s `inplace`).
         augmented_in_place: Box<CheckedCallContract>,
         /// The sequence a local display binding denotes, recorded on its
         /// statement ([`CheckedStmtOp::Comptime`]'s `display`).
@@ -7348,16 +7346,11 @@ occurrence_record! {
         borrowed_arguments: Vec<(CheckedCallArgumentSource, bool)>,
         /// See [`CheckedCallee::view_result`].
         view_result: Vec<String>,
-        /// The `Bool` parameter value of a compile-time test's condition,
-        /// which the seal installs as its op's attribute
-        /// ([`CheckedStmtOp::ComptimeIf`]'s `values`,
-        /// [`CheckedStmtOp::ComptimeAssert`]'s `value`,
-        /// [`CheckedMatchCase::condition_value`], [`CheckedOp::IfExpr`]'s
-        /// `comptime`), beside the condition's own operation record.
-        comptime_condition: TableParam,
         /// The `comptime assert`s of the builtins the occurrence applies, in
         /// application order, each its `Bool` parameter value and message
-        /// ([`ImplicitOp::ParamAssert`]).
+        /// ([`ImplicitOp::ParamAssert`]). Those of a conversion of its value are
+        /// its consumer's
+        /// ([`ValueUse::conversion_assertions`](crate::emitted::ValueUse::conversion_assertions)).
         instance_assertions: Vec<(TableParam, String)>,
         /// What the binder of a call or type application bound each bracket
         /// argument to, keyed by declaration: an attribute for a
@@ -7382,9 +7375,6 @@ occurrence_record! {
         declared_result: AstType,
         /// How a `^` takes its source ([`CheckedOp::Transfer`]).
         transfer_verdict: TransferVerdict,
-        /// The `__bool__` call a truthiness test of this operand makes
-        /// ([`ImplicitOp::Truthy`]).
-        truthiness_call: Box<CheckedTruthinessCall>,
     }
     flags {
         /// See [`CheckedCallee::receiver_value_result`].
@@ -7392,7 +7382,6 @@ occurrence_record! {
         /// The construction a display sugar was spelled as
         /// ([`CheckedCallee::display`]).
         display_construction,
-        truthiness_condition,
         /// A conditional expression's or `and`/`or`'s result proven
         /// register-passable ([`ResultConvention::Direct`]).
         register_passable_result,

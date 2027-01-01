@@ -3664,8 +3664,10 @@ its occurrence (`mojito_checked::emitted::ValueUse`): its conversion, index
 normalization, or `rebind`, the slot a borrow holds it in, a borrow, a copy, or a load
 with no copy, an explicit destructor's taking it, the interiors its write to the value's
 place ends, how a call takes it (kept at its place, read, or consumed, and by value or by
-address), and the parameter value it is read as, or the contract a compile-time
-application applies it by.
+address), the store or write-back through its subscript, a condition's test of it, and
+the parameter value it is read as, or the contract a compile-time application applies it
+by. What a statement selects for itself, a loop's iteration protocol or an augmented
+assignment's in-place dunder, is recorded on the statement.
 The seal wraps the node in each (`implicit_ops`), as upstream's
 `emitImplicitConversionToType`, `emitBValue`, and `emitCopyOfValue` return a new value
 over the one they take, and puts what a write ends after what the value's own evaluation

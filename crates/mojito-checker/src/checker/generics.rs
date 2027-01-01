@@ -13,7 +13,7 @@ use mojito_dialect::display::PrinterContext;
 use mojito_dialect::kgen::argument::argument_key;
 use mojito_dialect::kgen::constraint::condition_and_message;
 use mojito_dialect::kgen::param::boolean::{construction_spelling, read_binder, truth};
-use mojito_dialect::kgen::param::domain::{BoolDomain, bool_domain, dtype_value, holds_value};
+use mojito_dialect::kgen::param::domain::{BoolDomain, bool_domain, holds_value};
 use mojito_dialect::kgen::param::list::type_list;
 use mojito_dialect::kgen::param::type_value::{as_type, open_type};
 use mojito_dialect::kgen::param::{PayloadBinder, order};
@@ -1669,39 +1669,6 @@ impl Checker<'_> {
             return ty;
         }
         self.resolve_call_dependent_ty(ty, values).unwrap_or(ty)
-    }
-
-    /// Type the `DType` arguments a method call's brackets spell
-    /// (`lanes.double[DType.int32](3)`): a call its template serves passes
-    /// each as a register of that type.
-    pub(super) fn record_dtype_parameter_arguments(
-        &self,
-        param_args: &[mojito_ast::ast::ParamArg],
-        arguments: &[PayloadTyArg],
-    ) {
-        if !arguments
-            .iter()
-            .filter_map(|argument| argument.as_constant(self.ctx))
-            .any(|value| dtype_value(self.ctx, value).is_some())
-        {
-            return;
-        }
-        for argument in param_args {
-            let expression = match argument {
-                mojito_ast::ast::ParamArg::Value(expression) => expression,
-                mojito_ast::ast::ParamArg::Named { value, .. } => match value.as_ref() {
-                    mojito_ast::ast::ParamArg::Value(expression) => expression,
-                    mojito_ast::ast::ParamArg::Named { .. } => continue,
-                },
-            };
-            if (self.fold_ct_expr(expression))
-                .is_ok_and(|value| dtype_value(self.ctx, value).is_some())
-            {
-                // Its value was solved already; inference only records how
-                // it lowers.
-                let _ = self.infer(expression);
-            }
-        }
     }
 
     pub(super) fn method_constraints_apply(

@@ -6992,12 +6992,13 @@ fn augmented_subscript_retains_distinct_getter_and_setter_contracts() {
     );
     assert!(pair.operand_ty.is_int(ctx));
     assert!(pair.result_ty.is_int(ctx));
+    // The place's own call is the getter's. The setter is a call of its own.
     assert!(
         expression
             .op
             .callee()
             .and_then(|callee| callee.contract.as_ref())
-            .is_some_and(|contract| contract.target.starts_with("Counter.__setitem__"))
+            .is_some_and(|contract| contract.target.starts_with("Counter.__getitem__"))
     );
 }
 

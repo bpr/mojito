@@ -2940,7 +2940,7 @@ impl<'c> Checker<'c> {
         if from.is_bool(self.ctx)
             && let Some(SimdType { width, .. }) = to.simd(self.ctx)
         {
-            self.record_instance_assertion(
+            self.record_conversion_assertion(
                 &expression.source_span(),
                 &width,
                 BOOL_MASK_CONVERSION_MESSAGE,
@@ -3063,11 +3063,7 @@ impl<'c> Checker<'c> {
     pub(crate) fn settle_use(&self, span: &SourceSpan) {
         let passing = {
             let emitter = self.emitter.borrow();
-            self.judge_use(
-                (emitter.get(span)).unwrap_or(&mojito_checked::checked::NodeFacts::EMPTY),
-                emitter.nodes().value_use(span),
-                emitter.type_at(span),
-            )
+            self.judge_use(emitter.nodes().value_use(span), emitter.type_at(span))
         };
         // Only a change is a write: most values settled have no use.
         let settled = {
@@ -3114,8 +3110,8 @@ impl<'c> Checker<'c> {
             })
     }
 
-    /// How the value of type `ty` whose check recorded `facts`, and of which its
-    /// consumer makes `made`, is converted and passed.
+    /// How the value of type `ty`, of which its consumer makes `made`, is converted
+    /// and passed.
     ///
     /// - An implicit conversion's result is returned through memory where its type
     ///   is memory-only or its constructor raises.
@@ -3123,12 +3119,7 @@ impl<'c> Checker<'c> {
     ///   memory-only is passed by value
     ///   ([`mojito_checked::checked::ImplicitOp::Read`]), and so is a `deinit`
     ///   receiver ([`mojito_checked::checked::ImplicitOp::Consume`]).
-    fn judge_use(
-        &self,
-        facts: &mojito_checked::checked::NodeFacts,
-        made: &mojito_checked::emitted::ValueUse,
-        ty: Option<AstType>,
-    ) -> Passing {
+    fn judge_use(&self, made: &mojito_checked::emitted::ValueUse, ty: Option<AstType>) -> Passing {
         let conversion = made.implicit_conversion.as_deref();
         let converted = conversion.map(|conversion| {
             self.constructed_by(conversion.constructor.as_str())
@@ -3139,7 +3130,7 @@ impl<'c> Checker<'c> {
         let read = (made.borrowed_read_call_place
             || made.read_temporary_argument
             || made.read_place_receiver
-            || facts.truthiness_condition)
+            || made.truthiness_condition)
             && !made.pack_borrowed_temporary;
         Passing {
             converted_indirectly: converted.is_some_and(|ty| self.memory_only(ty))
@@ -3245,8 +3236,9 @@ impl<'c> Checker<'c> {
     /// accessor returns by reference, is borrowed in place and a temporary
     /// is read in its call-result slot, so nothing is copied.
     fn record_truthiness(&self, operand: &Expr, ty: AstType) -> Result<(), TypeError> {
-        self.record_at(operand.source_span()).truthiness_condition = true;
-        self.settle_use(&operand.source_span());
+        self.take_as(&operand.source_span(), |made| {
+            made.truthiness_condition = true;
+        });
         if casts_to_scalar(self.ctx, ty.0) {
             return Ok(());
         }
@@ -3284,7 +3276,7 @@ impl<'c> Checker<'c> {
             self.borrow_parameter_place_argument(operand, ty);
             self.record_read_temporary_argument(operand);
         }
-        self.record_at(operand.source_span()).truthiness_call =
+        self.use_at(operand.source_span()).truthiness_call =
             Some(Box::new(mojito_checked::checked::CheckedTruthinessCall {
                 call,
                 instantiated_args: facts.method_instantiation.unwrap_or_default(),
