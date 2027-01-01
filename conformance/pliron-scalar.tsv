@@ -93,6 +93,7 @@ assets/ok/assign_plain_view_temporary_over_source.mojo	-	ineligible	no-scalar-en
 assets/ok/assign_register_passable_element_over_list.mojo	-	ineligible	no-scalar-entry-shape
 assets/ok/assign_subscript_call_over_viewed_element.mojo	-	ineligible	no-scalar-entry-shape
 assets/ok/assigned_call_over_argument_drop_order.mojo	-	ineligible	no-scalar-entry-shape
+assets/ok/assignment_to_statement_binding.mojo	-	ineligible	no-scalar-entry-shape
 assets/ok/associated_trait_self_element.mojo	-	ineligible	no-scalar-entry-shape
 assets/ok/associated_type_return.mojo	-	ineligible	no-scalar-entry-shape
 assets/ok/associated_value_self_read.mojo	-	ineligible	no-scalar-entry-shape
@@ -746,6 +747,7 @@ assets/ok/is_run_in_comptime_interpreter.mojo	-	ineligible	no-scalar-entry-shape
 assets/ok/iterates_returned_reference.mojo	-	ineligible	no-scalar-entry-shape
 assets/ok/iterator_bounds.mojo	-	ineligible	no-scalar-entry-shape
 assets/ok/joint_map.mojo	-	ineligible	no-scalar-entry-shape
+assets/ok/kept_temporary_drop_order.mojo	-	ineligible	no-scalar-entry-shape
 assets/ok/keyed_def_builds_loan_carrying_instance.mojo	-	ineligible	no-scalar-entry-shape
 assets/ok/keyword_call.mojo	-	ineligible	no-scalar-entry-shape
 assets/ok/keyword_only.mojo	-	ineligible	no-scalar-entry-shape

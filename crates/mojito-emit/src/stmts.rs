@@ -10,9 +10,10 @@
 //! A statement's ops take the location of the expression it evaluates, else its
 //! own, and a `return`'s and a `raise`'s the location of the construct it
 //! leaves. A region op's regions are built in source order, which numbers their
-//! values, and placed by the op's region order; what the argument fill makes in
-//! them is numbered in the finished body's order instead
-//! ([`Emitter::begin_fill`]). The argument anchors a statement's calls make are kept alive at its
+//! values and slots, and placed by the op's region order. A statement makes the
+//! slots it declares as it is built: a `var`'s, a `ref`'s, and a destructured
+//! leaf's before its initializer, as upstream's `emitVarDecl` does, and a
+//! discard's after the value it holds. The argument anchors a statement's calls make are kept alive at its
 //! end, before its store, after its condition, and after a terminator's
 //! operand.
 
@@ -54,7 +55,6 @@ use mojito_dialect::type_facts::owns_droppable_storage;
 use mojito_dialect::types::isa;
 use mojito_dialect::variadic_list::element_lit_ref_type;
 
-use crate::body_slots::{DISCARD_SLOT, StmtSlots};
 use crate::emitter::{EmitError, Emitter};
 use crate::expr_tree::ExprTree;
 use crate::exprs::Uses;
@@ -62,16 +62,16 @@ use crate::origin_loans::{interior_path, reference_binding_loans};
 use crate::stores::element_store;
 use crate::walruses::Stored;
 
-impl Emitter<'_> {
-    /// The ops of the body: its statements, then the exit its end is, which
+impl<'a> Emitter<'a> {
+    /// The ops of the body: its `statements`, then the exit its end is, which
     /// returns `returned`, the value of a function lifted for one expression.
     pub fn body(
         &mut self,
         ctx: &mut Context,
+        statements: &[CheckedStmtId],
         returned: Option<CheckedNodeId>,
     ) -> Result<(), EmitError> {
-        let body_slots = self.body_slots;
-        self.suite(ctx, &body_slots.body)?;
+        self.suite(ctx, statements)?;
         if self.block_ended(ctx) {
             return Ok(());
         }
@@ -86,11 +86,13 @@ impl Emitter<'_> {
 
     /// The ops of checked statement `id`, one of a suite.
     pub fn statement(&mut self, ctx: &mut Context, id: CheckedStmtId) -> Result<(), EmitError> {
-        let body_slots = self.body_slots;
-        match body_slots.statements.get(&id) {
-            Some(held) => self.held_statement(ctx, held),
-            None => self.refuse("stmt.unlowered"),
-        }
+        let Some(node) = self.tables.statement(id) else {
+            return self.refuse("stmt.unchecked");
+        };
+        let enclosing = self.statement.replace(node.location());
+        let built = self.statement_op(ctx, node);
+        self.statement = enclosing;
+        built
     }
 
     /// The `lit.ownership.use` of each argument anchor pending, in the order
@@ -219,7 +221,7 @@ impl Emitter<'_> {
         let ty = match self.slot_tys.get(&slot) {
             Some(ty) => Some(*ty),
             None => self.value_tys.get(&value).copied().inspect(|ty| {
-                self.slot_tys.insert(slot, *ty);
+                self.type_slot(ctx, slot, *ty);
             }),
         };
         if let Some(span) = self.value_spans.get(&value).cloned() {
@@ -415,24 +417,8 @@ impl Emitter<'_> {
         Ok(op.deref(ctx).get_result(0))
     }
 
-    /// The ops of the statement whose slots are `held`, from its checked node.
-    pub fn held_statement(&mut self, ctx: &mut Context, held: &StmtSlots) -> Result<(), EmitError> {
-        let Some(node) = self.tables.statement(held.node) else {
-            return self.refuse("stmt.unchecked");
-        };
-        let enclosing = self.statement.replace(node.location());
-        let built = self.statement_op(ctx, node, held);
-        self.statement = enclosing;
-        built
-    }
-
-    /// The ops of checked statement `node`, whose slots are `held`.
-    fn statement_op(
-        &mut self,
-        ctx: &mut Context,
-        node: &CheckedStmt,
-        held: &StmtSlots,
-    ) -> Result<(), EmitError> {
+    /// The ops of checked statement `node`.
+    fn statement_op(&mut self, ctx: &mut Context, node: &CheckedStmt) -> Result<(), EmitError> {
         match &node.op {
             CheckedStmtOp::Return(value) => self.return_statement(ctx, *value),
             CheckedStmtOp::Raise { value, raised } => self.raise_statement(ctx, *value, *raised),
@@ -443,28 +429,22 @@ impl Emitter<'_> {
             | CheckedStmtOp::Guard { .. }
             | CheckedStmtOp::Break
             | CheckedStmtOp::Continue => self.located(ctx, Some(node.location()), |this, ctx| {
-                this.control_flow(ctx, node, held)
+                this.control_flow(ctx, node)
             }),
             CheckedStmtOp::Try { .. } => self.located(ctx, Some(node.location()), |this, ctx| {
-                this.try_statement(ctx, node, &held.slots)
+                this.try_statement(ctx, node)
             }),
-            CheckedStmtOp::Match { .. } => self.match_statement(ctx, node, held),
+            CheckedStmtOp::Match { .. } => self.match_statement(ctx, node),
             CheckedStmtOp::ComptimeIf { .. }
             | CheckedStmtOp::ComptimeFor { .. }
             | CheckedStmtOp::ComptimeMatch { .. }
             | CheckedStmtOp::ComptimeAssert { .. } => self.comptime_statement(ctx, node),
-            _ => self.straight_line(ctx, node, &held.slots),
+            _ => self.straight_line(ctx, node),
         }
     }
 
-    /// The ops of straight-line statement `node`, which declares or writes
-    /// `slots`, at the location of the expression it evaluates, or else its own.
-    fn straight_line(
-        &mut self,
-        ctx: &mut Context,
-        node: &CheckedStmt,
-        slots: &[VarId],
-    ) -> Result<(), EmitError> {
+    /// The ops of straight-line statement `node`, at the location of the expression it evaluates, or else its own.
+    fn straight_line(&mut self, ctx: &mut Context, node: &CheckedStmt) -> Result<(), EmitError> {
         let evaluated = match &node.op {
             CheckedStmtOp::VarDecl { value, .. } => self
                 .tables
@@ -478,7 +458,7 @@ impl Emitter<'_> {
             .and_then(|value| self.tables.expression(self.tables.held(value)))
             .map_or_else(|| node.location(), CheckedExpr::location);
         self.located(ctx, Some(location), |this, ctx| {
-            this.simple_statement(ctx, node, slots)
+            this.simple_statement(ctx, node)
         })?;
         if self.tables.never_returns(ctx, node.id) {
             let unreachable = terminator_op::<UnreachableOp>(ctx);
@@ -491,40 +471,35 @@ impl Emitter<'_> {
     /// its written-back subscripts are stored and its argument anchors flushed
     /// at its end. One inside a comprehension leaves those of the statement
     /// evaluating it pending.
-    pub fn located(
+    pub fn located<T>(
         &mut self,
         ctx: &mut Context,
         location: Option<SourceSpan>,
-        build: impl FnOnce(&mut Self, &mut Context) -> Result<(), EmitError>,
-    ) -> Result<(), EmitError> {
+        build: impl FnOnce(&mut Self, &mut Context) -> Result<T, EmitError>,
+    ) -> Result<T, EmitError> {
         let anchors = std::mem::take(&mut self.pending_anchors);
         let walruses = std::mem::take(&mut self.walrus_destinations);
         let built = self.at(location, |this| {
-            this.with_write_backs(ctx, build)?;
-            this.flush_anchors(ctx)
+            let built = this.with_write_backs(ctx, build)?;
+            this.flush_anchors(ctx)?;
+            Ok(built)
         });
         self.pending_anchors = anchors;
         self.walrus_destinations = walruses;
         built
     }
 
-    /// The ops of checked statement `node`, which declares or writes `slots`.
-    fn simple_statement(
-        &mut self,
-        ctx: &mut Context,
-        node: &CheckedStmt,
-        slots: &[VarId],
-    ) -> Result<(), EmitError> {
+    /// The ops of straight-line statement `node`, which makes the slots it
+    /// declares.
+    fn simple_statement(&mut self, ctx: &mut Context, node: &CheckedStmt) -> Result<(), EmitError> {
         let tables = self.tables;
         let expression = |id| ExprTree::of(tables, id);
-        match (&node.op, slots) {
-            (
-                CheckedStmtOp::Pass
-                | CheckedStmtOp::Import { .. }
-                | CheckedStmtOp::FromImport { .. },
-                _,
-            ) => Ok(()),
-            (CheckedStmtOp::VarDecl { value, .. }, &[dest]) => {
+        match &node.op {
+            CheckedStmtOp::Pass
+            | CheckedStmtOp::Import { .. }
+            | CheckedStmtOp::FromImport { .. } => Ok(()),
+            CheckedStmtOp::VarDecl { name, value, .. } => {
+                let dest = self.declare_local(ctx, name)?;
                 let Some(held) = self.tables.expression(*value) else {
                     return self.refuse("expr.unchecked");
                 };
@@ -535,79 +510,83 @@ impl Emitter<'_> {
                 let value = expression(*value);
                 self.bind(ctx, (dest, &value), (binding_ty, node.binding), &[])
             }
-            (
-                CheckedStmtOp::Assign {
-                    value,
-                    invalidations,
-                    ..
-                },
-                &[dest],
-            ) => {
-                let value = expression(*value);
-                self.bind(ctx, (dest, &value), (None, node.binding), invalidations)
-            }
-            (CheckedStmtOp::Assign { value, .. }, []) => {
+            CheckedStmtOp::Assign { name, value, .. } if name == "_" => {
                 let discarded = expression(*value);
                 match self.tables.discard(ctx, *value) {
                     Discard::Nothing => Ok(()),
                     Discard::Place => self.discard(ctx, &discarded),
                     Discard::Evaluated => self.eval(ctx, &discarded),
-                    Discard::Bound => self.refuse("stmt.Assign"),
+                    Discard::Bound => {
+                        let uses = Uses {
+                            owned: true,
+                            ..Uses::default()
+                        };
+                        self.bind_fresh(ctx, &discarded, uses, DISCARD_SLOT)
+                            .map(drop)
+                    }
                 }
             }
-            (CheckedStmtOp::Expr(value), _) => self.expression_statement(ctx, *value),
-            (CheckedStmtOp::RefDecl { value, .. }, &[reference]) => {
+            CheckedStmtOp::Assign {
+                name,
+                value,
+                invalidations,
+                ..
+            } => {
+                let Some(dest) = self.bound_slot(node.binding, name) else {
+                    return self.refuse("stmt.assign_undeclared");
+                };
+                let value = expression(*value);
+                self.bind(ctx, (dest, &value), (None, node.binding), invalidations)
+            }
+            CheckedStmtOp::Expr(value) => self.expression_statement(ctx, *value),
+            CheckedStmtOp::RefDecl { name, value, .. } => {
+                let reference = self.declare_local(ctx, name)?;
+                self.mark_ref_binding(ctx, reference)?;
                 let value = expression(*value);
                 self.ref_declaration(ctx, node, &value, reference)
             }
-            (CheckedStmtOp::SetPlace { place, value }, _) => {
+            CheckedStmtOp::SetPlace { place, value } => {
                 let (place, value) = (expression(*place), expression(*value));
                 self.store_place(ctx, &place, &value).map(drop)
             }
-            (
-                CheckedStmtOp::Comptime {
-                    name,
-                    value,
-                    denotes,
-                    display,
-                    ..
-                },
-                _,
-            ) => {
+            CheckedStmtOp::Comptime {
+                name,
+                value,
+                denotes,
+                display,
+                ..
+            } => {
                 let value = expression(*value);
                 let bound = (denotes.is_some(), display.is_some());
                 self.comptime_binding(ctx, (name, node.binding), bound, &value)
             }
-            (CheckedStmtOp::Def(_), _) => self.closure_declaration(ctx, node.id, node.binding),
-            (
-                CheckedStmtOp::AugAssign {
-                    place,
-                    value,
-                    inplace,
-                    ..
-                },
-                _,
-            ) => {
+            CheckedStmtOp::Def(_) => self.closure_declaration(ctx, node.id, node.binding),
+            CheckedStmtOp::AugAssign {
+                place,
+                value,
+                inplace,
+                ..
+            } => {
                 let (place, value) = (expression(*place), expression(*value));
                 self.augmented_assignment(ctx, &place, inplace.as_deref(), &value)
             }
-            (
-                CheckedStmtOp::Destructure {
-                    target,
-                    value,
-                    elements,
-                },
-                declared,
-            ) => {
-                let leaves = target.declared_bindings();
-                let bound = leaves.iter().zip(declared);
-                self.owner_slots
-                    .extend(bound.filter_map(|((_, binding), slot)| Some(((*binding)?, *slot))));
+            CheckedStmtOp::Destructure {
+                target,
+                value,
+                elements,
+            } => {
+                let mut declared = Vec::new();
+                for (name, binding) in target.declared_bindings() {
+                    let slot = self.declare_local(ctx, name)?;
+                    self.owner_slots
+                        .extend(binding.map(|binding| (binding, slot)));
+                    declared.push(slot);
+                }
                 let places: Vec<_> = target.expressions().into_iter().map(expression).collect();
                 let value = expression(*value);
-                self.destructure(ctx, (target, elements), (&places, &value), declared)
+                self.destructure(ctx, (target, elements), (&places, &value), &declared)
             }
-            (other, _) => self.refuse(&format!("stmt.{}", other.kind_name())),
+            other => self.refuse(&format!("stmt.{}", other.kind_name())),
         }
     }
 
@@ -622,7 +601,7 @@ impl Emitter<'_> {
         let Some(ty) = node.binding_ty else {
             return self.refuse("stmt.VarDecl");
         };
-        self.slot_tys.insert(dest, ty.0);
+        self.type_slot(ctx, dest, ty.0);
         if let Some(binding) = node.binding {
             self.owner_slots.insert(binding, dest);
         }
@@ -644,7 +623,7 @@ impl Emitter<'_> {
         let expression = ExprTree::of(self.tables, id);
         match self.kept_alive(&expression) {
             Some(kept) => {
-                let var = self.kept_alive_slot(kept)?;
+                let var = self.local_slot(kept)?;
                 self.keep_alive(ctx, var)
             }
             None => self.eval(ctx, &expression),
@@ -748,7 +727,7 @@ impl Emitter<'_> {
         };
         let slot = match binding {
             Some(binding) => self.declare_binding_slot(ctx, binding, name)?,
-            None => self.intern_slot(ctx, name)?,
+            None => self.declare_local(ctx, name)?,
         };
         let materialized = match &node.op {
             CheckedOp::Implicit {
@@ -779,7 +758,7 @@ impl Emitter<'_> {
             );
         }
         let binding_ty = ty.map_or(OptionalType::Absent, |ty| {
-            self.slot_tys.insert(slot, ty);
+            self.type_slot(ctx, slot, ty);
             OptionalType::Some(ty)
         });
         let access = Access::Store(VarStoreAttr {
@@ -792,57 +771,21 @@ impl Emitter<'_> {
         Ok(())
     }
 
-    /// The `_mojito_keep_alive(name)` call the check's `with` desugar
-    /// anchors a manager's liveness with, as its argument's checked
-    /// binding and its spelling in this frame: the name of the slot it
-    /// resolves to, else its own.
-    fn kept_alive(&self, expression: &ExprTree) -> Option<(Option<OwnerId>, String)> {
-        let node = self.tables.expression(self.tables.held(expression.node))?;
+    /// The name `expression` keeps alive, when it is the
+    /// `_mojito_keep_alive(name)` call the check's `with` desugar anchors a
+    /// manager's liveness with.
+    fn kept_alive(&self, expression: &ExprTree) -> Option<&'a CheckedExpr> {
+        let tables = self.tables;
+        let node = tables.expression(tables.held(expression.node))?;
         let CheckedOp::Call { name, args, .. } = &node.op else {
             return None;
         };
         let [argument] = args.as_slice() else {
             return None;
         };
-        let argument = self.tables.expression(*argument)?;
-        let CheckedOp::Identifier(local, _) = &argument.op else {
-            return None;
-        };
-        if name != "_mojito_keep_alive" {
-            return None;
-        }
-        let local = self
-            .body_slots
-            .spelling(argument.binding, local)
-            .to_string();
-        Some((argument.binding, local))
-    }
-
-    /// The slot a keep-alive of `(binding, name)` keeps live: its binding's
-    /// slot, else the slot of its spelling no other binding holds, which it
-    /// binds.
-    fn kept_alive_slot(
-        &mut self,
-        (binding, name): (Option<OwnerId>, String),
-    ) -> Result<VarId, EmitError> {
-        if let Some(slot) = binding.and_then(|binding| self.owner_slots.get(&binding)) {
-            return Ok(*slot);
-        }
-        let Some(slot) = self.vars.iter().position(|var| *var == name) else {
-            return self.refuse("stmt.keep_alive_call");
-        };
-        let slot = slot as VarId;
-        if let Some(binding) = binding {
-            if self
-                .owner_slots
-                .iter()
-                .any(|(owner, bound)| *owner != binding && *bound == slot)
-            {
-                return self.refuse("stmt.keep_alive_call");
-            }
-            self.owner_slots.insert(binding, slot);
-        }
-        Ok(slot)
+        tables.expression(*argument).filter(|argument| {
+            name == "_mojito_keep_alive" && matches!(argument.op, CheckedOp::Identifier(..))
+        })
     }
 
     /// The `ref` declaration of checked statement `node`, binding slot
@@ -913,7 +856,7 @@ impl Emitter<'_> {
                     return self.refuse("ref.untyped");
                 };
                 let handle = self.place_reference(ctx, &place, handle_ty, (&location, slot))?;
-                self.slot_tys.insert(reference, slot_ty);
+                self.type_slot(ctx, reference, slot_ty);
                 self.bind_reference(ctx, reference)?;
                 let access = Access::Store(VarStoreAttr {
                     binding_ty: OptionalType::Some(slot_ty),
@@ -997,7 +940,7 @@ impl Emitter<'_> {
             .as_ref()
             .filter(|ty| node.binding.is_some() && ty.isa::<RefType>(ctx))
         {
-            self.slot_tys.insert(reference, ty.0);
+            self.type_slot(ctx, reference, ty.0);
         }
         let mutability = if mutable {
             OriginMutSlot::Known(true)
@@ -1017,7 +960,9 @@ impl Emitter<'_> {
         let Some(handle_ty) = handle_ty else {
             return self.refuse("ref.untyped");
         };
-        self.slot_tys.entry(reference).or_insert(handle_ty);
+        if !self.slot_tys.contains_key(&reference) {
+            self.type_slot(ctx, reference, handle_ty);
+        }
         let location = node.location();
         let handle = self.place_reference(ctx, &place, handle_ty, (&location, place.root))?;
         let access = Access::Store(VarStoreAttr {
@@ -1199,15 +1144,40 @@ impl Emitter<'_> {
         (binding_ty, binding): (Option<TypeHandle>, Option<OwnerId>),
         invalidations: &[InteriorInvalidation],
     ) -> Result<(), EmitError> {
-        let discard = self
-            .vars
-            .get(dest as usize)
-            .is_some_and(|name| name.starts_with(DISCARD_SLOT));
-        let uses = Uses {
-            owned: discard,
-            ..Uses::default()
-        };
-        let mut value = self.operand(ctx, expression, uses)?;
+        let value = self.operand(ctx, expression, Uses::default())?;
+        self.store_bound(
+            ctx,
+            (dest, expression, value),
+            (binding_ty, binding),
+            invalidations,
+        )
+    }
+
+    /// Hold the value of `expression`, taken as `uses`, in a fresh slot, which
+    /// the compiler names after `prefix` and makes once the value is built, as
+    /// [`Self::bind`] binds it.
+    pub fn bind_fresh(
+        &mut self,
+        ctx: &mut Context,
+        expression: &ExprTree,
+        uses: Uses,
+        prefix: &str,
+    ) -> Result<VarId, EmitError> {
+        let value = self.operand(ctx, expression, uses)?;
+        let slot = self.synthesized_slot(ctx, prefix)?;
+        self.store_bound(ctx, (slot, expression, value), (None, None), &[])?;
+        Ok(slot)
+    }
+
+    /// Bind `value`, the value of `expression`, to slot `dest` ([`Self::bind`]).
+    fn store_bound(
+        &mut self,
+        ctx: &mut Context,
+        (dest, expression, value): (VarId, &ExprTree, Value),
+        (binding_ty, binding): (Option<TypeHandle>, Option<OwnerId>),
+        invalidations: &[InteriorInvalidation],
+    ) -> Result<(), EmitError> {
+        let mut value = value;
         let Some(node) = self.tables.expression(self.held(expression).node) else {
             return self.refuse("expr.unchecked");
         };
@@ -1223,7 +1193,7 @@ impl Emitter<'_> {
             let annotated = binding_ty.filter(|ty| is_function(ctx, *ty));
             let ty = annotated.or_else(|| self.value_tys.get(&value).copied());
             if let Some(ty) = ty.or_else(|| node.ty.map(TypeHandle::from)).or(binding_ty) {
-                self.slot_tys.insert(dest, ty);
+                self.type_slot(ctx, dest, ty);
             }
         }
         if let Some(binding) = binding {
@@ -1300,6 +1270,13 @@ impl Emitter<'_> {
         Ok(false)
     }
 }
+
+/// The name prefix of a `_ = value` discard's slot.
+///
+/// The discard binds its value to the slot, which takes the value's storage,
+/// so a `^` transfer hands its source's slot over without the move
+/// initializer.
+const DISCARD_SLOT: &str = "$discard_s";
 
 /// A terminator of `T` with no operands.
 pub fn terminator_op<T: Op>(ctx: &mut Context) -> Ptr<Operation> {

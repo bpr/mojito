@@ -11,9 +11,7 @@
 //! `kgen.param_constant` of the compile-time application of the lifted default
 //! function. A memory-only default, or one its parameter takes by address, is
 //! bound to a call-result slot of its own, which a borrowed parameter reads,
-//! or lends by address, and an owned one takes. Every value is numbered after
-//! the body's and the exits', and every slot declared after the others, once
-//! the body is built ([`Emitter::reserve_filled`], [`Emitter::filled_slot`]).
+//! or lends by address, and an owned one takes.
 
 use mojito_checked::ast_type::AstType;
 use mojito_dialect::call_contract::CallShape;
@@ -36,6 +34,7 @@ use mojito_dialect::mojito::call::optional_name;
 use mojito_dialect::mojito::constant::LiteralMaterializeOp;
 use mojito_dialect::mojito::slot::{PayloadUseMode, RefMakeOp, VarStoreAttr, VarUseAttr};
 use mojito_dialect::place::{Place, UseMode, place_handle_ty};
+use mojito_dialect::slots::CALL_RESULT_SLOT;
 use mojito_dialect::type_facts::{literal_materializes_to, simd_storage};
 use mojito_dialect::types::PayloadTyArg;
 use mojito_dialect::value::Const;
@@ -46,7 +45,7 @@ use crate::call_defaults::{
 };
 use crate::call_shape::{ShapedCallee, Unplaced, place_operands};
 use crate::collector_rules::{Bound, CollectedOperands, collected_keywords};
-use crate::emitter::{EmitError, Emitter, SlotName};
+use crate::emitter::{EmitError, Emitter};
 
 /// Where a call passes each operand, by index: a written operand's among
 /// the call's positional operands then its keyword ones, and, after them,
@@ -371,7 +370,6 @@ impl Emitter<'_> {
         defaults: &[Omitted],
         span: &SourceSpan,
     ) -> Result<Vec<Value>, EmitError> {
-        self.begin_fill();
         let mut operands = Vec::with_capacity(defaults.len());
         for default in defaults {
             let value = self.evaluate_default(ctx, default, span)?;
@@ -399,7 +397,7 @@ impl Emitter<'_> {
             .or_else(|_| self.refuse("call.omitted"))
     }
 
-    /// The value `default` takes at `location`, and its reservation: a
+    /// The value `default` takes at `location`, and its register: a
     /// literal's constant materialized at the parameter type, a recorded
     /// conversion's constructor run on its literal, or the compile-time
     /// value of the lifted default function under the call's bindings.
@@ -408,7 +406,7 @@ impl Emitter<'_> {
         ctx: &mut Context,
         default: &Omitted,
         location: &SourceSpan,
-    ) -> Result<(Value, usize), EmitError> {
+    ) -> Result<(Value, u32), EmitError> {
         match default.default {
             OmittedDefault::Applied(application) => {
                 let constant = Constant::expression(ctx, application, default.ty);
@@ -431,7 +429,7 @@ impl Emitter<'_> {
         default: ArgDefaultKey,
         ty: TypeHandle,
         location: &SourceSpan,
-    ) -> Result<(Value, usize), EmitError> {
+    ) -> Result<(Value, u32), EmitError> {
         let ArgDefaultPayload::Construct {
             target,
             arg,
@@ -459,13 +457,13 @@ impl Emitter<'_> {
     }
 
     /// The `kgen.param_constant` of `constant` typed `ty` at `location`,
-    /// and its reservation.
+    /// and its register.
     pub fn filled_constant(
         &mut self,
         ctx: &mut Context,
         (ty, constant): (TypeHandle, &Const),
         location: &SourceSpan,
-    ) -> (Value, usize) {
+    ) -> (Value, u32) {
         let attribute = Constant::of(ctx, constant, ty);
         self.filled_attribute(ctx, (ty, attribute), location)
     }
@@ -476,14 +474,14 @@ impl Emitter<'_> {
         ctx: &mut Context,
         (ty, attribute): (TypeHandle, Constant),
         location: &SourceSpan,
-    ) -> (Value, usize) {
-        let result = self.reserve_filled(location);
+    ) -> (Value, u32) {
+        let result = self.fresh(location, None);
         let op = ParamConstantOp::new(ctx, attribute, ty).get_operation();
-        let reservation = result.0;
-        self.define_filled(ctx, op, &[result]);
+        let register = result.0;
+        self.define(ctx, op, &[result]);
         let value = op.deref(ctx).get_result(0);
         self.value_tys.insert(value, ty);
-        (value, reservation)
+        (value, register)
     }
 
     /// `literal`, of type `found`, materialized at the parameter type `target`
@@ -494,37 +492,37 @@ impl Emitter<'_> {
     fn materialize_filled(
         &mut self,
         ctx: &mut Context,
-        (literal, reservation): (Value, usize),
+        (literal, register): (Value, u32),
         (found, target): (TypeHandle, TypeHandle),
         location: &SourceSpan,
-    ) -> (Value, usize) {
+    ) -> (Value, u32) {
         let Some(storage_ty) =
             simd_storage(ctx, target).filter(|_| literal_materializes_to(ctx, found, target))
         else {
-            return (literal, reservation);
+            return (literal, register);
         };
-        let created = self.reserve_filled(location);
-        let storage = self.reserve_filled(location);
+        let created = self.fresh(location, None);
+        let storage = self.fresh(location, None);
         let op = LiteralMaterializeOp::new(ctx, literal, storage_ty).get_operation();
-        self.define_filled(ctx, op, &[storage]);
+        self.define(ctx, op, &[storage]);
         let field = op.deref(ctx).get_result(0);
         self.value_tys.insert(field, storage_ty);
         let op = StructCreateOp::new(ctx, vec![field], target).get_operation();
-        let reservation = created.0;
-        self.define_filled(ctx, op, &[created]);
+        let register = created.0;
+        self.define(ctx, op, &[created]);
         let value = op.deref(ctx).get_result(0);
         self.value_tys.insert(value, target);
-        (value, reservation)
+        (value, register)
     }
 
-    /// Bind `value`, `default`'s value and its reservation, to its call-result
+    /// Bind `value`, `default`'s value and its register, to its call-result
     /// slot at `location`, and return the operand: an owned parameter takes
     /// the slot's value, one taking its argument by address the slot's
     /// immutable reference, and any other reads it.
     fn bind_default(
         &mut self,
         ctx: &mut Context,
-        value: (Value, usize),
+        value: (Value, u32),
         default: &Omitted,
         location: &SourceSpan,
     ) -> Result<Value, EmitError> {
@@ -544,26 +542,26 @@ impl Emitter<'_> {
                 location,
             );
         }
-        let result = self.reserve_filled(location);
+        let result = self.fresh(location, None);
         let place = Place::root(slot, Some(ty));
         let (root, attr, _) = self.place_operand(ctx, &place)?;
         let op = RefLoadOp::new(ctx, root, Some(Access::Place(attr)), ty).get_operation();
-        self.define_filled(ctx, op, &[result]);
+        self.define(ctx, op, &[result]);
         let read = op.deref(ctx).get_result(0);
         self.value_tys.insert(read, ty);
         Ok(read)
     }
 
     /// The call-result slot of `value`, a value of type `ty` the fill
-    /// reserved as `reservation`, which its `lit.var.store` binds, built
+    /// reserved as `register`, which its `lit.var.store` binds, built
     /// `in_place` when the call making it writes the slot.
     pub fn filled_result_slot(
         &mut self,
         ctx: &mut Context,
-        (value, reservation): (Value, usize),
+        (value, register): (Value, u32),
         (ty, in_place): (TypeHandle, bool),
     ) -> Result<VarId, EmitError> {
-        let slot = self.filled_slot(ctx, ty, SlotName::CallResult(reservation));
+        let slot = self.typed_slot(ctx, &format!("{CALL_RESULT_SLOT}{register}"), ty)?;
         let access = Access::Store(VarStoreAttr {
             binding_ty: OptionalType::Some(ty),
             in_place,
@@ -582,13 +580,13 @@ impl Emitter<'_> {
         ty: TypeHandle,
         location: &SourceSpan,
     ) -> Result<Value, EmitError> {
-        let result = self.reserve_filled(location);
+        let result = self.fresh(location, None);
         let access = Access::Use(VarUseAttr {
             mode: PayloadUseMode::import(UseMode::Forward),
             constructor: optional_name(None),
         });
         let op = LoadConsumeOp::new(ctx, self.slot(slot)?, access, ty).get_operation();
-        self.define_filled(ctx, op, &[result]);
+        self.define(ctx, op, &[result]);
         let taken = op.deref(ctx).get_result(0);
         self.value_tys.insert(taken, ty);
         Ok(taken)
@@ -603,13 +601,13 @@ impl Emitter<'_> {
         (ty, mutability): (TypeHandle, OriginMutSlot),
         location: &SourceSpan,
     ) -> Result<Value, EmitError> {
-        let result = self.reserve_filled(location);
+        let result = self.fresh(location, None);
         let place = Place::root(slot, Some(ty));
         let (root, attr, _) = self.place_operand(ctx, &place)?;
         let handle_ty = place_handle_ty(ctx, &place, false, Some(mutability))
             .unwrap_or_else(|| AstType::error(ctx).0);
         let op = RefMakeOp::new(ctx, root, attr, handle_ty).get_operation();
-        self.define_filled(ctx, op, &[result]);
+        self.define(ctx, op, &[result]);
         let address = op.deref(ctx).get_result(0);
         self.value_tys.insert(address, handle_ty);
         Ok(address)

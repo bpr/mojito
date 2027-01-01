@@ -49,7 +49,8 @@ impl Checker<'_> {
     /// Check a comprehension in its own lexical scope and cache its result type
     /// for ordinary read-only expression inference. Clauses are visited in
     /// source order, so a later iterable/filter sees earlier bindings while the
-    /// produced key/value sees all generator bindings.
+    /// produced key/value sees all generator bindings. One in a compile-time
+    /// expression has no frame to run in, and is refused.
     pub(super) fn check_comprehension(&mut self, expression: &Expr) -> Result<(), TypeError> {
         let ExprKind::Comprehension {
             kind,
@@ -60,6 +61,9 @@ impl Checker<'_> {
         else {
             return Ok(());
         };
+        if !self.crosses_to_runtime() {
+            return Err(TypeError::ComptimeComprehension);
+        }
 
         let scope_base = self.scopes.len();
         let mut bindings = Vec::new();
@@ -209,7 +213,8 @@ impl Checker<'_> {
     /// pipeline and cache the finalized function-value type (and binding)
     /// under the expression's span, mirroring the comprehension pattern:
     /// declaration needs `&mut self`, so it runs during statement-root
-    /// registration, and `infer_impl` reads the cache.
+    /// registration, and `infer_impl` reads the cache. Its body runs in a frame
+    /// of its own, wherever the lambda stands.
     pub(super) fn check_lambda(&mut self, expression: &Expr) -> Result<(), TypeError> {
         let ExprKind::Lambda { def } = &expression.kind else {
             return Ok(());
@@ -218,7 +223,10 @@ impl Checker<'_> {
         if self.has_fact(&span, |facts| facts.ty.is_some()) {
             return Ok(());
         }
-        self.check_def(def, true)?;
+        let positions = self.comptime_positions.replace(0);
+        let checked = self.check_def(def, true);
+        self.comptime_positions.set(positions);
+        checked?;
         let ty = self
             .declaration_types
             .borrow()
@@ -941,11 +949,9 @@ impl Checker<'_> {
             }
             ExprKind::Comprehension { .. } => self
                 .fact(&expr.source_span(), |facts| facts.ty.as_ref())
-                .ok_or_else(|| {
-                    TypeError::InvariantViolation(
-                        "comprehension reached inference before scoped checking".to_string(),
-                    )
-                }),
+                // One no statement declares the clauses of, a parameter
+                // default's.
+                .ok_or(TypeError::ComptimeComprehension),
 
             ExprKind::Identifier(name) => {
                 self.check_capture_access(name, false)?;

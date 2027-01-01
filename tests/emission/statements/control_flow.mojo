@@ -71,8 +71,8 @@ def try_parts() raises:
 # CHECK: [[BOTH:[a-z0-9_]+]] = lit.var_decl () [] [mojito_var: mojito.var <"both"
 # CHECK: [[N:[a-z0-9_]+]] = lit.var_decl () [] [mojito_var: mojito.var <"n"
 # CHECK: [[S:[a-z0-9_]+]] = lit.var_decl () [] [mojito_var: mojito.var <"s"
-# CHECK: [[CHAINED:[a-z0-9_]+]] = lit.var_decl () [] [mojito_var: mojito.var <"chained"
 # CHECK: [[RESULT:[a-z0-9_]+]] = lit.var_decl () [] [mojito_var: mojito.var <"$sc
+# CHECK: [[CHAINED:[a-z0-9_]+]] = lit.var_decl () [] [mojito_var: mojito.var <"chained"
 # CHECK: lit.ref_store ({{.*}}, [[C]])
 # CHECK-NEXT: lit.ref_load
 # CHECK-NEXT: [[VALUE:[a-z0-9_]+]] = hlcf.if ({{.*}}) [] []: <{{.*}} -> (lit.struct <"Bool" []>)>
@@ -132,9 +132,9 @@ def is_zero(n: Int) -> Bool:
 # run-time values, so their conditionals stay `if`s, the `and` one more.
 # CHECK-LABEL: kgen.generator {{.*}}mojito_symbol: builtin.string "conditionals"
 # CHECK: [[A:[a-z0-9_]+]] = lit.var_decl () [] [mojito_var: mojito.var <"a"
+# CHECK: [[RESULT:[a-z0-9_]+]] = lit.var_decl () [] [mojito_var: mojito.var <"$sc
 # CHECK: [[B:[a-z0-9_]+]] = lit.var_decl () [] [mojito_var: mojito.var <"b"
 # CHECK: [[C:[a-z0-9_]+]] = lit.var_decl () [] [mojito_var: mojito.var <"c"
-# CHECK: [[RESULT:[a-z0-9_]+]] = lit.var_decl () [] [mojito_var: mojito.var <"$sc
 # CHECK: [[VALUE:[a-z0-9_]+]] = hlcf.comptime_if () [] [conds: builtin.vec [kgen.param_decl_ref <"conditionals", 0, "flag"> : {{.*}}]]: <() -> (lit.struct <"SIMD" {{.*}})>
 # CHECK: lit.ref_store ([[VALUE]], [[A]])
 # CHECK-NEXT: {{^ *}}hlcf.comptime_if () [] [conds: builtin.vec [kgen.param_expr <{{.*}}kgen.param_decl_ref <"conditionals", 1, "n"> : {{.*}}]> : lit.struct <"Bool" []>]]: <() -> ()>

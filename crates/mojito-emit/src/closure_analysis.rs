@@ -21,7 +21,7 @@ use pliron::builtin::type_interfaces::FunctionTypeInterface;
 use pliron::builtin::types::FunctionType;
 use pliron::context::Context;
 use pliron::r#type::TypeHandle;
-use std::collections::{HashMap, HashSet};
+use std::collections::HashMap;
 use std::hash::BuildHasher;
 
 use mojito_ast::ast::{ArgConvention, CaptureKind};
@@ -569,18 +569,6 @@ pub fn capture_parameters<S: BuildHasher>(
             ),
         })
         .unzip()
-}
-
-/// The names of `captures` an assignment in the body shadows rather than
-/// writes: the immutable ones no call of the body may write (`writes`,
-/// [`capture_parameters`]).
-pub fn shadowed_captures(captures: &[NestedCapture], writes: &[bool]) -> HashSet<String> {
-    captures
-        .iter()
-        .zip(writes)
-        .filter(|(capture, writes)| capture.kind == CaptureKind::Imm && !**writes)
-        .map(|(capture, _)| capture.name.clone())
-        .collect()
 }
 
 /// The leading parameter of a body taking its closure's `storage`, whose

@@ -363,25 +363,15 @@ impl<'a> Emitter<'a> {
         {
             return self.refuse("expr.comptime_name");
         }
-        if let Some(slot) = self.owner_slots.get(&binding) {
-            return Ok(*slot);
-        }
         // A parameter's first read binds its slot.
-        let (CheckedOp::Identifier(name, _) | CheckedOp::Call { name, .. }) = &node.op else {
-            return self.refuse("expr.name");
+        let name = match &node.op {
+            CheckedOp::Identifier(name, _) | CheckedOp::Call { name, .. } => name,
+            _ => "",
         };
-        let slot = self
-            .vars
-            .iter()
-            .take(self.n_params)
-            .position(|var| var == name)
-            .map(|slot| slot as VarId)
-            .filter(|slot| !self.owner_slots.values().any(|bound| bound == slot));
-        let Some(slot) = slot else {
-            return self.refuse("expr.name");
-        };
-        self.owner_slots.insert(binding, slot);
-        Ok(slot)
+        match self.bound_slot(Some(binding), name) {
+            Some(slot) => Ok(slot),
+            None => self.refuse("expr.name"),
+        }
     }
 
     /// The function name node `node`, written `name`, reads as a value: the

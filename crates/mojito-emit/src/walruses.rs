@@ -294,7 +294,7 @@ impl<'a> Emitter<'a> {
         });
         let op = RefStoreOp::new(ctx, stored, self.slot(slot)?, Some(access)).get_operation();
         self.define(ctx, op, &[]);
-        Ok(self.slot_place(slot, target))
+        Ok(self.slot_place(ctx, slot, target))
     }
 
     /// The place walrus target `target`, node `node`, designates through

@@ -46,8 +46,8 @@ struct Consumed(Movable):
 # A `deinit self` operator takes the address of the storage it consumes, a
 # temporary's slot or the place `^` names.
 # CHECK-LABEL: kgen.generator {{.*}}mojito_symbol: builtin.string "consuming_operators"
-# CHECK: [[N:[a-z0-9_]+]] = lit.var_decl () [] [mojito_var: mojito.var <"n"
 # CHECK: [[TMP:[a-z0-9_]+]] = lit.var_decl () [] [mojito_var: mojito.var <"$call_result_tmp_{{.*}}lit.struct <"Consumed"
+# CHECK: [[N:[a-z0-9_]+]] = lit.var_decl () [] [mojito_var: mojito.var <"n"
 # CHECK-NOT: lit.load_consume ([[N]])
 # CHECK-NOT: lit.load_consume ([[TMP]])
 # CHECK: [[LHS:[a-z0-9_]+]] = mojito.ref_make ([[TMP]])

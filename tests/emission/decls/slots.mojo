@@ -116,3 +116,35 @@ struct W[n: Int](Movable):
 
     def __init__(out self: W[2], *, whole: Int):
         self = W[2](whole + 500)
+
+
+struct Held(Movable):
+    var v: Int
+
+    def __init__(out self, v: Int):
+        self.v = v
+
+    def view(ref self) -> ref[self.v] Int:
+        return self.v
+
+
+# Each slot is declared where the statement that makes it stands: the
+# temporary a `ref` keeps before the `var` after it, and a loop's own slots
+# before its body's.
+# CHECK-LABEL: kgen.generator {{.*}}mojito_symbol: builtin.string "declaration_order"
+# CHECK: mojito.var <"kept"
+# CHECK: mojito.var <"$call_result_tmp_{{.*}}lit.struct <"Held"
+# CHECK: mojito.var <"after"
+# CHECK: mojito.var <"$iter{{[0-9]+}}"
+# CHECK: mojito.var <"$iterobj
+# CHECK: mojito.var <"i"
+# CHECK: mojito.var <"within"
+# CHECK: mojito.var <"last"
+def declaration_order():
+    ref kept = Held(1).view()
+    var after = Held(2)
+    for i in range(3):
+        var within = Held(i)
+        print(within.v)
+    var last = Held(kept + after.v)
+    print(last.v)

@@ -32,10 +32,8 @@ use mojito_dialect::hlcf::ops::{
 };
 use mojito_dialect::place::LoopLabel;
 
-use crate::body_slots::{LoopSlots, StmtSlots};
 use crate::emitter::{EmitError, Emitter};
 use crate::expr_tree::ExprTree;
-use crate::patterns::PatternDeclarations;
 use crate::stmts::terminator_op;
 
 /// The loop a `break` or a `continue` leaves: the `hlcf.loop` labeled so, or
@@ -64,40 +62,35 @@ pub enum MatchPart {
 }
 
 /// What a `for` loop binds and iterates: a `for` statement's, or a
-/// comprehension's `for` clause's, and the loop's slots.
+/// comprehension's `for` clause's, and the target's name.
 pub struct ForHeader<'a> {
     pub binding: OwnerId,
     pub iter: CheckedNodeId,
     pub protocol: &'a IterationProtocol,
-    pub slots: LoopSlots,
+    pub name: &'a str,
 }
 
 /// The branches of an `if`: each one's condition and body.
 type Branches = [(CheckedCondition, Vec<CheckedStmtId>)];
 
 impl Emitter<'_> {
-    /// Loop, conditional, or jump `node`, whose slots are `held`.
-    pub fn control_flow(
-        &mut self,
-        ctx: &mut Context,
-        node: &CheckedStmt,
-        held: &StmtSlots,
-    ) -> Result<(), EmitError> {
-        let declarations = &mut held.patterns.iter();
+    /// Loop, conditional, or jump `node`.
+    pub fn control_flow(&mut self, ctx: &mut Context, node: &CheckedStmt) -> Result<(), EmitError> {
         match &node.op {
             CheckedStmtOp::If { branches, orelse } => {
                 let orelse = orelse.as_deref().unwrap_or_default();
                 if branches.iter().any(|(cond, _)| cond.boolean().is_none()) {
-                    self.conditional_chain(ctx, (branches, orelse), declarations)
+                    self.conditional_chain(ctx, (branches, orelse))
                 } else {
                     self.if_statement(ctx, branches, orelse)
                 }
             }
             CheckedStmtOp::While { cond, body, orelse } => {
                 let orelse = orelse.as_deref().unwrap_or_default();
-                self.while_loop(ctx, (cond, declarations), body, orelse)
+                self.while_loop(ctx, cond, body, orelse)
             }
             CheckedStmtOp::For {
+                var,
                 binding,
                 iter,
                 body,
@@ -105,11 +98,7 @@ impl Emitter<'_> {
                 protocol,
                 ..
             } => {
-                let (Some(owner), Some(protocol), Ok(slots)) = (
-                    node.binding,
-                    protocol.as_deref(),
-                    LoopSlots::try_from(held.slots.as_slice()),
-                ) else {
+                let (Some(owner), Some(protocol)) = (node.binding, protocol.as_deref()) else {
                     return self.refuse("stmt.For");
                 };
                 debug_assert!((protocol.binding.as_deref()).is_some_and(|plan| {
@@ -122,12 +111,12 @@ impl Emitter<'_> {
                     binding: owner,
                     iter: *iter,
                     protocol,
-                    slots,
+                    name: var,
                 };
                 let orelse = orelse.as_deref().unwrap_or_default();
                 self.for_loop(ctx, &header, orelse, |this, ctx| this.suite(ctx, body))
             }
-            CheckedStmtOp::Guard { cond, orelse } => self.guard(ctx, (cond, declarations), orelse),
+            CheckedStmtOp::Guard { cond, orelse } => self.guard(ctx, cond, orelse),
             CheckedStmtOp::Break | CheckedStmtOp::Continue => self.leave(ctx, node),
             other => self.refuse(&format!("stmt.{}", other.kind_name())),
         }
@@ -227,7 +216,9 @@ impl Emitter<'_> {
     ///
     /// The iterable and the iterator each have a slot of their own, since a
     /// borrowing `__iter__` must not clobber the source the iterator still
-    /// refers to. A held temporary the iterator may refer to is kept alive past
+    /// refers to. Each is made once what comes before it is built, and the
+    /// target's and the yielded value's in the loop, as upstream declares
+    /// `$ITER` and the target. A held temporary the iterator may refer to is kept alive past
     /// the loop, which drops it once; any other source dies after `__iter__`, or
     /// is owned by the enclosing scope.
     pub fn for_loop(
@@ -259,12 +250,12 @@ impl Emitter<'_> {
         orelse: &[CheckedStmtId],
         body: impl FnOnce(&mut Self, &mut Context) -> Result<(), EmitError>,
     ) -> Result<(), EmitError> {
-        let [iterable, iterator, target, yielded] = header.slots;
         let protocol = header.protocol;
         let Some(plan) = protocol.binding.as_deref() else {
             return self.refuse("iter.unplanned");
         };
-        self.iteration_source(ctx, (iterable, header.iter), protocol, plan)?;
+        let iterable = self.iteration_source(ctx, header.iter, protocol, plan)?;
+        let iterator = self.synthesized_slot(ctx, "$iterobj")?;
         self.located(ctx, None, |this, ctx| {
             this.get_iter(ctx, (iterable, iterator), protocol)
         })?;
@@ -272,7 +263,9 @@ impl Emitter<'_> {
             && protocol.source_retained
             && protocol.mode == IterationMode::Borrowed;
         self.loop_op(ctx, |this, ctx, label| {
-            this.next_element(ctx, header, plan, |this, ctx| {
+            let target = this.declare_local(ctx, header.name)?;
+            let yielded = this.synthesized_slot(ctx, "$yield")?;
+            this.next_element(ctx, (header, iterator, yielded), plan, |this, ctx| {
                 this.loop_exit(ctx, label, orelse)
             })?;
             let kept = [target, iterator].into_iter();
@@ -319,13 +312,11 @@ impl Emitter<'_> {
     /// the chain, and a `case pattern = value` branch anchors the value, only
     /// when the branch is reached, and matches it as a one-case `hlcf.match`
     /// whose body is the branch's and whose `else` holds the rest, so the
-    /// bindings exist in the body alone. `declarations` are those of every
-    /// branch's pattern.
+    /// bindings exist in the body alone.
     fn conditional_chain(
         &mut self,
         ctx: &mut Context,
         (branches, orelse): (&Branches, &[CheckedStmtId]),
-        declarations: &mut PatternDeclarations<'_>,
     ) -> Result<(), EmitError> {
         let Some(((cond, body), rest)) = branches.split_first() else {
             return self.suite(ctx, orelse);
@@ -334,7 +325,7 @@ impl Emitter<'_> {
         match cond {
             CheckedCondition::Expr(test) => {
                 self.if_op(ctx, *test, &[], |this, ctx, arm| match arm {
-                    Arm::Else => this.conditional_chain(ctx, rest, declarations),
+                    Arm::Else => this.conditional_chain(ctx, rest),
                     Arm::Then | Arm::Elif(_) => this.suite(ctx, body),
                 })
             }
@@ -342,13 +333,13 @@ impl Emitter<'_> {
                 self.condition_anchor(ctx, cond)?;
                 self.match_op(ctx, 1, |this, ctx, part| match part {
                     MatchPart::Case(_) => {
-                        this.condition_commands(ctx, cond, declarations)?;
+                        this.condition_commands(ctx, cond)?;
                         this.suite(ctx, body)?;
                         this.end_block::<MatchCompleteOp>(ctx);
                         Ok(())
                     }
                     MatchPart::Else => {
-                        this.conditional_chain(ctx, rest, declarations)?;
+                        this.conditional_chain(ctx, rest)?;
                         this.end_block::<YieldOp>(ctx);
                         Ok(())
                     }
@@ -364,7 +355,7 @@ impl Emitter<'_> {
     fn while_loop(
         &mut self,
         ctx: &mut Context,
-        (cond, declarations): (&CheckedCondition, &mut PatternDeclarations<'_>),
+        cond: &CheckedCondition,
         body: &[CheckedStmtId],
         orelse: &[CheckedStmtId],
     ) -> Result<(), EmitError> {
@@ -382,7 +373,7 @@ impl Emitter<'_> {
                     this.condition_anchor(ctx, cond)?;
                     this.match_op(ctx, 1, |this, ctx, part| match part {
                         MatchPart::Case(_) => {
-                            this.condition_commands(ctx, cond, declarations)?;
+                            this.condition_commands(ctx, cond)?;
                             this.within_loop(target, |this| this.suite(ctx, body))?;
                             this.end_block::<MatchCompleteOp>(ctx);
                             Ok(())
@@ -404,7 +395,7 @@ impl Emitter<'_> {
     fn guard(
         &mut self,
         ctx: &mut Context,
-        (cond, declarations): (&CheckedCondition, &mut PatternDeclarations<'_>),
+        cond: &CheckedCondition,
         orelse: &[CheckedStmtId],
     ) -> Result<(), EmitError> {
         self.condition_anchor(ctx, cond)?;
@@ -420,7 +411,7 @@ impl Emitter<'_> {
                         })?;
                     }
                     CheckedCondition::Case { .. } => {
-                        this.condition_commands(ctx, cond, declarations)?;
+                        this.condition_commands(ctx, cond)?;
                     }
                 }
                 this.end_block::<MatchCompleteOp>(ctx);

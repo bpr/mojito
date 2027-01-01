@@ -34,7 +34,6 @@ use mojito_dialect::place::Place;
 use mojito_dialect::types::PayloadAddressSpace;
 
 use crate::binders::EnclosingBinders;
-use crate::body_slots::BodySlots;
 use crate::calls::child;
 use crate::closure_analysis::{CaptureSlots, NestedInfo, thunk_callables};
 use crate::closures::ClosureScope;
@@ -224,7 +223,7 @@ impl Emitter<'_> {
         self.define(ctx, op, &[handle]);
         let stored = op.deref(ctx).get_result(0);
         self.value_tys.insert(stored, handle_ty);
-        self.slot_tys.insert(var, handle_ty);
+        self.type_slot(ctx, var, handle_ty);
         self.bind_reference(ctx, var)?;
         let access = Access::Store(VarStoreAttr {
             binding_ty: OptionalType::Some(handle_ty),
@@ -296,7 +295,8 @@ impl LiftedExpression<'_> {
         match ClosureScope::of_expression(ctx, input.checked, expression, binders, callables) {
             Ok(scope) => Frame {
                 name: self.name.to_string(),
-                body_slots: BodySlots::of(ctx, input.checked.tables(), &[], self.prologue),
+                names: Vec::new(),
+                statements: self.prologue.to_vec(),
                 params: Vec::new(),
                 scope,
                 error: None,

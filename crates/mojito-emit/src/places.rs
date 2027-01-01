@@ -436,7 +436,7 @@ impl Emitter<'_> {
     }
 
     /// The place name node `node`, whose slot is `slot`, roots.
-    pub fn slot_place(&mut self, slot: VarId, node: &CheckedExpr) -> Place {
+    pub fn slot_place(&mut self, ctx: &Context, slot: VarId, node: &CheckedExpr) -> Place {
         if let Some(loan) = self.aliases.get(&slot) {
             let mut place = loan.place.clone();
             place.through = Some(slot);
@@ -445,7 +445,7 @@ impl Emitter<'_> {
         if !self.slot_tys.contains_key(&slot)
             && let Some(ty) = node.binding.and(node.place_ty).or(node.ty)
         {
-            self.slot_tys.insert(slot, ty.0);
+            self.type_slot(ctx, slot, ty.0);
         }
         self.slot_root(slot)
     }
@@ -527,7 +527,7 @@ impl Emitter<'_> {
             return self.refuse("expr.unchecked");
         };
         match &node.op {
-            CheckedOp::Identifier(..) => self.name_place(node),
+            CheckedOp::Identifier(..) => self.name_place(reach.ctx(), node),
             CheckedOp::Implicit {
                 op: ImplicitOp::Rebind { dest, .. },
                 ..
@@ -762,9 +762,9 @@ impl Emitter<'_> {
     /// aliases, reached through the binding, else its slot, typed as the walk
     /// typed it, else as the name's [`ExprPlace`], which the check gives a
     /// name it bound, else as the name reads.
-    fn name_place(&mut self, node: &CheckedExpr) -> Result<Place, EmitError> {
+    fn name_place(&mut self, ctx: &Context, node: &CheckedExpr) -> Result<Place, EmitError> {
         let slot = self.local_slot(node)?;
-        Ok(self.slot_place(slot, node))
+        Ok(self.slot_place(ctx, slot, node))
     }
 
     /// The payload path of interior domain `interior` when given, its root

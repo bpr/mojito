@@ -46,7 +46,6 @@ impl Emitter<'_> {
         keywords: &[(&str, Value)],
         location: &SourceSpan,
     ) -> Result<Value, EmitError> {
-        self.begin_fill();
         let first_type = || self.value_tys.get(&keywords.first()?.1).copied();
         let Some(ty) = shape.kw_variadic().and_then(|element| {
             keyword_collector_type(ctx, (shape, element), bindings, first_type)
@@ -86,16 +85,15 @@ impl Emitter<'_> {
 
     /// The `kgen.call` a collector makes of the library's `symbol` at
     /// compile-time `arguments` over `operands`, its result, typed `ty` and
-    /// spanned at `location`, numbered with the fill's values, and that
-    /// result's reservation.
+    /// spanned at `location`, and that result's register.
     pub fn library_call(
         &mut self,
         ctx: &mut Context,
         (symbol, arguments): (&str, Vec<PayloadTyArg>),
         operands: Vec<Value>,
         (ty, location): (TypeHandle, &SourceSpan),
-    ) -> Result<(Value, usize), EmitError> {
-        let result = self.reserve_filled(location);
+    ) -> Result<(Value, u32), EmitError> {
+        let result = self.fresh(location, None);
         let callee = self.applied_symbol(ctx, symbol, arguments)?;
         let gap = CallAttr {
             receiver: OptionalType::Absent,
@@ -103,10 +101,10 @@ impl Emitter<'_> {
             param_args: Vec::new(),
         };
         let op = CallOp::new(ctx, callee, gap, operands, vec![ty]).get_operation();
-        let reservation = result.0;
-        self.define_filled(ctx, op, &[result]);
+        let register = result.0;
+        self.define(ctx, op, &[result]);
         let value = op.deref(ctx).get_result(0);
         self.value_tys.insert(value, ty);
-        Ok((value, reservation))
+        Ok((value, register))
     }
 }

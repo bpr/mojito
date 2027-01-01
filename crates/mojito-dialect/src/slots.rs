@@ -66,19 +66,12 @@ pub const VIEW_RECEIVER_SLOT: &str = "$view_recv_r";
 /// until the consuming expression's last use of the view.
 pub const VIEW_SLOT: &str = "$conv_view_r";
 
-/// The tag a slot's name carries after its binding's spelling when another
-/// binding of the function already holds that spelling (`x$binding12`).
-pub const BINDING_SLOT_TAG: &str = "$binding";
-
 /// The source spelling of the binding a slot named `slot` holds: the name
-/// without its [`BINDING_SLOT_TAG`] or [`SHADOW_SLOT_TAG`] suffix.
+/// without its [`SHADOW_SLOT_TAG`] suffix.
 pub fn binding_slot_spelling(slot: &str) -> &str {
-    [BINDING_SLOT_TAG, SHADOW_SLOT_TAG]
-        .into_iter()
-        .find_map(|tag| {
-            slot.rsplit_once(tag).filter(|(spelling, id)| {
-                !spelling.is_empty() && !id.is_empty() && id.bytes().all(|b| b.is_ascii_digit())
-            })
+    slot.rsplit_once(SHADOW_SLOT_TAG)
+        .filter(|(spelling, id)| {
+            !spelling.is_empty() && !id.is_empty() && id.bytes().all(|b| b.is_ascii_digit())
         })
         .map_or(slot, |(spelling, _)| spelling)
 }

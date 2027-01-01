@@ -2008,10 +2008,10 @@ impl Checker<'_> {
                 }
                 // A lambda the value spells is declared before inference
                 // meets it, as in any statement's value.
+                let _position = self.comptime_position();
                 if type_params.is_empty() {
                     self.register_named_bindings(value)?;
                 }
-                let _position = self.comptime_position();
                 if let Some(shown) = annotation
                     .as_ref()
                     .and_then(|annotation| self.unconstructible_comptime_annotation(annotation))

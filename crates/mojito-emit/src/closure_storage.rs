@@ -35,7 +35,6 @@ use mojito_dialect::lit::var::RefLoadOp;
 use mojito_dialect::mojito::call::PayloadCaptureAccess;
 use mojito_dialect::mojito::slot::referent;
 use mojito_dialect::place::{Place, PlaceLoan, Proj};
-use mojito_dialect::slots::BINDING_SLOT_TAG;
 
 use crate::calls::CallTarget;
 use crate::closure_analysis::{
@@ -48,8 +47,6 @@ use crate::emitter::{EmitError, Emitter};
 pub struct StorageReceiver<'a> {
     pub storage: &'a ClosureStorage,
     pub captures: &'a [NestedCapture],
-    /// The captures an assignment in the body shadows rather than writes.
-    pub shadowed: HashSet<String>,
     /// The closure's declaration, where its captures are bound.
     pub location: SourceSpan,
 }
@@ -97,7 +94,7 @@ impl Emitter<'_> {
             } else {
                 self.place_reference(ctx, &place, handle_ty, origin)?
             };
-            self.slot_tys.insert(capture.slot, handle_ty);
+            self.type_slot(ctx, capture.slot, handle_ty);
             self.bind_reference(ctx, capture.slot)?;
             self.store_handle(ctx, handle, capture.slot, handle_ty)?;
         }
@@ -303,17 +300,17 @@ impl Emitter<'_> {
     /// reference is its referent, reached through it.
     fn capture_place(
         &mut self,
-        ctx: &mut Context,
+        ctx: &Context,
         capture: &NestedCapture,
     ) -> Result<Place, EmitError> {
-        let slot = self.captured_slot(ctx, capture)?;
+        let slot = self.captured_slot(capture)?;
         if let Some(loan) = self.aliases.get(&slot) {
             let mut place = loan.place.clone();
             place.through = Some(slot);
             return Ok(place);
         }
         let ty = self.slot_tys.get(&slot).copied().unwrap_or(capture.ty.0);
-        self.slot_tys.insert(slot, ty);
+        self.type_slot(ctx, slot, ty);
         let mut place = Place::root(slot, Some(ty));
         if self.runtime_aliases.contains(&slot)
             && let Some(held) = referent(ctx, ty)
@@ -325,25 +322,12 @@ impl Emitter<'_> {
     }
 
     /// The slot of the binding `capture` captures: the one the body bound it
-    /// to, else the one of its spelling no other binding claims, a parameter
-    /// nothing read yet, else one tagged with the binding.
-    fn captured_slot(
-        &mut self,
-        ctx: &mut Context,
-        capture: &NestedCapture,
-    ) -> Result<VarId, EmitError> {
-        if let Some(slot) = self.owner_slots.get(&capture.binding) {
-            return Ok(*slot);
+    /// to, else the parameter's of its spelling nothing read yet.
+    fn captured_slot(&mut self, capture: &NestedCapture) -> Result<VarId, EmitError> {
+        match self.bound_slot(Some(capture.binding), &capture.name) {
+            Some(slot) => Ok(slot),
+            None => self.refuse("closure.capture_undeclared"),
         }
-        let candidate = self.intern_slot(ctx, &capture.name)?;
-        let slot = if self.owner_slots.values().any(|slot| *slot == candidate) {
-            let name = format!("{}{BINDING_SLOT_TAG}{}", capture.name, capture.binding.0);
-            self.intern_slot(ctx, &name)?
-        } else {
-            candidate
-        };
-        self.owner_slots.insert(capture.binding, slot);
-        Ok(slot)
     }
 }
 

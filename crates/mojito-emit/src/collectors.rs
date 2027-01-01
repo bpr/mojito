@@ -15,9 +15,8 @@
 //! call's (`$pack_element_r<N>`), as upstream materializes an rvalue
 //! argument. The pack over those references follows, then the call; what
 //! the references point into is kept live right after the call op
-//! ([`Postlude`]). Each element's shape is [`crate::collector_rules`]'s; every
-//! value the collector makes is numbered after the body's, an address's read
-//! leaving its own register unused.
+//! ([`Postlude`]). Each element's shape is [`crate::collector_rules`]'s. The
+//! read an address replaces leaves its own register unused.
 //!
 //! A `mut` pack holds mutable references, taken as a `read` one's are. An
 //! owned pack (`var *args`), which a tuple display's constructor takes,
@@ -67,15 +66,14 @@ use mojito_dialect::kgen::param::domain::is_function;
 use mojito_dialect::kgen::param::list::type_list;
 use mojito_dialect::kgen::param::order::same_type;
 use mojito_dialect::kgen::param_list::ParamList;
-use mojito_dialect::kgen::pog::OptionalType;
 use mojito_dialect::lit::ownership::MarkDestroyedOp;
 use mojito_dialect::lit::pack::{RefPackConcatOp, RefPackCreateOp};
-use mojito_dialect::lit::var::{Access, LoadConsumeOp, RefLoadOp, RefStoreOp};
+use mojito_dialect::lit::var::{Access, LoadConsumeOp, RefLoadOp};
 use mojito_dialect::location::{RegSpan, span_location};
 use mojito_dialect::mojito::aggregate::FieldGetOp;
 use mojito_dialect::mojito::call::CallMethodOp;
 use mojito_dialect::mojito::lifecycle::{DestroyOp, ValueCopyOp};
-use mojito_dialect::mojito::slot::{PlaceAttr, RefMakeOp, StorageGetOp, VarStoreAttr};
+use mojito_dialect::mojito::slot::{PlaceAttr, RefMakeOp, StorageGetOp};
 use mojito_dialect::place::{Place, Proj, UseMode};
 use mojito_dialect::pop::array::ArrayCreateOp;
 use mojito_dialect::transforms::check_lifetimes::register_ends::{OwnedResults, owned_results_of};
@@ -90,7 +88,7 @@ use crate::collector_rules::{
     CollectorKind, Concatenation, Segment, collector_kind, converted_pack_type, kept_order,
     pack_value_type, reference_pack_type,
 };
-use crate::emitter::{EmitError, Emitter, SlotName};
+use crate::emitter::{EmitError, Emitter};
 
 /// An operand a call's `*args` gathers ([`Emitter::collector`]).
 pub struct Gathered {
@@ -131,7 +129,6 @@ impl Emitter<'_> {
         elements: &[Gathered],
         location: &SourceSpan,
     ) -> Result<(Value, Postlude), EmitError> {
-        self.begin_fill();
         let Some(element) = shape.variadic() else {
             return self.refuse("call.variadic");
         };
@@ -202,7 +199,6 @@ impl Emitter<'_> {
         Postlude(kept): Postlude,
         (span, location): (&SourceSpan, Option<SourceSpan>),
     ) -> Result<Vec<Ptr<Operation>>, EmitError> {
-        self.begin_fill();
         self.at(location, |this| {
             let mut ops = Vec::with_capacity(kept.len());
             for (var, place) in kept {
@@ -213,14 +209,14 @@ impl Emitter<'_> {
                 };
                 let referent = place.ty.unwrap_or_else(|| AstType::none(ctx).0);
                 let ty = element_lit_ref_type(ctx, referent, false);
-                let result = this.reserve_filled(span);
+                let result = this.fresh(span, None);
                 let (root, attr, steps) = this.place_operand(ctx, &place)?;
                 let op = RefMakeOp::new(ctx, root, attr, ty).get_operation();
                 for step in steps {
                     step.insert_at_back(this.block(), ctx);
                     ops.push(step);
                 }
-                this.define_filled(ctx, op, &[result]);
+                this.define(ctx, op, &[result]);
                 this.value_tys.insert(op.deref(ctx).get_result(0), ty);
                 ops.push(op);
             }
@@ -265,9 +261,6 @@ impl Emitter<'_> {
                 None => Err(*value),
             });
         }
-        for pointer in elements.iter().flatten() {
-            self.number_late(*pointer);
-        }
         let mut references = Vec::with_capacity(elements.len());
         let mut kept = Vec::new();
         let mut owning = Vec::new();
@@ -299,14 +292,14 @@ impl Emitter<'_> {
         }
         let length = references.len();
         let array_ty = list_array_type(ctx, element, owned, length);
-        let array = self.reserve_filled(location);
+        let array = self.fresh(location, None);
         let op = ArrayCreateOp::new(ctx, references, array_ty).get_operation();
-        self.define_filled(ctx, op, &[array]);
+        self.define(ctx, op, &[array]);
         let array = op.deref(ctx).get_result(0);
         self.value_tys.insert(array, array_ty);
         let (array, array_slot) = self.bind_value(
             ctx,
-            (array, SlotName::PassedVarargs),
+            (array, PASSED_VARARGS_SLOT),
             (array_ty, array_lit_ref_type(ctx, array_ty)),
             location,
         )?;
@@ -411,9 +404,9 @@ impl Emitter<'_> {
             });
         }
         let references_ty = reference_pack_type(ctx, vec![concatenation.list], mutable);
-        let references = self.reserve_filled(location);
+        let references = self.fresh(location, None);
         let op = RefPackConcatOp::new(ctx, packs, references_ty).get_operation();
-        self.define_filled(ctx, op, &[references]);
+        self.define(ctx, op, &[references]);
         let references = op.deref(ctx).get_result(0);
         self.value_tys.insert(references, references_ty);
         let pack = self.struct_params(ctx, LangItem::VariadicPack.linked())?;
@@ -449,18 +442,15 @@ impl Emitter<'_> {
         ) else {
             return self.refuse("collector.forwarded");
         };
-        let name = SlotName::Element {
-            prefix: "$forwarded_pack_r",
-            register,
-        };
-        let slot = self.stored_in_slot(ctx, (moved, name), found)?;
+        let name = format!("$forwarded_pack_r{register}");
+        let slot = self.hidden_slot(ctx, moved, (&name, found))?;
         let mut place = Place::root(slot, Some(found));
         place.project(Proj::Field("_value".to_string()), value_ty);
-        let references = self.reserve_filled(location);
+        let references = self.fresh(location, None);
         let (root, attr, steps) = self.place_operand(ctx, &place)?;
         let op = RefLoadOp::new(ctx, root, Some(Access::Place(attr)), value_ty).get_operation();
         self.place_steps(ctx, steps);
-        self.define_filled(ctx, op, &[references]);
+        self.define(ctx, op, &[references]);
         let references = op.deref(ctx).get_result(0);
         self.value_tys.insert(references, value_ty);
         self.mark_ended(ctx, vec![(slot, found)])?;
@@ -505,11 +495,6 @@ impl Emitter<'_> {
                 owners,
             });
         }
-        for borrowed in elements.iter().flat_map(|element| &element.referent) {
-            if borrowed.late {
-                self.number_late(borrowed.pointer);
-            }
-        }
         Ok(elements)
     }
 
@@ -551,9 +536,9 @@ impl Emitter<'_> {
             }
         }
         let ty = reference_pack_type(ctx, types, mutable);
-        let result = self.reserve_filled(location);
+        let result = self.fresh(location, None);
         let op = RefPackCreateOp::new(ctx, references, ty).get_operation();
-        self.define_filled(ctx, op, &[result]);
+        self.define(ctx, op, &[result]);
         let result = op.deref(ctx).get_result(0);
         self.value_tys.insert(result, ty);
         Ok(result)
@@ -584,9 +569,9 @@ impl Emitter<'_> {
         pack_ty: TypeHandle,
         location: &SourceSpan,
     ) -> Value {
-        let pack = self.reserve_filled(location);
+        let pack = self.fresh(location, None);
         let op = StructCreateOp::new(ctx, vec![references], pack_ty).get_operation();
-        self.define_filled(ctx, op, &[pack]);
+        self.define(ctx, op, &[pack]);
         let pack = op.deref(ctx).get_result(0);
         self.value_tys.insert(pack, pack_ty);
         pack
@@ -614,55 +599,37 @@ impl Emitter<'_> {
     fn bind_element(
         &mut self,
         ctx: &mut Context,
-        (value, prefix): (Value, &'static str),
+        (value, prefix): (Value, &str),
         (ty, mutable): (TypeHandle, bool),
         location: &SourceSpan,
     ) -> Result<(Value, VarId), EmitError> {
         let Some(register) = self.value_regs.get(&value).copied() else {
             return self.refuse("collector.unnumbered");
         };
-        let name = SlotName::Element { prefix, register };
+        let name = format!("{prefix}{register}");
         let reference = element_lit_ref_type(ctx, ty, mutable);
-        self.bind_value(ctx, (value, name), (ty, reference), location)
+        self.bind_value(ctx, (value, &name), (ty, reference), location)
     }
 
     /// Bind `value`, of type `ty`, to a slot of the call's named `name` at
     /// `location`: its `lit.var.store`, then the slot's reference, typed
-    /// `reference_ty` and numbered first.
+    /// `reference_ty`, whose register comes first.
     fn bind_value(
         &mut self,
         ctx: &mut Context,
-        (value, name): (Value, SlotName),
+        (value, name): (Value, &str),
         (ty, reference_ty): (TypeHandle, TypeHandle),
         location: &SourceSpan,
     ) -> Result<(Value, VarId), EmitError> {
-        let result = self.reserve_filled(location);
-        let slot = self.stored_in_slot(ctx, (value, name), ty)?;
+        let result = self.fresh(location, None);
+        let slot = self.hidden_slot(ctx, value, (name, ty))?;
         let place = Place::root(slot, Some(ty));
         let (root, attr, _) = self.place_operand(ctx, &place)?;
         let op = RefMakeOp::new(ctx, root, attr, reference_ty).get_operation();
-        self.define_filled(ctx, op, &[result]);
+        self.define(ctx, op, &[result]);
         let pointer = op.deref(ctx).get_result(0);
         self.value_tys.insert(pointer, reference_ty);
         Ok((pointer, slot))
-    }
-
-    /// The slot of the call's named `name` that `value`, of type `ty`, is
-    /// stored in by a `lit.var.store`.
-    fn stored_in_slot(
-        &mut self,
-        ctx: &mut Context,
-        (value, name): (Value, SlotName),
-        ty: TypeHandle,
-    ) -> Result<VarId, EmitError> {
-        let slot = self.filled_slot(ctx, ty, name);
-        let access = Access::Store(VarStoreAttr {
-            binding_ty: OptionalType::Some(ty),
-            in_place: false,
-        });
-        let op = RefStoreOp::new(ctx, value, self.slot(slot)?, Some(access)).get_operation();
-        self.define(ctx, op, &[]);
-        Ok(slot)
     }
 
     /// The reference a `read` or `mut` pack holds to its element `value`,
@@ -782,8 +749,7 @@ impl Emitter<'_> {
         Some((place, reads))
     }
 
-    /// Address an element as `found` says, its address numbered with the
-    /// fill's values when the collector makes it.
+    /// Address an element as `found` says.
     fn address(
         &mut self,
         ctx: &mut Context,
@@ -811,7 +777,6 @@ impl Emitter<'_> {
                 Ok(Borrowed {
                     pointer,
                     kept: place.through.is_none().then_some(place),
-                    late: true,
                 })
             }
             Address::Field { place, reads } => {
@@ -843,7 +808,6 @@ impl Emitter<'_> {
                 Ok(Borrowed {
                     pointer,
                     kept: place.through.is_none().then_some(place),
-                    late: true,
                 })
             }
             Address::Slot { op, value, var } => {
@@ -861,7 +825,6 @@ impl Emitter<'_> {
                 Ok(Borrowed {
                     pointer,
                     kept: Some(place),
-                    late: true,
                 })
             }
             Address::Reference {
@@ -885,7 +848,6 @@ impl Emitter<'_> {
                 Ok(Borrowed {
                     pointer: reference,
                     kept,
-                    late: false,
                 })
             }
             Address::Copied { copy, inner } => {
@@ -947,6 +909,7 @@ impl Emitter<'_> {
         made.deref_mut(ctx).set_loc(located);
         made.insert_before(ctx, op);
         let pointer = made.deref(ctx).get_result(0);
+        self.number(ctx, pointer);
         self.value_spans.insert(pointer, span);
         self.value_tys.insert(pointer, ty);
         pointer
@@ -1145,15 +1108,15 @@ struct Referents {
     slots: Vec<VarId>,
 }
 
+/// The slot of the array of a list's element references, as upstream names it.
+const PASSED_VARARGS_SLOT: &str = "__passed_varargs__";
+
 /// An element's address a pack holds ([`Emitter::pack_reference`]).
 struct Borrowed {
     pointer: Value,
     /// Where the element lies, which the call keeps live, unless it is
     /// reached through a `ref` slot.
     kept: Option<Place>,
-    /// Whether the collector made the address, which is then numbered with
-    /// the fill's values.
-    late: bool,
 }
 
 /// How an element's read is addressed ([`Emitter::element_address`]).

@@ -43,8 +43,7 @@ use mojito_dialect::mojito::aggregate::ClosureMakeOp;
 use crate::binders::EnclosingBinders;
 use crate::calls::{FunctionCall, unnamed_param_args};
 use crate::closure_analysis::{
-    ClosureStorage, NestedInfo, NestedNode, analyze_root_children, capture_parameters, def_of,
-    scope_registry, shadowed_captures,
+    ClosureStorage, NestedInfo, NestedNode, analyze_root_children, def_of, scope_registry,
 };
 use crate::closure_storage::StorageReceiver;
 use crate::declare::DefaultSite;
@@ -229,7 +228,7 @@ impl Emitter<'_> {
             None => return Ok(()),
         };
         let slot = self.declare_binding_slot(ctx, info.binding, &name)?;
-        self.slot_tys.insert(slot, ty.0);
+        self.type_slot(ctx, slot, ty.0);
         self.store_binding(ctx, slot, value, ty.0)
     }
 
@@ -424,14 +423,10 @@ impl Emitter<'_> {
             .storage
             .as_ref()
             .zip(statement)
-            .map(|(storage, statement)| {
-                let (_, writes) = capture_parameters(ctx, &info.captures, &self.scope.registry);
-                StorageReceiver {
-                    storage,
-                    captures: &info.captures,
-                    shadowed: shadowed_captures(&info.captures, &writes),
-                    location: statement.location(),
-                }
+            .map(|(storage, statement)| StorageReceiver {
+                storage,
+                captures: &info.captures,
+                location: statement.location(),
             });
         let mut functions = storage
             .as_ref()

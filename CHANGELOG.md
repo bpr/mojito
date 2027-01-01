@@ -14,6 +14,19 @@ to evolve under the `0.x` compatibility rules.
   (R3287). No behavior changes yet. The three slices R751 asked for are R3593
   to R3595.
 
+- The emitter numbers, types, and declares each of a body's slots at the statement that
+  makes it (R3874), as upstream's `emitVarDecl` does, where every slot of a body was
+  numbered before its first op.
+  - Values that die at one point are destroyed in the pin's order. A temporary a `ref`
+    keeps was destroyed before a `var` declared after it, and a loop's iterator and an
+    `except` name were out of order in the same way.
+  - An assignment to a loop's target, a destructured name, an `except` name, or a
+    pattern's binding runs, where the emitter refused it as `slot.untyped` (R3875).
+  - A comprehension in a compile-time expression is refused with the pin's message, where
+    an internal error stopped it (R3877).
+  - `mojito_dialect::slots::BINDING_SLOT_TAG` is gone. An `except` name that shadows is
+    tagged as any other variable is.
+
 - The emitter numbers the slots of every body itself, a nested `def`'s and a lifted
   function's included (R3602), and the `mojito-hir` crate, whose last contents those
   were, is gone (R3603), as upstream's parser has no form between its checked

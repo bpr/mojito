@@ -30,7 +30,6 @@ use mojito_common::owner::OwnerId;
 use mojito_symbol::symbol::{LiftedOwner, lifted_owner};
 
 use crate::binders::{EnclosingBinders, comptime_binding_value};
-use crate::body_slots::BodySlots;
 use crate::declare::LiftedThunk;
 
 /// What one body's compile-time expressions denote, and the functions the
@@ -105,8 +104,8 @@ struct EvaluatedBinding {
 }
 
 impl ComptimeThunks {
-    /// The bindings and lifted functions of the body whose slots are `slots`, of the
-    /// function `owner`, whose declaration binds `binders`.
+    /// The bindings and lifted functions of the body `body`, statements of
+    /// `tables`, of the function `owner`, whose declaration binds `binders`.
     ///
     /// # Errors
     ///
@@ -114,24 +113,18 @@ impl ComptimeThunks {
     /// which the check never records.
     pub fn of(
         ctx: &Context,
-        slots: &BodySlots,
+        (tables, body): (&CheckedTables, &[CheckedStmtId]),
         owner: &str,
         binders: &EnclosingBinders,
     ) -> Result<Self, String> {
-        Self::over(
-            ctx,
-            (&slots.checked, Some(slots)),
-            &slots.body,
-            owner,
-            binders,
-        )
+        Self::over(ctx, (tables, true), body, owner, binders)
     }
 
     /// The functions the body of the function `owner`, whose statements are
     /// `body` and whose declaration binds `binders`, lifts, in the order of
     /// [`Self::requests`]: what a declaration made before any body is
-    /// lowered takes of each. What a local binding denotes, which the
-    /// body's slots name, no declaration reads.
+    /// lowered takes of each. What a local binding denotes, no declaration
+    /// reads.
     ///
     /// # Errors
     ///
@@ -143,7 +136,7 @@ impl ComptimeThunks {
         owner: &str,
         binders: &EnclosingBinders,
     ) -> Result<Vec<LiftedThunk>, String> {
-        let thunks = Self::over(ctx, (tables, None), body, owner, binders)?;
+        let thunks = Self::over(ctx, (tables, false), body, owner, binders)?;
         Ok(thunks
             .requests
             .into_iter()
@@ -218,8 +211,7 @@ impl ComptimeThunks {
         }
     }
 
-    /// The parameter expression node `id` of the body whose slots are `slots` is over
-    /// `binders`, through the shared typed builder: names resolve here, and
+    /// The parameter expression node `id` of `tables` is over `binders`, through the shared typed builder: names resolve here, and
     /// operator semantics and canonical form are [`operator`]'s. A
     /// lifted expression's constant, under its consumer's uses, is its
     /// expression, carrying the application. `None` for an expression the
@@ -227,11 +219,10 @@ impl ComptimeThunks {
     pub fn denotation(
         &self,
         ctx: &Context,
-        slots: &BodySlots,
+        tables: &CheckedTables,
         id: CheckedNodeId,
         binders: &EnclosingBinders,
     ) -> Option<ParamKey> {
-        let tables = &slots.checked;
         // A literal's materialization denotes the literal's value.
         let core = tables.expression(tables.core(id))?;
         let CheckedOp::ParamConstant {
@@ -240,18 +231,17 @@ impl ComptimeThunks {
             ..
         } = &core.op
         else {
-            return self.operation(ctx, slots, core, None, binders);
+            return self.operation(ctx, tables, core, None, binders);
         };
         let node = tables.expression(tables.core(*operand))?;
-        self.operation(ctx, slots, node, Some(value.key()), binders)
+        self.operation(ctx, tables, node, Some(value.key()), binders)
     }
 
     /// The bindings and lifted functions of the body `body` of `tables`
-    /// ([`Self::of`]), what each binding denotes only when the body's slots,
-    /// `slots`, are given.
+    /// ([`Self::of`]), with what each binding denotes only when `resolved`.
     fn over(
         ctx: &Context,
-        (tables, slots): (&CheckedTables, Option<&BodySlots>),
+        (tables, resolved): (&CheckedTables, bool),
         body: &[CheckedStmtId],
         owner: &str,
         binders: &EnclosingBinders,
@@ -259,7 +249,7 @@ impl ComptimeThunks {
         let mut thunks = Self::of_expression(owner);
         thunks.enter_scope(binders);
         let mut live = HashSet::new();
-        thunks.bind(ctx, (tables, slots), body, binders, &mut live)?;
+        thunks.bind(ctx, (tables, resolved), body, binders, &mut live)?;
         thunks.request_applications(ctx, tables, body, &live);
         Ok(thunks)
     }
@@ -273,7 +263,7 @@ impl ComptimeThunks {
     fn bind(
         &mut self,
         ctx: &Context,
-        (tables, slots): (&CheckedTables, Option<&BodySlots>),
+        (tables, resolved): (&CheckedTables, bool),
         statements: &[CheckedStmtId],
         binders: &EnclosingBinders,
         live: &mut HashSet<CheckedStmtId>,
@@ -287,7 +277,7 @@ impl ComptimeThunks {
                 CheckedStmtOp::Def(_) | CheckedStmtOp::Struct(_) | CheckedStmtOp::Trait(_) => {}
                 CheckedStmtOp::Comptime { .. } if binders.lifted => {}
                 CheckedStmtOp::Comptime { .. } => {
-                    self.bind_comptime(ctx, (tables, slots), statement, binders)?;
+                    self.bind_comptime(ctx, (tables, resolved), statement, binders)?;
                 }
                 CheckedStmtOp::ComptimeFor {
                     iteration: Some(iteration),
@@ -303,11 +293,11 @@ impl ComptimeThunks {
                     let index = LoopIndex::of(ctx, iteration, statement.binding);
                     let inner = binders.with_loops(ctx, &[index]);
                     self.enter_scope(&inner);
-                    self.bind(ctx, (tables, slots), body, &inner, live)?;
+                    self.bind(ctx, (tables, resolved), body, &inner, live)?;
                 }
                 op => {
                     for body in op.lowered_bodies(ctx) {
-                        self.bind(ctx, (tables, slots), body, binders, live)?;
+                        self.bind(ctx, (tables, resolved), body, binders, live)?;
                     }
                 }
             }
@@ -326,7 +316,7 @@ impl ComptimeThunks {
     fn bind_comptime(
         &mut self,
         ctx: &Context,
-        (tables, slots): (&CheckedTables, Option<&BodySlots>),
+        (tables, resolved): (&CheckedTables, bool),
         statement: &CheckedStmt,
         binders: &EnclosingBinders,
     ) -> Result<(), String> {
@@ -371,12 +361,12 @@ impl ComptimeThunks {
         if matches!(node.op, CheckedOp::Identifier(..)) && self.display(owner).is_some() {
             return Ok(());
         }
-        let Some(slots) = slots else {
+        if !resolved {
             return Ok(());
-        };
+        }
         match denotes
             .map(TableParam::key)
-            .or_else(|| self.bound_expression(ctx, slots, node, binders))
+            .or_else(|| self.bound_expression(ctx, tables, node, binders))
         {
             Some(denoted) => self.bound_values.push((owner, denoted)),
             None => self.evaluated.push(evaluated),
@@ -389,7 +379,7 @@ impl ComptimeThunks {
     fn bound_expression(
         &self,
         ctx: &Context,
-        slots: &BodySlots,
+        tables: &CheckedTables,
         node: &CheckedExpr,
         binders: &EnclosingBinders,
     ) -> Option<ParamKey> {
@@ -409,10 +399,10 @@ impl ComptimeThunks {
                 .simd_slots(ctx)
                 .is_some_and(|vector| !matches!(vector.width, SimdWidthSlot::Known(..=1)))
         );
-        if splat || !self.displays_read(&slots.checked, node.id).is_empty() {
+        if splat || !self.displays_read(tables, node.id).is_empty() {
             return None;
         }
-        self.denotation(ctx, slots, node.id, binders)
+        self.denotation(ctx, tables, node.id, binders)
     }
 
     /// The function the check named in `sequence`, the application of the
@@ -554,7 +544,7 @@ impl ComptimeThunks {
     fn operation(
         &self,
         ctx: &Context,
-        slots: &BodySlots,
+        tables: &CheckedTables,
         node: &CheckedExpr,
         lifted: Option<ParamKey>,
         binders: &EnclosingBinders,
@@ -567,23 +557,21 @@ impl ComptimeThunks {
         if let Some(value) = lifted.and_then(|lifted| self.applied(ctx, lifted)) {
             return Some(value);
         }
-        let operand = |id| self.operand(ctx, slots, id, binders);
+        let operand = |id| self.operand(ctx, tables, id, binders);
         match &node.op {
             CheckedOp::Int(value) => Some(ParamKey::int_literal(ctx, value)),
             // A binder, or a local `comptime` binding of an expression over
             // them, which a lifted function's binders carry.
-            CheckedOp::Identifier(name, _) => binders
-                .value(ctx, slots.spelling(node.binding, name), false)
-                .or_else(|| {
-                    let owner = node.binding?;
-                    binders
-                        .comptime_value(owner)
-                        .or_else(|| self.bound_value(owner))
-                }),
+            CheckedOp::Identifier(name, _) => binders.value(ctx, name, false).or_else(|| {
+                let owner = node.binding?;
+                binders
+                    .comptime_value(owner)
+                    .or_else(|| self.bound_value(owner))
+            }),
             CheckedOp::Member { object, field, .. }
-                if slots.checked.expression(*object).is_some_and(|object| {
+                if tables.expression(*object).is_some_and(|object| {
                     matches!(&object.op, CheckedOp::Identifier(name, _)
-                        if slots.spelling(object.binding, name) == "Self")
+                        if name == "Self")
                 }) =>
             {
                 binders.value(ctx, field, true)
@@ -613,12 +601,11 @@ impl ComptimeThunks {
     fn operand(
         &self,
         ctx: &Context,
-        slots: &BodySlots,
+        tables: &CheckedTables,
         id: CheckedNodeId,
         binders: &EnclosingBinders,
     ) -> Option<ParamKey> {
-        let tables = &slots.checked;
-        let value = self.denotation(ctx, slots, id, binders)?;
+        let value = self.denotation(ctx, tables, id, binders)?;
         let id = tables.unlifted(id);
         let expression = tables.expression(tables.core(id))?;
         let converts = expression.ty.is_some_and(|ty| ty.is_simd_length(ctx))

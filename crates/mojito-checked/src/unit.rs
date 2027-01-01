@@ -70,7 +70,7 @@ impl<'a> CheckedBody<'a> {
         }
     }
 
-    /// The tables the body's nodes lie in, which its slots' `Cfg` shares.
+    /// The tables the body's nodes lie in.
     pub const fn tables(&self) -> &'a Arc<CheckedTables> {
         self.tables
     }

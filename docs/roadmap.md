@@ -1500,8 +1500,7 @@ Track: `waist-w9a`.
 
 Stage W9 of `docs/pliron-backend-pivot-plan.md`, its first part. Upstream's
 parser emits a statement's ops as it checks it. Mojito checks a whole body,
-numbers its slots (`body_slots.rs`), and emits it where the body's check
-ends (`checker/emission.rs`).
+and emits it where the body's check ends (`checker/emission.rs`).
 
 - The unit handed to the emitter shrinks: a body (since R3868), then a
   statement, then an expression.
@@ -1516,27 +1515,9 @@ ends (`checker/emission.rs`).
   if`, `for`, `match`, and `assert` since R3601 (2026-12-31).
 - The emitter numbers a body's slots itself since R3602 (2026-12-31), a nested
   function's and a thunk's included, and `mojito-hir` is gone (R3603).
-- A slice leaves the emitted module's text unchanged. R3874 alone renumbers a
-  body's slots.
-
-- [ ] **R3874 A body's slots are declared before its first op**
-
-  Slice W9.7a of `docs/pliron-backend-pivot-plan.md`. Upstream creates each
-  `lit.var.decl` at its statement (`IREmitter::emitVarDecl`). Mojito numbers and
-  types every slot of a body first, so no statement can be emitted before the
-  later ones are checked.
-  - Sites that read all of a body's slots:
-    - `declare_slots`, and the slot numbers in a slot's label, a shadow's tag,
-      and a `$sc<N>` name.
-    - `declared_types` and `ref_binding_slots` (`emitter.rs`).
-    - `collect_function_implicit_names` (`body_slots.rs`), which gives each
-      name that is only assigned a slot ahead of the body.
-    - `declare_binding_slot`, which tags a `comptime` name that any slot of the
-      body shares.
-  - It changes the emitted module's text, and no program's output.
-  - Done when a slot is numbered, typed, and declared at its statement.
-  - Depends on R3602 (W9.7).
-  - Model: Opus, Planned.
+- Each slot is numbered, typed, and declared at its statement since R3874
+  (2026-12-31). The order is the one the values are destroyed in, so a slice
+  leaves the emitted module's text unchanged.
 
 - [ ] **R3869 A body is emitted after its last statement is checked**
 
@@ -6506,25 +6487,6 @@ Within the track, an entry Mojito runs to a wrong result, or accepts where the p
   - Depends on nothing.
   - Model: Opus, Not Planned.
 
-- [ ] **R3877 A comprehension in a compile-time expression is refused by an
-  internal error**
-
-  The pin refuses one with "list comprehension must execute in runtime contexts;
-  remove 'comptime' and move this into a function body" (`emitComprehension`,
-  which needs a builder). Mojito refuses it too, but no check says so.
-  - Probe: `comptime n = len([i for i in range(3)])` in a body. The lifted
-    function stops in the emitter: "invalid checked program: ...
-    comprehension.unplanned is not emitted yet".
-  - Probe: a parameter default `def f(x: List[Int] = [i for i in range(3)])`
-    stops with "compiler invariant violated: comprehension reached inference
-    before scoped checking".
-  - Lever: refuse a comprehension where the check has no frame for it: in a
-    parameter-domain expression and in a default (`Checker::check_comprehension`
-    and `infer_impl`'s arm in `checker/inference.rs`).
-  - Found while landing R1227 (2026-12-31).
-  - Depends on nothing.
-  - Model: Opus, Not Planned.
-
 - [ ] **R3872 A module constant's call that omits a defaulted argument is applied
   to too few**
 
@@ -9297,28 +9259,6 @@ Track: `divergences`.
   `elif` call. Its unimplemented changes are R1817–R1830, and its one
   upstream regression is a probe
   (`var_case_rvalue_tuple_literal_sibling.mojo`), not an entry here.
-
-- [ ] **R3875 An assignment to a loop variable, an `except` name, or a
-  destructured leaf fails in the emitter**
-
-  `var (a, b) = (1, 2)` then `a = 5` checks, and the run then stops with
-  "`main`: slot.untyped is not emitted yet". The pin prints `5 2` for
-  `print(a, b)`.
-  - Cause: `collect_function_implicit_names` (`mojito-emit/src/body_slots.rs`)
-    gives a slot to each assigned name that `explicit_local_names` does not
-    find, and that finds only `var` and `ref` declarations. The second slot has
-    no use and no type, which the end of the body's emission refuses.
-  - Probe: `for var i in range(2):` with `i = 7` in its body. The pin prints `7`
-    twice for `print(i)`.
-  - Probe: `for ref i in l:` with `i = 7`, over `var l = [1, 2]`. The pin prints
-    `7` for `print(l[0])`.
-  - Probe: `except e:` with `e = Error("y")`. The pin prints `y` for `print(e)`.
-  - Lever: declare a slot only for an assignment whose binding is its own
-    declaration.
-  - Add an `assets/ok` fixture of the four forms.
-  - Found while planning R3597 (2026-12-31).
-  - Depends on nothing.
-  - Model: Opus, Not Planned.
 
 - [ ] **R3876 A closure may declare a variable with the name of its capture**
 
@@ -13411,6 +13351,15 @@ deliberately not on this list; they are in [`docs/non-goals.md`](non-goals.md).
     binds `args.origin` to an untracked origin (`mojito import-mojo`), the one its
     collector is built over. Upstream binds it to the origin of `a` and `b`, so its
     call names what it borrows (found while landing R3817, 2026-12-30).
+  - Probe: over a `Noisy` whose destructor prints, `ref v = make("t").view()`,
+    `var y = make("y")`, `print(v, y.name)` destroys `t` before `y`, where the
+    pin destroys `y` first. `Emitter::postlude` keeps `y` alive after the call
+    and not `t`, which the element reaches through the `ref` binding
+    (`Borrowed::kept`, `mojito-emit/src/collectors.rs`).
+  - Probe: `both(make("a"), make("b"), make("c"))` over `def both(a: Noisy, *d:
+    Noisy)` destroys `a` before `c` and `b`, where the pin destroys `c`, `b`,
+    `a`: the postlude keeps the collected ones alone (found while landing R3874,
+    2026-12-31).
   - Lever: give a read of a reference result an immutable reborrow, or
     record the result's owner on the element, so `reference_pack`
     can keep the owner itself alive.
@@ -13743,19 +13692,6 @@ deliberately not on this list; they are in [`docs/non-goals.md`](non-goals.md).
   - Depends on nothing.
   - Model: Opus, Not Planned.
 
-- [ ] **R753 The emitter declares a nested `def`'s closure slot itself**
-
-  `BodySlots::bindings` lacks the slot of a nested `def`'s closure, which
-  the emitter declares as it reaches it, through `Emitter::declare_binding_slot`
-  (`crates/mojito-emit/src/closures.rs`).
-  - The lever: number every binding's slot into `BodySlots::bindings`, and
-    look each up.
-  - Done when no emitter code declares a slot for a checked binding and the
-    emitted ops are unchanged.
-  - Found while landing R636 (2026-10-13).
-  - Depends on nothing.
-  - Model: Opus, Not Planned.
-
 - [ ] **R2129 A builtin type's bracket binder keys its arguments by a
   checker table, where the bundled library declares the type**
 
@@ -13909,7 +13845,7 @@ deliberately not on this list; they are in [`docs/non-goals.md`](non-goals.md).
   compile-time argument `mut` a placeholder (ct_deferred)", where the pin
   runs it.
   - The emitter binds the temporary into the loop's hidden source slot
-    (`$iter<N>`, `loop_slots` in `mojito-emit/src/body_slots.rs`), but the
+    (`$iter<N>`, `Emitter::iteration_source`), but the
     checker names no owner for that slot. `rebase_self_struct_result` therefore
     finds no `reference_actual` for `__iter__`'s receiver
     (`struct_iteration_protocol`), and the iterator keeps `SelfParam`.
@@ -16422,21 +16358,32 @@ follow-ups the landed producer stages filed come last.
   - Depends on nothing.
   - Model: Opus, Not Planned.
 
-- [ ] **R3529 A variable a `comptime for` body declares is declared at the
-  function's head, outside the loop**
+- [ ] **R3529 A slot's `lit.var_decl` stands at the function's head, not at its
+  statement**
 
-  Upstream declares it in the loop's region, so its type may name the loop's
-  binder. Mojito's emitter declares every slot at the function's head, where
-  that binder is not in scope.
-  - Symptom: `verify-parameters` lets a slot's type name any loop binder of
-    its function (`is_slot`, `transforms/verify_parameters.rs`), so a slot
-    that names one wrongly is accepted.
+  Upstream's `emitVarDecl` creates it in the region of the statement that
+  declares the variable. Mojito makes each slot at its statement since R3874,
+  but puts the op at the head of the body's entry block.
+  - Symptom: a variable a `comptime for` body declares may have a type that
+    names the loop's binder, which is not in scope at the head.
+    `verify-parameters` therefore lets a slot's type name any loop binder of
+    its function (`is_slot`, `transforms/verify_parameters.rs`), so a slot that
+    names one wrongly is accepted.
   - Lever: emit the `lit.var_decl` where the declaration stands, then delete
     `is_slot`.
+  - Sites that assume a declaration stands at the entry block's head:
+    - `VarDeclOp::verify` (rule VA3, `lit/var.rs`), `slot_values`
+      (`export.rs`), and `declare_slots` and `VarDeclareOp` (`mojito/slot.rs`).
+    - `body_slots` (`mojito/slot/verify.rs`).
+    - In `transforms/check_lifetimes`: `values.rs`, `abandoned.rs`,
+      `copy_destroys.rs`, `constructor_calls.rs`, `destructor_calls.rs`,
+      `destructors/splice.rs`, and `facts.rs`.
+    - `place_slots` (`lower_lit_types.rs`), and the emitter's `new_slot`
+      (`emitter.rs`) and `defer_after` (`calls.rs`).
   - Probe: `tests/dialect_passes/verify-parameters/loop_binder_in_loop.mojo`
     declares `var b = Box[i]()` in such a loop.
   - Found while landing R3524 (2026-12-24).
-  - Depends on nothing.
+  - Depends on R3874 (W9.7a).
   - Model: Opus, Planned.
 
 - [ ] **R3530 `verify-parameters` propagates no trivial parameter**

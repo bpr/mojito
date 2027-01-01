@@ -112,7 +112,7 @@ def assigned_in_try():
 # Two handlers that name their errors alike have a slot each.
 # CHECK-LABEL: kgen.generator {{.*}}mojito_symbol: builtin.string "handler_names"
 # CHECK: [[FIRST:[a-z0-9_]+]] = lit.var_decl () [] [mojito_var: mojito.var <"e"
-# CHECK: [[SECOND:[a-z0-9_]+]] = lit.var_decl () [] [mojito_var: mojito.var <"e$binding
+# CHECK: [[SECOND:[a-z0-9_]+]] = lit.var_decl () [] [mojito_var: mojito.var <"e$shadow
 # CHECK: lit.ref_store ({{.*}}, [[FIRST]])
 # CHECK-NOT: lit.ref_store ({{.*}}, [[FIRST]])
 # CHECK: lit.ref_store ({{.*}}, [[SECOND]])

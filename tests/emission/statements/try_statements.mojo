@@ -142,11 +142,11 @@ def with_plain():
 # inner `try` sets both, and the one `finally` calls either exit: the one
 # taking the error first, which returns whether it handled the error.
 # CHECK-LABEL: kgen.generator {{.*}}mojito_symbol: builtin.string "with_error"
+# CHECK: [[OUT:[a-z0-9_]+]] = lit.var_decl () [] [mojito_var: mojito.var <"$error"
 # CHECK: [[MGR:[a-z0-9_]+]] = lit.var_decl () [] [mojito_var: mojito.var <"$with{{[0-9]+}}_mgr"
 # CHECK: [[FLAG:[a-z0-9_]+]] = lit.var_decl () [] [mojito_var: mojito.var <"$with{{[0-9]+}}_exc"
 # CHECK: [[VALUE:[a-z0-9_]+]] = lit.var_decl () [] [mojito_var: mojito.var <"$with{{[0-9]+}}_exc_value"
 # CHECK: [[CAUGHT:[a-z0-9_]+]] = lit.var_decl () [] [mojito_var: mojito.var <"$with{{[0-9]+}}_err"
-# CHECK: [[OUT:[a-z0-9_]+]] = lit.var_decl () [] [mojito_var: mojito.var <"$error"
 # CHECK: [[FALSE:[a-z0-9_]+]] = kgen.param_constant () [] [value: kgen.simd <false
 # CHECK-NEXT: lit.ref_store ([[FALSE]], [[FLAG]])
 # CHECK: lit.ownership_mark_initialized ([[VALUE]])

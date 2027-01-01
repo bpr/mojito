@@ -27,13 +27,8 @@ use mojito_checked::checked::{
 use mojito_common::slot::VarId;
 use mojito_dialect::hlcf::ops::{MatchCompleteOp, MatchNextOp, UnreachableOp, YieldOp};
 
-use crate::body_slots::StmtSlots;
 use crate::control_flow::{Arm, MatchPart};
 use crate::emitter::{EmitError, Emitter};
-
-/// The declarations a statement's patterns make that are still to be built, in
-/// the order their slots are numbered ([`StmtSlots::patterns`]).
-pub type PatternDeclarations<'a> = std::slice::Iter<'a, StmtSlots>;
 
 /// What a list's emission has read, upstream's `PatternEmitState::pathValues`:
 /// per match-wide path, the slot holding its value. Each case region, cluster
@@ -44,21 +39,13 @@ struct PatternState {
     paths: HashMap<u32, VarId>,
 }
 
-/// The cases of the `match` being built, and the declarations their patterns
-/// are still to make.
-struct Cases<'a> {
-    cases: &'a [CheckedMatchCase],
-    declarations: PatternDeclarations<'a>,
-}
-
 impl Emitter<'_> {
-    /// `match` statement `node`, whose slots are `held`: the declaration
+    /// `match` statement `node`: the declaration
     /// anchoring its subject in the enclosing scope, then its cases.
     pub fn match_statement(
         &mut self,
         ctx: &mut Context,
         node: &CheckedStmt,
-        held: &StmtSlots,
     ) -> Result<(), EmitError> {
         let CheckedStmtOp::Match {
             anchor: Some(anchor),
@@ -72,11 +59,7 @@ impl Emitter<'_> {
         if self.block_ended(ctx) {
             return Ok(());
         }
-        let mut cases = Cases {
-            cases,
-            declarations: held.patterns.iter(),
-        };
-        self.emit_cases(ctx, &mut cases, emission, &PatternState::default(), false)
+        self.emit_cases(ctx, cases, emission, &PatternState::default(), false)
     }
 
     /// The commands of condition `cond`, when it is a `case` one: a failed test
@@ -85,7 +68,6 @@ impl Emitter<'_> {
         &mut self,
         ctx: &mut Context,
         cond: &CheckedCondition,
-        declarations: &mut PatternDeclarations<'_>,
     ) -> Result<(), EmitError> {
         let CheckedCondition::Case {
             commands, reads, ..
@@ -95,7 +77,7 @@ impl Emitter<'_> {
         };
         let commands: Vec<_> = commands.iter().collect();
         let state = &mut PatternState::default();
-        self.pattern_commands(ctx, declarations, reads, &commands, state)
+        self.pattern_commands(ctx, reads, &commands, state)
     }
 
     /// The case entries `emission` lists, upstream's `emitCases`. In a case region
@@ -104,13 +86,13 @@ impl Emitter<'_> {
     fn emit_cases(
         &mut self,
         ctx: &mut Context,
-        cases: &mut Cases<'_>,
+        cases: &[CheckedMatchCase],
         emission: &MatchEmission,
         state: &PatternState,
         in_case: bool,
     ) -> Result<(), EmitError> {
         if let [arm] = emission.arms.as_slice()
-            && stands_alone(cases.cases, arm)
+            && stands_alone(cases, arm)
         {
             return self.emit_arm(ctx, cases, arm, state, in_case);
         }
@@ -135,7 +117,7 @@ impl Emitter<'_> {
     fn emit_arm(
         &mut self,
         ctx: &mut Context,
-        cases: &mut Cases<'_>,
+        cases: &[CheckedMatchCase],
         arm: &EmittedArm,
         state: &PatternState,
         in_case: bool,
@@ -156,12 +138,12 @@ impl Emitter<'_> {
     fn emit_case(
         &mut self,
         ctx: &mut Context,
-        cases: &mut Cases<'_>,
+        cases: &[CheckedMatchCase],
         entry: &ResidualCase,
         mut state: PatternState,
         in_case: bool,
     ) -> Result<(), EmitError> {
-        let (case, commands) = entry.of(cases.cases);
+        let (case, commands) = entry.of(cases);
         if case.unreachable {
             // A value the earlier cases miss still reaches the region of a
             // covered one in a match, and goes on to the next case.
@@ -172,13 +154,7 @@ impl Emitter<'_> {
             }
             return Ok(());
         }
-        self.pattern_commands(
-            ctx,
-            &mut cases.declarations,
-            &case.reads,
-            &commands,
-            &mut state,
-        )?;
+        self.pattern_commands(ctx, &case.reads, &commands, &mut state)?;
         match case.guard {
             Some(guard) if !in_case => {
                 return self.if_op(ctx, guard, &[], |this, ctx, arm| match arm {
@@ -204,27 +180,23 @@ impl Emitter<'_> {
     fn emit_case_cluster(
         &mut self,
         ctx: &mut Context,
-        cases: &mut Cases<'_>,
+        cases: &[CheckedMatchCase],
         cluster: &CaseCluster,
         mut state: PatternState,
         in_case: bool,
     ) -> Result<(), EmitError> {
-        let (case, tested) = cluster.tested.of(cases.cases);
-        let declarations = &mut cases.declarations;
-        self.path_reads(ctx, declarations, &case.reads, tested.reads(), &mut state)?;
+        let (case, tested) = cluster.tested.of(cases);
+        self.path_reads(ctx, &case.reads, tested.reads(), &mut state)?;
         let tag = match tested {
-            CheckedCommand::EnumTag { tag, .. } => {
-                self.pattern_declaration(ctx, declarations, *tag)?
-            }
+            CheckedCommand::EnumTag { tag, .. } => self.pattern_declaration(ctx, *tag)?,
             _ => None,
         };
         // Each group's test is its first member's, naming the value and the
         // discriminant the cluster read.
         let mut tests = Vec::new();
         for group in &cluster.groups {
-            let (case, command) = group.test.of(cases.cases);
-            let declarations = &mut cases.declarations;
-            self.path_reads(ctx, declarations, &case.reads, command.reads(), &mut state)?;
+            let (case, command) = group.test.of(cases);
+            self.path_reads(ctx, &case.reads, command.reads(), &mut state)?;
             if let (CheckedCommand::EnumTag { tag: own, .. }, Some(slot)) = (command, tag) {
                 self.name_declaration(*own, slot);
             }
@@ -269,7 +241,6 @@ impl Emitter<'_> {
     fn pattern_commands(
         &mut self,
         ctx: &mut Context,
-        declarations: &mut PatternDeclarations<'_>,
         reads: &[CheckedPathRead],
         commands: &[&CheckedCommand],
         state: &mut PatternState,
@@ -278,14 +249,14 @@ impl Emitter<'_> {
         for command in commands {
             consumed |= matches!(command, CheckedCommand::Consume { .. });
             if !(consumed && command.is_bind()) {
-                self.path_reads(ctx, declarations, reads, command.reads(), state)?;
+                self.path_reads(ctx, reads, command.reads(), state)?;
             }
             match command {
                 CheckedCommand::Equal { test, .. } | CheckedCommand::ListLength { test, .. } => {
                     self.case_test(ctx, *test)?;
                 }
                 CheckedCommand::EnumTag { tag, test, .. } => {
-                    self.pattern_declaration(ctx, declarations, *tag)?;
+                    self.pattern_declaration(ctx, *tag)?;
                     self.case_test(ctx, *test)?;
                 }
                 CheckedCommand::Bind { .. } | CheckedCommand::Consume { .. } => {}
@@ -294,7 +265,7 @@ impl Emitter<'_> {
                         MatchPart::Case(index) => {
                             let commands: Vec<_> = alternatives[index].iter().collect();
                             let state = &mut state.clone();
-                            this.pattern_commands(ctx, declarations, reads, &commands, state)?;
+                            this.pattern_commands(ctx, reads, &commands, state)?;
                             this.end_block::<MatchCompleteOp>(ctx);
                             Ok(())
                         }
@@ -310,8 +281,8 @@ impl Emitter<'_> {
             if let CheckedCommand::Bind { declaration, .. }
             | CheckedCommand::Consume { declaration } = command
             {
-                self.path_reads(ctx, declarations, reads, command.reads(), state)?;
-                self.pattern_declaration(ctx, declarations, *declaration)?;
+                self.path_reads(ctx, reads, command.reads(), state)?;
+                self.pattern_declaration(ctx, *declaration)?;
             }
         }
         Ok(())
@@ -323,7 +294,6 @@ impl Emitter<'_> {
     fn path_reads(
         &mut self,
         ctx: &mut Context,
-        declarations: &mut PatternDeclarations<'_>,
         reads: &[CheckedPathRead],
         chain: &[u32],
         state: &mut PatternState,
@@ -331,28 +301,22 @@ impl Emitter<'_> {
         for read in chain.iter().filter_map(|index| reads.get(*index as usize)) {
             if let Some(slot) = state.paths.get(&read.path) {
                 self.name_declaration(read.declaration, *slot);
-            } else if let Some(slot) =
-                self.pattern_declaration(ctx, declarations, read.declaration)?
-            {
+            } else if let Some(slot) = self.pattern_declaration(ctx, read.declaration)? {
                 state.paths.insert(read.path, slot);
             }
         }
         Ok(())
     }
 
-    /// Build declaration `id` of a pattern, the next of `declarations`, and answer
-    /// the slot it declares.
+    /// Build declaration `id` of a pattern, and answer the slot it declares.
     fn pattern_declaration(
         &mut self,
         ctx: &mut Context,
-        declarations: &mut PatternDeclarations<'_>,
         id: CheckedStmtId,
     ) -> Result<Option<VarId>, EmitError> {
-        let Some(held) = declarations.next().filter(|held| held.node == id) else {
-            return self.refuse("stmt.unlowered");
-        };
-        self.held_statement(ctx, held)?;
-        Ok(held.slots.first().copied())
+        self.statement(ctx, id)?;
+        let binding = self.tables.statement(id).and_then(|node| node.binding);
+        Ok(binding.and_then(|binding| self.owner_slots.get(&binding).copied()))
     }
 
     /// Make the binding of declaration `id`, which is not built, name `slot`,

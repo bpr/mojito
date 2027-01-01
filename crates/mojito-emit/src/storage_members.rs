@@ -25,7 +25,6 @@ use mojito_dialect::declaration::SlotParameter;
 use mojito_dialect::hlcf::ReturnOp;
 use mojito_dialect::place::{Place, UseMode, place_handle_ty};
 
-use crate::body_slots::BodySlots;
 use crate::closure_analysis::{CaptureSlots, ForwardedArgument, untracked_reference};
 use crate::closure_storage::StorageReceiver;
 use crate::closures::ClosureScope;
@@ -114,7 +113,8 @@ impl StorageReceiver<'_> {
             .and_then(|effect| effect.error);
         Ok(Frame {
             name,
-            body_slots: BodySlots::of(ctx, input.checked.tables(), &names, &[]),
+            names,
+            statements: Vec::new(),
             params: arguments.iter().map(|(ty, _)| *ty).collect(),
             scope: ClosureScope::synthesized(ctx),
             error: method

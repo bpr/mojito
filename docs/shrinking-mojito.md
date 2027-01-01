@@ -117,8 +117,8 @@ carries bytecode are:
      slightly additive** (+1k–3k lines) until `pliron-build` generates attribute
      boilerplate.
 3. **`waist-w9a`** — Checker emits statements directly:
-   - `crates/mojito-hir` and `tests/hir_test.rs` are gone (R3602), the slot
-     numbering it still held (0.8k) now the emitter's until R3874.
+   - `crates/mojito-hir` and `tests/hir_test.rs` are gone (R3602), and so is
+     the walk that numbered a body's slots ahead of its ops (0.8k, R3874).
 4. **`waist-w9b`** — Every expression is final when its check ends:
    - Eliminates all late mutations of the 79 `NodeFacts`.
 

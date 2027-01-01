@@ -404,16 +404,42 @@ impl<'a> Emitter<'a> {
         (mutable, origin): (bool, Option<ParamKey>),
         site: &mojito_common::token::SourceSpan,
     ) -> Result<(), EmitError> {
+        let handle = self.bound_handle(ctx, value)?;
+        self.bind_handle(ctx, (value, reference, handle), (mutable, origin), site)
+    }
+
+    /// The handle the bare reference result `value` reads gives a binding of
+    /// it.
+    pub fn bound_handle(
+        &mut self,
+        ctx: &mut Context,
+        value: &ExprTree,
+    ) -> Result<Value, EmitError> {
+        match self.read_reference(value) {
+            Some((result, call)) => self.reference_handle(ctx, call, result),
+            None => self.refuse("ref.reference_result"),
+        }
+    }
+
+    /// Bind slot `reference` to `handle`, what the bare reference result
+    /// `value` reads ([`Self::bound_handle`]), as [`Self::reference_binding`]
+    /// binds it.
+    pub fn bind_handle(
+        &mut self,
+        ctx: &mut Context,
+        (value, reference, handle): (&ExprTree, VarId, Value),
+        (mutable, origin): (bool, Option<ParamKey>),
+        site: &mojito_common::token::SourceSpan,
+    ) -> Result<(), EmitError> {
         let Some((result, call)) = self.read_reference(value) else {
             return self.refuse("ref.reference_result");
         };
         let Some(node) = self.tables.expression(call.node) else {
             return self.refuse("expr.unchecked");
         };
-        let handle = self.reference_handle(ctx, call, result)?;
         self.bind_reference(ctx, reference)?;
         let binding_ty = result.handle(ctx);
-        self.slot_tys.insert(reference, binding_ty);
+        self.type_slot(ctx, reference, binding_ty);
         self.store_handle(ctx, handle, reference, binding_ty)?;
         let mut candidates = Vec::new();
         let arguments: Vec<&ExprTree> = match &node.op {

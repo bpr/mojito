@@ -1187,7 +1187,9 @@ impl<'a> Emitter<'a> {
             Some(slot) => slot,
             None => self.typed_slot(ctx, &format!("$edge_error{}", flag.0), ty)?,
         };
-        self.slot_tys.entry(slot).or_insert(ty);
+        if !self.slot_tys.contains_key(&slot) {
+            self.type_slot(ctx, slot, ty);
+        }
         let Some(conversion) = conversion else {
             return Ok(Some(RaiseEdge {
                 flag,
@@ -1196,8 +1198,10 @@ impl<'a> Emitter<'a> {
                 conversion: None,
             }));
         };
-        let slot = self.typed_slot(ctx, &format!("$edge_error{}", flag.0), ty)?;
-        self.slot_tys.insert(slot, ty);
+        let slot = match routed {
+            Some(_) => self.typed_slot(ctx, &format!("$edge_error{}", flag.0), ty)?,
+            None => slot,
+        };
         Ok(Some(RaiseEdge {
             flag,
             slot,

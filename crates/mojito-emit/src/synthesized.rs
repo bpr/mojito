@@ -30,7 +30,6 @@ use mojito_dialect::mojito::lifecycle::ValueCopyOp;
 use mojito_dialect::mojito::slot::{PayloadUseMode, RefMakeOp, VarUseAttr, referent};
 use mojito_dialect::place::{Place, Proj, UseMode};
 
-use crate::body_slots::BodySlots;
 use crate::closure_analysis::CaptureSlots;
 use crate::closures::ClosureScope;
 use crate::declare::{FieldwiseParameter, SynthesizedMember, SynthesizedStruct};
@@ -319,7 +318,8 @@ fn synthesized_frame(
     });
     Frame {
         name: symbol,
-        body_slots: BodySlots::of(ctx, input.checked.tables(), &names, &[]),
+        names,
+        statements: Vec::new(),
         params: types,
         scope: ClosureScope::synthesized(ctx),
         error: None,

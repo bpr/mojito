@@ -250,8 +250,8 @@ struct Tally[T: Copyable & Movable & Deinitable]:
 # of one, which parses as a subscript.
 # CHECK-LABEL: kgen.generator {{.*}}mojito_symbol: builtin.string "static_arguments"
 # CHECK: [[A:[a-z0-9_]+]] = lit.var_decl () [] [mojito_var: mojito.var <"a"
-# CHECK: [[B:[a-z0-9_]+]] = lit.var_decl () [] [mojito_var: mojito.var <"b"
 # CHECK: [[OVER_A:[a-z0-9_]+]] = lit.var_decl () [] [mojito_var: mojito.var <"$arg_loan_
+# CHECK: [[B:[a-z0-9_]+]] = lit.var_decl () [] [mojito_var: mojito.var <"b"
 # CHECK: [[OVER_B:[a-z0-9_]+]] = lit.var_decl () [] [mojito_var: mojito.var <"$arg_loan_
 # CHECK: mojito.loans_establish ([[OVER_A]], [[A]]
 # CHECK-NOT: lit.ownership_use ([[OVER_A]])

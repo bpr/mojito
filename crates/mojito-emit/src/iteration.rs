@@ -39,30 +39,31 @@ use mojito_dialect::types::{PayloadAddressSpace, dyn_cast};
 use crate::control_flow::ForHeader;
 use crate::emitter::{EmitError, Emitter, TryTarget};
 use crate::expr_tree::ExprTree;
+use crate::exprs::Uses;
 use crate::methods::lent;
 use crate::origin_loans::{lends_interior, view_type_interior_loans};
 use crate::try_stmt::try_op;
 
 impl Emitter<'_> {
-    /// Hold the iterable `iter` in slot `dest`, which its `__iter__` reads, at
-    /// its own location: a source the check borrows as a reference to it, which
+    /// Hold the iterable `iter` in a fresh slot (`$iter<N>`), which its
+    /// `__iter__` reads, at its own location, and answer the slot: a source the check borrows as a reference to it, which
     /// lends mutably when the loop binds the yielded references mutably, and any
     /// other as its value.
     pub fn iteration_source(
         &mut self,
         ctx: &mut Context,
-        (dest, iter): (VarId, CheckedNodeId),
+        iter: CheckedNodeId,
         protocol: &IterationProtocol,
         plan: &CheckedIterationBinding,
-    ) -> Result<(), EmitError> {
+    ) -> Result<VarId, EmitError> {
         let location = self.location_of(iter);
         let source = ExprTree::of(self.tables, iter);
         self.located(ctx, Some(location), |this, ctx| {
             let Some(origin) = protocol.borrowed_origin else {
-                return this.bind(ctx, (dest, &source), (None, None), &[]);
+                return this.bind_fresh(ctx, &source, Uses::default(), ITERABLE_SLOT);
             };
             let mutable = plan.action == IterationBindingAction::BorrowReference && plan.mutable;
-            this.borrow_iteration_source(ctx, (dest, &source), origin, mutable)
+            this.borrow_iteration_source(ctx, &source, origin, mutable)
         })
     }
 
@@ -73,11 +74,10 @@ impl Emitter<'_> {
     pub fn next_element(
         &mut self,
         ctx: &mut Context,
-        header: &ForHeader<'_>,
+        (header, iterator, yielded): (&ForHeader<'_>, VarId, VarId),
         plan: &CheckedIterationBinding,
         exit: impl FnOnce(&mut Self, &mut Context) -> Result<(), EmitError>,
     ) -> Result<(), EmitError> {
-        let [_, iterator, _, yielded] = header.slots;
         let location = self.location_of(header.iter);
         let label = TryLabel(self.next_try);
         self.next_try += 1;
@@ -105,8 +105,9 @@ impl Emitter<'_> {
         Ok(())
     }
 
-    /// Bind the borrowed iteration source `expression` into its
-    /// retained-source slot `dest`. The slot holds an immutable reference to
+    /// Bind the borrowed iteration source `expression` into a retained-source
+    /// slot of its own, made once the source's place is reached, and answer the
+    /// slot. The slot holds an immutable reference to
     /// the whole source, its origin `origin` up to its first `Interior`
     /// segment, and is a `ref` binding no read goes through; the source is
     /// never copied. The slot's loan on the source is mutable as `mutable` and
@@ -122,10 +123,10 @@ impl Emitter<'_> {
     fn borrow_iteration_source(
         &mut self,
         ctx: &mut Context,
-        (dest, expression): (VarId, &ExprTree),
+        expression: &ExprTree,
         origin: ParamKey,
         mutable: bool,
-    ) -> Result<(), EmitError> {
+    ) -> Result<VarId, EmitError> {
         if let Some(temporary) = self.tables.materialized_temporary(expression.node) {
             self.stored_temporary(ctx, expression, temporary)?;
         }
@@ -143,11 +144,13 @@ impl Emitter<'_> {
                     )
             });
         if let Some(node) = returned {
-            let binding = (expression, dest);
-            self.reference_binding(ctx, binding, (mutable, Some(origin)), &node.location())?;
+            let handle = self.bound_handle(ctx, expression)?;
+            let dest = self.synthesized_slot(ctx, ITERABLE_SLOT)?;
+            let binding = (expression, dest, handle);
+            self.bind_handle(ctx, binding, (mutable, Some(origin)), &node.location())?;
             let place = self.slot_root(dest);
             self.iteration_sources.insert(dest, place);
-            return Ok(());
+            return Ok(dest);
         }
         let place = self.lvalue(ctx, expression)?;
         let Some(node) = self.tables.expression(self.tables.held(expression.node)) else {
@@ -192,14 +195,15 @@ impl Emitter<'_> {
             OriginMutSlot::Known(false),
         );
         let ref_ty = RefType::get(ctx, value_ty, origin, PayloadAddressSpace::Known(0)).into();
-        self.slot_tys.insert(dest, ref_ty);
-        self.mark_ref_binding(ctx, dest)?;
-        self.iteration_sources.insert(dest, place.clone());
         let handle = self.place_reference(ctx, &place, ref_ty, (&span, place.root))?;
+        let dest = self.synthesized_slot(ctx, ITERABLE_SLOT)?;
+        self.type_slot(ctx, dest, ref_ty);
+        self.mark_ref_binding(ctx, dest)?;
+        self.iteration_sources.insert(dest, place);
         self.store_binding(ctx, dest, handle, ref_ty)?;
         self.establish_loans(ctx, dest, &loans, &span)?;
         self.aggregate_loans.insert(dest, loans);
-        Ok(())
+        Ok(dest)
     }
 
     /// Call the iterable in slot `source`'s `__iter__` once and
@@ -217,7 +221,7 @@ impl Emitter<'_> {
         (source, dest): (VarId, VarId),
         protocol: &IterationProtocol,
     ) -> Result<(), EmitError> {
-        self.slot_tys.insert(dest, protocol.iterator_ty.0);
+        self.type_slot(ctx, dest, protocol.iterator_ty.0);
         let borrowed_place = self.iteration_sources.remove(&source);
         let span = SourceSpan::new(None, DUMMY_SPAN);
         let contract = protocol.prepare_contract();
@@ -330,7 +334,7 @@ impl Emitter<'_> {
             (element, call.result_ty.0),
             edge.as_ref(),
         )?;
-        self.slot_tys.insert(raw, raw_ty);
+        self.type_slot(ctx, raw, raw_ty);
         self.store_binding(ctx, raw, value, raw_ty)
     }
 
@@ -367,7 +371,7 @@ impl Emitter<'_> {
         match plan.action {
             IterationBindingAction::MoveValue | IterationBindingAction::BorrowValue => {
                 let value = self.move_out_of(ctx, (raw, bound), Some((&span, Some(raw))))?;
-                self.slot_tys.insert(dest, bound);
+                self.type_slot(ctx, dest, bound);
                 self.store_binding(ctx, dest, value, bound)?;
                 let loans = self.loaned(ctx, |slots| view_type_interior_loans(slots, bound, None));
                 self.establish_copied_loans(ctx, dest, loans)
@@ -381,14 +385,14 @@ impl Emitter<'_> {
                 let value = op.deref(ctx).get_result(0);
                 self.value_tys.insert(value, bound);
                 let owned = self.copy_read(ctx, value, bound, (&span, None))?;
-                self.slot_tys.insert(dest, bound);
+                self.type_slot(ctx, dest, bound);
                 self.store_binding(ctx, dest, owned, bound)
             }
             IterationBindingAction::BorrowReference => {
                 let place = Place::root(raw, Some(yielded));
                 let handle = self.place_reference(ctx, &place, bound, (&span, raw))?;
                 self.bind_reference(ctx, dest)?;
-                self.slot_tys.insert(dest, bound);
+                self.type_slot(ctx, dest, bound);
                 self.store_binding(ctx, dest, handle, bound)?;
                 let mutable = dyn_cast::<RefType>(ctx, bound)
                     .is_some_and(|reference| reference.is_mutable(ctx));
@@ -421,6 +425,9 @@ impl Emitter<'_> {
         Ok(())
     }
 }
+
+/// The name prefix of the slot holding a loop's iterable.
+const ITERABLE_SLOT: &str = "$iter";
 
 /// `origin` with each place it names cut before its first interior step.
 fn outside_interiors(ctx: &Context, origin: ParamKey) -> ParamKey {

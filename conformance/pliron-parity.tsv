@@ -94,6 +94,7 @@ assets/ok/assign_plain_view_temporary_over_source.mojo	main	exe-differential	san
 assets/ok/assign_register_passable_element_over_list.mojo	main	exe-differential	sanitized
 assets/ok/assign_subscript_call_over_viewed_element.mojo	main	exe-differential	sanitized
 assets/ok/assigned_call_over_argument_drop_order.mojo	main	exe-differential	sanitized
+assets/ok/assignment_to_statement_binding.mojo	main	exe-differential	sanitized
 assets/ok/associated_trait_self_element.mojo	main	exe-differential	sanitized
 assets/ok/associated_type_return.mojo	main	exe-differential	sanitized
 assets/ok/associated_value_self_read.mojo	main	exe-differential	sanitized
@@ -747,6 +748,7 @@ assets/ok/is_run_in_comptime_interpreter.mojo	main	exe-differential	sanitized
 assets/ok/iterates_returned_reference.mojo	main	exe-differential	sanitized
 assets/ok/iterator_bounds.mojo	main	exe-differential	sanitized
 assets/ok/joint_map.mojo	main	exe-differential	sanitized
+assets/ok/kept_temporary_drop_order.mojo	main	exe-differential	sanitized
 assets/ok/keyed_def_builds_loan_carrying_instance.mojo	main	exe-differential	sanitized
 assets/ok/keyword_call.mojo	main	exe-differential	sanitized
 assets/ok/keyword_only.mojo	main	exe-differential	sanitized

@@ -5,10 +5,8 @@
 //!
 //! The regions are built in source order, the body, the handlers, the `else`,
 //! and the `finally`, and a `try` without an `except` gets its one handler
-//! last, which numbers their values. What the argument fill makes in that
-//! handler is numbered ahead of the `else`'s and the `finally`'s, by the
-//! finished body's order ([`Emitter::begin_fill`]). A frame's exits inside a
-//! part stay as they are. A raise of the body enters the handler its type routes to
+//! last, which numbers their values. A frame's exits inside a part stay as they
+//! are. A raise of the body enters the handler its type routes to
 //! ([`TryTarget`]).
 
 use pliron::context::{Context, Ptr};
@@ -34,10 +32,9 @@ use crate::emitter::{EmitError, Emitter, TryTarget};
 use crate::stmts::terminator_op;
 
 impl Emitter<'_> {
-    /// `try` statement `node`, whose named handlers are declared in `named`,
-    /// one slot each: each handler's error slot, the `except`'s or a fresh
-    /// `$try_error<N>`, declared before it and typed as the check typed the
-    /// clause; its body, which a raise enters by the handler its type routes
+    /// `try` statement `node`: each handler's error slot, the `except`'s name's
+    /// or a fresh `$try_error<N>`, declared before it and typed as the check
+    /// typed the clause; its body, which a raise enters by the handler its type routes
     /// to; then each handler, its `else` or a block passing on, and its
     /// `finally` or an `unreachable` block, as `lit.try` keeps it; and, for a
     /// `try` without an `except`, the handler re-raising its body's error when
@@ -47,7 +44,6 @@ impl Emitter<'_> {
         &mut self,
         ctx: &mut Context,
         node: &CheckedStmt,
-        named: &[VarId],
     ) -> Result<(), EmitError> {
         let CheckedStmtOp::Try {
             body,
@@ -62,10 +58,12 @@ impl Emitter<'_> {
         };
         let label = TryLabel(self.next_try);
         self.next_try += 1;
-        let mut named = named.iter().copied();
         let mut slots = Vec::new();
         for (index, except) in handlers.iter().enumerate() {
-            let binding = except.name.as_ref().and_then(|_| named.next());
+            let binding = match &except.name {
+                Some(name) => Some(self.declare_local(ctx, name)?),
+                None => None,
+            };
             let slot = self.try_error_slot(ctx, label, binding, index)?;
             if let (Some(slot), Some(owner)) = (binding, except.binding) {
                 self.owner_slots.insert(owner, slot);
@@ -74,13 +72,13 @@ impl Emitter<'_> {
         }
         for (slot, except) in slots.iter().zip(handlers) {
             if let Some(ty) = except.error_ty {
-                self.slot_tys.insert(*slot, ty.0);
+                self.type_slot(ctx, *slot, ty.0);
             }
         }
         if handlers.is_empty() {
             let slot = self.try_error_slot(ctx, label, None, 0)?;
             if let Some(ty) = node.binding_ty {
-                self.slot_tys.insert(slot, ty.0);
+                self.type_slot(ctx, slot, ty.0);
             }
             slots.push(slot);
         }
@@ -137,8 +135,8 @@ impl Emitter<'_> {
     ) -> Result<VarId, EmitError> {
         let slot = match binding {
             Some(slot) => slot,
-            None if index == 0 => self.intern_slot(ctx, &format!("$try_error{}", label.0))?,
-            None => self.intern_slot(ctx, &format!("$try_error{}_{index}", label.0))?,
+            None if index == 0 => self.declare_local(ctx, &format!("$try_error{}", label.0))?,
+            None => self.declare_local(ctx, &format!("$try_error{}_{index}", label.0))?,
         };
         let op = VarDeclareOp::new(ctx, self.slot(slot)?).get_operation();
         self.define(ctx, op, &[]);
@@ -161,7 +159,7 @@ impl Emitter<'_> {
         built?;
         for slot in slots {
             let ty = self.slot_ty(ctx, slot);
-            self.slot_tys.insert(slot, ty);
+            self.type_slot(ctx, slot, ty);
         }
         Ok(())
     }

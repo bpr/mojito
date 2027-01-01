@@ -3178,13 +3178,8 @@ checker rejects a default naming runtime storage, as the pin does. What each
 omitted argument takes, the bindings its default closes over, and whether it
 goes positionally or by name are rules the fill shares with the emitter
 (`mojito_emit::call_defaults`); the emitter builds each default right before its
-call op, as upstream fills it while it emits the call, its values numbered
-after the body's and the exits' and its slot declared after every other, as the
-fill numbers and declares them once the body is lowered. The emitter numbers
-what each call's defaults, collector, and postlude define by where they lie in
-the finished body (`Emitter::fill_places`), since a call built early can be
-placed late: a display at its consumer's setup, or a `try`'s re-raising
-handler.
+call op, as upstream fills it while it emits the call, its values numbered and its
+slots declared there as any other operand's are.
 
 A call argument the checker bound to a `mut` or `ref` parameter
 (`RetainCallPlace`) is lowered as its place's address, a `mojito.ref_make`, as
@@ -3860,8 +3855,8 @@ and its `DeclarationEffect`); a default wrapper holds one too, and a
 struct's op holds each field's checked type (`CheckedField`). A function's root
 statements are its op's body; the tables keep the module's and each default
 wrapper's. A lambda's op names its `def`'s statement node. The emitter walks the
-statement and expression nodes, and each body's slots are numbered from its
-statement ids (`BodySlots::of`): a unit's from its declaration's op (a `def`'s body, a method's,
+statement and expression nodes of each body, whose statement ids its frame holds
+(`Frame::statements`): a unit's from its declaration's op (a `def`'s body, a method's,
 a trait member's `def` node, which its trait's op names
 (`CheckedTraitMethod::default`), a wrapper's `CheckedTables::wrapper_roots`),
 the top level's from `CheckedTables::roots`, a nested `def`'s or lambda's from
@@ -3885,8 +3880,7 @@ recursively retains its operands' trees in `CheckedOp::operands` order, with the
 place each denotes, all read from the tables alone (`ExprTree::of`); it holds no
 syntax and no copy of a node attribute. The emitter rebuilds no syntax for a
 body expression or statement; a local name is spelled as its checked binding's
-slot (`BodySlots::spelling`, over `BodySlots::bindings`) only where the emitter names a
-slot. The emitter reads every checked fact off the checked node the tree
+slot only where the emitter names a slot. The emitter reads every checked fact off the checked node the tree
 names, operand `i` being the `i`th of the op's `CheckedOp::operands`, as
 upstream's emitter reads an operation's operands and attributes off it, and the
 loans and capture accesses that also need the function being emitted are
@@ -5256,38 +5250,54 @@ segments in transfer destination domains.
 Module:
 
 ```rust
-crates/mojito-emit/src/body_slots.rs
+crates/mojito-emit/src/emitter.rs
 ```
 
-Main type:
+Main types:
 
 ```rust
-BodySlots
+Frame, Emitter
 ```
 
-The emitter numbers the slots of a body before it builds the body's first op:
-a top-level function's, a nested `def`'s (`BodySlots::capturing`, over its
-captures), and that of a function lifted for an expression alike. Upstream
-declares each at its statement instead (R3874). The emitter builds a statement
-from its checked node, as upstream's `StmtParser` emits one while it parses: a straight-line statement (an expression statement,
+A frame is entered with the slots its signature gives it: its parameters, a named
+result, a lifted closure's captures, and the error of a function that raises. Every
+other slot is made where the statement or the expression needing it is emitted, as
+upstream's `IREmitter::emitVarDecl` makes a `lit.var.decl`, so a body's slots are
+known only when its last statement is emitted. Making one numbers it, one past the
+last, and declares it:
+
+- a variable of the program, by `Emitter::declare_local`. One whose spelling an
+  earlier slot of the frame has is tagged with its own number (`x$shadow3`).
+- storage the emitter needs, by `Emitter::synthesized_slot` for a slot named by its
+  number (`$iter4`, `$comprehension7`), and by `Emitter::typed_slot` for one named by
+  the register it holds (`$call_result_tmp_r5`).
+
+`Emitter::type_slot` gives a slot its type, where its declaration states one or at the
+store that binds it, and types its `lit.var_decl` with it. The declarations stand
+together at the head of the body's entry block, in the order they were made, where
+upstream's stand at their statements (R3529).
+
+The order is a fact of the program's run: `check-lifetimes` destroys the values that
+die at one point latest slot first, as upstream destroys them. The emitter therefore
+makes each slot where upstream's parser makes its declaration. A `for` evaluates its
+sequence, then declares the slot holding it (`Emitter::iteration_source`) and that of
+its iterator, and its body declares its target. A discard's slot, and that of a
+temporary a `ref` keeps, follow what its value evaluated. A comprehension declares its
+collection ahead of its clauses.
+
+The emitter builds a statement from its checked node, as upstream's `StmtParser` emits
+one while it parses: a straight-line statement (an expression statement,
 a declaration, an assignment or another store, a `comptime` binding, a nested
 `def`, a `return`, or a `raise`) by `Emitter::statement`, and an `if`, a
 `while`, a `for`, a `guard`, a `break`, and a `continue` by
 `Emitter::control_flow`, which walks the suites each nests, a `try` by
 `Emitter::try_statement`, a `match` by `Emitter::match_statement`, and a
 `comptime if`, `for`, `match`, or `assert` by `Emitter::comptime_statement`
-(`comptime_flow.rs`). The slots of a statement are a `StmtSlots`, in
-`BodySlots::statements`:
-
-- the slots it declares or writes. Every slot of the body is numbered in one
-  walk, since a loop's and a `match`'s are counted between the statements' own.
-  What a discard `_ = e` does with its value is one answer the
-  numbering and the emission both read (`CheckedTables::discard`, a `Discard`):
-  only a value no place or reference holds takes a slot.
-- the declarations the patterns of a `match`, or of the `case` conditions of an
-  `if`, a `while`, or a `guard`, make (`StmtSlots::patterns`), each with its slot,
-  in the order the emitter builds them. One built in two regions, as a path read
-  two `|` alternatives make, is there twice, with a slot of its own each time.
+(`comptime_flow.rs`). A pattern's declarations take their slots as its commands are
+built, and one built in two regions, as a path read two `|` alternatives make, has a
+slot in each. What a discard `_ = e` does with its value is one answer
+(`CheckedTables::discard`, a `Discard`): only a value no place or reference holds takes
+a slot.
 
 A control-flow op's condition or iterable is a checked node, whose type,
 category, effects, and adjustments are its own attributes. An `ExprTree` is such
@@ -5296,11 +5306,10 @@ a node with its operands' trees and its checked place.
 A use names its definition rather than a spelling. Every name the check
 resolves to a local carries its binding, a walrus's target included, and the
 emitter takes the binding's slot, as upstream looks up the declaration
-(`Emitter::local_slot`). `BodySlots::bindings` records each binding's slot where
-its declaration is numbered, or where an assignment first writes it. A parameter's slot is
-bound at its first read, by its spelling. The numbering keeps no name scopes. A `try`'s
-`StmtSlots` lists the slots of its named handlers, each declared ahead of the
-slots of its `except` body.
+(`Emitter::local_slot`). Making a variable's slot records it as its binding's, and an
+assignment writes the slot of the binding it names, whichever statement declared it: a
+`var`, a loop's target, a pattern, a destructuring, or an `except`. A parameter's slot
+is bound at its first read, by its spelling. The emitter keeps no name scopes.
 
 Statement control flow is structured, as upstream's parser and `LowerSemanticCF`
 build `hlcf` ops. A run-time `if` is an `hlcf.if` (`Emitter::if_statement`)
@@ -11264,19 +11273,15 @@ holds the same statements (`CheckedComprehensionClause::For::target`), spliced
 alike, which the emitter builds at the start of the clause's loop. The splice is
 a `MutVisitor` that reaches every block before the walk descends into it, lambda
 bodies included. The leaves of a destructuring statement take slots, in source
-order and after its value (`StmtSlots::slots`), so a leaf that shadows a parameter
-has a slot of its own. A comprehension's slots are numbered with the
-statement that evaluates it (`Numbering::comprehension_slots`): a
-`ComprehensionSlots`, held by the node in `BodySlots::comprehensions`, is the slot of
-its collection and those of each `for` clause's loop. The emitter builds the
+order and after its value, so a leaf that shadows a parameter
+has a slot of its own. A comprehension's collection takes its slot where the
+comprehension is evaluated, ahead of those of its clauses' loops. The emitter builds the
 nest from the checked clauses where the expression is evaluated
 (`Emitter::comprehension`), between the construction of the empty collection and
 its move out of its slot: each `for` clause by the `for` statement's own
 `Emitter::for_loop` with the rest of the clauses as its body, as upstream's
 `emitComprehensionsAnd` calls `emitForStmt`, each filter an `hlcf.if`, and the
-innermost step the element's insertion. A binding given no slot there (a nested
-`def`'s, a local `comptime`'s) is resolved by the emitter, as every name is, by
-its binding.
+innermost step the element's insertion.
 
 A call through a trait bound that leaves out a requirement's default runs the
 requirement's default, as in current Mojo, even though an instance clone

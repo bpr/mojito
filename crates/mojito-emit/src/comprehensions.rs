@@ -19,7 +19,6 @@ use mojito_checked::checked::{
 use mojito_common::slot::VarId;
 use mojito_dialect::place::Place;
 
-use crate::body_slots::LoopSlots;
 use crate::calls::CallTarget;
 use crate::control_flow::{Arm, ForHeader};
 use crate::emitter::{EmitError, Emitter};
@@ -35,25 +34,19 @@ impl Emitter<'_> {
         ctx: &mut Context,
         node: &CheckedExpr,
     ) -> Result<Value, EmitError> {
-        let body_slots = self.body_slots;
         let (
             Some(construction),
-            Some(slots),
             CheckedOp::Comprehension {
                 clauses,
                 key,
                 value,
                 ..
             },
-        ) = (
-            collection_construction(node),
-            body_slots.comprehensions.get(&node.id),
-            &node.op,
-        )
+        ) = (collection_construction(node), &node.op)
         else {
             return self.refuse("comprehension.unplanned");
         };
-        let collection = slots.collection;
+        let collection = self.synthesized_slot(ctx, "$comprehension")?;
         self.empty_collection(ctx, node, construction, collection)?;
         let nest = ClauseNest {
             construction,
@@ -61,10 +54,7 @@ impl Emitter<'_> {
             key: *key,
             value: *value,
         };
-        let bound = (
-            node.comprehension_bindings.as_slice(),
-            slots.loops.as_slice(),
-        );
+        let bound = node.comprehension_bindings.as_slice();
         self.clauses(ctx, &nest, clauses, bound)?;
         self.move_out_of(
             ctx,
@@ -75,14 +65,14 @@ impl Emitter<'_> {
 
     /// `clauses` in source order, each a `for` loop or an `hlcf.if` whose body
     /// is the rest of them, as upstream's `emitComprehensionsAnd` nests them,
-    /// around the element's insertion. `bound` holds the binder and the slots of
-    /// each `for` clause left.
+    /// around the element's insertion. `binders` holds the binder of each `for`
+    /// clause left.
     fn clauses(
         &mut self,
         ctx: &mut Context,
         nest: &ClauseNest<'_>,
         clauses: &[CheckedComprehensionClause],
-        (binders, loops): (&[CheckedComprehensionBinding], &[LoopSlots]),
+        binders: &[CheckedComprehensionBinding],
     ) -> Result<(), EmitError> {
         let Some((clause, clauses)) = clauses.split_first() else {
             let location = self.location_of(nest.value);
@@ -92,32 +82,31 @@ impl Emitter<'_> {
         };
         match clause {
             CheckedComprehensionClause::For {
+                var,
                 iter,
                 target,
                 protocol,
                 ..
             } => {
-                let (Some((binder, binders)), Some((slots, loops)), Some(protocol)) = (
-                    binders.split_first(),
-                    loops.split_first(),
-                    protocol.as_deref(),
-                ) else {
+                let (Some((binder, binders)), Some(protocol)) =
+                    (binders.split_first(), protocol.as_deref())
+                else {
                     return self.refuse("comprehension.unplanned");
                 };
                 let header = ForHeader {
                     binding: binder.owner,
                     iter: *iter,
                     protocol,
-                    slots: *slots,
+                    name: var,
                 };
                 self.for_loop(ctx, &header, &[], |this, ctx| {
                     this.suite(ctx, target)?;
-                    this.clauses(ctx, nest, clauses, (binders, loops))
+                    this.clauses(ctx, nest, clauses, binders)
                 })
             }
             CheckedComprehensionClause::If(test) => {
                 self.if_op(ctx, *test, &[], |this, ctx, arm| match arm {
-                    Arm::Then => this.clauses(ctx, nest, clauses, (binders, loops)),
+                    Arm::Then => this.clauses(ctx, nest, clauses, binders),
                     Arm::Elif(_) | Arm::Else => Ok(()),
                 })
             }
@@ -193,7 +182,7 @@ impl Emitter<'_> {
             (dest, target.0),
             None,
         )?;
-        self.slot_tys.insert(collection, target.0);
+        self.type_slot(ctx, collection, target.0);
         self.store_binding(ctx, collection, empty, target.0)
     }
 }

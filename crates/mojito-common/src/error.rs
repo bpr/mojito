@@ -635,6 +635,9 @@ pub enum TypeError {
     /// A parameter default names runtime storage (an enclosing local or a
     /// parameter): a default is evaluated at compile time.
     DynamicDefault(String),
+    /// A comprehension in a compile-time expression or a parameter default,
+    /// where it has no frame to run its loops in.
+    ComptimeComprehension,
     /// A `SIMD` element-type argument was not a recognized `DType.<name>`.
     BadDtype(String),
     /// A SIMD width was not a positive integer.
@@ -1359,6 +1362,10 @@ impl fmt::Display for TypeError {
                     "cannot use a dynamic value in default argument: '{name}'"
                 )
             }
+            Self::ComptimeComprehension => f.write_str(
+                "list comprehension must execute in runtime contexts; remove 'comptime' and \
+                 move this into a function body",
+            ),
             Self::BadDtype(what) => write!(f, "not a valid SIMD element type: {what}"),
             Self::BadSimdWidth(w) => {
                 write!(f, "SIMD width must be a positive integer, got {w}")

@@ -4,8 +4,9 @@
 //! `kgen` ops as it parses.
 //!
 //! It walks a body's checked statements and builds the `kgen.generator` of
-//! it: each slot a `lit.var.decl` or an entry argument, numbered by
-//! [`body_slots::BodySlots`], and each value named `r<N>`, its register.
+//! it: each slot an entry argument or a `lit.var.decl`, made where its
+//! statement is emitted ([`emitter`]), and each value named `r<N>`, its
+//! register.
 //! [`ProgramEmitter`] takes a program's bodies one at a time, each from the
 //! check where its own ends, and builds its module.
 //!
@@ -79,7 +80,7 @@
 //! call, a view's result held with its loan, and the hidden slot a
 //! temporary takes where its reference is wanted; and each argument a
 //! call leaves out ([`defaults`]), its default built right before the call
-//! op and numbered after the body's values, and the `VariadicPack` a direct, method, or witness
+//! op, and the `VariadicPack` a direct, method, or witness
 //! call or a conversion's constructor passes its callee's `read` `*args`
 //! ([`collectors`]) and the `StringDict` its `**kwargs`
 //! ([`keyword_collectors`]); and the closures a body declares ([`closures`]),
@@ -102,7 +103,6 @@
 
 mod address_ops;
 mod binders;
-mod body_slots;
 mod call_defaults;
 mod call_shape;
 mod callables;

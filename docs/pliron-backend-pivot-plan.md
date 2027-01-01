@@ -1382,7 +1382,7 @@ package's checked syntax.
 | W9.5 | R3600 (landed 2026-12-31) | A `match` is emitted from a planned list of commands. Landed for a `match` and for the `case` condition of an `if`, a `while`, or a `guard`, each built from its `CheckedCommand`s. HIR keeps the slots of the patterns' declarations, and a `comptime match` until W9.6. What was found is below. | `mojito-hir` lowers no `match`. | W9.3, R2042 (a pattern's value is one node) |
 | W9.6 | R3601 (landed 2026-12-31) | Compile-time control flow is emitted from a region tree. Landed for `comptime if`, `for`, `match`, and `assert`, each op and its regions built from the checked statement. HIR holds a body's slots alone. What was found is below. | `mojito-hir` lowers no compile-time statement. | W9.4, W9.5 |
 | W9.7 | R3602 (landed 2026-12-31) | Nested functions and thunks are built from a region tree. Landed with the slot numbering and the expression tree moved to `mojito-emit`, which left `mojito-hir` empty (W9.8). What was found is below. | `mojito-emit` calls nothing in `mojito-hir`. | W9.6 |
-| W9.7a | R3874 | A body's slots are declared before its first op. | A slot is numbered, typed, and declared at its statement. | W9.7 |
+| W9.7a | R3874 (landed 2026-12-31) | A body's slots are declared before its first op. What was found is below. | A slot is numbered, typed, and declared at its statement. | W9.7 |
 | W9.7b | R3869 | A body is emitted after its last statement is checked. | A statement's ops exist before the next statement is checked. | W9.7, W9.7a |
 | W9.8 | R3603 (landed 2026-12-31) | The region tree has no reader left. Landed with W9.7. | The crate is gone from the workspace. | W9.7 |
 | W9.9 | R3604 | A checked node takes facts after its check has ended. | The list is in the pivot plan, and the facts of literals, names, and constants are never late. | W9.1e |
@@ -3744,6 +3744,21 @@ package's checked syntax.
     `decls/slot_identity.mojo`, and the one about the checked walk is in
     `tests/compiler_test.rs`.
   - Of the 7,671 programs, none changed its module text.
+- What R3874 (W9.7a) found, on 2026-12-31:
+  - The entry claimed that no program's output changes. That was wrong:
+    `check-lifetimes` destroys the values dying at one point latest slot first, so where
+    a slot is made is a fact of the run. Upstream's order is the new one. Of the 2,301
+    accepted programs, none changed its output, since no fixture had a temporary a `ref`
+    keeps beside a later `var`.
+  - A name that was only assigned was given a slot before the body. Each such name has a
+    checked binding whose own statement declares it, so the second slot was the fault of
+    R3875 and is gone.
+  - No slot was ever found again by its spelling, so the interning went too.
+  - A slot's `lit.var_decl` still stands at the entry block's head. R3869 needs a slot
+    declared by the time its statement is emitted, not where it is written, so moving the
+    op is R3529's.
+  - An argument a call's collector gathers is still kept alive after the call, apart from
+    the call's other arguments, so the pin's order there is R1929's.
 - Not yet known of W6 to W10, and the entry that asks:
   - how many of the 184 `record_at` calls write to a node whose check has
     ended (W9.9).

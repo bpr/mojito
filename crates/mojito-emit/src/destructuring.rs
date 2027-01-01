@@ -386,7 +386,7 @@ impl<'a> Emitter<'a> {
         let mutable = lends_mutably(ctx, ty);
         self.bind_reference(ctx, slot)?;
         self.store_binding(ctx, slot, handle, ty)?;
-        self.slot_tys.insert(slot, ty);
+        self.type_slot(ctx, slot, ty);
         let loans = reference_binding_loans(&[element_loan(root, mutable)]);
         self.establish_loans(ctx, slot, &loans, location)
     }
@@ -402,7 +402,7 @@ impl<'a> Emitter<'a> {
         (element, unpacking): (&CheckedTupleUnpackElement, &Unpacking<'_, 'a>),
     ) -> Result<(), EmitError> {
         self.store_binding(ctx, slot, value, ty)?;
-        self.slot_tys.insert(slot, ty);
+        self.type_slot(ctx, slot, ty);
         if element.carries_loans && !unpacking.loans.is_empty() {
             let loans = unpacking.loans.clone();
             self.establish_loans(ctx, slot, &loans, &unpacking.location)?;

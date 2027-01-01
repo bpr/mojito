@@ -538,7 +538,7 @@ impl Emitter<'_> {
             return self.refuse("expr.untyped");
         };
         if self.binders.lifted {
-            let slot = self.intern_slot(ctx, &format!("{MATERIALIZED_SLOT}{reg}"))?;
+            let slot = self.typed_slot(ctx, &format!("{MATERIALIZED_SLOT}{reg}"), ty)?;
             self.comptime_memory(
                 ctx,
                 location,

@@ -3,13 +3,13 @@
 //! take, the next value's number, and the body's slots.
 //!
 //! A frame is a body's generator: its signature, its entry block binding
-//! the parameter slots, a `lit.var.decl` for every other slot at the entry
-//! block's head in slot order, then the body's ops, as the import builds a
-//! body that keeps its slots. A body with no slot binds nothing. A slot the
-//! walk adds (a `try`'s error slot, a `comptime` binding's) is declared
-//! after the others when the walk first names it, and every declared slot
-//! takes the type the walk gave it once the body is built, that of the binding
-//! stored into it.
+//! the parameter slots, a `lit.var.decl` for each other slot the frame is
+//! entered with, a named result's, each capture's, and the error's, then the
+//! body's ops. Every other slot is made where its statement is emitted, as
+//! upstream's `emitVarDecl` makes it: numbered, labeled, and declared after
+//! the slots before it at the entry block's head ([`Emitter::declare_local`],
+//! [`Emitter::synthesized_slot`]), and typed there or by the store that binds
+//! it ([`Emitter::type_slot`]). A body with no slot binds nothing.
 
 use mojito_checked::ast_type::AstType;
 use mojito_dialect::call_contract::CalleeResults;
@@ -18,6 +18,7 @@ use mojito_dialect::kgen::types::NoneType;
 use mojito_dialect::lit::types::OriginMutSlot;
 use std::collections::{HashMap, HashSet};
 use std::fmt;
+use std::ops::Deref;
 
 use pliron::basic_block::BasicBlock;
 use pliron::builtin::types::FunctionType;
@@ -32,17 +33,15 @@ use pliron::value::{DefiningEntity, Value};
 
 use mojito_ast::ast::{ArgConvention, DeclaredParam, ParamKind};
 use mojito_checked::checked::{
-    CheckedDef, CheckedNodeId, CheckedOp, CheckedRaiseRoute, CheckedSignature, CheckedStmt,
-    CheckedStmtId, CheckedStmtOp, CheckedTables,
+    CheckedDef, CheckedNodeId, CheckedRaiseRoute, CheckedSignature, CheckedStmtId, CheckedTables,
 };
 use mojito_checked::package::ProgramOverloads;
 use mojito_checked::unit::{CheckedBody, LoweringUnit, MemberOwner};
 use mojito_common::owner::OwnerId;
-use mojito_common::slot::VarId;
+use mojito_common::slot::{SHADOW_SLOT_TAG, VarId};
 use mojito_common::token::SourceSpan;
 use mojito_dialect::call_bindings::lends_parameter_immutably;
 use mojito_dialect::declarations::Declarations;
-use mojito_dialect::export::ordered_ops;
 use mojito_dialect::import::register_name;
 use mojito_dialect::kgen::decl::{function_parts, undeclared_signature};
 use mojito_dialect::kgen::ops::{GeneratorOp, Signature, signature_func};
@@ -57,13 +56,11 @@ use mojito_dialect::mojito::{
     ATTR_KEY_MOJITO_BODY, ATTR_KEY_MOJITO_FN_DECL, BodyAttr, FnDeclAttr, PayloadErrorSlot,
 };
 use mojito_dialect::place::{PlaceLoan, TryLabel};
-use mojito_dialect::slots::{BINDING_SLOT_TAG, CALL_RESULT_SLOT};
 use mojito_dialect::type_facts::replace_abstract_self;
 use mojito_dialect::types::isa;
 use mojito_symbol::symbol::MODULE_INITIALIZER;
 
 use crate::binders::EnclosingBinders;
-use crate::body_slots::{BodySlots, StmtSlots};
 use crate::calls::AwaitedSetup;
 use crate::closure_analysis::CaptureSlots;
 use crate::closure_storage::StorageReceiver;
@@ -193,7 +190,8 @@ pub fn emit_module_initializer(
     };
     let frame = Frame {
         name: MODULE_INITIALIZER.to_string(),
-        body_slots: BodySlots::of(ctx, input.checked.tables(), &[], statements),
+        names: Vec::new(),
+        statements: statements.to_vec(),
         params: Vec::new(),
         scope,
         error: None,
@@ -237,7 +235,6 @@ pub fn emit_closure_body(
 pub struct Emitter<'a> {
     pub name: &'a str,
     pub tables: &'a CheckedTables,
-    pub body_slots: &'a BodySlots,
     /// How many of the frame's leading slots are its parameters and its
     /// named result, those holding its captures aside.
     pub n_params: usize,
@@ -259,19 +256,19 @@ pub struct Emitter<'a> {
     /// among the body's declarations, whose order they are returned in
     /// beside the body's own.
     pub closures: Vec<(usize, Vec<Emitted>)>,
-    /// Each slot's name, by its `VarId`: the declarations', then the error slot's,
-    /// then each slot the walk interns ([`Self::intern_slot`]).
+    /// Each slot's name, by its `VarId`: those the frame is entered with, then
+    /// each the walk makes.
     pub vars: Vec<String>,
     /// Each slot's reference, by its `VarId`.
     slots: Vec<Value>,
-    /// The last `lit.var.decl` of the entry block, after which a slot the
-    /// walk interns is declared; `None` while there is none.
+    /// The last `lit.var.decl` of the entry block, after which the next slot
+    /// the walk makes is declared; `None` while there is none.
     last_decl: Option<Ptr<Operation>>,
     /// The entry block, which declares the slots.
     entry: Ptr<BasicBlock>,
-    /// Each slot's type, by its `VarId`, as the walk has typed it: the
-    /// entry's and the declarations' before it, then each binding's.
-    pub slot_tys: HashMap<VarId, TypeHandle>,
+    /// Each slot's type, by its `VarId`: the entry's, then what the walk types
+    /// each at ([`Self::type_slot`]).
+    pub slot_tys: SlotTypes,
     /// The slots holding a reference a read or a write goes through: the
     /// reference parameters.
     pub runtime_aliases: HashSet<VarId>,
@@ -290,7 +287,7 @@ pub struct Emitter<'a> {
     /// The loans each conversion of a materialized temporary holds on the
     /// slot the temporary was stored in, by the conversion's node.
     pub conversion_view_loans: HashMap<CheckedNodeId, Vec<PlaceLoan>>,
-    /// The body's `ref` bindings: the slot of each `ref` declaration.
+    /// The body's `ref` bindings ([`Self::mark_ref_binding`]).
     pub ref_bindings: HashSet<VarId>,
     /// What the body's local `comptime` bindings denote, and the functions
     /// it lifts.
@@ -354,25 +351,12 @@ pub struct Emitter<'a> {
     /// order the walk reaches them, which are numbered after the body's.
     pub pending_exits: Vec<Value>,
     /// The values a copy construction reads its source through, in the
-    /// order the walk reaches them, numbered after the exits' and the argument
-    /// fill's.
+    /// order the walk reaches them, numbered after the exits'.
     pub pending_reads: Vec<Value>,
     /// The results of the setter calls subscript stores make, in the order the
     /// walk reaches them, numbered after every other value
     /// ([`Self::define_late`]).
     pending_stores: Vec<Value>,
-    /// The values the argument fill defines, by reservation
-    /// ([`Self::reserve_filled`]), numbered after the exits' and before the
-    /// copy reads': call by call in the order of the body's ops, and one
-    /// call's in the order they are reserved ([`Self::begin_fill`]).
-    pending_fill: Vec<FilledValue>,
-    /// The part of the fill being built, one call's defaults, collector,
-    /// or postlude ([`Self::begin_fill`]).
-    fill_part: usize,
-    /// The slots the argument fill binds its defaults and its collected
-    /// values to, declared after every other slot in the order of the fill's
-    /// values ([`Self::filled_slot`]).
-    pending_slots: Vec<PendingSlot>,
     /// Whether the call whose operands are being built anchors a loan-carrying
     /// temporary argument: not a construction of its own type's, nor a call
     /// whose recorded `ref` arguments carry the loans.
@@ -433,93 +417,31 @@ impl Emitter<'_> {
         }
     }
 
-    /// The reference slot `var` is: a slot the walk declared, or one the
-    /// argument fill binds ([`Self::filled_slot`]).
+    /// The reference slot `var` is.
     pub fn slot(&self, var: VarId) -> Result<Value, EmitError> {
-        let declared = match var.checked_sub(PENDING_SLOT_BASE) {
-            Some(pending) => self
-                .pending_slots
-                .get(pending as usize)
-                .map(|slot| slot.value),
-            None => self.slots.get(var as usize).copied(),
-        };
-        match declared {
-            Some(value) => Ok(value),
+        match self.slots.get(var as usize) {
+            Some(value) => Ok(*value),
             None => self.refuse("slot.undeclared"),
         }
     }
 
-    /// The slot whose reference `value` is: a slot the walk declared, or
-    /// one the argument fill binds.
+    /// The slot whose reference `value` is.
     pub fn slot_var(&self, value: Value) -> Option<VarId> {
         self.slots
             .iter()
             .position(|slot| *slot == value)
             .map(|slot| slot as VarId)
-            .or_else(|| {
-                self.pending_slots
-                    .iter()
-                    .position(|slot| slot.value == value)
-                    .map(|slot| PENDING_SLOT_BASE + slot as VarId)
-            })
     }
 
-    /// A slot the argument fill binds a default or a collected value to,
-    /// typed `ty`, named once the body is numbered ([`SlotName`]): declared
-    /// after every other slot, once the body is built.
-    pub fn filled_slot(&mut self, ctx: &mut Context, ty: TypeHandle, named_by: SlotName) -> VarId {
-        let handle = slot_type(ctx, ty);
-        let payload = PayloadVar {
-            name: CALL_RESULT_SLOT.to_string(),
-            ref_binding: false,
-        };
-        let decl = VarDeclOp::new(ctx, VarAttr(payload), handle).get_operation();
-        let head = self.entry.deref(ctx).get_head();
-        match (self.pending_slots.last(), self.last_decl, head) {
-            (Some(last), ..) => decl.insert_after(ctx, last.decl),
-            (None, Some(last), _) => decl.insert_after(ctx, last),
-            (None, None, Some(first)) => decl.insert_before(ctx, first),
-            (None, None, None) => decl.insert_at_back(self.entry, ctx),
+    /// Type slot `var` `ty`, and its declaration with it. A parameter's slot
+    /// keeps its entry argument's type.
+    pub fn type_slot(&mut self, ctx: &Context, var: VarId, ty: TypeHandle) {
+        if let Some(value) = self.slots.get(var as usize)
+            && matches!(value.defining_entity(), DefiningEntity::Op(_))
+        {
+            value.set_type(ctx, slot_type(ctx, ty));
         }
-        let slot = PENDING_SLOT_BASE + self.pending_slots.len() as VarId;
-        self.pending_slots.push(PendingSlot {
-            decl,
-            value: decl.deref(ctx).get_result(0),
-            ty,
-            named_by,
-            part: self.fill_part,
-        });
-        slot
-    }
-
-    /// Begin a part of the argument fill: what one call's fill reserves
-    /// from now on is numbered together, where the part's last op lies in
-    /// the body once it is built ([`Self::fill_places`]).
-    pub const fn begin_fill(&mut self) {
-        self.fill_part += 1;
-    }
-
-    /// Reserve a value the argument fill defines at `span`, with no
-    /// origin, numbered once the body is built ([`Self::pending_fill`]).
-    pub fn reserve_filled(&mut self, span: &SourceSpan) -> (usize, RegSpan) {
-        self.pending_fill.push(FilledValue {
-            value: None,
-            part: self.fill_part,
-        });
-        (
-            self.pending_fill.len() - 1,
-            (span.clone().without_syntax(), None),
-        )
-    }
-
-    /// Number `value`, an op's result built already, with the argument fill's
-    /// values, here in their order ([`Self::pending_fill`]): a collector's
-    /// element address, made of a read the body built.
-    pub fn number_late(&mut self, value: Value) {
-        self.pending_fill.push(FilledValue {
-            value: Some(value),
-            part: self.fill_part,
-        });
+        self.slot_tys.0.insert(var, ty);
     }
 
     /// A result whose register [`Self::define_late`] numbers after every
@@ -556,59 +478,85 @@ impl Emitter<'_> {
         }
     }
 
-    /// The slot named `name`, declared after the body's other slots when the
-    /// walk first names it (`$try_error<N>`, a `comptime` binding's): typed
-    /// once its body is built.
-    pub fn intern_slot(&mut self, ctx: &mut Context, name: &str) -> Result<VarId, EmitError> {
-        if let Some(index) = self.vars.iter().position(|var| var == name) {
-            return Ok(index as VarId);
+    /// The slot a declaration of `name` makes: spelled so, or tagged by its
+    /// number when a slot already is.
+    pub fn declare_local(&mut self, ctx: &mut Context, name: &str) -> Result<VarId, EmitError> {
+        if self.vars.iter().any(|var| var == name) {
+            return self.synthesized_slot(ctx, &format!("{name}{SHADOW_SLOT_TAG}"));
         }
-        let slot = self.vars.len() as VarId;
-        let ty = slot_type(ctx, AstType::none(ctx).0);
-        let payload = PayloadVar {
-            name: name.to_string(),
-            ref_binding: false,
-        };
-        let decl = VarDeclOp::new(ctx, VarAttr(payload), ty).get_operation();
-        let head = self.entry.deref(ctx).get_head();
-        match (self.last_decl, head) {
-            (Some(last), _) => decl.insert_after(ctx, last),
-            (None, Some(first)) => decl.insert_before(ctx, first),
-            (None, None) => decl.insert_at_back(self.entry, ctx),
+        self.new_slot(ctx, name)
+    }
+
+    /// The slot of checked binding `binding`, written `name`, which the
+    /// statement binding it declares ([`Self::declare_local`]) the first time.
+    pub fn declare_binding_slot(
+        &mut self,
+        ctx: &mut Context,
+        binding: OwnerId,
+        name: &str,
+    ) -> Result<VarId, EmitError> {
+        if let Some(slot) = self.owner_slots.get(&binding) {
+            return Ok(*slot);
         }
-        self.last_decl = Some(decl);
-        let value = decl.deref(ctx).get_result(0);
-        let label =
-            Identifier::try_from(format!("s{slot}")).map_err(|error| self.failed(&error))?;
-        value.set_name(ctx, Some(label));
-        self.vars.push(name.to_string());
-        self.slots.push(value);
+        let slot = self.declare_local(ctx, name)?;
+        self.owner_slots.insert(binding, slot);
         Ok(slot)
     }
 
-    /// A fresh synthetic slot, `$sc<N>` after the body's slot count, holding a
-    /// temporary or a conditional expression's result: declared typed `ty`, as
-    /// upstream's `lit.var.decl` is.
+    /// The slot checked binding `binding`, written `name`, already has: the one
+    /// its declaration made, else the parameter's its name spells, which its
+    /// first use binds.
+    pub fn bound_slot(&mut self, binding: Option<OwnerId>, name: &str) -> Option<VarId> {
+        if let Some(slot) = binding.and_then(|binding| self.owner_slots.get(&binding)) {
+            return Some(*slot);
+        }
+        let slot = self
+            .vars
+            .iter()
+            .take(self.n_params)
+            .position(|var| var == name)? as VarId;
+        if self.owner_slots.values().any(|bound| *bound == slot) {
+            return None;
+        }
+        self.owner_slots
+            .extend(binding.map(|binding| (binding, slot)));
+        Some(slot)
+    }
+
+    /// A fresh slot the compiler names `prefix` then the slot's number, typed
+    /// by the store that binds it.
+    pub fn synthesized_slot(
+        &mut self,
+        ctx: &mut Context,
+        prefix: &str,
+    ) -> Result<VarId, EmitError> {
+        let name = format!("{prefix}{}", self.vars.len());
+        self.new_slot(ctx, &name)
+    }
+
+    /// A fresh synthetic slot, `$sc<N>`, holding a temporary or a conditional
+    /// expression's result: declared typed `ty`, as upstream's `lit.var.decl`
+    /// is.
     pub fn synthetic_slot(
         &mut self,
         ctx: &mut Context,
         ty: TypeHandle,
     ) -> Result<VarId, EmitError> {
-        let name = format!("$sc{}", self.vars.len());
-        self.typed_slot(ctx, &name, ty)
+        let slot = self.synthesized_slot(ctx, "$sc")?;
+        self.type_slot(ctx, slot, ty);
+        Ok(slot)
     }
 
-    /// The slot named `name`, interned as [`Self::intern_slot`] interns
-    /// it, declared typed `ty`.
+    /// A fresh slot of the compiler's named `name`, after the `try` or the value
+    /// it is for, typed `ty`.
     pub fn typed_slot(
         &mut self,
         ctx: &mut Context,
         name: &str,
         ty: TypeHandle,
     ) -> Result<VarId, EmitError> {
-        let slot = self.intern_slot(ctx, name)?;
-        self.slot(slot)?.set_type(ctx, slot_type(ctx, ty));
-        self.slot_tys.insert(slot, ty);
+        let slot = self.new_slot(ctx, name)?;
+        self.type_slot(ctx, slot, ty);
         Ok(slot)
     }
 
@@ -645,28 +593,6 @@ impl Emitter<'_> {
         self.block
     }
 
-    /// The slot of checked binding `binding`, spelled `name`, declared by the
-    /// statement binding it: its own spelling, else one tagged with the
-    /// binding when another slot takes the spelling.
-    pub fn declare_binding_slot(
-        &mut self,
-        ctx: &mut Context,
-        binding: OwnerId,
-        name: &str,
-    ) -> Result<VarId, EmitError> {
-        if let Some(slot) = self.owner_slots.get(&binding) {
-            return Ok(*slot);
-        }
-        let name = if self.vars.iter().any(|var| var == name) {
-            format!("{name}{BINDING_SLOT_TAG}{}", binding.0)
-        } else {
-            name.to_string()
-        };
-        let slot = self.intern_slot(ctx, &name)?;
-        self.owner_slots.insert(binding, slot);
-        Ok(slot)
-    }
-
     /// A fresh register and its span: `span` without its syntax, and the
     /// slot `origin` it originates in.
     pub fn fresh(&mut self, span: &SourceSpan, origin: Option<VarId>) -> (u32, RegSpan) {
@@ -687,22 +613,6 @@ impl Emitter<'_> {
             let result = op.deref(ctx).get_result(index);
             result.set_name(ctx, Some(register_name(*reg)));
             self.value_regs.insert(result, *reg);
-        }
-        let spans: Vec<&RegSpan> = results.iter().map(|(_, span)| span).collect();
-        self.append_defined(ctx, op, &spans);
-    }
-
-    /// Append `op`, whose results define the values reserved as `results`
-    /// ([`Self::reserve_filled`]), as [`Self::define`] appends it, each
-    /// result named only once the body is built.
-    pub fn define_filled(
-        &mut self,
-        ctx: &Context,
-        op: Ptr<Operation>,
-        results: &[(usize, RegSpan)],
-    ) {
-        for (index, (reservation, _)) in results.iter().enumerate() {
-            self.pending_fill[*reservation].value = Some(op.deref(ctx).get_result(index));
         }
         let spans: Vec<&RegSpan> = results.iter().map(|(_, span)| span).collect();
         self.append_defined(ctx, op, &spans);
@@ -768,6 +678,13 @@ impl Emitter<'_> {
         let own = self.loc.clone().map(OpLoc::from);
         locate_op(ctx, self.locate, op, own.as_ref());
         op.insert_at_back(self.block, ctx);
+    }
+
+    /// Name `value` after the next register.
+    pub fn number(&mut self, ctx: &Context, value: Value) {
+        let reg = self.next_register();
+        value.set_name(ctx, Some(register_name(reg)));
+        self.value_regs.insert(value, reg);
     }
 
     /// The next register, of a value with no span.
@@ -860,99 +777,56 @@ impl Emitter<'_> {
             .map(OpLoc::from)
     }
 
+    /// The next slot, named `name` and labeled by its number: its `lit.var.decl`
+    /// placed after the last one, typed `None` until the walk types it
+    /// ([`Self::type_slot`]).
+    fn new_slot(&mut self, ctx: &mut Context, name: &str) -> Result<VarId, EmitError> {
+        let slot = self.vars.len() as VarId;
+        let ty = slot_type(ctx, AstType::none(ctx).0);
+        let payload = PayloadVar {
+            name: name.to_string(),
+            ref_binding: false,
+        };
+        let decl = VarDeclOp::new(ctx, VarAttr(payload), ty).get_operation();
+        let head = self.entry.deref(ctx).get_head();
+        match (self.last_decl, head) {
+            (Some(last), _) => decl.insert_after(ctx, last),
+            (None, Some(first)) => decl.insert_before(ctx, first),
+            (None, None) => decl.insert_at_back(self.entry, ctx),
+        }
+        self.last_decl = Some(decl);
+        let value = decl.deref(ctx).get_result(0);
+        let label =
+            Identifier::try_from(format!("s{slot}")).map_err(|error| self.failed(&error))?;
+        value.set_name(ctx, Some(label));
+        self.vars.push(name.to_string());
+        self.slots.push(value);
+        Ok(slot)
+    }
+
     /// Number the values the walk left pending once the body is built,
-    /// after the body's: the exits', the argument fill's, then the copy
-    /// reads'; then declare the fill's slots after every other, each named
-    /// after its value's register.
-    fn number_pending(&mut self, ctx: &Context, op: Ptr<Operation>) -> Result<(), EmitError> {
-        for value in std::mem::take(&mut self.pending_exits) {
-            self.number(ctx, value);
-        }
-        let places = self.fill_places(ctx, op);
-        let place = |part: &usize| places.get(part).copied();
-        let fill = std::mem::take(&mut self.pending_fill);
-        let mut order: Vec<usize> = (0..fill.len()).collect();
-        order.sort_by_key(|reservation| place(&fill[*reservation].part));
-        let mut filled = vec![0; fill.len()];
-        for reservation in order {
-            let Some(value) = fill[reservation].value else {
-                return self.refuse("fill.undefined");
-            };
-            filled[reservation] = self.number(ctx, value);
-        }
-        for value in std::mem::take(&mut self.pending_reads) {
-            self.number(ctx, value);
-        }
-        for value in std::mem::take(&mut self.pending_stores) {
-            self.number(ctx, value);
-        }
-        let mut slots = std::mem::take(&mut self.pending_slots);
-        slots.sort_by_key(|slot| place(&slot.part));
-        for pending in slots {
-            pending.decl.unlink(ctx);
-            match self.last_decl {
-                Some(last) => pending.decl.insert_after(ctx, last),
-                None => pending.decl.insert_at_front(self.entry, ctx),
-            }
-            self.last_decl = Some(pending.decl);
-            let slot = self.vars.len() as VarId;
-            let name = match pending.named_by {
-                SlotName::CallResult(reservation) => {
-                    format!("{CALL_RESULT_SLOT}{}", filled[reservation])
-                }
-                SlotName::Element { prefix, register } => format!("{prefix}{register}"),
-                SlotName::PassedVarargs => "__passed_varargs__".to_string(),
-            };
-            let payload = PayloadVar {
-                name: name.clone(),
-                ref_binding: false,
-            };
-            pending
-                .decl
-                .deref_mut(ctx)
-                .attributes
-                .set(ATTR_KEY_MOJITO_VAR.clone(), VarAttr(payload));
-            let label =
-                Identifier::try_from(format!("s{slot}")).map_err(|error| self.failed(&error))?;
-            pending.value.set_name(ctx, Some(label));
-            self.vars.push(name);
-            self.slots.push(pending.value);
-            self.slot_tys.insert(slot, pending.ty);
-        }
-        Ok(())
-    }
-
-    /// Where each part of the argument fill lies in the body built as `op`,
-    /// the position of its last op, in the order of the finished body's calls:
-    /// a display built at its consumer's setup lies after the operands built
-    /// past it, and a `try`'s re-raising handler ahead of its `else` and
-    /// `finally`.
-    fn fill_places(&self, ctx: &Context, op: Ptr<Operation>) -> HashMap<usize, usize> {
-        let parts: HashMap<Ptr<Operation>, usize> = self
-            .pending_fill
-            .iter()
-            .filter_map(|filled| match filled.value?.defining_entity() {
-                DefiningEntity::Op(op) => Some((op, filled.part)),
-                DefiningEntity::Block(_) => None,
-            })
-            .collect();
-        if parts.is_empty() {
-            return HashMap::new();
-        }
-        ordered_ops(ctx, op)
+    /// after the body's: the exits', the copy reads', then the setter
+    /// calls'.
+    fn number_pending(&mut self, ctx: &Context) {
+        let pending = std::mem::take(&mut self.pending_exits)
             .into_iter()
-            .enumerate()
-            .filter_map(|(place, op)| Some((*parts.get(&op)?, place)))
-            .collect()
+            .chain(std::mem::take(&mut self.pending_reads))
+            .chain(std::mem::take(&mut self.pending_stores));
+        for value in pending {
+            self.number(ctx, value);
+        }
     }
+}
 
-    /// Name `value` after the next register, and return that register.
-    fn number(&mut self, ctx: &Context, value: Value) -> u32 {
-        let reg = self.next_reg;
-        self.next_reg += 1;
-        value.set_name(ctx, Some(register_name(reg)));
-        self.value_regs.insert(value, reg);
-        reg
+/// Each slot's type, by its `VarId`: read anywhere, and set by
+/// [`Emitter::type_slot`] alone, which types the declaration with it.
+pub struct SlotTypes(HashMap<VarId, TypeHandle>);
+
+impl Deref for SlotTypes {
+    type Target = HashMap<VarId, TypeHandle>;
+
+    fn deref(&self) -> &Self::Target {
+        &self.0
     }
 }
 
@@ -983,27 +857,17 @@ impl TryTarget {
     }
 }
 
-/// What names a slot the argument fill binds ([`Emitter::filled_slot`]).
-#[derive(Clone, Copy)]
-pub enum SlotName {
-    /// A default's call-result slot, `$call_result_tmp_r<N>` after the
-    /// register of the value reserved as this.
-    CallResult(usize),
-    /// A collected value's slot, `prefix` then the value's register
-    /// (`$pack_element_r<N>`, `$list_element_r<N>`).
-    Element { prefix: &'static str, register: u32 },
-    /// The slot of a list's element references, `__passed_varargs__` as
-    /// upstream names it.
-    PassedVarargs,
-}
-
-/// The frame of one body: its symbol, its slots, its entry slots' types,
-/// its binders and closures, the error it raises, its `ref` parameters, its
+/// The frame of one body: its symbol, the names of the slots it is entered
+/// with, its statements, its entry slots' types, its binders and closures, the error it raises, its `ref` parameters, its
 /// named result, the slots its captures bind, whether it returns a
 /// reference, and what its body is built from.
 pub struct Frame {
     pub name: String,
-    pub body_slots: BodySlots,
+    /// The parameters' names, in declaration order, the named result's, then
+    /// each capture's. The call ABI: a caller binds its arguments to the slots
+    /// of the parameters.
+    pub names: Vec<String>,
+    pub statements: Vec<CheckedStmtId>,
     pub params: Vec<AstType>,
     pub scope: ClosureScope,
     pub error: Option<AstType>,
@@ -1024,7 +888,8 @@ impl Frame {
         let thunks = match &self.source {
             BodySource::Expression(..) => Ok(ComptimeThunks::of_expression(&name)),
             BodySource::Statements | BodySource::Synthesized(_) | BodySource::StorageCall(_) => {
-                ComptimeThunks::of(ctx, &self.body_slots, &name, &self.scope.binders)
+                let body = (input.checked.tables().as_ref(), &*self.statements);
+                ComptimeThunks::of(ctx, body, &name, &self.scope.binders)
             }
         };
         let thunks = match thunks {
@@ -1050,7 +915,8 @@ impl Frame {
     ) -> Result<Ptr<Operation>, EmitError> {
         let Self {
             name,
-            body_slots,
+            names,
+            statements,
             params,
             scope,
             error,
@@ -1066,7 +932,8 @@ impl Frame {
             body: name.clone(),
             message: error.err.to_string(),
         };
-        let mut vars = body_slots.vars.clone();
+        let n_params = names.len() - captures.locals();
+        let mut vars = names;
         let mut slot_tys: HashMap<VarId, TypeHandle> = params
             .iter()
             .enumerate()
@@ -1076,8 +943,6 @@ impl Frame {
         if let (Some(result), Some(ty)) = (&named_result, returned_ty) {
             slot_tys.insert(result.slot, ty);
         }
-        declared_types(&body_slots, &mut slot_tys);
-        let ref_bindings = ref_binding_slots(&body_slots);
         let error_slot = match error {
             Some(ty) => {
                 let slot = vars.len() as VarId;
@@ -1101,14 +966,14 @@ impl Frame {
             }
             None => (undeclared_signature(ctx, &name).map_err(failed)?, None),
         };
-        // A slot the walk types holds `None` until its body is built.
+        // A slot the walk types holds `None` until it does.
         let slots: Vec<(PayloadVar, TypeHandle)> = vars
             .iter()
             .enumerate()
             .map(|(slot, var)| {
                 let payload = PayloadVar {
                     name: var.clone(),
-                    ref_binding: ref_bindings.contains(&(slot as VarId)),
+                    ref_binding: false,
                 };
                 let ty = slot_tys.get(&(slot as VarId)).copied();
                 (payload, ty.unwrap_or_else(|| AstType::none(ctx).0))
@@ -1143,9 +1008,8 @@ impl Frame {
             });
             let mut emitter = Emitter {
                 name: &name,
-                tables: &body_slots.checked,
-                body_slots: &body_slots,
-                n_params: body_slots.n_params - captures.locals(),
+                tables: input.checked.tables(),
+                n_params,
                 declarations: input.declarations,
                 types: input.types,
                 locate: input.locate,
@@ -1158,14 +1022,14 @@ impl Frame {
                 slots: values,
                 last_decl,
                 entry: block,
-                slot_tys,
+                slot_tys: SlotTypes(slot_tys),
                 runtime_aliases: reference_params,
                 read_params,
                 handle_binders,
                 aliases: HashMap::new(),
                 aggregate_loans: HashMap::new(),
                 conversion_view_loans: HashMap::new(),
-                ref_bindings,
+                ref_bindings: HashSet::new(),
                 returns_reference,
                 returns_value: !yields_nothing(ctx, result),
                 thunks,
@@ -1197,9 +1061,6 @@ impl Frame {
                 pending_exits: Vec::new(),
                 pending_reads: Vec::new(),
                 pending_stores: Vec::new(),
-                pending_fill: Vec::new(),
-                fill_part: 0,
-                pending_slots: Vec::new(),
                 anchors_allowed: false,
                 pending_anchors: Vec::new(),
                 awaited_setup: None,
@@ -1224,20 +1085,14 @@ impl Frame {
                     emitter.synthesized_member(ctx, body, named_result.as_ref())
                 }
                 BodySource::StorageCall(call) => emitter.storage_call(ctx, call),
-                BodySource::Statements => emitter.body(ctx, None),
-                BodySource::Expression(value, _) => emitter.body(ctx, Some(*value)),
+                BodySource::Statements => emitter.body(ctx, &statements, None),
+                BodySource::Expression(value, _) => emitter.body(ctx, &statements, Some(*value)),
             });
             emitter.emit_unreached_closures(ctx);
             emitter.closures.sort_by_key(|(place, _)| *place);
             closures.extend(emitter.closures.drain(..).flat_map(|(_, emitted)| emitted));
             walked?;
-            emitter.number_pending(ctx, op)?;
-            for (slot, value) in emitter.slots.iter().enumerate().skip(params.len()) {
-                let Some(ty) = emitter.slot_tys.get(&(slot as VarId)) else {
-                    return emitter.refuse("slot.untyped");
-                };
-                value.set_type(ctx, slot_type(ctx, *ty));
-            }
+            emitter.number_pending(ctx);
             let attributes = &mut op.deref_mut(ctx).attributes;
             if !emitter.vars.is_empty() {
                 attributes.set(ATTR_KEY_MOJITO_SLOTS.clone(), params_attr);
@@ -1296,28 +1151,6 @@ pub struct NamedResult {
     /// stores into.
     pub receiver: bool,
 }
-
-/// A value the argument fill defines, once its op is built, and the part
-/// of the fill reserving it ([`Emitter::begin_fill`]).
-struct FilledValue {
-    value: Option<Value>,
-    part: usize,
-}
-
-/// A slot the argument fill binds, declared by `decl`, whose reference is
-/// `value`, typed `ty`, named by `named_by`, and bound by the part `part`
-/// of the fill ([`Emitter::filled_slot`]).
-struct PendingSlot {
-    decl: Ptr<Operation>,
-    value: Value,
-    ty: TypeHandle,
-    named_by: SlotName,
-    part: usize,
-}
-
-/// The first `VarId` of the slots the argument fill binds, which are
-/// numbered only once the body is built.
-const PENDING_SLOT_BASE: VarId = 1 << 30;
 
 /// The register a [`Emitter::late`] result holds until the body is
 /// numbered.
@@ -1490,14 +1323,11 @@ impl<P: DeclaredParam> Callable<'_, P> {
                 })
             }
         };
-        let (captures, shadowed) = match storage {
-            Some(storage) => {
-                let captures = storage.capture_slots(names.len());
-                names.extend(storage.captures.iter().map(|capture| capture.name.clone()));
-                (captures, storage.shadowed)
-            }
-            None => (CaptureSlots::default(), HashSet::new()),
-        };
+        let captures = storage.map_or_else(CaptureSlots::default, |storage| {
+            let captures = storage.capture_slots(names.len());
+            names.extend(storage.captures.iter().map(|capture| capture.name.clone()));
+            captures
+        });
         let scope = if let Some(scope) = scope {
             scope
         } else {
@@ -1510,13 +1340,8 @@ impl<P: DeclaredParam> Callable<'_, P> {
         };
         Ok(Frame {
             name: symbol.to_string(),
-            body_slots: BodySlots::capturing(
-                ctx,
-                input.checked.tables(),
-                &names,
-                shadowed,
-                statements,
-            ),
+            names,
+            statements: statements.to_vec(),
             params: entry,
             scope,
             error: effect
@@ -1608,13 +1433,8 @@ fn unit_functions(
             frame.emit(ctx, input)
         }
         UnitFrame::Constant(root) => {
-            let body_slots = BodySlots::of(ctx, checked.tables(), &[], &[root]);
-            match ComptimeThunks::of(
-                ctx,
-                &body_slots,
-                MODULE_INITIALIZER,
-                &EnclosingBinders::new(ctx),
-            ) {
+            let body = (checked.tables().as_ref(), &[root][..]);
+            match ComptimeThunks::of(ctx, body, MODULE_INITIALIZER, &EnclosingBinders::new(ctx)) {
                 Ok(thunks) => emit_thunks(ctx, input, &thunks, &HashMap::new()),
                 Err(message) => vec![failed(MODULE_INITIALIZER, message)],
             }
@@ -1655,35 +1475,4 @@ fn member_functions<P: DeclaredParam>(
     };
     functions.extend(callable.emit(ctx, input));
     functions
-}
-
-/// The slot of each `ref` declaration of `body_slots`, a `ref` binding wherever the
-/// walk reaches it.
-fn ref_binding_slots(body_slots: &BodySlots) -> HashSet<VarId> {
-    statements(body_slots)
-        .filter(|(node, _)| matches!(node.op, CheckedStmtOp::RefDecl { .. }))
-        .filter_map(|(_, statement)| statement.slots.first().copied())
-        .collect()
-}
-
-/// Type each slot a declaration without a value declares, before the walk
-/// reaches the declaration.
-fn declared_types(body_slots: &BodySlots, slot_tys: &mut HashMap<VarId, TypeHandle>) {
-    slot_tys.extend(statements(body_slots).filter_map(|(node, statement)| {
-        let CheckedStmtOp::VarDecl { value, .. } = &node.op else {
-            return None;
-        };
-        body_slots
-            .checked
-            .expression(*value)
-            .filter(|value| matches!(value.op, CheckedOp::Uninitialized))?;
-        Some((*statement.slots.first()?, node.binding_ty?.0))
-    }));
-}
-
-/// The statements of `body_slots`, each beside its slots.
-fn statements(body_slots: &BodySlots) -> impl Iterator<Item = (&CheckedStmt, &StmtSlots)> {
-    body_slots
-        .held()
-        .filter_map(|held| Some((body_slots.checked.statement(held.node)?, held)))
 }

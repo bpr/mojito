@@ -33,7 +33,7 @@
 #
 # Lifting a mask moves a row to another family rather than closing it: the pin
 # reports one complaint at a time.
-# swept-count	1678
+# swept-count	1681
 assets/type_error/address_space_unknown_leading_dot.mojo	compile-reject	agree	error: function instantiation failed
 assets/type_error/address_space_unknown_name.mojo	compile-reject	agree	error: function instantiation failed
 assets/type_error/array_literal_constructor_length_mismatch.mojo	compile-reject	agree	error: no matching function in initialization
@@ -659,6 +659,7 @@ assets/type_error/comptime_application_computed_type_mismatch.mojo	compile-rejec
 assets/type_error/comptime_application_identity.mojo	compile-reject	agree	error: cannot implicitly convert 'SIMD[.int32, (n * Int(2))]' value to 'SIMD[.int32, h(n)]'
 assets/type_error/comptime_application_runtime_operand.mojo	compile-reject	agree	error: cannot use a dynamic value in call argument
 assets/type_error/comptime_applied_constant_mismatch.mojo	compile-reject	agree	error: invalid call to 'g': value passed to 'x' cannot be converted from 'SIMD[.float32, 8]' to 'SIMD[.float32, f(Int(7))]'
+assets/type_error/comptime_argument_comprehension.mojo	compile-reject	agree	error: list comprehension must execute in runtime contexts; remove 'comptime' and move this into a function body
 assets/type_error/comptime_assert_after_leaving_arm.mojo	compile-reject	agree	error: function instantiation failed
 assets/type_error/comptime_assert_closed_false.mojo	compile-reject	agree	error: function instantiation failed
 assets/type_error/comptime_assert_dynamic_value.mojo	compile-reject	agree	error: cannot use a dynamic value in 'comptime assert' expression
@@ -743,6 +744,7 @@ assets/type_error/comptime_type_binder_value_annotation.mojo	compile-reject	agre
 assets/type_error/comptime_type_ordering_rejected.mojo	compile-reject	agree	error: 'Movable' does not implement the '__lt__' method
 assets/type_error/comptime_type_pack_annotation_mismatch.mojo	compile-reject	agree	error: cannot implicitly convert 'TypeList[Ts.values]' value to 'Int'
 assets/type_error/comptime_unread_constant_is_checked.mojo	compile-reject	agree	error: invalid call to 'f': value passed to 'x' cannot be converted from 'StringLiteral["x"]' to 'Int'
+assets/type_error/comptime_value_comprehension.mojo	compile-reject	agree	error: list comprehension must execute in runtime contexts; remove 'comptime' and move this into a function body
 assets/type_error/comptime_value_constant_as_type_default.mojo	compile-reject	agree	error: cannot implicitly convert 'Mode' value to 'AnyType' in default parameter
 assets/type_error/conditional_annotation_binder_value_arm.mojo	compile-reject	agree	error: value of type 'AnyStruct[Int]' is not compatible with value of type 'Int'
 assets/type_error/conditional_annotation_unknown_name.mojo	compile-reject	agree	error: use of unknown declaration 'Undeclared'
@@ -894,6 +896,7 @@ assets/type_error/imm_origin_mut_binder.mojo	compile-reject	agree	error: value p
 assets/type_error/function_bracket_imm_origin_to_mut_binder.mojo	compile-reject	agree	error: invalid call to 'put': value passed to 'o' cannot be converted from 'ImmOrigin' to 'MutOrigin'
 assets/type_error/function_bracket_infer_only_keyword_after_positional.mojo	compile-reject	agree	error: invalid call to 'f': unexpected keyword parameter 'o'
 assets/type_error/function_bracket_infer_only_value_keyword_after_positional.mojo	compile-reject	agree	error: invalid call to 'g': unexpected keyword parameter 'b'
+assets/type_error/parameter_default_comprehension.mojo	compile-reject	agree	error: list comprehension must execute in runtime contexts; remove 'comptime' and move this into a function body
 assets/type_error/simd_try_cast_float_dtype.mojo	compile-reject	agree	error: invalid call to 'try_cast': violated constraint
 assets/type_error/struct_bracket_infer_only_keyword_after_positional.mojo	compile-reject	agree	error: unexpected keyword parameter 'o'
 assets/type_error/struct_bracket_mut_keyword_after_positional.mojo	compile-reject	agree	error: unexpected keyword parameter 'mut'
