@@ -1448,8 +1448,7 @@ impl Checker<'_> {
         test: ComptimeTest,
     ) -> Result<CompiledCondition, TypeError> {
         let _position = self.comptime_position();
-        let inlined = self.inline_local_comptime_values(cond);
-        let condition = self.check_ct_bool(&inlined, test)?;
+        let condition = self.reading_inlined(cond, |cond| self.check_ct_bool(cond, test))?;
         self.record_at(cond.source_span()).comptime_condition = Some(condition.value.into());
         Ok(condition)
     }
@@ -1705,8 +1704,9 @@ impl Checker<'_> {
         }
         self.probe(|| {
             let _position = self.comptime_position();
-            let inlined = self.inline_local_comptime_values(cond);
-            let condition = self.check_ct_bool(&inlined, ComptimeTest::If).ok()?;
+            let condition = self
+                .reading_inlined(cond, |cond| self.check_ct_bool(cond, ComptimeTest::If))
+                .ok()?;
             truth(self.ctx, condition.value)
         })
     }
@@ -1992,9 +1992,10 @@ impl Checker<'_> {
         cond: &Expr,
         holds: bool,
     ) -> Result<Vec<ParamKey>, TypeError> {
-        let cond = self.inline_local_comptime_values(cond);
         let mut proved = Vec::new();
-        self.collect_arm_assumptions(&cond, holds, &mut proved)?;
+        self.reading_inlined(cond, |cond| {
+            self.collect_arm_assumptions(cond, holds, &mut proved)
+        })?;
         Ok(proved)
     }
 
@@ -2056,7 +2057,9 @@ impl Checker<'_> {
         ret: Option<AstType>,
     ) -> Result<(), TypeError> {
         let inlined = self.inline_local_comptime_values(iter);
-        self.check_comptime_iterator_for(stmt, var, (iter, &inlined), body, ret)
+        let checked = self.check_comptime_iterator_for(stmt, var, (iter, &inlined.expr), body, ret);
+        self.discard_inlined(&inlined);
+        checked
     }
 
     /// Whether every local `expr` names is a compile-time binding: a value
@@ -6732,16 +6735,54 @@ impl Checker<'_> {
             })
     }
 
+    /// Run `read` over `expr` with every local compile-time value inlined
+    /// ([`Self::inline_local_comptime_values`]), leaving no record on the
+    /// copies.
+    fn reading_inlined<R>(&self, expr: &Expr, read: impl FnOnce(&Expr) -> R) -> R {
+        let inlined = self.inline_local_comptime_values(expr);
+        let result = read(&inlined.expr);
+        self.discard_inlined(&inlined);
+        result
+    }
+
     /// Substitute the defining expression of every function-local
-    /// compile-time value binding named in `expr`.
-    fn inline_local_comptime_values(&self, expr: &Expr) -> Expr {
+    /// compile-time value binding named in `expr`. Each is a copy under
+    /// identities derived from the read's: the binding's own statement, whose
+    /// check has ended, holds the facts of its syntax.
+    fn inline_local_comptime_values(&self, expr: &Expr) -> Inlined {
         if self.local_comptime_values.iter().all(HashMap::is_empty)
             && !self.installs_any(interface::Table::ComptimeValues)
         {
-            return expr.clone();
+            return Inlined {
+                expr: expr.clone(),
+                copies: Vec::new(),
+            };
         }
-        let lookup = |name: &str| self.local_comptime_value(name);
-        substitute_identifiers(expr, &lookup)
+        let copies = RefCell::new(Vec::new());
+        let lookup = |read: &Expr, name: &str| {
+            let mut copy = self.local_comptime_value(name)?.clone();
+            mojito_ast::visit::walk_expr_mut(
+                &mut mojito_ast::visit::DerivedIdentities {
+                    parent: SyntaxId::derived(read.syntax_id, INLINED_VALUE_ORDINAL),
+                    next: 1,
+                },
+                &mut copy,
+            );
+            copies.borrow_mut().push(copy.clone());
+            Some(copy)
+        };
+        let expr = substitute_identifiers(expr, &lookup);
+        Inlined {
+            expr,
+            copies: copies.into_inner(),
+        }
+    }
+
+    /// Erase the records of the copies `inlined` holds.
+    fn discard_inlined(&self, inlined: &Inlined) {
+        for copy in &inlined.copies {
+            self.emitter.borrow_mut().discard_unheld(copy);
+        }
     }
 
     /// The element traits of the raw list a bound's value member is declared
@@ -7201,17 +7242,26 @@ fn listed_member((owner, method): (&str, &str)) -> String {
     }
 }
 
+/// The ordinal of the identity a read's inlined copy of the value derives its
+/// own from: below every ordinal a construction or a call the check spells
+/// uses.
+const INLINED_VALUE_ORDINAL: u32 = u32::MAX - 76;
+
+/// An expression with local compile-time values inlined, and the copies of
+/// their initializers it holds.
+struct Inlined {
+    expr: Expr,
+    copies: Vec<Expr>,
+}
+
 /// Clone `expr` with every identifier that `lookup` binds replaced by its
 /// binding, recursing through the expression forms a compile-time condition
 /// or iterable can take.
-fn substitute_identifiers<'a>(expr: &Expr, lookup: &dyn Fn(&str) -> Option<&'a Expr>) -> Expr {
+fn substitute_identifiers(expr: &Expr, lookup: &impl Fn(&Expr, &str) -> Option<Expr>) -> Expr {
     let sub = |inner: &Expr| substitute_identifiers(inner, lookup);
     let sub_box = |inner: &Expr| Box::new(sub(inner));
     let kind = match &expr.kind {
-        ExprKind::Identifier(name) => match lookup(name) {
-            Some(bound) => return bound.clone(),
-            None => return expr.clone(),
-        },
+        ExprKind::Identifier(name) => return lookup(expr, name).unwrap_or_else(|| expr.clone()),
         ExprKind::Prefix(op, inner) => ExprKind::Prefix(*op, sub_box(inner)),
         ExprKind::Infix(op, left, right) => ExprKind::Infix(*op, sub_box(left), sub_box(right)),
         ExprKind::Compare { first, rest } => ExprKind::Compare {

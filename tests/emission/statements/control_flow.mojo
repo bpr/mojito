@@ -261,6 +261,66 @@ def else_break(a: Bool, b: Bool):
             break
 
 
+# A loop's `else` is built after its body, as it is written, in the block the
+# test leaves for it ahead of the body: the body's slots are numbered first.
+# CHECK-LABEL: kgen.generator {{.*}}mojito_symbol: builtin.string "while_else_order"
+# CHECK: lit.var_decl () [] [mojito_var: mojito.var <"n"
+# CHECK: [[BODY:[a-z0-9_]+]] = lit.var_decl () [] [mojito_var: mojito.var <"body"
+# CHECK: [[AFTER:[a-z0-9_]+]] = lit.var_decl () [] [mojito_var: mojito.var <"after"
+# CHECK: hlcf.if ({{.*}}) [] []
+# CHECK: hlcf.yield ()
+# CHECK: lit.ref_store ({{.*}}, [[AFTER]])
+# CHECK: hlcf.break () [] [label: builtin.string [[LOOP:"loop<[0-9]+>"]]]
+# CHECK: lit.ref_store ({{.*}}, [[BODY]])
+# CHECK: hlcf.continue () [] [label: builtin.string [[LOOP]]]
+def while_else_order(count: Int):
+    var n = count
+    while n > 0:
+        var body = n
+        n -= body
+    else:
+        var after = n
+        print(after)
+
+
+# CHECK-LABEL: kgen.generator {{.*}}mojito_symbol: builtin.string "while_case_else_order"
+# CHECK: [[BODY:[a-z0-9_]+]] = lit.var_decl () [] [mojito_var: mojito.var <"body"
+# CHECK: [[AFTER:[a-z0-9_]+]] = lit.var_decl () [] [mojito_var: mojito.var <"after"
+# CHECK: hlcf.match ()
+# CHECK: lit.ref_store ({{.*}}, [[AFTER]])
+# CHECK: hlcf.break () [] [label: builtin.string [[LOOP:"loop<[0-9]+>"]]]
+# CHECK: lit.ref_store ({{.*}}, [[BODY]])
+# CHECK: hlcf.match_complete ()
+# CHECK: hlcf.continue () [] [label: builtin.string [[LOOP]]]
+def while_case_else_order(count: Int):
+    var n = count
+    while case 1 = n:
+        var body = n
+        n -= body
+    else:
+        var after = n
+        print(after)
+
+
+# The `else` of a `for` is in the handler of the `try` around `__next__`.
+# CHECK-LABEL: kgen.generator {{.*}}mojito_symbol: builtin.string "for_else_order"
+# CHECK: [[BODY:[a-z0-9_]+]] = lit.var_decl () [] [mojito_var: mojito.var <"body"
+# CHECK: [[AFTER:[a-z0-9_]+]] = lit.var_decl () [] [mojito_var: mojito.var <"after"
+# CHECK: lit.try () [] [label: builtin.string "try<0>"
+# CHECK: lit.try_yield ()
+# CHECK: lit.ref_store ({{.*}}, [[AFTER]])
+# CHECK: hlcf.break () [] [label: builtin.string [[LOOP:"loop<[0-9]+>"]]]
+# CHECK: lit.ref_store ({{.*}}, [[BODY]])
+# CHECK: hlcf.continue () [] [label: builtin.string [[LOOP]]]
+def for_else_order(count: Int):
+    for i in range(count):
+        var body = i
+        print(body)
+    else:
+        var after = count
+        print(after)
+
+
 # A `case` branch is one `hlcf.match`: its value is anchored only when the
 # branch is reached, and its `else` holds the rest of the chain.
 # CHECK-LABEL: kgen.generator {{.*}}mojito_symbol: builtin.string "case_chain"

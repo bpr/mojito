@@ -409,21 +409,16 @@ impl Checker<'_> {
             .or_else(|| self.installed_comptime_value(name))
     }
 
-    /// What `read` reads of the syntax bound to the `comptime` name `name`. A
-    /// module constant's syntax is its own statement's, whose nodes hold the
-    /// facts its check sets, so reading it from another leaves none there.
+    /// What `read` reads of the syntax bound to the `comptime` name `name`.
+    /// The syntax is its own statement's, whose nodes hold the facts its check
+    /// set, so reading it from another statement leaves none there.
     pub(super) fn read_comptime_value<R>(
         &self,
         name: &str,
         read: impl FnOnce(&Expr) -> R,
     ) -> Option<R> {
         let bound = self.local_comptime_value(name)?;
-        let own = (self.local_comptime_values.iter().skip(1)).any(|scope| scope.contains_key(name));
-        Some(if own {
-            read(bound)
-        } else {
-            self.query(|| read(bound))
-        })
+        Some(self.query(|| read(bound)))
     }
 
     /// `FT()` over a reflected field type, the construction at `span`: the

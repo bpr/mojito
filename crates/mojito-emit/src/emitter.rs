@@ -231,6 +231,14 @@ pub fn emit_closure_body(
     .emit(ctx, input)
 }
 
+/// A new block, with no arguments, at the end of region `index` of `op`.
+pub fn region_block(ctx: &mut Context, (op, index): (Ptr<Operation>, usize)) -> Ptr<BasicBlock> {
+    let block = BasicBlock::new(ctx, None, Vec::new());
+    block.deref_mut(ctx).set_loc(Location::Unknown);
+    block.insert_at_back(op.deref(ctx).get_region(index), ctx);
+    block
+}
+
 /// The builder's state over one body.
 pub struct Emitter<'a> {
     pub name: &'a str,
@@ -720,18 +728,26 @@ impl Emitter<'_> {
         value
     }
 
-    /// Emit `emit` into a new block at the end of region `index` of `op`,
-    /// a block with no arguments. The argument anchors pending outside it stay
-    /// pending past it.
+    /// Emit `emit` into a new block at the end of region `index` of `op`
+    /// ([`region_block`]).
     pub fn in_region<T>(
         &mut self,
         ctx: &mut Context,
-        (op, index): (Ptr<Operation>, usize),
+        region: (Ptr<Operation>, usize),
         emit: impl FnOnce(&mut Self, &mut Context) -> T,
     ) -> T {
-        let block = BasicBlock::new(ctx, None, Vec::new());
-        block.deref_mut(ctx).set_loc(Location::Unknown);
-        block.insert_at_back(op.deref(ctx).get_region(index), ctx);
+        let block = region_block(ctx, region);
+        self.in_block(ctx, block, emit)
+    }
+
+    /// Emit `emit` at the end of `block`, then return to the block being
+    /// built. The argument anchors pending outside it stay pending past it.
+    pub fn in_block<T>(
+        &mut self,
+        ctx: &mut Context,
+        block: Ptr<BasicBlock>,
+        emit: impl FnOnce(&mut Self, &mut Context) -> T,
+    ) -> T {
         let outer = std::mem::replace(&mut self.block, block);
         let anchors = std::mem::take(&mut self.pending_anchors);
         let value = emit(self, ctx);

@@ -3630,7 +3630,14 @@ read takes no fact from then on, which a debug build asserts
 (`Emitter::close`). Syntax of another declaration that a body types again, a
 module constant's value or an omitted argument's default, is therefore typed
 inside `Checker::query`, which leaves nothing (`Checker::read_comptime_value`,
-`Checker::applied_default`). A closure no lift can type and an occurrence with
+`Checker::applied_default`). A statement is final sooner, where its own check
+ends (`Checker::within_statement`): what it lifted is recorded on its expressions,
+a compound one's header before its first suite (`Checker::check_suite`), and a
+later statement that types its syntax again changes no fact of it, which a debug
+build asserts too (`Emitter::end_statement`). A lambda's body ends with the
+statement that holds the lambda. Two facts are still written later, each inside
+`Checker::amending`: a raise's conversion to its handler's type (R3879), and the
+plan of a `case` condition (R3880). A closure no lift can type and an occurrence with
 no node are reported once the whole program is checked, so neither hides a
 later body's error. `Checker::into_program` then only assembles:
 `CheckedProgram::new` takes the sealed tables beside the
@@ -5319,8 +5326,10 @@ whose first condition is its operand and each `elif` a condition region ended by
 uniquely in its function, as `LowerSemanticCF` numbers loops. A `while`'s body
 opens with an `hlcf.if` on the condition, whose else arm holds the loop's `else`
 body and then a break naming the loop; a `for`'s opens with the `try` around
-`__next__`, whose handler holds them. The body ends in a continue naming the
-loop. The `else` body is built outside its loop, so its own `break`/`continue`
+`__next__`, whose handler holds them. That block is left empty until the loop's
+body is built (`emitter::region_block`, `Emitter::in_block`), since upstream
+parses the `else` after the body, and the order numbers their slots. The body ends
+in a continue naming the loop. The `else` body is built outside its loop, so its own `break`/`continue`
 name the enclosing loop (`lowerLITLoop`): the emitter keeps the loops around a
 statement (`LoopTarget`), whether an `hlcf.loop` or a `comptime for`. A
 `comptime for` is an `hlcf.comptime_for` (`Emitter::comptime_for`), left with

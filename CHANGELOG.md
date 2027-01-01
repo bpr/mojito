@@ -14,6 +14,20 @@ to evolve under the `0.x` compatibility rules.
   (R3287). No behavior changes yet. The three slices R751 asked for are R3593
   to R3595.
 
+- A checked statement is final when its check ends (R3869), as the ops of a statement
+  upstream has parsed are. This is the first part of emitting each statement as it is
+  checked. R3879 to R3884 are the rest.
+  - A debug build stops on a later change of a finished statement's facts. The
+    conversion of a raise to its handler's type (R3879) and the plan of a `case`
+    condition (R3880) are still written later.
+  - A `ref` the check declares for a pattern is read-only from its declaration, where it
+    was made so afterward.
+  - Each statement records the applications it lifted, where its body's end did.
+  - A later read of a local `comptime` name leaves nothing on the statement that binds
+    it, and a compile-time condition types a copy of the value it inlines.
+  - A loop's `else` is built after its body, as upstream parses it, so their slots and
+    nested loops are numbered in source order. No program's output changes.
+
 - The emitter numbers, types, and declares each of a body's slots at the statement that
   makes it (R3874), as upstream's `emitVarDecl` does, where every slot of a body was
   numbered before its first op.

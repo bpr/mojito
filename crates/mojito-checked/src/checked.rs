@@ -7179,6 +7179,19 @@ macro_rules! node_facts {
             pub const fn is_empty(&self) -> bool {
                 true $(&& self.$field.is_none())* $(&& !self.$flag)*
             }
+
+            /// The names of the facts that `other` records otherwise, as
+            /// they print.
+            pub fn changed(&self, other: &Self) -> Vec<&'static str> {
+                let mut changed = Vec::new();
+                $(if format!("{:?}", self.$field) != format!("{:?}", other.$field) {
+                    changed.push(stringify!($field));
+                })*
+                $(if self.$flag != other.$flag {
+                    changed.push(stringify!($flag));
+                })*
+                changed
+            }
         }
     };
 }

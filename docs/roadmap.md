@@ -30,7 +30,7 @@ landing, filing, or moving an entry edits that entry alone. The **Model:**
 bullet is an estimate, not a sort key. An entry marked *(standing)* is
 guidance kept in view, never scheduled.
 
-Next free ID: **R3879**.
+Next free ID: **R3886**.
 
 ## Ordered Work
 
@@ -1505,7 +1505,9 @@ and emits it where the body's check ends (`checker/emission.rs`).
 - The unit handed to the emitter shrinks: a body (since R3868), then a
   statement, then an expression.
 - Every kind of statement is emitted from its checked nodes, at the body's end.
-  R3869 (W9.7b) moves them all to where their check ends.
+  R3884 (W9.7h) moves them all to where their check ends.
+- A statement is final when its check ends since R3869 (2026-12-31), apart from
+  the two kinds of fact R3879 and R3880 move.
 - A package's bodies come from their checked nodes through the same entry
   points until packages hold ops (W5).
 - A straight-line statement is built from its checked node since R3597
@@ -1517,18 +1519,132 @@ and emits it where the body's check ends (`checker/emission.rs`).
   function's and a thunk's included, and `mojito-hir` is gone (R3603).
 - Each slot is numbered, typed, and declared at its statement since R3874
   (2026-12-31). The order is the one the values are destroyed in, so a slice
-  leaves the emitted module's text unchanged.
+  leaves the emitted module's text unchanged, unless it moves a construct to
+  upstream's order, as R3869 moved a loop's `else` and R3880 moves a case.
 
-- [ ] **R3869 A body is emitted after its last statement is checked**
+- [ ] **R3879 A raise is converted to its handler's type before its `try` is
+  known**
 
-  Slice W9.7b of `docs/pliron-backend-pivot-plan.md`.
-  - Emit each statement when its check ends, every kind at once. The check of a
-    compound one opens the op's region, checks the body into it, and closes it.
-  - Two facts are read from the whole body before its first op.
-    `ClosureScope::of_unit` registers every closure of the body, and
-    `NestedInfo::slotted` asks whether a later closure captures this one.
-  - Done when a statement's ops exist before the next statement is checked.
-  - Depends on R3602 (W9.7), R3874 (W9.7a).
+  Slice W9.7c of `docs/pliron-backend-pivot-plan.md`.
+  - The emitter reads each handler's type before the `try` body. The check knows
+    it only after the body, once every raise has reported its type.
+  - Store a raise into an error slot of its own type, as upstream's
+    `RaiseContext` does. When the clauses are processed, go back to each raise,
+    insert the conversion before its terminator, and route it
+    (`finalizeErrorSlots`, `finalizeErrorSlotsForHandler` in `IREmitter.cpp`).
+  - Make the conversion a fact of the `try`'s clause, listed by raise. Today
+    `convert_raise_site` (`checker.rs`) writes it on a statement that has ended,
+    inside `Checker::amending`.
+  - Sites in the check: `unify_try_errors`, `convert_raise_site`,
+    `require_error_at`, and `checker/try_stmt.rs`.
+  - Sites in the emitter: `try_stmt.rs`, `raise_exit` (`stmts.rs`), a raising
+    call's exit (`calls.rs`), and the `try` of a loop's `__next__`
+    (`iteration.rs`).
+  - Done when no raise is amended and no handler's type is read before the `try`
+    body is built.
+  - Depends on nothing.
+  - Model: Opus, Planned.
+
+- [ ] **R3880 A case's body is checked before the next case's pattern**
+
+  Slice W9.7d of `docs/pliron-backend-pivot-plan.md`.
+  - Upstream reads every pattern of a `match`, decides coverage, and then emits
+    the guards and bodies in the order of its clusters (`parseMatchStmt`,
+    `emitCases`). Mojito checks pattern, guard, and body a case at a time, and
+    plans the emission last.
+  - Check every pattern first, plan, then check the guards and bodies in the
+    plan's order, keeping each case's scope to enter it again.
+  - The same holds for a `comptime match`, and for a `comptime if`, whose
+    conditions upstream all reads before the first arm.
+  - Record a `case` condition's commands before its body, on the condition.
+    `check_case_test` (`checker/patterns.rs`) records them after it, on the value
+    the anchor's ended declaration holds, inside `Checker::amending`.
+  - A `guard` checks its `else` before its pattern. Upstream compiles the case
+    first.
+  - `uninitialized` and the assumptions must stay each arm's own, and
+    diagnostics follow the pin's order.
+  - Done when no plan is amended and none is recorded after a body it governs is
+    checked.
+  - Depends on nothing.
+  - Model: Opus, Planned.
+
+- [ ] **R3881 A body's closures and lifted functions are found before its first
+  op**
+
+  Slice W9.7e of `docs/pliron-backend-pivot-plan.md`.
+  - `ClosureScope::of_unit` (`closures.rs`) registers every closure of a body
+    first. Register each at its `def`.
+  - `NestedInfo::slotted` (`closure_analysis.rs`) asks whether a later sibling
+    captures a closure with no storage. Give it a slot where a sibling first
+    captures it.
+  - `ComptimeThunks::of` (`comptime_thunks.rs`) collects every `comptime` binding
+    and lifted request. Take each binding at its statement, and lift each request
+    where its expression is emitted. The functions still come ahead of the body.
+  - Done when emitting a statement reads nothing of a later one, and both `of`
+    functions are gone.
+  - Depends on nothing.
+  - Model: Opus, Planned.
+
+- [ ] **R3882 A body is sealed, lifted, and declared after its last statement**
+
+  Slice W9.7f of `docs/pliron-backend-pivot-plan.md`.
+  - Seal a statement when its check ends: a compound one's header before its
+    first suite, and its own node when it closes (`emitted/seal.rs`).
+  - Lift the closures of a statement at a time (`closure_uses.rs`). A lifted name
+    counts how often the whole scope spells it today, so it depends on a later
+    sibling. Read upstream's `getNestedSymbolPath` (`ClosureEmitter.cpp`) first
+    and follow its names.
+  - Declare the functions a statement nests with it (`declare.rs`,
+    `declare/nested.rs`).
+  - Done when the three work on a prefix of a body and give what the whole body
+    gives.
+  - Depends on R3881 (W9.7e).
+  - Model: Opus, Planned.
+
+- [ ] **R3883 The emitter holds its place in a body only while it walks it**
+
+  Slice W9.7g of `docs/pliron-backend-pivot-plan.md`.
+  - `Emitter<'a>` borrows the checked tables for a whole body, which the check
+    cannot change meanwhile. Split it into an owned state of the body and the
+    inputs it borrows again for each statement.
+  - `PendingWriteBack` holds borrowed nodes. Hold their ids.
+  - Give each construct that holds a suite an open step and a close step, over a
+    stack of the open ones. `region_block` and `Emitter::in_block` already return
+    to a block left open.
+  - The walk over sealed nodes calls the same steps, since packages keep it until
+    W9.20.
+  - Suites are built in `control_flow.rs`, `try_stmt.rs`, `patterns.rs`,
+    `comptime_flow.rs`, and `stmts.rs`. A comprehension is an expression and stays
+    whole.
+  - A dead statement, an untaken arm, and a covered case are checked and not
+    emitted, so the state needs a closed form that builds nothing.
+  - Done when every suite is built through the steps, and a test that suspends
+    the state after every statement gets the same text.
+  - Depends on R3879 (W9.7c), R3880 (W9.7d).
+  - Model: Opus, Planned.
+
+- [ ] **R3884 A body is emitted after its last statement is checked**
+
+  Slice W9.7h of `docs/pliron-backend-pivot-plan.md`.
+  - Seal, lift, declare, and emit a simple statement as its check returns. A
+    compound one opens its op, checks its suites into it, and closes it.
+  - The place is `Checker::within_statement` (`checker/statements.rs`), where a
+    statement ends today. The desugars of `with_stmt.rs` and `destructure.rs`
+    reach it too.
+  - A declaration a pattern makes (`check_declaration`) belongs to its
+    construct's step instead.
+  - Bodies start in `check_def_inner`, `check_method_body`, the defaults and
+    wrappers of `trait_defaults.rs`, and `check_module_block`. The module
+    initializer's state is its own, since function bodies come between its
+    statements.
+  - Nothing is emitted in a probe or an evaluation. A lambda's body is emitted
+    with its statement (R3613, R3614).
+  - `Sealing::unshared` wants one owner of the tables, so a step drops its share
+    before the next statement is checked.
+  - An error erases the half-built generator.
+  - Done when a statement's ops exist before the next statement is checked, and a
+    test on the check's side pins it.
+  - Depends on R3882 (W9.7f), R3883 (W9.7g).
   - Model: Opus, Planned.
 
 ### The Check Emits: An Expression Is Final When Its Check Ends
@@ -1642,6 +1758,9 @@ its consumer converts it.
   - Facts: `captures`, `closure_storage`, and `comprehension_bindings`. Sites
     also include `closure_uses.rs`, whose `ClosureLift` lifts one body, and
     the emitter's `closure_analysis.rs`.
+  - Emit the statements of a nested `def` as each is checked, and build its
+    storage after them, as upstream's `constructClosure` does. Until then they
+    are emitted when the `def` ends.
   - Done when no fact in the program is written late, and the check of R3604
     (W9.9) is an assertion.
   - Depends on R3609 (W9.14), R3610 (W9.15).
@@ -1664,7 +1783,7 @@ today.
     and returns a value, in upstream's classes (`AnyValue`, `LValue`,
     `BValue`, `RValue`, and `PValue`, `IRValues.h`).
   - Done when only one walk in `mojito-emit` reads a checked node.
-  - Depends on R3869 (W9.7b), R3603 (W9.8), R3611 (W9.16).
+  - Depends on R3884 (W9.7h), R3603 (W9.8), R3611 (W9.16).
   - Model: Opus, Planned.
 
 - [ ] **R3613 An expression typed only to be evaluated leaves records to
@@ -3134,8 +3253,7 @@ Every catch-up track closes a gap between Mojito and the pinned Mojo. Within the
   place `w` fail with "access to 'w.l' conflicts with live reference
   '$match<id>'", where the pin runs both.
   - No case binds by `ref` or `as`, so the anchor `ref $match<id> = w` is
-    made immutable after its check (`make_reference_immutable`,
-    `checker/patterns.rs`); the `ref self` `List.__getitem__` on
+    declared immutable (`anchor_subject`, `checker/patterns.rs`); the `ref self` `List.__getitem__` on
     `$match<id>.l` then counts as a write through it, since
     `mojito_dialect::loan_lattice::convention_access` treats every `ref`
     receiver as a write, and `access_conflict` rejects a write through an
@@ -9259,6 +9377,33 @@ Track: `divergences`.
   `elif` call. Its unimplemented changes are R1817–R1830, and its one
   upstream regression is a probe
   (`var_case_rvalue_tuple_literal_sibling.mojo`), not an entry here.
+
+- [ ] **R3885 A function that ends in a loop whose `else` returns is refused**
+
+  Mojito reports "'f' does not return a value on every path". The pin runs it
+  and prints `9 2`.
+  - Probe:
+
+    ```mojo
+    def f(n: Int) -> Int:
+        for i in range(n):
+            if i == 2:
+                return i
+        else:
+            return 9
+
+    def main():
+        print(f(1), f(5))
+    ```
+  - A `while` with the same `else` is refused too. With a `break` in place of
+    `return i`, the pin refuses the function as well: "return expected at end
+    of function with results".
+  - Cause: `definitely_returns`, which the checker asks of a function's body,
+    does not count a loop without a `break` whose `else` returns.
+  - Add an `assets/ok` fixture and an `assets/type_error` one for the `break`.
+  - Found while landing R3869 (2026-12-31).
+  - Depends on nothing.
+  - Model: Opus, Not Planned.
 
 - [ ] **R3876 A closure may declare a variable with the name of its capture**
 
@@ -16136,6 +16281,10 @@ follow-ups the landed producer stages filed come last.
     instance symbol "collides with an existing declaration", since two sites type
     the list differently. `compile_time_fragments_run_through_the_dialects`
     (`tests/dialect_test.rs`) fails on it, and did before R3795.
+  - Probe: `print((True, 1))` alone, run with `MOJITO_PRE_ELABORATION=0`, stops
+    the same way. It fails two fixtures of `scripts/focused`, in their
+    `pre_elaboration` trials: `assets/ok/bool_declared_writable.mojo` and
+    `assets/ok/print_library_keywords.mojo`.
   - Found while landing R3074 (2026-12-31).
   - Depends on nothing.
   - Model: Opus, Planned.

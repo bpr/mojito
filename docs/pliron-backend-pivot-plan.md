@@ -1383,7 +1383,13 @@ package's checked syntax.
 | W9.6 | R3601 (landed 2026-12-31) | Compile-time control flow is emitted from a region tree. Landed for `comptime if`, `for`, `match`, and `assert`, each op and its regions built from the checked statement. HIR holds a body's slots alone. What was found is below. | `mojito-hir` lowers no compile-time statement. | W9.4, W9.5 |
 | W9.7 | R3602 (landed 2026-12-31) | Nested functions and thunks are built from a region tree. Landed with the slot numbering and the expression tree moved to `mojito-emit`, which left `mojito-hir` empty (W9.8). What was found is below. | `mojito-emit` calls nothing in `mojito-hir`. | W9.6 |
 | W9.7a | R3874 (landed 2026-12-31) | A body's slots are declared before its first op. What was found is below. | A slot is numbered, typed, and declared at its statement. | W9.7 |
-| W9.7b | R3869 | A body is emitted after its last statement is checked. | A statement's ops exist before the next statement is checked. | W9.7, W9.7a |
+| W9.7b | R3869 (landed 2026-12-31) | A statement takes facts after its check has ended. Landed with every statement final when its check ends, but for the facts W9.7c and W9.7d move, and with a loop's `else` built after its body. W9.7c to W9.7h are the rest of the entry. What was found is below. | A debug build refuses a later change of a finished statement's facts. | W9.7, W9.7a |
+| W9.7c | R3879 | A raise is converted to its handler's type before its `try` is known. | No handler's type is read before the `try` body is built. | W9.7b |
+| W9.7d | R3880 | A case's body is checked before the next case's pattern. | No plan is recorded after a body it governs is checked. | W9.7b |
+| W9.7e | R3881 | A body's closures and lifted functions are found before its first op. | Emitting a statement reads nothing of a later one. | W9.7b |
+| W9.7f | R3882 | A body is sealed, lifted, and declared after its last statement. | The three work on a prefix of a body. | W9.7e |
+| W9.7g | R3883 | The emitter holds its place in a body only while it walks it. | The state survives being suspended after every statement. | W9.7c, W9.7d |
+| W9.7h | R3884 | A body is emitted after its last statement is checked. | A statement's ops exist before the next statement is checked. | W9.7f, W9.7g |
 | W9.8 | R3603 (landed 2026-12-31) | The region tree has no reader left. Landed with W9.7. | The crate is gone from the workspace. | W9.7 |
 | W9.9 | R3604 | A checked node takes facts after its check has ended. | The list is in the pivot plan, and the facts of literals, names, and constants are never late. | W9.1e |
 | W9.10 | R3605 | A conversion is recorded on the value it converts. | None of them is written late. | W9.9 |
@@ -1393,7 +1399,7 @@ package's checked syntax.
 | W9.14 | R3609 | An operator, a subscript, or a condition is completed after its check. | None of them is written late. | W9.13 |
 | W9.15 | R3610 | A construction or a display is completed by the type it is consumed at. | None of them is written late. | W9.13 |
 | W9.16 | R3611 | A closure's captures are completed after its body. | No fact in the program is written late, and the check of R3604 (W9.9) is an assertion. | W9.14, W9.15 |
-| W9.17 | R3612 | The emitter reads an expression's operands from the checked nodes. | Only one walk in `mojito-emit` reads a checked node. | W9.7b, W9.8, W9.16 |
+| W9.17 | R3612 | The emitter reads an expression's operands from the checked nodes. | Only one walk in `mojito-emit` reads a checked node. | W9.7h, W9.8, W9.16 |
 | W9.18 | R3613 | An expression typed only to be evaluated leaves records to erase. | `probe.rs` and the emitter's undo log are deleted. | W9.17, R3290 (packages hold ops) |
 | W9.19 | R3614 | An expression is emitted when its statement ends. | The check of a source program builds no expression node. | W9.18 |
 | W9.20 | R3615 | A package's build seals checked nodes for its importers. | A package holds no checked node. | W9.19 |
@@ -3575,7 +3581,7 @@ package's checked syntax.
     keep the check's.
   - A statement inside a loop has no op to be emitted into while the region tree
     builds that op. W9.2 to W9.6 therefore keep emitting at the body's end, and
-    W9.7b moves every kind of statement at once.
+    W9.7h moves every kind of statement at once.
   - Compile time and memory did not move.
 - What R3864 (W9.1b) found, on 2026-12-31:
   - A module function's defaults were checked with its body as well, since its
@@ -3759,6 +3765,41 @@ package's checked syntax.
     op is R3529's.
   - An argument a call's collector gathers is still kept alive after the call, apart from
     the call's other arguments, so the pin's order there is R1929's.
+- What R3869 (W9.7b) found, on 2026-12-31:
+  - The entry named two facts read from the whole body before its first op. There
+    are eight such readers. What each needs, and the slice that ends it:
+
+    | Reader | Needs | Slice |
+    |---|---|---|
+    | `ClosureScope::of_unit` | every closure of the body | W9.7e |
+    | `NestedInfo::slotted` | whether a later sibling captures this closure | W9.7e |
+    | `ComptimeThunks::of` | every `comptime` binding and lifted request | W9.7e |
+    | `Signatures::declare_unit`, `declare_initializer`, `declare_constant` | the functions the body nests | W9.7f |
+    | `Sealing::body` | the body's nodes | W9.7f |
+    | `ClosureLift` | how often the scope spells each nested name | W9.7f |
+    | `settle_lifted_applications` | each statement's own, since this slice | none left |
+    | `Emitter<'a>` | tables nothing changes meanwhile | W9.7g |
+
+  - The check's order was not the order the ops are built in for five constructs.
+    Upstream's is the one to reach:
+
+    | Construct | Check | Emission | Upstream | Slice |
+    |---|---|---|---|---|
+    | a loop's `else` | after the body | before it, until this slice | after the body | this one |
+    | `guard` | `else`, then the pattern | the case, then `else` | the case, then `else` | W9.7d |
+    | `if case`, `while case` | the plan after the body | the plan first | the commands, then the body | W9.7d |
+    | `match` | a case at a time | by cluster | every pattern, then the bodies by cluster | W9.7d |
+    | `comptime if`, `comptime match` | an arm at a time | every condition, then the arms | every condition, then the arms | W9.7d |
+    | `try` | the handler's type after the body | the type first | each raise stores its own type | W9.7c |
+
+  - A fact was written on a finished statement for four other reasons. A
+    synthesized `ref` was made read-only after it was declared. A lifted
+    application was settled at the body's end. A later read of a local `comptime`
+    name typed its initializer's own syntax again. A compile-time condition typed
+    the initializers it inlines. All four are fixed, the last with a copy under
+    identities of its own, as a `comptime for` already had.
+  - Of 7,669 programs, none trips the assertion, and none changed its
+    diagnostics.
 - Not yet known of W6 to W10, and the entry that asks:
   - how many of the 184 `record_at` calls write to a node whose check has
     ended (W9.9).

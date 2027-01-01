@@ -181,7 +181,7 @@ impl Checker<'_> {
         if let Some(owner) = binding.filter(|_| unreached) {
             self.uninitialized.borrow_mut().insert(owner);
         }
-        self.check_block(body, ret, in_loop)?;
+        self.check_suite(body, ret, in_loop)?;
         Ok(binding)
     }
 
@@ -235,7 +235,7 @@ impl Checker<'_> {
         let mut rest = Vec::new();
         for site in pending {
             if site.ty.is_equal_canon(self.ctx, ty) || self.converts_implicitly(site.ty, ty)? {
-                self.convert_raise_site(&site, ty)?;
+                self.amending(|| self.convert_raise_site(&site, ty))?;
                 matched.push(site);
             } else {
                 rest.push(site);

@@ -847,17 +847,20 @@ impl Checker<'_> {
         let mut asserted = 0;
         let result = stmts.iter().enumerate().try_for_each(|(index, stmt)| {
             if let StmtKind::Unreachable { fallthrough_error } = &stmt.kind {
-                self.emitter.get_mut().enter_statement(stmt);
-                let reach = |stmt: &Stmt| self.stmt_reach(stmt);
-                if !super::declarations::definitely_exits(&stmts[..index], &reach) {
-                    return Err(TypeError::FallthroughError(fallthrough_error.clone()));
-                }
-                return Ok(());
+                return self.within_statement(stmt, |this| {
+                    let reach = |stmt: &Stmt| this.stmt_reach(stmt);
+                    if super::declarations::definitely_exits(&stmts[..index], &reach) {
+                        Ok(())
+                    } else {
+                        Err(TypeError::FallthroughError(fallthrough_error.clone()))
+                    }
+                });
             }
             if let StmtKind::ComptimeAssert { cond, message } = &stmt.kind {
-                self.emitter.get_mut().enter_statement(stmt);
-                let condition = self.check_comptime_assert(cond, message.as_ref())?;
-                self.assume_condition(cond, &condition)?;
+                self.within_statement(stmt, |this| {
+                    let condition = this.check_comptime_assert(cond, message.as_ref())?;
+                    this.assume_condition(cond, &condition)
+                })?;
                 asserted += 1;
                 return Ok(());
             }
@@ -884,7 +887,7 @@ impl Checker<'_> {
         in_loop: bool,
     ) -> Result<(), TypeError> {
         self.push_scope();
-        let result = self.check_block(stmts, ret, in_loop);
+        let result = self.check_suite(stmts, ret, in_loop);
         self.pop_scope();
         result
     }
@@ -1225,63 +1228,146 @@ impl Checker<'_> {
         Some((applied, accessor))
     }
 
-    #[allow(
-        clippy::cognitive_complexity,
-        clippy::too_many_lines,
-        reason = "TODO: split this pass"
-    )]
     pub(super) fn check_stmt(
         &mut self,
         stmt: &Stmt,
         ret: Option<AstType>,
         in_loop: bool,
     ) -> Result<(), TypeError> {
-        self.emitter.get_mut().enter_statement(stmt);
+        self.within_statement(stmt, |this| this.check_stmt_kind(stmt, ret, in_loop))
+    }
+
+    /// Check `declaration`, a `ref` or a `var` the check synthesized: a
+    /// reference is declared to read alone when `read_only`, as upstream
+    /// binds a pattern's subject immutable.
+    pub(super) fn check_declaration(
+        &mut self,
+        declaration: &Stmt,
+        read_only: bool,
+        ret: Option<AstType>,
+        in_loop: bool,
+    ) -> Result<(), TypeError> {
+        match &declaration.kind {
+            StmtKind::RefDecl { name, value } if read_only => self
+                .within_statement(declaration, |this| {
+                    this.check_reference_declaration(declaration, name, value, true)
+                }),
+            _ => self.check_stmt(declaration, ret, in_loop),
+        }
+    }
+
+    /// Run `check` over `stmt`, entered, and end it: no fact of its nodes
+    /// changes from here on ([`super::emit::Emitter::end_statement`]), as
+    /// upstream's ops of a statement are final once it is parsed. A lambda's
+    /// body ends with the statement that holds the lambda, and so does a
+    /// speculative check's with its own.
+    fn within_statement(
+        &mut self,
+        stmt: &Stmt,
+        check: impl FnOnce(&mut Self) -> Result<(), TypeError>,
+    ) -> Result<(), TypeError> {
+        let emitter = self.emitter.get_mut();
+        let start = emitter.allocated();
+        emitter.enter_statement(stmt);
+        check(self)?;
+        if self.settles_statements() {
+            self.settle_lifted_applications();
+            self.emitter.get_mut().end_statement(stmt, start);
+        }
+        Ok(())
+    }
+
+    /// Whether a statement whose check ends now is final: it is no lambda's
+    /// body, and no probe or evaluation around it may undo it.
+    fn settles_statements(&mut self) -> bool {
+        !self.in_lambda && !self.emitter.get_mut().speculates()
+    }
+
+    /// Check the suite `stmts` of a compound statement whose header's check is
+    /// done: what the header lifted is recorded on its expressions first.
+    pub(super) fn check_suite(
+        &mut self,
+        stmts: &[Stmt],
+        ret: Option<AstType>,
+        in_loop: bool,
+    ) -> Result<(), TypeError> {
+        if self.settles_statements() {
+            self.settle_lifted_applications();
+        }
+        self.check_block(stmts, ret, in_loop)
+    }
+
+    /// Check `ref name = value`, the statement `stmt`: the binding refers to
+    /// the place `value` names, with the place's capability, or to read alone
+    /// when `read_only`, whatever the place allows.
+    fn check_reference_declaration(
+        &mut self,
+        stmt: &Stmt,
+        name: &str,
+        value: &Expr,
+        read_only: bool,
+    ) -> Result<(), TypeError> {
+        let found = self.infer(value)?;
+        // A parameter read through a value or a type (`make().n`,
+        // `v.length`, `v.dtype`) is upstream's `kgen.param.constant`,
+        // a register value no memory holds.
+        if self.reads_parameter_member(value) && self.is_trivial_register_passable(found) {
+            return Err(TypeError::NoMemoryOrigin {
+                ty: found.display(self.printer()).to_string(),
+                context: "'ref' binding".into(),
+            });
+        }
+        // A sugar the check spelled binds the construction it spells
+        // (`f(x)` over a callable struct, its `f.__call__(x)`).
+        let spelled = self.spelled_construction(value);
+        let value = spelled.as_ref().unwrap_or(value);
+        // A call's `ref` result left its checked reference result,
+        // which the binding retains instead of reinterpreting the
+        // call as a syntactic place. The materializing reading
+        // consumes that result, binds an ordinary place, and accepts
+        // an owned temporary (`ref x = make_list()`) by minting it a
+        // hidden owned slot, upstream's temporary-lifetime rule.
+        let mut reference = self.materialized_reference_actual(value)?;
+        if read_only {
+            reference.origin = mut_cast(self.ctx, reference.origin, OriginMutSlot::Known(false));
+        }
+        let mutable = reference.origin.is_mutable(self.ctx);
+        // A reference to an ordinary projection below a named owned
+        // interior (for example `dict[key].field`) carries the full
+        // projected generation, even though only the nested index
+        // expression originally introduced the interior fact. Retain
+        // that canonical origin on the binding expression so the
+        // emitter can establish the projected generation rather than
+        // degrading it to an untracked ordinary place loan.
+        let origin = reference.origin.uncast(self.ctx);
+        if let Some((_, path)) = place_parts(self.ctx, origin)
+            && path
+                .iter()
+                .any(|segment| matches!(segment, PayloadSeg::Interior(_) | PayloadSeg::Subtree))
+        {
+            self.record_at(value.source_span()).interior_reference = Some(origin);
+        }
+        self.record_at(value.source_span()).reference_value_use = Some(mutable);
+        self.record_at(stmt.source_span()).binding_ty = Some(AstType(reference.handle(self.ctx)));
+        self.declare_reference(name, &reference, mutable)?;
+        self.record_statement_binding(stmt, name);
+        Ok(())
+    }
+
+    #[allow(
+        clippy::cognitive_complexity,
+        clippy::too_many_lines,
+        reason = "TODO: split this pass"
+    )]
+    fn check_stmt_kind(
+        &mut self,
+        stmt: &Stmt,
+        ret: Option<AstType>,
+        in_loop: bool,
+    ) -> Result<(), TypeError> {
         match &stmt.kind {
             StmtKind::RefDecl { name, value } => {
-                let found = self.infer(value)?;
-                // A parameter read through a value or a type (`make().n`,
-                // `v.length`, `v.dtype`) is upstream's `kgen.param.constant`,
-                // a register value no memory holds.
-                if self.reads_parameter_member(value) && self.is_trivial_register_passable(found) {
-                    return Err(TypeError::NoMemoryOrigin {
-                        ty: found.display(self.printer()).to_string(),
-                        context: "'ref' binding".into(),
-                    });
-                }
-                // A sugar the check spelled binds the construction it spells
-                // (`f(x)` over a callable struct, its `f.__call__(x)`).
-                let spelled = self.spelled_construction(value);
-                let value = spelled.as_ref().unwrap_or(value);
-                // A call's `ref` result left its checked reference result,
-                // which the binding retains instead of reinterpreting the
-                // call as a syntactic place. The materializing reading
-                // consumes that result, binds an ordinary place, and accepts
-                // an owned temporary (`ref x = make_list()`) by minting it a
-                // hidden owned slot, upstream's temporary-lifetime rule.
-                let reference = self.materialized_reference_actual(value)?;
-                let mutable = reference.origin.is_mutable(self.ctx);
-                // A reference to an ordinary projection below a named owned
-                // interior (for example `dict[key].field`) carries the full
-                // projected generation, even though only the nested index
-                // expression originally introduced the interior fact. Retain
-                // that canonical origin on the binding expression so the
-                // emitter can establish the projected generation rather than
-                // degrading it to an untracked ordinary place loan.
-                let origin = reference.origin.uncast(self.ctx);
-                if let Some((_, path)) = place_parts(self.ctx, origin)
-                    && path.iter().any(|segment| {
-                        matches!(segment, PayloadSeg::Interior(_) | PayloadSeg::Subtree)
-                    })
-                {
-                    self.record_at(value.source_span()).interior_reference = Some(origin);
-                }
-                self.record_at(value.source_span()).reference_value_use = Some(mutable);
-                self.record_at(stmt.source_span()).binding_ty =
-                    Some(AstType(reference.handle(self.ctx)));
-                self.declare_reference(name, &reference, mutable)?;
-                self.record_statement_binding(stmt, name);
-                Ok(())
+                self.check_reference_declaration(stmt, name, value, false)
             }
             StmtKind::VarDecl { name, ty, value } => {
                 // Current Mojo reads a bare `def(...)` local annotation as
@@ -2372,7 +2458,7 @@ impl Checker<'_> {
                     if unpack {
                         self.check_loop_target(target, var, ret)?;
                     }
-                    self.check_block(body, ret, true)
+                    self.check_suite(body, ret, true)
                 })();
                 self.pop_scope();
                 let raised = linear_element.is_some()

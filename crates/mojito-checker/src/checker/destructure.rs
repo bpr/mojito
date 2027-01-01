@@ -350,7 +350,6 @@ impl Checker<'_> {
         ret: Option<AstType>,
         in_loop: bool,
     ) -> Result<(), TypeError> {
-        let read_span = read.source_span();
         let store = match &item.kind {
             DestructureTargetKind::Discard => StmtKind::Assign {
                 name: "_".to_string(),
@@ -372,8 +371,7 @@ impl Checker<'_> {
                     name: name.clone(),
                     value: read,
                 });
-                self.check_stmt(&declaration, ret, in_loop)?;
-                self.make_reference_immutable(name, &declaration, read_span);
+                self.check_declaration(&declaration, true, ret, in_loop)?;
                 statements.push(declaration);
                 return Ok(());
             }
@@ -481,7 +479,6 @@ impl Checker<'_> {
         ret: Option<AstType>,
         in_loop: bool,
     ) -> Result<bool, TypeError> {
-        let read_span = read.source_span();
         self.infer(&read)?;
         let reference = self.infer_reference_value(&read).is_some();
         let declaration = synth.stmt(if reference {
@@ -496,10 +493,7 @@ impl Checker<'_> {
                 value: read,
             }
         });
-        self.check_stmt(&declaration, ret, in_loop)?;
-        if reference {
-            self.make_reference_immutable(name, &declaration, read_span);
-        }
+        self.check_declaration(&declaration, true, ret, in_loop)?;
         statements.push(declaration);
         Ok(!reference)
     }

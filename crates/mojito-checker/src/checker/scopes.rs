@@ -470,19 +470,6 @@ impl Checker<'_> {
         }
     }
 
-    /// Retype the innermost binding of `name` as `ty`.
-    pub(super) fn set_binding_type(&mut self, name: &str, ty: AstType) {
-        let value = ScopeValue::Value(ty);
-        if let Some(scope) = self
-            .scopes
-            .iter_mut()
-            .rev()
-            .find(|scope| scope.contains_key(name))
-        {
-            scope.insert(name.to_string(), value);
-        }
-    }
-
     pub(super) fn push_scope(&mut self) {
         self.scopes.push(HashMap::new());
         self.mutable_scopes.push(HashMap::new());

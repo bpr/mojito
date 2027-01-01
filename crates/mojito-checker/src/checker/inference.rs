@@ -224,7 +224,9 @@ impl Checker<'_> {
             return Ok(());
         }
         let positions = self.comptime_positions.replace(0);
+        let enclosing = std::mem::replace(&mut self.in_lambda, true);
         let checked = self.check_def(def, true);
+        self.in_lambda = enclosing;
         self.comptime_positions.set(positions);
         checked?;
         let ty = self

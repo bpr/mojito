@@ -80,7 +80,6 @@ use mojito_checked::checked::{
 };
 use mojito_dialect::kgen::param::list;
 use mojito_dialect::kgen::param::type_value::resolve;
-use mojito_dialect::lit::origin::mut_cast;
 
 impl Checker<'_> {
     /// Check `match subject:` with its `cases`: anchor the subject, compile
@@ -164,7 +163,7 @@ impl Checker<'_> {
             value,
             (ret, in_loop),
             |_| Ok(()),
-            |this| this.check_block(body, ret, in_loop),
+            |this| this.check_suite(body, ret, in_loop),
         );
         self.pop_scope();
         checked
@@ -236,7 +235,8 @@ impl Checker<'_> {
             concluded: false,
             unreachable: Vec::new(),
         };
-        self.record_at(value.source_span()).match_plan = Some(plan);
+        // The anchor's declaration, which has ended, holds the value.
+        self.amending(|| self.record_at(value.source_span()).match_plan = Some(plan));
         Ok(())
     }
 
@@ -282,34 +282,12 @@ impl Checker<'_> {
                 value: subject.clone(),
             }
         });
-        self.check_stmt(&anchor, ret, in_loop)?;
-        if !temporary && read_only {
-            self.make_reference_immutable(name, &anchor, subject.source_span());
-        }
+        self.check_declaration(&anchor, read_only, ret, in_loop)?;
         let ty = self.lookup(name).ok_or_else(|| {
             TypeError::InvariantViolation("the match subject's anchor was not declared".into())
         })?;
         let ty = self.lookup_referent(name).unwrap_or(ty);
         Ok((anchor, ty, temporary))
-    }
-
-    /// Make the reference binding `name`, declared by `declaration` over
-    /// the value at `value_span`, read its referent whatever the place's
-    /// capability: the binding, its type, and its borrow are immutable.
-    pub(super) fn make_reference_immutable(
-        &mut self,
-        name: &str,
-        declaration: &Stmt,
-        value_span: SourceSpan,
-    ) {
-        self.set_binding_mutable(name, false);
-        self.record_at(value_span).reference_value_use = Some(false);
-        if let Some(mut reference) = self.ref_binding(name) {
-            reference.origin = mut_cast(self.ctx, reference.origin, OriginMutSlot::Known(false));
-            let ty = AstType(reference.handle(self.ctx));
-            self.set_binding_type(name, ty);
-            self.record_at(declaration.source_span()).binding_ty = Some(ty);
-        }
     }
 
     /// What the check proved of how control leaves `stmt`: for a `match`,
@@ -647,7 +625,7 @@ impl Checker<'_> {
         // What the condition proves holds in this case alone, beside the
         // failure of every earlier case's condition.
         self.assume_arm(condition.as_ref().zip(constraint.as_ref()), failed)?;
-        let checked = self.check_block(&case.body, ret, in_loop);
+        let checked = self.check_suite(&case.body, ret, in_loop);
         self.pop_assumptions();
         checked?;
         Ok(ComptimeCase {
@@ -671,7 +649,7 @@ impl Checker<'_> {
             self.register_named_bindings(guard)?;
             self.expect_bool(guard, "case guard")?;
         }
-        self.check_block(&case.body, ret, in_loop)?;
+        self.check_suite(&case.body, ret, in_loop)?;
         Ok(commands)
     }
 
@@ -1327,7 +1305,6 @@ impl Checker<'_> {
         value: Expr,
         element: ElementRead,
     ) -> Result<(Read, Stmt), TypeError> {
-        let value_span = value.source_span();
         let name = format!("$elem{}", value.syntax_id.0);
         self.infer(&value)?;
         let reference = self.infer_reference_value(&value).is_some();
@@ -1343,10 +1320,7 @@ impl Checker<'_> {
                 value,
             }
         });
-        self.check_stmt(&declaration, None, false)?;
-        if reference && !element.by_reference {
-            self.make_reference_immutable(&name, &declaration, value_span);
-        }
+        self.check_declaration(&declaration, !element.by_reference, None, false)?;
         let ty = self
             .lookup_referent(&name)
             .or_else(|| self.lookup(&name))
@@ -1843,7 +1817,6 @@ impl Checker<'_> {
             });
         }
         let value = subject.value();
-        let value_span = value.source_span();
         let declaration = subject.synth.stmt(match binding {
             Binding::Var => StmtKind::VarDecl {
                 name: name.to_string(),
@@ -1855,10 +1828,7 @@ impl Checker<'_> {
                 value,
             },
         });
-        self.check_stmt(&declaration, None, false)?;
-        if binding == Binding::Bare {
-            self.make_reference_immutable(name, &declaration, value_span);
-        }
+        self.check_declaration(&declaration, binding == Binding::Bare, None, false)?;
         commands.program.push(CheckedCommand::Bind {
             declaration: self.emitted_statement(&declaration)?,
             reads,

@@ -36,13 +36,19 @@
 //! from then on, which a debug build asserts, as upstream's ops are final when
 //! their body's emission ends. A probe may still set one and roll it back.
 //!
+//! A statement is final sooner, when its own check ends
+//! ([`Emitter::end_statement`]), as the ops of one upstream has parsed are: a
+//! later statement may type its syntax again and record what it holds, but
+//! changes no fact of it, which a debug build asserts too. Two kinds of fact
+//! are still written later ([`Emitter::open_amendment`]).
+//!
 //! The syntax of each construction the check spelled stays here, beside
 //! its node, for the check's own reads of it, as upstream's parser keeps
 //! its tree while the ops name values: it never crosses the handoff.
 
 mod ops;
 
-use mojito_ast::ast::{Expr, Stmt};
+use mojito_ast::ast::{Expr, Stmt, StmtKind};
 use mojito_ast::visit::{self, Visitor};
 use mojito_checked::checked::{CheckedNodeId, CheckedStmtId, NodeFacts};
 use mojito_checked::emitted::{
@@ -61,6 +67,13 @@ pub struct Emitter {
     nodes: EmittedNodes,
     /// The nodes sealed: their body's check has ended.
     sealed: HashSet<EmittedSlot>,
+    /// The nodes of the statements whose check has ended, in a debug build.
+    ended: HashSet<EmittedSlot>,
+    /// Each kept write of an ended node since the last statement ended, with
+    /// the record it displaced, oldest first.
+    late: Vec<(EmittedSlot, Option<Box<NodeFacts>>)>,
+    /// The amendments open.
+    amendments: u32,
     pending: FactMap<SourceSpan, NodeFacts>,
     /// Each probed node write's slot and the record it displaced, oldest
     /// first.
@@ -148,8 +161,60 @@ impl Emitter {
         self.nodes.wrapper_bodies.insert(wrapper, slots);
     }
 
+    /// Hold `statement`'s nodes as final, in a debug build: its check, which
+    /// entered it at the node counts `start`, has ended. They are those of its
+    /// syntax and every one allocated since. A struct's or a trait's members
+    /// are checked after it.
+    pub(super) fn end_statement(&mut self, statement: &Stmt, start: Allocated) {
+        if !cfg!(debug_assertions)
+            || matches!(
+                statement.kind,
+                StmtKind::Struct { .. } | StmtKind::Trait { .. }
+            )
+        {
+            return;
+        }
+        self.assert_unchanged();
+        visit::walk_stmt(&mut Ending(self), statement);
+        let now = self.allocated();
+        self.ended.extend(
+            (start.statements..now.statements)
+                .map(|position| EmittedSlot::Statement(CheckedStmtId(slot_position(position)))),
+        );
+        self.ended.extend(
+            (start.expressions..now.expressions)
+                .map(|position| EmittedSlot::Expression(CheckedNodeId(slot_position(position)))),
+        );
+    }
+
+    /// Whether what the check records now may still be undone: a probe or an
+    /// evaluation is open.
+    pub(super) const fn speculates(&self) -> bool {
+        self.probes > 0 || self.evaluations > 0
+    }
+
+    /// Let the writes until `close_amendment` change an ended statement's
+    /// facts. Amendments nest.
+    pub(super) const fn open_amendment(&mut self) {
+        self.amendments += 1;
+    }
+
+    /// End the innermost amendment.
+    pub(super) const fn close_amendment(&mut self) {
+        self.amendments -= 1;
+    }
+
+    /// Both arenas' node counts: a node at or past them was allocated since.
+    pub(super) const fn allocated(&self) -> Allocated {
+        Allocated {
+            statements: self.nodes.statements.len(),
+            expressions: self.nodes.expressions.len(),
+        }
+    }
+
     /// Hold the nodes `sealed` as read: their body's check has ended.
     pub(super) fn close(&mut self, sealed: impl IntoIterator<Item = EmittedSlot>) {
+        self.assert_unchanged();
         self.sealed.extend(sealed);
     }
 
@@ -248,6 +313,7 @@ impl Emitter {
         };
         if self.probes == 0 {
             self.assert_open(slot);
+            self.note_late(slot);
         }
         let removed = self.facts_mut(slot).take();
         if self.probes > 0 && removed.is_some() {
@@ -354,10 +420,12 @@ impl Emitter {
         self.pending.keep_probed();
         self.probes -= 1;
         if self.probes == 0 {
-            for (slot, _) in &self.undo {
-                self.assert_open(*slot);
+            for (slot, previous) in std::mem::take(&mut self.undo) {
+                self.assert_open(slot);
+                if self.is_late(slot) {
+                    self.late.push((slot, previous));
+                }
             }
-            self.undo.clear();
             self.respellings.clear();
         }
     }
@@ -382,6 +450,7 @@ impl Emitter {
         for node in &mut self.nodes.expressions {
             seal(node.op.is_some(), &mut node.facts);
         }
+        self.assert_unchanged();
         debug_assert!(
             self.pending.is_empty(),
             "a record was left on syntax no node holds"
@@ -396,11 +465,47 @@ impl Emitter {
         debug_assert!(
             !self.sealed.contains(&slot),
             "a fact was set on a sealed node: {:?}",
-            match slot {
-                EmittedSlot::Statement(id) => &self.nodes.statements[id.0 as usize].at,
-                EmittedSlot::Expression(id) => &self.nodes.expressions[id.0 as usize].at,
-            }
+            self.occurrence(slot)
         );
+    }
+
+    /// Assert that the writes of ended nodes since the last statement ended
+    /// left each the facts it had.
+    fn assert_unchanged(&mut self) {
+        let mut seen = HashSet::new();
+        for (slot, previous) in std::mem::take(&mut self.late) {
+            if !seen.insert(slot) {
+                continue;
+            }
+            let (previous, now) = (previous.unwrap_or_default(), self.facts(slot));
+            let changed = previous.changed(now.unwrap_or(&NodeFacts::EMPTY));
+            debug_assert!(
+                changed.is_empty(),
+                "{} changed after its statement's check ended: {:?}",
+                changed.join(", "),
+                self.occurrence(slot)
+            );
+        }
+    }
+
+    /// Note the record of `slot` before a write that is kept, when its
+    /// statement's check has ended.
+    fn note_late(&mut self, slot: EmittedSlot) {
+        if self.is_late(slot) {
+            let previous = self.facts(slot).cloned().map(Box::new);
+            self.late.push((slot, previous));
+        }
+    }
+
+    fn is_late(&self, slot: EmittedSlot) -> bool {
+        self.amendments == 0 && self.ended.contains(&slot)
+    }
+
+    fn occurrence(&self, slot: EmittedSlot) -> &SourceSpan {
+        match slot {
+            EmittedSlot::Statement(id) => &self.nodes.statements[id.0 as usize].at,
+            EmittedSlot::Expression(id) => &self.nodes.expressions[id.0 as usize].at,
+        }
     }
 
     fn facts(&self, slot: EmittedSlot) -> Option<&NodeFacts> {
@@ -417,8 +522,6 @@ impl Emitter {
         }
     }
 
-    /// The node counts of both arenas: a node at or past them was
-    /// allocated since.
     /// Allocate what `construction` names that no node holds, and set the
     /// ops of every node it names from its syntax, over the ops an earlier
     /// spelling under the same identities set.
@@ -431,13 +534,6 @@ impl Emitter {
             },
             construction,
         );
-    }
-
-    const fn allocated(&self) -> Allocated {
-        Allocated {
-            statements: self.nodes.statements.len(),
-            expressions: self.nodes.expressions.len(),
-        }
     }
 
     /// Allocate a node for `at` unless one holds it, moving its pending
@@ -487,8 +583,8 @@ impl Emitter {
     fn write(&mut self, slot: EmittedSlot) -> &mut Option<Box<NodeFacts>> {
         if self.probes == 0 {
             self.assert_open(slot);
-        }
-        if self.probes > 0 {
+            self.note_late(slot);
+        } else {
             let previous = self.facts(slot).cloned().map(Box::new);
             self.undo.push((slot, previous));
         }
@@ -518,7 +614,7 @@ enum ArenaKind {
 
 /// Both arenas' node counts at one moment.
 #[derive(Debug, Clone, Copy, Default)]
-struct Allocated {
+pub(super) struct Allocated {
     statements: usize,
     expressions: usize,
 }
@@ -534,6 +630,27 @@ impl Visitor for Allocation<'_> {
 
     fn visit_expr(&mut self, expr: &Expr) {
         self.0.allocate(expr.source_span(), ArenaKind::Expression);
+    }
+}
+
+/// The walk that ends a subtree's nodes.
+struct Ending<'a>(&'a mut Emitter);
+
+impl Visitor for Ending<'_> {
+    fn visit_stmt(&mut self, statement: &Stmt) {
+        self.end(&statement.source_span());
+    }
+
+    fn visit_expr(&mut self, expr: &Expr) {
+        self.end(&expr.source_span());
+    }
+}
+
+impl Ending<'_> {
+    fn end(&mut self, at: &SourceSpan) {
+        if let Some(slot) = self.0.nodes.index.get(at) {
+            self.0.ended.insert(*slot);
+        }
     }
 }
 
@@ -827,6 +944,76 @@ mod tests {
             .truthiness_condition = true;
         emitter.roll_back(probe);
         assert!(records(&emitter).is_empty());
+    }
+
+    /// An emitter holding `entered`, whose check has ended.
+    fn ended(entered: &Stmt) -> Emitter {
+        let mut emitter = Emitter::default();
+        let start = emitter.allocated();
+        emitter.enter_statement(entered);
+        emitter
+            .record(value(entered).source_span())
+            .compile_time_load = true;
+        emitter.end_statement(entered, start);
+        emitter
+    }
+
+    #[test]
+    #[cfg(debug_assertions)]
+    #[should_panic(expected = "truthiness_condition changed after its statement's check ended")]
+    fn an_ended_statement_takes_no_new_fact() {
+        let entered = statement();
+        let mut emitter = ended(&entered);
+        emitter
+            .record(value(&entered).source_span())
+            .truthiness_condition = true;
+        emitter.close([]);
+    }
+
+    #[test]
+    #[cfg(debug_assertions)]
+    #[should_panic(expected = "truthiness_condition changed after its statement's check ended")]
+    fn an_ended_statement_takes_no_new_fact_a_probe_keeps() {
+        let entered = statement();
+        let mut emitter = ended(&entered);
+        emitter.open_probe();
+        emitter
+            .record(value(&entered).source_span())
+            .truthiness_condition = true;
+        emitter.keep_probed();
+        emitter.close([]);
+    }
+
+    #[test]
+    #[cfg(debug_assertions)]
+    #[should_panic(expected = "compile_time_load changed after its statement's check ended")]
+    fn an_ended_statement_loses_no_fact() {
+        let entered = statement();
+        let mut emitter = ended(&entered);
+        emitter.remove(&value(&entered).source_span());
+        emitter.close([]);
+    }
+
+    #[test]
+    fn a_later_statement_may_record_what_an_ended_one_holds_or_amend_it() {
+        let entered = statement();
+        let at = value(&entered).source_span();
+        let mut emitter = ended(&entered);
+        emitter.remove(&at);
+        emitter.record(at.clone()).compile_time_load = true;
+        let probe = emitter.open_probe();
+        emitter.record(at.clone()).truthiness_condition = true;
+        emitter.roll_back(probe);
+        emitter.close([]);
+        emitter.open_amendment();
+        emitter.record(at.clone()).truthiness_condition = true;
+        emitter.close_amendment();
+        emitter.close([]);
+        assert!(
+            emitter
+                .get(&at)
+                .is_some_and(|facts| facts.truthiness_condition)
+        );
     }
 
     #[test]

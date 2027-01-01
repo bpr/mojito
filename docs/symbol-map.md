@@ -196,7 +196,12 @@ annotation site—must be returned as diagnostics, never encoded with `expect`,
   origins included in the pattern that solves the initializer's own
   binders.
 - `checker/statements.rs` owns `check_program`, block scoping, and the
-  `check_stmt` statement dispatcher, including generic comptime alias lowering
+  `check_stmt` statement dispatcher, whose `within_statement` enters a
+  statement, checks it, and ends it: what it lifted is settled, and its nodes
+  are final (`Emitter::end_statement`); `check_suite` settles a compound
+  statement's header before a suite, and `check_declaration` checks a `ref` or a
+  `var` the check synthesized, the `ref` read-only when its pattern writes
+  nothing; the dispatcher includes generic comptime alias lowering
   (`check_generic_comptime_alias` fills the `Checker.comptime_aliases`
   registry of `ComptimeAlias` entries — a classified `TableParams` plus an
   `AliasBody`: a symbolic type template or, for a Bool-bodied predicate
@@ -313,7 +318,7 @@ annotation site—must be returned as diagnostics, never encoded with `expect`,
 - `checker/patterns.rs` owns the `match` statement (`check_match`): it
   synthesizes the hidden `$match<id>` anchor over the subject (`Synth`;
   `anchor_subject`, which sequence destructuring shares with
-  `make_reference_immutable` and the `require_sized` gate) — `ref $match<id> =
+  `check_declaration` and the `require_sized` gate) — `ref $match<id> =
   place` for a place, `var $match<id> = value` for a temporary — checks every
   case in its own scope through `compile_pattern` — a literal or `== expr`
   pattern becomes a synthesized `subject == value` test, a binding
@@ -1204,7 +1209,7 @@ annotation site—must be returned as diagnostics, never encoded with `expect`,
 - `checker/emit.rs` owns `Emitter` (`Checker::emitter`), where the check
   keeps its nodes and facts, as upstream's emitters create each op when
   they emit it and set each decided fact on it: `enter_statement` (from the
-  top of `Checker::check_stmt` and `check_block`'s `comptime assert` arm)
+  top of `Checker::within_statement`)
   allocates a statement node for each statement and an expression node for
   each expression of a statement's subtree the first time the check enters
   it, `enter_expression` a synthesized match test's or condition's
@@ -1248,7 +1253,11 @@ annotation site—must be returned as diagnostics, never encoded with `expect`,
   a `comptime match` condition the plan dropped or replaced by refreshed
   copies, so `into_nodes` finds nothing pending. `close` marks the nodes a seal
   read: a debug build asserts that no write outside a probe, and none a probe
-  keeps, reaches one (`assert_open`). A body that types another declaration's
+  keeps, reaches one (`assert_open`). `end_statement` marks a statement's own
+  where its check ends, and a debug build asserts that no kept write changes a
+  fact of one (`assert_unchanged`, `NodeFacts::changed`) outside
+  `Checker::amending`, which a raise's conversion and a `case` condition's plan
+  are recorded in. A body that types another declaration's
   syntax again does it in `Checker::query`, a module constant's through
   `Checker::read_comptime_value` (`checker/reflection.rs`).
 - `checker/handoff.rs` seals the check's bodies as each ends, and assembles the
@@ -3831,7 +3840,7 @@ program to `kgen.generator` ops. `src/emission.rs` is the driver's side of it
   while `calls_run_time_callee` makes a call of any other local callee a
   dynamic value, rejected by a local `comptime`), shares it between equal
   occurrences (`LiftedApplication`), and keeps the application by the
-  expression (`lifted_expressions`) until its body's check ends, when
+  expression (`lifted_expressions`) until its statement's check ends, when
   `settle_lifted_applications` records it as
   `NodeFacts::lifted_application`; the seal makes it a
   `CheckedOp::ParamConstant` over the expression (`lifted_node`, its `lifted`

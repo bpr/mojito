@@ -14,8 +14,10 @@
 //! [`crate::patterns`].
 //!
 //! An `if`'s arm, each `elif`'s test and arm, and its `else` are built in that
-//! order, which numbers their values, and placed by the op's region order.
+//! order, which numbers their values, and placed by the op's region order. A
+//! loop's body is built before its `else`, whose block its test leaves for it.
 
+use pliron::basic_block::BasicBlock;
 use pliron::context::{Context, Ptr};
 use pliron::op::Op;
 use pliron::operation::Operation;
@@ -32,7 +34,7 @@ use mojito_dialect::hlcf::ops::{
 };
 use mojito_dialect::place::LoopLabel;
 
-use crate::emitter::{EmitError, Emitter};
+use crate::emitter::{EmitError, Emitter, region_block};
 use crate::expr_tree::ExprTree;
 use crate::stmts::terminator_op;
 
@@ -212,7 +214,8 @@ impl Emitter<'_> {
     /// calls the iterator's raising `__next__` in a `try`, whose handler runs
     /// `orelse` and breaks, binds the loop target, and runs what `body` builds:
     /// a `for` statement's suite, or the clauses a comprehension's `for` clause
-    /// is followed by.
+    /// is followed by. The handler is built after `body`, as upstream parses
+    /// the loop's `else` after its body.
     ///
     /// The iterable and the iterator each have a slot of their own, since a
     /// borrowing `__iter__` must not clobber the source the iterator still
@@ -265,16 +268,16 @@ impl Emitter<'_> {
         self.loop_op(ctx, |this, ctx, label| {
             let target = this.declare_local(ctx, header.name)?;
             let yielded = this.synthesized_slot(ctx, "$yield")?;
-            this.next_element(ctx, (header, iterator, yielded), plan, |this, ctx| {
-                this.loop_exit(ctx, label, orelse)
-            })?;
+            let exit = this.next_element(ctx, (header, iterator, yielded), plan)?;
             let kept = [target, iterator].into_iter();
             this.loop_cleanups
                 .push(kept.chain(held.then_some(iterable)).collect());
             this.located(ctx, None, |this, ctx| {
                 this.bind_iteration(ctx, plan, (yielded, target, iterator), header.binding)
             })?;
-            this.within_loop(LoopTarget::Loop(label), |this| body(this, ctx))
+            this.within_loop(LoopTarget::Loop(label), |this| body(this, ctx))?;
+            this.loop_cleanups.pop();
+            this.try_part_in(ctx, exit, |this, ctx| this.loop_exit(ctx, label, orelse))
         })?;
         if held {
             self.keep_alive(ctx, iterable)?;
@@ -349,9 +352,11 @@ impl Emitter<'_> {
     }
 
     /// `while cond: body else: orelse`, as a loop whose body tests `cond`
-    /// first. A `while case` anchors the value at each visit and matches it: a
-    /// failed match runs `orelse` and leaves, as a false condition does, and the
-    /// bindings exist in the body alone.
+    /// first. `orelse` is built after `body`, as upstream's `parseWhileStmt`
+    /// parses them, in the block the test left for it. A `while case` anchors
+    /// the value at each visit and matches it: a failed match runs `orelse` and
+    /// leaves, as a false condition does, and the bindings exist in the body
+    /// alone.
     fn while_loop(
         &mut self,
         ctx: &mut Context,
@@ -363,11 +368,9 @@ impl Emitter<'_> {
             let target = LoopTarget::Loop(label);
             match cond {
                 CheckedCondition::Expr(test) => {
-                    this.if_op(ctx, *test, &[], |this, ctx, arm| match arm {
-                        Arm::Else => this.loop_exit(ctx, label, orelse),
-                        Arm::Then | Arm::Elif(_) => Ok(()),
-                    })?;
-                    this.within_loop(target, |this| this.suite(ctx, body))
+                    let exit = this.loop_test(ctx, *test)?;
+                    this.within_loop(target, |this| this.suite(ctx, body))?;
+                    this.in_block(ctx, exit, |this, ctx| this.loop_exit(ctx, label, orelse))
                 }
                 CheckedCondition::Case { .. } => {
                     this.condition_anchor(ctx, cond)?;
@@ -464,6 +467,25 @@ impl Emitter<'_> {
         self.loop_cleanups.truncate(enclosing);
         self.define(ctx, op, &[]);
         Ok(())
+    }
+
+    /// The `hlcf.if` that opens a round of a `while`, testing `cond`. The block
+    /// a false condition enters is answered empty: what leaves the loop is built
+    /// there once the loop's body is.
+    fn loop_test(
+        &mut self,
+        ctx: &mut Context,
+        cond: CheckedNodeId,
+    ) -> Result<Ptr<BasicBlock>, EmitError> {
+        let location = self.location_of(cond);
+        self.located(ctx, Some(location), |this, ctx| {
+            let cond = this.tested(ctx, cond)?;
+            let op = IfOp::new(ctx, cond, Vec::new(), 0).get_operation();
+            this.terminated_region::<YieldOp>(ctx, (op, 0));
+            let exit = region_block(ctx, (op, 1));
+            this.define(ctx, op, &[]);
+            Ok(exit)
+        })
     }
 
     /// Leave loop `label` through its `else` body: run `orelse`, outside the

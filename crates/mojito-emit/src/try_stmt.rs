@@ -9,6 +9,7 @@
 //! are. A raise of the body enters the handler its type routes to
 //! ([`TryTarget`]).
 
+use pliron::basic_block::BasicBlock;
 use pliron::context::{Context, Ptr};
 use pliron::linked_list::ContainsLinkedList;
 use pliron::op::Op;
@@ -28,7 +29,7 @@ use mojito_dialect::mojito::slot::VarDeclareOp;
 use mojito_dialect::mojito::{PayloadErrorSlot, TryErrorSlotsAttr};
 use mojito_dialect::place::TryLabel;
 
-use crate::emitter::{EmitError, Emitter, TryTarget};
+use crate::emitter::{EmitError, Emitter, TryTarget, region_block};
 use crate::stmts::terminator_op;
 
 impl Emitter<'_> {
@@ -164,20 +165,32 @@ impl Emitter<'_> {
         Ok(())
     }
 
-    /// A part of a `try`, into region `region`, built by `part`: what its
-    /// statements record of the slots reached through references, and of
-    /// the loans the slots' values hold, goes out of scope with it.
+    /// A part of a `try`, into region `region`, built by `part`
+    /// ([`Self::try_part_in`]).
     pub fn try_part(
         &mut self,
         ctx: &mut Context,
         region: (Ptr<Operation>, usize),
         part: impl FnOnce(&mut Self, &mut Context) -> Result<(), EmitError>,
     ) -> Result<(), EmitError> {
+        let block = region_block(ctx, region);
+        self.try_part_in(ctx, block, part)
+    }
+
+    /// A part of a `try`, into its block `block`, built by `part`: what its
+    /// statements record of the slots reached through references, and of
+    /// the loans the slots' values hold, goes out of scope with it.
+    pub fn try_part_in(
+        &mut self,
+        ctx: &mut Context,
+        block: Ptr<BasicBlock>,
+        part: impl FnOnce(&mut Self, &mut Context) -> Result<(), EmitError>,
+    ) -> Result<(), EmitError> {
         let runtime_aliases = self.runtime_aliases.clone();
         let aliases = self.aliases.clone();
         let aggregate_loans = self.aggregate_loans.clone();
         let anchors_allowed = std::mem::replace(&mut self.anchors_allowed, false);
-        let built = self.in_region(ctx, region, part);
+        let built = self.in_block(ctx, block, part);
         self.anchors_allowed = anchors_allowed;
         self.runtime_aliases = runtime_aliases;
         self.aliases = aliases;

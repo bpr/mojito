@@ -633,7 +633,7 @@ pub struct Checker<'c> {
     /// the function it was first given.
     lifted_displays: RefCell<FactMap<(String, OwnerId), ParamKey>>,
     /// The application each lifted expression of the executable check
-    /// denotes, by the expression, until its body's check ends and records
+    /// denotes, by the expression, until its statement's check ends and records
     /// it on the expression's node ([`Self::settle_lifted_applications`]):
     /// every inference of the expression has recorded its own by then.
     lifted_expressions: RefCell<FactMap<SourceSpan, ParamKey>>,
@@ -705,6 +705,9 @@ pub struct Checker<'c> {
     /// ([`Self::comptime_position`]). A compile-time collection is read
     /// freely there and crosses nowhere else.
     comptime_positions: std::rc::Rc<std::cell::Cell<usize>>,
+    /// Whether the body being checked is a lambda's, whose statements end
+    /// with the one that holds it.
+    in_lambda: bool,
     enclosing_type_params: Vec<mojito_ast::ast::TypeParam>,
     /// `enclosing_type_params` classified, list by list: a name in scope
     /// resolves to the parameter declared here.
@@ -1031,6 +1034,7 @@ impl<'c> Checker<'c> {
             collector_names: declaration_table::DeclarationTable::default(),
             compile_time_bindings: vec![HashSet::new()],
             comptime_positions: std::rc::Rc::default(),
+            in_lambda: false,
             enclosing_type_params: Vec::new(),
             enclosing_params: empty_params,
             classifying_params,
@@ -1470,7 +1474,7 @@ impl<'c> Checker<'c> {
             error
         };
         for site in sites {
-            self.convert_raise_site(site, unified)?;
+            self.amending(|| self.convert_raise_site(site, unified))?;
         }
         Ok(unified)
     }

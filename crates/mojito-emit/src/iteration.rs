@@ -11,7 +11,8 @@
 //! [`CheckedIteratorCall::contract`]). Every register but a borrowed source's
 //! handle is unspanned.
 
-use pliron::context::Context;
+use pliron::basic_block::BasicBlock;
+use pliron::context::{Context, Ptr};
 use pliron::op::Op;
 use pliron::r#type::TypeHandle;
 use pliron::value::Value;
@@ -37,7 +38,7 @@ use mojito_dialect::place::{Place, PlaceLoan, TryLabel};
 use mojito_dialect::types::{PayloadAddressSpace, dyn_cast};
 
 use crate::control_flow::ForHeader;
-use crate::emitter::{EmitError, Emitter, TryTarget};
+use crate::emitter::{EmitError, Emitter, TryTarget, region_block};
 use crate::expr_tree::ExprTree;
 use crate::exprs::Uses;
 use crate::methods::lent;
@@ -68,16 +69,15 @@ impl Emitter<'_> {
     }
 
     /// The `try` a round of loop `header` opens with: its body calls the
-    /// iterator's `__next__` ([`Self::call_next`]), located at the iterable, and
-    /// its one handler, entered when the iterator is spent, is what `exit`
-    /// builds.
+    /// iterator's `__next__` ([`Self::call_next`]), located at the iterable. The
+    /// block of its one handler, entered when the iterator is spent, is answered
+    /// empty: what leaves the loop is built there once the loop's body is.
     pub fn next_element(
         &mut self,
         ctx: &mut Context,
         (header, iterator, yielded): (&ForHeader<'_>, VarId, VarId),
         plan: &CheckedIterationBinding,
-        exit: impl FnOnce(&mut Self, &mut Context) -> Result<(), EmitError>,
-    ) -> Result<(), EmitError> {
+    ) -> Result<Ptr<BasicBlock>, EmitError> {
         let location = self.location_of(header.iter);
         let label = TryLabel(self.next_try);
         self.next_try += 1;
@@ -98,11 +98,11 @@ impl Emitter<'_> {
             this.end_block::<TryYieldOp>(ctx);
             Ok(())
         })?;
-        self.try_part(ctx, (op, FIRST_HANDLER_REGION), exit)?;
+        let exit = region_block(ctx, (op, FIRST_HANDLER_REGION));
         self.terminated_region::<TryYieldOp>(ctx, (op, ELSE_REGION));
         self.terminated_region::<UnreachableOp>(ctx, (op, FINALLY_REGION));
         self.define(ctx, op, &[]);
-        Ok(())
+        Ok(exit)
     }
 
     /// Bind the borrowed iteration source `expression` into a retained-source
