@@ -1632,11 +1632,14 @@ local `comptime` binding in an untaken arm is never evaluated. A `comptime
 match` is that same conditional chain, as upstream emits its cases as one
 `hlcf.comptime.if` (`emitComptimeCases`): the elaborator above the check keeps
 it with each case body elaborated (`comptime/elab.rs::elaborated_stmt`), the
-checker compiles each case's pattern with the runtime `match`'s builder in
-compile-time mode (`Checker::check_comptime_match`, `checker/patterns.rs`) —
-its tests conjoined with its guard into one compile-time condition that
+checker reads each case's pattern into the command list a runtime `match` has
+(`Checker::check_comptime_match`, `checker/patterns.rs`) — its tests conjoined
+with its guard into one compile-time condition that
 `check_comptime_condition` records, its bindings `comptime name = path`
-declarations — and records the plan (`MatchPlan::conditions`), the checked
+declarations — and records the plan (`MatchPlan::conditions`) once every
+condition is checked and before the first body, the concluding case's body
+last. The conditions of a `comptime if` are checked before its first arm in the
+same way (`Checker::check_conditional`). The checked
 handoff carries `CheckedStmtOp::ComptimeMatch` with each case's
 `CheckedMatchCase::condition`, and the emitter builds an `hlcf.comptime_if`
 from them (`Emitter::comptime_match`, over `CheckedMatchCase::comptime_arms`),
@@ -3635,8 +3638,7 @@ ends (`Checker::within_statement`): what it lifted is recorded on its expression
 a compound one's header before its first suite (`Checker::check_suite`), and a
 later statement that types its syntax again changes no fact of it, which a debug
 build asserts too (`Emitter::end_statement`). A lambda's body ends with the
-statement that holds the lambda. One fact is still written later, inside
-`Checker::amending`: the plan of a `case` condition (R3880). A closure no lift
+statement that holds the lambda. A closure no lift
 can type and an occurrence with no node are reported once the whole program is
 checked, so neither hides a later body's error. `Checker::into_program` then only assembles:
 `CheckedProgram::new` takes the sealed tables beside the
@@ -3677,9 +3679,9 @@ plan, a destructuring loop's binder — is a fact on the node, and the op leaves
 its field empty; each call, subscript, function type, and annotated `var` also
 holds the walk-ordered candidates its lifted applications are chosen from
 (`mojito_checked::emitted`). A destructuring statement holds its declared
-leaves' bindings in its target's pre-order, and a `case` condition's plan sits
-on its value, the operand its op names, as an upstream op holds its results'
-attributes. A record written before its statement is entered is pending and
+leaves' bindings in its target's pre-order, and the statement that holds a
+`case` condition holds its plan (`CasePlan`), which names the condition by its
+value's node. A record written before its statement is entered is pending and
 moves onto the node when the statement is. A construction the check spells for
 a sugar is numbered from the sugar's identity, every spelled parameter argument
 included, positional or by keyword (`derived_construction`), so each check of
@@ -5347,9 +5349,14 @@ concluding case its else arm. A `match` is
 emitted as upstream's `emitCases` emits it, from the `MatchEmission` the check
 records beside each case's command list (the decision needs coverage, so the
 checker plans it, as upstream's `PatternMatchBuilder` owns the residual
-coverage, and the emitter's `patterns.rs` builds the ops). The cases'
+coverage, and the emitter's `patterns.rs` builds the ops). The check reads
+every pattern first, which types its paths and declares nothing, plans, and
+then checks the cases in the plan's order (`checker/patterns/emission.rs`): a
+case's tests, its bindings, its guard, and its body, its commands added to the
+plan before its body. An error is so found where upstream finds it. The cases'
 runs are cut by `findClusterSize`: a run of neighboring cases whose first
-command tests a spelled literal or an enum case on one path is a cluster, an
+command tests a spelled literal or an enum case on one path is a cluster (an
+`== expr` or a concatenated string has no spelling and ends the run), an
 `hlcf.if` that reads the leading value once (an `EnumTag` command declares
 the discriminant `$tag<id>` so a cluster reads it once), then tests it against
 each distinct key in key order, each arm running its members' residuals — the

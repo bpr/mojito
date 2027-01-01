@@ -3,9 +3,8 @@
 # `emitCaseCluster` emit them: the subject's `__eq__` runs once per
 # distinct spelling, in spelling order (bytewise, quotes kept), and the
 # first spelling that compares equal selects its cases, which then run in
-# case order. A trailing `_` is the cluster's else arm. An `== expr` after a
-# spelled literal joins the cluster under the empty spelling, which sorts
-# first; a run led by `== expr` or by a binding is not clustered.
+# case order. A trailing `_` is the cluster's else arm. An `== expr` or a
+# binding ends a run and leads none.
 @fieldwise_init
 struct S(ImplicitlyCopyable):
     var v: Int
@@ -83,7 +82,7 @@ def main():
             print("big")
         case 5:
             print("five")
-    print("== expr joins under the empty spelling")
+    print("== expr ends the run")
     match S(2):
         case 1:
             print("one")

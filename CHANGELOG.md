@@ -14,6 +14,19 @@ to evolve under the `0.x` compatibility rules.
   (R3287). No behavior changes yet. The three slices R751 asked for are R3593
   to R3595.
 
+- A `match` reads every case's pattern before it checks a case, and then checks the
+  cases in the order they are emitted (R3880), as upstream's `parseMatchStmt` and
+  `emitCases` do, where it checked a case at a time in source order.
+  - A `comptime match` and a `comptime if` check every condition before the first body.
+  - A `guard` checks its condition before its `else`.
+  - The first error of a program is the pin's where several cases have one.
+  - The body of an `if case` may declare a name its pattern binds, which was refused.
+  - A case tested by an `== expr`, a concatenated string, or a negative number joins no
+    cluster and keeps its place among the cases, as at the pin (R1822). `case "a" "b"`
+    before `case "c" "d"` no longer hides the second.
+  - The plan of a `case` condition is a `CasePlan` among its statement's facts.
+    `Checker::amending` is gone.
+
 - A raise inside a `try` keeps its error in a slot of its own type, and the clause that
   takes it converts it once the body is built (R3879), as upstream's `RaiseContext`
   does, where the conversion was made at the raise.

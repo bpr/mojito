@@ -900,9 +900,12 @@ impl Checker<'_> {
     /// `if True: x = ...` establishes a function-scoped implicit binding just
     /// as an unconditional assignment does. Any other condition retains both
     /// the taken and the fallthrough possibilities — for a `comptime if` the
-    /// selection is the elaborator's, so no arm is assumed here.
+    /// selection is the elaborator's, so no arm is assumed here. A `comptime
+    /// if` reads every condition before its first arm, as upstream's one op
+    /// takes them all.
     pub(super) fn check_conditional(
         &mut self,
+        stmt: &Stmt,
         branches: &[(mojito_ast::ast::Condition, Vec<Stmt>)],
         orelse: Option<&[Stmt]>,
         ret: Option<AstType>,
@@ -913,20 +916,36 @@ impl Checker<'_> {
         let mut exits = Vec::new();
         let mut fallthrough_reachable = true;
         let mut failed = Vec::new();
+        let read = if comptime {
+            (branches.iter())
+                .map(|(cond, _)| {
+                    let cond = Self::boolean_condition(cond, "if")?;
+                    self.check_comptime_condition(cond, ComptimeTest::If)
+                })
+                .collect::<Result<_, _>>()?
+        } else {
+            Vec::new()
+        };
+        let mut read = read.into_iter();
         for (cond, body) in branches {
             (*self.uninitialized.borrow_mut()).clone_from(&before);
             if let mojito_ast::ast::Condition::Case { pattern, value } = cond
                 && !comptime
             {
-                self.check_case_condition(pattern, value, body, ret, in_loop)?;
+                // The body's scope is its own, inside the bindings'.
+                self.push_scope();
+                let checked = self
+                    .check_case_test(stmt, pattern, value, ret, in_loop)
+                    .and_then(|()| self.check_scoped_block(body, ret, in_loop));
+                self.pop_scope();
+                checked?;
                 if fallthrough_reachable {
                     exits.push(self.uninitialized.borrow().clone());
                 }
                 continue;
             }
             let cond = Self::boolean_condition(cond, "if")?;
-            if comptime {
-                let condition = self.check_comptime_condition(cond, ComptimeTest::If)?;
+            if let Some(condition) = read.next() {
                 // What the condition proves holds in this arm alone, beside
                 // the failure of every earlier condition.
                 self.assume_arm(Some((cond, &condition)), &failed)?;
@@ -2272,7 +2291,7 @@ impl Checker<'_> {
             // kept `range` loop records its bounds for the
             // `hlcf.comptime_for`, and the elaborator unrolls.
             StmtKind::ComptimeIf { branches, orelse } => {
-                self.check_conditional(branches, orelse.as_deref(), ret, in_loop, true)
+                self.check_conditional(stmt, branches, orelse.as_deref(), ret, in_loop, true)
             }
             StmtKind::ComptimeFor { var, iter, body } => {
                 self.check_comptime_for(stmt, var, iter, body, ret)
@@ -2291,13 +2310,13 @@ impl Checker<'_> {
             StmtKind::Scope(body) => self.check_scoped_block(body, ret, in_loop),
 
             StmtKind::If { branches, orelse } => {
-                self.check_conditional(branches, orelse.as_deref(), ret, in_loop, false)
+                self.check_conditional(stmt, branches, orelse.as_deref(), ret, in_loop, false)
             }
             StmtKind::Guard {
                 comptime: false,
                 cond,
                 orelse,
-            } => self.check_guard(cond, orelse, ret, in_loop),
+            } => self.check_guard(stmt, cond, orelse, ret, in_loop),
             // The parser nests a `comptime guard`'s continuation into a
             // `comptime if` everywhere but at module scope, which it rejects.
             StmtKind::Guard { comptime: true, .. } => Err(TypeError::InvariantViolation(
@@ -2316,7 +2335,13 @@ impl Checker<'_> {
             StmtKind::While { cond, body, orelse } => {
                 let before = self.uninitialized.borrow().clone();
                 if let mojito_ast::ast::Condition::Case { pattern, value } = cond {
-                    self.check_case_condition(pattern, value, body, ret, true)?;
+                    // The body shares the scope of the bindings.
+                    self.push_scope();
+                    let checked = self
+                        .check_case_test(stmt, pattern, value, ret, true)
+                        .and_then(|()| self.check_suite(body, ret, true));
+                    self.pop_scope();
+                    checked?;
                 } else {
                     let cond = Self::boolean_condition(cond, "while")?;
                     self.register_named_bindings(cond)?;

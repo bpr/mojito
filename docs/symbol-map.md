@@ -319,78 +319,60 @@ annotation site—must be returned as diagnostics, never encoded with `expect`,
   synthesizes the hidden `$match<id>` anchor over the subject (`Synth`;
   `anchor_subject`, which sequence destructuring shares with
   `check_declaration` and the `require_sized` gate) — `ref $match<id> =
-  place` for a place, `var $match<id> = value` for a temporary — checks every
-  case in its own scope through `compile_pattern` — a literal or `== expr`
-  pattern becomes a synthesized `subject == value` test, a binding
-  (`bind_subject`) a synthesized `ref name = subject` declaration, recorded
-  immutable for a bare name and rejected for a register-passable temporary
-  subject under `ref`, or `var name = subject` for `var`; `as` binds after its
-  pattern's commands; a tuple pattern (`compile_tuple_pattern`) checks the
-  arity and compiles each element over `subject[i]`; a struct pattern
-  (`compile_struct_pattern`) checks the head's nominal type and, with a
-  contextual `{field=p}` (`compile_field_patterns`), compiles each field over
-  `subject.field`; a sequence pattern (`compile_sequence_pattern`) gates the
-  subject on its declared `Sized` conformance, pushes one
-  `CheckedCommand::ListLength` test (the call to
+  place` for a place, `var $match<id> = value` for a temporary — and reads
+  every case's pattern to a list of `PatternCommand`s first
+  (`case_check_lists`, `case_check_list`), as upstream's `buildCheckList`
+  does, which types the paths and neither tests nor declares anything.
+  `check_match_cases` then judges coverage, plans the emission, records the
+  `MatchPlan` (`record_match_plan`), and has `checker/patterns/emission.rs`
+  check the cases in that order; `join_case_exits` joins the definite
+  initialization each leaves. In `build_check_list` a literal or `== expr`
+  pattern is a `PatternCommandKind::Equal`, a binding a `Bind`, and `as` binds
+  after its pattern's commands; a tuple pattern (`tuple_check_list`) checks the
+  arity and reads each element over `subject[i]`; a struct pattern
+  (`struct_check_list`) checks the head's nominal type and, with a
+  contextual `{field=p}` (`field_check_list`), reads each field over
+  `subject.field`; a sequence pattern (`sequence_check_list`) gates the
+  subject on its declared `Sized` conformance, lists one
+  `ListLength` (the call to
   `std.builtin._stubs.list_length_matches`, named by its
-  `LangItem::ListLengthMatches` row), and compiles each element's pattern but
+  `LangItem::ListLengthMatches` row), and reads each element's pattern but
   `_` and `*_` over an unread element subject (`sequence_path`) — a
   `Step::SequenceElement`, `SequenceFromEnd`, or the star's `SequenceSlice`,
   spelled by `spell`, typed by speculatively evaluating its subscript and
   marked `MatchSubject::valued`, upstream's subject `CValue`, which gates the
   qualified-owner check and makes an `as` over an owned read an immutable
-  binding — which `materialize` declares at the first command that needs it as
-  a hidden `$elem<id>` (a `CheckedPathRead` in `Commands::reads`, its path
-  numbered by the statement's `PathTable`: `ref` over a reference result,
-  keeping the subject's capability when some case binds by reference
-  (`MatchSubject::mutable_reads`), `var` over an owned one, moved into a lone
-  `var` binding), remembered per path in `Commands::cached` (an alternative
-  starts from a clone, so it re-reads what the commands before the `|` did
-  not), and returns the chain of read indices each command carries, recording
-  in `Commands::reached` (`reach_read`) the step each owned register-passable
-  tuple element read is first reached by, to reject a second, as the pin's
-  consuming tuple-element projection does; over a subject declaring the bundled
+  binding; over a subject declaring the bundled
   `SumType` (`is_sum_type`, by `LangItem::SumType`'s linked identity) a case (a
-  bare `MatchPatternKind::Head`, or `compile_enum_case` over a `UnionLike`
+  bare `MatchPatternKind::Head`, or `enum_check_list` over a `UnionLike`
   subject, `is_union_like`; over a `union` declaration, `is_union_declaration`
   by `LangItem::Union`, every case takes parentheses, and over any other
   conformer the free `enum_case_subpattern` applies upstream's enum rule)
   resolves its case (`enum_case`, with the root-only nominal
   `check_enum_owner`) through `enum_case_index` / `enum_case_payload` over the
   conformer's folded `_sum_case_names` / `_union_case_types` (`sum_type_list`,
-  through `constraints.rs`'s `struct_value_member`), pushes a
-  `CheckedCommand::EnumTag` (`enum_tag_test`: the discriminant `var $tag<id> =
-  subject._get_sum_discriminant()` and its test `$tag<id> == case`), and
-  compiles its payload pattern over a `Step::EnumPayload` read
-  (`subject._unsafe_get_union_payload[case]()`), which `materialize` reads
-  along the path like an element; over any other subject a bare head is an
-  `equality_test`; a `|` pattern (`compile_or_pattern`) compiles each
-  alternative as a program of its own under a `Join` (the first alternative
-  declares its `var` bindings, the later ones assign them, names and types
-  compared); a case over an owned rvalue tuple (`Anchored::Owned`) that
-  `compile_case_pattern` finds consuming (unguarded, a tuple pattern,
-  `var_bindings_only`) defers its bindings (`DeferredBind`) until
-  `consume_subject` has checked the destructure `var ($own<id>_i, _, ...) =
-  $match<id>^` (a `CheckedCommand::Consume`, upstream's
-  `getConsumedBindingValues`) and rebinds each over its element's owner
-  (`Step::Taken`, through `bind_declaration`) — keeps each case's commands in
-  pattern order, one per coverage command (`Commands::program`), checks the
-  guard once the bindings exist, and attaches the `MatchPlan` (anchor
-  statement, per-case `CheckedCommand`s and `CheckedPathRead`s, `Alternatives`
-  nested, and the `MatchEmission`) at the statement's facts, each operand the
-  node the check entered for it: a synthesized statement's from its check
-  (`emitted_statement`), a runtime test's once `push_test` types it and a
-  `comptime match` condition's when the plan is recorded
-  (`emitted_expression`), as upstream's `PatternCommand`s hold values;
+  through `constraints.rs`'s `struct_value_member`), lists an
+  `EnumTag`, and reads its payload pattern over a `Step::EnumPayload`
+  (`subject._unsafe_get_union_payload[case]()`); over any other subject a bare
+  head is an `Equal`; a `|` pattern is an `Or` of a list per alternative; a case
+  over an owned rvalue tuple (`Anchored::Owned`) that `case_check_list` finds
+  consuming (unguarded, a tuple pattern, `var_bindings_only`) lists its tests,
+  a `Consume`, and then its bindings. The `MatchPlan` at the statement's facts
+  holds the anchor statement, the `MatchEmission`, and each case's
+  `CheckedCommand`s and `CheckedPathRead`s (`Alternatives` nested, one command
+  per coverage command, in pattern order), which a case adds before its guard
+  and body are checked, each operand the
+  node the check entered for it (`emitted_statement`, `emitted_expression`), as
+  upstream's `PatternCommand`s hold values;
   `MatchSubject` is the projected subject (the hidden name, a path of `Step`s,
   the projection's type, whether the whole subject is a temporary and whether
   its projections are of one, whether it is the root, whether it is an owned
   path read, and the path's pending reads) and `value()` spells it; `Binding`
   is a name's mode, `as` included; `irrefutable` (re-exported as
-  `irrefutable_pattern`) decides whether a pattern is irrefutable. Each compile
-  step also records its command's shape at its path (`Commands::cover`, a
-  `coverage::CoverCommand`: `Equal` with the literal's spelling from
-  `MatchPatternKind::Literal`/`Equal`, `EnumTag`, `ListLength`, `Bind`, `Or`),
+  `irrefutable_pattern`) decides whether a pattern is irrefutable. Each
+  command's shape is a `coverage::CoverCommand` of it (`Equal` with the
+  literal's spelling from `MatchPatternKind::Literal`/`Equal`, `EnumTag`,
+  `ListLength`, `Bind`, `Or`),
   and `check_match_cases` hands the cases (`CoverCase`) to
   `checker/coverage.rs`'s `Checker::match_coverage`, the port of upstream's
   `checkCaseExhaustivityAndUnreachability`: `covering_space` builds the
@@ -404,7 +386,8 @@ annotation site—must be returned as diagnostics, never encoded with `expect`,
   `CheckedProgram::warnings`). `checker/clusters.rs`'s
   `Checker::plan_match_emission` then ports upstream's `emitCases` /
   `emitCaseCluster` decisions over the same commands: `find_cluster_size` cuts
-  the cases into runs, `Entry::key` is `SpellingOrEnumCase`,
+  the cases into runs, ending one at a test `clusters` refuses (an enum test and
+  a spelled literal cluster), `Entry::key` is `SpellingOrEnumCase`,
   `Entry::residual_entry` is `internResidualCommandList`, and
   `mark_residual_concluding` calls `coverage.rs`'s `residual_concluding`
   (`markResidualConcludingCase`) on each group's residuals, giving the
@@ -421,20 +404,17 @@ annotation site—must be returned as diagnostics, never encoded with `expect`,
   `ListLength`, `EnumTag`, `Bind`, `Alternatives`, each test or binding with
   its read chain), the reads as `CheckedMatchCase::reads` (`CheckedPathRead`),
   and the emission as `CheckedStmtOp::Match::emission`; `statements()` lists
-  the reads, discriminants, and bindings. `check_comptime_match` runs the same
-  builder in compile-time mode (`MatchSubject::comptime`):
+  the reads, discriminants, and bindings. `check_comptime_match` reads the same
+  lists in compile-time mode (`MatchSubject::comptime`):
   `anchor_comptime_subject` reads a type or compile-time name in place
-  (`MatchSubject::base`) or binds `comptime $match<id> = subject`, `push_test`
-  checks each test with `check_comptime_condition` under
-  `ComptimeTest::MatchSubject` and keeps it in `Commands::conditions`,
-  `materialize` reads no `$elem<id>`, a binding is a `ComptimeBinding`
-  (`comptime_binding`; `var`/`ref` rejected), `compile_comptime_or_pattern`
-  disjoins the alternatives and merges each name into a conditional expression,
-  and `check_comptime_case` declares the bindings, reads the guard through
-  `substitute_bindings`, conjoins the case's condition (`conjoin`), checks the
-  body under `assume_arm` (its own condition and every earlier case's failure),
-  and `check_comptime_cases` records `MatchPlan::conditions` (the concluding
-  case's dropped); `CheckedMatchCase::condition` carries it, and
+  (`MatchSubject::base`) or binds `comptime $match<id> = subject`, and
+  `check_comptime_cases` checks every case's condition (`comptime_case_condition`:
+  the tests conjoined (`conjoin`) with the guard, read through
+  `substitute_bindings`, upstream's `emitComptimeCases`), records the plan with
+  its `MatchPlan::conditions`, and then checks the bodies, each with its
+  bindings declared (`bind_comptime_case`) under `assume_arm` (its own condition
+  and every earlier case's failure), the first case that always matches last;
+  `CheckedMatchCase::condition` carries it, and
   `Emitter::comptime_match` builds the `hlcf.comptime_if`. The emitter's
   `pattern_commands` (`patterns.rs`) is
   upstream's `emitCommands` then `materializePatternBindings`: each command first
@@ -445,17 +425,21 @@ annotation site—must be returned as diagnostics, never encoded with `expect`,
   `EnumTag` after its discriminant) is an `hlcf.if` whose else
   advances, `Alternatives` to an inner `hlcf.match` whose alternatives start
   from copies of the state and whose else region advances the enclosing case,
-  and every binding's declaration follows the commands. `check_case_condition`
-  checks an `if`/`elif`/`while` `case pattern = value` branch the same way (the
-  anchor by `anchor_subject`, the plan recorded at the value, the body in the
-  bindings' scope); `CheckedCondition::Case` carries the anchor
+  and every binding's declaration follows the commands. `check_case_test`
+  checks the `case pattern = value` of an `if`, `elif`, or `while` branch as one
+  case (`anchor_case`, then `check_anchored_case`), which leaves its names in the
+  current scope and records a `CasePlan` among the statement's `case_plans`
+  before the branch's body is checked (an `if case` body is a scope inside the
+  names', a `while case` body shares it); the seal finds the plan by the value's
+  node. `CheckedCondition::Case` carries the anchor
   (`CaseSubject::Anchor`, which the seal puts in place of the value's own node)
   and the commands, and the emitter's `conditional_chain` and `while_loop` build them as a one-case
   `hlcf.match` in the chain's else region or the loop's header. A runtime
   `guard` (`StmtKind::Guard`, `parser/stmts.rs`'s `parse_guard`) is
-  `check_guard` in `checker/patterns.rs`: a `case` condition goes through the
-  same `check_case_test` as `check_case_condition`, in the current scope, its
-  `else` block checked before the bindings exist; the `else` ends in the
+  `check_guard` in `checker/patterns.rs`, upstream's `parseGuardStmt`: a `case`
+  condition is anchored in the enclosing scope and tested in one of its own,
+  which `Checker::take_scope` takes away before the `else` block is checked and
+  `Checker::merge_scope` joins to the enclosing one after it; the `else` ends in the
   parser's `StmtKind::Unreachable` marker, which `check_block` rejects with its
   fallthrough error unless `declarations.rs`'s `definitely_exits` holds for the
   statements before it. `CheckedStmtOp::Guard` is built by `Emitter::guard` as one
@@ -477,6 +461,35 @@ annotation site—must be returned as diagnostics, never encoded with `expect`,
   numbers the slots in the same order. The VM runs its exits by its
   `RegionFrame` (`machine/regions.rs`), and Pliron's
   `kgen_to_llvm/lower_control_flow.rs` lowers them.
+- `checker/patterns/emission.rs` checks the cases of a `match` in the order its
+  `MatchEmission` lists them, over the command lists `checker/patterns.rs` read:
+  `Checker::emit_match_cases` is upstream's `emitCases`, `emit_match_cluster`
+  its `emitCaseCluster` (the shared value read once, each group's test, then its
+  members), and `emit_case` its `emitCaseBody` (the commands the case still
+  runs, its commands and reads added to the plan, its guard, its body).
+  `OpenMatch` holds the match meanwhile and a `CaseState` what each case has
+  emitted, as upstream's `PatternEmitState` does.
+  - `emit_commands` runs a list's tests (`emit_tests`, `emit_test`) and then its
+    bindings (`materialize_bindings`). A test is a synthesized `subject == value`
+    (`test_for_value`), a binding (`bind_declaration`) a synthesized `ref name =
+    subject`, recorded immutable for a bare name and rejected for a
+    register-passable temporary subject under `ref`, or `var name = subject`.
+    `consume_subject` takes an owned tuple apart with `var ($own<id>_i, _, ...) =
+    $match<id>^` (a `CheckedCommand::Consume`, upstream's
+    `getConsumedBindingValues`) before its bindings read their elements' owners.
+  - `path_value` is upstream's `getPathValue`: it declares an unread path
+    (`read_path`) at the first command that needs it as a hidden `$elem<id>`, a
+    `CheckedPathRead` whose path the statement's `PathTable` numbers, `ref` over
+    a reference result and `var` over an owned one. `PathValues` remembers it,
+    and an alternative starts from a copy. `reach_read` refuses a second
+    projection of an owned register-passable tuple, which the first consumes at
+    the pin.
+  - The alternatives of a `|` run their tests first, `agree_on_bindings` compares
+    the names and types they bind, and the bindings join the case's (`Join`).
+  - `comptime_condition` is upstream's `emitComptimeCondition`: each test checked
+    with `check_comptime_condition` under `ComptimeTest::MatchSubject`, each name
+    a `ComptimeBinding` (`var` and `ref` rejected), and a `|` the disjunction of
+    its alternatives (`comptime_or_condition`).
 - `checker/try_stmt.rs` owns the `try` statement's raise routing, as
   upstream's `parseTryStmt` routes through its `RaiseContext`:
   `Checker::check_try` opens a raise-site frame for a handling `try` or a
@@ -1261,9 +1274,8 @@ annotation site—must be returned as diagnostics, never encoded with `expect`,
   read: a debug build asserts that no write outside a probe, and none a probe
   keeps, reaches one (`assert_open`). `end_statement` marks a statement's own
   where its check ends, and a debug build asserts that no kept write changes a
-  fact of one (`assert_unchanged`, `NodeFacts::changed`) outside
-  `Checker::amending`, which a `case` condition's plan is recorded in. A body that types another declaration's
-  syntax again does it in `Checker::query`, a module constant's through
+  fact of one (`assert_unchanged`, `NodeFacts::changed`). A body
+  that types another declaration's syntax again does it in `Checker::query`, a module constant's through
   `Checker::read_comptime_value` (`checker/reflection.rs`).
 - `checker/handoff.rs` seals the check's bodies as each ends, and assembles the
   program. `Checker::sealed` (`SealedBodies`) holds the `emitted::Sealing`, the

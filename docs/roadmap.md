@@ -30,7 +30,7 @@ landing, filing, or moving an entry edits that entry alone. The **Model:**
 bullet is an estimate, not a sort key. An entry marked *(standing)* is
 guidance kept in view, never scheduled.
 
-Next free ID: **R3888**.
+Next free ID: **R3890**.
 
 ## Ordered Work
 
@@ -1506,8 +1506,9 @@ and emits it where the body's check ends (`checker/emission.rs`).
   statement, then an expression.
 - Every kind of statement is emitted from its checked nodes, at the body's end.
   R3884 (W9.7h) moves them all to where their check ends.
-- A statement is final when its check ends since R3869 (2026-12-31), apart from
-  the plan of a `case` condition, which R3880 moves.
+- A statement is final when its check ends since R3869 (2026-12-31).
+- A case's commands are planned before its body since R3880 (2027-01-01), and the
+  cases of a `match` are checked in the order they are emitted.
 - A raise inside a `try` keeps its error in a slot of its own type since R3879
   (2026-12-31), and the handler that takes it converts it after the body.
 - A package's bodies come from their checked nodes through the same entry
@@ -1522,30 +1523,7 @@ and emits it where the body's check ends (`checker/emission.rs`).
 - Each slot is numbered, typed, and declared at its statement since R3874
   (2026-12-31). The order is the one the values are destroyed in, so a slice
   leaves the emitted module's text unchanged, unless it moves a construct to
-  upstream's order, as R3869 moved a loop's `else` and R3880 moves a case.
-
-- [ ] **R3880 A case's body is checked before the next case's pattern**
-
-  Slice W9.7d of `docs/pliron-backend-pivot-plan.md`.
-  - Upstream reads every pattern of a `match`, decides coverage, and then emits
-    the guards and bodies in the order of its clusters (`parseMatchStmt`,
-    `emitCases`). Mojito checks pattern, guard, and body a case at a time, and
-    plans the emission last.
-  - Check every pattern first, plan, then check the guards and bodies in the
-    plan's order, keeping each case's scope to enter it again.
-  - The same holds for a `comptime match`, and for a `comptime if`, whose
-    conditions upstream all reads before the first arm.
-  - Record a `case` condition's commands before its body, on the condition.
-    `check_case_test` (`checker/patterns.rs`) records them after it, on the value
-    the anchor's ended declaration holds, inside `Checker::amending`.
-  - A `guard` checks its `else` before its pattern. Upstream compiles the case
-    first.
-  - `uninitialized` and the assumptions must stay each arm's own, and
-    diagnostics follow the pin's order.
-  - Done when no plan is amended and none is recorded after a body it governs is
-    checked.
-  - Depends on nothing.
-  - Model: Opus, Planned.
+  upstream's order, as R3869 moved a loop's `else`.
 
 - [ ] **R3881 A body's closures and lifted functions are found before its first
   op**
@@ -4814,9 +4792,6 @@ Within the track, an entry Mojito runs to a wrong result, or accepts where the p
   - Probe: `case 1`, then `case 1 if c`, and a repeated tuple case of an
     11-`Bool` product, warn at the second case's residual in its cluster's
     arm.
-  - Probe: `conformance/probes/match_cluster_unspelled_members.mojo` warns
-    at its third case's body, the second residual of a group whose first
-    always matches.
   - Probe: `guard case (a, b) = p else: return 0` over a `Tuple[Int, Int]`
     warns `unreachable code after match that always completes` at the
     `else` block's `return`, the irrefutable pattern's dead else region.
@@ -4839,7 +4814,7 @@ Within the track, an entry Mojito runs to a wrong result, or accepts where the p
     or string literal. `== k` does not warn.
   - The warning applies at any depth: inside a tuple, a sequence element,
     or a `|` alternative.
-  - The lever is `compile_pattern`'s `Equal` arm (`checker/patterns.rs`),
+  - The lever is `build_check_list`'s `Equal` arm (`checker/patterns.rs`),
     recording a `Warning` as the coverage warnings do.
   - Upstream warns while it builds the case's commands, so the warning
     goes before the match's coverage warnings in `match_warnings`
@@ -4855,7 +4830,7 @@ Within the track, an entry Mojito runs to a wrong result, or accepts where the p
   Problem: `case [first, *_]` and `case [first, *rest]` over a compile-time
   `List` are rejected ("a starred sequence pattern in 'comptime match'"),
   where the pin binds the star to the subject's slice and prints `1`.
-  - The cause is the compile-time mode of `compile_sequence_pattern`
+  - The cause is the compile-time mode of `sequence_check_list`
     (`checker/patterns.rs`): a path is its expression over the subject,
     and no compile-time value spells the slice, a `Span[T,
     ComptimeOrigin]` over the compile-time list.
@@ -9412,6 +9387,62 @@ Track: `divergences`.
   - Depends on nothing.
   - Model: Opus, Not Planned.
 
+- [ ] **R3888 A `comptime if case` chain and a `comptime guard` are nested
+  statements**
+
+  The parser turns each into statements inside statements, so their errors are
+  found in another order than the pin's. Upstream emits one `hlcf.comptime.if`
+  for each (`parseIf`, `parseGuardStmt`).
+  - Cause: `comptime_if_chain` (`crates/mojito-parser/src/parser/stmts.rs`) puts
+    the rest of a chain in the `case _` of a `comptime match`, so a later
+    condition is checked after an earlier body. `fold_comptime_guards` makes the
+    statements after a guard its then-arm, which is checked before its `else`.
+  - Probe: the pin reports `missing_third` first, where Mojito reports
+    `missing_body`.
+
+    ```mojo
+    def f[t: Tuple[Int, Int], n: Int]() -> Int:
+        comptime if case (1, x) = t:
+            return missing_body
+        elif n == missing_third:
+            return 3
+        return 0
+    ```
+
+  - Probe: the pin reports `missing_else` first, where Mojito reports
+    `missing_rest`. `comptime guard case (1, x) = t else:` does the same.
+
+    ```mojo
+    def f[n: Int]() -> Int:
+        comptime guard n == 1 else:
+            return missing_else
+        return missing_rest
+    ```
+
+  - Fix: keep a chain as one `ComptimeIf` whose branches may be
+    `Condition::Case`, and drop `ComptimeMatch::if_case`. No program that runs
+    changes its output.
+  - Found while landing R3880 (2027-01-01).
+  - Depends on nothing.
+  - Model: Opus, Planned.
+
+- [ ] **R3889 A `match` over an open subject without a `_` case does not warn**
+
+  The pin warns "'match' is not exhaustive; add a '_' case" at a `match` over an
+  `Int`, a `String`, or any other open subject that no case closes. Mojito warns
+  only where it can name the missing cases.
+  - Upstream: `checkCaseExhaustivityAndUnreachability` (`ExprPatterns.cpp`),
+    where the space is `OpenCtors` or `LiteralSet`. Read there which subjects
+    it leaves without a warning.
+  - The lever is `Checker::match_coverage`
+    (`crates/mojito-checker/src/checker/coverage.rs`).
+  - Probe: `match 4:` with the one case `case 4: print("dec")`, and most of the
+    matches in `assets/ok/match_literal_clusters.mojo`.
+  - An `if case`, a `while case`, and a `comptime if case` report no coverage.
+  - Found while landing R3880 (2027-01-01).
+  - Depends on nothing.
+  - Model: Opus, Not Planned.
+
 - [ ] **R3876 A closure may declare a variable with the name of its capture**
 
   The pin refuses it with "invalid redefinition of 'total'". Mojito runs it and
@@ -10409,27 +10440,6 @@ Track: `divergences`.
   - Depends on R1172, R1853, R1784.
   - Model: Opus, Not Planned.
 
-- [ ] **R1822 A `match` cluster keys an unspelled `Equal` member under the
-  empty spelling, where the pin no longer does**
-
-  Since `1.3.0.dev2026110105` the pin treats an `== expr` or an implicitly
-  concatenated string pattern differently from the previous pin, which
-  Mojito still follows (R1140).
-  - `match String("cd")` over `case "zz"`, `case "a" "b"`, `case "c" "d"`
-    prints nothing in Mojito, where the pin prints `cd`.
-  - `match S(2)` over `case 1`, `case == expected(2)` tests `1` first at
-    the pin, where Mojito sorts the empty spelling first and calls
-    `expected(2)` first.
-  - Find the new keying in upstream's `findClusterSize` / `emitCaseCluster`
-    at the pinned worktree, follow it, and update
-    `docs/notes/pattern-matching-evidence.md`.
-  - Probe: `conformance/probes/match_cluster_unspelled_members.mojo`.
-    `assets/ok/match_literal_clusters.mojo` is ledgered in
-    `conformance/assets-mojo-output-diffs.tsv` until this lands.
-  - Found at the 2026-11-01 re-pin.
-  - Depends on nothing.
-  - Model: Opus, Planned.
-
 - [ ] **R1830 Two initializers that differ only in their refined `out self`
   types are rejected, where the pin now selects by the result type**
 
@@ -11064,7 +11074,7 @@ Track: `divergences`.
   - Probe: `ref z = Int()` runs in Mojito, where the pin rejects it: "value
     of type 'Int' doesn't have a memory origin in 'ref' binding". A `match`
     already applies the rule to `case ref z` over a temporary subject
-    (`bind_subject` in `checker/patterns.rs`, `TypeError::NoMemoryOrigin`,
+    (`bind_declaration` in `checker/patterns/emission.rs`, `TypeError::NoMemoryOrigin`,
     `assets/type_error/match_ref_binding_register_temporary.mojo`); add
     the plain form beside that fixture.
   - The lever is named, but the rejection reaches wide fixture fallout, so
@@ -15028,7 +15038,7 @@ deliberately not on this list; they are in [`docs/non-goals.md`](non-goals.md).
 - [ ] **R2953 A `union` case pattern follows the enum proposal's rules,
   where the pin's `__union` matches its payload's elements**
 
-  `checker/patterns.rs` (`compile_enum_case` over a `union` declaration)
+  `checker/patterns.rs` (`enum_check_list` over a `union` declaration)
   lets one subpattern match a whole multi-element payload and forms a
   tuple pattern from any other count, where the pin's
   `CallNode::buildEnumCheckList` (`ExprPatterns.cpp`) matches a union

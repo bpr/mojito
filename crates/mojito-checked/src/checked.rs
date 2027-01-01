@@ -4692,7 +4692,7 @@ pub struct MatchPlan {
     /// Per case, its path reads, which its commands name by index.
     pub reads: Vec<Vec<CheckedPathRead>>,
     /// How a runtime `match`'s cases are emitted; empty for a `comptime
-    /// match` and a `case` condition.
+    /// match`.
     pub emission: MatchEmission,
     /// Per `comptime match` case, the conjunction of its tests and its
     /// guard, a compile-time `Bool` (none when the case always matches);
@@ -4700,7 +4700,7 @@ pub struct MatchPlan {
     pub conditions: Vec<Option<CheckedNodeId>>,
     pub concluded: bool,
     /// Per case, whether earlier cases cover every value it matches, so
-    /// that it is never reached (empty for a `case` condition).
+    /// that it is never reached.
     pub unreachable: Vec<bool>,
 }
 
@@ -4735,6 +4735,21 @@ impl MatchPlan {
             unreachable: self.unreachable.clone(),
         }
     }
+}
+
+/// The check's plan for one `case` condition of an `if`, a `while`, or a
+/// `guard`, recorded at the statement.
+///
+/// It holds the node of the condition's value, which names the condition, the
+/// declaration anchoring that value, and the commands and path reads of its
+/// pattern, as a [`MatchPlan`] holds a case's.
+#[derive(Debug, Clone)]
+pub struct CasePlan {
+    pub value: CheckedNodeId,
+    /// `ref $case<id> = value` or `var $case<id> = value`.
+    pub anchor: CheckedStmtId,
+    pub commands: Vec<CheckedCommand>,
+    pub reads: Vec<CheckedPathRead>,
 }
 
 /// A nonfatal diagnostic the check recorded at a source location: the
@@ -7321,6 +7336,8 @@ node_facts! {
         declared_leaves: Vec<DeclaredLeaf>,
         /// A `match` statement's anchor and commands.
         match_plan: MatchPlan,
+        /// The plans of a statement's `case` conditions, in source order.
+        case_plans: Vec<CasePlan>,
         /// A statement's nonfatal diagnostics: a `match`'s coverage, a
         /// `try`'s unreachable `except` clauses, in source order.
         statement_warnings: Vec<Warning>,

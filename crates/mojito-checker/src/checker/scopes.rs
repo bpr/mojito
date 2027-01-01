@@ -68,6 +68,56 @@ pub(super) struct SignatureArguments {
 /// reads it: its convention and its `ref[...]` clause.
 pub(super) type SignatureReceiver<'a> = (Option<ArgConvention>, Option<&'a [Expr]>);
 
+/// The stacks a scope has an entry on, and the operations on one entry of
+/// them all.
+macro_rules! scope_stacks {
+    ($($stack:ident: $names:ty,)*) => {
+        /// One scope off the stacks: what it declares.
+        pub(super) struct HeldScope {
+            $($stack: $names,)*
+        }
+
+        impl Checker<'_> {
+            pub(super) fn push_scope(&mut self) {
+                $(self.$stack.push(<$names>::new());)*
+            }
+
+            /// Take the innermost scope off the stacks.
+            pub(super) fn take_scope(&mut self) -> HeldScope {
+                HeldScope {
+                    $($stack: self.$stack.pop().unwrap_or_default(),)*
+                }
+            }
+
+            /// Add what `scope` declares to the innermost scope.
+            fn extend_scope(&mut self, scope: HeldScope) {
+                $(if let Some(top) = self.$stack.last_mut() {
+                    top.extend(scope.$stack);
+                })*
+            }
+        }
+    };
+}
+
+scope_stacks! {
+    scopes: HashMap<String, ScopeValue>,
+    mutable_scopes: HashMap<String, bool>,
+    owner_scopes: HashMap<String, OwnerId>,
+    aggregate_origin_scopes: HashMap<String, Vec<ParamKey>>,
+    aggregate_field_origin_scopes: HashMap<String, HashMap<String, Vec<ParamKey>>>,
+    storage_origin_demand_scopes: HashMap<String, Vec<(String, ParamKey)>>,
+    reference_parameter_scopes: HashMap<String, RefType>,
+    callable_origin_scopes: HashMap<String, Vec<CallableOriginSignature>>,
+    local_type_aliases: HashMap<String, AstType>,
+    local_type_alias_values: HashMap<String, Expr>,
+    local_comptime_values: HashMap<String, Expr>,
+    local_comptime_parameters: HashMap<String, (usize, ParamKey)>,
+    local_comptime_list_types: HashMap<String, AstType>,
+    comptime_dtypes: HashMap<String, ParamKey>,
+    local_comptime_displays: HashMap<String, comptime_validation::BoundDisplay>,
+    compile_time_bindings: HashSet<String>,
+}
+
 impl Checker<'_> {
     /// Allocate a stable identity for a source binding's storage (or for a
     /// materialized borrow-source temporary, which has no source name).
@@ -470,25 +520,6 @@ impl Checker<'_> {
         }
     }
 
-    pub(super) fn push_scope(&mut self) {
-        self.scopes.push(HashMap::new());
-        self.mutable_scopes.push(HashMap::new());
-        self.owner_scopes.push(HashMap::new());
-        self.aggregate_origin_scopes.push(HashMap::new());
-        self.aggregate_field_origin_scopes.push(HashMap::new());
-        self.storage_origin_demand_scopes.push(HashMap::new());
-        self.reference_parameter_scopes.push(HashMap::new());
-        self.callable_origin_scopes.push(HashMap::new());
-        self.local_type_aliases.push(HashMap::new());
-        self.local_type_alias_values.push(HashMap::new());
-        self.local_comptime_values.push(HashMap::new());
-        self.local_comptime_parameters.push(HashMap::new());
-        self.local_comptime_list_types.push(HashMap::new());
-        self.comptime_dtypes.push(HashMap::new());
-        self.local_comptime_displays.push(HashMap::new());
-        self.compile_time_bindings.push(HashSet::new());
-    }
-
     pub(super) fn pop_scope(&mut self) {
         if let Some(owners) = self.owner_scopes.last() {
             let ids: HashSet<_> = owners.values().copied().collect();
@@ -496,22 +527,24 @@ impl Checker<'_> {
                 .borrow_mut()
                 .retain(|owner| !ids.contains(owner));
         }
-        self.scopes.pop();
-        self.mutable_scopes.pop();
-        self.owner_scopes.pop();
-        self.aggregate_origin_scopes.pop();
-        self.aggregate_field_origin_scopes.pop();
-        self.storage_origin_demand_scopes.pop();
-        self.reference_parameter_scopes.pop();
-        self.callable_origin_scopes.pop();
-        self.local_type_aliases.pop();
-        self.local_type_alias_values.pop();
-        self.local_comptime_values.pop();
-        self.local_comptime_parameters.pop();
-        self.local_comptime_list_types.pop();
-        self.comptime_dtypes.pop();
-        self.local_comptime_displays.pop();
-        self.compile_time_bindings.pop();
+        self.take_scope();
+    }
+
+    /// Put the names `scope`, taken off the stacks, declares in the innermost
+    /// scope, where one that is already declared is a redefinition.
+    pub(super) fn merge_scope(&mut self, scope: HeldScope) -> Result<(), TypeError> {
+        let declared = (self.scopes.last()).and_then(|top| {
+            scope
+                .scopes
+                .keys()
+                .filter(|name| top.contains_key(*name))
+                .min()
+        });
+        if let Some(name) = declared {
+            return Err(TypeError::Redeclaration(name.clone()));
+        }
+        self.extend_scope(scope);
+        Ok(())
     }
 
     /// Whether the binding `name` resolves to is a compile-time binding of an

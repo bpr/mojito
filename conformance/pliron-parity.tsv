@@ -668,6 +668,7 @@ assets/ok/generic_struct_template_reach.mojo	main	exe-differential	sanitized
 assets/ok/generic_struct_tuple_field.mojo	main	exe-differential	sanitized
 assets/ok/getattr_param_member.mojo	main	exe-differential	sanitized
 assets/ok/global_constant_variadic_to_array.mojo	main	exe-differential	sanitized
+assets/ok/guard_else_scope.mojo	main	exe-differential	sanitized
 assets/ok/guard_statement.mojo	main	exe-differential	sanitized
 assets/ok/hash_traits_library.mojo	main	exe-differential	sanitized
 assets/ok/hashable_bucketing.mojo	main	exe-differential	sanitized
@@ -682,6 +683,7 @@ assets/ok/hashlib_values.mojo	main	exe-differential	sanitized
 assets/ok/hello_world.mojo	main	exe-differential	sanitized
 assets/ok/homogeneous_variadic_loan_carrying_element.mojo	main	exe-differential	sanitized
 assets/ok/if_case_and_while_case.mojo	main	exe-differential	sanitized
+assets/ok/if_case_body_scope.mojo	main	exe-differential	sanitized
 assets/ok/if_case_elif_chains_and_while_case.mojo	main	exe-differential	sanitized
 assets/ok/if_case_mixed_with_boolean_elif.mojo	main	exe-differential	sanitized
 assets/ok/if_to_select.mojo	main	exe-differential	sanitized
@@ -849,6 +851,7 @@ assets/ok/mapping_key_iteration_reads.mojo	main	exe-differential	sanitized
 assets/ok/match_binding_kinds_on_temporary.mojo	main	exe-differential	sanitized
 assets/ok/match_case_layouts.mojo	main	exe-differential	sanitized
 assets/ok/match_cluster_lifecycle.mojo	main	exe-differential	sanitized
+assets/ok/match_cluster_unspelled_members.mojo	main	exe-differential	sanitized
 assets/ok/match_coverage_enums_and_products.mojo	main	exe-differential	sanitized
 assets/ok/match_coverage_warnings.mojo	main	exe-differential	sanitized
 assets/ok/match_covered_case_passes_on.mojo	main	exe-differential	sanitized

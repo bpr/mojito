@@ -43,8 +43,9 @@ Answers that moved:
 - `match_cluster_nested_completion.mojo` became the `cases.tsv` claim
   `match-cluster-nested-completion`: the pin completes the enclosing case
   where it used to crash, and prints what Mojito prints.
-- `match_cluster_unspelled_members.mojo` now **differs**: the pin prints
-  `cd`, keying a concatenated string pattern by its value (R1822).
+- `match_cluster_unspelled_members.mojo` became
+  `assets/ok/match_cluster_unspelled_members.mojo`: the pin prints `cd`, since a
+  concatenated string pattern joins no cluster, and so does Mojito.
 - `callable_parameter_thin_to_capturing.mojo` is deleted: both compilers
   reject the removed `capturing` effect with the pin's text
   (`assets/parse_error/capturing_effect_*.mojo`).

@@ -1073,13 +1073,13 @@ impl<'a> Seal<'a> {
                 fails: self.expression_facts(*cond).failing_assertion,
             },
             CheckedStmtOp::If { branches, orelse } => CheckedStmtOp::If {
-                branches: self.branches(branches),
+                branches: self.branches(branches, facts),
                 orelse: optional(orelse),
             },
             CheckedStmtOp::ComptimeIf {
                 branches, orelse, ..
             } => CheckedStmtOp::ComptimeIf {
-                branches: self.branches(branches),
+                branches: self.branches(branches, facts),
                 values: branches
                     .iter()
                     .map(|(condition, _)| {
@@ -1091,12 +1091,12 @@ impl<'a> Seal<'a> {
                 orelse: optional(orelse),
             },
             CheckedStmtOp::While { cond, body, orelse } => CheckedStmtOp::While {
-                cond: self.condition(cond),
+                cond: Self::condition(cond, facts),
                 body: self.spliced(body),
                 orelse: optional(orelse),
             },
             CheckedStmtOp::Guard { cond, orelse } => CheckedStmtOp::Guard {
-                cond: self.condition(cond),
+                cond: Self::condition(cond, facts),
                 orelse: self.spliced(orelse),
             },
             CheckedStmtOp::ComptimeFor {
@@ -1235,27 +1235,27 @@ impl<'a> Seal<'a> {
     fn branches(
         &self,
         branches: &[(CheckedCondition, Vec<CheckedStmtId>)],
+        facts: &NodeFacts,
     ) -> Vec<(CheckedCondition, Vec<CheckedStmtId>)> {
         branches
             .iter()
-            .map(|(condition, body)| (self.condition(condition), self.spliced(body)))
+            .map(|(condition, body)| (Self::condition(condition, facts), self.spliced(body)))
             .collect()
     }
 
-    /// A `case` condition with the plan the check recorded on its value,
-    /// which the plan's anchor then holds.
-    fn condition(&self, condition: &CheckedCondition) -> CheckedCondition {
+    /// A `case` condition with the plan the check recorded for its value in
+    /// `facts`, its statement's, whose anchor then holds the value.
+    fn condition(condition: &CheckedCondition, facts: &NodeFacts) -> CheckedCondition {
         match condition {
             CheckedCondition::Case {
                 subject: subject @ CaseSubject::Value(value),
                 ..
             } => {
-                let plan = self.expression_facts(*value).match_plan.as_ref();
-                let (commands, reads) = Self::case_program(plan, 0);
+                let plan = (facts.case_plans.iter().flatten()).find(|plan| plan.value == *value);
                 CheckedCondition::Case {
-                    subject: Self::anchor(plan).map_or(*subject, CaseSubject::Anchor),
-                    commands,
-                    reads,
+                    subject: plan.map_or(*subject, |plan| CaseSubject::Anchor(plan.anchor)),
+                    commands: plan.map_or_default(|plan| plan.commands.clone()),
+                    reads: plan.map_or_default(|plan| plan.reads.clone()),
                 }
             }
             condition => condition.clone(),

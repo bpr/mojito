@@ -39,8 +39,7 @@
 //! A statement is final sooner, when its own check ends
 //! ([`Emitter::end_statement`]), as the ops of one upstream has parsed are: a
 //! later statement may type its syntax again and record what it holds, but
-//! changes no fact of it, which a debug build asserts too. One kind of fact
-//! is still written later ([`Emitter::open_amendment`]).
+//! changes no fact of it, which a debug build asserts too.
 //!
 //! The syntax of each construction the check spelled stays here, beside
 //! its node, for the check's own reads of it, as upstream's parser keeps
@@ -72,8 +71,6 @@ pub struct Emitter {
     /// Each kept write of an ended node since the last statement ended, with
     /// the record it displaced, oldest first.
     late: Vec<(EmittedSlot, Option<Box<NodeFacts>>)>,
-    /// The amendments open.
-    amendments: u32,
     pending: FactMap<SourceSpan, NodeFacts>,
     /// Each probed node write's slot and the record it displaced, oldest
     /// first.
@@ -191,17 +188,6 @@ impl Emitter {
     /// evaluation is open.
     pub(super) const fn speculates(&self) -> bool {
         self.probes > 0 || self.evaluations > 0
-    }
-
-    /// Let the writes until `close_amendment` change an ended statement's
-    /// facts. Amendments nest.
-    pub(super) const fn open_amendment(&mut self) {
-        self.amendments += 1;
-    }
-
-    /// End the innermost amendment.
-    pub(super) const fn close_amendment(&mut self) {
-        self.amendments -= 1;
     }
 
     /// Both arenas' node counts: a node at or past them was allocated since.
@@ -498,7 +484,7 @@ impl Emitter {
     }
 
     fn is_late(&self, slot: EmittedSlot) -> bool {
-        self.amendments == 0 && self.ended.contains(&slot)
+        self.ended.contains(&slot)
     }
 
     fn occurrence(&self, slot: EmittedSlot) -> &SourceSpan {
@@ -995,7 +981,7 @@ mod tests {
     }
 
     #[test]
-    fn a_later_statement_may_record_what_an_ended_one_holds_or_amend_it() {
+    fn a_later_statement_may_record_what_an_ended_one_holds() {
         let entered = statement();
         let at = value(&entered).source_span();
         let mut emitter = ended(&entered);
@@ -1005,14 +991,10 @@ mod tests {
         emitter.record(at.clone()).truthiness_condition = true;
         emitter.roll_back(probe);
         emitter.close([]);
-        emitter.open_amendment();
-        emitter.record(at.clone()).truthiness_condition = true;
-        emitter.close_amendment();
-        emitter.close([]);
         assert!(
             emitter
                 .get(&at)
-                .is_some_and(|facts| facts.truthiness_condition)
+                .is_some_and(|facts| facts.compile_time_load && !facts.truthiness_condition)
         );
     }
 

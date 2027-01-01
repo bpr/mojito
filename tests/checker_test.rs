@@ -12877,3 +12877,102 @@ fn guard_bindings_belong_to_the_enclosing_scope_but_not_the_else() {
         TypeError::MissingReturn("f".into())
     );
 }
+
+// --- The order a case's pattern, guard, and body are checked in ---
+
+/// Asserts that the first error of a program is the undefined name `missing`.
+#[track_caller]
+fn assert_first_missing(source: &str, missing: &str) {
+    assert_eq!(
+        err_std(source),
+        TypeError::UndefinedVariable(missing.into()),
+        "{source}"
+    );
+}
+
+#[test]
+fn every_pattern_of_a_match_is_read_before_the_first_body() {
+    let error = err_std(
+        "def f(n: Int) -> Int:\n    match n:\n        case 1:\n            return missing_body\n        case (var x, var y):\n            return 2\n        case _:\n            return 3\n",
+    );
+    assert_eq!(
+        error.to_string(),
+        "expected a tuple type to match against, got 'Int'"
+    );
+}
+
+#[test]
+fn a_cluster_checks_its_bodies_in_key_order() {
+    assert_first_missing(
+        "def f(n: Int) -> Int:\n    match n:\n        case 2:\n            return missing_two\n        case 1:\n            return missing_one\n        case _:\n            return 3\n",
+        "missing_one",
+    );
+}
+
+#[test]
+fn a_case_is_tested_and_bound_after_the_bodies_before_it() {
+    assert_first_missing(
+        "def f(n: Int) -> Int:\n    match n:\n        case 1 if missing_guard:\n            return 1\n        case == missing_value:\n            return 2\n        case _:\n            return 3\n",
+        "missing_guard",
+    );
+    assert_first_missing(
+        "def f(n: Int) -> Int:\n    match n:\n        case 5:\n            return missing_five\n        case == missing_value:\n            return 2\n        case 1:\n            return 1\n        case _:\n            return 0\n",
+        "missing_five",
+    );
+    assert_first_missing(
+        "struct S(Movable):\n    var v: Int\n\n    def __init__(out self, v: Int):\n        self.v = v\n\ndef f(s: S) -> Int:\n    match s:\n        case S(v=3):\n            return missing_body\n        case var t:\n            return t.v\n",
+        "missing_body",
+    );
+    assert_first_missing(
+        "def f(t: Tuple[Int, Int]) -> Int:\n    match t:\n        case (3, _):\n            return missing_body\n        case (1, var a) | (var b, 2):\n            return 1\n        case _:\n            return 2\n",
+        "missing_body",
+    );
+}
+
+#[test]
+fn every_comptime_condition_is_read_before_the_first_arm() {
+    assert_first_missing(
+        "def f[n: Int]() -> Int:\n    comptime if n == 1:\n        return missing_one\n    elif missing_condition:\n        return 2\n    else:\n        return 3\n",
+        "missing_condition",
+    );
+    assert_first_missing(
+        "def f[n: Int]() -> Int:\n    comptime match n:\n        case 1:\n            return missing_one\n        case == missing_value:\n            return 2\n        case _:\n            return 3\n",
+        "missing_value",
+    );
+}
+
+#[test]
+fn a_comptime_match_checks_its_concluding_case_last() {
+    assert_first_missing(
+        "def f[n: Int]():\n    comptime match n:\n        case _:\n            print(missing_any)\n        case 1:\n            print(missing_one)\n",
+        "missing_one",
+    );
+}
+
+#[test]
+fn a_guard_reads_its_pattern_then_its_else_then_binds() {
+    let error = err_std(
+        "def f(n: Int) -> Int:\n    guard case (var a, var b) = n else:\n        return missing_else\n    return a\n",
+    );
+    assert_eq!(
+        error.to_string(),
+        "expected a tuple type to match against, got 'Int'"
+    );
+    assert_first_missing(
+        "def f(t: Tuple[Int, Int]) -> Int:\n    var a = 5\n    guard case (1, var a) = t else:\n        return missing_else\n    return a\n",
+        "missing_else",
+    );
+}
+
+#[test]
+fn an_if_case_body_is_a_scope_inside_its_bindings() {
+    ok_std(
+        "def f(t: Tuple[Int, Int]):\n    if case (1, var a) = t:\n        var a = \"body\"\n        print(a)\n",
+    );
+    assert_eq!(
+        err_std(
+            "def f(t: Tuple[Int, Int]):\n    while case (1, var a) = t:\n        var a = \"body\"\n        print(a)\n"
+        ),
+        TypeError::Redeclaration("a".into())
+    );
+}

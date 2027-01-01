@@ -4,8 +4,8 @@
 //!
 //! A list of case entries is cut into runs (`findClusterSize`): a run is led
 //! by a case whose first command tests a literal with a spelling or an enum
-//! case, and takes every following case whose first command is of the same
-//! kind at the same path, plus one trailing case that always matches while
+//! case, and takes every following case whose first command is another such
+//! test of the same kind at the same path, plus one trailing case that always matches while
 //! every member is decided by that test alone. A run of one is a case
 //! tested alone. A longer run is a cluster: its leading value is read once,
 //! and one arm per distinct key — the literal's spelling, or the case's
@@ -194,7 +194,7 @@ impl Entry<'_> {
 
     /// The sort key of the entry's leading test, upstream's
     /// `SpellingOrEnumCase::getLeadingTest`: an enum case's index, or a
-    /// literal's spelling (empty when it has none).
+    /// literal's spelling.
     fn key(&self) -> Key {
         match self.first() {
             Some(CoverCommand::EnumTag { case, .. }) => Key {
@@ -252,43 +252,45 @@ struct Key {
 }
 
 /// How many leading entries of `entries` form one run, upstream's
-/// `findClusterSize`: one unless the first entry's first command tests a
-/// literal with a spelling or an enum case; then every following entry
-/// whose first command is of the same kind at the same path, and one
-/// trailing entry that always matches while every member before it is
-/// decided by its leading test alone.
+/// `findClusterSize`: one unless the first entry's first command can lead a
+/// cluster; then every following entry whose first command can too and is of
+/// the same kind at the same path, and one trailing entry that always matches
+/// while every member before it is decided by its leading test alone.
 fn find_cluster_size(entries: &[Entry]) -> usize {
-    let Some(first) = entries[0].first() else {
+    let Some(first) = entries[0].first().filter(|first| clusters(first)) else {
         return 1;
     };
-    let clusters = match first {
-        CoverCommand::EnumTag { .. } => true,
-        CoverCommand::Equal { spelling, .. } => spelling
-            .as_deref()
-            .is_some_and(|spelling| !spelling.is_empty()),
-        _ => false,
-    };
-    if !clusters {
-        return 1;
-    }
     let mut size = 0;
     let mut exclusive = true;
     for entry in entries {
         if exclusive && entry.always_matches(false) {
             return size + 1;
         }
-        let Some(next) = entry.first() else {
-            break;
-        };
-        if std::mem::discriminant(next) != std::mem::discriminant(first)
-            || next.path() != first.path()
-        {
+        let same = entry.first().is_some_and(|next| {
+            std::mem::discriminant(next) == std::mem::discriminant(first)
+                && next.path() == first.path()
+                && clusters(next)
+        });
+        if !same {
             break;
         }
         exclusive &= entry.always_matches(true);
         size += 1;
     }
     size
+}
+
+/// Whether `command` can lead a member of a cluster: an enum case's test, or
+/// a literal's with a spelling to sort it by, which a negative number, a
+/// concatenated string, and any other `== value` lack.
+fn clusters(command: &CoverCommand) -> bool {
+    match command {
+        CoverCommand::EnumTag { .. } => true,
+        CoverCommand::Equal { spelling, .. } => spelling
+            .as_deref()
+            .is_some_and(|spelling| !spelling.is_empty()),
+        _ => false,
+    }
 }
 
 #[cfg(test)]
@@ -360,7 +362,7 @@ mod tests {
     }
 
     #[test]
-    fn a_leading_binding_or_unspelled_equality_is_a_run_of_one() {
+    fn a_leading_binding_or_unspelled_equality_joins_no_run() {
         let element = [Step::Element(1)];
         let bound = [
             case(
@@ -378,6 +380,12 @@ mod tests {
             case(vec![equal(&[], Some("1"))], false),
         ];
         assert_eq!(find_cluster_size(&entries(&unspelled)), 1);
+        let trailing = [
+            case(vec![equal(&[], Some("1"))], false),
+            case(vec![equal(&[], None)], false),
+            case(vec![equal(&[], Some("2"))], false),
+        ];
+        assert_eq!(find_cluster_size(&entries(&trailing)), 1);
         // A wildcard element has no command, so the next test leads.
         let wildcard = [
             case(vec![equal(&element, Some("3"))], false),

@@ -76,8 +76,11 @@ impl Checker<'_> {
         let several = handlers.len() > 1;
         let body_raises = !sites.is_empty();
         let mut pending = sites;
-        self.record_at(stmt.source_span()).try_handling = Some(TryHandling::default());
-        let mut warnings = Vec::new();
+        {
+            let mut facts = self.record_at(stmt.source_span());
+            facts.try_handling = Some(TryHandling::default());
+            facts.statement_warnings = None;
+        }
         for clause in handlers {
             let filter = self.except_filter(&clause.head)?;
             let (matched, error_ty) = if let Some(ty) = &filter {
@@ -103,10 +106,13 @@ impl Checker<'_> {
                 });
             }
             if matched.is_empty() && (filter.is_some() || several) && !hidden {
-                warnings.push(Warning {
-                    message: "unreachable 'except' clause".to_string(),
-                    span: SourceSpan::new(stmt.module.clone(), clause.span),
-                });
+                self.record_at(stmt.source_span())
+                    .statement_warnings
+                    .get_or_insert_default()
+                    .push(Warning {
+                        message: "unreachable 'except' clause".to_string(),
+                        span: SourceSpan::new(stmt.module.clone(), clause.span),
+                    });
             }
             let name = match &clause.head {
                 ExceptHead::CatchAll(name) | ExceptHead::Typed { binding: name, .. } => {
@@ -138,8 +144,6 @@ impl Checker<'_> {
             self.pop_scope();
             result?;
         }
-        self.record_at(stmt.source_span()).statement_warnings =
-            (!warnings.is_empty()).then_some(warnings);
         if !pending.is_empty() {
             let mut types: Vec<String> = Vec::new();
             for site in &pending {

@@ -1,6 +1,14 @@
-//! `match` statements: the subject is anchored once, each case's pattern
-//! compiles to the commands upstream's `PatternMatchBuilder` builds (tests
-//! and bindings), and the plan is recorded for the checked program.
+//! `match` statements. The subject is anchored once and every case's pattern
+//! is read into the commands upstream's `buildCheckList` lists (tests and
+//! bindings), which types the paths and nothing else. Coverage and the
+//! emission are decided from those lists and recorded, and `emission.rs`
+//! then checks the cases in that order, as upstream's `parseMatchStmt`
+//! does: a case's tests, its bindings, its guard, and its body, before the
+//! next case's tests.
+//!
+//! A `case` condition of an `if`, a `while`, or a `guard` is one list,
+//! emitted before the body it governs. Its commands are a `CasePlan` of the
+//! statement that holds the condition.
 //!
 //! The check synthesizes the syntax its commands run on (`desugar.rs`'s
 //! `Synth`): `ref $match<id> = subject` anchors the subject with the
@@ -23,7 +31,7 @@
 //!
 //! A sequence pattern `[p0, p1, ...]` over a `Sized` subject first tests the
 //! length through upstream's library function
-//! (`list_length_matches($match<id>, arity, True)`), then compiles each
+//! (`list_length_matches($match<id>, arity, True)`), then reads each
 //! element's pattern over `$match<id>[i]`, typed by that subscript's
 //! result, as upstream types its path value. An element is read once per case
 //! (and per `|` alternative), at the first command that needs it, into a
@@ -41,7 +49,7 @@
 //! A case `.Case` or `Owner.Case` over a subject that declares the bundled
 //! `SumType` tests the case's index, looked up by name in the subject's
 //! `_sum_case_names`, against `_get_sum_discriminant()`. A `.Case(p)` over a
-//! `UnionLike` subject then compiles `p` over the payload
+//! `UnionLike` subject then reads `p` over the payload
 //! `_unsafe_get_union_payload[case]()`, read like an element (lazily, once
 //! per case, immutably under a temporary subject). Which shapes a case
 //! takes is keyed on the declaration, as upstream's `isUnionType` is: over a
@@ -54,8 +62,10 @@
 //! Each command's shape is recorded at its path for `coverage.rs`, whose
 //! verdict concludes the match and seals the cases earlier ones cover.
 //!
-//! A `comptime match` compiles the same commands in compile-time mode, as
-//! upstream emits its cases as one `hlcf.comptime.if`: the subject is a
+//! A `comptime match` reads the same commands in compile-time mode, as
+//! upstream emits its cases as one `hlcf.comptime.if`. Every case's condition
+//! is checked before the first body, and the case that concludes the match is
+//! checked last, as upstream's `emitComptimeCases` orders them. The subject is a
 //! compile-time name, or `comptime $match<id> = subject`, every path read
 //! is the path's expression over it (no `$elem<id>`), each test is a
 //! compile-time condition, and a bare or `as` binding is `comptime name =
@@ -65,6 +75,7 @@
 //! alternatives' conditions, and a name every alternative binds is the
 //! value of the first alternative that matches (upstream's `POC::Cond`).
 
+use self::emission::{CaseState, OpenMatch};
 use super::comptime_validation::ComptimeTest;
 use super::coverage::{CoverCase, CoverCommand};
 use super::desugar::Synth;
@@ -76,15 +87,17 @@ use mojito_ast::ast::{
 };
 use mojito_ast::lang_items::LangItem;
 use mojito_checked::checked::{
-    CheckedCommand, CheckedNodeId, CheckedPathRead, CheckedStmtId, MatchEmission, MatchPlan,
+    CasePlan, CheckedCommand, CheckedNodeId, CheckedPathRead, CheckedStmtId, MatchEmission,
+    MatchPlan, Warning,
 };
 use mojito_dialect::kgen::param::list;
 use mojito_dialect::kgen::param::type_value::resolve;
 
+mod emission;
+
 impl Checker<'_> {
-    /// Check `match subject:` with its `cases`: anchor the subject, compile
-    /// each case's pattern to commands in a scope of its own, check its
-    /// body there, and record the plan at the statement.
+    /// Check `match subject:` with its `cases`, in a scope that holds the
+    /// subject's anchor.
     pub(super) fn check_match(
         &mut self,
         stmt: &Stmt,
@@ -112,11 +125,9 @@ impl Checker<'_> {
     }
 
     /// Check `comptime match subject:` with its `cases`: the subject is a
-    /// compile-time value, each case compiles in compile-time mode to its
-    /// condition and bindings in a scope of its own, and its body is checked
-    /// there under what the condition proves, as a `comptime if` arm is. The
-    /// plan is recorded at the statement for the conditional chain the
-    /// elaborator decides.
+    /// compile-time value, and each case is a compile-time condition and the
+    /// values its names denote. The plan is recorded at the statement for the
+    /// conditional chain the elaborator decides.
     pub(super) fn check_comptime_match(
         &mut self,
         stmt: &Stmt,
@@ -143,101 +154,57 @@ impl Checker<'_> {
         checked
     }
 
-    /// Check the `case pattern = value` condition of an `if`, `elif`, or
-    /// `while` branch whose body is `body`: anchor the value, compile the
-    /// pattern's commands, and check the body in the scope that holds the
-    /// bindings — a sibling branch or the statement after sees none of
-    /// them. The plan is recorded on the condition's value, the operand
-    /// the condition's op names.
-    pub(super) fn check_case_condition(
-        &mut self,
-        pattern: &MatchPattern,
-        value: &Expr,
-        body: &[Stmt],
-        ret: Option<AstType>,
-        in_loop: bool,
-    ) -> Result<(), TypeError> {
-        self.push_scope();
-        let checked = self.check_case_test(
-            pattern,
-            value,
-            (ret, in_loop),
-            |_| Ok(()),
-            |this| this.check_suite(body, ret, in_loop),
-        );
-        self.pop_scope();
-        checked
-    }
-
     /// `guard cond else: orelse`, upstream's `parseGuardStmt`: the
-    /// condition is tested in the current scope, so a `case` condition's
-    /// bindings land there for the continuation, and a name the scope
-    /// already declares is a redefinition. The `else` block is checked in
-    /// a child scope before the bindings exist, and since it does not fall
-    /// through (its `hlcf.unreachable` marker says so), the definite
-    /// initialization after the guard is the state after the condition.
+    /// condition is tested before the `else` is checked, in which none of a
+    /// `case` condition's names exist. They then join the enclosing scope for
+    /// the continuation, where a name the scope already declares is a
+    /// redefinition. Since the `else` does not fall through (its
+    /// `hlcf.unreachable` marker says so), the definite initialization after
+    /// the guard is the state after the condition.
     pub(super) fn check_guard(
         &mut self,
+        stmt: &Stmt,
         cond: &Condition,
         orelse: &[Stmt],
         ret: Option<AstType>,
         in_loop: bool,
     ) -> Result<(), TypeError> {
-        let check_else = |this: &mut Self| {
-            let after = this.uninitialized.borrow().clone();
-            let checked = this.check_scoped_block(orelse, ret, in_loop);
-            *this.uninitialized.borrow_mut() = after;
-            checked
-        };
-        match cond {
+        let bound = match cond {
             Condition::Expr(value) => {
                 self.register_named_bindings(value)?;
                 self.expect_bool(value, "guard condition")?;
-                check_else(self)
+                None
             }
             Condition::Case { pattern, value } => {
-                self.check_case_test(pattern, value, (ret, in_loop), check_else, |_| Ok(()))
+                let anchored = self.anchor_case(pattern, value, ret, in_loop)?;
+                self.push_scope();
+                let tested = self.check_anchored_case(stmt, pattern, value, &anchored);
+                let bound = self.take_scope();
+                tested?;
+                Some(bound)
             }
-        }
+        };
+        let after = self.uninitialized.borrow().clone();
+        self.check_scoped_block(orelse, ret, in_loop)?;
+        *self.uninitialized.borrow_mut() = after;
+        bound.map_or(Ok(()), |bound| self.merge_scope(bound))
     }
 
-    /// One `case pattern = value` test in the current scope: anchor the
-    /// value, run `unbound` before the pattern binds anything, compile the
-    /// pattern in upstream's consuming mode (as an unguarded case), run
-    /// `bound` with its bindings in scope, and record the one-case plan at
-    /// the value.
-    fn check_case_test(
+    /// Test the `case pattern = value` condition of a branch of `stmt` in the
+    /// current scope: anchor the value, and emit the pattern's commands in
+    /// upstream's consuming mode (as an unguarded case's), which leaves its
+    /// names in the scope. The plan is on `stmt` before the branch's body is
+    /// checked.
+    pub(super) fn check_case_test(
         &mut self,
+        stmt: &Stmt,
         pattern: &MatchPattern,
         value: &Expr,
-        (ret, in_loop): (Option<AstType>, bool),
-        unbound: impl FnOnce(&mut Self) -> Result<(), TypeError>,
-        bound: impl FnOnce(&mut Self) -> Result<(), TypeError>,
+        ret: Option<AstType>,
+        in_loop: bool,
     ) -> Result<(), TypeError> {
-        let synth = Synth::for_pattern(pattern, value.source.clone());
-        let name = format!("$case{}", synth.parent().0);
-        let read_only = !binds_by_reference(pattern);
-        let paths = PathTable::new(!read_only);
-        let (anchor, ty, temporary) =
-            self.anchor_subject(&synth, &name, value, read_only, ret, in_loop)?;
-        let anchored = Anchored::of(temporary, || self.infer_reference_value(value).is_none());
-        unbound(self)?;
-        let subject = MatchSubject::root(&synth, &paths, &name, ty, anchored);
-        let commands = self.compile_case_pattern(pattern, &subject, false)?;
-        bound(self)?;
-        let (program, reads, _) = commands.into_parts();
-        let plan = MatchPlan {
-            anchor: Some(self.emitted_statement(&anchor)?),
-            cases: vec![program],
-            reads: vec![reads],
-            emission: MatchEmission::default(),
-            conditions: Vec::new(),
-            concluded: false,
-            unreachable: Vec::new(),
-        };
-        // The anchor's declaration, which has ended, holds the value.
-        self.amending(|| self.record_at(value.source_span()).match_plan = Some(plan));
-        Ok(())
+        let anchored = self.anchor_case(pattern, value, ret, in_loop)?;
+        self.check_anchored_case(stmt, pattern, value, &anchored)
     }
 
     /// Declare the hidden `name` over `subject` in the current scope: a
@@ -370,6 +337,63 @@ impl Checker<'_> {
         list::elements(self.ctx, list, None).map_err(super::param_error)
     }
 
+    /// Anchor the `value` of a `case` condition over `pattern` in the current
+    /// scope.
+    fn anchor_case(
+        &mut self,
+        pattern: &MatchPattern,
+        value: &Expr,
+        ret: Option<AstType>,
+        in_loop: bool,
+    ) -> Result<CaseAnchor, TypeError> {
+        let synth = Synth::for_pattern(pattern, value.source.clone());
+        let name = format!("$case{}", synth.parent().0);
+        let read_only = !binds_by_reference(pattern);
+        let (declaration, ty, temporary) =
+            self.anchor_subject(&synth, &name, value, read_only, ret, in_loop)?;
+        let anchored = Anchored::of(temporary, || self.infer_reference_value(value).is_none());
+        Ok(CaseAnchor {
+            synth,
+            paths: PathTable::new(!read_only),
+            name,
+            declaration,
+            ty,
+            anchored,
+        })
+    }
+
+    /// Emit the commands of `pattern` over the value `anchor` holds, and
+    /// record the condition's plan on `stmt`.
+    fn check_anchored_case(
+        &mut self,
+        stmt: &Stmt,
+        pattern: &MatchPattern,
+        value: &Expr,
+        anchor: &CaseAnchor,
+    ) -> Result<(), TypeError> {
+        let CaseAnchor {
+            synth, paths, name, ..
+        } = anchor;
+        let subject = MatchSubject::root(synth, paths, name, anchor.ty, anchor.anchored);
+        let commands = self.case_check_list(pattern, &subject, false)?;
+        let (commands, reads) = self.emit_command_list(&commands)?;
+        let plan = CasePlan {
+            value: self.emitted_expression(value)?,
+            anchor: self.emitted_statement(&anchor.declaration)?,
+            commands,
+            reads,
+        };
+        let mut facts = self.record_at(stmt.source_span());
+        let plans = facts.case_plans.get_or_insert_default();
+        plans.retain(|recorded| recorded.value != plan.value);
+        plans.push(plan);
+        Ok(())
+    }
+
+    /// The cases of a `match`, upstream's `parseMatchStmt`: every pattern is
+    /// read to its command list, coverage judges the lists, the plan is
+    /// recorded, and then the cases are emitted in its order, each completing
+    /// its part of the plan before its guard and its body are checked.
     fn check_match_cases(
         &mut self,
         stmt: &Stmt,
@@ -379,52 +403,57 @@ impl Checker<'_> {
         ret: Option<AstType>,
         in_loop: bool,
     ) -> Result<(), TypeError> {
-        let before = self.uninitialized.borrow().clone();
-        let mut exits = Vec::new();
-        let mut programs = Vec::new();
-        let mut reads = Vec::new();
-        let mut covers = Vec::new();
-        for case in cases {
-            (*self.uninitialized.borrow_mut()).clone_from(&before);
-            self.push_scope();
-            let checked = self.check_case(case, subject, ret, in_loop);
-            self.pop_scope();
-            let (program, case_reads, commands) = checked?.into_parts();
-            programs.push(program);
-            reads.push(case_reads);
-            covers.push(CoverCase {
-                commands,
-                guarded: case.guard.is_some(),
-                span: case.pattern.source_span(),
-            });
-            exits.push(self.uninitialized.borrow().clone());
-        }
+        let (lists, covers) = self.case_check_lists(cases, subject)?;
         let verdict = self.match_coverage(subject.ty, &covers, &stmt.source_span())?;
         let emission = self.plan_match_emission(subject.ty, &covers, verdict.concluding)?;
-        // Nothing falls through a concluded match, as its emission seals
-        // the fall-through, and no case earlier ones cover is reached.
-        let reached = exits
-            .into_iter()
-            .zip(&verdict.unreachable)
-            .filter_map(|(exit, unreachable)| (!unreachable).then_some(exit));
-        let fall_through = verdict.concluding.is_none().then_some(before);
-        *self.uninitialized.borrow_mut() = reached
-            .chain(fall_through)
-            .flatten()
-            .collect::<HashSet<_>>();
         let plan = MatchPlan {
             anchor: Some(self.emitted_statement(anchor)?),
-            cases: programs,
-            reads,
-            emission,
+            cases: vec![Vec::new(); cases.len()],
+            reads: vec![Vec::new(); cases.len()],
+            emission: emission.clone(),
             conditions: Vec::new(),
             concluded: verdict.concluding.is_some(),
-            unreachable: verdict.unreachable,
+            unreachable: verdict.unreachable.clone(),
         };
+        self.record_match_plan(stmt, plan, verdict.warnings);
+        let mut open = OpenMatch {
+            stmt,
+            cases,
+            states: (lists.iter().map(Vec::len)).map(CaseState::new).collect(),
+            lists: &lists,
+            before: self.uninitialized.borrow().clone(),
+            exits: vec![HashSet::new(); cases.len()],
+            ret,
+            in_loop,
+        };
+        self.emit_match_cases(&mut open, &emission)?;
+        let fall_through = verdict.concluding.is_none().then_some(open.before);
+        self.join_case_exits(open.exits, &verdict.unreachable, fall_through);
+        Ok(())
+    }
+
+    /// Record the `plan` of the `match` statement `stmt` and its `warnings`,
+    /// before any of its cases is checked.
+    fn record_match_plan(&self, stmt: &Stmt, plan: MatchPlan, warnings: Vec<Warning>) {
         let mut facts = self.record_at(stmt.source_span());
         facts.match_plan = Some(plan);
-        facts.statement_warnings = (!verdict.warnings.is_empty()).then_some(verdict.warnings);
-        Ok(())
+        facts.statement_warnings = (!warnings.is_empty()).then_some(warnings);
+    }
+
+    /// The definite initialization after a match: what any case it reaches
+    /// leaves uninitialized, and what falls through it. Nothing falls through
+    /// a concluded match, and no case earlier ones cover is reached.
+    fn join_case_exits(
+        &self,
+        exits: Vec<HashSet<OwnerId>>,
+        unreachable: &[bool],
+        fall_through: Option<HashSet<OwnerId>>,
+    ) {
+        let reached = exits
+            .into_iter()
+            .zip(unreachable)
+            .filter_map(|(exit, unreachable)| (!unreachable).then_some(exit));
+        *self.uninitialized.borrow_mut() = reached.chain(fall_through).flatten().collect();
     }
 
     /// The root a `comptime match`'s patterns read, and the statement
@@ -486,11 +515,13 @@ impl Checker<'_> {
         Ok(())
     }
 
-    /// [`Self::check_match_cases`] for a `comptime match`: each case's
-    /// condition and bindings, and its body under the condition, then the
-    /// coverage verdict, which drops the concluding case's condition, so
-    /// that it is the chain's else arm, and seals the cases earlier ones
-    /// cover.
+    /// [`Self::check_match_cases`] for a `comptime match`, upstream's
+    /// `emitComptimeCases`: every case's condition and guard, then the plan,
+    /// then the bodies, each in a scope of its own with its bindings declared
+    /// and under what its condition and the failure of the earlier ones prove.
+    /// The first case that always matches is the chain's else arm, checked
+    /// after every tested one. The concluding case's condition is dropped from
+    /// the plan, since its tests pass whenever it is reached.
     fn check_comptime_cases(
         &mut self,
         stmt: &Stmt,
@@ -501,58 +532,21 @@ impl Checker<'_> {
         in_loop: bool,
     ) -> Result<(), TypeError> {
         let before = self.uninitialized.borrow().clone();
-        let mut exits = Vec::new();
-        let mut programs = Vec::new();
-        let mut conditions = Vec::new();
-        let mut covers = Vec::new();
-        let mut failed = Vec::new();
-        for case in cases {
-            (*self.uninitialized.borrow_mut()).clone_from(&before);
-            self.push_scope();
-            let checked = self.check_comptime_case(case, subject, &failed, ret, in_loop);
-            self.pop_scope();
-            let ComptimeCase {
-                declarations,
-                condition,
-                constraint,
-                cover,
-            } = checked?;
-            failed.extend(condition.clone().zip(constraint));
-            programs.push(declarations);
-            conditions.push(condition);
-            covers.push(CoverCase {
-                commands: cover,
-                guarded: case.guard.is_some(),
-                span: case.pattern.source_span(),
-            });
-            exits.push(self.uninitialized.borrow().clone());
-        }
+        let (lists, covers) = self.case_check_lists(cases, subject)?;
         let verdict = self.match_coverage(subject.ty, &covers, &stmt.source_span())?;
-        // The concluding case's tests pass whenever it is reached, so it is
-        // the else arm.
-        // Its condition was checked only to evaluate the verdict.
-        if let Some(condition) = verdict
-            .concluding
-            .and_then(|index| conditions[index].take())
-        {
-            self.emitter.borrow_mut().discard_unheld(&condition);
+        let mut arms = Vec::new();
+        for (case, commands) in cases.iter().zip(&lists) {
+            // A condition declares nothing its body sees.
+            self.push_scope();
+            let arm = self.comptime_case_condition(case, commands, subject.synth);
+            self.pop_scope();
+            arms.push(arm?);
         }
-        let reached = exits
-            .into_iter()
-            .zip(&verdict.unreachable)
-            .filter_map(|(exit, unreachable)| (!unreachable).then_some(exit));
-        let fall_through = verdict.concluding.is_none().then_some(before);
-        *self.uninitialized.borrow_mut() = reached
-            .chain(fall_through)
-            .flatten()
-            .collect::<HashSet<_>>();
-        // The concluding case's condition, dropped above, is no node.
-        let conditions = conditions
-            .iter()
-            .map(|condition| {
-                condition
-                    .as_ref()
-                    .map(|condition| self.emitted_expression(condition))
+        let conditions = (arms.iter().enumerate())
+            .map(|(index, arm)| {
+                (arm.condition.as_ref())
+                    .filter(|_| verdict.concluding != Some(index))
+                    .map(|(condition, _)| self.emitted_expression(condition))
                     .transpose()
             })
             .collect::<Result<_, _>>()?;
@@ -560,43 +554,96 @@ impl Checker<'_> {
             anchor: anchor
                 .map(|anchor| self.emitted_statement(&anchor))
                 .transpose()?,
-            reads: vec![Vec::new(); programs.len()],
-            cases: programs,
+            cases: vec![Vec::new(); cases.len()],
+            reads: vec![Vec::new(); cases.len()],
             emission: MatchEmission::default(),
             conditions,
             concluded: verdict.concluding.is_some(),
-            unreachable: verdict.unreachable,
+            unreachable: verdict.unreachable.clone(),
         };
-        let mut facts = self.record_at(stmt.source_span());
-        facts.match_plan = Some(plan);
         // A `comptime if case` branch reports no coverage warning, as
         // upstream's does not.
         let spelled_if = matches!(stmt.kind, StmtKind::ComptimeMatch { if_case: true, .. });
-        facts.statement_warnings =
-            (!spelled_if && !verdict.warnings.is_empty()).then_some(verdict.warnings);
+        let warnings = if spelled_if {
+            Vec::new()
+        } else {
+            verdict.warnings
+        };
+        self.record_match_plan(stmt, plan, warnings);
+        let otherwise = arms.iter().position(|arm| arm.condition.is_none());
+        let order = (0..cases.len())
+            .filter(|index| Some(*index) != otherwise)
+            .chain(otherwise);
+        let mut exits = vec![HashSet::new(); cases.len()];
+        let mut failed = Vec::new();
+        for index in order {
+            // A covered case's condition decides nothing.
+            let own = (arms[index].condition.as_ref()).filter(|_| !verdict.unreachable[index]);
+            (*self.uninitialized.borrow_mut()).clone_from(&before);
+            self.push_scope();
+            self.assume_arm(own.map(|(cond, known)| (cond, known)), &failed)?;
+            let bindings = &arms[index].bindings;
+            let checked = self
+                .bind_comptime_case(stmt, index, bindings, subject.synth)
+                .and_then(|()| self.check_suite(&cases[index].body, ret, in_loop));
+            self.pop_assumptions();
+            self.pop_scope();
+            checked?;
+            failed.extend(own.cloned());
+            exits[index].clone_from(&self.uninitialized.borrow());
+        }
+        // The plan holds no node of the concluding case's condition, which
+        // was checked only for what it proves.
+        if let Some((condition, _)) =
+            (verdict.concluding).and_then(|index| arms[index].condition.as_ref())
+        {
+            self.emitter.borrow_mut().discard_unheld(condition);
+        }
+        let fall_through = verdict.concluding.is_none().then_some(before);
+        self.join_case_exits(exits, &verdict.unreachable, fall_through);
         Ok(())
     }
 
-    /// One `comptime match` case in its own scope: its pattern's tests and
-    /// bindings, each binding declared as `comptime name = path`, then its
-    /// guard over what the bindings denote, the conjunction of the tests
-    /// and the guard checked and recorded as a `comptime if` condition,
-    /// and its body under what that condition proves. The bindings, the
-    /// condition (none when the case always matches), and the shapes
-    /// coverage reads.
-    fn check_comptime_case(
+    /// The condition of a `comptime match` case, checked and recorded as a
+    /// `comptime if`'s: the conjunction of its pattern's tests and its guard,
+    /// in which each name it binds reads as the value it denotes.
+    fn comptime_case_condition(
         &mut self,
         case: &MatchCase,
-        subject: &MatchSubject,
-        failed: &[(Expr, CompiledCondition)],
-        ret: Option<AstType>,
-        in_loop: bool,
+        commands: &[PatternCommand],
+        synth: &Synth,
     ) -> Result<ComptimeCase, TypeError> {
-        let synth = subject.synth;
-        let mut commands = Commands::default();
-        self.compile_pattern(&case.pattern, subject, Join::None, &mut commands)?;
+        let (mut conjuncts, mut bindings) = (Vec::new(), Vec::new());
+        self.comptime_condition(commands, &mut conjuncts, &mut bindings)?;
+        if let Some(guard) = &case.guard {
+            let guard = synth.refresh(&substitute_bindings(guard, &bindings));
+            self.register_named_bindings(&guard)?;
+            self.check_comptime_condition(&guard, ComptimeTest::If)?;
+            conjuncts.push(guard);
+        }
+        let condition = conjoin(synth, conjuncts, InfixOp::And)
+            .map(|condition| {
+                let known = self.check_comptime_condition(&condition, ComptimeTest::If)?;
+                Ok((condition, known))
+            })
+            .transpose()?;
+        Ok(ComptimeCase {
+            bindings,
+            condition,
+        })
+    }
+
+    /// Declare `comptime name = value` for each of the `bindings` of case
+    /// `index` of `stmt` in the current scope, and record them in its plan.
+    fn bind_comptime_case(
+        &mut self,
+        stmt: &Stmt,
+        index: usize,
+        bindings: &[ComptimeBinding],
+        synth: &Synth,
+    ) -> Result<(), TypeError> {
         let mut declarations = Vec::new();
-        for binding in &commands.bindings {
+        for binding in bindings {
             let declaration = synth.stmt(StmtKind::Comptime {
                 name: binding.name.clone(),
                 type_params: Vec::new(),
@@ -610,208 +657,115 @@ impl Checker<'_> {
                 reads: Vec::new(),
             });
         }
-        let mut conjuncts = std::mem::take(&mut commands.conditions);
-        if let Some(guard) = &case.guard {
-            let guard = synth.refresh(&substitute_bindings(guard, &commands.bindings));
-            self.register_named_bindings(&guard)?;
-            self.check_comptime_condition(&guard, ComptimeTest::If)?;
-            conjuncts.push(guard);
+        if let Some(plan) = &mut self.record_at(stmt.source_span()).match_plan {
+            plan.cases[index] = declarations;
         }
-        let condition = conjoin(synth, conjuncts, InfixOp::And);
-        let constraint = condition
-            .as_ref()
-            .map(|condition| self.check_comptime_condition(condition, ComptimeTest::If))
-            .transpose()?;
-        // What the condition proves holds in this case alone, beside the
-        // failure of every earlier case's condition.
-        self.assume_arm(condition.as_ref().zip(constraint.as_ref()), failed)?;
-        let checked = self.check_suite(&case.body, ret, in_loop);
-        self.pop_assumptions();
-        checked?;
-        Ok(ComptimeCase {
-            declarations,
-            condition,
-            constraint,
-            cover: commands.cover,
-        })
+        Ok(())
     }
 
-    /// One case in its own scope: its pattern's commands, then its body.
-    fn check_case(
-        &mut self,
-        case: &MatchCase,
-        subject: &MatchSubject,
-        ret: Option<AstType>,
-        in_loop: bool,
-    ) -> Result<Commands, TypeError> {
-        let commands = self.compile_case_pattern(&case.pattern, subject, case.guard.is_some())?;
-        if let Some(guard) = &case.guard {
-            self.register_named_bindings(guard)?;
-            self.expect_bool(guard, "case guard")?;
+    /// Each case's command list over its whole `subject`, and the cases as
+    /// coverage reads them.
+    fn case_check_lists<'a>(
+        &self,
+        cases: &'a [MatchCase],
+        subject: &MatchSubject<'a>,
+    ) -> Result<(Vec<Vec<PatternCommand<'a>>>, Vec<CoverCase>), TypeError> {
+        let mut lists = Vec::new();
+        let mut covers = Vec::new();
+        for case in cases {
+            let guarded = case.guard.is_some();
+            let commands = self.case_check_list(&case.pattern, subject, guarded)?;
+            covers.push(CoverCase {
+                commands: commands.iter().map(CoverCommand::from).collect(),
+                guarded,
+                span: case.pattern.source_span(),
+            });
+            lists.push(commands);
         }
-        self.check_suite(&case.body, ret, in_loop)?;
-        Ok(commands)
+        Ok((lists, covers))
     }
 
-    /// The commands a case's `pattern` compiles to over its whole
-    /// `subject`. An unguarded case over an owned rvalue tuple whose
-    /// pattern is a tuple binding only `var` names, none in a `|`, takes
-    /// the subject apart once it has matched, as upstream's consuming
-    /// binding mode does: its bindings wait until its tests are compiled
-    /// (see [`Self::consume_subject`]).
-    fn compile_case_pattern(
-        &mut self,
-        pattern: &MatchPattern,
-        subject: &MatchSubject,
+    /// The command list of a case's `pattern` over its whole `subject`. An
+    /// unguarded case over an owned rvalue tuple whose pattern is a tuple
+    /// binding only `var` names, none in a `|`, takes the subject apart once
+    /// it has matched, as upstream's consuming binding mode does: its bindings
+    /// run together where the first one stands, after the command that takes
+    /// the subject apart. A binding of a whole element names it from then on,
+    /// as upstream's binds the element's owner itself, so it is made before
+    /// the copies out of an element.
+    fn case_check_list<'a>(
+        &self,
+        pattern: &'a MatchPattern,
+        subject: &MatchSubject<'a>,
         guarded: bool,
-    ) -> Result<Commands, TypeError> {
+    ) -> Result<Vec<PatternCommand<'a>>, TypeError> {
+        let mut commands = Vec::new();
+        self.build_check_list(pattern, subject, &mut commands)?;
         let consuming = !guarded
+            && !subject.comptime()
             && subject.anchored == Anchored::Owned
             && matches!(pattern.kind, MatchPatternKind::Tuple(_))
             && subject.ty.tuple_elements(self.ctx).is_some()
             && var_bindings_only(pattern) == Some(true);
-        let mut commands = Commands {
-            deferred: consuming.then(Vec::new),
-            ..Commands::default()
+        let binds =
+            |command: &PatternCommand| matches!(command.kind, PatternCommandKind::Bind { .. });
+        let Some(at) = commands.iter().position(binds).filter(|_| consuming) else {
+            return Ok(commands);
         };
-        self.compile_pattern(pattern, subject, Join::None, &mut commands)?;
-        if consuming {
-            self.consume_subject(subject, &mut commands)?;
-        }
-        Ok(commands)
-    }
-
-    /// Take a consuming case's tuple `subject` apart and make its deferred
-    /// bindings, as upstream's `getConsumedBindingValues`: one destructure,
-    /// `var ($own<id>_0, _, ...) = $match<id>^`, takes every element out of
-    /// the subject, into a hidden owner when a binding is under it and
-    /// destroyed otherwise, and each binding then reads its element's
-    /// owner — a whole element moves out of it, and anything under one is
-    /// copied, as upstream re-reads a nested binding's path from the
-    /// element's own storage. The destructure is the first of the case's
-    /// bindings, in the command list and in its coverage alike.
-    fn consume_subject(
-        &mut self,
-        subject: &MatchSubject,
-        commands: &mut Commands,
-    ) -> Result<(), TypeError> {
-        let deferred = commands.deferred.take().unwrap_or_default();
-        let Some(first) = deferred.first() else {
-            return Ok(());
-        };
-        let arity = subject
-            .ty
-            .tuple_elements(self.ctx)
-            .map_or(0, |elements| elements.len());
-        let element = |bind: &DeferredBind| match bind.path.first() {
-            Some(Step::Element(index)) => Ok(*index),
-            _ => Err(TypeError::InvariantViolation(
-                "a consuming case binds an element of its tuple subject".into(),
-            )),
-        };
-        let bound = deferred
-            .iter()
-            .map(element)
-            .collect::<Result<HashSet<_>, _>>()?;
-        let synth = subject.synth;
-        let value = synth.expr(ExprKind::Transfer(Box::new(
-            synth.identifier(&subject.name),
-        )));
-        let id = value.syntax_id.0;
-        let owner = |index: usize| format!("$own{id}_{index}");
-        let items = (0..arity)
-            .map(|index| {
-                synth.target(if bound.contains(&index) {
-                    DestructureTargetKind::Declare {
-                        name: owner(index),
-                        mode: BindingMode::Var,
-                    }
-                } else {
-                    DestructureTargetKind::Discard
-                })
+        let (mut bindings, mut program): (Vec<_>, Vec<_>) = commands.into_iter().partition(binds);
+        bindings.sort_by_key(|binding| binding.subject.path.len() > 1);
+        let bound = (bindings.iter())
+            .filter_map(|binding| match binding.subject.path.first() {
+                Some(Step::Element(index)) => Some(*index),
+                _ => None,
             })
             .collect();
-        let declaration = synth.stmt(StmtKind::Destructure {
-            target: synth.target(DestructureTargetKind::Tuple(items)),
-            value,
-        });
-        self.check_stmt(&declaration, None, false)?;
-        let consume = CheckedCommand::Consume {
-            declaration: self.emitted_statement(&declaration)?,
+        let consume = PatternCommand {
+            subject: subject.clone(),
+            kind: PatternCommandKind::Consume { bound },
         };
-        // A binding of a whole element names it from the destructure on,
-        // as upstream's binds the element's owner itself, so it is made
-        // before the copies out of an element.
-        let mut order: Vec<usize> = (0..deferred.len()).collect();
-        order.sort_by_key(|&index| deferred[index].path.len() > 1);
-        let earlier = std::mem::take(&mut commands.program);
-        for &index in &order {
-            let bind = &deferred[index];
-            let element = element(bind)?;
-            let mut path = bind.path.clone();
-            path[0] = Step::Taken(element);
-            let whole = path.len() == 1;
-            let owned = MatchSubject {
-                name: owner(element),
-                ty: bind.ty,
-                anchored: Anchored::Place,
-                rvalue: false,
-                valued: false,
-                owned: whole.then_some(true),
-                reads: bind.reads.clone(),
-                path,
-                ..subject.clone()
-            };
-            self.bind_declaration(&bind.name, Binding::Var, &owned, Join::None, commands)?;
-        }
-        let binds = std::mem::replace(&mut commands.program, earlier);
-        // The bindings run together where the pattern's first one was, the
-        // destructure first, and their coverage moves with them: the
-        // destructure's is a binding of the first one's path.
-        let at = first.at;
-        let mut covers = std::mem::take(&mut commands.cover);
-        for (offset, bind) in deferred.iter().enumerate().rev() {
-            covers.remove(bind.at + offset);
-        }
-        let cover = |index: usize| CoverCommand::Bind {
-            path: deferred[index].path.clone(),
-        };
-        covers.splice(
-            at..at,
-            std::iter::once(cover(order[0])).chain(order.iter().map(|&index| cover(index))),
-        );
-        commands.cover = covers;
-        commands
-            .program
-            .splice(at..at, std::iter::once(consume).chain(binds));
-        Ok(())
+        program.splice(at..at, std::iter::once(consume).chain(bindings));
+        Ok(program)
     }
 
-    /// The commands `pattern` compiles to over `subject`: a literal or
-    /// `== value` compares, `_` tests nothing, a name binds the subject by
-    /// its mode (through `join` inside a `|` alternative), `as` binds it
-    /// once its pattern has matched, a tuple or struct pattern compiles
-    /// each element's or field's pattern over that projection of the
-    /// subject, in order, a sequence pattern tests the length and then
-    /// compiles each element's pattern, and `|` compiles its alternatives.
-    fn compile_pattern(
-        &mut self,
-        pattern: &MatchPattern,
-        subject: &MatchSubject,
-        mut join: Join<'_>,
-        commands: &mut Commands,
+    /// Append the commands `pattern` reads to over `subject` to `out`,
+    /// upstream's `buildCheckList`: a literal or `== value` compares, `_`
+    /// tests nothing, a name binds the subject by its mode, `as` binds it
+    /// once its pattern has matched, a tuple or struct pattern reads each
+    /// element's or field's pattern over that projection of the subject, in
+    /// order, a sequence pattern tests the length and then reads each
+    /// element's pattern, and `|` holds a list per alternative. Only the
+    /// pattern and the types of its paths are judged: no test is typed, no
+    /// name declared, and no fact recorded.
+    fn build_check_list<'a>(
+        &self,
+        pattern: &'a MatchPattern,
+        subject: &MatchSubject<'a>,
+        out: &mut Vec<PatternCommand<'a>>,
     ) -> Result<(), TypeError> {
+        let command = |kind| PatternCommand {
+            subject: subject.clone(),
+            kind,
+        };
         match &pattern.kind {
             MatchPatternKind::Wildcard => Ok(()),
             MatchPatternKind::Bind { name, mode } => {
-                self.bind_subject(name, Binding::from(*mode), subject, join, commands)
+                out.push(command(PatternCommandKind::Bind {
+                    name,
+                    binding: Binding::from(*mode),
+                }));
+                Ok(())
             }
             MatchPatternKind::As {
                 pattern: inner,
                 name,
             } => {
-                self.compile_pattern(inner, subject, join.reborrow(), commands)?;
-                self.bind_subject(name, Binding::As, subject, join, commands)
+                self.build_check_list(inner, subject, out)?;
+                out.push(command(PatternCommandKind::Bind {
+                    name,
+                    binding: Binding::As,
+                }));
+                Ok(())
             }
             // `None` parses as a literal but is no literal pattern, as
             // upstream's `SimpleLiteralNode` builds no command for it.
@@ -828,240 +782,77 @@ impl Checker<'_> {
             )),
             MatchPatternKind::Literal { value, spelling }
             | MatchPatternKind::Equal { value, spelling } => {
-                self.equality_test(value, spelling.as_deref(), subject, commands)
+                out.push(command(PatternCommandKind::Equal {
+                    value,
+                    spelling: spelling.as_deref(),
+                }));
+                Ok(())
             }
-            MatchPatternKind::Tuple(items) => {
-                self.compile_tuple_pattern(items, subject, join, commands)
-            }
+            MatchPatternKind::Tuple(items) => self.tuple_check_list(items, subject, out),
             MatchPatternKind::Call { head, args, kwargs } if self.is_sum_type(subject) => {
-                self.compile_enum_case(head, args, kwargs, subject, join, commands)
+                self.enum_check_list(head, args, kwargs, subject, out)
             }
             MatchPatternKind::Call { head, args, kwargs } => {
-                self.compile_struct_pattern(head, args, kwargs, subject, join, commands)
+                self.struct_check_list(head, args, kwargs, subject, out)
             }
-            MatchPatternKind::Fields(fields) => {
-                self.compile_field_patterns(fields, subject, join, commands)
-            }
+            MatchPatternKind::Fields(fields) => self.field_check_list(fields, subject, out),
             MatchPatternKind::Or(alternatives) => {
-                self.compile_or_pattern(alternatives, subject, join, commands)
+                let alternatives = alternatives
+                    .iter()
+                    .map(|alternative| {
+                        let mut commands = Vec::new();
+                        self.build_check_list(alternative, subject, &mut commands)?;
+                        Ok(commands)
+                    })
+                    .collect::<Result<_, TypeError>>()?;
+                out.push(command(PatternCommandKind::Or(alternatives)));
+                Ok(())
             }
             MatchPatternKind::Head(head) if self.is_sum_type(subject) => {
                 let (case, name) = self.enum_case(head, subject)?;
                 if self.is_union_declaration(subject) {
-                    let empty = self
-                        .enum_case_payload(subject.ty, case)
-                        .is_ok_and(|payload| {
-                            payload
-                                .tuple_elements(self.ctx)
-                                .is_some_and(|elements| elements.is_empty())
-                        });
-                    return Err(TypeError::MatchPattern(if empty {
-                        format!(
-                            "union case '{name}' requires a payload pattern in parentheses; write '.{name}()'"
-                        )
-                    } else {
-                        format!(
-                            "union case '{name}' requires a payload pattern in parentheses; use '.{name}(_)' to ignore the payload"
-                        )
-                    }));
+                    return Err(self.union_case_without_parentheses(subject.ty, case, &name));
                 }
-                let (tested, reads) = self.materialize(subject, commands)?;
-                self.enum_tag_test(case, &tested, reads, commands)?;
-                commands.cover.push(CoverCommand::EnumTag {
-                    path: subject.path.clone(),
-                    case,
-                });
+                out.push(command(PatternCommandKind::EnumTag { case }));
                 Ok(())
             }
-            MatchPatternKind::Head(head) => self.equality_test(head, None, subject, commands),
-            MatchPatternKind::Sequence(items) => {
-                self.compile_sequence_pattern(items, subject, join, commands)
+            MatchPatternKind::Head(head) => {
+                out.push(command(PatternCommandKind::Equal {
+                    value: head,
+                    spelling: None,
+                }));
+                Ok(())
             }
+            MatchPatternKind::Sequence(items) => self.sequence_check_list(items, subject, out),
         }
     }
 
-    /// `p0 | p1 | ...`: each alternative's commands as a list of its own,
-    /// the first that matches selecting. Every alternative binds the same
-    /// names, the first's declarations being the bindings the later ones
-    /// assign, each with the first's type. An alternative names a path read
-    /// the commands before the `|` made, and reads afresh any other.
-    fn compile_or_pattern(
-        &mut self,
-        alternatives: &[MatchPattern],
-        subject: &MatchSubject,
-        mut join: Join<'_>,
-        commands: &mut Commands,
-    ) -> Result<(), TypeError> {
-        if subject.comptime() {
-            return self.compile_comptime_or_pattern(alternatives, subject, join, commands);
-        }
-        let mut first: Option<Vec<String>> = None;
-        let mut programs = Vec::new();
-        let mut covers = Vec::new();
-        for alternative in alternatives {
-            let mut program = Commands {
-                cached: commands.cached.clone(),
-                reached: commands.reached.clone(),
-                reads: std::mem::take(&mut commands.reads),
-                ..Commands::default()
-            };
-            let mut bound = Vec::new();
-            let inner = if matches!(join, Join::Assign(_)) || first.is_some() {
-                Join::Assign(&mut bound)
-            } else {
-                Join::Declare(&mut bound)
-            };
-            let compiled = self.compile_pattern(alternative, subject, inner, &mut program);
-            commands.reads = std::mem::take(&mut program.reads);
-            compiled?;
-            if let Some(first) = &first {
-                if let Some(missing) = first
-                    .iter()
-                    .find(|name| !bound.contains(name))
-                    .or_else(|| bound.iter().find(|name| !first.contains(name)))
-                {
-                    return Err(TypeError::MatchPattern(format!(
-                        "or-pattern alternatives must bind the same names; '{missing}' is \
-                         bound in one alternative but not the other"
-                    )));
-                }
-            } else {
-                first = Some(bound);
-            }
-            programs.push(program.program);
-            covers.push(program.cover);
-        }
-        if let Some(names) = first {
-            join.record(names);
-        }
-        commands
-            .program
-            .push(CheckedCommand::Alternatives(programs));
-        commands.cover.push(CoverCommand::Or(covers));
-        Ok(())
-    }
-
-    /// [`Self::compile_or_pattern`] in compile-time mode: the condition is
-    /// the disjunction of the alternatives' conditions, and each name every
-    /// alternative binds is the value of the first alternative that
-    /// matches, `v0 if c0 else v1 if c1 else ...`, as upstream merges it
-    /// into a `POC::Cond`; every alternative binds the same names at one
-    /// type.
-    fn compile_comptime_or_pattern(
-        &mut self,
-        alternatives: &[MatchPattern],
-        subject: &MatchSubject,
-        mut join: Join<'_>,
-        commands: &mut Commands,
-    ) -> Result<(), TypeError> {
-        let synth = subject.synth;
-        let mut compiled: Vec<(Option<Expr>, Vec<ComptimeBinding>)> = Vec::new();
-        let mut covers = Vec::new();
-        for alternative in alternatives {
-            let mut program = Commands::default();
-            let mut bound = Vec::new();
-            self.compile_pattern(
-                alternative,
-                subject,
-                Join::Declare(&mut bound),
-                &mut program,
-            )?;
-            if let Some((_, first)) = compiled.first() {
-                let first: Vec<&str> = first.iter().map(|binding| binding.name.as_str()).collect();
-                if let Some(missing) = first
-                    .iter()
-                    .find(|name| !bound.iter().any(|bound| bound == *name))
-                    .map(|name| (*name).to_string())
-                    .or_else(|| {
-                        bound
-                            .iter()
-                            .find(|name| !first.contains(&name.as_str()))
-                            .cloned()
-                    })
-                {
-                    return Err(TypeError::MatchPattern(format!(
-                        "or-pattern alternatives must bind the same names; '{missing}' is \
-                         bound in one alternative but not the other"
-                    )));
-                }
-            }
-            let condition = conjoin(synth, std::mem::take(&mut program.conditions), InfixOp::And);
-            compiled.push((condition, program.bindings));
-            covers.push(program.cover);
-        }
-        let conditions = compiled
-            .iter()
-            .map(|(condition, _)| condition.as_ref().map(|condition| synth.refresh(condition)))
-            .collect::<Option<Vec<_>>>();
-        let first = compiled.first().map_or_default(|(_, first)| first.clone());
-        let mut names = Vec::new();
-        // Each alternative's value is typed only to compare its type: the
-        // merged binding holds refreshed copies.
-        for binding in &first {
-            let declared = self.evaluating(|| self.infer(&binding.value))?;
-            let mut values = Vec::new();
-            for (condition, bindings) in &compiled {
-                let Some(value) = bindings.iter().find(|bound| bound.name == binding.name) else {
-                    continue;
-                };
-                let found = self.evaluating(|| self.infer(&value.value))?;
-                if !found.is_equal_canon(self.ctx, declared) {
-                    return Err(TypeError::MatchPattern(format!(
-                        "or-pattern binding '{}' has incompatible types across alternatives: \
-                         first alternative has type '{}', this alternative has type '{}'",
-                        binding.name,
-                        declared.display(self.printer()),
-                        found.display(self.printer())
-                    )));
-                }
-                values.push((condition, &value.value));
-            }
-            let mut merged = values.pop().map(|(_, value)| synth.refresh(value));
-            while let Some((condition, value)) = values.pop() {
-                let value = synth.refresh(value);
-                merged = Some(match (condition, merged) {
-                    (Some(condition), Some(otherwise)) => synth.expr(ExprKind::IfExpr {
-                        cond: Box::new(synth.refresh(condition)),
-                        then_branch: Box::new(value),
-                        else_branch: Box::new(otherwise),
-                    }),
-                    _ => value,
-                });
-            }
-            if let Some(value) = merged {
-                names.push(binding.name.clone());
-                commands.bindings.push(ComptimeBinding {
-                    name: binding.name.clone(),
-                    value,
-                });
-            }
-        }
-        join.record(names);
-        if let Some(condition) =
-            conditions.and_then(|conditions| conjoin(synth, conditions, InfixOp::Or))
-        {
-            commands.conditions.push(condition);
-        }
-        // The case's condition holds the refreshed copies: each
-        // alternative's own was checked only to evaluate it.
-        for condition in compiled
-            .iter()
-            .filter_map(|(condition, _)| condition.as_ref())
-        {
-            self.emitter.borrow_mut().discard_unheld(condition);
-        }
-        commands.cover.push(CoverCommand::Or(covers));
-        Ok(())
+    /// The rejection of the bare head of case `case`, named `name`, of the
+    /// `union` type `ty`, whose case patterns take parentheses.
+    fn union_case_without_parentheses(&self, ty: AstType, case: usize, name: &str) -> TypeError {
+        let empty = self.enum_case_payload(ty, case).is_ok_and(|payload| {
+            payload
+                .tuple_elements(self.ctx)
+                .is_some_and(|elements| elements.is_empty())
+        });
+        TypeError::MatchPattern(if empty {
+            format!(
+                "union case '{name}' requires a payload pattern in parentheses; write '.{name}()'"
+            )
+        } else {
+            format!(
+                "union case '{name}' requires a payload pattern in parentheses; use '.{name}(_)' to ignore the payload"
+            )
+        })
     }
 
     /// `(p0, p1, ...)` over a tuple subject of the same arity: each
     /// element's pattern over `subject[i]`, in element order.
-    fn compile_tuple_pattern(
-        &mut self,
-        items: &[MatchPattern],
-        subject: &MatchSubject,
-        mut join: Join<'_>,
-        commands: &mut Commands,
+    fn tuple_check_list<'a>(
+        &self,
+        items: &'a [MatchPattern],
+        subject: &MatchSubject<'a>,
+        out: &mut Vec<PatternCommand<'a>>,
     ) -> Result<(), TypeError> {
         let Some(elements) = subject.ty.tuple_elements(self.ctx) else {
             return Err(TypeError::MatchPattern(format!(
@@ -1079,7 +870,7 @@ impl Checker<'_> {
         }
         for (index, (item, element)) in items.iter().zip(elements).enumerate() {
             let child = subject.project(Step::Element(index), element);
-            self.compile_pattern(item, &child, join.reborrow(), commands)?;
+            self.build_check_list(item, &child, out)?;
         }
         Ok(())
     }
@@ -1093,22 +884,13 @@ impl Checker<'_> {
     /// `subject[i:subject.__len__() - k]`. The subject's declared
     /// conformance decides, not its methods; the getters are the
     /// subscripts' own selections.
-    fn compile_sequence_pattern(
-        &mut self,
-        items: &[SequencePattern],
-        subject: &MatchSubject,
-        mut join: Join<'_>,
-        commands: &mut Commands,
+    fn sequence_check_list<'a>(
+        &self,
+        items: &'a [SequencePattern],
+        subject: &MatchSubject<'a>,
+        out: &mut Vec<PatternCommand<'a>>,
     ) -> Result<(), TypeError> {
         self.require_sized(subject.ty)?;
-        let length_matches = LangItem::ListLengthMatches.linked();
-        if !self.binds(length_matches) {
-            return Err(TypeError::Unsupported(format!(
-                "a sequence pattern needs the bundled '{}' module",
-                LangItem::ListLengthMatches.module()
-            )));
-        }
-        let synth = subject.synth;
         let count = items.len();
         let star = items
             .iter()
@@ -1118,23 +900,12 @@ impl Checker<'_> {
                 "a starred sequence pattern in 'comptime match'".into(),
             ));
         }
-        let (tested, reads) = self.materialize(subject, commands)?;
-        let test = synth.expr(ExprKind::Call {
-            name: length_matches.to_string(),
-            param_args: Vec::new(),
-            args: vec![
-                tested.value(),
-                synth.int(count - usize::from(star.is_some())),
-                synth.expr(ExprKind::Bool(star.is_none())),
-            ],
-            kwargs: Vec::new(),
-        });
-        self.push_test(test, subject, commands, |test| CheckedCommand::ListLength {
-            test,
-            reads,
-        })?;
-        commands.cover.push(CoverCommand::ListLength {
-            path: subject.path.clone(),
+        out.push(PatternCommand {
+            subject: subject.clone(),
+            kind: PatternCommandKind::ListLength {
+                minimum: count - usize::from(star.is_some()),
+                exact: star.is_none(),
+            },
         });
         for (index, item) in items.iter().enumerate() {
             let step = match star {
@@ -1150,7 +921,7 @@ impl Checker<'_> {
                 continue;
             }
             let child = self.sequence_path(subject, step, pattern)?;
-            self.compile_pattern(pattern, &child, join.reborrow(), commands)?;
+            self.build_check_list(pattern, &child, out)?;
         }
         Ok(())
     }
@@ -1182,171 +953,17 @@ impl Checker<'_> {
         Ok(child)
     }
 
-    /// The subject a test or binding reads: `subject` itself, or, below a
-    /// sequence element or an enum payload, the hidden `$elem<id>` holding
-    /// its read under the path's remaining steps, and the chain of the
-    /// case's reads the path needs, outermost first. Each read along the
-    /// path is declared by this case's (or `|` alternative's) first command
-    /// that needs it, as `ref $elem<id> = parent[i]` over a reference result
-    /// (to read unless the match binds by reference) and `var $elem<id> =
-    /// parent[i]` over an owned one, and named by every later command; the
-    /// emission makes it when the first command it emits needs it.
-    fn materialize<'s>(
-        &mut self,
-        subject: &MatchSubject<'s>,
-        commands: &mut Commands,
-    ) -> Result<(MatchSubject<'s>, Vec<u32>), TypeError> {
-        // A compile-time path is its expression, as upstream's parameter
-        // path value is.
-        if subject.comptime() {
-            return Ok((
-                MatchSubject {
-                    reads: Vec::new(),
-                    ..subject.clone()
-                },
-                Vec::new(),
-            ));
-        }
-        let mut base = (subject.name.clone(), 0);
-        let mut last = None;
-        let mut chain = Vec::new();
-        for &(depth, element) in &subject.reads {
-            let key = subject.path[..depth].to_vec();
-            let (index, read) = if let Some(cached) = commands.cached.get(&key) {
-                cached.clone()
-            } else {
-                let value = spell(subject.synth, &base.0, None, &subject.path[base.1..depth]);
-                let (read, declaration) = self.read_path(subject.synth, value, element)?;
-                let index = u32::try_from(commands.reads.len()).map_err(|_| {
-                    TypeError::InvariantViolation("too many pattern path reads".into())
-                })?;
-                commands.reads.push(CheckedPathRead {
-                    path: subject.paths.id(&key),
-                    declaration: self.emitted_statement(&declaration)?,
-                });
-                commands.cached.insert(key.clone(), (index, read.clone()));
-                (index, read)
-            };
-            self.reach_read(&key, &read, subject.path.get(depth), commands)?;
-            chain.push(index);
-            base = (read.name.clone(), depth);
-            last = Some((read, element));
-        }
-        let Some((read, element)) = last else {
-            return Ok((subject.clone(), chain));
-        };
-        let path = subject.path[base.1..].to_vec();
-        let whole = path.is_empty();
-        let subject = MatchSubject {
-            synth: subject.synth,
-            paths: subject.paths,
-            name: read.name,
-            ty: if whole { read.ty } else { subject.ty },
-            anchored: Anchored::Place,
-            rvalue: subject.rvalue,
-            valued: whole && subject.valued,
-            owned: (whole && read.owned).then_some(element.moves),
-            reading: Reading::Runtime,
-            reads: Vec::new(),
-            path,
-        };
-        Ok((subject, chain))
-    }
-
-    /// Record that a command reaches the path read `read`, made at `key`,
-    /// by `step` below it (or whole). An owned register-passable tuple a
-    /// sequence getter returns is consumed by the first element
-    /// projection upstream emits on it (`EC_TupleElement`), so a case (or
-    /// `|` alternative) reaching it a second way is rejected, as upstream's
-    /// "use of uninitialized value" is; an enum payload read is exempt, as
-    /// upstream's `emitEnumPayloadElement` is.
-    fn reach_read(
-        &self,
-        key: &[Step],
-        read: &Read,
-        step: Option<&Step>,
-        commands: &mut Commands,
-    ) -> Result<(), TypeError> {
-        let consumed = read.owned
-            && matches!(
-                key.last(),
-                Some(
-                    Step::SequenceElement(_)
-                        | Step::SequenceFromEnd(_)
-                        | Step::SequenceSlice { .. }
-                )
-            )
-            && read.ty.tuple_elements(self.ctx).is_some()
-            && self.register_passability(read.ty) == super::traits::RegisterPassability::Proven;
-        if !consumed {
-            return Ok(());
-        }
-        match commands.reached.get(key) {
-            Some(first) if first.as_ref() != step => Err(TypeError::Unsupported(
-                "a pattern reaching two parts of a register-passable tuple that a sequence \
-                 element's getter returns by value"
-                    .into(),
-            )),
-            Some(_) => Ok(()),
-            None => {
-                commands.reached.insert(key.to_vec(), step.cloned());
-                Ok(())
-            }
-        }
-    }
-
-    /// Declare the hidden `$elem<id>` over the path read `value`: a
-    /// reference over a reference result, to read unless `element` binds
-    /// by reference, and an owned value otherwise. The read and its
-    /// declaration.
-    fn read_path(
-        &mut self,
-        synth: &Synth,
-        value: Expr,
-        element: ElementRead,
-    ) -> Result<(Read, Stmt), TypeError> {
-        let name = format!("$elem{}", value.syntax_id.0);
-        self.infer(&value)?;
-        let reference = self.infer_reference_value(&value).is_some();
-        let declaration = synth.stmt(if reference {
-            StmtKind::RefDecl {
-                name: name.clone(),
-                value,
-            }
-        } else {
-            StmtKind::VarDecl {
-                name: name.clone(),
-                ty: None,
-                value,
-            }
-        });
-        self.check_declaration(&declaration, !element.by_reference, None, false)?;
-        let ty = self
-            .lookup_referent(&name)
-            .or_else(|| self.lookup(&name))
-            .ok_or_else(|| {
-                TypeError::InvariantViolation("a pattern path read was not declared".into())
-            })?;
-        let read = Read {
-            name,
-            ty,
-            owned: !reference,
-        };
-        Ok((read, declaration))
-    }
-
     /// `Name(field=p, ...)` over a subject of the nominal type `Name`: no
     /// positional argument, then the field patterns. The head names the
     /// type; it runs no constructor. A member head names no type here: the
     /// subject is no enum to select its case.
-    fn compile_struct_pattern(
-        &mut self,
+    fn struct_check_list<'a>(
+        &self,
         head: &Expr,
         args: &[MatchPattern],
-        kwargs: &[(String, MatchPattern)],
-        subject: &MatchSubject,
-        join: Join<'_>,
-        commands: &mut Commands,
+        kwargs: &'a [(String, MatchPattern)],
+        subject: &MatchSubject<'a>,
+        out: &mut Vec<PatternCommand<'a>>,
     ) -> Result<(), TypeError> {
         let Some(name) = (match &head.kind {
             ExprKind::Identifier(name) => Some(name.as_str()),
@@ -1379,7 +996,7 @@ impl Checker<'_> {
                 subject.ty.display(self.printer())
             )));
         }
-        self.compile_field_patterns(kwargs, subject, join, commands)
+        self.field_check_list(kwargs, subject, out)
     }
 
     /// `.Case(p)` or `Owner.Case(p)` over a `SumType` subject, checked in
@@ -1392,14 +1009,13 @@ impl Checker<'_> {
     /// tuple, and `.span(a, b)` the elements of a `Tuple[Int, Int]`
     /// payload. Over any other conformer the case takes upstream's enum
     /// rule (`enum_case_subpattern`).
-    fn compile_enum_case(
-        &mut self,
+    fn enum_check_list<'a>(
+        &self,
         head: &Expr,
-        args: &[MatchPattern],
-        kwargs: &[(String, MatchPattern)],
-        subject: &MatchSubject,
-        join: Join<'_>,
-        commands: &mut Commands,
+        args: &'a [MatchPattern],
+        kwargs: &'a [(String, MatchPattern)],
+        subject: &MatchSubject<'a>,
+        out: &mut Vec<PatternCommand<'a>>,
     ) -> Result<(), TypeError> {
         if !matches!(head.kind, ExprKind::Member { .. }) {
             return Err(TypeError::MatchPattern(
@@ -1413,34 +1029,37 @@ impl Checker<'_> {
             )));
         }
         let payload = self.enum_case_payload(subject.ty, case)?;
-        let formed;
+        // The one subpattern over the whole payload, or none when several (or
+        // no) subpatterns form a tuple pattern over it.
         let pattern = if !self.is_union_declaration(subject) {
-            enum_case_subpattern(self.ctx, &name, payload, args, kwargs)?
+            Some(enum_case_subpattern(
+                self.ctx, &name, payload, args, kwargs,
+            )?)
         } else if !kwargs.is_empty() {
             return Err(TypeError::MatchPattern(
                 "union case patterns do not support keyword arguments; match a struct payload by its fields".into(),
             ));
         } else if let [pattern] = args {
-            pattern
+            Some(pattern)
         } else {
-            formed = MatchPattern::new(MatchPatternKind::Tuple(args.to_vec()), head.span);
-            &formed
+            None
         };
-        let (tested, reads) = self.materialize(subject, commands)?;
-        self.enum_tag_test(case, &tested, reads, commands)?;
-        commands.cover.push(CoverCommand::EnumTag {
-            path: subject.path.clone(),
-            case,
+        out.push(PatternCommand {
+            subject: subject.clone(),
+            kind: PatternCommandKind::EnumTag { case },
         });
         let child = subject.read(
             Step::EnumPayload(case),
             payload,
             ElementRead {
                 by_reference: subject.paths.mutable_reads && !subject.rvalue,
-                moves: root_bindings(pattern) <= 1,
+                moves: pattern.map_or(0, root_bindings) <= 1,
             },
         );
-        self.compile_pattern(pattern, &child, join, commands)
+        match pattern {
+            Some(pattern) => self.build_check_list(pattern, &child, out),
+            None => self.tuple_check_list(args, &child, out),
+        }
     }
 
     /// The case a head `.Case` or `Owner.Case` selects over the
@@ -1580,116 +1199,14 @@ impl Checker<'_> {
             })
     }
 
-    /// Push the tag test of `case` over `subject`, whose path needs the
-    /// case's `reads`: the discriminant `var $tag<id> =
-    /// subject._get_sum_discriminant()`, then `$tag<id> == case`, so that a
-    /// cluster reads it once, as upstream's `emitTestableValue`; in
-    /// compile-time mode the conjunct `subject._get_sum_discriminant() ==
-    /// case`.
-    fn enum_tag_test(
-        &mut self,
-        case: usize,
-        subject: &MatchSubject,
-        reads: Vec<u32>,
-        commands: &mut Commands,
-    ) -> Result<(), TypeError> {
-        let synth = subject.synth;
-        let discriminant = synth.expr(ExprKind::MethodCall {
-            object: Box::new(subject.value()),
-            method: "_get_sum_discriminant".to_string(),
-            args: Vec::new(),
-            kwargs: Vec::new(),
-        });
-        if subject.comptime() {
-            let test = synth.expr(ExprKind::Infix(
-                InfixOp::Eq,
-                Box::new(discriminant),
-                Box::new(synth.int(case)),
-            ));
-            self.check_comptime_condition(&test, ComptimeTest::MatchSubject)?;
-            commands.conditions.push(test);
-            return Ok(());
-        }
-        let name = format!("$tag{}", discriminant.syntax_id.0);
-        let tag = synth.stmt(StmtKind::VarDecl {
-            name: name.clone(),
-            ty: None,
-            value: discriminant,
-        });
-        self.check_stmt(&tag, None, false)?;
-        let tag = self.emitted_statement(&tag)?;
-        let test = synth.expr(ExprKind::Infix(
-            InfixOp::Eq,
-            Box::new(synth.identifier(&name)),
-            Box::new(synth.int(case)),
-        ));
-        self.push_test(test, subject, commands, |test| CheckedCommand::EnumTag {
-            tag,
-            test,
-            case,
-            reads,
-        })
-    }
-
-    /// Push the test `subject == value` through the selected `__eq__`,
-    /// the literal operand's `spelling` keying its coverage.
-    fn equality_test(
-        &mut self,
-        value: &Expr,
-        spelling: Option<&str>,
-        subject: &MatchSubject,
-        commands: &mut Commands,
-    ) -> Result<(), TypeError> {
-        commands.cover.push(CoverCommand::Equal {
-            path: subject.path.clone(),
-            spelling: spelling.map(str::to_string),
-        });
-        let (subject, reads) = self.materialize(subject, commands)?;
-        let test = subject.synth.expr(ExprKind::Infix(
-            InfixOp::Eq,
-            Box::new(subject.value()),
-            Box::new(value.clone()),
-        ));
-        self.register_named_bindings(&test)?;
-        self.push_test(test, &subject, commands, |test| CheckedCommand::Equal {
-            test,
-            reads,
-        })
-    }
-
-    /// Push the test `test` over `subject`: a `Bool` the case's program
-    /// branches on, or in compile-time mode a conjunct of the case's
-    /// condition, a compile-time `Bool` whose dynamic operand is the pin's
-    /// `match subject` rejection. A runtime test is emitted once typed, and
-    /// its command names its node.
-    fn push_test(
-        &self,
-        test: Expr,
-        subject: &MatchSubject,
-        commands: &mut Commands,
-        planned: impl FnOnce(CheckedNodeId) -> CheckedCommand,
-    ) -> Result<(), TypeError> {
-        if subject.comptime() {
-            self.check_comptime_condition(&test, ComptimeTest::MatchSubject)?;
-            commands.conditions.push(test);
-        } else {
-            self.expect_bool(&test, "case pattern")?;
-            commands
-                .program
-                .push(planned(self.emitted_expression(&test)?));
-        }
-        Ok(())
-    }
-
     /// `{field=p, ...}` over a struct subject: each named field's pattern
     /// over `subject.field`, a field named once; a field the pattern omits
     /// matches anything.
-    fn compile_field_patterns(
-        &mut self,
-        fields: &[(String, MatchPattern)],
-        subject: &MatchSubject,
-        mut join: Join<'_>,
-        commands: &mut Commands,
+    fn field_check_list<'a>(
+        &self,
+        fields: &'a [(String, MatchPattern)],
+        subject: &MatchSubject<'a>,
+        out: &mut Vec<PatternCommand<'a>>,
     ) -> Result<(), TypeError> {
         let mut seen = HashSet::new();
         for (field, pattern) in fields {
@@ -1704,135 +1221,8 @@ impl Checker<'_> {
             // each command spells its own.
             let ty = self.evaluating(|| self.infer(&child.value()))?;
             let child = MatchSubject { ty, ..child };
-            self.compile_pattern(pattern, &child, join.reborrow(), commands)?;
+            self.build_check_list(pattern, &child, out)?;
         }
-        Ok(())
-    }
-
-    /// Bind `name` to the subject: a bare name is an immutable reference
-    /// whatever the subject's capability, `ref` (and `as`) a reference with
-    /// the subject's own, `var` a copy by the implicit-copy rule, or the
-    /// transfer of an owned element read only it binds. Inside a `|`
-    /// alternative only `var` binds: the first alternative declares, a
-    /// later one assigns the same binding a value of the same type.
-    fn bind_subject(
-        &mut self,
-        name: &str,
-        binding: Binding,
-        subject: &MatchSubject,
-        join: Join<'_>,
-        commands: &mut Commands,
-    ) -> Result<(), TypeError> {
-        commands.cover.push(CoverCommand::Bind {
-            path: subject.path.clone(),
-        });
-        if subject.comptime() {
-            return comptime_binding(name, binding, subject, join, commands);
-        }
-        if let Some(deferred) = &mut commands.deferred {
-            deferred.push(DeferredBind {
-                name: name.to_string(),
-                at: commands.program.len(),
-                path: subject.path.clone(),
-                ty: subject.ty,
-                reads: subject.reads.clone(),
-            });
-            return Ok(());
-        }
-        self.bind_declaration(name, binding, subject, join, commands)
-    }
-
-    /// The command binding `name` to `subject`, after the path reads it
-    /// needs: [`Self::bind_subject`]'s declaration, or a later `|`
-    /// alternative's assignment.
-    fn bind_declaration(
-        &mut self,
-        name: &str,
-        binding: Binding,
-        subject: &MatchSubject,
-        join: Join<'_>,
-        commands: &mut Commands,
-    ) -> Result<(), TypeError> {
-        let (subject, reads) = self.materialize(subject, commands)?;
-        let subject = &subject;
-        match join {
-            Join::None => {}
-            Join::Declare(_) | Join::Assign(_) if binding != Binding::Var => {
-                return Err(TypeError::Unsupported(format!(
-                    "a bare or 'ref' binding in a '|' alternative ('{name}')"
-                )));
-            }
-            Join::Declare(bound) => bound.push(name.to_string()),
-            Join::Assign(bound) => {
-                bound.push(name.to_string());
-                let Some(declared) = self.lookup(name) else {
-                    return Err(TypeError::MatchPattern(format!(
-                        "or-pattern alternatives must bind the same names; '{name}' is bound \
-                         in one alternative but not the other"
-                    )));
-                };
-                let value = subject.bound_value();
-                let found = self.infer(&value)?;
-                if !found.is_equal_canon(self.ctx, declared) {
-                    return Err(TypeError::MatchPattern(format!(
-                        "or-pattern binding '{name}' has incompatible types across \
-                         alternatives: first alternative has type '{declared}', this \
-                         alternative has type '{found}'",
-                        declared = declared.display(self.printer()),
-                        found = found.display(self.printer())
-                    )));
-                }
-                let assignment = subject.synth.stmt(StmtKind::Assign {
-                    name: name.to_string(),
-                    value,
-                });
-                self.check_stmt(&assignment, None, false)?;
-                commands.program.push(CheckedCommand::Bind {
-                    declaration: self.emitted_statement(&assignment)?,
-                    reads,
-                });
-                return Ok(());
-            }
-        }
-        // An `as` over an owned read with a subject value (a sequence
-        // element or slice) binds the rvalue immutably, as upstream's `kBind`;
-        // over a reference read it names the storage, as `kRef`. Any other
-        // owned read is an rvalue, which neither `ref` nor `as` may name when
-        // it is register-passable; a root temporary has its anchor's slot,
-        // which `as` may name.
-        let binding = if binding == Binding::As && subject.valued && subject.owned.is_some() {
-            Binding::Bare
-        } else {
-            binding
-        };
-        let rvalue = match binding {
-            Binding::Ref => subject.anchored != Anchored::Place || subject.owned.is_some(),
-            Binding::As => subject.owned.is_some(),
-            Binding::Bare | Binding::Var => false,
-        };
-        if rvalue && self.is_trivial_register_passable(subject.ty) {
-            return Err(TypeError::NoMemoryOrigin {
-                ty: subject.ty.display(self.printer()).to_string(),
-                context: "'ref' binding".into(),
-            });
-        }
-        let value = subject.value();
-        let declaration = subject.synth.stmt(match binding {
-            Binding::Var => StmtKind::VarDecl {
-                name: name.to_string(),
-                ty: None,
-                value: subject.bound_value(),
-            },
-            Binding::Bare | Binding::Ref | Binding::As => StmtKind::RefDecl {
-                name: name.to_string(),
-                value,
-            },
-        });
-        self.check_declaration(&declaration, binding == Binding::Bare, None, false)?;
-        commands.program.push(CheckedCommand::Bind {
-            declaration: self.emitted_statement(&declaration)?,
-            reads,
-        });
         Ok(())
     }
 
@@ -2077,34 +1467,72 @@ enum Reading {
     Comptime(Option<Expr>),
 }
 
-/// A case's commands as they are collected: its command list in pattern
-/// order, each command's shape at its path aligned with it (as coverage
-/// reads upstream's command list), the case's path reads, and the reads
-/// visible here by path, as upstream's per-path values — inside a `|`
-/// alternative, those made before it too — with the step each read was
-/// first reached by below it (`None` for the whole read).
-/// In compile-time mode the tests are `conditions` and the bindings
-/// `bindings` instead.
-/// In a consuming case the bindings are `deferred` until its tests are
-/// compiled and its subject taken apart.
-#[derive(Default)]
-struct Commands {
-    program: Vec<CheckedCommand>,
-    cover: Vec<CoverCommand>,
-    reads: Vec<CheckedPathRead>,
-    cached: HashMap<Vec<Step>, (u32, Read)>,
-    reached: HashMap<Vec<Step>, Option<Step>>,
-    conditions: Vec<Expr>,
-    bindings: Vec<ComptimeBinding>,
-    deferred: Option<Vec<DeferredBind>>,
+/// One step of a pattern over its path, upstream's `PatternCommand`: a test
+/// of the value `subject` is, a name bound to it, or a `|` over it.
+struct PatternCommand<'a> {
+    subject: MatchSubject<'a>,
+    kind: PatternCommandKind<'a>,
 }
 
-impl Commands {
-    /// The command list the case runs, its path reads, and the shapes
-    /// coverage reads.
-    fn into_parts(self) -> (Vec<CheckedCommand>, Vec<CheckedPathRead>, Vec<CoverCommand>) {
-        (self.program, self.reads, self.cover)
+enum PatternCommandKind<'a> {
+    /// Compare with `value`, whose literal `spelling` keys its coverage.
+    Equal {
+        value: &'a Expr,
+        spelling: Option<&'a str>,
+    },
+    /// Test for a sum type's case, by its index.
+    EnumTag {
+        case: usize,
+    },
+    /// Test a sequence's length, `minimum` or, when `exact`, just that.
+    ListLength {
+        minimum: usize,
+        exact: bool,
+    },
+    Bind {
+        name: &'a str,
+        binding: Binding,
+    },
+    /// Take a consuming case's tuple subject apart, a binding being under
+    /// each element in `bound`.
+    Consume {
+        bound: HashSet<usize>,
+    },
+    Or(Vec<Vec<PatternCommand<'a>>>),
+}
+
+impl From<&PatternCommand<'_>> for CoverCommand {
+    /// The command as coverage reads it. A consuming case's destructure binds
+    /// the whole subject.
+    fn from(command: &PatternCommand) -> Self {
+        let path = command.subject.path.clone();
+        match &command.kind {
+            PatternCommandKind::Equal { spelling, .. } => Self::Equal {
+                path,
+                spelling: spelling.map(str::to_string),
+            },
+            PatternCommandKind::EnumTag { case } => Self::EnumTag { path, case: *case },
+            PatternCommandKind::ListLength { .. } => Self::ListLength { path },
+            PatternCommandKind::Bind { .. } | PatternCommandKind::Consume { .. } => {
+                Self::Bind { path }
+            }
+            PatternCommandKind::Or(alternatives) => Self::Or(
+                (alternatives.iter())
+                    .map(|commands| commands.iter().map(Self::from).collect())
+                    .collect(),
+            ),
+        }
     }
+}
+
+/// The value of a `case` condition, as [`Checker::anchor_case`] holds it.
+struct CaseAnchor {
+    synth: Synth,
+    paths: PathTable,
+    name: String,
+    declaration: Stmt,
+    ty: AstType,
+    anchored: Anchored,
 }
 
 /// A statement's pattern paths from its subject, each numbered once, as
@@ -2139,13 +1567,11 @@ impl PathTable {
     }
 }
 
-/// One checked `comptime match` case: its binding declarations, its
-/// condition (none when it always matches), and the shapes coverage reads.
+/// A `comptime match` case before its body is checked: the names it binds
+/// and its condition with what it proves, none when it always matches.
 struct ComptimeCase {
-    declarations: Vec<CheckedCommand>,
-    condition: Option<Expr>,
-    constraint: Option<CompiledCondition>,
-    cover: Vec<CoverCommand>,
+    bindings: Vec<ComptimeBinding>,
+    condition: Option<(Expr, CompiledCondition)>,
 }
 
 /// A name a `comptime match` pattern binds and the compile-time value it
@@ -2176,35 +1602,6 @@ impl From<BindingMode> for Binding {
     }
 }
 
-/// How a binding joins a `|` pattern's alternatives: outside one it
-/// declares; in the first alternative it declares and is noted; in a later
-/// alternative it assigns the first's binding and is noted, so the
-/// alternatives' names can be compared.
-enum Join<'a> {
-    None,
-    Declare(&'a mut Vec<String>),
-    Assign(&'a mut Vec<String>),
-}
-
-impl Join<'_> {
-    /// The same join for a nested pattern's bindings.
-    const fn reborrow(&mut self) -> Join<'_> {
-        match self {
-            Join::None => Join::None,
-            Join::Declare(bound) => Join::Declare(bound),
-            Join::Assign(bound) => Join::Assign(bound),
-        }
-    }
-
-    /// Note `names`, a nested `|`'s joined bindings, as this join's.
-    fn record(&mut self, names: Vec<String>) {
-        match self {
-            Join::None => {}
-            Join::Declare(bound) | Join::Assign(bound) => bound.extend(names),
-        }
-    }
-}
-
 /// How an unread sequence element or enum payload is read: by a reference
 /// with the subject's capability when its pattern binds by reference, and,
 /// when owned, moved into a `var` binding when its pattern binds it once.
@@ -2212,26 +1609,6 @@ impl Join<'_> {
 struct ElementRead {
     by_reference: bool,
     moves: bool,
-}
-
-/// A `var` binding of a consuming case, made once the subject is taken
-/// apart: its name, the subject it binds before that, and the position in
-/// the case's command list it takes.
-struct DeferredBind {
-    name: String,
-    at: usize,
-    path: Vec<Step>,
-    ty: AstType,
-    reads: Vec<(usize, ElementRead)>,
-}
-
-/// One path read a case made: the hidden name holding it, its type,
-/// and whether it is an owned value rather than a reference.
-#[derive(Clone)]
-struct Read {
-    name: String,
-    ty: AstType,
-    owned: bool,
 }
 
 /// The expression reading `name`, or the compile-time name `base` in its
@@ -2384,36 +1761,6 @@ fn root_bindings(pattern: &MatchPattern) -> usize {
             alternatives.iter().map(root_bindings).max().unwrap_or(0)
         }
         _ => 0,
-    }
-}
-
-/// Bind `name` to the compile-time `subject` of a `comptime match`: a bare
-/// or `as` binding is the path's value, noted for a `|` alternative's
-/// merge; `var` and `ref` bindings are the pin's rejections.
-fn comptime_binding(
-    name: &str,
-    binding: Binding,
-    subject: &MatchSubject,
-    join: Join<'_>,
-    commands: &mut Commands,
-) -> Result<(), TypeError> {
-    match binding {
-        Binding::Var => Err(TypeError::MatchPattern(
-            "'var' bindings are not supported in 'comptime match'".into(),
-        )),
-        Binding::Ref => Err(TypeError::MatchPattern(
-            "'ref' bindings are not supported in 'comptime match'".into(),
-        )),
-        Binding::Bare | Binding::As => {
-            if let Join::Declare(bound) | Join::Assign(bound) = join {
-                bound.push(name.to_string());
-            }
-            commands.bindings.push(ComptimeBinding {
-                name: name.to_string(),
-                value: subject.value(),
-            });
-            Ok(())
-        }
     }
 }
 

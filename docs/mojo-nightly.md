@@ -300,8 +300,6 @@ leniencies (R176) are withdrawn.
 - A `with` over a named manager borrows it (R1819).
 - An error-taking `__exit__` may take `var self` or `deinit self` (R1820).
 - An integer literal to a negative literal power is a float literal (R1821).
-- A `match` cluster no longer keys an `== expr` or a concatenated string
-  under the empty spelling (R1822).
 - Initializers that differ only in a refined `out self` overload on the
   result (R1830).
 - `@explicit_destroy("...")` is deprecated for `not Deinitable else
