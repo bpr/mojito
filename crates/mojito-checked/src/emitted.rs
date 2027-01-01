@@ -11,10 +11,9 @@
 //! left empty in the op and stands as a fact on the node, as an attribute
 //! on an op: every fact the handoff carries sits on a node. The seal
 //! ([`Sealing`]), which the check runs over every declaration before the first
-//! body and then over each body where its check ends, composes each op with its
-//! node's facts into the checked tables, and rejects an occurrence the check
-//! emitted no node for ([`Unsealed`]). Each default wrapper's body is the
-//! nodes the check entered for it, as a wrapper's function op holds its body.
+//! body and then over each statement as its check ends, composes each op with
+//! its node's facts into the checked tables, and rejects an occurrence the check
+//! emitted no node for ([`Unsealed`]).
 
 mod seal;
 
@@ -22,7 +21,7 @@ pub use seal::{OpenStmt, SealSource, Sealing};
 
 use crate::checked::{CheckedNodeId, CheckedOp, CheckedStmtId, NodeFacts};
 use mojito_common::token::SourceSpan;
-use std::collections::{BTreeMap, HashMap};
+use std::collections::HashMap;
 
 /// Every node the check emitted, and the index from occurrence to node.
 #[derive(Debug, Clone, Default)]
@@ -30,10 +29,6 @@ pub struct EmittedNodes {
     pub expressions: Vec<EmittedExpr>,
     pub statements: Vec<EmittedStmt>,
     pub index: HashMap<SourceSpan, EmittedSlot>,
-    /// Each default wrapper's body's nodes, by the wrapper's position among
-    /// the check's wrappers: what its function op holds. A wrapper the
-    /// check never entered has none.
-    pub wrapper_bodies: BTreeMap<usize, Vec<CheckedStmtId>>,
     /// The check's desugars, keyed as it keys them: a `with` statement's
     /// and a sequence destructuring's by the statement, a loop target's by
     /// the target.

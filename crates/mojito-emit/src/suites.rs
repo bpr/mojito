@@ -15,20 +15,23 @@
 //! the suite it enters, but for two things: a `comptime if` and a `comptime
 //! match` are opened with every condition they test, as upstream's are, and a
 //! cluster of a `match` tests its value by the commands of its own cases
-//! ([`crate::patterns`]).
+//! ([`crate::patterns`]), which the check has emitted by then
+//! ([`CheckedStmtOp::header`]).
+//!
+//! The check takes the steps of a body as it checks it, a statement at a time.
+//! A body whose nodes are all there, a closure's or a package's, takes
+//! [`body_steps`].
 
 use pliron::context::Context;
 
-use mojito_checked::checked::{
-    CheckedMatchCase, CheckedStmt, CheckedStmtId, CheckedStmtOp, CheckedTables,
-};
-use mojito_checked::steps::Reach;
+use mojito_checked::checked::{CheckedStmt, CheckedStmtId, CheckedStmtOp, CheckedTables};
+use mojito_checked::steps::{Reach, Suite};
 use mojito_common::token::SourceSpan;
 
 use crate::comptime_flow::{ComptimeArms, ComptimeCases, ComptimeLoop};
 use crate::control_flow::{ForLoop, IfArms, OpenMatch, WhileLoop};
 use crate::emitter::{EmitError, Emitter};
-use crate::patterns::{MatchCases, case_order};
+use crate::patterns::MatchCases;
 use crate::stmts::Located;
 use crate::try_stmt::OpenTry;
 
@@ -45,22 +48,6 @@ pub enum BodyStep {
     Close(CheckedStmtId),
     /// Build the exit the body's end is.
     End,
-}
-
-/// A suite of a compound statement.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum Suite {
-    /// The body of a loop, a `try`, or a scope.
-    Body,
-    /// The body of the branch at this index of an `if` or a `comptime if`.
-    Arm(usize),
-    /// An `else`, a `guard`'s included.
-    Else,
-    /// The body of the `except` at this index.
-    Handler(usize),
-    Finally,
-    /// The body of the case at this index.
-    Case(usize),
 }
 
 /// The steps that build the body `statements`, whose nodes `tables` holds.
@@ -309,66 +296,10 @@ fn push_steps(tables: &CheckedTables, statements: &[CheckedStmtId], steps: &mut 
             continue;
         };
         steps.push(BodyStep::Open(*id));
-        for (suite, body) in suites(&node.op) {
+        for (suite, body) in node.op.suites() {
             steps.push(BodyStep::Enter(*id, suite));
             push_steps(tables, body, steps);
         }
         steps.push(BodyStep::Close(*id));
-    }
-}
-
-/// The suite the `else` body `body` is.
-const fn otherwise(body: &[CheckedStmtId]) -> (Suite, &[CheckedStmtId]) {
-    (Suite::Else, body)
-}
-
-/// The suites of `op`, in the order they are built: source order, but for a
-/// `match`'s cases ([`case_order`]) and a `comptime match`'s, whose concluding
-/// case is its `else`.
-fn suites(op: &CheckedStmtOp) -> Vec<(Suite, &[CheckedStmtId])> {
-    match op {
-        CheckedStmtOp::If { branches, orelse }
-        | CheckedStmtOp::ComptimeIf {
-            branches, orelse, ..
-        } => (branches.iter().enumerate())
-            .map(|(index, (_, body))| (Suite::Arm(index), body.as_slice()))
-            .chain(orelse.as_deref().map(otherwise))
-            .collect(),
-        CheckedStmtOp::While { body, orelse, .. } | CheckedStmtOp::For { body, orelse, .. } => {
-            std::iter::once((Suite::Body, body.as_slice()))
-                .chain(orelse.as_deref().map(otherwise))
-                .collect()
-        }
-        CheckedStmtOp::Guard { orelse, .. } => vec![(Suite::Else, orelse)],
-        CheckedStmtOp::ComptimeFor { body, .. }
-        | CheckedStmtOp::Scope(body)
-        | CheckedStmtOp::With { body, .. } => vec![(Suite::Body, body)],
-        CheckedStmtOp::Try {
-            body,
-            handlers,
-            orelse,
-            finalbody,
-            ..
-        } => std::iter::once((Suite::Body, body.as_slice()))
-            .chain(
-                (handlers.iter().enumerate())
-                    .map(|(index, handler)| (Suite::Handler(index), handler.body.as_slice())),
-            )
-            .chain(orelse.as_deref().map(otherwise))
-            .chain(finalbody.as_deref().map(|body| (Suite::Finally, body)))
-            .collect(),
-        CheckedStmtOp::Match {
-            cases, emission, ..
-        } => (case_order(emission).into_iter())
-            .map(|case| (Suite::Case(case), cases[case].body.as_slice()))
-            .collect(),
-        CheckedStmtOp::ComptimeMatch { cases, .. } => {
-            let (_, concluding) = CheckedMatchCase::comptime_arms(cases);
-            ((0..cases.len()).filter(|case| concluding != Some(*case)))
-                .chain(concluding)
-                .map(|case| (Suite::Case(case), cases[case].body.as_slice()))
-                .collect()
-        }
-        _ => Vec::new(),
     }
 }

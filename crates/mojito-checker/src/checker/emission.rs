@@ -1,5 +1,5 @@
-//! The emission of each body where its check ends, as upstream's parser emits
-//! a body's ops as it reads it.
+//! The emitter the check hands each statement to where its check ends, as
+//! upstream's parser emits a body's ops as it reads it.
 
 use super::Checker;
 use mojito_checked::checked::{CheckedStmtId, CheckedStmtOp};

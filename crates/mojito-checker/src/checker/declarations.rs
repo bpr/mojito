@@ -2579,6 +2579,7 @@ impl Checker<'_> {
                 .as_ref()
                 .map_or_else(|| name.to_string(), |(_, owner)| format!("{owner}.{name}"))
         });
+        self.enter_body();
         let result = self.check_block(body, Some(ret_ty), false);
         self.named_result_context.pop();
         self.deferred_result_bodies.pop();

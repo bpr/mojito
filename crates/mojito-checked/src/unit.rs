@@ -70,13 +70,6 @@ impl<'a> CheckedBody<'a> {
         }
     }
 
-    /// The body with its nodes read from `tables`, as they stood at another
-    /// point of its check.
-    #[must_use]
-    pub const fn over(self, tables: &'a Arc<CheckedTables>) -> Self {
-        Self { tables, ..self }
-    }
-
     /// The tables the body's nodes lie in.
     pub const fn tables(&self) -> &'a Arc<CheckedTables> {
         self.tables

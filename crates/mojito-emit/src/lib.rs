@@ -152,4 +152,4 @@ mod write_backs;
 pub use declare::{DeclaredPart, Signatures, declare_signatures};
 pub use emitter::{EmitError, EmitInput, Emitted, OpenUnit, emit_unit};
 pub use program::{EmittedProgram, OpenEmission, ProgramEmitter};
-pub use suites::{BodyStep, Suite};
+pub use suites::BodyStep;

@@ -387,10 +387,10 @@ fn declare_nested(
         declarations,
         invariant_errors,
     };
-    let mut suites = Suites::body();
+    let mut reach = Reach::BODY;
     for id in &def.body {
-        body.statement(into, *id, suites.reach(0));
-        suites.take(ctx, checked.tables(), 0, *id);
+        body.statement(into, *id, reach);
+        reach = reach.past(ctx, checked.tables(), *id);
     }
     if let Some(storage) = storage.filter(|storage| storage.moves_binders()) {
         own_storage_binders(ctx, storage, from, declarations).unwrap_or_else(|error| {

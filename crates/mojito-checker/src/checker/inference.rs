@@ -131,7 +131,10 @@ impl Checker<'_> {
                             deinitable,
                         });
                         if unpack {
-                            self.check_loop_target(target, var, None)?;
+                            let enclosing = std::mem::replace(&mut self.in_expression, true);
+                            let checked = self.check_loop_target(target, var, None);
+                            self.in_expression = enclosing;
+                            checked?;
                         }
                     }
                     mojito_ast::ast::ComprehensionClause::If(condition) => {
@@ -224,9 +227,9 @@ impl Checker<'_> {
             return Ok(());
         }
         let positions = self.comptime_positions.replace(0);
-        let enclosing = std::mem::replace(&mut self.in_lambda, true);
+        let enclosing = std::mem::replace(&mut self.in_expression, true);
         let checked = self.check_def(def, true);
-        self.in_lambda = enclosing;
+        self.in_expression = enclosing;
         self.comptime_positions.set(positions);
         checked?;
         let ty = self

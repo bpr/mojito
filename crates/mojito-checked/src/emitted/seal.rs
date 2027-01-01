@@ -10,16 +10,18 @@
 //! its sites, a `match`'s and a `case`'s plan, and the check's desugars
 //! spliced into every body. A spelled sugar's position holds its construction.
 //! Nodes are numbered post-order, each operand before the op that names it, in
-//! the order [`CheckedOp::map_operands`] visits them, and a node reached twice
-//! is sealed twice: the emitter, the ops, and the package read the ids in that
-//! order.
+//! the order [`CheckedOp::map_operands`] visits them, but for a compound
+//! statement, numbered before its parts. A node reached twice is sealed twice.
 //!
 //! [`Sealing`] adds to one set of tables through the check, in upstream's
 //! order: every declaration first, its bodies empty, and then each body into
 //! the declaration that holds it. A body is sealed a statement at a time: a
 //! simple statement whole ([`Sealing::statement`]), and a compound one by its
 //! parts, each expression and each statement of a suite before the node that
-//! names them ([`Sealing::open`], [`Sealing::close`]).
+//! names them ([`Sealing::open`], [`Sealing::close`]). A compound statement has
+//! its place in the tables from the time it is opened, as upstream's op has
+//! while its regions are parsed, and is published there with the parts sealed so
+//! far ([`Sealing::publish`]).
 
 use super::{
     EmittedDesugar, EmittedExpr, EmittedNodes, EmittedSlot, EmittedStmt, Unsealed, substituted,
@@ -36,25 +38,24 @@ use crate::checked::{
     lifted_node, map_params, parameter_layout, spelled_construction, statement_node,
     subscript_attribute,
 };
+use crate::steps::StmtPart;
 use crate::unit::LoweringUnit;
 use mojito_ast::ast::BindingMode;
 use mojito_common::token::{SourceSpan, Span, SyntaxId};
 use mojito_dialect::types::PayloadTyArg;
 use pliron::context::Context;
 use std::cell::RefCell;
-use std::collections::VecDeque;
+use std::collections::HashMap;
 use std::sync::Arc;
 
 /// The checked tables as the check fills them: every declaration first, then
-/// each body where its check ends.
+/// each statement of a body as its check ends.
 #[derive(Debug, Default)]
 pub struct Sealing {
-    /// Shared with the slots of a body while it is emitted.
+    /// Held here alone between two steps of a body.
     tables: Arc<CheckedTables>,
     /// The sealed statements of each root, by the root's position.
     roots: std::collections::BTreeMap<usize, Vec<CheckedStmtId>>,
-    /// Each declaration's emitted statement, by its sealed node.
-    declared: std::collections::HashMap<CheckedStmtId, CheckedStmtId>,
     /// The sealed node of each struct and trait, by module and name.
     owners: std::collections::HashMap<(Option<String>, String), CheckedStmtId>,
     unsealed: Unsealed,
@@ -104,7 +105,6 @@ impl Sealing {
                     .insert((statement.module.clone(), name.clone()), id);
             }
         }
-        self.declared.insert(id, slot);
         self.roots.insert(position, vec![id]);
     }
 
@@ -114,47 +114,9 @@ impl Sealing {
         self.roots.insert(position, ids);
     }
 
-    /// The emitted statements the statement emitted at `slot` seals as: itself,
-    /// or its desugar's.
-    pub fn root_statements(source: SealSource<'_>, slot: CheckedStmtId) -> Vec<CheckedStmtId> {
-        spliced(source.emitted, &[slot])
-    }
-
-    /// The emitted statements of the body `unit` names, its desugars spliced.
-    /// None for a body the check never entered, which [`Self::finish`] refuses.
-    pub fn body(&mut self, source: SealSource<'_>, unit: LoweringUnit<'_>) -> Vec<CheckedStmtId> {
-        let member_of = |root: CheckedStmtId| {
-            (self.declared.get(&root))
-                .and_then(|slot| source.emitted.statements.get(slot.0 as usize))
-                .and_then(|node| node.op.as_ref())
-        };
-        let body = match unit {
-            LoweringUnit::Function { root } => match member_of(root) {
-                Some(CheckedStmtOp::Def(def)) => Some(&def.body),
-                _ => None,
-            },
-            LoweringUnit::Method { root, member, .. }
-            | LoweringUnit::TraitMember { root, member, .. } => match member_of(root) {
-                Some(CheckedStmtOp::Struct(declaration)) => {
-                    declaration.methods.get(member).map(|method| &method.body)
-                }
-                Some(CheckedStmtOp::Trait(declaration)) => (declaration.methods.get(member))
-                    .and_then(|method| method.default.as_ref())
-                    .map(|default| &default.body),
-                _ => None,
-            },
-            LoweringUnit::Wrapper { index, .. } => source.emitted.wrapper_bodies.get(&index),
-            LoweringUnit::Constant { .. }
-            | LoweringUnit::Destructor { .. }
-            | LoweringUnit::FieldwiseConstructor { .. }
-            | LoweringUnit::CopyConstructor { .. }
-            | LoweringUnit::MoveConstructor { .. } => return Vec::new(),
-        };
-        let Some(body) = body else {
-            self.unsealed.miss(None);
-            return Vec::new();
-        };
-        spliced(source.emitted, body)
+    /// Hold that the check never entered a body, which [`Self::finish`] refuses.
+    pub fn miss_body(&mut self) {
+        self.unsealed.miss(None);
     }
 
     /// Place the sealed statements `ids` as the body `unit` names, in the
@@ -195,29 +157,38 @@ impl Sealing {
         self.seal(source, |seal| seal.statement(slot))
     }
 
-    /// Open the compound statement emitted at `slot`, whose parts are sealed
-    /// before its own node. `None` for any other statement.
+    /// Open the compound statement emitted at `slot`, whose node has its place
+    /// before its parts are sealed. `None` for any other statement.
     pub fn open(&mut self, source: SealSource<'_>, slot: CheckedStmtId) -> Option<OpenStmt> {
-        let node = source.emitted.statements.get(slot.0 as usize)?;
-        let (op, syntax) = (node.op.as_ref()?, node.at.syntax?);
+        let op = (source.emitted.statements.get(slot.0 as usize)?.op).as_ref()?;
         if !op.is_compound() {
             return None;
         }
-        let facts = held(node.facts.as_deref());
-        let op = self.seal(source, |seal| seal.shape_statement(node, op, facts));
+        let id = self.tables_mut().reserve_statement();
         Some(OpenStmt {
             slot,
-            node: statement_node(
-                EmittedNodes::MISSING,
-                op,
-                (node.at.span, node.at.source.clone(), syntax),
-                facts,
-            ),
+            node: self.shaped(source, slot, id)?,
             parts: SealedParts::default(),
         })
     }
 
-    /// Seal the expression emitted at `slot`, the next of the open statement
+    /// Read the own node of `open` again: the check has recorded more of it
+    /// since it was last read.
+    pub fn reshape(&mut self, source: SealSource<'_>, open: &mut OpenStmt) {
+        if let Some(node) = self.shaped(source, open.slot, open.node.id) {
+            open.node = node;
+        }
+    }
+
+    /// Put the node of `open` in its place in the tables, as far as its parts are
+    /// sealed: any other operand is a missing node.
+    pub fn publish(&mut self, open: &OpenStmt) {
+        let mut node = open.node.clone();
+        node.op = node.op.map_operands(&mut Published(&open.parts));
+        self.place(node);
+    }
+
+    /// Seal the expression emitted at `slot`, a part of the open statement
     /// `open`.
     pub fn expression(
         &mut self,
@@ -226,7 +197,7 @@ impl Sealing {
         slot: CheckedNodeId,
     ) -> CheckedNodeId {
         let id = self.seal(source, |seal| seal.expression(slot));
-        open.parts.expressions.push_back(id);
+        open.parts.expressions.insert(slot, id);
         id
     }
 
@@ -239,10 +210,8 @@ impl Sealing {
         } = open;
         self.closed.push(EmittedSlot::Statement(slot));
         node.op = node.op.map_operands(&mut parts);
-        let statements = &mut self.tables_mut().statements;
-        node.id = CheckedStmtId(statements.len() as u32);
         let id = node.id;
-        statements.push(node);
+        self.place(node);
         id
     }
 
@@ -270,6 +239,28 @@ impl Sealing {
     pub fn module_initializer(&self) -> Vec<CheckedStmtId> {
         self.tables
             .initializer_among(self.roots.values().flatten().copied())
+    }
+
+    /// The node `id` of the statement emitted at `slot`, each operand still the
+    /// emitted one.
+    fn shaped(
+        &mut self,
+        source: SealSource<'_>,
+        slot: CheckedStmtId,
+        id: CheckedStmtId,
+    ) -> Option<CheckedStmt> {
+        let node = source.emitted.statements.get(slot.0 as usize)?;
+        let (op, syntax) = (node.op.as_ref()?, node.at.syntax?);
+        let facts = held(node.facts.as_deref());
+        let op = self.seal(source, |seal| seal.shape_statement(node, op, facts));
+        let at = (node.at.span, node.at.source.clone(), syntax);
+        Some(statement_node(id, op, at, facts))
+    }
+
+    /// Put `node` in the place its id names.
+    fn place(&mut self, node: CheckedStmt) {
+        let at = node.id.0 as usize;
+        self.tables_mut().statements[at] = node;
     }
 
     fn seal<R>(&mut self, source: SealSource<'_>, seal: impl FnOnce(&mut Seal<'_>) -> R) -> R {
@@ -306,27 +297,49 @@ impl OpenStmt {
         &mut self.node
     }
 
-    /// Hold `id`, the sealed node of its suites' next statement.
-    pub fn hold(&mut self, id: CheckedStmtId) {
-        self.parts.statements.push_back(id);
+    /// Hold `id`, the sealed node of the statement emitted at `slot`, a part of
+    /// it.
+    pub fn hold(&mut self, slot: CheckedStmtId, id: CheckedStmtId) {
+        self.parts.statements.insert(slot, id);
+    }
+
+    /// Whether `part` is sealed.
+    pub fn holds(&self, part: StmtPart) -> bool {
+        match part {
+            StmtPart::Expression(slot) => self.parts.expressions.contains_key(&slot),
+            StmtPart::Statement { id, .. } => self.parts.statements.contains_key(&id),
+        }
     }
 }
 
-/// The sealed parts of an open statement, each kind in the order its operands
-/// are visited in: the [`NodeMap`] from the emitted ones.
+/// The sealed parts of an open statement, by their emitted slots: the
+/// [`NodeMap`] from the emitted ones, once each is sealed.
 #[derive(Debug, Default)]
 struct SealedParts {
-    expressions: VecDeque<CheckedNodeId>,
-    statements: VecDeque<CheckedStmtId>,
+    expressions: HashMap<CheckedNodeId, CheckedNodeId>,
+    statements: HashMap<CheckedStmtId, CheckedStmtId>,
 }
 
 impl NodeMap for SealedParts {
-    fn expression(&mut self, _slot: CheckedNodeId) -> CheckedNodeId {
-        (self.expressions.pop_front()).expect("each expression is sealed before its statement")
+    fn expression(&mut self, slot: CheckedNodeId) -> CheckedNodeId {
+        *(self.expressions.get(&slot)).expect("each expression is sealed before its statement")
     }
 
-    fn statement(&mut self, _slot: CheckedStmtId) -> CheckedStmtId {
-        (self.statements.pop_front()).expect("each suite is sealed before its statement")
+    fn statement(&mut self, slot: CheckedStmtId) -> CheckedStmtId {
+        *(self.statements.get(&slot)).expect("each suite is sealed before its statement")
+    }
+}
+
+/// The parts of an open statement sealed so far, any other missing.
+struct Published<'a>(&'a SealedParts);
+
+impl NodeMap for Published<'_> {
+    fn expression(&mut self, slot: CheckedNodeId) -> CheckedNodeId {
+        (self.0.expressions.get(&slot)).map_or(CheckedNodeId::MISSING, |id| *id)
+    }
+
+    fn statement(&mut self, slot: CheckedStmtId) -> CheckedStmtId {
+        (self.0.statements.get(&slot)).map_or(EmittedNodes::MISSING, |id| *id)
     }
 }
 
@@ -343,6 +356,14 @@ pub struct SealSource<'a> {
     pub ctx: &'a Context,
     pub emitted: &'a EmittedNodes,
     pub signatures: Signatures<'a>,
+}
+
+impl SealSource<'_> {
+    /// Whether the check desugared the statement emitted at `slot`, whose
+    /// desugar's statements stand in its stead.
+    pub fn is_desugared(&self, slot: CheckedStmtId) -> bool {
+        statement_desugar(self.emitted, slot).is_some()
+    }
 }
 
 /// The walk of one body, adding to the tables. A [`NodeMap`] from emitted
@@ -456,6 +477,7 @@ impl<'a> Seal<'a> {
         };
         self.closed.push(EmittedSlot::Statement(slot));
         let facts = held(node.facts.as_deref());
+        let reserved = op.is_compound().then(|| self.tables.reserve_statement());
         let op = match op {
             CheckedStmtOp::Def(def) => {
                 CheckedStmtOp::Def(Box::new(self.def(&node.at, syntax, def, facts, bodies)))
@@ -468,13 +490,9 @@ impl<'a> Seal<'a> {
             )),
             op => self.shape_statement(node, op, facts).map_operands(self),
         };
-        let id = CheckedStmtId(self.tables.statements.len() as u32);
-        self.tables.statements.push(statement_node(
-            id,
-            op,
-            (node.at.span, node.at.source.clone(), syntax),
-            facts,
-        ));
+        let id = reserved.unwrap_or_else(|| self.tables.reserve_statement());
+        let at = (node.at.span, node.at.source.clone(), syntax);
+        self.tables.statements[id.0 as usize] = statement_node(id, op, at, facts);
         id
     }
 
@@ -1566,7 +1584,7 @@ fn held(facts: Option<&NodeFacts>) -> &NodeFacts {
 
 #[cfg(test)]
 mod tests {
-    use super::{SealSource, Sealing};
+    use super::{SealSource, Sealing, spliced};
     use crate::ast_type::AstType;
     use crate::checked::{
         BracketBinding, BracketBound, CheckedCommand, CheckedCondition, CheckedDef,
@@ -1689,8 +1707,8 @@ mod tests {
                     sealing.expression(source, &mut open, slot);
                 }
                 StmtPart::Statement { id, .. } => {
-                    let id = stepped(sealing, source, id);
-                    open.hold(id);
+                    let sealed = stepped(sealing, source, id);
+                    open.hold(id, sealed);
                 }
             }
         }
@@ -1704,16 +1722,20 @@ mod tests {
         position: usize,
         slot: CheckedStmtId,
     ) {
-        let slots = Sealing::root_statements(source, slot);
+        let slots = spliced(source.emitted, &[slot]);
         let ids = (slots.into_iter())
             .map(|slot| stepped(sealing, source, slot))
             .collect();
         sealing.place_root(position, ids);
     }
 
-    /// Seal the body `unit` names.
-    fn seal_body(sealing: &mut Sealing, source: SealSource<'_>, unit: LoweringUnit<'_>) {
-        let slots = sealing.body(source, unit);
+    /// Seal the statements emitted at `slots` as the body `unit` names.
+    fn seal_body(
+        sealing: &mut Sealing,
+        source: SealSource<'_>,
+        unit: LoweringUnit<'_>,
+        slots: Vec<CheckedStmtId>,
+    ) {
         let ids = (slots.into_iter())
             .map(|slot| stepped(sealing, source, slot))
             .collect();
@@ -1919,7 +1941,7 @@ mod tests {
             "the `with` statements are replaced"
         );
         let Some(CheckedStmtOp::Scope(body)) =
-            sealed.statements.last().map(|statement| &statement.op)
+            (sealed.statement(sealed.roots()[0])).map(|statement| &statement.op)
         else {
             unreachable!("the root statement is the scope")
         };
@@ -2258,7 +2280,7 @@ mod tests {
             let root = sealing.root(0).expect("the function is declared");
             assert_eq!(held(sealing.tables(), root), Some(0));
             assert_eq!(sealing.take_closed(), [EmittedSlot::Statement(slot)]);
-            seal_body(sealing, source, LoweringUnit::Function { root });
+            seal_body(sealing, source, LoweringUnit::Function { root }, vec![body]);
             assert_eq!(held(sealing.tables(), root), Some(1));
             assert_eq!(sealing.take_closed(), [EmittedSlot::Statement(body)]);
         })
@@ -2312,6 +2334,7 @@ mod tests {
                     root,
                     member: 1,
                 },
+                methods[1].body.clone(),
             );
             let node = sealing.tables().statement(root).expect("it is a node");
             let CheckedStmtOp::Struct(declaration) = &node.op else {
@@ -2328,7 +2351,18 @@ mod tests {
     }
 
     #[test]
-    fn a_wrapper_whose_body_the_check_never_entered_is_unsealed() {
+    fn a_body_the_check_never_entered_is_unsealed() {
+        let ctx = &Context::new();
+        let Err(unsealed) = sealing(ctx, &EmittedNodes::default(), |sealing, _| {
+            sealing.miss_body();
+        }) else {
+            unreachable!("a missed body cannot seal")
+        };
+        assert_eq!(unsealed.count, 1);
+    }
+
+    #[test]
+    fn a_wrappers_body_is_placed_by_its_index() {
         let ctx = &Context::new();
         let wrapper = CheckedDefaultWrapper {
             module: None,
@@ -2344,28 +2378,63 @@ mod tests {
             signature: crate::checked::CheckedSignature::default(),
         };
         let mut emitted = Emitted::default();
-        let statement = Syntax::default().stmt(StmtKind::Pass);
-        let slot = emitted.stmt(&statement, CheckedStmtOp::Pass);
-        let sealed = |emitted: &EmittedNodes| {
-            sealing(ctx, emitted, |sealing, source| {
-                seal_body(
-                    sealing,
-                    source,
-                    LoweringUnit::Wrapper {
-                        root: CheckedStmtId(0),
-                        wrapper: &wrapper,
-                        index: 0,
-                    },
-                );
-            })
+        let slot = emitted.stmt(&Syntax::default().stmt(StmtKind::Pass), CheckedStmtOp::Pass);
+        let unit = LoweringUnit::Wrapper {
+            root: CheckedStmtId(0),
+            wrapper: &wrapper,
+            index: 0,
         };
-        let Err(unsealed) = sealed(&emitted.0) else {
-            unreachable!("a wrapper with no body cannot seal")
+        let tables = sealing(ctx, &emitted.0, |sealing, source| {
+            seal_body(sealing, source, unit, vec![slot]);
+        })
+        .expect("every node was emitted");
+        assert_eq!(tables.wrapper_roots(0), &[CheckedStmtId(0)]);
+    }
+
+    /// An open statement's node holds the parts sealed so far, in the place it
+    /// keeps once it is closed, and no other part.
+    #[test]
+    fn a_published_statement_holds_the_parts_sealed_so_far() {
+        let ctx = &Context::new();
+        let (mut syntax, mut emitted) = (Syntax::default(), Emitted::default());
+        let cond = emitted.expr(
+            &syntax.expr(ExprKind::Bool(true)),
+            CheckedOp::Bool(true),
+            Vec::new(),
+        );
+        let [first, second, last] =
+            [(); 3].map(|()| emitted.stmt(&syntax.stmt(StmtKind::Pass), CheckedStmtOp::Pass));
+        let op = CheckedStmtOp::While {
+            cond: CheckedCondition::Expr(cond),
+            body: vec![first, second],
+            orelse: Some(vec![last]),
         };
-        assert_eq!(unsealed.count, 1);
-        emitted.0.wrapper_bodies.insert(0, vec![slot]);
-        let tables = sealed(&emitted.0).expect("the body was entered");
-        assert_eq!(tables.wrapper_roots(0), &[crate::checked::CheckedStmtId(0)]);
+        let slot = emitted.stmt(&syntax.stmt(StmtKind::Pass), op);
+        let parts = |sealing: &Sealing, id| {
+            let node = sealing.tables().statement(id).expect("it has its place");
+            (node.op.parts().into_iter())
+                .map(StmtPart::is_emitted)
+                .collect::<Vec<_>>()
+        };
+        sealing(ctx, &emitted.0, |sealing, source| {
+            let mut open = sealing.open(source, slot).expect("a compound statement");
+            let id = open.node().id;
+            sealing.publish(&open);
+            assert_eq!(parts(sealing, id), [false; 4]);
+            sealing.expression(source, &mut open, cond);
+            let held = sealing.statement(source, first);
+            open.hold(first, held);
+            sealing.reshape(source, &mut open);
+            sealing.publish(&open);
+            assert_eq!(parts(sealing, id), [true, true, false, false]);
+            for slot in [second, last] {
+                let held = sealing.statement(source, slot);
+                open.hold(slot, held);
+            }
+            assert_eq!(sealing.close(open), id);
+            assert_eq!(parts(sealing, id), [true; 4]);
+        })
+        .expect("every node was emitted");
     }
 
     #[test]
@@ -2560,7 +2629,7 @@ mod tests {
             anchor: Some(sealed_anchor),
             cases,
             ..
-        }) = sealed.statements.last().map(|statement| &statement.op)
+        }) = (sealed.statement(sealed.roots()[0])).map(|statement| &statement.op)
         else {
             unreachable!("the root seals as a match with its plan's anchor")
         };

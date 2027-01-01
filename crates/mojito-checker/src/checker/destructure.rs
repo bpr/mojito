@@ -69,7 +69,9 @@ impl Checker<'_> {
         let items = match &target.kind {
             DestructureTargetKind::Tuple(items) => items,
             DestructureTargetKind::Sequence(items) => {
-                return self.check_sequence_destructure(stmt, items, value, ret, in_loop);
+                return self.in_suite(|this| {
+                    this.check_sequence_destructure(stmt, items, value, ret, in_loop)
+                });
             }
             DestructureTargetKind::Discard
             | DestructureTargetKind::Declare { .. }
@@ -208,6 +210,19 @@ impl Checker<'_> {
             .transpose()?
             .into_iter()
             .collect();
+        self.record_loop_target(target, binder, statements);
+        Ok(())
+    }
+
+    /// Record that the loop whose target is `target` binds each element to
+    /// `binder`, and the `statements` checked so far that store it into the
+    /// target.
+    pub(super) fn record_loop_target(
+        &self,
+        target: &DestructureTarget,
+        binder: &str,
+        statements: Vec<Stmt>,
+    ) {
         self.statement_desugars.borrow_mut().insert(
             target.source_span(),
             StatementDesugar {
@@ -215,7 +230,6 @@ impl Checker<'_> {
                 binder: Some(binder.to_string()),
             },
         );
-        Ok(())
     }
 
     /// Check `[t0, t1, ...] = value`, the statement `stmt`, as upstream's

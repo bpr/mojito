@@ -75,7 +75,7 @@
 //! alternatives' conditions, and a name every alternative binds is the
 //! value of the first alternative that matches (upstream's `POC::Cond`).
 
-use self::emission::{CaseState, OpenMatch};
+use self::emission::{CaseState, OpenMatch, unemitted_command};
 use super::comptime_validation::ComptimeTest;
 use super::coverage::{CoverCase, CoverCommand};
 use super::desugar::Synth;
@@ -90,6 +90,7 @@ use mojito_checked::checked::{
     CasePlan, CheckedCommand, CheckedNodeId, CheckedPathRead, CheckedStmtId, MatchEmission,
     MatchPlan, Warning,
 };
+use mojito_checked::steps::Suite;
 use mojito_dialect::kgen::param::list;
 use mojito_dialect::kgen::param::type_value::resolve;
 
@@ -185,7 +186,7 @@ impl Checker<'_> {
             }
         };
         let after = self.uninitialized.borrow().clone();
-        self.check_scoped_block(orelse, ret, in_loop)?;
+        self.check_scoped_block(Suite::Else, orelse, ret, in_loop)?;
         *self.uninitialized.borrow_mut() = after;
         bound.map_or(Ok(()), |bound| self.merge_scope(bound))
     }
@@ -408,7 +409,9 @@ impl Checker<'_> {
         let emission = self.plan_match_emission(subject.ty, &covers, verdict.concluding)?;
         let plan = MatchPlan {
             anchor: Some(self.emitted_statement(anchor)?),
-            cases: vec![Vec::new(); cases.len()],
+            cases: (lists.iter())
+                .map(|commands| vec![unemitted_command(); commands.len()])
+                .collect(),
             reads: vec![Vec::new(); cases.len()],
             emission: emission.clone(),
             conditions: Vec::new(),
@@ -585,7 +588,9 @@ impl Checker<'_> {
             let bindings = &arms[index].bindings;
             let checked = self
                 .bind_comptime_case(stmt, index, bindings, subject.synth)
-                .and_then(|()| self.check_suite(&cases[index].body, ret, in_loop));
+                .and_then(|()| {
+                    self.check_suite(Suite::Case(index), &cases[index].body, ret, in_loop)
+                });
             self.pop_assumptions();
             self.pop_scope();
             checked?;

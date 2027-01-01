@@ -23,7 +23,8 @@ use super::{
     LangItem, MatchCase, MatchEmission, MatchSubject, OwnerId, PatternCommand, PatternCommandKind,
     Reading, Step, Stmt, StmtKind, Synth, TypeError, conjoin, spell,
 };
-use mojito_checked::checked::{CaseCluster, CommandRef, EmittedArm, ResidualCase};
+use mojito_checked::checked::{CaseCluster, CheckedNodeId, CommandRef, EmittedArm, ResidualCase};
+use mojito_checked::steps::Suite;
 use std::collections::{HashMap, HashSet};
 
 /// A runtime `match` whose cases are being emitted: each case's command list
@@ -86,6 +87,14 @@ impl CaseState {
             values: self.values.clone(),
             ..Self::new(commands)
         }
+    }
+}
+
+/// A command of a case whose turn has not come.
+pub(super) const fn unemitted_command() -> CheckedCommand {
+    CheckedCommand::Equal {
+        test: CheckedNodeId::MISSING,
+        reads: Vec::new(),
     }
 }
 
@@ -210,7 +219,7 @@ impl Checker<'_> {
             self.register_named_bindings(guard)?;
             self.expect_bool(guard, "case guard")?;
         }
-        self.check_suite(&case.body, open.ret, open.in_loop)
+        self.check_suite(Suite::Case(index), &case.body, open.ret, open.in_loop)
     }
 
     /// The cases of `cluster`, which share a leading test, upstream's
@@ -224,16 +233,32 @@ impl Checker<'_> {
     ) -> Result<(), TypeError> {
         let CommandRef { case, command } = cluster.tested;
         (*self.uninitialized.borrow_mut()).clone_from(&open.before);
-        let value = self.testable_value(&open.lists[case][command], &mut open.states[case])?;
+        let tested = &open.lists[case][command];
+        let value = self.testable_value(tested, &mut open.states[case])?;
+        let read = value.untested(&tested.kind);
         open.states[case].testable = Some((command, value));
+        self.plan_command(open, cluster.tested, read);
         for group in &cluster.groups {
             let CommandRef { case, command } = group.test;
             (*self.uninitialized.borrow_mut()).clone_from(&open.before);
             self.emit_test(&open.lists[case][command], command, &mut open.states[case])?;
+            if let Some(tested) = open.states[case].program[command].clone() {
+                self.plan_command(open, group.test, tested);
+            }
             self.emit_match_cases(open, &group.residuals)?;
         }
         (cluster.complement.iter())
             .try_for_each(|complement| self.emit_match_cases(open, complement))
+    }
+
+    /// Record in the plan of `open` the command `at` as it is emitted so far,
+    /// and the path reads its case has made: a cluster's first case is built from
+    /// the commands of the others.
+    fn plan_command(&self, open: &OpenMatch, at: CommandRef, emitted: CheckedCommand) {
+        if let Some(plan) = &mut self.record_at(open.stmt.source_span()).match_plan {
+            plan.cases[at.case][at.command] = emitted;
+            plan.reads[at.case].clone_from(&open.states[at.case].reads);
+        }
     }
 
     /// The tests of `commands` in the order `order`, upstream's
@@ -304,25 +329,21 @@ impl Checker<'_> {
         index: usize,
         state: &mut CaseState,
     ) -> Result<(), TypeError> {
-        let Testable { value, tag, reads } = match state.testable.take() {
+        let testable = match state.testable.take() {
             Some((read, testable)) if read == index => testable,
             _ => self.testable_value(command, state)?,
         };
-        let test = self.test_for_value(command, value)?;
+        let mut tested = testable.untested(&command.kind);
+        let test = self.test_for_value(command, testable.value)?;
         self.expect_bool(&test, "case pattern")?;
-        let test = self.emitted_expression(&test)?;
-        state.program[index] = Some(match (&command.kind, tag) {
-            (PatternCommandKind::EnumTag { case }, Some(tag)) => CheckedCommand::EnumTag {
-                tag,
-                test,
-                case: *case,
-                reads,
-            },
-            (PatternCommandKind::ListLength { .. }, _) => {
-                CheckedCommand::ListLength { test, reads }
-            }
-            _ => CheckedCommand::Equal { test, reads },
-        });
+        let emitted = self.emitted_expression(&test)?;
+        if let CheckedCommand::Equal { test, .. }
+        | CheckedCommand::ListLength { test, .. }
+        | CheckedCommand::EnumTag { test, .. } = &mut tested
+        {
+            *test = emitted;
+        }
+        state.program[index] = Some(tested);
         Ok(())
     }
 
@@ -820,6 +841,25 @@ struct Testable {
     value: Expr,
     tag: Option<CheckedStmtId>,
     reads: Vec<u32>,
+}
+
+impl Testable {
+    /// The command `kind` once its value is read, whose test is still to come.
+    fn untested(&self, kind: &PatternCommandKind) -> CheckedCommand {
+        let (test, reads) = (CheckedNodeId::MISSING, self.reads.clone());
+        match (kind, self.tag) {
+            (PatternCommandKind::EnumTag { case }, Some(tag)) => CheckedCommand::EnumTag {
+                tag,
+                test,
+                case: *case,
+                reads,
+            },
+            (PatternCommandKind::ListLength { .. }, _) => {
+                CheckedCommand::ListLength { test, reads }
+            }
+            _ => CheckedCommand::Equal { test, reads },
+        }
+    }
 }
 
 /// One path read a case made: the hidden name holding it, its type,

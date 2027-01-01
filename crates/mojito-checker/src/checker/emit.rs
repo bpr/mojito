@@ -145,19 +145,6 @@ impl Emitter {
         }
     }
 
-    /// Emit the body statements of default wrapper `wrapper`, the wrapper's
-    /// position among the check's, and hold their nodes as its body.
-    pub(super) fn enter_wrapper_body(&mut self, wrapper: usize, body: &[Stmt]) {
-        let slots = body
-            .iter()
-            .map(|statement| {
-                self.enter_statement(statement)
-                    .unwrap_or(EmittedNodes::MISSING)
-            })
-            .collect();
-        self.nodes.wrapper_bodies.insert(wrapper, slots);
-    }
-
     /// Hold `statement`'s nodes as final, in a debug build: its check, which
     /// entered it at the node counts `start`, has ended. They are those of its
     /// syntax and every one allocated since. A struct's or a trait's members

@@ -4948,6 +4948,80 @@ fn an_export_is_a_root_of_the_elaboration() {
 #[test]
 fn a_body_is_emitted_before_the_next_is_checked() {
     let source = "def first():\n    var x = 1\n    first()\n\ndef second():\n    missing()\n";
+    let placed = placed_by_a_failing_check(source);
+    let second = source.find("def second").expect("the second body");
+    assert!(!placed.is_empty() && placed.iter().all(|start| *start < second));
+}
+
+/// A statement the check refuses is checked after the ops of the one before it
+/// are built, as upstream's parser emits each statement as it reads it: the
+/// emitter asked for the place of each call before the refused one, in each kind
+/// of suite, and of nothing past it.
+#[test]
+fn a_statement_is_emitted_before_the_next_is_checked() {
+    let declared = "\
+struct Managed:
+    def __init__(out self):
+        pass
+
+    def __enter__(self) -> Int:
+        return 1
+
+    def __exit__(self):
+        pass
+
+struct Count:
+    var left: Int
+
+    def __init__(out self):
+        self.left = 2
+
+    def __iter__(var self) -> Self:
+        return self^
+
+    def __next__(mut self) raises -> Int:
+        return 1
+
+def site():
+    pass
+
+def refused(n: Int):
+";
+    let bodies = [
+        "    site()\n    missing()\n",
+        "    if n == 1:\n        site()\n    site()\n    missing()\n",
+        "    if n == 1:\n        site()\n        missing()\n    site()\n",
+        "    if n == 1:\n        site()\n    elif n == 2:\n        missing()\n",
+        "    while n == 1:\n        site()\n        missing()\n    else:\n        site()\n",
+        "    for i in Count():\n        site()\n        missing()\n    site()\n",
+        "    for i in Count():\n        site()\n    missing()\n",
+        "    comptime if True:\n        site()\n        missing()\n    site()\n",
+        "    with Managed() as m:\n        site()\n        missing()\n    site()\n",
+        "    with Managed() as m:\n        site()\n    missing()\n",
+        "    match n:\n        case 1:\n            site()\n        case 2:\n            site()\n        case 3:\n            missing()\n        case _:\n            site()\n",
+        "    match n:\n        case 1:\n            site()\n        case 2:\n            site()\n        case _:\n            site()\n    missing()\n",
+        "    try:\n        site()\n    finally:\n        site()\n        missing()\n",
+    ];
+    for body in bodies {
+        let source = format!("{declared}{body}");
+        let placed = placed_by_a_failing_check(&source);
+        let refused = source.find("missing").expect("the refused statement");
+        let sites = (source.match_indices("site()"))
+            .map(|(at, _)| at)
+            .filter(|at| *at > declared.len() && *at < refused);
+        for site in sites {
+            assert!(placed.contains(&site), "{body}: {site} is not emitted");
+        }
+        assert!(
+            placed.iter().all(|start| *start < refused),
+            "{body}: a later statement is emitted"
+        );
+    }
+}
+
+/// Where the emitter asked for the places of sites in `source`, which imports
+/// nothing and which the check refuses.
+fn placed_by_a_failing_check(source: &str) -> Vec<usize> {
     let program = mojito::parse(source).expect("parse the program");
     let placed = std::cell::RefCell::new(Vec::new());
     let locate = |span: &mojito::SourceSpan| {
@@ -4960,10 +5034,9 @@ fn a_body_is_emitted_before_the_next_is_checked() {
     };
     let mut ctx = mojito::dialect::registered_context();
     let checked = check_and_emit(&mut ctx, &program, None, &mut CheckContext::new(), into);
-    assert!(checked.is_err(), "the second body does not check");
-    let second = source.find("def second").expect("the second body");
-    let placed = placed.borrow();
-    assert!(!placed.is_empty() && placed.iter().all(|start| *start < second));
+    let error = checked.err().expect("the program does not check");
+    assert!(error.to_string().contains("missing"), "{source}: {error}");
+    placed.into_inner()
 }
 
 /// The type of `function`'s argument `index`.

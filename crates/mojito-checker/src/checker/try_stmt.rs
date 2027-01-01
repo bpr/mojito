@@ -20,6 +20,7 @@ use super::with_stmt::is_hidden_binding;
 use super::{AstType, Checker, RaiseSite, SourceSpan, Stmt, TypeError};
 use mojito_ast::ast::{ExceptClause, ExceptHead, Expr, ExprKind};
 use mojito_checked::checked::{CheckedForward, CheckedRaise, HandlerFacts, TryHandling, Warning};
+use mojito_checked::steps::Suite;
 use mojito_dialect::lit::origin::OwnerId;
 
 impl Checker<'_> {
@@ -42,7 +43,7 @@ impl Checker<'_> {
         if collects {
             self.open_try_raise_sites();
         }
-        let body_result = self.check_scoped_block(body, ret, in_loop);
+        let body_result = self.check_scoped_block(Suite::Body, body, ret, in_loop);
         let sites = if collects {
             self.take_try_raise_sites()
         } else {
@@ -55,10 +56,10 @@ impl Checker<'_> {
             self.check_except_clauses(stmt, handlers, sites, ret, in_loop)?;
         }
         if let Some(body) = orelse {
-            self.check_scoped_block(body, ret, in_loop)?;
+            self.check_scoped_block(Suite::Else, body, ret, in_loop)?;
         }
         if let Some(body) = finalbody {
-            self.check_scoped_block(body, ret, in_loop)?;
+            self.check_scoped_block(Suite::Finally, body, ret, in_loop)?;
         }
         Ok(())
     }
@@ -81,7 +82,7 @@ impl Checker<'_> {
             facts.try_handling = Some(TryHandling::default());
             facts.statement_warnings = None;
         }
-        for clause in handlers {
+        for (index, clause) in handlers.iter().enumerate() {
             let filter = self.except_filter(&clause.head)?;
             let (matched, error_ty) = if let Some(ty) = &filter {
                 let (matched, rest) = self.route_typed_handler(pending, *ty)?;
@@ -139,7 +140,7 @@ impl Checker<'_> {
                             error_ty,
                             raises,
                         });
-                    self.check_suite(&clause.body, ret, in_loop)
+                    self.check_suite(Suite::Handler(index), &clause.body, ret, in_loop)
                 });
             self.pop_scope();
             result?;

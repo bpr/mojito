@@ -264,6 +264,7 @@ mod method_table;
 mod struct_types;
 use method_table::MethodTable;
 mod node_facts;
+mod open_body;
 pub use interface::{DeclarationInterfaces, InstalledInterfaces, InterfaceExport};
 mod overload_support;
 mod probe;
@@ -708,9 +709,10 @@ pub struct Checker<'c> {
     /// ([`Self::comptime_position`]). A compile-time collection is read
     /// freely there and crosses nowhere else.
     comptime_positions: std::rc::Rc<std::cell::Cell<usize>>,
-    /// Whether the body being checked is a lambda's, whose statements end
-    /// with the one that holds it.
-    in_lambda: bool,
+    /// Whether the statements being checked are an expression's, a lambda's body
+    /// or the target of a comprehension's clause: they end with the one that
+    /// holds it.
+    in_expression: bool,
     enclosing_type_params: Vec<mojito_ast::ast::TypeParam>,
     /// `enclosing_type_params` classified, list by list: a name in scope
     /// resolves to the parameter declared here.
@@ -876,6 +878,9 @@ pub struct Checker<'c> {
     /// into the checked tree where its body is sealed.
     statement_desugars: RefCell<FactMap<SourceSpan, desugar::StatementDesugar>>,
     sealed: handoff::SealedBodies,
+    /// The body under check, unless a nested one's: none between two of the
+    /// module's declarations.
+    open_body: Option<Box<open_body::OpenBody>>,
     /// Each body emitted as it is sealed, when the check emits.
     emission: emission::Emission<'c>,
     /// Conditional expressions and tuple displays emitted under a
@@ -1038,7 +1043,7 @@ impl<'c> Checker<'c> {
             collector_names: declaration_table::DeclarationTable::default(),
             compile_time_bindings: vec![HashSet::new()],
             comptime_positions: std::rc::Rc::default(),
-            in_lambda: false,
+            in_expression: false,
             enclosing_type_params: Vec::new(),
             enclosing_params: empty_params,
             classifying_params,
@@ -1076,6 +1081,7 @@ impl<'c> Checker<'c> {
             declaration_effects: RefCell::new(FactMap::default()),
             statement_desugars: RefCell::new(FactMap::default()),
             sealed: handoff::SealedBodies::default(),
+            open_body: None,
             emission: emission::Emission::None,
             storage_contexts: RefCell::new(FactMap::default()),
             discarded_transfers: RefCell::new(Vec::new()),

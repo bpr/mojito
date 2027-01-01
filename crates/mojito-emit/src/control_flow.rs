@@ -31,6 +31,7 @@ use mojito_checked::checked::{
     CaseSubject, CheckedCondition, CheckedNodeId, CheckedStmt, CheckedStmtOp, IterationMode,
     IterationProtocol,
 };
+use mojito_checked::steps::Suite;
 use mojito_common::owner::OwnerId;
 use mojito_common::slot::VarId;
 use mojito_dialect::hlcf::ops::{
@@ -43,7 +44,6 @@ use mojito_dialect::place::LoopLabel;
 use crate::emitter::{EmitError, Emitter, LeftBlock, region_block};
 use crate::expr_tree::ExprTree;
 use crate::stmts::{Located, terminator_op};
-use crate::suites::Suite;
 use crate::try_stmt::LeftPart;
 
 /// The loop a `break` or a `continue` leaves: the `hlcf.loop` labeled so, or

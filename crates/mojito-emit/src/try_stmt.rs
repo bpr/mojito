@@ -23,6 +23,7 @@ use std::collections::{HashMap, HashSet};
 use mojito_checked::checked::{
     CheckedExcept, CheckedForward, CheckedRaise, CheckedStmt, CheckedStmtOp,
 };
+use mojito_checked::steps::Suite;
 use mojito_common::slot::VarId;
 use mojito_common::token::{DUMMY_SPAN, SourceSpan};
 use mojito_dialect::hlcf::ops::UnreachableOp;
@@ -37,7 +38,6 @@ use mojito_dialect::place::{PlaceLoan, TryLabel};
 
 use crate::emitter::{EmitError, Emitter, LeftBlock, region_block};
 use crate::stmts::terminator_op;
-use crate::suites::Suite;
 
 /// What the raises of a `try`'s body leave through, upstream's `RaiseContext`:
 /// an error slot for each type raised, and each raise, until a handler takes

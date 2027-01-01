@@ -6,6 +6,7 @@
 #[allow(clippy::wildcard_imports, reason = "page of one split module")]
 use super::*;
 use mojito_ast::lang_items::LangItem;
+use mojito_checked::steps::Suite;
 use mojito_dialect::kgen::param::PayloadBinder;
 use mojito_dialect::kgen::param::attrs::ParamDeclRefAttr;
 use mojito_dialect::kgen::types::StructType as LiteralStructType;
@@ -84,7 +85,9 @@ impl Checker<'_> {
         let index = Parameter::of_value(&reference, iterator_ty.0);
         let result = self.declare_immutable(var, element_ty).and_then(|()| {
             self.record_statement_binding(stmt, var);
-            self.in_comptime_loop(index, |checker| checker.check_suite(body, ret, true))
+            self.in_comptime_loop(index, |checker| {
+                checker.check_suite(Suite::Body, body, ret, true)
+            })
         });
         self.edit_innermost_value_scope(|scope| {
             scope.remove(&key);

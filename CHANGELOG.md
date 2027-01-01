@@ -14,6 +14,13 @@ to evolve under the `0.x` compatibility rules.
   (R3287). No behavior changes yet. The three slices R751 asked for are R3593
   to R3595.
 
+- A statement is emitted where its check ends (R3884), where a whole body was checked
+  first. A compound statement opens its op, its suites are checked into it, and it
+  closes, as in upstream's parser. No program's output changes.
+  - A comprehension whose clause destructures its element, in a destructuring
+    declaration (`var [a, b] = [x + y for (x, y) in pairs]`), no longer stops a debug
+    build.
+
 - The emitter builds a body in steps (R3883), where it walked a whole body over borrowed
   tables. A compound statement opens its op, enters each suite, and closes, as in
   upstream's parser, and between two steps the emitter holds nothing of the checked

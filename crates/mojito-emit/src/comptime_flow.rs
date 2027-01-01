@@ -17,6 +17,7 @@ use pliron::operation::Operation;
 use mojito_checked::ast_type::TableParam;
 use mojito_checked::checked::{CheckedMatchCase, CheckedStmt, CheckedStmtOp, CheckedTables};
 use mojito_checked::closure_uses::LoopIndex;
+use mojito_checked::steps::Suite;
 use mojito_dialect::hlcf::ops::{
     ComptimeForBreakOp, ComptimeForContinueOp, ComptimeForOp, ComptimeForSequence, ComptimeIfOp,
     ComptimeYieldOp, UnreachableOp,
@@ -31,7 +32,6 @@ use crate::binders::EnclosingBinders;
 use crate::control_flow::LoopTarget;
 use crate::emitter::{EmitError, Emitter, LeftBlock};
 use crate::stmts::Located;
-use crate::suites::Suite;
 
 /// An open `hlcf.comptime.if`.
 pub struct ComptimeArms {

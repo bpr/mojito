@@ -49,18 +49,14 @@
 
 mod module_ops;
 
-use std::collections::{BTreeMap, HashMap, HashSet};
+use std::collections::BTreeMap;
 use std::path::Path;
+use std::sync::Mutex;
 use std::sync::atomic::{AtomicUsize, Ordering};
-use std::sync::{Arc, Mutex};
 
 use mojito::Compiler;
-use mojito::checked::{
-    CheckedNodeId, CheckedProgram, CheckedStmt, CheckedStmtId, CheckedStmtOp, EmittedArm,
-    MatchEmission, NodeMap,
-};
+use mojito::checked::CheckedProgram;
 use mojito::checked_package::Package;
-use mojito::checked_steps::StmtPart;
 use mojito::checked_unit::LoweringUnit;
 use mojito::compiler::{CompiledProgram, ImportedSource, ModuleStage};
 use mojito::declaration::FunctionDeclaration;
@@ -90,7 +86,7 @@ use mojito::dialect::transforms::pre_elaboration::check_lit_pipeline;
 use mojito::dialect::transforms::verify_parameters::verify_parameters;
 use mojito::emission::emit_declared_program;
 use mojito::emit::{
-    BodyStep, EmitInput, OpenUnit, ProgramEmitter, Signatures, Suite, declare_signatures, emit_unit,
+    EmitInput, OpenUnit, ProgramEmitter, Signatures, declare_signatures, emit_unit,
 };
 
 /// Probe programs: statements, branches, loops, and returns over `Bool`
@@ -2180,47 +2176,21 @@ fn a_body_suspended_after_each_step_emits_the_same_text() {
     same_lines(&in_turn, &whole);
 }
 
-/// A step reads the parts of its statement taken before it, and no later one: a
-/// statement opens before any is checked, and a suite is entered before its
-/// statements are. The conditions of a `comptime if` are all read as it opens,
-/// as upstream reads them. A `match` still reads the commands of a cluster's
-/// cases ahead (R3884).
+/// The check builds a statement from nodes that lack what it has not checked yet:
+/// the module comes out as the one the finished nodes give. So a step reads the
+/// parts of its statement taken before it, and no later one.
 #[test]
-fn a_step_reads_only_the_parts_taken() {
-    let (mut ctx, checked) = checked_suites();
-    let mut steps = Vec::new();
-    let whole = emitted_by_steps(&mut ctx, &checked, |ctx, emitter, units| {
-        for unit in units {
-            while let Some(step) = unit.next_step() {
-                steps.push(step);
-                emitter.advance(ctx, checked.body(), unit);
-            }
-        }
-    });
-    let suites = suites_by_statement(&steps);
-    let mut hidden = 0;
-    let partial = emitted_by_steps(&mut ctx, &checked, |ctx, emitter, units| {
-        for unit in units {
-            while let Some(step) = unit.next_step() {
-                let taken = match step {
-                    BodyStep::Open(id) => Some((id, 0)),
-                    BodyStep::Enter(id, suite) => {
-                        let at = suites[&id].iter().position(|(found, _)| *found == suite);
-                        Some((id, at.expect("the suite is a step") + 1))
-                    }
-                    _ => None,
-                };
-                let mut tables = Arc::clone(checked.tables());
-                if let Some((id, taken)) = taken {
-                    let node = &mut Arc::make_mut(&mut tables).statements[id.0 as usize];
-                    hidden += hide_later_parts(node, &suites[&id], taken);
-                }
-                emitter.advance(ctx, checked.body().over(&tables), unit);
-            }
-        }
-    });
-    assert!(hidden > 100, "{hidden} parts were hidden");
-    same_lines(&partial, &whole);
+fn a_program_emitted_as_it_is_checked_is_what_its_finished_nodes_emit() {
+    let mut imported = Compiler::default()
+        .import_unlinked(SUITES)
+        .expect("the probe is emitted");
+    let as_checked = canonical_text(&imported.ctx, imported.module).expect("the module prints");
+    let (ctx, checked) = (&mut imported.ctx, &imported.checked);
+    let signatures = declared_signatures(ctx, checked);
+    let finished = emit_declared_program(ctx, checked, signatures, &|_| None)
+        .unwrap_or_else(|errors| panic!("{errors:?}"));
+    let finished = canonical_text(ctx, finished.module).expect("the module prints");
+    same_lines(&as_checked, &finished);
 }
 
 #[test]
@@ -9231,10 +9201,6 @@ fn library_bodies_emit() {
     assert!(wrong.is_empty(), "{}", wrong.join("\n"));
 }
 
-/// The suites of a statement and the statements of each, in the order they are
-/// entered.
-type Suites = Vec<(Suite, Vec<CheckedStmtId>)>;
-
 /// [`SUITES`], checked. Its compiler-made names count what the process has
 /// synthesized, so only emissions of one check compare.
 fn checked_suites() -> (Context, CheckedProgram) {
@@ -9285,114 +9251,6 @@ fn same_lines(found: &str, expected: &str) {
         assert_eq!(found, expected, "line {at}");
     }
     assert_eq!(found.lines().count(), expected.lines().count());
-}
-
-/// Each compound statement `steps` open, and its suites.
-fn suites_by_statement(steps: &[BodyStep]) -> HashMap<CheckedStmtId, Suites> {
-    let mut found = HashMap::new();
-    let mut open: Vec<(CheckedStmtId, Suites)> = Vec::new();
-    for step in steps {
-        if let (BodyStep::Statement(id) | BodyStep::Open(id), Some((_, suites))) =
-            (step, open.last_mut())
-        {
-            suites.last_mut().expect("a suite is entered").1.push(*id);
-        }
-        match step {
-            BodyStep::Open(id) => open.push((*id, Vec::new())),
-            BodyStep::Enter(_, suite) => {
-                let (_, suites) = open.last_mut().expect("its statement is open");
-                suites.push((*suite, Vec::new()));
-            }
-            BodyStep::Close(_) => found.extend(open.pop()),
-            BodyStep::Statement(_) | BodyStep::End => {}
-        }
-    }
-    found
-}
-
-/// Make each part of `node` unreadable that comes after the first `taken` of its
-/// `suites` are entered, the statements of the last among them, and count them.
-fn hide_later_parts(node: &mut CheckedStmt, suites: &Suites, taken: usize) -> usize {
-    struct Hidden<I>(I);
-    impl<I: Iterator<Item = bool>> NodeMap for Hidden<I> {
-        fn expression(&mut self, id: CheckedNodeId) -> CheckedNodeId {
-            let read = self.0.next() == Some(true);
-            if read { id } else { CheckedNodeId(u32::MAX) }
-        }
-        fn statement(&mut self, id: CheckedStmtId) -> CheckedStmtId {
-            let read = self.0.next() == Some(true);
-            if read { id } else { CheckedStmtId(u32::MAX) }
-        }
-    }
-    let comptime = matches!(
-        node.op,
-        CheckedStmtOp::ComptimeIf { .. }
-            | CheckedStmtOp::ComptimeFor { .. }
-            | CheckedStmtOp::ComptimeMatch { .. }
-    );
-    let anchor = match &node.op {
-        CheckedStmtOp::Match { anchor, .. } | CheckedStmtOp::ComptimeMatch { anchor, .. } => {
-            *anchor
-        }
-        _ => None,
-    };
-    let mut clustered = HashSet::new();
-    if let CheckedStmtOp::Match { emission, .. } = &node.op {
-        clustered_cases(emission, &mut clustered);
-    }
-    let is_clustered =
-        |suite: &Suite| matches!(suite, Suite::Case(case) if clustered.contains(case));
-    // A part before a suite's statements is what governs the suite.
-    let mut governed = suites.len();
-    let mut read: Vec<bool> = (node.op.parts().iter().rev())
-        .map(|part| {
-            if let StmtPart::Statement { id, .. } = part
-                && let Some(at) = suites.iter().position(|(_, body)| body.contains(id))
-            {
-                governed = at;
-                return at + 1 < taken;
-            }
-            let exempt = match part {
-                StmtPart::Expression(_) => comptime,
-                StmtPart::Statement { id, .. } => anchor == Some(*id),
-            };
-            exempt
-                || governed < taken
-                || (suites.get(governed)).is_some_and(|(suite, _)| is_clustered(suite))
-        })
-        .collect();
-    read.reverse();
-    let hidden = read.iter().filter(|read| !**read).count();
-    node.op = node.op.map_operands(&mut Hidden(read.into_iter()));
-    if let CheckedStmtOp::Match { cases, .. } | CheckedStmtOp::ComptimeMatch { cases, .. } =
-        &mut node.op
-    {
-        for (suite, _) in &suites[taken..] {
-            if let Suite::Case(case) = suite
-                && !is_clustered(suite)
-            {
-                cases[*case].commands.clear();
-                cases[*case].reads.clear();
-            }
-        }
-    }
-    hidden
-}
-
-/// The cases whose tests stand for a cluster's or a group's of `emission`.
-fn clustered_cases(emission: &MatchEmission, cases: &mut HashSet<usize>) {
-    for arm in &emission.arms {
-        if let EmittedArm::Cluster(cluster) = arm {
-            cases.insert(cluster.tested.case);
-            for group in &cluster.groups {
-                cases.insert(group.test.case);
-                clustered_cases(&group.residuals, cases);
-            }
-            if let Some(complement) = &cluster.complement {
-                clustered_cases(complement, cases);
-            }
-        }
-    }
 }
 
 /// Emit every function of the package unit placing the function at `row`,

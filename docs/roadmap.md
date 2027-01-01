@@ -1499,13 +1499,13 @@ value is an attribute of the class upstream has for its kind since R3795
 Track: `waist-w9a`.
 
 Stage W9 of `docs/pliron-backend-pivot-plan.md`, its first part. Upstream's
-parser emits a statement's ops as it checks it. Mojito checks a whole body,
-and emits it where the body's check ends (`checker/emission.rs`).
+parser emits a statement's ops as it checks it, and so does Mojito since R3884
+(2027-01-01), the last entry of this part (`checker/open_body.rs`).
 
-- The unit handed to the emitter shrinks: a body (since R3868), then a
-  statement, then an expression.
-- Every kind of statement is emitted from its checked nodes, at the body's end.
-  R3884 (W9.7h) moves them all to where their check ends.
+- The unit handed to the emitter shrinks: a body (since R3868), a statement
+  (since R3884), then an expression.
+- A simple statement is emitted where its check ends. A compound one is opened at
+  its first suite, entered a suite at a time, and closed.
 - A statement is final when its check ends since R3869 (2026-12-31).
 - A case's commands are planned before its body since R3880 (2027-01-01), and the
   cases of a `match` are checked in the order they are emitted.
@@ -1527,45 +1527,12 @@ and emits it where the body's check ends (`checker/emission.rs`).
 - A body finds each closure and lifted function at the statement that holds it
   since R3881 (2027-01-01).
 - A statement is sealed, its closures lifted, and the functions it nests declared
-  before the next one since R3882 (2027-01-01), still where the body's check ends.
+  before the next one since R3882 (2027-01-01).
 - The emitter holds nothing of the checked program between two steps of a body since
   R3883 (2027-01-01). A compound statement opens its op, enters each suite, and closes
   (`crates/mojito-emit/src/suites.rs`).
-
-- [ ] **R3884 A body is emitted after its last statement is checked**
-
-  Slice W9.7h of `docs/pliron-backend-pivot-plan.md`.
-  - Seal, lift, declare, and emit a simple statement as its check returns. A
-    compound one opens its op, checks its suites into it, and closes it.
-  - The place is `Checker::within_statement` (`checker/statements.rs`), where a
-    statement ends today. The desugars of `with_stmt.rs` and `destructure.rs`
-    reach it too.
-  - A declaration a pattern makes (`check_declaration`) belongs to its
-    construct's step instead.
-  - Bodies start in `check_def_inner`, `check_method_body`, the defaults and
-    wrappers of `trait_defaults.rs`, and `check_module_block`. The module
-    initializer's state is its own, since function bodies come between its
-    statements.
-  - Nothing is emitted in a probe or an evaluation. A lambda's body is emitted
-    with its statement (R3613, R3614).
-  - `Sealing::unshared` wants one owner of the tables, so a step drops its share
-    before the next statement is checked.
-  - An error erases the half-built generator.
-  - The steps are `BodyStep`'s, which `ProgramEmitter::{start, advance, end}` takes a
-    body through. Today `body_steps` lists them once the body is sealed.
-  - A step reads the sealed parts of its statement up to the suite it enters, but
-    `OpenStmt::node` (`mojito-checked/src/emitted/seal.rs`) still holds the emitted
-    ones until the statement closes.
-  - A cluster of a `match` reads its tested value and each group's test from cases
-    checked later. Record them in the plan where `emit_match_cluster`
-    (`checker/patterns/emission.rs`) reads them, and drop the exemption in
-    `a_step_reads_only_the_parts_taken` (`tests/emit_test.rs`). The fixtures are
-    `assets/ok/match_literal_clusters.mojo`, and `match_enum_tag_clusters.mojo` and
-    `match_enum_cases_custom.mojo` under `assets/extensions/ok/`.
-  - Done when a statement's ops exist before the next statement is checked, and a
-    test on the check's side pins it.
-  - Depends on nothing.
-  - Model: Opus, Planned.
+- A nested `def`'s body is still taken whole with the statement that declares it
+  (R3611), and a lambda's with the statement that holds it (R3613, R3614).
 
 ### The Check Emits: An Expression Is Final When Its Check Ends
 
@@ -1703,7 +1670,7 @@ today.
     and returns a value, in upstream's classes (`AnyValue`, `LValue`,
     `BValue`, `RValue`, and `PValue`, `IRValues.h`).
   - Done when only one walk in `mojito-emit` reads a checked node.
-  - Depends on R3884 (W9.7h), R3603 (W9.8), R3611 (W9.16).
+  - Depends on R3611 (W9.16).
   - Model: Opus, Planned.
 
 - [ ] **R3613 An expression typed only to be evaluated leaves records to

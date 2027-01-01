@@ -2100,6 +2100,7 @@ impl Checker<'_> {
                     .or_default();
                 let overload_index = *next;
                 *next += 1;
+                self.open_member(declaration.module.as_ref(), declaration.name, method_index);
                 self.check_method(
                     self_ty,
                     method,

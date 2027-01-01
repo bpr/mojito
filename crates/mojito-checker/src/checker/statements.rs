@@ -12,6 +12,8 @@ use super::probe::LiftMarks;
 use super::*;
 use mojito_ast::ast::trait_entry_names;
 use mojito_checked::ast_type::{SignatureTypes, SpelledArgument, SpelledContract};
+use mojito_checked::emitted::EmittedNodes;
+use mojito_checked::steps::Suite;
 use mojito_common::timing;
 use mojito_dialect::kgen::param::PayloadBinder;
 use mojito_dialect::kgen::param::callable::GeneratorAttr;
@@ -391,13 +393,22 @@ impl Checker<'_> {
     }
 
     /// Check the module's statements in source order, over its sealed
-    /// declarations, sealing each body where its check ends. A constant whose
+    /// declarations, taking each body as it is checked. A constant whose
     /// initializer the check lifts (`comptime D = {"a": f(1)}`) is declared
     /// ahead of the first declaration after which its initializer types, so
     /// a body declared before the constant reads it, as at the pin. Every
     /// trait member is checked after the walk, and then every conformer's
     /// wrapper that calls one.
     fn check_module_block(&mut self, stmts: &[Stmt], refused: bool) -> Result<(), TypeError> {
+        let checked = self.check_module_statements(stmts, refused);
+        if checked.is_err() {
+            self.erase_open_bodies();
+        }
+        checked
+    }
+
+    /// [`Self::check_module_block`], which an error leaves a body open in.
+    fn check_module_statements(&mut self, stmts: &[Stmt], refused: bool) -> Result<(), TypeError> {
         self.seal_declarations(stmts);
         self.open_emission(refused || !self.refused_structs.is_empty());
         let mut lifted = HashSet::new();
@@ -435,6 +446,7 @@ impl Checker<'_> {
                 }
                 pending = waiting;
             }
+            self.open_root(index, stmt);
             // `ret = None` marks "not inside a function", so a top-level
             // `return` is rejected; `in_loop = false` likewise rejects a
             // top-level `break`.
@@ -878,16 +890,18 @@ impl Checker<'_> {
         result
     }
 
-    /// Check a block in a fresh nested scope (the body of an `if`/`elif`/`else`
-    /// or loop). The new scope is popped before returning.
+    /// Check `suite` of the statement under check in a fresh nested scope (the
+    /// body of an `if`/`elif`/`else` or loop). The new scope is popped before
+    /// returning.
     pub(super) fn check_scoped_block(
         &mut self,
+        suite: Suite,
         stmts: &[Stmt],
         ret: Option<AstType>,
         in_loop: bool,
     ) -> Result<(), TypeError> {
         self.push_scope();
-        let result = self.check_suite(stmts, ret, in_loop);
+        let result = self.check_suite(suite, stmts, ret, in_loop);
         self.pop_scope();
         result
     }
@@ -927,7 +941,8 @@ impl Checker<'_> {
             Vec::new()
         };
         let mut read = read.into_iter();
-        for (cond, body) in branches {
+        for (index, (cond, body)) in branches.iter().enumerate() {
+            let arm = Suite::Arm(index);
             (*self.uninitialized.borrow_mut()).clone_from(&before);
             if let mojito_ast::ast::Condition::Case { pattern, value } = cond
                 && !comptime
@@ -936,7 +951,7 @@ impl Checker<'_> {
                 self.push_scope();
                 let checked = self
                     .check_case_test(stmt, pattern, value, ret, in_loop)
-                    .and_then(|()| self.check_scoped_block(body, ret, in_loop));
+                    .and_then(|()| self.check_scoped_block(arm, body, ret, in_loop));
                 self.pop_scope();
                 checked?;
                 if fallthrough_reachable {
@@ -949,14 +964,14 @@ impl Checker<'_> {
                 // What the condition proves holds in this arm alone, beside
                 // the failure of every earlier condition.
                 self.assume_arm(Some((cond, &condition)), &failed)?;
-                let checked = self.check_scoped_block(body, ret, in_loop);
+                let checked = self.check_scoped_block(arm, body, ret, in_loop);
                 self.pop_assumptions();
                 checked?;
                 failed.push((cond.clone(), condition));
             } else {
                 self.register_named_bindings(cond)?;
                 self.expect_bool(cond, "if condition")?;
-                self.check_scoped_block(body, ret, in_loop)?;
+                self.check_scoped_block(arm, body, ret, in_loop)?;
             }
             let condition = match &cond.kind {
                 ExprKind::Bool(value) => Some(*value),
@@ -973,11 +988,11 @@ impl Checker<'_> {
             *self.uninitialized.borrow_mut() = before;
             if comptime {
                 self.assume_arm(None, &failed)?;
-                let checked = self.check_scoped_block(body, ret, in_loop);
+                let checked = self.check_scoped_block(Suite::Else, body, ret, in_loop);
                 self.pop_assumptions();
                 checked?;
             } else {
-                self.check_scoped_block(body, ret, in_loop)?;
+                self.check_scoped_block(Suite::Else, body, ret, in_loop)?;
             }
             if fallthrough_reachable {
                 exits.push(self.uninitialized.borrow().clone());
@@ -1277,9 +1292,10 @@ impl Checker<'_> {
 
     /// Run `check` over `stmt`, entered, and end it: no fact of its nodes
     /// changes from here on ([`super::emit::Emitter::end_statement`]), as
-    /// upstream's ops of a statement are final once it is parsed. A lambda's
-    /// body ends with the statement that holds the lambda, and so does a
-    /// speculative check's with its own.
+    /// upstream's ops of a statement are final once it is parsed. Its ops are
+    /// then built, if it is one of the suite being taken
+    /// ([`super::open_body`]). A lambda's body ends with the statement that
+    /// holds the lambda, and so does a speculative check's with its own.
     fn within_statement(
         &mut self,
         stmt: &Stmt,
@@ -1287,33 +1303,45 @@ impl Checker<'_> {
     ) -> Result<(), TypeError> {
         let emitter = self.emitter.get_mut();
         let start = emitter.allocated();
-        emitter.enter_statement(stmt);
-        check(self)?;
-        if self.settles_statements() {
+        let slot = emitter.enter_statement(stmt);
+        let settles = self.settles_statements();
+        let before = self.start_statement(slot.unwrap_or(EmittedNodes::MISSING), settles);
+        let checked = check(self);
+        if checked.is_ok() && settles {
             self.settle_lifted_applications();
             self.emitter.get_mut().end_statement(stmt, start);
         }
-        Ok(())
+        self.finish_statement(before, checked.is_ok());
+        checked
     }
 
-    /// Whether a statement whose check ends now is final: it is no lambda's
-    /// body, and no probe or evaluation around it may undo it.
+    /// Whether a statement is final when its check ends: no expression holds it,
+    /// and no probe or evaluation around it may undo it.
     fn settles_statements(&mut self) -> bool {
-        !self.in_lambda && !self.emitter.get_mut().speculates()
+        !self.in_expression && !self.emitter.get_mut().speculates()
     }
 
-    /// Check the suite `stmts` of a compound statement whose header's check is
-    /// done: what the header lifted is recorded on its expressions first.
+    /// Check the suite `stmts`, `suite` of the statement under check
+    /// ([`Self::enter_suite`]).
     pub(super) fn check_suite(
         &mut self,
+        suite: Suite,
         stmts: &[Stmt],
         ret: Option<AstType>,
         in_loop: bool,
     ) -> Result<(), TypeError> {
+        self.enter_suite(suite);
+        self.in_suite(|this| this.check_block(stmts, ret, in_loop))
+    }
+
+    /// Enter `suite` of the statement under check, the check of whose header is
+    /// done: what the header lifted is recorded on its expressions, and the
+    /// statement's op is built up to the suite.
+    fn enter_suite(&mut self, suite: Suite) {
         if self.settles_statements() {
             self.settle_lifted_applications();
+            self.open_suite(suite);
         }
-        self.check_block(stmts, ret, in_loop)
     }
 
     /// Check `ref name = value`, the statement `stmt`: the binding refers to
@@ -2307,7 +2335,7 @@ impl Checker<'_> {
             )),
             // A kept compile-time block is straight-line code, so what it
             // initializes stays initialized after it.
-            StmtKind::Scope(body) => self.check_scoped_block(body, ret, in_loop),
+            StmtKind::Scope(body) => self.check_scoped_block(Suite::Body, body, ret, in_loop),
 
             StmtKind::If { branches, orelse } => {
                 self.check_conditional(stmt, branches, orelse.as_deref(), ret, in_loop, false)
@@ -2339,18 +2367,18 @@ impl Checker<'_> {
                     self.push_scope();
                     let checked = self
                         .check_case_test(stmt, pattern, value, ret, true)
-                        .and_then(|()| self.check_suite(body, ret, true));
+                        .and_then(|()| self.check_suite(Suite::Body, body, ret, true));
                     self.pop_scope();
                     checked?;
                 } else {
                     let cond = Self::boolean_condition(cond, "while")?;
                     self.register_named_bindings(cond)?;
                     self.expect_bool(cond, "while condition")?;
-                    self.check_scoped_block(body, ret, true)?;
+                    self.check_scoped_block(Suite::Body, body, ret, true)?;
                 }
                 *self.uninitialized.borrow_mut() = before;
                 if let Some(body) = orelse {
-                    self.check_scoped_block(body, ret, in_loop)?;
+                    self.check_scoped_block(Suite::Else, body, ret, in_loop)?;
                 }
                 Ok(())
             }
@@ -2475,9 +2503,15 @@ impl Checker<'_> {
                     self.declare_loop_binder(var, &binding_plan)?;
                     self.record_statement_binding(stmt, var);
                     if unpack {
-                        self.check_loop_target(target, var, ret)?;
+                        self.record_loop_target(target, var, Vec::new());
                     }
-                    self.check_suite(body, ret, true)
+                    self.enter_suite(Suite::Body);
+                    self.in_suite(|this| {
+                        if unpack {
+                            this.check_loop_target(target, var, ret)?;
+                        }
+                        this.check_block(body, ret, true)
+                    })
                 })();
                 self.pop_scope();
                 let raised = linear_element.is_some()
@@ -2495,7 +2529,7 @@ impl Checker<'_> {
                     )));
                 }
                 if let Some(body) = orelse {
-                    self.check_scoped_block(body, ret, in_loop)?;
+                    self.check_scoped_block(Suite::Else, body, ret, in_loop)?;
                 }
                 Ok(())
             }
@@ -3612,6 +3646,9 @@ impl Checker<'_> {
             } else {
                 self.lifting_owner.clone()
             };
+            if module_level {
+                self.enter_body();
+            }
             result = self.check_block(body, Some(ret_ty), false);
             if result.is_ok()
                 && let Some(error) = self.builtin_call_rejection(decorators, body)

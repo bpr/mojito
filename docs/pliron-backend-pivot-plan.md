@@ -1389,7 +1389,7 @@ package's checked syntax.
 | W9.7e | R3881 (landed 2027-01-01) | A body's closures and lifted functions are found before its first op. | Emitting a statement reads nothing of a later one. | W9.7b |
 | W9.7f | R3882 (landed 2027-01-01) | A body is sealed, lifted, and declared after its last statement. Landed with the three taking a statement, or a part of a compound one, before the next, and with upstream's names for nested functions. What was found is below. | The three work on a prefix of a body. | W9.7e |
 | W9.7g | R3883 (landed 2027-01-01) | The emitter holds its place in a body only while it walks it. Landed with every suite built by open, enter, and close steps over an owned state. What was found is below. | The state survives being suspended after every statement. | W9.7c, W9.7d |
-| W9.7h | R3884 | A body is emitted after its last statement is checked. | A statement's ops exist before the next statement is checked. | W9.7f, W9.7g |
+| W9.7h | R3884 (landed 2027-01-01) | A body is emitted after its last statement is checked. Landed with each statement sealed, lifted, declared, and built as its check ends, a compound one a suite at a time. What was found is below. | A statement's ops exist before the next statement is checked. | W9.7f, W9.7g |
 | W9.8 | R3603 (landed 2026-12-31) | The region tree has no reader left. Landed with W9.7. | The crate is gone from the workspace. | W9.7 |
 | W9.9 | R3604 | A checked node takes facts after its check has ended. | The list is in the pivot plan, and the facts of literals, names, and constants are never late. | W9.1e |
 | W9.10 | R3605 | A conversion is recorded on the value it converts. | None of them is written late. | W9.9 |
@@ -3895,6 +3895,25 @@ package's checked syntax.
     checked later. The check has to record them first, which R3884 does.
   - A dead statement, an untaken arm, and a covered case take the same steps, which
     keep the stack and build nothing.
+  - The modules of 4,108 programs, and the verdicts of 7,669, are unchanged.
+- What R3884 (W9.7h) found, on 2027-01-01:
+  - The steps the emitter already had are the ones the check takes. What was missing was
+    a node for a statement still under check: a compound one now has its place in the
+    tables from its first suite on, each operand not sealed yet `MISSING`, so an op
+    that reads ahead stops the compiler.
+  - Only what a suite needs is read before it (`CheckedStmtOp::header`). A `match`'s
+    clusters were the one reader of a later part, and the check now records their
+    value and tests in the plan as it emits them.
+  - A statement is one the check entered in the suite being taken. A desugar's
+    statements stand for the one it replaces. A comprehension clause's target and a
+    lambda's `return` belong to an expression, and are neither.
+  - A comprehension clause that destructures its element used to end the statement
+    around it, so a debug build stopped on `var [a, b] = [x + y for (x, y) in pairs]`
+    for a fact written late. It ends nothing now.
+  - The module initializer is set aside while the functions between its statements are
+    checked.
+  - A nested `def` and a lambda are still taken whole, with their statement
+    (W9.16, W9.18, W9.19).
   - The modules of 4,108 programs, and the verdicts of 7,669, are unchanged.
 - Not yet known of W6 to W10, and the entry that asks:
   - how many of the 184 `record_at` calls write to a node whose check has

@@ -546,8 +546,9 @@ impl<'a> ClosureLift<'a> {
         );
     }
 
-    /// Rewrite the types the own node of `statement`, no declaration, holds.
-    fn rewrite_statement(&self, body: &BodyLift, statement: &mut CheckedStmt) {
+    /// Rewrite the types the own node of `statement`, no declaration, holds: the
+    /// closures lifted so far have their names.
+    pub fn rewrite_statement(&self, body: &BodyLift, statement: &mut CheckedStmt) {
         if !body.references.is_empty() {
             statement.rewrite_types(&mut Replacing::new(
                 self.ctx,

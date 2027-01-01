@@ -48,6 +48,11 @@ pub(crate) use rewrite_types::{Rewrite, RewriteTypes};
 )]
 pub struct CheckedNodeId(pub u32);
 
+impl CheckedNodeId {
+    /// An expression no node holds yet.
+    pub const MISSING: Self = Self(u32::MAX);
+}
+
 /// How an expression participates in evaluation.
 ///
 /// New categories can be added without changing source syntax; in particular,
@@ -4383,7 +4388,7 @@ impl CheckedPathRead {
         std::slice::from_ref(&self.declaration)
     }
 
-    fn map_operands(&self, map: &mut dyn NodeMap) -> Self {
+    pub(crate) fn map_operands(&self, map: &mut dyn NodeMap) -> Self {
         Self {
             path: self.path,
             declaration: map.statement(self.declaration),
@@ -4514,7 +4519,7 @@ impl CheckedCommand {
         matches!(self, Self::Bind { .. } | Self::Consume { .. })
     }
 
-    fn map_operands(&self, map: &mut dyn NodeMap) -> Self {
+    pub(crate) fn map_operands(&self, map: &mut dyn NodeMap) -> Self {
         match self {
             Self::Equal { test, reads } => Self::Equal {
                 test: map.expression(*test),
@@ -5456,6 +5461,20 @@ impl CheckedTables {
     /// Hold `roots` as the module's root statements, in source order.
     pub(crate) fn set_roots(&mut self, roots: Vec<CheckedStmtId>) {
         self.roots = roots;
+    }
+
+    /// The id of the next statement, whose place an empty node holds until its
+    /// own is put there.
+    pub(crate) fn reserve_statement(&mut self) -> CheckedStmtId {
+        let id = CheckedStmtId(self.statements.len() as u32);
+        let at = ((0, 0), None, SyntaxId(0));
+        self.statements.push(statement_node(
+            id,
+            CheckedStmtOp::Pass,
+            at,
+            &NodeFacts::EMPTY,
+        ));
+        id
     }
 
     /// Hold `body` as the statements of default wrapper `index`.

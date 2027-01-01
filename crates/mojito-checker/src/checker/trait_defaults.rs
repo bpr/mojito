@@ -551,6 +551,7 @@ impl Checker<'_> {
                     continue;
                 };
                 let symbol = self.trait_member_symbol((name, index), method)?;
+                self.open_member(stmt.module.as_ref(), name, index);
                 self.check_trait_member(stmt.module.as_ref(), name, &member, &symbol)?;
                 self.seal_member(stmt.module.as_ref(), name, index);
             }
@@ -608,9 +609,7 @@ impl Checker<'_> {
                     .or_default();
                 let index = *overload_index;
                 *overload_index += 1;
-                self.emitter
-                    .get_mut()
-                    .enter_wrapper_body(*position, &wrapper.body);
+                self.open_wrapper(*position);
                 self.check_default_wrapper(self_ty, wrapper, index)?;
                 self.settle_lifted_applications();
                 self.seal_wrapper(*position);

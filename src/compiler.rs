@@ -495,7 +495,8 @@ pub struct ImportedSource {
     /// What holds the module.
     pub ctx: Context,
     pub module: ModuleOp,
-    checked: CheckedProgram,
+    /// The checked program, whose bodies the module holds.
+    pub checked: CheckedProgram,
 }
 impl ImportedSource {
     /// The nonfatal diagnostics the check recorded, in source order.

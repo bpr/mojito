@@ -448,19 +448,27 @@ impl OpenBody {
         }
     }
 
-    /// Take the next step; whether there was one. What is open when one is
-    /// refused is abandoned, and the steps left are dropped.
+    /// Take the next step; whether there was one.
     fn advance(&mut self, ctx: &mut Context, input: &EmitInput<'_>) -> bool {
-        let Some(step) = self.steps.pop_front() else {
-            return false;
-        };
+        let next = self.steps.pop_front();
+        next.is_some_and(|step| {
+            self.take(ctx, input, step);
+            true
+        })
+    }
+
+    /// Take `step`, unless one was refused. What is open when one is refused is
+    /// abandoned, and the steps left are dropped.
+    fn take(&mut self, ctx: &mut Context, input: &EmitInput<'_>, step: BodyStep) {
+        if self.error.is_some() {
+            return;
+        }
         let mut emitter = self.emitter(input);
         if let Err(error) = emitter.step(ctx, step) {
             emitter.abandon(ctx);
             self.steps.clear();
             self.error = Some(error);
         }
-        true
     }
 
     /// Push onto `functions` those the body's compile-time expressions lifted,
@@ -1342,15 +1350,31 @@ impl OpenUnit {
         }
     }
 
-    /// The step [`Self::advance`] takes next.
-    pub fn next_step(&self) -> Option<BodyStep> {
-        self.body.as_ref()?.steps.front().copied()
-    }
-
     /// Take the next step; whether there was one. A step that is refused is the
     /// last.
     pub fn advance(&mut self, ctx: &mut Context, input: &EmitInput<'_>) -> bool {
         (self.body.as_mut()).is_some_and(|body| body.advance(ctx, input))
+    }
+
+    /// Take `step` before those left: one of a statement the body's declaration
+    /// did not hold when the unit was begun. None is taken past a refused one.
+    pub fn take(&mut self, ctx: &mut Context, input: &EmitInput<'_>, step: BodyStep) {
+        if let Some(body) = &mut self.body {
+            body.take(ctx, input, step);
+        }
+    }
+
+    /// Erase every function built so far.
+    pub fn erase(self, ctx: &mut Context) {
+        let mut functions = self.functions;
+        if let Some(body) = self.body {
+            functions.extend(body.lifted);
+            functions.extend(body.closures.into_iter().flat_map(|(_, emitted)| emitted));
+            Operation::erase(body.op, ctx);
+        }
+        for op in functions.into_iter().filter_map(|(_, built)| built.ok()) {
+            Operation::erase(op, ctx);
+        }
     }
 
     /// The unit's functions, once no step is left.

@@ -1,6 +1,7 @@
 //! A program's module, as upstream's parser leaves it: its declarations, and
 //! the generator of every function its lowering units and its module
-//! initializer lower to, taken a body at a time as the check ends each.
+//! initializer lower to, taken a step at a time as the check goes through each
+//! body.
 
 use std::collections::{BTreeMap, HashSet};
 use std::ops::Range;
@@ -11,7 +12,7 @@ use pliron::context::Context;
 use pliron::printable::Printable;
 
 use mojito_checked::checked::{CheckedStmt, CheckedStmtId};
-use mojito_checked::steps::{Reach, Suites};
+use mojito_checked::steps::Reach;
 use mojito_checked::unit::{CheckedBody, LoweringUnit};
 use mojito_dialect::declarations::Declarations;
 use mojito_dialect::import::GeneratorModule;
@@ -24,6 +25,7 @@ use crate::declare::{
     address_unchecked_arguments,
 };
 use crate::emitter::{EmitInput, Emitted, OpenUnit, end_unit, open_module_initializer, open_unit};
+use crate::suites::BodyStep;
 
 /// A program's module as the emitter built it.
 pub struct EmittedProgram {
@@ -57,10 +59,12 @@ impl OpenEmission {
 /// The emission of a program, a body at a time, as upstream's parser emits
 /// each body into the module it is reading.
 ///
-/// It declares what a body nests a statement at a time, as its nodes are sealed
-/// ([`Self::open`], [`Self::declare`]), and emits the body once it holds them
-/// all ([`Self::emit`]), beside the signatures of the whole program. Its bodies
-/// may come in any order: [`Self::finish`] places each by its lowering unit's
+/// A body the check takes a statement at a time is opened and begun
+/// ([`Self::open`], [`Self::start`]), each part is declared as its nodes are
+/// sealed ([`Self::declare`]), and each statement is then built
+/// ([`Self::take`]), beside the signatures of the whole program. One whose nodes
+/// are all sealed is emitted whole ([`Self::body`]). Bodies may come in any
+/// order: [`Self::finish`] places each by its lowering unit's
 /// position, and each module constant by its statement's.
 pub struct ProgramEmitter<'a> {
     module: GeneratorModule<'a>,
@@ -231,8 +235,35 @@ impl<'a> ProgramEmitter<'a> {
         unit.advance(ctx, &self.input(checked))
     }
 
+    /// Take `step` of `unit`, the functions of `body`, over the nodes `checked`
+    /// holds ([`OpenUnit::take`]). None is taken once a part of the body was not
+    /// declared.
+    pub fn take(
+        &self,
+        ctx: &mut Context,
+        checked: CheckedBody<'_>,
+        (body, unit): (&OpenEmission, &mut OpenUnit),
+        step: BodyStep,
+    ) {
+        if body.declared {
+            unit.take(ctx, &self.input(checked), step);
+        }
+    }
+
+    /// Take every step left of `unit`, the functions of `body`, and end it.
+    pub fn run(
+        &mut self,
+        ctx: &mut Context,
+        checked: CheckedBody<'_>,
+        body: &OpenEmission,
+        mut unit: OpenUnit,
+    ) {
+        while body.declared && self.advance(ctx, checked, &mut unit) {}
+        self.end(ctx, checked, body, unit);
+    }
+
     /// Keep the functions of `body`, each step of whose `unit` is taken, for
-    /// the module.
+    /// the module. Those of a body not declared whole are erased.
     pub fn end(
         &mut self,
         ctx: &mut Context,
@@ -240,6 +271,9 @@ impl<'a> ProgramEmitter<'a> {
         body: &OpenEmission,
         unit: OpenUnit,
     ) {
+        if !body.declared {
+            return unit.erase(ctx);
+        }
         let emitted = end_unit(ctx, &self.input(checked), unit);
         match body.declaration.place() {
             BodyPlace::Lifted => {
@@ -263,11 +297,10 @@ impl<'a> ProgramEmitter<'a> {
         body: &mut OpenEmission,
         statements: &[CheckedStmtId],
     ) {
-        let mut suites = Suites::body();
+        let mut reach = Reach::BODY;
         for id in statements {
-            let part = (DeclaredPart::Statement(*id), suites.reach(0));
-            self.declare(ctx, checked, body, part);
-            suites.take(ctx, checked.tables(), 0, *id);
+            self.declare(ctx, checked, body, (DeclaredPart::Statement(*id), reach));
+            reach = reach.past(ctx, checked.tables(), *id);
         }
     }
 
@@ -330,18 +363,6 @@ impl<'a> ProgramEmitter<'a> {
             declaration: Signatures::open_module(ctx, place),
             declared: true,
         }
-    }
-
-    /// Take every step of `unit`, the functions of `body`, and end it.
-    fn run(
-        &mut self,
-        ctx: &mut Context,
-        checked: CheckedBody<'_>,
-        body: &OpenEmission,
-        mut unit: OpenUnit,
-    ) {
-        while self.advance(ctx, checked, &mut unit) {}
-        self.end(ctx, checked, body, unit);
     }
 
     /// What a body `checked` holds is emitted from.

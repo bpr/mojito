@@ -1225,6 +1225,11 @@ fn comprehension_binders_are_lexical_and_enforce_linear_cleanup() {
     ok_std(
         "def main():\n    var values = [x for x in range(2) for x in range(x + 1)]\n    print(values)\n",
     );
+    // A clause's target ends no statement: the declaration around it is still
+    // being checked.
+    ok_std(
+        "def main() raises:\n    var pairs = [(1, 2), (3, 4)]\n    var [a, b] = [x + y for (x, y) in pairs]\n    print(a, b)\n",
+    );
 
     // A linear-element List comprehension rejects at iterator selection: owned
     // iteration requires `Movable & Deinitable` elements (current Mojo bounds).

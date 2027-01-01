@@ -110,7 +110,7 @@ impl Checker<'_> {
     ) -> Result<StatementDesugar, TypeError> {
         let manager = hidden_name(synth, "mgr");
         let mut statements = vec![manager_declaration(item, synth, &manager)];
-        self.check_stmt(&statements[0], ret, in_loop)?;
+        self.in_suite(|this| this.check_stmt(&statements[0], ret, in_loop))?;
         let manager_ty = self.lookup(&manager).ok_or_else(|| {
             TypeError::InvariantViolation("with manager binding was not declared".to_string())
         })?;
@@ -127,7 +127,7 @@ impl Checker<'_> {
                 .map(|statement| statement.syntax_id),
         );
         for statement in &statements[1..] {
-            self.check_stmt(statement, ret, in_loop)?;
+            self.in_suite(|this| this.check_stmt(statement, ret, in_loop))?;
         }
         Ok(StatementDesugar {
             statements,

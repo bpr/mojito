@@ -95,9 +95,9 @@ mojito-emit        the emitter: the program's declarations, then each
                    its checked statements (upstream's IREmitter), with the
                    rules for a call's defaults, collectors, and loans it
                    alone reads
-mojito-checker     semantic checking (+ explicit_destroy), handing each body
-                   to mojito-emit where its check ends, in the one Pliron
-                   context both use
+mojito-checker     semantic checking (+ explicit_destroy), handing each
+                   statement to mojito-emit where its check ends, in the
+                   one Pliron context both use
 mojito-vm          register VM + Backend enum (seam contract)
 mojito-native      the elaborator (mono, for both backends) + mangling;
                    runs compile-time applications on mojito-vm (the one CTFE)
@@ -139,7 +139,7 @@ the root `backend-pliron` feature) may, and `scripts/check` excludes it.
    ```text
    source -> lex -> parse -> link -> prepare -> comptime elaboration
           -> one check (CheckedProgram): every declaration, then a body at a
-             time, each emitted where its check ends
+             time, each statement emitted where its check ends
              (emitter: its slots, then kgen.generator ops)
           -> lower-semantic-cf (each `finally` copied, dead code erased)
           -> check-lifetimes (ownership/liveness, then drop elaboration,

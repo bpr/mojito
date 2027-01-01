@@ -3724,11 +3724,11 @@ holds, and the check reads the callee off the record before then
 (`synthetic_store_value`), which names a register rather than an op, is erased
 once its setter is selected (`release_synthetic_store_value`). So nothing is
 pending when the check ends, which the handoff asserts, and every fact handed
-off sits on a node. Where a body's check ends, `handoff.rs`'s
+off sits on a node. Where a statement's check ends (`checker/open_body.rs`),
 `Checker::seal_with` moves the check's desugars onto their nodes
 (`Emitter::hold_desugars`), each `for` statement and comprehension clause
-holding its written target's occurrence, and seals the body's nodes into the
-checked tables (`emitted::Sealing`), as upstream's emitter leaves each op
+holding its written target's occurrence, and seals the statement's nodes into
+the checked tables (`emitted::Sealing`), as upstream's emitter leaves each op
 final: the seal composes each node's op
 with its facts and its declaration's sites (a call's parameters as its binder
 laid them out, a subscript's key, a type value's type, a symbol and signature,
@@ -3785,7 +3785,8 @@ truthiness test, innermost first, under a reference result's read
 the operand's location and typed by the operation's result, a slot by its
 operand's), so the parent's operand names the outermost, as upstream's emitter
 emits each such op on the operand's value, splices the check's desugars into
-every body, and numbers the nodes post-order, through the composition helpers
+every body, and numbers the nodes post-order, a compound statement's before its
+parts', through the composition helpers
 in `checked.rs` (`expression_node`, which also sets an op's `ResultConvention`,
 upstream's `ByRefResult` slot, and the callee a call-shaped op applies,
 `CheckedCallee` (`node_callee`): its resolved target, selected contract, solved
@@ -3813,10 +3814,9 @@ of the slot's node is its operand's carrying the slot (`Node::new`,
 `InvariantViolation` naming the first one, never a placeholder in the tables; a
 spelled-construction record on a sugar the seal does not replace is one too, so
 no emitted node reaches the tables as a record. The seal reads no syntax: a
-root statement is the node the check entered for it, and a default wrapper's
-body the nodes entered for that (`EmittedNodes::wrapper_bodies`, by the
-wrapper's position), as upstream's module op holds its body ops, and the seal
-splices each root's desugar as it does every body's. Nothing walks the program
+body, a default wrapper's included, is the statements the check took while it
+was open, as upstream's module op holds its body ops, and a statement the check
+desugared is left out for its desugar's. Nothing walks the program
 after its last body's check. An overload candidate — of a free call, a method
 call, a construction, a slice literal, or an overloaded function value — is
 checked inside `Checker::probe`
@@ -5304,8 +5304,23 @@ makes:
   and pops the statement.
 - `End` builds the exit at the body's end.
 
-`body_steps` lists the steps of a body whose nodes are all sealed, and `OpenUnit` takes
-them one at a time or all at once (`OpenUnit::{advance, run}`). Each step is one rule
+The check takes each step as it gets there (`checker/open_body.rs`,
+`ProgramEmitter::take`), so a statement's ops exist before the next statement is
+checked:
+
+- A simple statement is sealed, lifted, declared, and built as its check ends.
+- A compound one is opened at its first suite, and each suite is entered once what
+  governs it is checked (`CheckedStmtOp::header`). Its node has its place in the tables
+  from then on, where each operand not sealed yet is `MISSING` (`Sealing::publish`).
+- A `with` and a sequence destructuring are desugared, and their statements are taken
+  in their place. A pattern's declarations, a comprehension clause's target, and the
+  statements of a nested `def` or a lambda are taken with the statement that holds them.
+- Nothing is built in a probe or an evaluation, and an error erases what is built
+  of the open bodies (`OpenUnit::erase`).
+
+`body_steps` lists the steps of a body whose nodes are all sealed, a nested `def`'s or a
+package's, and `OpenUnit` takes them one at a time or all at once
+(`OpenUnit::{advance, run}`). Each step is one rule
 wherever the statement stands. In a dead statement, an untaken arm, or a covered case,
 which are checked and not emitted, the steps keep the stack and build nothing
 (`Reach::is_built`). A step that refuses its construct closes what is open
@@ -5313,7 +5328,9 @@ which are checked and not emitted, the steps keep the stack and build nothing
 
 A step reads the parts of its statement up to the suite it enters. The conditions of a
 `comptime if` or `comptime match` are all read as it opens, as upstream reads them. A
-cluster of a `match` still reads its value and tests from its own later cases (R3884).
+cluster of a `match` reads its value and each group's test from its own cases, later
+ones included, and the check records each in the plan as soon as it has emitted it
+(`Checker::plan_command`).
 
 A frame is entered with the slots its signature gives it: its parameters, a named
 result, a lifted closure's captures, and the error of a function that raises. Every
@@ -5919,7 +5936,7 @@ emission::emit_package_unit(ctx: &mut Context, package: &Package, row: usize)
 The check emits a source program as it checks it (`check_and_emit`, Stage 3):
 it declares the signatures first (`declare_signatures`, crate `mojito-emit`),
 from the sealed declarations it lends as a `ProgramDeclarations`, and hands over
-each body where its check ends. `emit_declared_program` emits a program checked
+each statement where its check ends. `emit_declared_program` emits a program checked
 without an emitter, for phase tests and the second emission a package build
 compares its bodies with. The emitter reads no whole program: a
 `ProgramEmitter` owns the module and is handed one body at a time, as a

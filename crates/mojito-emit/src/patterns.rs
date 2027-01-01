@@ -27,12 +27,12 @@ use mojito_checked::checked::{
     CheckedCommand, CheckedCondition, CheckedMatchCase, CheckedPathRead, CheckedStmt,
     CheckedStmtId, CheckedStmtOp, CommandRef, EmittedArm, MatchEmission, ResidualCase,
 };
+use mojito_checked::steps::Suite;
 use mojito_common::slot::VarId;
 use mojito_dialect::hlcf::ops::{MatchCompleteOp, MatchNextOp, UnreachableOp, YieldOp};
 
 use crate::control_flow::{OpenIf, OpenMatch};
 use crate::emitter::{EmitError, Emitter};
-use crate::suites::Suite;
 
 /// An open `match`.
 pub struct MatchCases {
@@ -47,22 +47,10 @@ pub struct MatchCases {
     guarded: Option<OpenIf>,
 }
 
-/// The cases of `emission` in the order they are built: as the lists and the
-/// clusters in them arrange them.
-pub fn case_order(emission: &MatchEmission) -> Vec<usize> {
-    let mut steps = Vec::new();
-    list_steps(emission, false, &mut steps);
-    let cases = steps.into_iter().filter_map(|step| match step {
-        CaseStep::Case(entry, _) => Some(entry.case),
-        _ => None,
-    });
-    cases.collect()
-}
-
 impl Emitter<'_> {
     /// Open `match` statement `node`: the declaration anchoring its subject in
     /// the enclosing scope. Its cases are built as their bodies are entered, in
-    /// the order [`case_order`] tells.
+    /// the order [`MatchEmission::cases`] tells.
     pub fn open_cases(
         &mut self,
         ctx: &mut Context,

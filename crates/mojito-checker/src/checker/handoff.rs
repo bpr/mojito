@@ -1,12 +1,13 @@
 //! What the check hands on: its bodies, and the checked program they assemble
 //! into.
 //!
-//! A body is taken where its check ends ([`OpenBody`]), a statement at a time
-//! and a compound one a part at a time: each part is sealed, its closures are
-//! lifted, and what it nests is declared, before the next is sealed. Its ops
-//! are then built ([`super::emission`]).
+//! A body is opened before its signature is bound, taken as it is checked
+//! ([`super::open_body`]), and ended where its check ends. The module
+//! initializer's is set aside between its statements, since the bodies of the
+//! module's declarations come between them.
 
 use super::Checker;
+use super::open_body::{OpenBody, Place};
 use mojito_ast::ast::{Stmt, StmtKind};
 use mojito_checked::checked::{
     CheckedDefaultWrapper, CheckedProgram, CheckedStmtId, CheckedStmtOp, DeclarationSites,
@@ -14,11 +15,10 @@ use mojito_checked::checked::{
 };
 use mojito_checked::closure_uses::{BodyLift, ClosureLift};
 use mojito_checked::emitted::{EmittedNodes, SealSource, Sealing};
-use mojito_checked::steps::{Reach, StmtPart, Suites};
-use mojito_checked::unit::{CheckedBody, LoweringUnit};
+use mojito_checked::steps::Reach;
+use mojito_checked::unit::LoweringUnit;
 use mojito_common::error::TypeError;
-use mojito_emit::{DeclaredPart, OpenEmission, ProgramEmitter};
-use pliron::context::Context;
+use mojito_emit::ProgramEmitter;
 use std::collections::HashMap;
 use std::sync::Arc;
 
@@ -29,9 +29,8 @@ pub(super) struct SealedBodies {
     pub(super) wrappers: Vec<CheckedDefaultWrapper>,
     /// The first closure no lift could type.
     unlifted: Option<String>,
-    /// The module initializer, whose statements lie between the module's
-    /// declarations, and those sealed so far.
-    initializer: Option<(OpenBody, Vec<CheckedStmtId>)>,
+    /// The body of the module initializer, unless it is the one under check.
+    pub(super) initializer: Option<Box<OpenBody>>,
 }
 
 impl SealedBodies {
@@ -39,18 +38,6 @@ impl SealedBodies {
     pub(super) const fn is_incomplete(&self) -> bool {
         self.unlifted.is_some() || self.sealing.is_incomplete()
     }
-}
-
-/// A body taken a statement at a time: what its lift and its declarations know
-/// between two of its statements.
-struct OpenBody {
-    /// `None` once its parameters' defaults could not be lifted.
-    lift: Option<BodyLift>,
-    /// `None` when the check emits nothing, or the body is not among the
-    /// program's.
-    emission: Option<OpenEmission>,
-    /// How its next statement is reached.
-    suites: Suites,
 }
 
 /// What the check's structs hand on beside their nodes.
@@ -151,6 +138,25 @@ impl Checker<'_> {
         self.sealed.wrappers = wrappers;
     }
 
+    /// Open the body root `position`, `stmt`, is checked into: a function's own,
+    /// or the module initializer's, whose statements lie between the module's
+    /// declarations.
+    pub(super) fn open_root(&mut self, position: usize, stmt: &Stmt) {
+        match &stmt.kind {
+            StmtKind::Def { .. } => {
+                if let Some(root) = self.sealed.sealing.root(position) {
+                    self.open_body(LoweringUnit::Function { root });
+                }
+            }
+            StmtKind::Struct { .. } | StmtKind::Trait { .. } | StmtKind::Comptime { .. } => {}
+            _ => {
+                let initializer = (self.sealed.initializer.take())
+                    .unwrap_or_else(|| Box::new(self.open_initializer()));
+                self.open_body = Some(initializer);
+            }
+        }
+    }
+
     /// Seal root `position`, `stmt`, whose check has ended: a function's
     /// body, or a statement that declares none.
     pub(super) fn seal_root(&mut self, position: usize, stmt: &Stmt) {
@@ -165,33 +171,62 @@ impl Checker<'_> {
                     self.emit_bodiless(root);
                 }
             }
-            _ => {
+            StmtKind::Comptime { .. } => {
                 let slot = self.emitter.get_mut().enter_statement(stmt);
-                let slot = slot.unwrap_or(EmittedNodes::MISSING);
-                let slots = self.seal_with(|_, source| Sealing::root_statements(source, slot));
-                if matches!(stmt.kind, StmtKind::Comptime { .. }) {
-                    self.seal_constant(position, &slots);
-                } else {
-                    let (mut body, mut statements) =
-                        (self.sealed.initializer.take()).unwrap_or_else(|| self.open_initializer());
-                    let sealed = self.take_statements(&mut body, &slots);
-                    statements.extend(&sealed);
-                    self.sealed.initializer = Some((body, statements));
+                self.seal_constant(position, slot.unwrap_or(EmittedNodes::MISSING));
+            }
+            _ => {
+                if let Some(mut initializer) = self.open_body.take() {
+                    let sealed = std::mem::take(&mut initializer.sealed);
                     self.sealed.sealing.place_root(position, sealed);
+                    self.sealed.initializer = Some(initializer);
                 }
             }
         }
     }
 
-    /// Seal method `index` of the struct or trait `declaration`. One a body
-    /// declares is sealed with that body.
+    /// Open the body of method `index` of the struct or trait `declaration`. One
+    /// a body declares is taken with that body.
+    pub(super) fn open_member(&mut self, module: Option<&String>, declaration: &str, index: usize) {
+        if let Some(unit) = self.member_unit(module, declaration, index) {
+            self.open_body(unit);
+        }
+    }
+
+    /// Seal the body [`Self::open_member`] opened, whose check has ended.
     pub(super) fn seal_member(&mut self, module: Option<&String>, declaration: &str, index: usize) {
-        let Some(root) = self.sealed.sealing.owner(module, declaration) else {
-            return;
-        };
+        if let Some(unit) = self.member_unit(module, declaration, index) {
+            self.seal_body(unit);
+        }
+    }
+
+    /// Open the body of default wrapper `index`.
+    pub(super) fn open_wrapper(&mut self, index: usize) {
+        self.with_wrapper(index, Self::open_body);
+    }
+
+    /// Seal the body of default wrapper `index`, whose check has ended.
+    pub(super) fn seal_wrapper(&mut self, index: usize) {
+        self.with_wrapper(index, Self::seal_body);
+    }
+
+    /// End the module initializer, whose statements are all taken.
+    pub(super) fn seal_initializer(&mut self) {
+        let initializer =
+            (self.sealed.initializer.take()).unwrap_or_else(|| Box::new(self.open_initializer()));
+        self.end_body(*initializer);
+    }
+
+    fn member_unit(
+        &self,
+        module: Option<&String>,
+        declaration: &str,
+        index: usize,
+    ) -> Option<LoweringUnit<'static>> {
+        let root = self.sealed.sealing.owner(module, declaration)?;
         let is_trait = (self.sealed.sealing.tables().statement(root))
             .is_some_and(|node| matches!(node.op, CheckedStmtOp::Trait(_)));
-        self.seal_body(if is_trait {
+        Some(if is_trait {
             LoweringUnit::TraitMember {
                 index,
                 root,
@@ -203,179 +238,96 @@ impl Checker<'_> {
                 root,
                 member: index,
             }
-        });
+        })
     }
 
-    /// Seal the body of default wrapper `index`.
-    pub(super) fn seal_wrapper(&mut self, index: usize) {
+    /// Run `take` over the lowering unit of default wrapper `index`.
+    fn with_wrapper(&mut self, index: usize, take: impl FnOnce(&mut Self, LoweringUnit<'_>)) {
         let wrappers = std::mem::take(&mut self.sealed.wrappers);
         if let Some(wrapper) = wrappers.get(index) {
-            self.seal_body(LoweringUnit::Wrapper {
+            let unit = LoweringUnit::Wrapper {
                 root: CheckedStmtId(0),
                 wrapper,
                 index,
-            });
+            };
+            take(self, unit);
         }
         self.sealed.wrappers = wrappers;
     }
 
-    /// Emit the module initializer, whose statements are all sealed.
-    pub(super) fn seal_initializer(&mut self) {
-        let (body, statements) =
-            (self.sealed.initializer.take()).unwrap_or_else(|| self.open_initializer());
-        self.emit_body(&body, |emitter, ctx, checked, body| {
-            emitter.emit_initializer(ctx, checked, body, &statements);
-        });
-    }
-
-    /// Seal the module constant whose emitted statements are `slots`, root
-    /// `position`, and emit what its value lifts.
-    fn seal_constant(&mut self, position: usize, slots: &[CheckedStmtId]) {
-        let mut body = OpenBody {
-            lift: Some(BodyLift::initializer(self.ctx)),
-            emission: self.with_emitter(|_, ctx, _| ProgramEmitter::open_constant(ctx, position)),
-            suites: Suites::body(),
-        };
-        let sealed = self.take_statements(&mut body, slots);
-        let root = sealed.first().copied();
-        self.sealed.sealing.place_root(position, sealed);
-        if let Some(root) = root {
-            self.emit_body(&body, |emitter, ctx, checked, body| {
-                emitter.emit(ctx, checked, body, LoweringUnit::Constant { root });
-            });
-        }
-    }
-
-    fn open_initializer(&mut self) -> (OpenBody, Vec<CheckedStmtId>) {
-        let body = OpenBody {
-            lift: Some(BodyLift::initializer(self.ctx)),
-            emission: self.with_emitter(|_, ctx, _| ProgramEmitter::open_initializer(ctx)),
-            suites: Suites::body(),
-        };
-        (body, Vec::new())
-    }
-
-    /// Seal the body `unit` names into the declaration that holds it, a
-    /// statement at a time, and emit it.
-    fn seal_body(&mut self, unit: LoweringUnit<'_>) {
-        let slots = self.seal_with(|sealing, source| sealing.body(source, unit));
-        let lifted = self.with_lift(|lift| lift.open_body(unit));
-        let mut body = OpenBody {
-            lift: self.lifted(lifted).flatten(),
-            emission: self
-                .with_emitter(|emitter, ctx, checked| emitter.open(ctx, checked, unit))
-                .flatten(),
-            suites: Suites::body(),
-        };
-        let sealed = self.take_statements(&mut body, &slots);
-        self.sealed.sealing.place_body(unit, sealed);
-        self.emit_body(&body, |emitter, ctx, checked, body| {
-            emitter.emit(ctx, checked, body, unit);
-        });
-    }
-
-    /// Take the statements emitted at `slots`, the next of `body`: their sealed
-    /// nodes.
-    fn take_statements(
-        &mut self,
-        body: &mut OpenBody,
-        slots: &[CheckedStmtId],
-    ) -> Vec<CheckedStmtId> {
-        (slots.iter())
-            .map(|slot| {
-                let reach = body.suites.reach(0);
-                let id = self.take_statement(body, *slot, reach);
-                let tables = self.sealed.sealing.tables();
-                body.suites.take(self.ctx, tables, 0, id);
-                id
-            })
-            .collect()
-    }
-
-    /// Seal the statement emitted at `slot`, reached as `reach`, lift its
-    /// closures, and declare what it nests: a compound one a part at a time,
-    /// each before the node that names it.
-    fn take_statement(
-        &mut self,
-        body: &mut OpenBody,
-        slot: CheckedStmtId,
-        reach: Reach,
-    ) -> CheckedStmtId {
-        let Some(mut open) = self.seal_with(|sealing, source| sealing.open(source, slot)) else {
-            let id = self.seal_with(|sealing, source| sealing.statement(source, slot));
-            self.lift_part(body, |lift, lifting| {
-                lift.statement(lifting, id, reach.live)
-            });
-            self.declare_part(body, (DeclaredPart::Statement(id), reach));
-            return id;
-        };
-        self.lift_part(body, |lift, lifting| {
-            lift.open(lifting, open.node());
-            Ok(())
-        });
-        let mut suites = Suites::of(self.ctx, &open.node().op, reach);
-        for part in open.node().op.parts() {
-            match part {
-                StmtPart::Expression(slot) => {
-                    let id = self
-                        .seal_with(|sealing, source| sealing.expression(source, &mut open, slot));
-                    self.lift_part(body, |lift, lifting| {
-                        lift.expression(lifting, open.node_mut(), id, reach.live)
-                    });
-                    let part = DeclaredPart::Expression(open.node(), id);
-                    self.declare_part(body, (part, reach));
-                }
-                StmtPart::Statement { id: slot, suite } => {
-                    let id = self.take_statement(body, slot, suites.reach(suite));
-                    suites.take(self.ctx, self.sealed.sealing.tables(), suite, id);
-                    open.hold(id);
-                }
-            }
-        }
-        self.lift_part(body, |lift, lifting| {
-            lift.close(lifting, open.node_mut());
-            Ok(())
-        });
-        if let Some(emission) = &mut body.emission {
-            emission.close(open.node());
-        }
-        self.seal_with(|sealing, _| sealing.close(open))
-    }
-
-    /// Lift one part of `body`. What the lift cannot type is the check's error.
-    fn lift_part(
-        &mut self,
-        body: &mut OpenBody,
-        lift: impl FnOnce(&mut ClosureLift<'_>, &mut BodyLift) -> Result<(), String>,
-    ) {
-        if let Some(lifting) = &mut body.lift {
-            let lifted = self.with_lift(|closures| lift(closures, lifting));
-            self.lifted(lifted);
-        }
-    }
-
-    /// Declare what one part of `body` nests.
-    fn declare_part(&mut self, body: &mut OpenBody, part: (DeclaredPart<'_>, Reach)) {
-        if let Some(emission) = &mut body.emission {
-            self.with_emitter(|emitter, ctx, checked| {
-                emitter.declare(ctx, checked, emission, part);
-            });
-        }
-    }
-
-    /// Emit `body`, each of whose statements is taken, as `emit` does.
-    fn emit_body(
-        &mut self,
-        body: &OpenBody,
-        emit: impl FnOnce(&mut ProgramEmitter<'_>, &mut Context, CheckedBody<'_>, &OpenEmission),
-    ) {
+    /// Seal the module constant emitted at `slot`, root `position`, and emit
+    /// what its value lifts.
+    fn seal_constant(&mut self, position: usize, slot: CheckedStmtId) {
+        let lift = BodyLift::initializer(self.ctx);
+        let emission = self.with_emitter(|_, ctx, _| ProgramEmitter::open_constant(ctx, position));
+        let mut body = OpenBody::new(Some(lift), emission, None, Place::Suite);
+        let root = self.take_part(&mut body, slot, Reach::BODY);
+        self.sealed.sealing.place_root(position, vec![root]);
         if let Some(emission) = &body.emission {
-            self.with_emitter(|emitter, ctx, checked| emit(emitter, ctx, checked, emission));
+            self.with_emitter(|emitter, ctx, checked| {
+                emitter.emit(ctx, checked, emission, LoweringUnit::Constant { root });
+            });
+        }
+    }
+
+    fn open_initializer(&mut self) -> OpenBody {
+        let opened = self.with_emitter(|emitter, ctx, checked| {
+            let emission = ProgramEmitter::open_initializer(ctx);
+            let unit = emitter.start_initializer(ctx, checked, &emission, &[]);
+            (emission, unit)
+        });
+        let (emission, unit) = opened.unzip();
+        let lift = BodyLift::initializer(self.ctx);
+        OpenBody::new(Some(lift), emission, unit.flatten(), Place::Suite)
+    }
+
+    /// Open the body `unit` names, whose check is about to read its signature:
+    /// the declaration that holds it is sealed.
+    fn open_body(&mut self, unit: LoweringUnit<'_>) {
+        let lifted = self.with_lift(|lift| lift.open_body(unit));
+        let lift = self.lifted(lifted).flatten();
+        let opened = self.with_emitter(|emitter, ctx, checked| {
+            let emission = emitter.open(ctx, checked, unit)?;
+            let started = emitter.start(ctx, checked, &emission, unit);
+            Some((emission, started))
+        });
+        let (emission, started) = opened.flatten().unzip();
+        let body = OpenBody::new(lift, emission, started.flatten(), Place::Signature);
+        self.open_body = Some(Box::new(body));
+    }
+
+    /// Place the statements of the body under check in the declaration that
+    /// holds `unit`, which names it, and end the body.
+    fn seal_body(&mut self, unit: LoweringUnit<'_>) {
+        let Some(mut body) = self.open_body.take() else {
+            return;
+        };
+        if body.place == Place::Signature {
+            self.sealed.sealing.miss_body();
+        }
+        let sealed = std::mem::take(&mut body.sealed);
+        self.sealed.sealing.place_body(unit, sealed);
+        self.end_body(*body);
+    }
+
+    /// Keep the functions of `body`, each of whose statements is taken, for the
+    /// module.
+    fn end_body(&mut self, body: OpenBody) {
+        let (Some(emission), mut unit @ Some(_)) = (body.emission, body.unit) else {
+            return;
+        };
+        self.with_emitter(|emitter, ctx, checked| {
+            if let Some(unit) = unit.take() {
+                emitter.run(ctx, checked, &emission, unit);
+            }
+        });
+        if let Some(unit) = unit {
+            unit.erase(self.ctx);
         }
     }
 
     /// What was lifted; the first failure is kept for the check's verdict.
-    fn lifted<R>(&mut self, lifted: Result<R, String>) -> Option<R> {
+    pub(super) fn lifted<R>(&mut self, lifted: Result<R, String>) -> Option<R> {
         lifted
             .map_err(|error| {
                 self.sealed.unlifted.get_or_insert(error);
@@ -383,7 +335,7 @@ impl Checker<'_> {
             .ok()
     }
 
-    fn with_lift<R>(&mut self, lift: impl FnOnce(&mut ClosureLift<'_>) -> R) -> R {
+    pub(super) fn with_lift<R>(&mut self, lift: impl FnOnce(&mut ClosureLift<'_>) -> R) -> R {
         let sites = SiteTypes {
             checked_types: self.declaration_types.get_mut().settled_mut(),
             generic_parameters: self.generic_parameters.get_mut().settled_mut(),
@@ -396,7 +348,10 @@ impl Checker<'_> {
         ))
     }
 
-    fn seal_with<R>(&mut self, seal: impl FnOnce(&mut Sealing, SealSource<'_>) -> R) -> R {
+    pub(super) fn seal_with<R>(
+        &mut self,
+        seal: impl FnOnce(&mut Sealing, SealSource<'_>) -> R,
+    ) -> R {
         let desugars = self.statement_desugars.take().into_inner();
         self.emitter.get_mut().hold_desugars(desugars);
         let source = SealSource {

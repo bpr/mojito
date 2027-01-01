@@ -2,6 +2,8 @@
 
 Moved here from `docs/road-ahead.md`, newest first.
 
+- **W9, statements** (`waist-w9a`): the check emits each statement where the
+  statement's check ends. Landed 2027-01-01.
 - **W9, bodies** (`waist-w9-bodies`): the check hands each body to the emitter
   where the body's check ends. Landed 2026-12-31.
 - **W7, constants** (`waist-w7d`): a closed value is an attribute of the class
