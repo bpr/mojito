@@ -82,7 +82,7 @@ use crate::kgen::module::{
     ATTR_KEY_DEPENDENCIES, KgenModule, LinkDependenciesAttr, declare_function, load_package,
     trait_decls,
 };
-use crate::kgen::ops::{ExternGeneratorOp, GeneratorOp};
+use crate::kgen::ops::{ExternGeneratorOp, GeneratorOp, signature_func};
 use crate::kgen::pog::{OptionalNumber, OptionalType};
 use crate::lit::pointer::{RefToPointerOp, is_reference_pointer};
 use crate::lit::structs::{StructDeclOp, import_struct};
@@ -94,7 +94,7 @@ use crate::mojito::call::OptionalBound;
 use crate::mojito::memory::PointerConvertOp;
 use crate::mojito::scalar::{NotOp, OperatorCallAttr, OperatorCallOp};
 use crate::mojito::slot::{PayloadProject, PlaceAttr, RefProjectOp};
-use crate::mojito::{ATTR_KEY_MOJITO_SYMBOL, PayloadParamId};
+use crate::mojito::{ATTR_KEY_MOJITO_FN_DECL, ATTR_KEY_MOJITO_SYMBOL, PayloadParamId};
 use crate::package::PackageBodies;
 use crate::place::{Place, Proj};
 use crate::pop::atomic::{
@@ -230,6 +230,43 @@ impl<'a> GeneratorModule<'a> {
             let op = declare_function(ctx, name, &signature, extra)?;
             op.insert_at_back(block, ctx);
             self.symbols.insert(ctx, op)?;
+        }
+        Ok(())
+    }
+
+    /// Give the op of each of `structs` and `functions` the declaration it has
+    /// now, or declare one the module declares none for. What a body declared
+    /// while a closure around it was open names the binders around the closure,
+    /// which the closure's storage declares as its own once it closes.
+    ///
+    /// # Errors
+    ///
+    /// A declaration that does not import.
+    pub fn redeclare(
+        &self,
+        ctx: &mut Context,
+        structs: &[DeclaredStruct],
+        functions: &[DeclaredFunction],
+    ) -> Result<()> {
+        for declared in structs {
+            if let Some(held) = self.symbols.lookup_struct(&declared.declaration.name) {
+                let op = import_struct(ctx, &mut Legaliser::default(), declared)?;
+                replace_struct(ctx, held, op);
+            } else {
+                self.declare_more_structs(ctx, std::slice::from_ref(declared))?;
+            }
+        }
+        for function in functions {
+            let name = &function.declaration.lowered_name;
+            if let Some(held) = self.function(name) {
+                let (signature, extra) = import_declaration(ctx, function)?;
+                let values = signature_func(ctx, signature.func_type_generator)?.values;
+                signature.set(ctx, held, values);
+                (held.deref_mut(ctx).attributes).set(ATTR_KEY_MOJITO_FN_DECL.clone(), extra);
+                self.symbols.functions().redeclared(name);
+            } else {
+                self.declare_functions(ctx, std::slice::from_ref(function))?;
+            }
         }
         Ok(())
     }
@@ -953,6 +990,24 @@ pub(crate) fn param_id(id: &crate::kgen::param::binder::ParamId) -> PayloadParam
     }
 }
 
+/// Give `held` the attributes and the members of `structure`, which is erased.
+fn replace_struct(ctx: &mut Context, held: StructDeclOp, structure: StructDeclOp) {
+    let (into, from) = (held.get_operation(), structure.get_operation());
+    let attributes = from.deref(ctx).attributes.clone();
+    into.deref_mut(ctx).attributes = attributes;
+    let (body, members) = (held.get_body(ctx, 0), structure.get_body(ctx, 0));
+    let replaced: Vec<_> = body.deref(ctx).iter(ctx).collect();
+    for member in replaced {
+        Operation::erase(member, ctx);
+    }
+    let members: Vec<_> = members.deref(ctx).iter(ctx).collect();
+    for member in members {
+        member.unlink(ctx);
+        member.insert_at_back(body, ctx);
+    }
+    Operation::erase(from, ctx);
+}
+
 /// The ops the import legalizes a name of for the module-level op `op`, in
 /// its order: `op`, and, for a trait, each of its requirements.
 fn declaring_ops(ctx: &Context, op: Ptr<Operation>) -> Vec<Ptr<Operation>> {
@@ -1111,4 +1166,69 @@ const fn infix_predicate(op: InfixOp) -> Option<CmpPredicate> {
         InfixOp::Ge => CmpPredicate::Ge,
         _ => return None,
     })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::declaration::{Witness, WitnessTable};
+    use crate::named_types;
+    use crate::print::canonical_text;
+    use crate::registered_context;
+    use crate::samples::structure;
+
+    /// A struct told again holds its last fields and conformances alone, and a
+    /// function told again is read as its last declaration by a call that comes
+    /// after. One the module holds none of is declared.
+    #[test]
+    fn a_module_told_again_holds_the_last_declarations() {
+        let ctx = &mut registered_context();
+        let (int, bool) = (named_types::int(ctx), named_types::bool(ctx));
+        let storage = |ctx: &Context, name: &str, ty, conforms: &[&str]| {
+            let mut declared = structure(ctx, name, [], &[("field", ty)]);
+            declared.declaration.witness_tables = (conforms.iter())
+                .map(|name| WitnessTable {
+                    trait_name: name.to_string(),
+                    witnesses: vec![Witness {
+                        requirement: "__call__".to_string(),
+                        member: "S.__call__".to_string(),
+                    }],
+                })
+                .collect();
+            declared
+        };
+        let function = |ctx: &Context, name: &str, ty| {
+            DeclaredFunction::positional(ctx, name, [("x".to_string(), ty)], ty)
+        };
+        let first = Declarations {
+            structs: vec![storage(ctx, "S", int, &["A", "B"])],
+            functions: vec![function(ctx, "f", int)],
+            ..Declarations::default()
+        };
+        let last = Declarations {
+            structs: vec![storage(ctx, "S", bool, &["C"]), storage(ctx, "T", int, &[])],
+            functions: vec![function(ctx, "f", bool), function(ctx, "g", int)],
+            ..Declarations::default()
+        };
+
+        let told = GeneratorModule::declaring(ctx, &first).expect("it declares");
+        let asked = |ctx: &Context, module: &GeneratorModule<'_>| {
+            (module.symbols().callee(ctx, "f").expect("it reads"))
+                .expect("it is declared")
+                .signature
+        };
+        let before = asked(ctx, &told);
+        (told.redeclare(ctx, &last.structs, &last.functions)).expect("it declares");
+
+        let fresh = GeneratorModule::declaring(ctx, &last).expect("it declares");
+        assert_ne!(asked(ctx, &told), before);
+        assert_eq!(asked(ctx, &told), asked(ctx, &fresh));
+        let text = |ctx: &Context, module: &GeneratorModule<'_>| {
+            let text = canonical_text(ctx, module.module()).expect("it prints");
+            let mut lines: Vec<String> = text.lines().map(str::to_string).collect();
+            lines.sort();
+            lines
+        };
+        assert_eq!(text(ctx, &told), text(ctx, &fresh));
+    }
 }

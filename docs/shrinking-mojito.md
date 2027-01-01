@@ -81,11 +81,11 @@ That observation shapes the plan below:
 
 The plan is segmented around the exact boundary in [road-ahead.md](road-ahead.md):
 **Pliron bytecode**, which gates `waist-w5`, `waist-w9c`, `waist-w10a`,
-`waist-w10b`, and W10.12. Mojito is currently on `waist-w9b`.
+`waist-w10b`, and W10.12. `waist-w9b` has landed.
 
 ```text
 Horizon 1 (Now — `docs/road-ahead.md` pre-bytecode block)
-  waist-w8, waist-w7d, waist-w9-bodies, waist-w9a (landed) -> waist-w9b (next)
+  waist-w8, waist-w7d, waist-w9-bodies, waist-w9a, waist-w9b (landed)
         |
         v
 Horizon 2 (Post-W9b — while waiting on Pliron bytecode for w5/w9c/w10)
@@ -119,7 +119,7 @@ carries bytecode are:
 3. **`waist-w9a`** *(landed)* — Checker emits statements directly:
    - `crates/mojito-hir` and `tests/hir_test.rs` are gone (R3602), and so is
      the walk that numbered a body's slots ahead of its ops (0.8k, R3874).
-4. **`waist-w9b`** — Every expression is final when its check ends:
+4. **`waist-w9b`** *(landed)* — Every expression is final when its check ends:
    - Eliminates all late mutations of the 79 `NodeFacts`.
 
 *(Note: `waist-w9c` as a track sits under "When a Pliron release has bytecode"

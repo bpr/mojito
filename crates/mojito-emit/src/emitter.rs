@@ -32,9 +32,7 @@ use pliron::r#type::TypeHandle;
 use pliron::value::{DefiningEntity, Value};
 
 use mojito_ast::ast::{ArgConvention, DeclaredParam, ParamKind};
-use mojito_checked::checked::{
-    CheckedDef, CheckedNodeId, CheckedSignature, CheckedStmtId, CheckedTables,
-};
+use mojito_checked::checked::{CheckedNodeId, CheckedSignature, CheckedStmtId, CheckedTables};
 use mojito_checked::package::ProgramOverloads;
 use mojito_checked::steps::Reach;
 use mojito_checked::unit::{CheckedBody, LoweringUnit, MemberOwner};
@@ -63,9 +61,9 @@ use mojito_symbol::symbol::MODULE_INITIALIZER;
 
 use crate::binders::EnclosingBinders;
 use crate::calls::AwaitedSetup;
-use crate::closure_analysis::{BodyCapture, NestedCapture};
+use crate::closure_analysis::{BodyCapture, NestedCapture, def_of};
 use crate::closure_storage::StorageReceiver;
-use crate::closures::ClosureScope;
+use crate::closures::{ClosureScope, EmittedClosure};
 use crate::comptime_thunks::ComptimeThunks;
 use crate::control_flow::LoopTarget;
 use crate::declare::{
@@ -74,7 +72,7 @@ use crate::declare::{
 };
 use crate::expr_tree::ExprTree;
 use crate::storage_members::StorageCall;
-use crate::suites::{BodyStep, OpenSuites, body_steps};
+use crate::suites::{BodyStep, OpenSuites, StepOf, body_steps};
 use crate::synthesized::{SynthesizedBody, SynthesizedOwner, fieldwise_frame, lifecycle_frame};
 use crate::thunks::{emit_defaults, emit_thunks};
 use crate::try_stmt::RaiseContext;
@@ -220,30 +218,34 @@ pub fn open_module_initializer(
 /// is to have.
 pub type NamedCaptures<'a> = (&'a str, &'a [NestedCapture]);
 
-/// The body of the closure `def`, whose lifted body is `symbol`, framed in
-/// `scope`, with every step taken, and the closures it declares
-/// ([`crate::closures`]). One with `captures` leads with the argument its
-/// storage is to be ([`OpenUnit::lift_into_method`]), then the caller's
-/// parameters, its named result, and a slot for each capture its list names.
-pub fn emit_closure_body(
+/// Begin the body of the closure statement `declaration` declares, framed in
+/// `scope`, and the closures it declares ([`crate::closures`]). It takes the
+/// steps of `statements`, then its end's, as it advances, past those it is given
+/// ([`OpenUnit::take`]). One with `captures` leads with the argument its storage
+/// is to be ([`OpenUnit::lift_into_method`]), then the caller's parameters, its
+/// named result, and a slot for each capture its list names.
+pub fn open_closure_body(
     ctx: &mut Context,
     input: &EmitInput<'_>,
-    (symbol, def): (&str, &CheckedDef),
+    (declaration, statements): (CheckedStmtId, &[CheckedStmtId]),
     captures: Option<NamedCaptures<'_>>,
     scope: ClosureScope,
 ) -> OpenUnit {
+    let def = def_of(input.checked, declaration);
     let callable = Callable {
-        symbol,
+        symbol: &def.lowered(),
         signature: &def.signature,
         params: &def.params,
         receiver: None,
         owner: None,
-        statements: &def.body,
+        statements,
         captures: false,
         closure: Some((scope, captures)),
     };
     let mut unit = callable.start(ctx, input);
-    while unit.advance(ctx, input) {}
+    if let (Some(body), Some((storage, _))) = (&mut unit.body, captures) {
+        body.closure = Some((declaration, storage.to_string()));
+    }
     unit
 }
 
@@ -283,10 +285,8 @@ pub struct OpenBody {
     pub binders: EnclosingBinders,
     /// The closures in scope and those of the body's own not emitted yet.
     pub scope: ClosureScope,
-    /// The functions of each closure the walk emitted, with its place
-    /// among the body's declarations, whose order they are returned in
-    /// beside the body's own.
-    pub closures: Vec<(usize, Vec<Emitted>)>,
+    /// The functions of each closure the walk emitted.
+    pub closures: Vec<EmittedClosure>,
     /// Each slot's name, by its `VarId`: those the frame is entered with, then
     /// each the walk makes.
     pub vars: Vec<String>,
@@ -339,6 +339,9 @@ pub struct OpenBody {
     pub owner_slots: HashMap<OwnerId, VarId>,
     /// A closure's captures, in capture order.
     pub captures: Vec<BodyCapture>,
+    /// The declaration of a closure with storage, and the storage's name, which
+    /// its captures are read again from as its body grows.
+    pub closure: Option<(CheckedStmtId, String)>,
     /// The slots each enclosing loop's current element and iterator are in,
     /// innermost last, which a `return` keeps live until its value is read.
     pub loop_cleanups: Vec<Vec<VarId>>,
@@ -471,6 +474,15 @@ impl OpenBody {
         if self.error.is_some() {
             return;
         }
+        match self
+            .open
+            .last_mut()
+            .map_or(StepOf::Own, |open| open.step_of(step))
+        {
+            StepOf::Own => {}
+            StepOf::Dead => return,
+            StepOf::Closure(unit) => return unit.take(ctx, input, step),
+        }
         let mut emitter = self.emitter(input);
         if let Err(error) = emitter.step(ctx, step) {
             emitter.abandon(ctx);
@@ -519,8 +531,12 @@ impl OpenBody {
             Ok(op)
         };
         functions.push((self.name, built));
-        self.closures.sort_by_key(|(place, _)| *place);
-        functions.extend(self.closures.into_iter().flat_map(|(_, emitted)| emitted));
+        self.closures.sort_by_key(|closure| closure.place);
+        functions.extend(
+            self.closures
+                .into_iter()
+                .flat_map(|closure| closure.functions),
+        );
     }
 }
 
@@ -1306,6 +1322,7 @@ impl Frame {
             thunk_result,
             owner_slots: HashMap::new(),
             captures,
+            closure: None,
             loop_cleanups: Vec::new(),
             value_tys: HashMap::new(),
             value_places: HashMap::new(),
@@ -1430,12 +1447,36 @@ impl OpenUnit {
         }
     }
 
+    /// The functions of the nested `def` at statement `declaration`, which the
+    /// innermost body open has closed. None for a dead one, or one past a step
+    /// that was refused.
+    pub fn closure_functions(&mut self, declaration: CheckedStmtId) -> Option<&mut [Emitted]> {
+        let mut body = self.body.as_mut()?;
+        while body
+            .open
+            .last_mut()
+            .is_some_and(|open| open.closure().is_some())
+        {
+            body = body.open.last_mut()?.closure()?.body.as_mut()?;
+        }
+        (body.closures.iter_mut().rev())
+            .find(|closure| closure.declaration == declaration)
+            .map(|closure| &mut closure.functions[..])
+    }
+
     /// Erase every function built so far.
     pub fn erase(self, ctx: &mut Context) {
         let mut functions = self.functions;
         if let Some(body) = self.body {
             functions.extend(body.lifted);
-            functions.extend(body.closures.into_iter().flat_map(|(_, emitted)| emitted));
+            for open in body.open {
+                open.erase(ctx);
+            }
+            functions.extend(
+                body.closures
+                    .into_iter()
+                    .flat_map(|closure| closure.functions),
+            );
             Operation::erase(body.op, ctx);
         }
         for op in functions.into_iter().filter_map(|(_, built)| built.ok()) {

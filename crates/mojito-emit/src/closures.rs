@@ -10,8 +10,13 @@
 //! ([`Emitter::take_statement`], [`Emitter::take_expression`]). One it never
 //! evaluates, a lambda in a compile-time argument, is emitted once the
 //! statement is built ([`Emitter::emit_unreached_closures`]), and those of a
-//! suite nothing builds where the suite stands
-//! ([`Emitter::take_dead_suite`]).
+//! suite nothing builds where the suite stands ([`Emitter::take_dead_parts`]).
+//!
+//! A nested `def` is an open statement of the body around it ([`OpenClosure`]),
+//! whose own statements are steps of its body: it is begun as its suite is
+//! entered ([`Emitter::enter_closure`]), and ended, and its value held, as it
+//! closes ([`Emitter::close_def`]). A lambda's body is its one statement, and it
+//! is emitted whole.
 //!
 //! The body of a capturing closure is its storage's method
 //! ([`crate::closure_storage::StorageReceiver`]), which is built once the body
@@ -37,12 +42,14 @@ use pliron::value::Value;
 use mojito_checked::checked::{
     CheckedExpr, CheckedNodeId, CheckedOp, CheckedStmt, CheckedStmtId, CheckedStmtOp,
 };
+use mojito_checked::steps::StmtPart;
 use mojito_checked::unit::CheckedBody;
 use mojito_common::owner::OwnerId;
 use mojito_common::token::SourceSpan;
-use mojito_dialect::attr_type_replacer::replace_generator;
+use mojito_dialect::attr_type_replacer::{Replacement, replace_generator};
 use mojito_dialect::kgen::ops::GeneratorOp;
 use mojito_dialect::mojito::aggregate::ClosureMakeOp;
+use mojito_symbol::symbol::closure_storage_name;
 
 use crate::binders::EnclosingBinders;
 use crate::calls::{FunctionCall, unnamed_param_args};
@@ -51,7 +58,7 @@ use crate::closure_analysis::{
 };
 use crate::closure_storage::StorageReceiver;
 use crate::declare::DefaultSite;
-use crate::emitter::{EmitError, Emitted, Emitter, emit_closure_body, failed, refused};
+use crate::emitter::{EmitError, Emitted, Emitter, OpenUnit, failed, open_closure_body, refused};
 use crate::expr_tree::ExprTree;
 use crate::origin_loans::anchors_call_arguments;
 use crate::storage_binders::StorageReplacement;
@@ -137,13 +144,127 @@ impl ClosureScope {
     }
 }
 
+/// The functions of a closure its body emitted.
+pub struct EmittedClosure {
+    /// Its place among the closures the body declares, in whose order their
+    /// functions follow the body's own.
+    pub place: usize,
+    pub declaration: CheckedStmtId,
+    pub functions: Vec<Emitted>,
+}
+
+/// A nested `def` whose steps are being taken.
+pub struct OpenClosure {
+    declaration: CheckedStmtId,
+    /// Whether the enclosing body builds the statement, and so holds its value.
+    built: bool,
+    /// Its functions so far, once its body is entered.
+    pub unit: Option<OpenUnit>,
+}
+
+impl OpenClosure {
+    /// The `def` at statement `declaration`, whose body is not entered.
+    pub const fn new(declaration: CheckedStmtId, built: bool) -> Self {
+        Self {
+            declaration,
+            built,
+            unit: None,
+        }
+    }
+
+    /// Erase what is built of it.
+    pub fn erase(self, ctx: &mut Context) {
+        if let Some(unit) = self.unit {
+            unit.erase(ctx);
+        }
+    }
+}
+
+/// Replace by `replacement` through the body of each of `functions`. One it
+/// fails on is refused.
+pub fn replace_functions(
+    ctx: &mut Context,
+    replacement: &impl Replacement,
+    functions: &mut [Emitted],
+) {
+    for (name, body) in functions {
+        let Ok(op) = *body else {
+            continue;
+        };
+        let Some(generator) = Operation::get_op::<GeneratorOp>(op, ctx) else {
+            continue;
+        };
+        if let Err(error) = replace_generator(ctx, generator, replacement) {
+            Operation::erase(op, ctx);
+            *body = failed(name, error.err.to_string()).1;
+        }
+    }
+}
+
 impl Emitter<'_> {
+    /// Enter the body of the nested `def` `open`, which takes its statements'
+    /// steps one at a time.
+    pub fn enter_closure(&self, ctx: &mut Context, open: &mut OpenClosure) {
+        let node = analyze_node(ctx, self.checked, open.declaration);
+        open.unit = Some(self.begin_closure(ctx, &node, &[]));
+    }
+
+    /// Close the nested `def` `open`, statement `node`, each of whose statements
+    /// is taken: end its body, and hold its value
+    /// ([`Self::closure_declaration`]).
+    pub fn close_def(
+        &mut self,
+        ctx: &mut Context,
+        open: OpenClosure,
+        node: &CheckedStmt,
+    ) -> Result<(), EmitError> {
+        let Some(mut unit) = open.unit else {
+            return self.refuse("stmt.unopened");
+        };
+        while unit.advance(ctx, &self.input()) {}
+        let registered = self.register_closures(ctx, &[node.id]);
+        match self.take_pending(node.id) {
+            Some(declared) => self.end_closure(ctx, declared, unit),
+            None => unit.erase(ctx),
+        }
+        registered?;
+        if open.built {
+            self.closure_declaration(ctx, node.id, node.binding)?;
+        }
+        Ok(())
+    }
+
+    /// Emit the lambdas that `parts`, those of a statement nothing builds,
+    /// declare: one of an arm of a `comptime if` no instance takes, or of the
+    /// suite of a case earlier ones cover. Upstream emits such a region before it
+    /// marks it dead, so an error in a closure of one is reported.
+    pub fn take_dead_parts(
+        &mut self,
+        ctx: &mut Context,
+        parts: Vec<StmtPart>,
+    ) -> Result<(), EmitError> {
+        let tables = self.tables;
+        for part in parts.into_iter().filter(|part| part.is_emitted()) {
+            let defs = match part {
+                StmtPart::Expression(id) => tables.expression_lambda_defs(ctx, id),
+                StmtPart::Statement { id, .. } => (tables.nested_defs(ctx, &[id]).into_iter())
+                    .map(|site| site.node)
+                    .collect(),
+            };
+            let mark = self.closure_mark();
+            let registered = self.register_closures(ctx, &defs);
+            self.emit_unreached_closures(ctx, mark);
+            registered?;
+        }
+        Ok(())
+    }
+
     /// The closure `binding` declares, when one is in scope.
     pub fn closure(&self, binding: Option<OwnerId>) -> Option<&NestedInfo> {
         self.scope.registry.get(&binding?)
     }
 
-    /// Emit the closure statement `declaration` declares, where the walk
+    /// Emit the lambda statement `declaration` declares, where the walk
     /// reaches it, as upstream's `ClosureEmitter::emitClosure` emits it:
     /// its lifted body's generator, framed in the scope its declaration
     /// sees (the binders in scope there, then its own, and the closures
@@ -156,9 +277,7 @@ impl Emitter<'_> {
     /// declares as its own ([`Self::own_storage_binders`]). A declaration the walk
     /// reached already, or one another scope declares, emits nothing.
     pub fn emit_closure(&mut self, ctx: &mut Context, declaration: CheckedStmtId) {
-        let pending = &mut self.scope.pending;
-        if let Some(position) = pending.iter().position(|(_, it)| it.node == declaration) {
-            let declared = pending.remove(position);
+        if let Some(declared) = self.take_pending(declaration) {
             self.emit_declared(ctx, declared);
         }
     }
@@ -184,11 +303,12 @@ impl Emitter<'_> {
         self.register_closures(ctx, &defs)
     }
 
-    /// Take what statement `node` declares before it is built: a nested `def`,
-    /// or what it binds at compile time and what each expression it evaluates
-    /// at once declares ([`Self::take_expression`]). The condition of an `if`,
-    /// a `while`, a `guard`, or a case, and the iterable of a `for`, are taken
-    /// where they are evaluated, which an earlier suite may precede.
+    /// Take what statement `node` declares before it is built: what it binds at
+    /// compile time, and what each expression it evaluates at once declares
+    /// ([`Self::take_expression`]). The condition of an `if`, a `while`, a
+    /// `guard`, or a case, and the iterable of a `for`, are taken where they are
+    /// evaluated, which an earlier suite may precede, and a nested `def` by steps
+    /// of its own.
     pub fn take_statement(
         &mut self,
         ctx: &mut Context,
@@ -203,9 +323,9 @@ impl Emitter<'_> {
             | CheckedStmtOp::For { .. }
             | CheckedStmtOp::Guard { .. }
             | CheckedStmtOp::Match { .. }
+            | CheckedStmtOp::Def(_)
             | CheckedStmtOp::Struct(_)
             | CheckedStmtOp::Trait(_) => Ok(()),
-            CheckedStmtOp::Def(_) => self.register_closures(ctx, &[node.id]),
             _ => {
                 let (tables, body) = (self.tables, &mut *self.body);
                 body.thunks
@@ -216,28 +336,6 @@ impl Emitter<'_> {
                 self.register_closures(ctx, &defs)
             }
         }
-    }
-
-    /// Emit the closures of `body`, a suite nothing builds: an arm of a
-    /// `comptime if` no instance takes, or the suite of a case earlier ones
-    /// cover. Upstream emits such a region before it marks it dead, so an error
-    /// in a closure of one is reported.
-    pub fn take_dead_suite(
-        &mut self,
-        ctx: &mut Context,
-        body: &[CheckedStmtId],
-    ) -> Result<(), EmitError> {
-        let mark = self.closure_mark();
-        for site in self.tables.nested_defs(ctx, body) {
-            let loops = site.loop_indices(ctx, self.tables);
-            let inner = self.binders.with_loops(ctx, &loops);
-            let outer = std::mem::replace(&mut self.binders, inner);
-            let registered = self.register_closures(ctx, &[site.node]);
-            self.emit_unreached_closures(ctx, mark);
-            self.binders = outer;
-            registered?;
-        }
-        Ok(())
     }
 
     /// Where the closures registered from here on begin
@@ -279,7 +377,6 @@ impl Emitter<'_> {
         else {
             return self.refuse("closure.unregistered");
         };
-        self.emit_closure(ctx, declaration);
         let Some((name, at)) = self.tables.statement(declaration).and_then(|statement| {
             let CheckedStmtOp::Def(def) = &statement.op else {
                 return None;
@@ -472,11 +569,52 @@ impl Emitter<'_> {
         self.lifted.extend(functions);
     }
 
-    /// Emit the closure `node` declares, the body's closure at `place`
+    /// The closure statement `declaration` declares and its place, when the body
+    /// registered it and it is not emitted yet, which the caller now does.
+    fn take_pending(&mut self, declaration: CheckedStmtId) -> Option<(usize, NestedNode)> {
+        let pending = &mut self.scope.pending;
+        let position = (pending.iter()).position(|(_, node)| node.node == declaration)?;
+        Some(pending.remove(position))
+    }
+
+    /// Emit the closure `node` declares, the body's closure at `place`, whole
     /// ([`Self::emit_closure`]).
     fn emit_declared(&mut self, ctx: &mut Context, (place, node): (usize, NestedNode)) {
+        let statements = &def_of(self.checked, node.node).body;
+        let mut unit = self.begin_closure(ctx, &node, statements);
+        while unit.advance(ctx, &self.input()) {}
+        self.end_closure(ctx, (place, node), unit);
+    }
+
+    /// Begin the body of the closure `node`, whose steps are those of
+    /// `statements` and of each it is given. The storage of one whose `def` is
+    /// open has its name alone.
+    fn begin_closure(
+        &self,
+        ctx: &mut Context,
+        node: &NestedNode,
+        statements: &[CheckedStmtId],
+    ) -> OpenUnit {
+        let def = def_of(self.checked, node.node);
+        let binders = self.binders.with(ctx, &def.signature.param_list(ctx));
+        let scope = ClosureScope::new(binders, &self.scope.registry);
+        let stored = def.capture_list || node.storage.is_some();
+        let storage = stored.then(|| closure_storage_name(&def.symbol));
+        let captures = (storage.as_deref()).map(|storage| (storage, node.captures.as_slice()));
+        let body = (node.node, statements);
+        open_closure_body(ctx, &self.input(), body, captures, scope)
+    }
+
+    /// End the closure `node`, the body's closure at `place`, each step of whose
+    /// `body` is taken.
+    fn end_closure(
+        &mut self,
+        ctx: &mut Context,
+        (place, node): (usize, NestedNode),
+        mut body: OpenUnit,
+    ) {
         let Some(info) = self.scope.registry.get(&node.binding).cloned() else {
-            return;
+            return body.erase(ctx);
         };
         let def = def_of(self.checked, node.node);
         let binders = self.binders.with(ctx, &def.signature.param_list(ctx));
@@ -494,10 +632,15 @@ impl Emitter<'_> {
                 ty: def.signature.param(index).copied(),
             });
         if info.storage.is_none() && !info.captures.is_empty() {
+            body.erase(ctx);
             let mut functions = emit_defaults(ctx, &input, sites);
             let construct = refused(&info.mangled, "closure.captures_without_storage");
             functions.push((info.mangled, Err(construct)));
-            self.closures.push((place, functions));
+            self.closures.push(EmittedClosure {
+                place,
+                declaration: node.node,
+                functions,
+            });
             return;
         }
         let statement = self.tables.statement(node.node);
@@ -511,10 +654,6 @@ impl Emitter<'_> {
                 location: statement.location(),
             });
         let defaults = emit_defaults(ctx, &input, sites);
-        let scope = ClosureScope::new(binders, &self.scope.registry);
-        let captures = (info.storage.as_ref())
-            .map(|storage| (storage.declared.name.as_str(), info.captures.as_slice()));
-        let mut body = emit_closure_body(ctx, &input, (&info.mangled, def), captures, scope);
         let functions = if let Some(storage) = &storage {
             body.lift_into_method(ctx, &input, storage);
             let body = body.finish(ctx, &input);
@@ -527,7 +666,11 @@ impl Emitter<'_> {
         } else {
             body.after(defaults).finish(ctx, &input)
         };
-        self.closures.push((place, functions));
+        self.closures.push(EmittedClosure {
+            place,
+            declaration: node.node,
+            functions,
+        });
     }
 
     /// Move the enclosing binders and the captured origins `storage` declares
@@ -537,17 +680,6 @@ impl Emitter<'_> {
     /// types. The storages declared in its method moved theirs already.
     fn own_storage_binders(ctx: &mut Context, storage: &ClosureStorage, functions: &mut [Emitted]) {
         let replacement = StorageReplacement::lifting(ctx, storage);
-        for (name, body) in functions {
-            let Ok(op) = *body else {
-                continue;
-            };
-            let Some(generator) = Operation::get_op::<GeneratorOp>(op, ctx) else {
-                continue;
-            };
-            if let Err(error) = replace_generator(ctx, generator, &replacement) {
-                Operation::erase(op, ctx);
-                *body = failed(name, error.err.to_string()).1;
-            }
-        }
+        replace_functions(ctx, &replacement, functions);
     }
 }

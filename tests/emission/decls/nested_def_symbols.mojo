@@ -1,6 +1,7 @@
 # A closure is declared while the closure around it is open, and keeps the
 # check's name of a capture-free `def` beside it until the outer one closes. Its
-# signature and its default then name the lifted function, as the calls do.
+# signature and its default then name the lifted function, as the calls do. So do
+# the ops built while it was open, and the signature each call holds of its callee.
 
 # RUN: mojito import-mojo %s | FileCheck %s
 
@@ -33,5 +34,28 @@ def defaulted():
     outer(4)
 
 
+# CHECK-LABEL: kgen.generator {{.*}}mojito_symbol: builtin.string "captured$outer$__storage.outer"
+# CHECK: lit.var_decl {{.*}}"h", {{.*}}lit.struct <"Holder" [Val(kgen.func_symbol <"captured$outer$ov$Int$helper$ov$Int", []>
+# CHECK: kgen.call {{.*}}"captured$outer$ov$Int$inner$__storage.__init__", {{.*}} : kgen.generator <[lit.origin <Known(false)>, lit.origin <Known(false)>], kgen.func <builtin.function <(lit.ref <lit.struct <"Holder" [Val(kgen.func_symbol <"captured$outer$ov$Int$helper$ov$Int", []>
+# CHECK-NOT: $nested$
+# CHECK-LABEL: kgen.generator {{.*}}mojito_symbol: builtin.string "captured$outer$ov$Int$helper$ov$Int"
+def captured():
+    var k = 3
+
+    def outer(x: Int) {imm k}:
+        def helper(y: Int) -> Int:
+            return y * 2
+
+        var h = Holder[helper](x)
+
+        def inner(z: Int) {imm h, imm k} -> Int:
+            return h.v + z + k
+
+        print(inner(100))
+
+    outer(4)
+
+
 def main():
     defaulted()
+    captured()

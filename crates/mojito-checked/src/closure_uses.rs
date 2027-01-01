@@ -32,9 +32,13 @@ use crate::unit::LoweringUnit;
 use mojito_ast::call::CompileTimeParam;
 
 use mojito_common::owner::OwnerId;
+use mojito_dialect::attr_type_replacer::Replacement;
 use mojito_dialect::declaration::TraitDeclaration;
 use mojito_dialect::kgen::declared_params::{DeclaredParam, DeclaredParams, named_in};
+use mojito_dialect::kgen::param::PayloadBinder;
 use mojito_dialect::kgen::param::binder::{ParamId, ParamRef};
+use mojito_dialect::kgen::param::callable::FuncSymbolAttr;
+use mojito_dialect::kgen::param::error::ParamError;
 use mojito_dialect::kgen::param::type_value::as_type;
 use mojito_dialect::kgen::param::{self, ParamKey};
 use mojito_dialect::kgen::param_list::{ParamList, Parameter};
@@ -416,8 +420,8 @@ impl<'a> ClosureLift<'a> {
 
     /// Enter the body of the nested `def` `def`, whose header is lifted in the
     /// body around it.
-    pub fn enter_def(&self, body: &mut BodyLift, def: &CheckedDef) {
-        body.enter(self.ctx, def);
+    pub fn enter_def(&self, body: &mut BodyLift, id: CheckedStmtId, def: &CheckedDef) {
+        body.enter(self.ctx, id, def);
     }
 
     /// Lift the nested `def` at statement `id`, the innermost open one, whose
@@ -619,6 +623,12 @@ impl<'a> ClosureLift<'a> {
     /// Rewrite the types the own node of `statement`, no declaration, holds: the
     /// closures lifted so far have their names.
     pub fn rewrite_statement(&self, body: &BodyLift, statement: &mut CheckedStmt) {
+        if let CheckedStmtOp::Def(def) = &mut statement.op {
+            let mut open = body.open.iter().filter_map(|frame| frame.declares.as_ref());
+            if let Some((_, symbol)) = open.find(|(id, _)| *id == statement.id) {
+                def.symbol.clone_from(symbol);
+            }
+        }
         if !body.references.is_empty() {
             statement.rewrite_types(&mut Replacing::new(
                 self.ctx,
@@ -746,6 +756,51 @@ impl LiftedReferences {
     }
 }
 
+impl Replacement for LiftedReferences {
+    fn ty(&self, ctx: &Context, ty: TypeHandle) -> Result<TypeHandle, ParamError> {
+        Replacing::new(ctx, &self.rewrite()).ty(ty)
+    }
+
+    fn param(&self, ctx: &Context, key: ParamKey) -> Result<ParamKey, ParamError> {
+        Replacing::new(ctx, &self.rewrite()).param(key)
+    }
+
+    /// An op declares no parameter of a nested `def`.
+    fn binder(&self, _: &Context, _: &PayloadBinder) -> Option<PayloadBinder> {
+        None
+    }
+
+    fn ty_arg(&self, ctx: &Context, argument: &PayloadTyArg) -> Result<PayloadTyArg, ParamError> {
+        Replacing::new(ctx, &self.rewrite()).ty_arg(argument)
+    }
+
+    /// The function with each of them named in its arguments too. Its signature
+    /// is its declaration's.
+    fn callee(
+        &self,
+        ctx: &Context,
+        callee: &FuncSymbolAttr,
+    ) -> Result<Option<FuncSymbolAttr>, ParamError> {
+        let rewrite = self.rewrite();
+        let mut walk = Replacing::new(ctx, &rewrite);
+        let (symbol, arguments) = rewrite
+            .try_replace_symbol(&mut walk, &callee.symbol, &callee.arguments)?
+            .unwrap_or_else(|| (callee.symbol.clone(), callee.arguments.clone()));
+        let arguments = (arguments.iter())
+            .map(|argument| walk.ty_arg(argument))
+            .collect::<Result<_, _>>()?;
+        Ok(Some(FuncSymbolAttr {
+            symbol,
+            arguments,
+            signature: callee.signature,
+        }))
+    }
+
+    fn contract(&self, ctx: &Context, generator: &GeneratorType) -> Option<GeneratorType> {
+        (Replacing::new(ctx, &self.rewrite()).signature(generator)).ok()
+    }
+}
+
 impl CheckedProgram {
     /// The names the check gave lifted closures before their lift
     /// ([`mojito_symbol::symbol::nested_closure_storage_name`],
@@ -860,11 +915,6 @@ impl BodyLift {
         )
     }
 
-    /// The symbol the body of the innermost open `def` lowers to.
-    pub fn lowered(&self) -> &str {
-        &self.frame().lowered
-    }
-
     /// The frame of the innermost open `def`, or of the body itself.
     fn frame(&self) -> &LiftFrame {
         self.open.last().unwrap_or(&self.own)
@@ -877,16 +927,15 @@ impl BodyLift {
     /// Enter the body of the nested `def` `def`, the next statement of this one.
     /// A closure's storage declares the binders the closure is found to name, so
     /// until it closes they do not lead its scope.
-    fn enter(&mut self, ctx: &Context, def: &CheckedDef) {
+    fn enter(&mut self, ctx: &Context, id: CheckedStmtId, def: &CheckedDef) {
         let around = self.frame();
         let path = mojito_symbol::symbol::nested_lifted_name(&around.path, &def.symbol);
         let mut scope = around.scope.with_loops(ctx, &around.loop_indices());
         let storage = def.capture_list;
-        let lowered = if storage {
+        let symbol = if storage {
             scope = scope.applying(ctx, &ParamList::new(ctx));
             scope.open = true;
-            let symbol = mojito_symbol::symbol::nested_lifted_name(&around.path, &def.name);
-            mojito_symbol::symbol::closure_method_name(&symbol, &def.name)
+            mojito_symbol::symbol::nested_lifted_name(&around.path, &def.name)
         } else {
             path.clone()
         };
@@ -895,13 +944,14 @@ impl BodyLift {
         self.open.push(LiftFrame {
             storage,
             registry,
-            ..LiftFrame::new(path, lowered, scope)
+            declares: Some((id, symbol)),
+            ..LiftFrame::new(path, scope)
         });
     }
 
     fn new(symbol: String, scope: BinderScope) -> Self {
         Self {
-            own: LiftFrame::new(symbol.clone(), symbol, scope),
+            own: LiftFrame::new(symbol, scope),
             open: Vec::new(),
             references: HashMap::new(),
             storages: HashMap::new(),
@@ -985,8 +1035,9 @@ impl BodyLift {
 struct LiftFrame {
     /// Its path, which its nested declarations are named under.
     path: String,
-    /// The symbol it lowers to, its storage's method for a closure's.
-    lowered: String,
+    /// The statement of the nested `def` it is the body of, and the symbol its
+    /// node is named from its open on.
+    declares: Option<(CheckedStmtId, String)>,
     /// Whether it is a closure's, which has storage.
     storage: bool,
     /// The binders in scope at its root: a function's own, a method's or
@@ -1006,10 +1057,10 @@ struct LiftFrame {
 }
 
 impl LiftFrame {
-    fn new(path: String, lowered: String, scope: BinderScope) -> Self {
+    fn new(path: String, scope: BinderScope) -> Self {
         Self {
             path,
-            lowered,
+            declares: None,
             storage: false,
             scope,
             loops: Vec::new(),
@@ -1923,6 +1974,49 @@ mod tests {
         let renamed = Replacing::new(ctx, &names).symbol("$nested$7", &values);
         let expected = ("helper".to_string(), values[1..].to_vec());
         assert_eq!(renamed.expect("it closes"), expected);
+
+        let signature = AstType::int(ctx).0;
+        let callee = |symbol: &str, arguments: &[PayloadTyArg]| FuncSymbolAttr {
+            symbol: symbol.to_string(),
+            arguments: arguments.to_vec(),
+            signature,
+        };
+        let references = LiftedReferences(collector.references);
+        let named = |callee: &FuncSymbolAttr| references.callee(ctx, callee).expect("it closes");
+        let helper = callee("helper", &values[1..]);
+        assert_eq!(named(&callee("$nested$7", &values)), Some(helper.clone()));
+        assert_eq!(named(&helper), Some(helper), "it is named once");
+    }
+
+    /// A nested `def`'s own node has the name it lowers to from its open on, a
+    /// closure's its storage's method.
+    #[test]
+    fn an_open_def_is_named_in_its_node() {
+        let ctx = &Context::new();
+        for (capture_list, lowered) in [(true, "run$inner$__storage.inner"), (false, "run$inner")] {
+            let program = closure_and_reader(ctx, "Reader", None);
+            let mut node = program.tables().statements[0].clone();
+            let CheckedStmtOp::Def(def) = &mut node.op else {
+                panic!("it is a def");
+            };
+            def.symbol = "inner".to_string();
+            def.capture_list = capture_list;
+            def.storage = None;
+            let mut body = BodyLift::new("run".to_string(), BinderScope::new(ctx));
+            body.enter(ctx, node.id, def);
+            let (mut types, mut parameters, mut effects) = Default::default();
+            let sites = SiteTypes {
+                checked_types: &mut types,
+                generic_parameters: &mut parameters,
+                declaration_effects: &mut effects,
+            };
+            let tables = &mut CheckedTables::default();
+            ClosureLift::new(ctx, tables, sites).rewrite_statement(&body, &mut node);
+            let CheckedStmtOp::Def(def) = &node.op else {
+                panic!("it is a def");
+            };
+            assert_eq!(def.lowered(), lowered);
+        }
     }
 
     /// A program of a nested `def` whose storage recorded `uses`, and of an

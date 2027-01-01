@@ -84,6 +84,11 @@ impl TypeDeclInfo {
         }
     }
 
+    /// Ask each rule again: a struct of the module has another declaration.
+    pub fn redeclared(&self) {
+        self.answers.borrow_mut().clear();
+    }
+
     /// The declarations the module's symbols name.
     pub fn module(&self) -> &KgenModule {
         &self.module

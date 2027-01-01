@@ -2159,6 +2159,64 @@ def compiled[n: Int](k: Int) -> Int:
             total += m
     return total
 
+def captures_late(a: Int, b: Int, c: Int) -> Int:
+    def one(x: Int) {imm} -> Int:
+        var t = x
+        if x > 1:
+            t += c
+        def two(y: Int) {imm} -> Int:
+            return y + a
+
+        t += two(1)
+        t += b
+        return t
+
+    return one(1) + one(2)
+
+def deeply(k: Int) -> Int:
+    var a = k
+    var b = 2
+    def one(x: Int) {mut a, var b} -> Int:
+        def two(y: Int) {mut a, var b} -> Int:
+            def helper(z: Int) -> Int:
+                return z * 2
+
+            def three(z: Int) {mut a} -> Int:
+                a += helper(z)
+                return a
+
+            return three(y) + b
+
+        if x > 1:
+            return two(x) + two(1)
+        return two(x)
+
+    return one(1) + one(2) + a
+
+def never(k: Int) -> Int:
+    comptime if False:
+        comptime for i in range(3):
+            def more(x: Int) {var k} -> Int:
+                def deep(y: Int) {var k} -> Int:
+                    return y + k + i
+
+                return deep(x) + i
+
+            print(more(1))
+        if apply(lambda (x: Int) {var k} -> Int: x + k, 1) > 3:
+            def first(y: Int) {var k} -> Int:
+                return y + k
+
+            print(first(1))
+        elif apply(lambda (x: Int) {var k} -> Int: x - k, 1) > 3:
+            def second(y: Int) {var k} -> Int:
+                return y * k
+
+            print(second(1))
+        while apply(lambda (x: Int) {var k} -> Int: x * k, 1) > 30:
+            pass
+    return k
+
 struct Holder:
     var n: Int
 
@@ -2180,6 +2238,7 @@ def main():
         print(loops(k * 4, (k, 4)), guards((k, 1), k + 1), forwards(k))
         print(matches(Side.right, k, (k, 2)), compiled[1](k), compiled[3](k))
         print(nests[9, 2](k))
+        print(captures_late(k, 2, 3), deeply(k), never(k))
     print(Holder(2).total(4))
 ";
 

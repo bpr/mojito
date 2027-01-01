@@ -185,6 +185,7 @@ assets/ok/chained_comparison_converted_middle.mojo	main	exe-differential	sanitiz
 assets/ok/chained_comparison_link_drop_order.mojo	main	exe-differential	sanitized
 assets/ok/chained_comparison_mut_operand.mojo	main	exe-differential	sanitized
 assets/ok/chained_comparison_operand_copy.mojo	main	exe-differential	sanitized
+assets/ok/closure_bodies_nested_deep.mojo	main	exe-differential	sanitized
 assets/ok/closure_captures_named_origin.mojo	main	exe-differential	sanitized
 assets/ok/closure_captures_on_first_use.mojo	main	exe-differential	sanitized
 assets/ok/closure_references_nested_def.mojo	main	exe-differential	sanitized

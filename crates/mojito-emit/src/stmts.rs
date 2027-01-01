@@ -604,7 +604,6 @@ impl<'a> Emitter<'a> {
                 let bound = (denotes.is_some(), display.is_some());
                 self.comptime_binding(ctx, (name, node.binding), bound, &value)
             }
-            CheckedStmtOp::Def(_) => self.closure_declaration(ctx, node.id, node.binding),
             CheckedStmtOp::AugAssign {
                 place,
                 value,

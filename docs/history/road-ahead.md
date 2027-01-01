@@ -2,6 +2,9 @@
 
 Moved here from `docs/road-ahead.md`, newest first.
 
+- **W9, final expressions** (`waist-w9b`): an expression takes no fact after its
+  check ends, and a nested `def` is emitted a statement at a time. Landed
+  2027-01-01.
 - **W9, statements** (`waist-w9a`): the check emits each statement where the
   statement's check ends. Landed 2027-01-01.
 - **W9, bodies** (`waist-w9-bodies`): the check hands each body to the emitter

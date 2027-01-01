@@ -573,7 +573,7 @@ pub fn analyze_node(ctx: &Context, checked: CheckedBody<'_>, node: CheckedStmtId
 
 /// Copy the checker-resolved capture environment. This includes unused explicit
 /// entries and any ancestor forwarding selected by enclosing capture policies.
-fn analyze_captures(def: &CheckedDef) -> Vec<NestedCapture> {
+pub fn analyze_captures(def: &CheckedDef) -> Vec<NestedCapture> {
     def.captures
         .iter()
         .map(|capture| NestedCapture {

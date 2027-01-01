@@ -1532,7 +1532,7 @@ parser emits a statement's ops as it checks it, and so does Mojito since R3884
   R3883 (2027-01-01). A compound statement opens its op, enters each suite, and closes
   (`crates/mojito-emit/src/suites.rs`).
 - A nested `def`'s statements are sealed, lifted, and declared one at a time since
-  R3896 (2027-01-01), and still emitted together as the outermost `def` closes (R3897).
+  R3896 (2027-01-01), and emitted so since R3897 (2027-01-01).
   A lambda's body is taken whole with the statement that holds it (R3613, R3614).
 
 ### The Check Emits: An Expression Is Final When Its Check Ends
@@ -1558,40 +1558,6 @@ its consumer converts it.
 - A closure's storage is built after its body since R3611 (2027-01-01), as upstream's
   `constructClosure` builds it. A capture its list does not name is bound at the first
   statement that names it.
-
-- [ ] **R3897 A nested `def`'s statements are emitted when the `def` ends**
-
-  Slice W9.16b of `docs/pliron-backend-pivot-plan.md`. The emitter opens a
-  closure's body without its storage since R3611 (2027-01-01), as upstream's
-  `constructClosure` does, but takes every statement of it at the `def`'s end
-  (`emit_closure_body`, `mojito-emit/src/emitter.rs`).
-  - `OpenBody` holds the closure's open body, and a step goes to the innermost
-    one. Its close is `OpenUnit::lift_into_method`, and the enclosing body then
-    stores the instance.
-  - The module is told of a nested function when it is declared, and again at the
-    close, when its storage's binders are known. `GeneratorModule` needs a
-    `redeclare`, since `FunctionTable::callee` (`kgen/module.rs`) keeps its first
-    reading in a `OnceLock`. No answer `TypeDeclInfo` keeps may outlast the
-    storage's provisional declaration.
-  - A reference to a capture-free `def` nested in an open closure keeps its
-    check-time symbol (`$nested$N`) until the closure closes. The close names it in
-    the nodes and the declarations since R3896 (`LiftedReferences`,
-    `closure_uses.rs`), and must name it in the ops too, in the closure and
-    everything nested in it.
-  - It selects the arguments to keep by position. Writing them anew undoes what a
-    closure nested in it has already moved to its own storage.
-  - An op or a declaration may hold the symbol inside a string, as the name of a
-    closure trait does. Search the `import-mojo` text for `$nested$`.
-  - Publish the `def`'s own node again when a statement of its body adds a capture:
-    `bind_named_captures` reads it, by steps, from here on.
-  - An error in a nested body erases every open body, innermost first
-    (`erase_open_bodies`).
-  - A package's body and a lambda's are still emitted whole, by the same steps.
-    Compare the two ways once over the closure programs: no test does.
-  - Check: the emitted modules keep their text.
-  - Done when the emitter reads a nested `def`'s body through steps alone.
-  - Depends on R3896 (W9.16a).
-  - Model: Opus, Planned.
 
 ### The Check Emits: Expressions
 
@@ -15554,9 +15520,10 @@ deliberately not on this list; they are in [`docs/non-goals.md`](non-goals.md).
     `CheckLifetimes` reads it whether or not a path reaches its declaration.
   - Three readers stop where a block ends: the declaration pass
     (`declare/nested.rs`), the lift that names each closure (`ClosureLift`,
-    `closure_uses.rs`), and `Emitter::suite` (`control_flow.rs`).
-  - `Emitter::take_dead_suite` (`closures.rs`) already emits the closures of an
-    untaken `comptime if` arm, and serves here once the other two go on.
+    `closure_uses.rs`), and the emitter, which gives such a `def` no body
+    (`Construct::Def(None)`, `suites.rs`).
+  - The emitter already builds the closures of an untaken `comptime if` arm by the same
+    steps (`Construct::Dead`), which serve here once the other two go on.
   - Probe: the same `def` after a `raise`, and after a loop's `break`.
   - Found while landing R3881 (2027-01-01).
   - Depends on nothing.

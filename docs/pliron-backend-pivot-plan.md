@@ -1400,7 +1400,7 @@ package's checked syntax.
 | W9.15 | R3610 (landed 2027-01-01) | A construction or a display is completed by the type it is consumed at. Landed with the construction made the consumer's use of the display, and each distinct one a node of its own. What was found is below. | None of them is written late. | W9.13 |
 | W9.16 | R3611 (landed 2027-01-01) | A closure's captures are completed after its body. Landed with a closure's body emitted before its storage, and with `WRITTEN_LATE` gone. W9.16a and W9.16b are the rest of the entry. What was found is below. | No fact in the program is written late, and the emitter opens a closure's body without its storage. | W9.14, W9.15 |
 | W9.16a | R3896 (landed 2027-01-01) | A nested `def`'s body is sealed with the statement that declares it. Landed with a frame per open `def` in the lift and the declarations. What was found is below. | The check seals, lifts, and declares a nested `def` a statement at a time. | W9.16 |
-| W9.16b | R3897 | A nested `def`'s statements are emitted when the `def` ends. | The emitter reads a nested `def`'s body through steps alone. | W9.16a |
+| W9.16b | R3897 (landed 2027-01-01) | A nested `def`'s statements are emitted when the `def` ends. Landed with an open `def` held as an open statement of the body around it. What was found is below. | The emitter reads a nested `def`'s body through steps alone. | W9.16a |
 | W9.17 | R3612 | The emitter reads an expression's operands from the checked nodes. | Only one walk in `mojito-emit` reads a checked node. | W9.7h, W9.8, W9.16b |
 | W9.18 | R3613 | An expression typed only to be evaluated leaves records to erase. | `probe.rs` and the emitter's undo log are deleted. | W9.17, R3290 (packages hold ops) |
 | W9.19 | R3614 | An expression is emitted when its statement ends. | The check of a source program builds no expression node. | W9.18 |
@@ -3916,8 +3916,8 @@ package's checked syntax.
   - The module initializer is set aside while the functions between its statements are
     checked.
   - A nested `def` and a lambda were still taken whole, with their statement. A nested
-    `def` is now sealed by steps (W9.16a) and emitted whole (W9.16b). A lambda is taken
-    whole (W9.18, W9.19).
+    `def` is now sealed (W9.16a) and emitted (W9.16b) by steps. A lambda is taken whole
+    (W9.18, W9.19).
   - The modules of 4,108 programs, and the verdicts of 7,669, are unchanged.
 - What R3604 (W9.9) found, on 2027-01-01:
   - Upstream's `emitExpr` returns a value, and its consumer makes a new value from it.
@@ -4163,6 +4163,25 @@ package's checked syntax.
     default constructing a type over a nested `def` was refused.
   - The module text of 543 programs, most of them nesting a `def`, and the verdicts of
     7,669, are unchanged. The output of one probe changed, that default's.
+- What R3897 (W9.16b) found, on 2027-01-01:
+  - An open `def` is one more open statement of the body around it, so the stack of open
+    statements (W9.7e) was enough. It holds the closure's own open body.
+  - Telling the module again at the close is not enough. A function copies its signature
+    from its declaration as it opens, and a call op copies its callee's, and both are
+    stale once a closure around them closes. They are read again at the outermost close.
+  - The closure's own name is needed at its open, not at its close. The lift knows it
+    then, and writes it into the published node.
+  - A closure trait can no longer wait until no `def` is open, since a body built before
+    that asks for the conformance. Each close spells it again.
+  - No op holds a check-time symbol inside a string.
+  - A `def` of an untaken `comptime if` arm was emitted by a sweep of the finished nodes.
+    It goes by steps too. So the lambda of an `elif` condition there now follows the
+    `def`s of the suite above it, in source order, as in a suite that is built. That is
+    upstream's order, and no corpus program has the shape.
+  - Once a capture-free `def` is promoted to module scope (R1431), naming the check-time
+    symbols in the ops goes away with the withholding.
+  - The module text of 7,669 programs is unchanged, and so are their verdicts and the
+    output of the 578 compared.
 - The slice sizes of W2 to W5 are estimates from line counts. The first entry
   of each stage corrects the stage's other entries against the tree it finds.
   In W6 to W10 the first entry of each part does.

@@ -48,7 +48,8 @@ use mojito_dialect::place::{Place, PlaceLoan, Proj};
 
 use crate::calls::CallTarget;
 use crate::closure_analysis::{
-    BodyCapture, ClosureStorage, NestedCapture, NestedInfo, storage_parameter,
+    BodyCapture, ClosureStorage, NestedCapture, NestedInfo, analyze_captures, def_of,
+    storage_parameter,
 };
 use crate::emitter::{EmitError, Emitter};
 use crate::suites::BodyStep;
@@ -83,6 +84,7 @@ impl Emitter<'_> {
         ctx: &mut Context,
         step: BodyStep,
     ) -> Result<(), EmitError> {
+        self.read_captures(ctx);
         if self.captures.iter().all(|capture| capture.slot.is_some()) {
             return Ok(());
         }
@@ -386,11 +388,35 @@ impl Emitter<'_> {
         Ok(place)
     }
 
+    /// List the captures a statement of the closure's body added to its
+    /// declaration since the step before. One is only ever added at the end.
+    fn read_captures(&mut self, ctx: &Context) {
+        let Some((declaration, storage)) = &self.body.closure else {
+            return;
+        };
+        let (def, held) = (def_of(self.checked, *declaration), self.captures.len());
+        if def.captures.len() > held {
+            let registry = &self.scope.registry;
+            let listed = BodyCapture::list(ctx, &analyze_captures(def), storage, registry);
+            self.body.captures.extend(listed.into_iter().skip(held));
+        }
+    }
+
+    /// Whether statement `id` is a nested `def`.
+    fn nests(&self, id: CheckedStmtId) -> bool {
+        (self.tables.statement(id)).is_some_and(|node| matches!(node.op, CheckedStmtOp::Def(_)))
+    }
+
     /// The bindings the nodes `step` builds name: each expression's, each
     /// statement's, and those a closure declared there captures.
     fn named_bindings(&self, step: BodyStep) -> HashSet<OwnerId> {
         let parts = match step {
             BodyStep::Statement(id) => vec![StmtPart::Statement { id, suite: None }],
+            // The body a nested `def` stands in names all it does at its close.
+            BodyStep::Close(id) if self.nests(id) => {
+                vec![StmtPart::Statement { id, suite: None }]
+            }
+            BodyStep::Open(id) | BodyStep::Enter(id, _) if self.nests(id) => Vec::new(),
             BodyStep::Open(id) => self.header(id, None),
             BodyStep::Enter(id, suite) => self.header(id, Some(suite)),
             BodyStep::Close(_) | BodyStep::End => Vec::new(),

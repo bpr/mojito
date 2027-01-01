@@ -17,12 +17,14 @@
 //! an evaluation.
 //!
 //! A nested `def` is a compound statement whose one suite is the body of another
-//! function ([`Checker::enter_def`]). Its statements are sealed, lifted, and
-//! declared one at a time, each among its own closures and declarations. Its
-//! storage is known as it closes, and the outermost `def`'s ops are built then.
+//! function ([`Checker::enter_def`]). Its statements are sealed, lifted,
+//! declared, and built one at a time, each among its own closures and
+//! declarations. Its storage is known as it closes
+//! ([`Checker::close_def`]), and the body around it then stores the closure, as
+//! upstream's `constructClosure` does past the nested body.
 
 use super::Checker;
-use mojito_checked::checked::{CheckedStmt, CheckedStmtId, CheckedStmtOp};
+use mojito_checked::checked::{CheckedStmtId, CheckedStmtOp};
 use mojito_checked::closure_uses::{BodyLift, ClosureLift, LiftedReferences};
 use mojito_checked::emitted::OpenStmt;
 use mojito_checked::steps::{Reach, StmtPart, Suite, Suites};
@@ -45,8 +47,6 @@ pub(super) struct OpenBody {
     reach: Reach,
     /// The statements under check, outermost first.
     statements: Vec<UnderCheck>,
-    /// How many nested `def`s are open.
-    nested: usize,
 }
 
 impl OpenBody {
@@ -65,7 +65,6 @@ impl OpenBody {
             place,
             reach: Reach::BODY,
             statements: Vec::new(),
-            nested: 0,
         }
     }
 
@@ -107,6 +106,17 @@ struct OpenSuites {
     suites: Suites,
     /// The suite being checked.
     entered: Option<Suite>,
+}
+
+impl OpenSuites {
+    /// How many captures the node of a nested `def` holds, `None` for any other
+    /// statement.
+    fn captures(&self) -> Option<usize> {
+        match &self.node.node().op {
+            CheckedStmtOp::Def(def) => Some(def.captures.len()),
+            _ => None,
+        }
+    }
 }
 
 impl Checker<'_> {
@@ -267,10 +277,9 @@ impl Checker<'_> {
         self.take_parts(body, &mut open, header);
         self.publish(body, &mut open);
         if nests {
-            self.enter_def(body, open.node.node());
-        } else {
-            self.take_step(body, BodyStep::Open(open.node.node().id));
+            self.enter_def(body, &mut open);
         }
+        self.take_step(body, BodyStep::Open(open.node.node().id));
         Some(open)
     }
 
@@ -294,26 +303,30 @@ impl Checker<'_> {
         id
     }
 
-    /// Enter the body of the nested `def` `statement`, whose header is taken: what
-    /// follows is lifted and declared in it.
-    fn enter_def(&mut self, body: &mut OpenBody, statement: &CheckedStmt) {
-        let CheckedStmtOp::Def(def) = &statement.op else {
-            return;
-        };
-        body.nested += 1;
+    /// Enter the body of the nested `def` `open`, whose header is taken: what
+    /// follows is lifted, declared, and built in it. Its node names it from here
+    /// on.
+    fn enter_def(&mut self, body: &mut OpenBody, open: &mut OpenSuites) {
+        let id = open.node.node().id;
         self.lift_part(body, |lift, lifting| {
-            lift.enter_def(lifting, def);
+            if let CheckedStmtOp::Def(def) = &open.node.node().op {
+                lift.enter_def(lifting, id, def);
+            }
             Ok(())
         });
-        if let (Some(emission), Some(lift)) = (&mut body.emission, &body.lift) {
-            self.with_emitter(|emitter, ctx, _| {
-                emitter.enter_def(ctx, emission, (def, lift.lowered()));
+        self.publish(body, open);
+        if let (Some(emission), CheckedStmtOp::Def(def)) =
+            (&mut body.emission, &open.node.node().op)
+        {
+            self.with_emitter(|emitter, ctx, checked| {
+                emitter.enter_def(ctx, checked, emission, (id, def, open.reach.live));
             });
         }
     }
 
     /// Close the nested `def` `open`, whose body is checked: its storage is
-    /// lifted and declared, and the outermost one is built.
+    /// lifted and declared, and its functions are ended and named
+    /// ([`mojito_emit::ProgramEmitter::close_def`]).
     fn close_def(&mut self, body: &mut OpenBody, open: OpenSuites) -> CheckedStmtId {
         let live = open.reach.live;
         let id = self.seal_with(|sealing, _| sealing.close(open.node));
@@ -324,11 +337,14 @@ impl Checker<'_> {
         });
         if let Some(emission) = &mut body.emission {
             self.with_emitter(|emitter, ctx, checked| {
-                emitter.close_def(ctx, checked, emission, (id, &references, live));
+                emitter.close_def(
+                    ctx,
+                    checked,
+                    (emission, body.unit.as_mut()),
+                    (id, &references, live),
+                );
             });
         }
-        body.nested -= 1;
-        self.take_step(body, BodyStep::Statement(id));
         id
     }
 
@@ -368,17 +384,34 @@ impl Checker<'_> {
         self.sealed.sealing.publish(&open.node);
     }
 
-    /// Build `step` of `body`. One in a nested `def` is built with the outermost
-    /// `def`, whose own step is its statement.
+    /// Build `step` of `body`, which its innermost open `def` takes.
     fn take_step(&mut self, body: &mut OpenBody, step: BodyStep) {
-        if body.nested > 0 {
-            return;
-        }
+        self.publish_captures(body);
         if let (Some(emission), Some(unit)) = (&body.emission, &mut body.unit) {
             self.with_emitter(|emitter, ctx, checked| {
                 emitter.take(ctx, checked, (emission, unit), step);
             });
         }
+    }
+
+    /// Publish again each open nested `def` whose captures a statement of its body
+    /// added to.
+    fn publish_captures(&mut self, body: &mut OpenBody) {
+        let mut statements = std::mem::take(&mut body.statements);
+        for open in statements
+            .iter_mut()
+            .filter_map(|statement| statement.open.as_mut())
+        {
+            let held = open.captures();
+            if held.is_none() {
+                continue;
+            }
+            self.seal_with(|sealing, source| sealing.reshape(source, &mut open.node));
+            if open.captures() > held {
+                self.publish(body, open);
+            }
+        }
+        body.statements = statements;
     }
 
     /// Lift one part of `body`. What the lift cannot type is the check's error.

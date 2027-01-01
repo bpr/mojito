@@ -184,6 +184,7 @@ assets/ok/chained_comparison_converted_middle.mojo	-	ineligible	no-scalar-entry-
 assets/ok/chained_comparison_link_drop_order.mojo	-	ineligible	no-scalar-entry-shape
 assets/ok/chained_comparison_mut_operand.mojo	-	ineligible	no-scalar-entry-shape
 assets/ok/chained_comparison_operand_copy.mojo	-	ineligible	no-scalar-entry-shape
+assets/ok/closure_bodies_nested_deep.mojo	-	ineligible	no-scalar-entry-shape
 assets/ok/closure_captures_named_origin.mojo	-	ineligible	no-scalar-entry-shape
 assets/ok/closure_captures_on_first_use.mojo	-	ineligible	no-scalar-entry-shape
 assets/ok/closure_references_nested_def.mojo	-	ineligible	no-scalar-entry-shape

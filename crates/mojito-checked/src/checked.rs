@@ -3849,6 +3849,19 @@ pub struct CheckedDef {
     pub unavailable: bool,
 }
 
+impl CheckedDef {
+    /// The symbol its body lowers to: its storage's method for a closure with
+    /// storage. A nested `def`'s node is named from its open on
+    /// ([`crate::closure_uses::ClosureLift::rewrite_statement`]).
+    pub fn lowered(&self) -> String {
+        if self.capture_list || self.storage.is_some() {
+            mojito_symbol::symbol::closure_method_name(&self.symbol, &self.name)
+        } else {
+            self.symbol.clone()
+        }
+    }
+}
+
 /// A declaration's checked signature, as the check recorded it at the
 /// declaration's sites: as upstream's function op holds its resolved
 /// function type and its parameter list.

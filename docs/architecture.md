@@ -202,11 +202,13 @@ where the walk reaches the statement or the expression that holds them
 (`Emitter::{take_statement, take_expression}`): a statement takes its own, and a
 construct that builds its parts at several points, an `elif` or a `case`
 condition or a loop's iterable, takes each part where it builds it. Nothing is
-read ahead of the statement being built, as in upstream's parser. A closure the
+read ahead of the statement being built, as in upstream's parser. A nested `def`
+is a statement with a suite of its own, and its body is built by steps within the
+body around it (`OpenClosure`, below). A closure the
 walk never evaluates, a lambda in a compile-time argument, is emitted once its
 statement is built (`Emitter::emit_unreached_closures`), and those of a suite
 nothing builds, an untaken `comptime if` arm or a covered case, where the suite
-stands (`Emitter::take_dead_suite`), since `check-lifetimes` reads them. A
+stands (`Emitter::take_dead_parts`), since `check-lifetimes` reads them. A
 body's closures are returned in declaration order wherever the walk reached
 each, and its lifted functions in the order the walk took them. A unit's emission is every function it lowers to
 (`emit_unit`): its body, or the fieldwise constructor and lifecycle members the
@@ -5346,11 +5348,16 @@ checked:
   in their place. A pattern's declarations, a comprehension clause's target, and the
   statements of a lambda are taken with the statement that holds them.
 - A nested `def` is opened as a compound statement is, with its body for its one suite.
-  Its statements are sealed, lifted, and declared where each one's check ends, among
-  the `def`'s own closures and declarations, and its storage as it closes (below). The
-  module is told what was declared, and the ops are built, once no `def` is open.
+  Its statements are sealed, lifted, declared, and built where each one's check ends,
+  among the `def`'s own closures and declarations, and its storage as it closes (below).
 - Nothing is built in a probe or an evaluation, and an error erases what is built
   of the open bodies (`OpenUnit::erase`).
+
+An open `def` is an open statement of the body around it, and holds the functions built
+of it so far (`OpenClosure`). A step goes to the innermost open one, unless it is that
+one's own close (`OpenSuites::step_of`). Entering the suite begins the closure's body.
+The close ends it, makes it the storage's method, and stores the instance in the body
+around it, as upstream's `constructClosure` does past the nested body.
 
 The lift and the declarations hold a frame for each open `def` (`BodyLift`,
 `OpenDeclaration`). Whether a `def` is a closure with storage is known as it opens, from
@@ -5363,10 +5370,25 @@ declares is known only as it closes, since any statement of its body may name on
   and gives the reference its lifted name, in the closure's nodes and in everything
   declared while it was open (`LiftedReferences`). Upstream replaces the uses of a
   nested function's symbol at the same point (`replaceDecl`).
-- A storage's closure trait is spelled in a string, which no replacement reaches. It is
-  spelled once no `def` is open (`declare::nested::spell_closure_traits`).
+- A storage's closure trait is spelled in a string, which no replacement reaches. Each
+  close spells it again, and the last one, with no `def` open, is final
+  (`declare::nested::spell_closure_traits`).
 
-`body_steps` lists the steps of a body whose nodes are all sealed, a nested `def`'s or a
+The ops of an open `def` are built from what is known of it then
+(`ProgramEmitter::{enter_def, close_def}`):
+
+- The module is told of the `def` as it opens: its signature over the parameters in
+  scope there, and no default. Its own body and what it nests call it by that.
+- Each close tells the module again of everything declared since the `def` opened
+  (`GeneratorModule::redeclare`), names the check-time symbols in the ops it built
+  (`LiftedReferences`), and moves the enclosing parameters to the storage's.
+- A function takes its signature from its declaration, and a call op holds a copy of its
+  callee's. Both are read again at the outermost close (`program::Redeclared`).
+- A capture the list does not name joins the `def`'s node when a statement of its body
+  first names it, and the node is published again before the step that reads it
+  (`Checker::publish_captures`).
+
+`body_steps` lists the steps of a body whose nodes are all sealed, a lambda's or a
 package's, and `OpenUnit` takes them one at a time or all at once
 (`OpenUnit::{advance, run}`). Each step is one rule
 wherever the statement stands. In a dead statement, an untaken arm, or a covered case,

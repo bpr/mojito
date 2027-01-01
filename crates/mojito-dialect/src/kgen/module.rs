@@ -8,9 +8,10 @@
 use std::borrow::Cow;
 use std::cell::Cell;
 use std::collections::{HashMap, HashSet, VecDeque};
-use std::sync::{Arc, Mutex, OnceLock, PoisonError};
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Arc, Mutex, PoisonError};
 
-use elsa::sync::FrozenMap;
+use elsa::sync::{FrozenMap, FrozenVec};
 use pliron::builtin::op_interfaces::SingleBlockRegionInterface;
 use pliron::builtin::ops::ModuleOp;
 use pliron::context::{Context, Ptr};
@@ -293,7 +294,8 @@ impl Callee {
 ///
 /// A function's declaration is read from its op when something first asks
 /// for it, and kept: no pass rewrites the signature or the `mojito.fn_decl`
-/// of an op it leaves in place.
+/// of an op it leaves in place. The emitter does, of what a closure declares
+/// ([`Self::redeclared`]).
 #[derive(Default)]
 pub struct FunctionTable(FrozenMap<String, Box<DeclaredFunction>>);
 
@@ -339,6 +341,14 @@ impl FunctionTable {
             .insert(symbol, Box::new(DeclaredFunction::new(op)))
             .replace(op);
         Ok(())
+    }
+
+    /// The op of the function `symbol` has another declaration, which is read
+    /// when something next asks for it.
+    pub fn redeclared(&self, symbol: &str) {
+        if let Some(function) = self.0.get(symbol) {
+            function.unread.store(true, Ordering::Relaxed);
+        }
     }
 
     /// Each function's symbol, in no order.
@@ -1011,14 +1021,19 @@ fn import_package(
 struct DeclaredFunction {
     /// The op that defines it, once one does, else the one that declares it.
     op: Mutex<Ptr<Operation>>,
-    callee: OnceLock<Option<Callee>>,
+    /// What was read of each declaration the op has had, the last one's last.
+    /// Each is lent to who asked for it.
+    callees: FrozenVec<Box<Option<Callee>>>,
+    /// Whether the op has a declaration nothing has read.
+    unread: AtomicBool,
 }
 
 impl DeclaredFunction {
     const fn new(op: Ptr<Operation>) -> Self {
         Self {
             op: Mutex::new(op),
-            callee: OnceLock::new(),
+            callees: FrozenVec::new(),
+            unread: AtomicBool::new(true),
         }
     }
 
@@ -1032,11 +1047,12 @@ impl DeclaredFunction {
 
     /// The function as a call of it reads it ([`Callee::of`]).
     fn callee(&self, ctx: &Context) -> Result<Option<&Callee>> {
-        if let Some(callee) = self.callee.get() {
-            return Ok(callee.as_ref());
+        if self.unread.load(Ordering::Relaxed) {
+            self.callees.push(Box::new(Callee::of(ctx, self.op())?));
+            self.unread.store(false, Ordering::Relaxed);
         }
-        let read = Callee::of(ctx, self.op())?;
-        Ok(self.callee.get_or_init(|| read).as_ref())
+        let last = self.callees.len().checked_sub(1);
+        Ok(last.and_then(|last| self.callees.get(last)?.as_ref()))
     }
 }
 

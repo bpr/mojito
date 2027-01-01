@@ -445,7 +445,7 @@ impl Signature {
     }
 
     /// Set the slots of `op` to the signature, with `function_type`.
-    pub(crate) fn set(&self, ctx: &Context, op: Ptr<Operation>, function_type: TypeHandle) {
+    pub fn set(&self, ctx: &Context, op: Ptr<Operation>, function_type: TypeHandle) {
         self.set_slots(ctx, op);
         op.deref_mut(ctx)
             .attributes

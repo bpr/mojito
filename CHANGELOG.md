@@ -14,6 +14,11 @@ to evolve under the `0.x` compatibility rules.
   (R3287). No behavior changes yet. The three slices R751 asked for are R3593
   to R3595.
 
+- A nested `def`'s statements are emitted one at a time, each as its check ends (R3897), as
+  upstream's parser emits them into the nested body. They were emitted together as the
+  outermost `def` closed. The modules are unchanged, except that the closures of an untaken
+  `comptime if` arm are now always in source order.
+
 - A nested `def`'s statements are sealed, lifted, and declared one at a time, each as its
   check ends (R3896), where the whole `def` was one statement. Its storage is declared as
   it closes, when the enclosing parameters it names are known. A closure's default that

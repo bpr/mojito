@@ -86,6 +86,20 @@ pub trait Replacement {
         argument: &PayloadTyArg,
     ) -> std::result::Result<PayloadTyArg, ParamError>;
 
+    /// The function `callee` an op names, whole; `None` for a replacement that
+    /// leaves its symbol and its signature, whose arguments are then replaced.
+    ///
+    /// # Errors
+    ///
+    /// A site the replacement leaves open, by its contextual message.
+    fn callee(
+        &self,
+        _: &Context,
+        _: &FuncSymbolAttr,
+    ) -> std::result::Result<Option<FuncSymbolAttr>, ParamError> {
+        Ok(None)
+    }
+
     /// The parameters a call's contract declares; `None` for a replacement
     /// that leaves a contract its callee's own.
     fn contract(&self, _: &Context, _: &GeneratorType) -> Option<GeneratorType> {
@@ -389,8 +403,13 @@ impl<'r, R: Replacement> Replacer<'r, R> {
                 (replaced != subject).then(|| Box::new(witness.of_subject(ctx, replaced)) as _)
             );
         }
-        // A function an op names keeps its symbol and its declared signature.
+        // A function an op names keeps its symbol and its declared signature,
+        // unless the replacement names another.
         if let Some(symbol) = attribute.downcast_ref::<FuncSymbolAttr>() {
+            let replaced = self.replacement.callee(ctx, symbol);
+            if let Some(replaced) = self.kept(replaced).flatten() {
+                return Ok((replaced != *symbol).then(|| Box::new(replaced) as _));
+            }
             let arguments = self.ty_args(ctx, &symbol.arguments);
             return Ok((arguments != symbol.arguments).then(|| {
                 Box::new(FuncSymbolAttr {

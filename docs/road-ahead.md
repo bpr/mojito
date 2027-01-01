@@ -5,9 +5,8 @@ What to run next, in order. A track that has landed is skipped. Entries are in
 
 ## Now
 
-```sh
-scripts/claude_loop.py --model opus --track waist-w9b -n 0  # an expression is final when checked
-```
+No track of the waist is left that runs before a Pliron release has bytecode, but for
+R3612, the first entry of `waist-w9c`.
 
 ## When a Pliron release has bytecode
 

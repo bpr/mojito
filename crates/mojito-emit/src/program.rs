@@ -8,24 +8,40 @@ use std::ops::Range;
 use std::rc::Rc;
 
 use pliron::builtin::ops::ModuleOp;
-use pliron::context::Context;
+use pliron::builtin::types::FunctionType;
+use pliron::context::{Context, Ptr};
+use pliron::operation::Operation;
 use pliron::printable::Printable;
+use pliron::result::Result as PlironResult;
+use pliron::r#type::TypeHandle;
 
 use mojito_checked::checked::{CheckedDef, CheckedStmt, CheckedStmtId};
 use mojito_checked::closure_uses::LiftedReferences;
 use mojito_checked::steps::Reach;
 use mojito_checked::unit::{CheckedBody, LoweringUnit};
+use mojito_dialect::attr_type_replacer::Replacement;
 use mojito_dialect::declarations::Declarations;
 use mojito_dialect::import::GeneratorModule;
+use mojito_dialect::kgen::decl::function_parts;
+use mojito_dialect::kgen::module::KgenModule;
+use mojito_dialect::kgen::ops::{Signature, function_type, signature_func};
+use mojito_dialect::kgen::param::callable::FuncSymbolAttr;
+use mojito_dialect::kgen::param::error::ParamError;
+use mojito_dialect::kgen::param::{ParamKey, PayloadBinder};
 use mojito_dialect::lit::type_decl_info::TypeDeclInfo;
 use mojito_dialect::location::Locate;
+use mojito_dialect::mojito::{ATTR_KEY_MOJITO_FN_DECL, FnDeclAttr};
+use mojito_dialect::types::PayloadTyArg;
 use mojito_symbol::symbol::MODULE_INITIALIZER;
 
+use crate::closures::replace_functions;
 use crate::declare::{
-    Added, BodyPlace, DeclaredPart, OpenDeclaration, Signatures, UnitFrame,
+    Added, BodyPlace, ClosedDef, DeclaredPart, OpenDeclaration, Signatures, UnitFrame,
     address_unchecked_arguments,
 };
-use crate::emitter::{EmitInput, Emitted, OpenUnit, end_unit, open_module_initializer, open_unit};
+use crate::emitter::{
+    EmitInput, Emitted, OpenUnit, end_unit, failed, open_module_initializer, open_unit,
+};
 use crate::suites::BodyStep;
 
 /// A program's module as the emitter built it.
@@ -47,9 +63,6 @@ pub struct OpenEmission {
     declaration: OpenDeclaration,
     /// Whether every part of it so far was declared.
     declared: bool,
-    /// What the outermost open nested `def` declares begins here, which the
-    /// module is told of once it ends.
-    untold: Option<Added>,
 }
 
 impl OpenEmission {
@@ -149,7 +162,6 @@ impl<'a> ProgramEmitter<'a> {
         Some(OpenEmission {
             declaration: Signatures::open_body(ctx, place, checked, unit),
             declared: true,
-            untold: None,
         })
     }
 
@@ -174,38 +186,64 @@ impl<'a> ProgramEmitter<'a> {
     ) {
         let declaration = &mut body.declaration;
         let added = (self.declared).declare(ctx, checked, declaration, (part, reach));
-        let added = match (added, body.untold) {
-            (Ok(_), Some(_)) => return,
-            (added, _) => added,
-        };
         body.declared &= self.declares(ctx, added);
     }
 
-    /// Open the nested `def` `def`, the next statement of `body`, whose lifted
-    /// body is `symbol`.
-    pub fn enter_def(&self, ctx: &Context, body: &mut OpenEmission, def: (&CheckedDef, &str)) {
-        body.untold.get_or_insert_with(|| self.declared.added());
-        self.declared.enter_def(ctx, &mut body.declaration, def);
-    }
-
-    /// Declare the nested `def` at statement `id`, the innermost open one of
-    /// `body`, whose node is closed. The module is told once none is open.
-    pub fn close_def(
+    /// Open the nested `def` at statement `id`, the next of `body`, which `def`
+    /// is, dead unless `live`. The module is told of it as it stands until it
+    /// closes.
+    pub fn enter_def(
         &mut self,
         ctx: &mut Context,
         checked: CheckedBody<'_>,
         body: &mut OpenEmission,
-        def: (CheckedStmtId, &LiftedReferences, bool),
+        def: (CheckedStmtId, &CheckedDef, bool),
     ) {
-        let closed = (self.declared).close_def(ctx, checked, &mut body.declaration, def);
-        let ended = !body.declaration.is_nested();
-        let untold = if ended { body.untold.take() } else { None };
-        let added = match (closed, untold) {
-            (Err(errors), _) => Err(errors),
-            (Ok(()), Some(added)) => Ok(added),
-            (Ok(()), None) => return,
+        let open = &mut body.declaration;
+        if let Some(declared) = self.declared.enter_def(ctx, checked, open, def) {
+            let told = (self.module)
+                .declare_functions(ctx, std::slice::from_ref(&declared))
+                .map_err(|error| vec![error.disp(ctx).to_string()]);
+            body.declared &= self.taken(told);
+        }
+    }
+
+    /// Close the nested `def` at statement `id`, the innermost open one of
+    /// `body`, whose node is closed: declare it, tell the module again of all
+    /// declared within it, and take its last step of `unit`, the functions of
+    /// `body`.
+    ///
+    /// What was built of it while it was open names the `def`s it nests by their
+    /// check-time symbols, which `references` name. Once no `def` is open, it
+    /// has every declaration it was built from as the closes left them.
+    pub fn close_def(
+        &mut self,
+        ctx: &mut Context,
+        checked: CheckedBody<'_>,
+        (body, unit): (&mut OpenEmission, Option<&mut OpenUnit>),
+        (id, references, live): (CheckedStmtId, &LiftedReferences, bool),
+    ) {
+        let open = &mut body.declaration;
+        let told = (self.declared)
+            .close_def(ctx, checked, open, (id, references, live))
+            .and_then(|closed| {
+                let closed = closed.map_or(Ok(()), |closed| self.redeclare(ctx, closed));
+                closed.map_err(|error| vec![error.disp(ctx).to_string()])
+            });
+        body.declared &= self.taken(told);
+        let Some(unit) = unit.filter(|_| body.declared) else {
+            return;
         };
-        body.declared &= self.declares(ctx, added);
+        unit.take(ctx, &self.input(checked), BodyStep::Close(id));
+        let Some(functions) = unit.closure_functions(id) else {
+            return;
+        };
+        if !references.is_empty() {
+            replace_functions(ctx, references, functions);
+        }
+        if !body.declaration.is_nested() {
+            Redeclared(self.types.module()).retype(ctx, functions);
+        }
     }
 
     /// Emit `body`, each of whose statements is declared: the functions of the
@@ -398,7 +436,6 @@ impl<'a> ProgramEmitter<'a> {
         OpenEmission {
             declaration: Signatures::open_module(ctx, place),
             declared: true,
-            untold: None,
         }
     }
 
@@ -413,7 +450,7 @@ impl<'a> ProgramEmitter<'a> {
     }
 
     /// Give the module what a body declares, from `added` on; whether it takes
-    /// it, and otherwise the finding is kept for [`Self::finish`].
+    /// it ([`Self::taken`]).
     fn declares(&mut self, ctx: &mut Context, added: Result<Added, Vec<String>>) -> bool {
         let declared = added.and_then(|added| {
             if added == self.declared.added() {
@@ -426,13 +463,31 @@ impl<'a> ProgramEmitter<'a> {
                 .and_then(|()| self.declare_functions(ctx, added.functions))
                 .map_err(|error| vec![error])
         });
-        match declared {
-            Ok(()) => true,
-            Err(errors) => {
-                self.undeclared.extend(errors);
-                false
-            }
-        }
+        self.taken(declared)
+    }
+
+    /// Whether the module took a declaration, `declared` of it; why not is kept
+    /// for [`Self::finish`].
+    fn taken(&mut self, declared: Result<(), Vec<String>>) -> bool {
+        declared
+            .map_err(|errors| self.undeclared.extend(errors))
+            .is_ok()
+    }
+
+    /// Tell the module again of what is declared from the nested `def` `closed`
+    /// on: what its body declared has the binders of its storage since.
+    fn redeclare(&mut self, ctx: &mut Context, closed: ClosedDef) -> PlironResult<()> {
+        let ClosedDef { functions, structs } = closed;
+        let structs = &self.declared.declarations().structs[structs..];
+        self.module.redeclare(ctx, structs, &[])?;
+        self.types.redeclared();
+        let own = functions.len();
+        let functions = self.declared.functions_from(functions.start);
+        // Those its body declared are addressed already.
+        address_unchecked_arguments(ctx, &self.types, &mut functions[..own])?;
+        self.module.redeclare(ctx, &[], functions)?;
+        self.types.redeclared();
+        Ok(())
     }
 
     /// Give the module the functions declared from `start` on, whose types it
@@ -446,5 +501,77 @@ impl<'a> ProgramEmitter<'a> {
         self.module
             .declare_functions(ctx, functions)
             .map_err(|error| error.disp(ctx).to_string())
+    }
+}
+
+/// Each signature a function took from a declaration, its own or its callee's,
+/// read again from the module: a closure around it was open when it was built,
+/// whose storage's binders the declaration has since.
+struct Redeclared<'m>(&'m KgenModule);
+
+impl Redeclared<'_> {
+    /// Give each of `functions` the signature it is declared with, and each
+    /// function its ops name.
+    fn retype(&self, ctx: &mut Context, functions: &mut [Emitted]) {
+        for (name, built) in &mut *functions {
+            let retyped = (built.as_ref().ok()).map_or(Ok(()), |op| self.declared(ctx, name, *op));
+            if let (Err(error), Ok(op)) = (retyped, &*built) {
+                Operation::erase(*op, ctx);
+                *built = failed(name, error.err.to_string()).1;
+            }
+        }
+        replace_functions(ctx, self, functions);
+    }
+
+    /// Give `op`, the function `name`, the signature it is declared with. A
+    /// function no declaration names has its own.
+    fn declared(&self, ctx: &Context, name: &str, op: Ptr<Operation>) -> PlironResult<()> {
+        let Some(declared) = self.0.lookup_function(name)? else {
+            return Ok(());
+        };
+        let Some(built) = function_type(ctx, op) else {
+            return Ok(());
+        };
+        let signature = Signature::of(ctx, declared)?;
+        let values = signature_func(ctx, signature.func_type_generator)?.values;
+        // Its inputs are its entry block's.
+        let (inputs, _) = function_parts(ctx, built)?;
+        let (_, results) = function_parts(ctx, values)?;
+        signature.set(ctx, op, FunctionType::get(ctx, inputs, results).into());
+        if let Some(extra) = FnDeclAttr::of(ctx, declared) {
+            (op.deref_mut(ctx).attributes).set(ATTR_KEY_MOJITO_FN_DECL.clone(), extra);
+        }
+        Ok(())
+    }
+}
+
+impl Replacement for Redeclared<'_> {
+    fn ty(&self, _: &Context, ty: TypeHandle) -> Result<TypeHandle, ParamError> {
+        Ok(ty)
+    }
+
+    fn param(&self, _: &Context, key: ParamKey) -> Result<ParamKey, ParamError> {
+        Ok(key)
+    }
+
+    fn binder(&self, _: &Context, _: &PayloadBinder) -> Option<PayloadBinder> {
+        None
+    }
+
+    fn ty_arg(&self, _: &Context, argument: &PayloadTyArg) -> Result<PayloadTyArg, ParamError> {
+        Ok(argument.clone())
+    }
+
+    fn callee(
+        &self,
+        ctx: &Context,
+        callee: &FuncSymbolAttr,
+    ) -> Result<Option<FuncSymbolAttr>, ParamError> {
+        let signature = (self.0.function_type(ctx, &callee.symbol))
+            .map_err(|error| ParamError::Unsupported(error.err.to_string()))?;
+        Ok(signature.map(|signature| FuncSymbolAttr {
+            signature,
+            ..callee.clone()
+        }))
     }
 }

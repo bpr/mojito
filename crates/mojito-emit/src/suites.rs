@@ -18,19 +18,29 @@
 //! ([`crate::patterns`]), which the check has emitted by then
 //! ([`CheckedStmtOp::header`]).
 //!
+//! A nested `def` is an open statement whose one suite is the body of another
+//! function. Each step within it goes to that body, the innermost one open
+//! ([`OpenSuites::step_of`]), and its close stores the closure in the body around
+//! it, as upstream's `constructClosure` does past the nested body. The
+//! statements of a suite nothing builds are taken too, for the closures they
+//! declare alone.
+//!
 //! The check takes the steps of a body as it checks it, a statement at a time.
-//! A body whose nodes are all there, a closure's or a package's, takes
+//! A body whose nodes are all there, a lambda's or a package's, takes
 //! [`body_steps`].
 
 use pliron::context::Context;
 
 use mojito_checked::checked::{CheckedStmt, CheckedStmtId, CheckedStmtOp, CheckedTables};
-use mojito_checked::steps::{Reach, Suite};
+use mojito_checked::closure_uses::LoopIndex;
+use mojito_checked::steps::{Reach, StmtPart, Suite};
 use mojito_common::token::SourceSpan;
 
+use crate::binders::EnclosingBinders;
+use crate::closures::OpenClosure;
 use crate::comptime_flow::{ComptimeArms, ComptimeCases, ComptimeLoop};
 use crate::control_flow::{ForLoop, IfArms, OpenMatch, WhileLoop};
-use crate::emitter::{EmitError, Emitter};
+use crate::emitter::{EmitError, Emitter, OpenUnit};
 use crate::patterns::MatchCases;
 use crate::stmts::Located;
 use crate::try_stmt::OpenTry;
@@ -61,12 +71,53 @@ pub fn body_steps(tables: &CheckedTables, statements: &[CheckedStmtId]) -> Vec<B
 /// An open compound statement: the place it was reached at, which its close
 /// returns to, and what its kind builds across its suites.
 pub struct OpenSuites {
+    id: CheckedStmtId,
     statement: Option<SourceSpan>,
     /// Where the closures it declares begin ([`Emitter::closure_mark`]).
     mark: usize,
     located: Option<Located>,
     reach: Reach,
     construct: Construct,
+}
+
+/// Whose step one of an open body is.
+pub enum StepOf<'o> {
+    Own,
+    /// A dead nested `def`'s: it builds nothing.
+    Dead,
+    /// The open nested `def`'s.
+    Closure(&'o mut OpenUnit),
+}
+
+impl OpenSuites {
+    /// Whose `step` is, this the innermost open statement of its body.
+    pub fn step_of(&mut self, step: BodyStep) -> StepOf<'_> {
+        if step == BodyStep::Close(self.id) {
+            return StepOf::Own;
+        }
+        match &mut self.construct {
+            Construct::Def(None) => StepOf::Dead,
+            Construct::Def(Some(closure)) => {
+                closure.unit.as_mut().map_or(StepOf::Own, StepOf::Closure)
+            }
+            _ => StepOf::Own,
+        }
+    }
+
+    /// The functions of the nested `def` it is, while one is open.
+    pub const fn closure(&mut self) -> Option<&mut OpenUnit> {
+        match &mut self.construct {
+            Construct::Def(Some(closure)) => closure.unit.as_mut(),
+            _ => None,
+        }
+    }
+
+    /// Erase what is built of the nested `def` it is.
+    pub fn erase(self, ctx: &mut Context) {
+        if let Construct::Def(Some(closure)) = self.construct {
+            closure.erase(ctx);
+        }
+    }
 }
 
 impl<'a> Emitter<'a> {
@@ -95,12 +146,15 @@ impl<'a> Emitter<'a> {
     }
 
     /// Leave every open statement once a step is refused: the closures each
-    /// declares that no step reached are emitted, in the binders it stands in,
-    /// and nothing more is built.
+    /// declares that no step reached are emitted, in the binders it stands in, an
+    /// open `def` is erased, and nothing more is built.
     pub fn abandon(&mut self, ctx: &mut Context) {
         while let Some(open) = self.open.pop() {
-            if let Construct::ComptimeFor(Some(open)) = open.construct {
-                self.leave_comptime_loop(open.binders);
+            match open.construct {
+                Construct::ComptimeFor(Some(open)) => self.leave_comptime_loop(open.binders),
+                Construct::Dead(Some(around)) => self.binders = around,
+                Construct::Def(Some(closure)) => closure.erase(ctx),
+                _ => {}
             }
             self.emit_unreached_closures(ctx, open.mark);
         }
@@ -117,8 +171,12 @@ impl<'a> Emitter<'a> {
     fn suite_statement(&mut self, ctx: &mut Context, node: &CheckedStmt) -> Result<(), EmitError> {
         if self.reached(ctx) {
             self.statement(ctx, node.id)?;
+        } else if self.reach.live {
+            let (id, suite) = (node.id, None);
+            self.take_dead_parts(ctx, vec![StmtPart::Statement { id, suite }])?;
         }
-        self.pass(ctx, node)
+        self.pass(ctx, node);
+        Ok(())
     }
 
     /// Whether the next statement of the suite being built is one to build:
@@ -130,21 +188,17 @@ impl<'a> Emitter<'a> {
         self.reach.is_built()
     }
 
-    /// Go past statement `node` of the suite being taken. One of a suite nothing
-    /// builds still has its closures emitted ([`Self::take_dead_suite`]), and
-    /// one that ends its block leaves the rest of the suite dead
+    /// Go past statement `node` of the suite being taken, whose closures are
+    /// emitted: one that ends its block leaves the rest of the suite dead
     /// ([`CheckedTables::ends_block`]).
-    fn pass(&mut self, ctx: &mut Context, node: &CheckedStmt) -> Result<(), EmitError> {
-        if self.reach.live && !self.reach.lowered {
-            self.take_dead_suite(ctx, &[node.id])?;
-        }
+    fn pass(&mut self, ctx: &Context, node: &CheckedStmt) {
         self.reach.live = self.reach.live && !self.tables.ends_block(ctx, node.id);
-        Ok(())
     }
 
     fn open_statement(&mut self, ctx: &mut Context, node: &CheckedStmt) -> Result<(), EmitError> {
         let built = self.reached(ctx);
         let mut open = OpenSuites {
+            id: node.id,
             statement: self.statement.clone(),
             mark: self.closure_mark(),
             located: None,
@@ -161,12 +215,17 @@ impl<'a> Emitter<'a> {
                     | CheckedStmtOp::For { .. }
                     | CheckedStmtOp::Guard { .. }
                     | CheckedStmtOp::Try { .. }
+                    | CheckedStmtOp::Def(_)
             ) {
                 open.located = Some(self.open_located(Some(node.location())));
             }
             open.construct = self.open_construct(ctx, node)?;
-        } else {
-            self.reach.live = false;
+        } else if let CheckedStmtOp::Def(_) = &node.op {
+            let closure = (self.reach.live).then(|| OpenClosure::new(node.id, false));
+            open.construct = Construct::Def(closure);
+        } else if self.reach.live {
+            self.take_dead_parts(ctx, node.op.header(None))?;
+            open.construct = Construct::Dead(None);
         }
         self.open.push(open);
         Ok(())
@@ -189,6 +248,7 @@ impl<'a> Emitter<'a> {
                 Construct::ComptimeIf(self.open_comptime_if(ctx, node)?)
             }
             CheckedStmtOp::ComptimeFor { .. } => Construct::ComptimeFor(None),
+            CheckedStmtOp::Def(_) => Construct::Def(Some(OpenClosure::new(node.id, true))),
             CheckedStmtOp::ComptimeMatch { .. } => {
                 Construct::ComptimeMatch(self.open_comptime_cases(ctx, node)?)
             }
@@ -205,11 +265,29 @@ impl<'a> Emitter<'a> {
         let Some(mut open) = self.open.pop() else {
             return self.refuse("stmt.unopened");
         };
-        if !matches!(open.construct, Construct::Closed) {
-            self.reach = Reach::BODY;
-        }
+        self.reach = match &open.construct {
+            Construct::Closed | Construct::Def(_) => self.reach,
+            Construct::Dead(_) => Reach {
+                live: true,
+                lowered: false,
+            },
+            _ => Reach::BODY,
+        };
         let entered = match &mut open.construct {
             Construct::Closed | Construct::Scope => Ok(()),
+            Construct::Def(closure) => {
+                if let Some(closure) = closure {
+                    self.enter_closure(ctx, closure);
+                }
+                Ok(())
+            }
+            Construct::Dead(around) => {
+                if let Some(index) = LoopIndex::of_loop(ctx, node) {
+                    let inner = self.binders.with_loops(ctx, &[index]);
+                    *around = Some(std::mem::replace(&mut self.binders, inner));
+                }
+                self.take_dead_parts(ctx, node.op.header(Some(suite)))
+            }
             Construct::If(arms) => self.enter_arm(ctx, arms, node, suite),
             Construct::While(open) => self.enter_while(ctx, open, node, suite),
             Construct::For(open) => self.enter_for(ctx, open, node, suite),
@@ -242,7 +320,8 @@ impl<'a> Emitter<'a> {
             self.statement = open.statement;
         }
         self.reach = open.reach;
-        self.pass(ctx, node)
+        self.pass(ctx, node);
+        Ok(())
     }
 
     fn close_construct(
@@ -253,6 +332,16 @@ impl<'a> Emitter<'a> {
     ) -> Result<(), EmitError> {
         match construct {
             Construct::Closed | Construct::Scope => Ok(()),
+            Construct::Dead(around) => {
+                if let Some(around) = around {
+                    self.binders = around;
+                }
+                Ok(())
+            }
+            Construct::Def(closure) => match closure {
+                Some(closure) => self.close_def(ctx, closure, node),
+                None => Ok(()),
+            },
             Construct::If(arms) => self.close_arms(ctx, arms),
             Construct::While(open) => self.close_while(ctx, open),
             Construct::For(open) => match open {
@@ -274,9 +363,14 @@ impl<'a> Emitter<'a> {
 /// What an open compound statement of each kind builds across its suites. One
 /// with nothing to build until its first suite holds `None` until then.
 enum Construct {
-    /// A statement nothing builds: one after the block's end, or of a suite
-    /// that is not lowered ([`Reach`]). Its steps build nothing.
+    /// A statement after the block's end. Its steps build nothing.
     Closed,
+    /// One of a suite that is not lowered ([`Reach`]): its steps emit its
+    /// closures alone. An entered `comptime for` holds the binders around it.
+    Dead(Option<EnclosingBinders>),
+    /// A nested `def`, whose body the steps within it build. `None` for one
+    /// after the block's end.
+    Def(Option<OpenClosure>),
     Scope,
     If(IfArms),
     While(Option<WhileLoop>),
@@ -291,9 +385,7 @@ enum Construct {
 
 fn push_steps(tables: &CheckedTables, statements: &[CheckedStmtId], steps: &mut Vec<BodyStep>) {
     for id in statements {
-        // A nested `def` is built whole, as one statement of the body.
-        let compound = (tables.statement(*id))
-            .filter(|node| node.op.is_compound() && !matches!(node.op, CheckedStmtOp::Def(_)));
+        let compound = tables.statement(*id).filter(|node| node.op.is_compound());
         let Some(node) = compound else {
             steps.push(BodyStep::Statement(*id));
             continue;
