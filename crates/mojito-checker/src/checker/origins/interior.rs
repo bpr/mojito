@@ -7,6 +7,16 @@ use mojito_dialect::lit::origin::{
 };
 use mojito_dialect::lit::types::RefType;
 
+/// Whose evaluation ends an interior recorded at an occurrence.
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(in crate::checker) enum EndedBy {
+    /// The occurrence's own op, a fact of the node.
+    Op,
+    /// The consumer's write to the occurrence's place, a fact of the value's
+    /// use ([`ValueUse::written`](mojito_checked::emitted::ValueUse::written)).
+    Consumer,
+}
+
 impl Checker<'_> {
     /// Record that evaluating `expression` as a reference produces a fresh
     /// generation in the named interior region owned by `base`.
@@ -39,8 +49,13 @@ impl Checker<'_> {
     /// Record a mutation of `base`. Existing generations rooted below this
     /// path become stale. If `base` is itself a local reference, mutations
     /// through that handle preserve its own generation while still invalidating
-    /// interiors nested underneath it.
-    pub(in crate::checker) fn record_interior_invalidation(&self, site: &SourceSpan, base: &Expr) {
+    /// interiors nested underneath it. `by` is who makes the mutation.
+    pub(in crate::checker) fn record_interior_invalidation(
+        &self,
+        site: &SourceSpan,
+        base: &Expr,
+        by: EndedBy,
+    ) {
         let Ok(origin) = self.place_origin(base) else {
             return;
         };
@@ -50,7 +65,7 @@ impl Checker<'_> {
             }
             _ => None,
         };
-        self.record_aggregate_origin_invalidation_except(site, origin, except);
+        self.record_aggregate_origin_invalidation_except(site, origin, except, by);
     }
 
     /// Record the storage generation replaced by a checked place write. Index
@@ -62,6 +77,8 @@ impl Checker<'_> {
     /// * `pointer[0]` replaces the origin-bearing pointer's proven source place;
     /// * assigning through a reference-valued place (a `ref` binding)
     ///   replaces the place(s) whose handles it retains.
+    ///
+    /// The write is the place's consumer's.
     pub(in crate::checker) fn record_place_write_invalidation(
         &self,
         site: &SourceSpan,
@@ -79,7 +96,7 @@ impl Checker<'_> {
             let named = places(self.ctx, origin);
             if !named.is_empty() || origin.union_members(self.ctx).is_some() {
                 for origin in named {
-                    self.record_origin_invalidation(site.clone(), origin, None);
+                    self.record_origin_invalidation(site.clone(), origin, None, EndedBy::Consumer);
                 }
                 return;
             }
@@ -89,21 +106,22 @@ impl Checker<'_> {
             let origins = self.aggregate_origins(place);
             if !origins.is_empty() {
                 for origin in origins {
-                    self.record_aggregate_origin_invalidation(site, origin);
+                    self.record_aggregate_origin_invalidation(site, origin, EndedBy::Consumer);
                 }
                 return;
             }
         }
 
-        self.record_interior_invalidation(site, place);
+        self.record_interior_invalidation(site, place, EndedBy::Consumer);
     }
 
     pub(in crate::checker) fn record_aggregate_origin_invalidation(
         &self,
         site: &SourceSpan,
         origin: ParamKey,
+        by: EndedBy,
     ) {
-        self.record_aggregate_origin_invalidation_except(site, origin, None);
+        self.record_aggregate_origin_invalidation_except(site, origin, None, by);
     }
 
     pub(in crate::checker) fn record_aggregate_origin_invalidation_except(
@@ -111,9 +129,10 @@ impl Checker<'_> {
         site: &SourceSpan,
         origin: ParamKey,
         except: Option<OwnerId>,
+        by: EndedBy,
     ) {
         for place in places(self.ctx, origin) {
-            self.record_origin_invalidation(site.clone(), place, except);
+            self.record_origin_invalidation(site.clone(), place, except, by);
         }
     }
 
@@ -122,16 +141,27 @@ impl Checker<'_> {
         site: SourceSpan,
         base: ParamKey,
         except: Option<OwnerId>,
+        by: EndedBy,
     ) {
         let fact = mojito_checked::checked::InteriorInvalidation {
             base,
             except,
             include_base_generation: false,
         };
-        let mut record = self.record_at(site);
-        let values = record.interior_invalidations.get_or_insert_default();
-        if !values.contains(&fact) {
-            values.push(fact);
+        let (mut record, mut made);
+        let ended = match by {
+            EndedBy::Op => {
+                record = self.record_at(site);
+                &mut record.interior_invalidations
+            }
+            EndedBy::Consumer => {
+                made = self.use_at(site);
+                &mut made.written
+            }
+        }
+        .get_or_insert_default();
+        if !ended.contains(&fact) {
+            ended.push(fact);
         }
     }
 
@@ -140,9 +170,10 @@ impl Checker<'_> {
         site: SourceSpan,
         owner: OwnerId,
         path: Vec<PayloadSeg>,
+        by: EndedBy,
     ) {
         let base = stepped(self.ctx, self.owner_place(owner), path);
-        self.record_origin_invalidation(site, base, None);
+        self.record_origin_invalidation(site, base, None, by);
     }
 
     pub(super) fn lookup_aggregate_origins(&self, name: &str) -> Vec<ParamKey> {

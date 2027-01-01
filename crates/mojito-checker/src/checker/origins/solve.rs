@@ -313,9 +313,14 @@ impl Checker<'_> {
                     &expression.source_span(),
                     origin,
                     except,
+                    EndedBy::Consumer,
                 );
             } else {
-                self.record_interior_invalidation(&expression.source_span(), expression);
+                self.record_interior_invalidation(
+                    &expression.source_span(),
+                    expression,
+                    EndedBy::Consumer,
+                );
             }
         }
         let mut mutabilities = HashMap::new();

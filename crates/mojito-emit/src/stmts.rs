@@ -16,8 +16,9 @@
 //! operand.
 
 use mojito_checked::ast_type::AstType;
+use mojito_dialect::kgen::param::ParamKey;
 use mojito_dialect::kgen::types::{DeferredType, ParamListType};
-use mojito_dialect::lit::origin::place_parts;
+use mojito_dialect::lit::origin::{PayloadSeg, place_parts};
 use pliron::context::{Context, Ptr};
 use pliron::op::Op;
 use pliron::operation::Operation;
@@ -549,7 +550,7 @@ impl<'a> Emitter<'a> {
                 if matches!(held.op, CheckedOp::Uninitialized) {
                     return self.uninitialized_declaration(ctx, node, dest);
                 }
-                let binding_ty = held.binding_ty.map(TypeHandle::from);
+                let binding_ty = node.binding_ty.map(TypeHandle::from);
                 let value = expression(*value);
                 self.bind(ctx, (dest, &value), (binding_ty, node.binding), &[])
             }
@@ -868,7 +869,7 @@ impl<'a> Emitter<'a> {
             return self.reference_binding(
                 ctx,
                 (value, reference),
-                (mutable, None),
+                (mutable, declared_interior(ctx, node)),
                 &node.location(),
             );
         }
@@ -967,9 +968,9 @@ impl<'a> Emitter<'a> {
     /// its `value` designates: the `mojito.ref_make` of the place, typed as
     /// the declaration's reference, else as a reference to the place lending
     /// `mutable`'s capability; its store into the slot; and the setup loans
-    /// the binding holds, which a copy of it carries: one on each interior
-    /// origin the check recorded the value reaching (a field of a `ref`
-    /// binding of `xs[0]`), read through the reference at the place's root
+    /// the binding holds, which a copy of it carries: one on the interior the
+    /// declaration's type names ([`declared_interior`]), else the one the
+    /// value's own op reaches, read through the reference at the place's root
     /// when another slot owns the interior, else one on the whole place.
     fn bind_place(
         &mut self,
@@ -1024,7 +1025,7 @@ impl<'a> Emitter<'a> {
             setup: false,
         };
         let mut loans = Vec::new();
-        for origin in self.reference_places(ctx, value) {
+        for origin in self.reference_places(ctx, value, declared_interior(ctx, node)) {
             let named = self.loaned(ctx, |slots| slots.interior_origin(origin, Some(root)));
             let Some(canonical) = named else {
                 continue;
@@ -1320,6 +1321,19 @@ impl<'a> Emitter<'a> {
 /// so a `^` transfer hands its source's slot over without the move
 /// initializer.
 const DISCARD_SLOT: &str = "$discard_s";
+
+/// The place `ref` declaration `node` refers to, as the origin of its type
+/// names it, where that lies in or below an owned interior. A field of an
+/// element (`ref f = xs[0].name`) reaches the interior only through the
+/// element's subscript, so its own op names none.
+fn declared_interior(ctx: &Context, node: &CheckedStmt) -> Option<ParamKey> {
+    let reference = node.binding_ty?.dyn_cast::<RefType>(ctx)?;
+    let origin = reference.origin.uncast(ctx);
+    let (_, path) = place_parts(ctx, origin)?;
+    path.iter()
+        .any(|segment| matches!(segment, PayloadSeg::Interior(_) | PayloadSeg::Subtree))
+        .then_some(origin)
+}
 
 /// A terminator of `T` with no operands.
 pub fn terminator_op<T: Op>(ctx: &mut Context) -> Ptr<Operation> {

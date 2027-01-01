@@ -21,8 +21,8 @@ pub use seal::{OpenStmt, SealSource, Sealing};
 
 use crate::ast_type::{AstType, TableParam};
 use crate::checked::{
-    CheckedNodeId, CheckedOp, CheckedStmtId, ImplicitConstruct, ImplicitOp, MaterializedTemporary,
-    NodeFacts, RebindAssertion, occurrence_record,
+    CheckedNodeId, CheckedOp, CheckedStmtId, ImplicitConstruct, ImplicitOp, InteriorInvalidation,
+    MaterializedTemporary, NodeFacts, RebindAssertion, occurrence_record,
 };
 use crate::fact_store::FactMap;
 use mojito_common::owner::OwnerId;
@@ -121,6 +121,11 @@ occurrence_record! {
         /// The type the value is read at, equal to its own per instance
         /// ([`ImplicitOp::Rebind`]).
         rebind_assertion: RebindAssertion,
+        /// The interiors the consumer's write to the value's place ends: a
+        /// store's, a `mut` argument's, or an in-place operator's. The seal puts
+        /// them after those the expression's own evaluation ends
+        /// ([`EffectFacts::invalidations`](crate::checked::EffectFacts::invalidations)).
+        written: Vec<InteriorInvalidation>,
     }
     flags {
         /// See [`ImplicitOp::LoadNoCopy`].
@@ -155,6 +160,16 @@ impl ValueUse {
     pub fn clear_literal_materialization(&mut self) {
         if self.literal_materialization().is_some() {
             self.implicit_operation = None;
+        }
+    }
+
+    /// Put what the consumer's write ends ([`Self::written`]) after `ended`,
+    /// what the expression's own evaluation does, each once.
+    pub fn append_written(&self, ended: &mut Vec<InteriorInvalidation>) {
+        for written in self.written.iter().flatten() {
+            if !ended.contains(written) {
+                ended.push(written.clone());
+            }
         }
     }
 }

@@ -34,8 +34,8 @@ use crate::checked::{
     CheckedStructComptime, CheckedTables, CheckedTarget, CheckedTargetKind, CheckedTrait,
     CheckedTraitComptime, CheckedTraitDefault, CheckedTraitMethod, CheckedTupleUnpackElement,
     DecidedOp, DeclaredLeaf, ImplicitOp, MatchPlan, NodeFacts, NodeMap, Outermost, Signatures,
-    TransferVerdict, apply_spelled, expression_node, implicit_node, implicit_ops, lifted_node,
-    map_params, parameter_layout, spelled_construction, statement_node, subscript_attribute,
+    TransferVerdict, expression_node, implicit_node, implicit_ops, lifted_node, map_params,
+    parameter_layout, spelled_construction, statement_node, subscript_attribute,
 };
 use crate::steps::StmtPart;
 use crate::unit::LoweringUnit;
@@ -424,22 +424,6 @@ impl NodeMap for Seal<'_> {
                 return self.missing_expression(Some(&node.at));
             }
             let id = self.expression(construction);
-            let core = self.core(id);
-            apply_spelled(&mut self.tables.expressions[core.0 as usize], facts);
-            // The construction's own implicit operations (its conversion)
-            // leave the value the sugar's binding is initialized with.
-            let binding_ty = self.tables.expressions[core.0 as usize].binding_ty;
-            let mut wrapper = id;
-            while wrapper != core {
-                let node = &mut self.tables.expressions[wrapper.0 as usize];
-                if node.binding_ty.is_none() {
-                    node.binding_ty.clone_from(&binding_ty);
-                }
-                let CheckedOp::Implicit { operand, .. } = node.op else {
-                    break;
-                };
-                wrapper = operand;
-            }
             return self.wrap(id, &node.at, facts);
         }
         let bracket_base = self.bracket_base(op);
@@ -453,6 +437,8 @@ impl NodeMap for Seal<'_> {
             facts,
             bracket_base,
         ));
+        let ended = &mut self.tables.expressions[id.0 as usize].effects.invalidations;
+        emitted.value_use(&node.at).append_written(ended);
         self.wrap(id, &node.at, facts)
     }
 
@@ -635,14 +621,6 @@ impl<'a> Seal<'a> {
             self.unsealed.borrow_mut().miss(Some(&node.at));
         }
         respelled
-    }
-
-    /// The node `id` names under the implicit operations wrapping it.
-    fn core(&self, mut id: CheckedNodeId) -> CheckedNodeId {
-        while let CheckedOp::Implicit { operand, .. } = self.tables.expressions[id.0 as usize].op {
-            id = operand;
-        }
-        id
     }
 
     /// Node `id` under the implicit operations its `facts` and its consumer's
@@ -1611,12 +1589,13 @@ mod tests {
     use super::{SealSource, Sealing, spliced};
     use crate::ast_type::AstType;
     use crate::checked::{
-        BracketBinding, BracketBound, CheckedCommand, CheckedCondition, CheckedDef,
-        CheckedDefaultWrapper, CheckedExcept, CheckedMatchCase, CheckedMethod, CheckedNodeId,
-        CheckedOp, CheckedParamArg, CheckedParameter, CheckedPathRead, CheckedSignature,
-        CheckedStmtId, CheckedStmtOp, CheckedStruct, CheckedTables, CheckedWithItem,
+        BracketBinding, BracketBound, CheckedCallBoundary, CheckedCallContract, CheckedCommand,
+        CheckedCondition, CheckedDef, CheckedDefaultWrapper, CheckedExcept, CheckedMatchCase,
+        CheckedMethod, CheckedNodeId, CheckedOp, CheckedParamArg, CheckedParameter,
+        CheckedPathRead, CheckedSignature, CheckedStmtId, CheckedStmtOp, CheckedStruct,
+        CheckedSubscriptStore, CheckedSubscriptWriteBack, CheckedTables, CheckedWithItem,
         ConformanceFacts, DecidedOp, DeclarationSites, ImplicitConstruct, ImplicitOp,
-        MatchEmission, MatchPlan, NodeFacts, Signatures, TransferVerdict,
+        InteriorInvalidation, MatchEmission, MatchPlan, NodeFacts, Signatures, TransferVerdict,
     };
     use crate::emitted::Unsealed;
     use crate::emitted::{
@@ -1625,9 +1604,12 @@ mod tests {
     use crate::steps::StmtPart;
     use crate::unit::LoweringUnit;
     use mojito_ast::ast::{Expr, ExprKind, MethodProvenance, ParamArg, Stmt, StmtKind};
+    use mojito_common::owner::OwnerId;
     use mojito_common::token::{SourceSpan, SyntaxId};
     use mojito_dialect::declaration::{InlineLevel, ResultConvention};
     use mojito_dialect::kgen::param::ParamKey;
+    use mojito_dialect::lit::origin::owner_origin;
+    use mojito_dialect::lit::types::OriginMutSlot;
     use mojito_dialect::named_types::int_literal;
     use mojito_dialect::types::PayloadTyArg;
     use pliron::context::Context;
@@ -1821,6 +1803,42 @@ mod tests {
                 seal_root(sealing, source, position, slot);
             }
         })
+    }
+
+    /// The end of the interiors below `owner`'s place.
+    fn interior_invalidation(ctx: &Context, owner: u32) -> InteriorInvalidation {
+        InteriorInvalidation {
+            base: owner_origin(ctx, OwnerId(owner), OriginMutSlot::Known(true)),
+            except: None,
+            include_base_generation: false,
+        }
+    }
+
+    /// A selected accessor whose call ends `invalidations`.
+    fn contract_ending(
+        ctx: &Context,
+        invalidations: Vec<InteriorInvalidation>,
+    ) -> CheckedCallContract {
+        CheckedCallContract {
+            target: "accessor".to_string(),
+            raises: None,
+            result_ty: AstType::int(ctx),
+            result_adapter: None,
+            receiver_requires_place: true,
+            receiver_elided: false,
+            receiver_convention: None,
+            arguments: Vec::new(),
+            captures: Vec::new(),
+            reference_result: None,
+            parameter_arguments: Vec::new(),
+            param_decls: None,
+            instantiated_args: Vec::new(),
+            boundary: CheckedCallBoundary {
+                arguments: Vec::new(),
+                invalidations,
+            },
+            refined_bound: None,
+        }
     }
 
     fn written(slot: crate::checked::CheckedNodeId) -> CheckedParameter {
@@ -2260,6 +2278,83 @@ mod tests {
             sealed.statements.last().map(|statement| &statement.op),
             Some(CheckedStmtOp::Expr(CheckedNodeId(4)))
         ));
+    }
+
+    #[test]
+    fn what_a_consumers_write_ends_follows_what_the_place_itself_does() {
+        let ctx = &Context::new();
+        let ended = |owner: u32| interior_invalidation(ctx, owner);
+        let mut syntax = Syntax::default();
+        let place = syntax.expr(ExprKind::Identifier("x".to_string()));
+        let statement = syntax.stmt(StmtKind::Expr(place.clone()));
+        let mut emitted = Emitted::default();
+        let slot = emitted.expr(&place, CheckedOp::Int(5u64.into()), Vec::new());
+        emitted.stmt(&statement, CheckedStmtOp::Expr(slot));
+        emitted.used(
+            &place,
+            ValueUse {
+                written: Some(vec![ended(2), ended(3)]),
+                ..ValueUse::default()
+            },
+        );
+        let facts = HashMap::from([(
+            place.source_span(),
+            NodeFacts {
+                interior_invalidations: Some(vec![ended(1), ended(2)]),
+                ..NodeFacts::default()
+            },
+        )]);
+        let sealed = sealed(ctx, &emitted.0, &[statement], &facts).expect("every node was emitted");
+        assert_eq!(
+            sealed.expressions[0].effects.invalidations,
+            [ended(1), ended(2), ended(3)]
+        );
+    }
+
+    #[test]
+    fn a_write_back_leaves_what_its_getter_ends_to_the_getters_contract() {
+        let ctx = &Context::new();
+        let ended = |owner: u32| interior_invalidation(ctx, owner);
+        let mut syntax = Syntax::default();
+        let place = syntax.expr(ExprKind::Identifier("x".to_string()));
+        let statement = syntax.stmt(StmtKind::Expr(place.clone()));
+        let mut emitted = Emitted::default();
+        let slot = emitted.expr(&place, CheckedOp::Int(5u64.into()), Vec::new());
+        emitted.stmt(&statement, CheckedStmtOp::Expr(slot));
+        let getter = contract_ending(ctx, vec![ended(2)]);
+        let setter = contract_ending(ctx, Vec::new());
+        let of = |facts: NodeFacts| {
+            let facts = NodeFacts {
+                interior_invalidations: Some(vec![ended(1), ended(2)]),
+                ..facts
+            };
+            let facts = HashMap::from([(place.source_span(), facts)]);
+            let sealed = sealed(ctx, &emitted.0, std::slice::from_ref(&statement), &facts);
+            let sealed = sealed.expect("every node was emitted");
+            sealed.expressions[0].effects.invalidations.clone()
+        };
+        let stored = |setter| NodeFacts {
+            subscript_store: Some(Box::new(CheckedSubscriptStore {
+                getter: getter.clone(),
+                setter,
+                operand_ty: AstType::int(ctx),
+                result_ty: AstType::int(ctx),
+            })),
+            ..NodeFacts::default()
+        };
+        let written_back = NodeFacts {
+            subscript_write_back: Some(Box::new(CheckedSubscriptWriteBack {
+                getter: getter.clone(),
+                setter: setter.clone(),
+                value_keyword: "value".to_string(),
+                element: AstType::int(ctx),
+            })),
+            ..NodeFacts::default()
+        };
+        assert_eq!(of(written_back), [ended(1)]);
+        assert_eq!(of(stored(Some(setter.clone()))), [ended(1)]);
+        // A reference getter is the occurrence's own call.
+        assert_eq!(of(stored(None)), [ended(1), ended(2)]);
     }
 
     #[test]

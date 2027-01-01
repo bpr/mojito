@@ -14,13 +14,12 @@ masked_node! {
             syntax_id: mojito_common::token::SyntaxId => mojito_common::token::node_syntax,
         }
         packed category: ValueCategory;
-        // By measured frequency in the std package, so the common seven
-        // bits share the mask's first varint byte.
+        // By measured frequency in the std package. The seven bits of the
+        // mask share its first varint byte.
         attributes {
             ty,
             place_ty,
             binding,
-            binding_ty,
             effects,
             comprehension_bindings,
         }
@@ -292,7 +291,6 @@ mod tests {
             syntax_id: mojito_common::token::SyntaxId(0),
             ty: Some(AstType::int(ctx)),
             place_ty: None,
-            binding_ty: None,
             category: ValueCategory::Place,
             binding: None,
             effects: EffectFacts::default(),
@@ -353,7 +351,6 @@ mod tests {
         let ctx = &mut Context::new();
         let node = CheckedExpr {
             place_ty: Some(AstType::bool(ctx)),
-            binding_ty: Some(AstType::int(ctx)),
             category: ValueCategory::CompileTime,
             binding: Some(OwnerId(4)),
             effects: EffectFacts {

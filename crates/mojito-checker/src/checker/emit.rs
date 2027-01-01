@@ -58,7 +58,7 @@ use checks::{Checks, ChecksProbe};
 use mojito_ast::ast::{Expr, Stmt, StmtKind};
 use mojito_ast::visit::{self, Visitor};
 use mojito_checked::ast_type::AstType;
-use mojito_checked::checked::{CheckedNodeId, CheckedStmtId, NodeFacts};
+use mojito_checked::checked::{CheckedNodeId, CheckedStmtId, InteriorInvalidation, NodeFacts};
 use mojito_checked::emitted::{
     EmittedDesugar, EmittedExpr, EmittedNodes, EmittedSlot, EmittedStmt,
 };
@@ -324,6 +324,17 @@ impl Emitter {
             self.undo.push((slot, removed.clone()));
         }
         removed.map(|facts| *facts)
+    }
+
+    /// The interiors that end at `at`: those the occurrence's own evaluation
+    /// ends, then those its consumer's write to it does, each once.
+    pub(super) fn invalidations(&self, at: &SourceSpan) -> Vec<InteriorInvalidation> {
+        let own = self
+            .get(at)
+            .and_then(|facts| facts.interior_invalidations.as_ref());
+        let mut ended = own.cloned().unwrap_or_default();
+        self.nodes.value_use(at).append_written(&mut ended);
+        ended
     }
 
     /// Whether a node holds the occurrence at `at`.

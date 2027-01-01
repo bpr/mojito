@@ -56,7 +56,7 @@ impl Checker<'_> {
                 })?;
             }
             if !preserves_receiver_interiors {
-                self.record_interior_invalidation(span, object);
+                self.record_interior_invalidation(span, object, EndedBy::Op);
             }
         }
         Ok(())

@@ -714,10 +714,8 @@ annotation site—must be returned as diagnostics, never encoded with `expect`,
   `inference.rs:with_contextual_root`'s resolution, rooted at the base type
   with every spine node under an identity derived from the written one), which
   `mojito-checked`'s seal answers at the sugar's location
-  (`spelled_construction`, `apply_spelled`); the sugar's node operand is that
-  construction, so the emitter builds it in the sugar's place, and the construction
-  carries the sugar's `binding_ty`, initializing the binding the sugar
-  initializes. A contextual type with no closed spelling (over a type
+  (`spelled_construction`); the sugar's node operand is that
+  construction, so the emitter builds it in the sugar's place. A contextual type with no closed spelling (over a type
   parameter, a symbolic `SIMD`, a raw list, an origin argument, or a reflected
   field type) is constructed as itself: `instance_construction` spells a bare
   call of the struct and records the instance in the checker-only
@@ -1351,7 +1349,7 @@ annotation site—must be returned as diagnostics, never encoded with `expect`,
   (`CheckedTables::set_roots`) or `Unsealed`, the count and first location of
   the occurrences no emitted node or op holds, which `into_program` reports as
   an `InvariantViolation`. The seal's composition helpers live in `checked.rs`:
-  `expression_node`, `statement_node`, `spelled_construction`, `apply_spelled`,
+  `expression_node`, `statement_node`, `spelled_construction`,
   `implicit_ops` and `implicit_node` (each implicit operation the facts at a
   node and its consumer's `emitted::ValueUse` record, `checked::ImplicitOp`, sealed as a `CheckedOp::Implicit` node
   wrapping the node, innermost first, by `Seal::wrap`, an `@implicit`
@@ -1377,7 +1375,8 @@ annotation site—must be returned as diagnostics, never encoded with `expect`,
   after each write of a fact it reads), read by `Node::{retains_place, reads_in_place,
   reads_by_value, consumes_by_value}`, and a reference result's read,
   innermost, as `ImplicitOp::ReadReference { reference }` from
-  `NodeFacts::reference_result` (`Checker::record_reference_result`), folded
+  `NodeFacts::reference_result` (`Checker::record_reference_result`), but for a
+  subscript a store writes (`NodeFacts::subscript_store`), folded
   onto its call too and read by `Node::{read_reference, reference_result}`;
   `Seal::shape_expression` replaces a `reflect[T].field_ref[idx](s)` call by
   `CheckedOp::FieldRef { base, step }` from `NodeFacts::reflected_field`, and
@@ -1447,9 +1446,11 @@ annotation site—must be returned as diagnostics, never encoded with `expect`,
   `CheckedOp::{selected_call, callable_target, resolved_callable}`; a variant
   projection's interior goes on its op (`CheckedOp::with_projected_interior`,
   `VariantOp::Project::interior`), and a node's
-  `NodeFacts::interior_invalidations` become its `EffectFacts::invalidations`,
-  which the emitter's `Node::interior_invalidations` reads; `Seal::core` finds
-  the node a spelled construction's facts go on under its wrappers),
+  `NodeFacts::interior_invalidations`, less those an accessor pair's getter holds
+  in its contract (`own_invalidations`), then its consumer's `ValueUse::written`,
+  become its `EffectFacts::invalidations`, which the emitter's
+  `Node::interior_invalidations` reads; the checker records either by
+  `origins::EndedBy`, `origins/interior.rs`),
   `parameter_layout`, `subscript_attribute`, `lifted` and `Outermost`,
   `map_params`, and `Signatures`' `function`, `method`, `function_symbol`,
   `method_symbol`, and `fields`. `NodeMap`, `CheckedOp::map_operands`,

@@ -138,7 +138,8 @@ impl Emitter<'_> {
             let handle = self.bound_handle(ctx, expression)?;
             let dest = self.synthesized_slot(ctx, ITERABLE_SLOT)?;
             let binding = (expression, dest, handle);
-            self.bind_handle(ctx, binding, (mutable, Some(origin)), &node.location())?;
+            let named = places(ctx, origin);
+            self.bind_handle(ctx, binding, (mutable, named), &node.location())?;
             let place = self.slot_root(dest);
             self.iteration_sources.insert(dest, place);
             return Ok(dest);

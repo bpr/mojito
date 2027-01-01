@@ -11062,18 +11062,19 @@ fn leading_dot_chain_is_checked_as_its_resolved_construction() {
         )),
         "no checked node is the leading-dot sentinel"
     );
-    let (object, binding_ty) = own_expressions(checked)
+    let object = own_expressions(checked)
         .find_map(|expression| match &expression.op {
             mojito::checked::CheckedOp::MethodCall { object, method, .. }
                 if method == "brighten" =>
             {
-                Some((*object, expression.binding_ty))
+                Some(*object)
             }
             _ => None,
         })
         .expect("the resolved chain's outer call");
+    let declared = own_declaring(checked, "b")[0].binding_ty;
     assert!(
-        binding_ty.is_some(),
+        declared.is_some_and(|ty| spelled(program.context(), ty).contains("Color")),
         "the construction initializes the binding"
     );
     let root = match op(object) {

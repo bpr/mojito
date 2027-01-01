@@ -14,6 +14,18 @@ to evolve under the `0.x` compatibility rules.
   (R3287). No behavior changes yet. The three slices R751 asked for are R3593
   to R3595.
 
+- A place no longer takes back how its consumer reads or writes it (R3606), as upstream's
+  consumer asks an `LValue` for what it needs. 30 facts are still written after their
+  expression's check, from 35.
+  - A variable's type is its declaration's, as on upstream's `lit.var.decl`, and no longer
+    its initializer's too. A `ref` declaration's interior is read from its own type.
+  - The interiors a write to a place ends are held as what the writer makes of the place
+    (`ValueUse::written`), beside those the place's own evaluation ends.
+  - A bracket argument is typed at a compile-time position the first time too. An element
+    of a module constant collection (`a[XS[0]]()`) now solves the type parameter its value
+    parameter is typed by, where the call was rejected, and ten nested bracket calls check
+    in 0.4 s, from 5.4 s.
+
 - A conversion is recorded on the value it makes, not on the one it converts (R3605), as
   upstream's `emitImplicitConversionToType` returns a new value. A borrow, a copy, a
   temporary's slot, an index normalization, a `rebind`, and a destructor's `^` are too

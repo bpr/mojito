@@ -107,8 +107,17 @@ impl Checker<'_> {
             {
                 self.record_at(place.source_span()).binding = Some(owner);
             }
-            let storage_ty = self.place_storage_ty(place).unwrap_or(*ty);
-            self.record_at(place.source_span()).place_ty = Some(storage_ty);
+            // The kinds `infer` records the stored type of. Any other place (a
+            // call's result, a conditional, a slice) stores its own type.
+            let stored = match &place.kind {
+                ExprKind::Identifier(_) | ExprKind::Member { .. } => true,
+                ExprKind::Index { index, .. } => !index.is_slice_literal(),
+                _ => false,
+            };
+            if stored {
+                let storage_ty = self.place_storage_ty(place).unwrap_or(*ty);
+                self.record_at(place.source_span()).place_ty = Some(storage_ty);
+            }
         }
         result
     }
@@ -245,9 +254,17 @@ impl Checker<'_> {
                         // keeps; one naming no place stales the receiver's.
                         let origin = reference.origin.uncast(self.ctx);
                         if places(self.ctx, origin).is_empty() {
-                            self.record_interior_invalidation(&place.source_span(), object);
+                            self.record_interior_invalidation(
+                                &place.source_span(),
+                                object,
+                                EndedBy::Consumer,
+                            );
                         } else {
-                            self.record_aggregate_origin_invalidation(&place.source_span(), origin);
+                            self.record_aggregate_origin_invalidation(
+                                &place.source_span(),
+                                origin,
+                                EndedBy::Consumer,
+                            );
                         }
                         Ok(referent)
                     }
@@ -341,7 +358,11 @@ impl Checker<'_> {
                         // during iteration is rejected, not snapshot-tolerated.
                         // Recorded at the written place's site, where the
                         // assignment lowering consumes invalidation facts.
-                        self.record_interior_invalidation(&place.source_span(), object);
+                        self.record_interior_invalidation(
+                            &place.source_span(),
+                            object,
+                            EndedBy::Consumer,
+                        );
                         return Ok(self.read_through(value));
                     }
                     if obj_ty.tuple_elements(self.ctx).is_some() {
@@ -714,7 +735,6 @@ impl Checker<'_> {
         self.bind_selected_slice_literals(&target.source_span(), target)?;
         self.record_at(target.source_span()).setter_value_keyword = Some(value_name.to_string());
         self.record_type(&target.source_span(), element);
-        self.record_at(target.source_span()).place_ty = Some(element);
         Ok(contract)
     }
 
@@ -811,7 +831,8 @@ impl Checker<'_> {
     /// modified, and stored back through the setter. Both accessors are
     /// selected here, each over the shared index operands in their
     /// pre-call state, and the pair is recorded as the place's write-back
-    /// plan; the getter stays the node's selected call.
+    /// plan; the getter stays the node's selected call, whose effects are off
+    /// the node while the setter is selected.
     fn record_subscript_write_back(
         &self,
         place: &Expr,
@@ -835,6 +856,7 @@ impl Checker<'_> {
         self.release_synthetic_store_value(&site, &value, &mut setter);
         self.restore_value_adjustments(&shared);
         self.remove_call_boundary_invalidations(&site, &setter.boundary);
+        self.return_getter_invalidations(&site, &getter);
         self.record_at(site.clone()).selected_call = Some(Box::new(getter.clone()));
         self.record_at(site).subscript_write_back = Some(Box::new(
             mojito_checked::checked::CheckedSubscriptWriteBack {
@@ -901,17 +923,15 @@ impl Checker<'_> {
         }
         self.check_consuming(value, found, "index assignment")?;
         self.record_type(&site, element);
-        self.record_at(site.clone()).place_ty = Some(element);
         // The occurrence is the accessor pair, whose getter's contract
-        // carries the reference it writes through: no value is read.
-        let mut record = self.record_at(site);
-        record.reference_result = None;
-        record.subscript_store = Some(Box::new(mojito_checked::checked::CheckedSubscriptStore {
-            getter,
-            setter: None,
-            operand_ty: element,
-            result_ty: element,
-        }));
+        // carries the reference it writes through: the seal reads no value.
+        self.record_at(site).subscript_store =
+            Some(Box::new(mojito_checked::checked::CheckedSubscriptStore {
+                getter,
+                setter: None,
+                operand_ty: element,
+                result_ty: element,
+            }));
         Ok(element)
     }
 

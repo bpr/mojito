@@ -22,7 +22,7 @@ use mojito_dialect::kgen::param::type_attrs::{BindParamsAttr, GetWitnessAttr};
 use mojito_dialect::kgen::param::value::LiteralValue;
 use mojito_dialect::kgen::types::{DeferredType, FuncType, GeneratorType, NoneType};
 use mojito_dialect::lit::origin::{
-    PayloadIndex, PayloadSeg, mut_cast, place_owner, place_parts, reprojected, static_mutability,
+    PayloadIndex, PayloadSeg, mut_cast, place_owner, reprojected, static_mutability,
 };
 use mojito_dialect::lit::signature::{FnOriginMetadata, PayloadEnvironment};
 use mojito_dialect::lit::types::TraitType;
@@ -1073,6 +1073,7 @@ impl Checker<'_> {
             return Err(missing());
         }
         let args = std::slice::from_ref(value);
+        let own = self.fact(span, |facts| facts.interior_invalidations.as_ref());
         let ret = self.infer_method_call(
             span,
             receiver,
@@ -1100,6 +1101,20 @@ impl Checker<'_> {
         self.clear_fact(span, |facts| facts.selected_call.take().map(|fact| *fact));
         self.clear_fact(span, |facts| facts.overload_target.take());
         self.clear_fact(span, |facts| facts.generic_instantiation.take());
+        // What the dunder ends is the store's: the place's own evaluation ends
+        // what it did before the call.
+        let ended = self.fact(span, |facts| facts.interior_invalidations.as_ref());
+        if ended != own {
+            let mut made = self.use_at(span.clone());
+            let written = made.written.get_or_insert_default();
+            for fact in ended.iter().flatten() {
+                if !own.as_ref().is_some_and(|own| own.contains(fact)) && !written.contains(fact) {
+                    written.push(fact.clone());
+                }
+            }
+            drop(made);
+            self.record_at(span.clone()).interior_invalidations = own;
+        }
         Ok(contract)
     }
 
@@ -1380,21 +1395,6 @@ impl Checker<'_> {
             reference.origin = mut_cast(self.ctx, reference.origin, OriginMutSlot::Known(false));
         }
         let mutable = reference.origin.is_mutable(self.ctx);
-        // A reference to an ordinary projection below a named owned
-        // interior (for example `dict[key].field`) carries the full
-        // projected generation, even though only the nested index
-        // expression originally introduced the interior fact. Retain
-        // that canonical origin on the binding expression so the
-        // emitter can establish the projected generation rather than
-        // degrading it to an untracked ordinary place loan.
-        let origin = reference.origin.uncast(self.ctx);
-        if let Some((_, path)) = place_parts(self.ctx, origin)
-            && path
-                .iter()
-                .any(|segment| matches!(segment, PayloadSeg::Interior(_) | PayloadSeg::Subtree))
-        {
-            self.record_at(value.source_span()).interior_reference = Some(origin);
-        }
         self.use_at(value.source_span()).borrowed = Some(mutable);
         self.record_at(stmt.source_span()).binding_ty = Some(AstType(reference.handle(self.ctx)));
         self.declare_reference(name, &reference, mutable)?;
@@ -1615,7 +1615,7 @@ impl Checker<'_> {
                 if ty.is_none() {
                     self.record_literal_materializations(value, found, declared)?;
                 }
-                self.record_at(value.source_span()).binding_ty = Some(declared);
+                self.record_at(stmt.source_span()).binding_ty = Some(declared);
                 let (aggregate_origins, aggregate_field_origins) =
                     if self.type_may_carry_loans(declared) {
                         (
@@ -1740,6 +1740,7 @@ impl Checker<'_> {
                                         stmt.source_span(),
                                         base,
                                         self.lookup_owner(name),
+                                        EndedBy::Op,
                                     );
                                 }
                             }
@@ -1749,6 +1750,7 @@ impl Checker<'_> {
                                         stmt.source_span(),
                                         owner,
                                         Vec::new(),
+                                        EndedBy::Op,
                                     );
                                 }
                             }
@@ -1962,7 +1964,6 @@ impl Checker<'_> {
                         // The occurrence is the accessor pair, whose getter's
                         // contract carries the reference it writes through.
                         let mut record = self.record_at(site);
-                        record.reference_result = None;
                         record.subscript_store =
                             Some(Box::new(mojito_checked::checked::CheckedSubscriptStore {
                                 getter,
@@ -1988,33 +1989,23 @@ impl Checker<'_> {
                     let computed = self.synthetic_store_value(place, result);
                     let mut setter = self.store_through_subscript(place, value_name, &computed)?;
                     self.release_synthetic_store_value(&site, &computed, &mut setter);
-                    let before_write = self
-                        .fact(&site, |facts| facts.interior_invalidations.as_ref())
-                        .unwrap_or_default();
+                    let before_write = self.emitter.borrow().invalidations(&site);
                     self.record_place_write_invalidation(&site, place);
-                    if let Some(after_write) = self
-                        .emitter
-                        .borrow()
-                        .get(&site)
-                        .and_then(|facts| facts.interior_invalidations.as_ref())
-                    {
-                        let existing = setter.boundary.invalidations.clone();
-                        let additional = after_write
-                            .iter()
-                            .filter(|fact| !before_write.contains(fact))
-                            .filter(|fact| !existing.contains(fact))
-                            .cloned()
-                            .collect::<Vec<_>>();
-                        setter.boundary.invalidations.extend(additional);
+                    for fact in self.emitter.borrow().invalidations(&site) {
+                        if !before_write.contains(&fact)
+                            && !setter.boundary.invalidations.contains(&fact)
+                        {
+                            setter.boundary.invalidations.push(fact);
+                        }
                     }
                     self.restore_value_adjustments(&shared_adjustments);
                     self.remove_call_boundary_invalidations(&site, &setter.boundary);
+                    self.return_getter_invalidations(&site, &getter);
                     self.record_at(site.clone()).selected_call = Some(Box::new(setter.clone()));
                     self.record_type(&site, target);
                     // The occurrence is the accessor pair, whose getter's
                     // contract carries the reference it reads through.
                     let mut record = self.record_at(site);
-                    record.reference_result = None;
                     record.subscript_store =
                         Some(Box::new(mojito_checked::checked::CheckedSubscriptStore {
                             getter,

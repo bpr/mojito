@@ -51,3 +51,125 @@ def stale_through_a_carrier():
     var read = peek(Pointer(to=values).as_imm())
     var written = peek(Pointer(to=values))
     print(read, written)
+
+
+struct Shelf:
+    var items: List[Int]
+
+    def __init__(out self):
+        self.items = [1, 2]
+
+    def __getitem__(ref self, index: Int) -> ref[self.items] List[Int]:
+        return self.items
+
+    def row(ref self) -> ref[self.items] List[Int]:
+        return self.items
+
+
+def refill(mut items: List[Int]):
+    items = [5]
+
+
+# A store ends the interiors below the place it writes, once the value is there
+# and before the store.
+# CHECK-LABEL: kgen.generator {{.*}}mojito_symbol: builtin.string "stale_after_a_field_store"
+# CHECK: [[SHELF:[a-z0-9_]+]] = lit.var_decl () [] [mojito_var: mojito.var <"shelf"
+# CHECK: [[FIRST:[a-z0-9_]+]] = lit.var_decl () [] [mojito_var: mojito.var <"first"
+# CHECK: mojito.loans_establish ([[FIRST]], [[SHELF]], [[SHELF]]) {{.*}}mojito.loans <[<true, {{.*}}, Absent, Some[Field("items"), Interior(Known("element"))]>]>]
+# CHECK-NOT: mojito.interiors_invalidate ([[SHELF]])
+# CHECK: [[VALUE:[a-z0-9_]+]] = lit.load_consume (
+# CHECK-NEXT: mojito.interiors_invalidate ([[SHELF]]) [] [mojito_invalidate: mojito.invalidate <[Field("items")], false>]
+# CHECK-NEXT: [[PLACE:[a-z0-9_]+]] = lit.ref_struct_ger ([[SHELF]]) [] [field: builtin.string "items"]
+# CHECK-NEXT: lit.ref_store ([[VALUE]], [[PLACE]])
+# CHECK-NOT: mojito.interiors_invalidate ([[SHELF]])
+# CHECK-NOT: mojito.loans_establish ([[FIRST]]
+# CHECK: [[READ:[a-z0-9_]+]] = mojito.ref_make ([[FIRST]])
+# CHECK: lit.ref_pack_create ([[READ]])
+def stale_after_a_field_store():
+    var shelf = Shelf()
+    ref first = shelf.items[0]
+    shelf.items = [3]
+    print(first)
+
+
+# So through a getter's reference, which reads no value and ends nothing by
+# itself.
+# CHECK-LABEL: kgen.generator {{.*}}mojito_symbol: builtin.string "stale_after_a_subscript_store"
+# CHECK: [[SHELF:[a-z0-9_]+]] = lit.var_decl () [] [mojito_var: mojito.var <"shelf"
+# CHECK: [[FIRST:[a-z0-9_]+]] = lit.var_decl () [] [mojito_var: mojito.var <"first"
+# CHECK: mojito.loans_establish ([[FIRST]], [[SHELF]], [[SHELF]]) {{.*}}mojito.loans <[<true, {{.*}}, Absent, Some[Field("items"), Interior(Known("element"))]>]>]
+# CHECK-NOT: mojito.interiors_invalidate ([[SHELF]])
+# CHECK: [[PLACE:[a-z0-9_]+]] = kgen.call ({{.*}}) [] [callee: kgen.func_symbol <"Shelf.__getitem__"
+# CHECK-NOT: ([[PLACE]]
+# CHECK-NOT: mojito.interiors_invalidate ([[SHELF]])
+# CHECK: mojito.interiors_invalidate ([[SHELF]]) [] [mojito_invalidate: mojito.invalidate <[Field("items")], false>]
+# CHECK-NOT: mojito.interiors_invalidate ([[SHELF]])
+# CHECK: lit.ref_store ({{[^,]*}}, [[PLACE]])
+# CHECK-NOT: mojito.interiors_invalidate ([[SHELF]])
+# CHECK-NOT: mojito.loans_establish ([[FIRST]]
+# CHECK: [[READ:[a-z0-9_]+]] = mojito.ref_make ([[FIRST]])
+# CHECK: lit.ref_pack_create ([[READ]])
+def stale_after_a_subscript_store():
+    var shelf = Shelf()
+    ref first = shelf.items[0]
+    shelf[0] = [3]
+    print(first)
+
+
+# So through the reference a call returns, written through the slot it is held
+# in.
+# CHECK-LABEL: kgen.generator {{.*}}mojito_symbol: builtin.string "stale_after_a_call_store"
+# CHECK: [[SHELF:[a-z0-9_]+]] = lit.var_decl () [] [mojito_var: mojito.var <"shelf"
+# CHECK: [[FIRST:[a-z0-9_]+]] = lit.var_decl () [] [mojito_var: mojito.var <"first"
+# CHECK: mojito.loans_establish ([[FIRST]], [[SHELF]], [[SHELF]]) {{.*}}mojito.loans <[<true, {{.*}}, Absent, Some[Field("items"), Interior(Known("element"))]>]>]
+# CHECK-NOT: mojito.interiors_invalidate ([[SHELF]])
+# CHECK: mojito.interiors_invalidate ([[SHELF]]) [] [mojito_invalidate: mojito.invalidate <[Field("items")], false>]
+# CHECK: [[PLACE:[a-z0-9_]+]] = kgen.call ({{.*}}) [] [callee: kgen.func_symbol <"Shelf.row"
+# CHECK: lit.ref_store ([[PLACE]], [[HANDLE:[a-z0-9_]+]])
+# CHECK-NOT: lit.ref_load ([[HANDLE]])
+# CHECK: lit.ref_store ({{[^,]*}}, [[HANDLE]])
+# CHECK-NOT: mojito.loans_establish ([[FIRST]]
+# CHECK: [[READ:[a-z0-9_]+]] = mojito.ref_make ([[FIRST]])
+# CHECK: lit.ref_pack_create ([[READ]])
+def stale_after_a_call_store():
+    var shelf = Shelf()
+    ref first = shelf.items[0]
+    shelf.row() = [3]
+    print(first)
+
+
+# An in-place operator's dunder ends them, and a `mut` argument's callee.
+# CHECK-LABEL: kgen.generator {{.*}}mojito_symbol: builtin.string "stale_after_an_operator"
+# CHECK: [[SHELF:[a-z0-9_]+]] = lit.var_decl () [] [mojito_var: mojito.var <"shelf"
+# CHECK: [[FIRST:[a-z0-9_]+]] = lit.var_decl () [] [mojito_var: mojito.var <"first"
+# CHECK: mojito.loans_establish ([[FIRST]], [[SHELF]], [[SHELF]]) {{.*}}mojito.loans <[<true, {{.*}}, Absent, Some[Field("items"), Interior(Known("element"))]>]>]
+# CHECK-NOT: mojito.interiors_invalidate ([[SHELF]])
+# CHECK: kgen.call ({{.*}}) [] [callee: kgen.func_symbol <"List.__iadd__"
+# CHECK-NEXT: mojito.interiors_invalidate ([[SHELF]]) [] [mojito_invalidate: mojito.invalidate <[Field("items")], false>]
+# CHECK-NOT: mojito.interiors_invalidate ([[SHELF]])
+# CHECK-NOT: mojito.loans_establish ([[FIRST]]
+# CHECK: [[READ:[a-z0-9_]+]] = mojito.ref_make ([[FIRST]])
+# CHECK: lit.ref_pack_create ([[READ]])
+def stale_after_an_operator():
+    var shelf = Shelf()
+    ref first = shelf.items[0]
+    shelf.items += [3]
+    print(first)
+
+
+# CHECK-LABEL: kgen.generator {{.*}}mojito_symbol: builtin.string "stale_after_an_argument"
+# CHECK: [[SHELF:[a-z0-9_]+]] = lit.var_decl () [] [mojito_var: mojito.var <"shelf"
+# CHECK: [[FIRST:[a-z0-9_]+]] = lit.var_decl () [] [mojito_var: mojito.var <"first"
+# CHECK: mojito.loans_establish ([[FIRST]], [[SHELF]], [[SHELF]]) {{.*}}mojito.loans <[<true, {{.*}}, Absent, Some[Field("items"), Interior(Known("element"))]>]>]
+# CHECK-NOT: mojito.interiors_invalidate ([[SHELF]])
+# CHECK: kgen.call ({{.*}}) [] [callee: kgen.func_symbol <"refill"
+# CHECK-NEXT: mojito.interiors_invalidate ([[SHELF]]) [] [mojito_invalidate: mojito.invalidate <[Field("items")], false>]
+# CHECK-NOT: mojito.interiors_invalidate ([[SHELF]])
+# CHECK-NOT: mojito.loans_establish ([[FIRST]]
+# CHECK: [[READ:[a-z0-9_]+]] = mojito.ref_make ([[FIRST]])
+# CHECK: lit.ref_pack_create ([[READ]])
+def stale_after_an_argument():
+    var shelf = Shelf()
+    ref first = shelf.items[0]
+    refill(shelf.items)
+    print(first)

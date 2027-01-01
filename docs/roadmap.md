@@ -1544,28 +1544,16 @@ op cannot be built until the statement is done. Upstream's value is final, and
 its consumer converts it.
 
 - The rule is that a node whose check has ended takes no fact. A debug build stops
-  on a late write since R3604 (2027-01-01), but for the 35 facts of `WRITTEN_LATE`
+  on a late write since R3604 (2027-01-01), but for the 30 facts of `WRITTEN_LATE`
   (`checker/emit/checks.rs`).
 - Each entry owns a row of that table and deletes it. The pivot plan lists every
   fact with its count and its writer, under what R3604 (W9.9) found. `check
   --timings` of a debug build counts them for one program (`emit.late.…`).
 - What a consumer makes of a value is held beside its node, as a `ValueUse`
   (`mojito-checked/src/emitted.rs`), since R3604: its conversion, a copy, a borrow,
-  and a temporary's slot since R3605 (2027-01-01). A use is erased where its value's
+  and a temporary's slot since R3605 (2027-01-01), and the interiors a write to the
+  place ends since R3606 (2027-01-01). A use is erased where its value's
   record is, and is final when its consumer's statement ends.
-
-- [ ] **R3606 A place learns from its consumer how it is read**
-
-  Slice W9.11 of `docs/pliron-backend-pivot-plan.md`.
-  - Return a place as a place, and let the consumer load, borrow, or move it,
-    as upstream's `LValue`, `BValue`, and `RValue` do.
-  - Facts: `place_ty`, `binding_ty`, `reference_result`,
-    `interior_reference`, and `interior_invalidations`.
-  - A declaration writes `binding_ty` on its initializer, so it is the
-    statement's. A store clears `reference_result` from its target.
-  - Done when none of them is written late.
-  - Depends on R3605 (W9.10).
-  - Model: Opus, Planned.
 
 - [ ] **R3607 A call's operands take facts from the call**
 
@@ -1579,7 +1567,8 @@ its consumer converts it.
     writes most of them.
   - The facts of an operand are uses of it (`ValueUse`), as a conversion is since
     R3605: `argument_ops` wraps the value in them, and `judge_passing` has the use at
-    hand.
+    hand. What a `mut` argument's callee ends is one already (`ValueUse::written`,
+    recorded in `origins/solve.rs`).
   - Done when none of them is written late.
   - Depends on R3606 (W9.11).
   - Model: Opus, Planned.
@@ -1603,12 +1592,15 @@ its consumer converts it.
     `subscript_write_back`, `subscript_store`, `augmented_in_place`,
     `setter_value_keyword`, `comptime_condition`, `instance_assertions`, and
     `iteration_protocol`, which is the loop's and is recorded on its iterable.
-  - `operation` is late at 10 places in 7 programs since R3605, and nowhere in
+  - `operation` is late at 8 places in 6 programs since R3606, and nowhere in
     `std`. One writer is `record_folded_literal`, which `and` and `or` call on their
     left operand (`assets/ok/constant_condition_kills_arm.mojo`). The others are not
     traced.
   - `select_inplace_operator` tries each in-place operator on the place's own
     record and clears it again.
+  - The seal reads no value (`implicit_ops`) and leaves out what the getter ends
+    (`own_invalidations`) where `subscript_store` or `subscript_write_back` is
+    recorded, so moving those two moves the tests with them.
   - Done when none of them is written late.
   - Depends on R3608 (W9.13).
   - Model: Opus, Not Planned.
@@ -1657,6 +1649,10 @@ today.
   - Each emitter function takes the check's decision and its operands' values,
     and returns a value, in upstream's classes (`AnyValue`, `LValue`,
     `BValue`, `RValue`, and `PValue`, `IRValues.h`).
+  - Probe: `bump(pick(xs[0]))`. The emitter ends what `bump` writes after
+    `pick`, the argument's own op (`evaluation_invalidation`, `calls.rs`), and
+    not after `bump`. No program is known to tell the two orders apart. The
+    consumer should end them once the emitter reads its `ValueUse`.
   - Done when only one walk in `mojito-emit` reads a checked node.
   - Depends on R3611 (W9.16).
   - Model: Opus, Planned.

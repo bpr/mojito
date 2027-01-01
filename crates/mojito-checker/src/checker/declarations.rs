@@ -5759,7 +5759,9 @@ impl Checker<'_> {
         }
     }
 
-    /// The type of the compile-time value a bracket argument spells.
+    /// The type of the compile-time value a bracket argument spells, typed at
+    /// the compile-time position its binding reads it at. A brace display has no
+    /// type until its parameter gives it one, so typing it here records nothing.
     fn param_arg_value_ty(&self, argument: &mojito_ast::ast::ParamArg) -> Option<AstType> {
         match argument {
             mojito_ast::ast::ParamArg::Value(expr) => self
@@ -5769,7 +5771,15 @@ impl Checker<'_> {
                         .ok()
                         .and_then(|value| self.param_expr_ty(value))
                 })
-                .or_else(|| self.infer(expr).ok()),
+                .or_else(|| match expr.kind {
+                    ExprKind::BraceLit(..) | ExprKind::InitializerList { .. } => {
+                        self.query(|| self.infer(expr)).ok()
+                    }
+                    _ => {
+                        let _position = self.comptime_position();
+                        self.infer(expr).ok()
+                    }
+                }),
             mojito_ast::ast::ParamArg::Named { value, .. } => self.param_arg_value_ty(value),
         }
     }

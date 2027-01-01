@@ -521,10 +521,16 @@ impl Emitter<'_> {
         Ok(loans)
     }
 
-    /// The places the reference value of `expression` may point into: its
-    /// interior references, and those the origin of the reference it reads
-    /// names.
-    pub fn reference_places(&self, ctx: &Context, expression: &ExprTree) -> Vec<ParamKey> {
+    /// The places the reference value of `expression` may point into: the
+    /// interior a `ref` declaration's type names (`declared`), else the one
+    /// the expression's own op reaches, and those the origin of the reference
+    /// it reads names.
+    pub fn reference_places(
+        &self,
+        ctx: &Context,
+        expression: &ExprTree,
+        declared: Option<ParamKey>,
+    ) -> Vec<ParamKey> {
         let interior = match self.computed_op(expression) {
             Some(CheckedOp::Variant {
                 op: VariantOp::Project { interior, .. },
@@ -537,7 +543,7 @@ impl Emitter<'_> {
         let read = self
             .read_reference(expression)
             .map(|(reference, _)| reference.origin.uncast(ctx));
-        named_places(ctx, interior, read)
+        named_places(ctx, declared.or(interior), read)
     }
 
     /// The loans a borrow of place `source` takes, `shared` when a pointer's:
@@ -658,7 +664,7 @@ impl Emitter<'_> {
             let below = fields.iter().rev().cloned();
             below.fold(place, |place, field| step(ctx, place, field))
         };
-        let reached = self.reference_places(ctx, current);
+        let reached = self.reference_places(ctx, current, None);
         reached.into_iter().map(projected).collect()
     }
 

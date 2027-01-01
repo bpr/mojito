@@ -1544,7 +1544,7 @@ impl Checker<'_> {
                             index,
                         },
                     );
-                    self.record_interior_invalidation(&span, object);
+                    self.record_interior_invalidation(&span, object, EndedBy::Op);
                     Ok(alternative)
                 }
                 _ => unreachable!("checked Variant operation"),

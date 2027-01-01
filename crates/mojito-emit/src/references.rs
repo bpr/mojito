@@ -32,7 +32,7 @@ use mojito_common::owner::OwnerId;
 use mojito_common::slot::VarId;
 use mojito_dialect::kgen::param::ParamKey;
 use mojito_dialect::kgen::pog::OptionalType;
-use mojito_dialect::lit::origin::{place_owner, places};
+use mojito_dialect::lit::origin::place_owner;
 use mojito_dialect::lit::types::RefType;
 use mojito_dialect::lit::var::{Access, RefLoadOp, RefStoreOp};
 use mojito_dialect::mojito::slot::{VarStoreAttr, referent};
@@ -241,7 +241,7 @@ impl<'a> Emitter<'a> {
         let slot = self.typed_slot(ctx, &format!("{CALL_REF_SLOT}{reg}"), storage_ty)?;
         self.bind_reference(ctx, slot)?;
         self.store_handle(ctx, handle, slot, storage_ty)?;
-        let origins = checked_places(ctx, node, reference.uncast(ctx));
+        let origins = checked_places(ctx, node, reference.uncast(ctx), None);
         let object = match &node.op {
             CheckedOp::Member { object, .. }
             | CheckedOp::Index { object, .. }
@@ -391,21 +391,27 @@ impl<'a> Emitter<'a> {
     /// The `ref` binding of slot `reference` to the bare reference result
     /// `value` reads: the call's handle itself stored in the slot, typed as
     /// the reference, which every read and write of the binding goes through;
-    /// then the setup loans the reference's origin and the call's interior
-    /// references name, each on the place of the argument rooted at its owner,
-    /// else on its owner's slot, mutable as the binding borrows (`mutable`).
-    /// The setup loans what `origin` names instead when it is given.
-    /// An accessor's arguments are no candidates: its loans name the owners'
-    /// slots.
+    /// then the setup loans the reference's origin and the interior the
+    /// binding's type names (`declared`), else the call's, name, each on the
+    /// place of the argument rooted at its owner, else on its owner's slot,
+    /// mutable as the binding borrows (`mutable`). An accessor's arguments are
+    /// no candidates: its loans name the owners' slots.
     pub fn reference_binding(
         &mut self,
         ctx: &mut Context,
         (value, reference): (&ExprTree, VarId),
-        (mutable, origin): (bool, Option<ParamKey>),
+        (mutable, declared): (bool, Option<ParamKey>),
         site: &mojito_common::token::SourceSpan,
     ) -> Result<(), EmitError> {
         let handle = self.bound_handle(ctx, value)?;
-        self.bind_handle(ctx, (value, reference, handle), (mutable, origin), site)
+        let Some((result, call)) = self.read_reference(value) else {
+            return self.refuse("ref.reference_result");
+        };
+        let Some(node) = self.tables.expression(call.node) else {
+            return self.refuse("expr.unchecked");
+        };
+        let named = checked_places(ctx, node, result.origin.uncast(ctx), declared);
+        self.bind_handle(ctx, (value, reference, handle), (mutable, named), site)
     }
 
     /// The handle the bare reference result `value` reads gives a binding of
@@ -423,12 +429,12 @@ impl<'a> Emitter<'a> {
 
     /// Bind slot `reference` to `handle`, what the bare reference result
     /// `value` reads ([`Self::bound_handle`]), as [`Self::reference_binding`]
-    /// binds it.
+    /// binds it, with a setup loan on each of the places `named`.
     pub fn bind_handle(
         &mut self,
         ctx: &mut Context,
         (value, reference, handle): (&ExprTree, VarId, Value),
-        (mutable, origin): (bool, Option<ParamKey>),
+        (mutable, named): (bool, Vec<ParamKey>),
         site: &mojito_common::token::SourceSpan,
     ) -> Result<(), EmitError> {
         let Some((result, call)) = self.read_reference(value) else {
@@ -458,12 +464,6 @@ impl<'a> Emitter<'a> {
             }
         }
         let mut loans = Vec::new();
-        let named = if let Some(origin) = origin {
-            places(ctx, origin)
-        } else {
-            let origin = result.origin.uncast(ctx);
-            checked_places(ctx, node, origin)
-        };
         for origin in named {
             let named_owner = place_owner(ctx, origin);
             let fallback = candidates
@@ -649,15 +649,20 @@ impl<'a> Emitter<'a> {
     }
 }
 
-/// The places call `node`'s reference result may point into: the call's
-/// interior reference, and the places the result's origin, `origin`,
-/// names.
-fn checked_places(ctx: &Context, node: &CheckedExpr, origin: ParamKey) -> Vec<ParamKey> {
+/// The places call `node`'s reference result may point into: the interior the
+/// type of the binding that takes it names (`declared`), else the call's
+/// interior reference, and the places the result's origin, `origin`, names.
+fn checked_places(
+    ctx: &Context,
+    node: &CheckedExpr,
+    origin: ParamKey,
+    declared: Option<ParamKey>,
+) -> Vec<ParamKey> {
     let interior = node
         .op
         .callee()
         .and_then(|callee| callee.interior_reference);
-    named_places(ctx, interior, Some(origin))
+    named_places(ctx, declared.or(interior), Some(origin))
 }
 
 /// The label a reference no call, accessor, or method call returns is

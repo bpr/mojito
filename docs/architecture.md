@@ -3662,10 +3662,12 @@ for the facts a consumer still writes (`WRITTEN_LATE`), which the entries of
 `waist-w9b` own. What a consumer makes of a value is held beside the value's node, by
 its occurrence (`mojito_checked::emitted::ValueUse`): its conversion, index
 normalization, or `rebind`, the slot a borrow holds it in, a borrow, a copy, or a load
-with no copy, an explicit destructor's taking it, and the parameter value it is read as.
+with no copy, an explicit destructor's taking it, the interiors its write to the value's
+place ends, and the parameter value it is read as.
 The seal wraps the node in each (`implicit_ops`), as upstream's
 `emitImplicitConversionToType`, `emitBValue`, and `emitCopyOfValue` return a new value
-over the one they take. It is erased where the value's record is, and is final when its
+over the one they take, and puts what a write ends after what the value's own evaluation
+does. It is erased where the value's record is, and is final when its
 consumer's statement ends. A spelled
 sugar's type is its construction's (`Checker::type_at`). A closure no lift
 can type and an occurrence with no node are reported once the whole program is
@@ -3809,7 +3811,7 @@ result's interior tags, and the interior a returned reference points into), as
 upstream's `kgen.call @callee<…>` carries its callee and parameter application
 as the op's own attributes, on a call, an invocation, a method call, an
 operator, a subscript, a display, and a function or method named as a value
-(`CheckedOp::callee`), `implicit_ops`, `implicit_node`, `apply_spelled`,
+(`CheckedOp::callee`), `implicit_ops`, `implicit_node`,
 `parameter_layout`, and `Signatures`). The emitter lowers an implicit operation
 by its op, and a wrapper's node answers its own checked type, as upstream types
 each op by its result (`Node::ty`); a consumer that means the operand's type
@@ -4303,9 +4305,9 @@ through. It is a use (`ImplicitOp::is_use`): the emitter's handle of it is its
 call's carrying the reference (`Node::read_reference`, read by
 `Node::reference_result`), and the consumer decides, as upstream's emitter
 requests an lvalue's category, whether to keep the handle (a `ref` binding, a
-`mut`/`ref` argument, a receiver, a projection) or load it. An occurrence the
-check makes another operation of (an augmented subscript's accessor pair) drops
-the getter's reference, which that operation's getter contract keeps.
+`mut`/`ref` argument, a receiver, a projection) or load it. A subscript a store
+writes is its accessor pair, whose getter's contract keeps the reference the
+store goes through, so the seal wraps no read over it.
 `reflect[T].field_ref[idx](s)` is `CheckedOp::FieldRef { base, step }`, the
 seal's replacement of its call, read through the same way. The iteration plan
 (`iteration_binding_plan`) reads `CheckedIteratorCall::reference_result`; the
@@ -5810,8 +5812,9 @@ as the member of the base type's reference, so the checker checks the chain
 rooted at the expected type's base, every spine node under an identity derived
 from the written one (`with_contextual_root`), and records that resolution as
 the chain's spelled construction; no `$contextual` sentinel reaches the arena.
-A construction carries its sugar's `binding_ty`, so a binding the sugar
-initializes is initialized in place by the construction.
+A binding the sugar initializes is initialized in place by the construction, at
+the type its declaration holds (`CheckedStmt::binding_ty`), as upstream's
+`lit.var.decl` holds the variable's.
 
 ### If
 
@@ -7973,10 +7976,15 @@ updates the storage those references designate.
 
 The checker, rather than the emitter, records every operation that may redefine
 an interior, as the node's write effects (`EffectFacts::invalidations`, as an
-MLIR op reports what it writes through its memory effects), and the interior
+MLIR op reports what it writes through its memory effects). What an
+expression's own evaluation ends is a fact of its node, and what its consumer's
+write to its place ends (a store's, a `mut` argument's, an in-place operator's)
+is the consumer's (`ValueUse::written`). The checker records the interior
 region a reference points into on the callee that returns it
 (`CheckedCallee::interior_reference`) or on a variant projection
-(`VariantOp::Project::interior`). Lowering preserves those facts as a
+(`VariantOp::Project::interior`). A `ref` declaration takes the interior its own
+type's origin names, which a field of an element (`ref f = xs[0].name`) reaches
+only through the element. Lowering preserves those facts as a
 `mojito.interiors_invalidate`: right after the op of the call that makes the
 access, where upstream's `CheckLifetimes` invalidates once a call's operands are
 used and before its results are defined, and before a store or read that is no

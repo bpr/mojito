@@ -1225,7 +1225,6 @@ mod tests {
                 syntax_id: expression.syntax_id,
                 ty,
                 place_ty: None,
-                binding_ty: None,
                 category: ValueCategory::Value,
                 binding: None,
                 effects: EffectFacts::default(),

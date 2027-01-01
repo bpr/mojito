@@ -563,7 +563,6 @@ impl RewriteTypes for CheckedExpr {
             syntax_id: _,
             ty,
             place_ty,
-            binding_ty,
             category: _,
             binding: _,
             effects,
@@ -572,7 +571,6 @@ impl RewriteTypes for CheckedExpr {
         op.rewrite_types(rewrite);
         ty.rewrite_types(rewrite);
         place_ty.rewrite_types(rewrite);
-        binding_ty.rewrite_types(rewrite);
         effects.rewrite_types(rewrite);
         comprehension_bindings.rewrite_types(rewrite);
     }
@@ -1389,8 +1387,7 @@ mod tests {
             source: None,
             syntax_id: mojito_common::token::SyntaxId(0),
             ty: Some(AstType::int(ctx)),
-            place_ty: None,
-            binding_ty: Some(AstType::list_of(ctx, AstType::int(ctx))),
+            place_ty: Some(AstType::list_of(ctx, AstType::int(ctx))),
             category: ValueCategory::Place,
             binding: None,
             effects: EffectFacts::default(),
@@ -1401,7 +1398,7 @@ mod tests {
         assert!(node.ty.is_some_and(is_bool));
         let bools = AstType::list_of(ctx, AstType::bool(ctx));
         assert!(
-            node.binding_ty
+            node.place_ty
                 .is_some_and(|ty| ty.is_equal_canon(ctx, bools))
         );
         assert!(matches!(

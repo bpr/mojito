@@ -1393,7 +1393,7 @@ package's checked syntax.
 | W9.8 | R3603 (landed 2026-12-31) | The region tree has no reader left. Landed with W9.7. | The crate is gone from the workspace. | W9.7 |
 | W9.9 | R3604 (landed 2027-01-01) | A checked node takes facts after its check has ended. Landed with a debug build stopping on a late write of any fact but the 42 the entries below own, and with a value's use held beside its node. What was found, and the list, are below. | The list is in the pivot plan, and the facts of literals, names, and constants are never late. | W9.1e |
 | W9.10 | R3605 (landed 2027-01-01) | A conversion is recorded on the value it converts. Landed with the index normalization and a parameter constant's literal conversion too. What was found is below. | None of them is written late. | W9.9 |
-| W9.11 | R3606 | A place learns from its consumer how it is read. | None of them is written late. | W9.10 |
+| W9.11 | R3606 (landed 2027-01-01) | A place learns from its consumer how it is read. Landed with each of the five facts moved for its own reason. What was found is below. | None of them is written late. | W9.10 |
 | W9.12 | R3607 | A call's operands take facts from the call. | None of them is written late. | W9.11 |
 | W9.13 | R3608 | A method call's receiver takes facts from the call. | None of them is written late. | W9.12 |
 | W9.14 | R3609 | An operator, a subscript, or a condition is completed after its check. | None of them is written late. | W9.13 |
@@ -1432,7 +1432,7 @@ package's checked syntax.
     emitter's copying of types costs almost nothing, so these stages are for
     structure, not speed.
   - `NodeFacts` has 70 facts, since R3604 deleted two and R3605 moved eight to
-    `ValueUse`. 35 of them are written late. The list under R3604 (W9.9), below,
+    `ValueUse`. 30 of them are written late, since R3606. The list under R3604 (W9.9), below,
     names the entry of each.
   - Outside the tests, 49 files call `export_type`, `mojito-dialect` names `Ty`
     386 times, and `mojito-native` 277. The checker names `TyKind` 1,096
@@ -3953,7 +3953,7 @@ package's checked syntax.
   - A debug build of the standard library takes 66.1 s with the check, and 65.5 s without.
   - The modules of 4,572 programs are unchanged, but for the numbers of some owners, and
     a build with debug assertions checks 7,669 with no stop.
-  - The facts still written late, less those R3605 moved. A place is an expression that ends with the fact changed,
+  - The facts still written late, less those R3605 and R3606 moved. A place is an expression that ends with the fact changed,
     over the check of 7,669 programs, and then over the build of `std`:
 
     | Fact | Entry | Places | Programs | In `std` | Written mostly by |
@@ -3962,33 +3962,28 @@ package's checked syntax.
     | `read_temporary_argument` | R3607 | 66,680 | 4,967 | 5,655 | `record_argument_borrows` |
     | `borrowed_read_call_place` | R3607 | 20,452 | 3,807 | 2,779 | `record_argument_borrows` |
     | `read_place_receiver` | R3607 | 13,878 | 3,031 | 2,849 | `record_argument_borrows` |
-    | `binding_ty` | R3606 | 12,265 | 4,073 | 1,045 | `check_stmt_kind`, on an initializer |
     | `call_place_use` | R3607 | 3,567 | 1,218 | 270 | `solve_call_origins` |
     | `augmented_in_place` | R3609 | 2,019 | 808 | 236 | `record_augmented_in_place` |
     | `display_construction` | R3610 | 1,963 | 819 | 91 | `infer_initializer_list` |
     | `declared_result` | R3607 | 1,895 | 748 | 235 | `record_selected_method_call` |
-    | `interior_invalidations` | R3606 | 1,790 | 741 | 167 | `record_origin_invalidation` |
     | `iteration_protocol` | R3609 | 839 | 473 | 57 | `check_stmt_kind`, `check_clauses` |
     | `consumed_receiver` | R3607 | 556 | 158 | 67 | `record_argument_borrows` |
     | `subscript_store` | R3609 | 544 | 268 | 43 | `check_subscript_reference_assignment` |
     | `indirect_result` | R3607 | 536 | 232 | 43 | `record_spelled_construction`, `record_selected_method_call` |
     | `comptime_condition` | R3609 | 527 | 317 | 290 | `compile_comptime_condition` |
-    | `reference_result` | R3606 | 465 | 247 | 43 | `check_subscript_reference_assignment`, clearing it |
     | `overload_target` | R3607 | 341 | 132 | 5 | `select_inplace_operator` |
-    | `interior_reference` | R3606 | 305 | 68 | 55 | `check_reference_declaration` |
     | `spelled_construction` | R3610 | 283 | 104 | 35 | `record_spelled_construction` |
     | `truthiness_condition` | R3609 | 282 | 66 | 30 | `record_truthiness` |
     | `truthiness_call` | R3609 | 201 | 52 | 18 | `record_truthiness` |
     | `tuple_unpack_plan` | R3610 | 194 | 67 | 14 | `check_destructure` |
     | `method_instantiation` | R3608 | 190 | 104 | 8 | `record_method_call_instantiation` |
     | `selected_call` | R3607 | 183 | 97 | 32 | `select_inplace_operator` |
-    | `place_ty` | R3606 | 182 | 74 | 2 | `check_place`, `store_through_subscript` |
     | `setter_value_keyword` | R3609 | 130 | 45 | 0 | `store_through_subscript` |
     | `register_passable_consume` | R3607 | 114 | 47 | 26 | `record_argument_borrows` |
     | `implicitly_copied_consuming_receiver` | R3608 | 100 | 50 | 19 | `check_consumed_receiver` |
     | `subscript_write_back` | R3609 | 47 | 12 | 0 | `record_subscript_write_back` |
     | `pack_borrowed_temporary` | R3607 | 32 | 5 | 0 | `bind_pack_origin` |
-    | `operation` | R3609 | 10 | 7 | 0 | `record_folded_literal` |
+    | `operation` | R3609 | 8 | 6 | 0 | `record_folded_literal` |
     | `effects` | R3607 | 6 | 2 | 0 | `record_call_effect` |
     | `instance_assertions` | R3609 | 4 | 4 | 0 | `record_instance_constraint` |
     | `generic_instantiation` | R3607 | 1 | 1 | 0 | `record_construction_instantiation` |
@@ -4025,6 +4020,36 @@ package's checked syntax.
     the literal and did not elaborate. It binds the converted vector now, as at the pin.
   - The 7,669 programs leave the other 35 facts late where they were. The modules of 4,572
     programs are unchanged.
+- What R3606 (W9.11) found, on 2027-01-01:
+  - Upstream's `MLValue` is a value of type `!lit.ref`, and its stored type is read from
+    that type. Its consumer asks for the category (`emitLValue`, `emitBValue`,
+    `emitRValue`), and a store never loads the place. Here each of the five facts was late
+    for a reason of its own, and only one was a use:
+    - `binding_ty` is the type of the variable a value initializes. It is the
+      declaration's, as upstream's `lit.var.decl` holds it, and `CheckedExpr` has no such
+      field any more.
+    - `interior_reference` of a `ref` declaration's value repeated the origin of the
+      declaration's type. The emitter reads it there (`declared_interior`).
+    - `place_ty` of a call, a conditional, or a slice equaled its `ty`. It is recorded for
+      a name, a field, and an index alone.
+    - `reference_result` was cleared where a store writes through the getter's reference.
+      The seal reads no value there now (`implicit_ops`).
+    - `interior_invalidations` mixed what an expression's own evaluation ends with what
+      its consumer's write to the place ends. The second is the consumer's
+      (`ValueUse::written`), and the seal puts it after the first.
+  - The third writer of `reference_result` was a bracket argument typed twice, first as if
+    it were run-time code (`param_arg_value_ty`). It is typed at a compile-time position
+    now, as its binding types it. So `a[XS[0]]()` over `def a[T: Copyable & Movable, //,
+    n: T]()` and `comptime XS = [1, 4, 5]` runs, as at the pin, where inference of `T`
+    failed, and ten nested bracket calls check in 0.4 s, from 5.4 s.
+  - A brace display is still typed there as a question. It has no type until its parameter
+    gives it one.
+  - A value getter that ends interiors itself (`r[1] += 5` over a `mut self` getter) has
+    them in its contract. They are off the node while the setter is selected, and put back
+    after, and the seal leaves them out of the node.
+  - The 7,669 programs leave the other 30 facts late. The modules of 4,572 programs are
+    unchanged, and so is the output of 495 generated programs, 11 kinds of place by 9 ways
+    to write one by 5 references held across the write.
 - The slice sizes of W2 to W5 are estimates from line counts. The first entry
   of each stage corrects the stage's other entries against the tree it finds.
   In W6 to W10 the first entry of each part does.

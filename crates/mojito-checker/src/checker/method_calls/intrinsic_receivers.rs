@@ -110,7 +110,7 @@ impl Checker<'_> {
                 method,
                 "append" | "insert" | "remove" | "pop" | "clear" | "reverse" | "extend"
             ) {
-                self.record_interior_invalidation(span, object);
+                self.record_interior_invalidation(span, object, EndedBy::Op);
             }
             return Ok(Some(result));
         }

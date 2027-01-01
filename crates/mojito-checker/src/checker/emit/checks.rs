@@ -220,15 +220,7 @@ fn is_written_late(fact: &str) -> bool {
 
 /// The facts an expression's consumer still writes to it, a row per entry of
 /// the roadmap's `waist-w9b` track that ends them.
-const WRITTEN_LATE: [&[&str]; 5] = [
-    // R3606: a place learns from its consumer how it is read.
-    &[
-        "binding_ty",
-        "interior_invalidations",
-        "interior_reference",
-        "place_ty",
-        "reference_result",
-    ],
+const WRITTEN_LATE: [&[&str]; 4] = [
     // R3607: a call's operands take facts from the call.
     &[
         "borrowed_read_call_place",

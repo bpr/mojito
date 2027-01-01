@@ -532,7 +532,7 @@ impl Checker<'_> {
             .flat_map(|access| &access.carried)
             .filter(|(_, mutable)| *mutable)
         {
-            self.record_origin_invalidation(call.clone(), *place, None);
+            self.record_origin_invalidation(call.clone(), *place, None, EndedBy::Op);
         }
     }
 

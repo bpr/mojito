@@ -1341,11 +1341,7 @@ fn binder_uses(
                 }
             }
             Walked::Expression(expression) => {
-                types.extend(
-                    [&expression.ty, &expression.place_ty, &expression.binding_ty]
-                        .into_iter()
-                        .flatten(),
-                );
+                types.extend([&expression.ty, &expression.place_ty].into_iter().flatten());
                 declared.extend(
                     expression
                         .comprehension_bindings
@@ -1643,7 +1639,6 @@ mod tests {
             syntax_id: SyntaxId(8),
             ty: Some(AstType(application(ctx, name, Vec::new()))),
             place_ty: None,
-            binding_ty: None,
             category: ValueCategory::Value,
             binding: None,
             effects: EffectFacts::default(),

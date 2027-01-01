@@ -1552,9 +1552,6 @@ pub struct CheckedExpr {
     /// Type physically stored at this place. For a reference-valued field this
     /// is `!lit.ref`, while `ty` is the referent produced by an ordinary read.
     pub place_ty: Option<AstType>,
-    /// Resolved destination type when this expression initializes an annotated
-    /// or inferred binding. Lowering must not re-resolve its source annotation.
-    pub binding_ty: Option<AstType>,
     pub category: ValueCategory,
     pub binding: Option<mojito_common::owner::OwnerId>,
     pub effects: EffectFacts,
@@ -3023,7 +3020,9 @@ pub struct CheckedStmt {
     /// The binding the statement introduces, or the one an assignment to a
     /// name writes.
     pub binding: Option<mojito_common::owner::OwnerId>,
-    /// The checked type of a binding the statement introduces.
+    /// The checked type of a binding the statement introduces, a `ref`'s the
+    /// reference it holds. Lowering must not re-resolve its source
+    /// annotation.
     pub binding_ty: Option<AstType>,
 }
 
@@ -6618,21 +6617,37 @@ pub(crate) fn expression_node(
         syntax_id,
         ty: facts.ty,
         place_ty: facts.place_ty,
-        binding_ty: facts.binding_ty,
         binding: facts.binding,
         effects: EffectFacts {
-            invalidations: facts.interior_invalidations.clone().unwrap_or_default(),
+            invalidations: own_invalidations(facts),
             ..facts.effects.clone().unwrap_or_default()
         },
         comprehension_bindings: facts.comprehension_bindings.clone().unwrap_or_default(),
     }
 }
 
+/// What evaluating the node with the check's `facts` ends. An accessor pair's
+/// getter carries the effects of its own call in its contract, which the pair's
+/// place is loaded by, so they are left out here.
+fn own_invalidations(facts: &NodeFacts) -> Vec<InteriorInvalidation> {
+    let getter = match (&facts.subscript_write_back, &facts.subscript_store) {
+        (Some(pair), _) => Some(&pair.getter),
+        (None, Some(pair)) => pair.setter.as_ref().map(|_| &pair.getter),
+        (None, None) => None,
+    };
+    let carried = getter.map_or_default(|getter| getter.boundary.invalidations.as_slice());
+    (facts.interior_invalidations.iter().flatten())
+        .filter(|ended| !carried.contains(ended))
+        .cloned()
+        .collect()
+}
+
 /// The implicit operations the check's `facts` at a node, and what the
 /// value's consumer makes of it (`made`), apply to its value, innermost first: the `kgen.param.assert` of each builtin the node
 /// applies, ahead of its own op, in application order; a reference
 /// result's referent, read through
-/// the reference its call returns; a literal's materialization; then the hidden
+/// the reference its call returns, but for a subscript a store writes, whose
+/// getter's contract carries the reference; a literal's materialization; then the hidden
 /// slot a borrowed temporary is held in; then an uncopied compile-time
 /// load, a copy, or a borrow of the value; then an `@implicit` constructor's
 /// conversion, a function's inflation, or an index normalization; then a
@@ -6690,6 +6705,7 @@ pub(crate) fn implicit_ops(
     let read = facts
         .reference_result
         .clone()
+        .filter(|_| facts.subscript_store.is_none())
         .map(|reference| ImplicitOp::ReadReference { reference });
     let assertions = facts
         .instance_assertions
@@ -6800,7 +6816,6 @@ pub(crate) fn implicit_node(
         category,
         place_ty,
         ty,
-        binding_ty: operand.binding_ty,
         binding: None,
         effects: EffectFacts::default(),
         comprehension_bindings: Vec::new(),
@@ -6829,7 +6844,6 @@ pub(crate) fn lifted_node(
         category: ValueCategory::Value,
         place_ty: None,
         ty: operand.ty,
-        binding_ty: operand.binding_ty,
         binding: None,
         effects: EffectFacts::default(),
         comprehension_bindings: Vec::new(),
@@ -6864,15 +6878,6 @@ pub(crate) fn spelled_construction(facts: &NodeFacts) -> Option<CheckedNodeId> {
     facts
         .spelled_construction
         .filter(|_| facts.param_constant().is_none())
-}
-
-/// Give the node of a spelled sugar's construction what the sugar's
-/// `facts` record of its use: a binding the sugar initializes is
-/// initialized by its construction.
-pub(crate) fn apply_spelled(constructed: &mut CheckedExpr, facts: &NodeFacts) {
-    if constructed.binding_ty.is_none() {
-        constructed.binding_ty.clone_from(&facts.binding_ty);
-    }
 }
 
 /// A call's compile-time parameters as the binder `binding` laid out its
@@ -7328,7 +7333,10 @@ occurrence_record! {
         /// See [`CheckedCallee::interior_reference`]; a variant
         /// projection's is its op's ([`VariantOp::Project`]).
         interior_reference: ParamKey,
-        /// See [`EffectFacts::invalidations`].
+        /// The interiors the expression's own evaluation ends, or a statement's
+        /// store to a name ([`EffectFacts::invalidations`]). Those a write to an
+        /// expression's place ends are its consumer's
+        /// ([`ValueUse::written`](crate::emitted::ValueUse::written)).
         interior_invalidations: Vec<InteriorInvalidation>,
         /// See [`CheckedCallee::borrowed_arguments`].
         borrowed_arguments: Vec<(CheckedCallArgumentSource, bool)>,

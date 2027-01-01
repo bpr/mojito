@@ -226,8 +226,8 @@ its output is unchanged. As built:
   `EmittedExpr::implicit` list.
 - `ScalarCast` and `ConvertedArgument` had no producer left, so they
   went with no op.
-- A wrapper copies its operand's `binding_ty`: the value a binding is
-  initialized with is the outermost.
+- A wrapper held its operand's `binding_ty` until R3606 (2027-01-01), which
+  left it on the declaration alone.
 - A closed `comptime if` condition is read off the core
   (`CheckedTables::core`), and a literal's materialization is read at
   call setup where the literal lies.

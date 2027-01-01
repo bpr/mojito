@@ -342,12 +342,9 @@ impl Checker<'_> {
             .chain(args.iter().map(Expr::source_span))
             .chain(kwargs.iter().map(|argument| argument.value.source_span()))
         {
-            before.entry(source.clone()).or_insert_with(|| {
-                records
-                    .get(&source)
-                    .and_then(|facts| facts.interior_invalidations.clone())
-                    .unwrap_or_default()
-            });
+            before
+                .entry(source.clone())
+                .or_insert_with(|| records.invalidations(&source));
         }
         CallBoundarySnapshot {
             invalidations: before,
@@ -373,18 +370,13 @@ impl Checker<'_> {
         let argument =
             |source: CheckedCallArgumentSource, expression: &Expr| -> CheckedCallArgumentBoundary {
                 let value_source = expression.source_span();
-                let facts = records.get(&value_source).unwrap_or(&NodeFacts::EMPTY);
                 let adjustments = call_value_adjustments(records.nodes().value_use(&value_source));
                 let prior = before
                     .invalidations
                     .get(&value_source)
                     .map_or_default(Vec::as_slice);
-                let call_invalidations = facts
-                    .interior_invalidations
-                    .iter()
-                    .flatten()
+                let call_invalidations = (records.invalidations(&value_source).into_iter())
                     .filter(|fact| !prior.contains(fact))
-                    .cloned()
                     .collect();
                 CheckedCallArgumentBoundary {
                     source,
@@ -408,13 +400,8 @@ impl Checker<'_> {
             }))
             .collect();
         let prior = before.invalidations.get(span).map_or_default(Vec::as_slice);
-        let call_invalidations = records
-            .get(span)
-            .and_then(|facts| facts.interior_invalidations.as_ref())
-            .into_iter()
-            .flatten()
+        let call_invalidations = (records.invalidations(span).into_iter())
             .filter(|fact| !prior.contains(fact))
-            .cloned()
             .collect();
         CheckedCallBoundary {
             arguments,
@@ -514,11 +501,35 @@ impl Checker<'_> {
                         record.interior_invalidations = None;
                     }
                 }
+                if let Some(made) = records.use_mut(source)
+                    && let Some(written) = made.written.as_mut()
+                {
+                    written.retain(|fact| !facts.contains(fact));
+                    if written.is_empty() {
+                        made.written = None;
+                    }
+                }
             };
         for argument in &boundary.arguments {
             remove(&argument.value_source, &argument.invalidations);
         }
         remove(site, &boundary.invalidations);
+    }
+
+    /// Put what the `getter` of the accessor pair at `site` ends back on the
+    /// occurrence, its own op, once the pair's setter is selected: the setter's
+    /// selection counts as its own only what is not there before it.
+    pub(in crate::checker) fn return_getter_invalidations(
+        &self,
+        site: &SourceSpan,
+        getter: &mojito_checked::checked::CheckedCallContract,
+    ) {
+        if !getter.boundary.invalidations.is_empty() {
+            self.record_at(site.clone())
+                .interior_invalidations
+                .get_or_insert_default()
+                .extend(getter.boundary.invalidations.iter().cloned());
+        }
     }
 
     pub(in crate::checker) fn score_method_call(

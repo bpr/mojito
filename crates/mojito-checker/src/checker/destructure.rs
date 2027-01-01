@@ -747,7 +747,12 @@ impl Checker<'_> {
         if reference.is_some() {
             self.record_place_write_invalidation(&place.source_span(), place);
         } else if let Some(owner) = self.lookup_owner(name) {
-            self.record_owner_invalidation(place.source_span(), owner, Vec::new());
+            self.record_owner_invalidation(
+                place.source_span(),
+                owner,
+                Vec::new(),
+                EndedBy::Consumer,
+            );
         }
         if let Some(owner) = self.lookup_owner(name) {
             self.record_at(place.source_span()).binding = Some(owner);
@@ -758,7 +763,6 @@ impl Checker<'_> {
             let referent = reference.map_or(existing, |reference| AstType(reference.referent));
             self.record_type(&place.source_span(), referent);
             self.record_at(place.source_span()).place_ty = Some(existing);
-            self.record_at(place.source_span()).binding_ty = Some(existing);
         }
         Ok(())
     }
