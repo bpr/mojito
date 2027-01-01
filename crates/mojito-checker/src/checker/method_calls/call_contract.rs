@@ -205,27 +205,20 @@ impl Checker<'_> {
     }
 
     /// Take the contract of the call checked at `call` ([`call_of_its_own`]) off its
-    /// record, and the interiors the call ends. The contract then holds the
-    /// conversion of its error too, which any other call's node holds.
+    /// record. It holds the interiors the call ends, and then the conversion of its
+    /// error too, which any other call's node holds.
     pub(in crate::checker) fn take_call(
         &self,
         call: &SourceSpan,
         what: &str,
-    ) -> Result<
-        (
-            mojito_checked::checked::CheckedCallContract,
-            Vec<mojito_checked::checked::InteriorInvalidation>,
-        ),
-        TypeError,
-    > {
-        let ended = self.emitter.borrow().invalidations(call);
+    ) -> Result<mojito_checked::checked::CheckedCallContract, TypeError> {
         let facts = self.emitter.borrow_mut().remove(call).unwrap_or_default();
         self.remove_occurrence_facts(call);
         let mut contract = *facts.selected_call.ok_or_else(|| {
             TypeError::InvariantViolation(format!("{what} lost its selected call contract"))
         })?;
         contract.raise_conversion = facts.raise_conversion;
-        Ok((contract, ended))
+        Ok(contract)
     }
 
     /// Retain the complete selected-call payload independently of the

@@ -495,23 +495,6 @@ impl Checker<'_> {
         }
     }
 
-    /// Remove `ended` from what the consumer of the value at `source` ends, once
-    /// a contract holds it.
-    pub(in crate::checker) fn remove_written(
-        &self,
-        source: &SourceSpan,
-        ended: &[mojito_checked::checked::InteriorInvalidation],
-    ) {
-        if let Some(mut made) = self.use_mut(source)
-            && let Some(written) = made.written.as_mut()
-        {
-            written.retain(|fact| !ended.contains(fact));
-            if written.is_empty() {
-                made.written = None;
-            }
-        }
-    }
-
     /// Remove what the arguments of `boundary`'s call end from their uses, once
     /// its contract holds them.
     pub(in crate::checker) fn remove_argument_invalidations(
@@ -519,7 +502,14 @@ impl Checker<'_> {
         boundary: &mojito_checked::checked::CheckedCallBoundary,
     ) {
         for argument in &boundary.arguments {
-            self.remove_written(&argument.value_source, &argument.invalidations);
+            if let Some(mut made) = self.use_mut(&argument.value_source)
+                && let Some(written) = made.written.as_mut()
+            {
+                written.retain(|fact| !argument.invalidations.contains(fact));
+                if written.is_empty() {
+                    made.written = None;
+                }
+            }
         }
     }
 

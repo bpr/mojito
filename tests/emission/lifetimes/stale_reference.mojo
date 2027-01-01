@@ -173,3 +173,34 @@ def stale_after_an_argument():
     ref first = shelf.items[0]
     refill(shelf.items)
     print(first)
+
+
+struct Meter:
+    var items: List[Int]
+
+    def __init__(out self):
+        self.items = [1, 2]
+
+    def __getitem__(self, index: Int) -> Int:
+        return self.items[index]
+
+    def __setitem__(mut self, index: Int, value: Int):
+        self.items[index] = value
+
+
+# An accessor pair's setter ends them once, as the call it is: the store through
+# the pair ends nothing of its own.
+# CHECK-LABEL: kgen.generator {{.*}}mojito_symbol: builtin.string "stale_after_a_setter"
+# CHECK: [[METER:[a-z0-9_]+]] = lit.var_decl () [] [mojito_var: mojito.var <"meter"
+# CHECK: [[FIRST:[a-z0-9_]+]] = lit.var_decl () [] [mojito_var: mojito.var <"first"
+# CHECK-NOT: mojito.interiors_invalidate ([[METER]])
+# CHECK: kgen.call ({{.*}}) [] [callee: kgen.func_symbol <"Meter.__setitem__"
+# CHECK-NEXT: mojito.interiors_invalidate ([[METER]]) [] [mojito_invalidate: mojito.invalidate <[], false>]
+# CHECK-NOT: mojito.interiors_invalidate ([[METER]])
+# CHECK: [[READ:[a-z0-9_]+]] = mojito.ref_make ([[FIRST]])
+# CHECK: lit.ref_pack_create ([[READ]])
+def stale_after_a_setter():
+    var meter = Meter()
+    ref first = meter.items[0]
+    meter[0] += 3
+    print(first)

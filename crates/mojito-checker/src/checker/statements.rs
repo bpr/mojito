@@ -1042,10 +1042,10 @@ impl Checker<'_> {
     /// user-defined `operand_ty`, or on a type parameter whose bound requires
     /// it, returning its complete checked method-call contract. It is a call of its
     /// own over the place's value, as upstream emits it, so nothing of it is
-    /// recorded at `receiver` but the interiors it ends. A missing in-place dunder
-    /// is a hard error: Mojo dispatches augmented assignment to the dedicated method
-    /// and does not fall back to the ordinary binary operator. `__iadd__` returns
-    /// `None`; a value-returning method is rejected.
+    /// recorded at `receiver`. A missing in-place dunder is a hard error: Mojo
+    /// dispatches augmented assignment to the dedicated method and does not fall back
+    /// to the ordinary binary operator. `__iadd__` returns `None`; a value-returning
+    /// method is rejected.
     pub(super) fn select_inplace_operator(
         &self,
         receiver: &Expr,
@@ -1086,12 +1086,15 @@ impl Checker<'_> {
                 context: format!("in-place operator '{dunder}'"),
             });
         }
-        // What the dunder ends is its write to the place, which the place's own
-        // evaluation does not do.
-        let (contract, ended) = self.take_call(&call, "in-place operator")?;
-        for fact in ended {
-            self.record_invalidation(receiver.source_span(), fact, EndedBy::Consumer);
-        }
+        let mut contract = self.take_call(&call, "in-place operator")?;
+        // The store's write to the place already ends most of what the dunder does,
+        // and each is ended once.
+        let place = self.value_use(&receiver.source_span());
+        contract
+            .boundary
+            .invalidations
+            .retain(|fact| !place.written.iter().flatten().any(|ended| ended == fact));
+        drop(place);
         Ok(contract)
     }
 
@@ -1954,18 +1957,8 @@ impl Checker<'_> {
                     let computed = self.synthetic_store_value(place, result);
                     let mut setter = self.pair_setter(place, value_name, &computed)?;
                     self.release_synthetic_store_value(&site, &computed, &mut setter);
-                    let before_write = self.value_use(&site).written.clone().unwrap_or_default();
-                    self.record_place_write_invalidation(&site, place);
-                    for fact in self.value_use(&site).written.iter().flatten() {
-                        if !before_write.contains(fact)
-                            && !setter.boundary.invalidations.contains(fact)
-                        {
-                            setter.boundary.invalidations.push(fact.clone());
-                        }
-                    }
                     self.restore_value_adjustments(&shared_adjustments);
                     self.remove_argument_invalidations(&setter.boundary);
-                    self.remove_written(&site, &setter.boundary.invalidations);
                     self.record_type(&site, target);
                     // The occurrence is the accessor pair, whose getter's
                     // contract carries the reference it reads through.

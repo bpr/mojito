@@ -148,16 +148,6 @@ impl Checker<'_> {
             except,
             include_base_generation: false,
         };
-        self.record_invalidation(site, fact, by);
-    }
-
-    /// Record once that `by` ends the interior `fact` names at `site`.
-    pub(in crate::checker) fn record_invalidation(
-        &self,
-        site: SourceSpan,
-        fact: mojito_checked::checked::InteriorInvalidation,
-        by: EndedBy,
-    ) {
         let (mut record, mut made);
         let ended = match by {
             EndedBy::Op => {

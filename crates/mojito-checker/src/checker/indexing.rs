@@ -692,7 +692,6 @@ impl Checker<'_> {
         let call = call_of_its_own(target, SETTER_CALL_ORDINAL);
         self.select_setter(&call, target, value_name, value)?;
         self.take_call(&call, "a subscript's setter")
-            .map(|(contract, _)| contract)
     }
 
     /// Select the `__setitem__` storing `value` through `target` as the call at

@@ -4058,8 +4058,13 @@ package's checked syntax.
     second, whose contract then lost it (`call_boundary_snapshot`).
   - `method_instantiation`, `call_capture_accesses`, and `setter_value_keyword`, of R3608
     and R3609, are late no more either: they were the setter's.
-  - The 7,669 programs leave 13 facts late. The modules of 4,572 programs are unchanged,
-    and so is the output of R3606's 495 generated programs.
+  - An in-place dunder's contract leaves out the interiors the store's write to the place
+    ends. Sharing the place's record did that before.
+  - The 7,669 programs leave 13 facts late. The modules of 4,572 programs are unchanged
+    after `check-lifetimes`, and so is the output of R3606's 495 generated programs. As
+    emitted, 42 of them lose a second `mojito.interiors_invalidate` of an interior that
+    the op before it ends: a dunder's through a `ref` binding, or the store's after a
+    setter's, which upstream's `emitStore` does not have either.
 - The slice sizes of W2 to W5 are estimates from line counts. The first entry
   of each stage corrects the stage's other entries against the tree it finds.
   In W6 to W10 the first entry of each part does.
