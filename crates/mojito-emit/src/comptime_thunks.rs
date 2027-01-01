@@ -567,7 +567,7 @@ impl ComptimeThunks {
             // A binder, or a local `comptime` binding of an expression over
             // them, which a lifted function's binders carry.
             CheckedOp::Identifier(name, _) => binders
-                .value(ctx, cfg.spelling(node.id, name), false)
+                .value(ctx, cfg.spelling(node.binding, name), false)
                 .or_else(|| {
                     let owner = node.binding?;
                     binders
@@ -577,7 +577,7 @@ impl ComptimeThunks {
             CheckedOp::Member { object, field, .. }
                 if cfg.checked.expression(*object).is_some_and(|object| {
                     matches!(&object.op, CheckedOp::Identifier(name, _)
-                        if cfg.spelling(object.id, name) == "Self")
+                        if cfg.spelling(object.binding, name) == "Self")
                 }) =>
             {
                 binders.value(ctx, field, true)

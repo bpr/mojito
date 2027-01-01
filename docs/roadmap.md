@@ -30,7 +30,7 @@ landing, filing, or moving an entry edits that entry alone. The **Model:**
 bullet is an estimate, not a sort key. An entry marked *(standing)* is
 guidance kept in view, never scheduled.
 
-Next free ID: **R3874**.
+Next free ID: **R3877**.
 
 ## Ordered Work
 
@@ -1511,19 +1511,10 @@ ends (`checker/emission.rs`).
   end. R3869 (W9.7b) then moves them all to where their check ends.
 - A package's bodies come from their checked nodes through the same entry
   points until packages hold ops (W5).
-- A slice leaves the emitted module's text unchanged.
-
-- [ ] **R3597 A straight-line statement goes through a region tree before it
-  is emitted**
-
-  Slice W9.2 of `docs/pliron-backend-pivot-plan.md`.
-  - Emit an expression statement, a declaration, an assignment, a `return`,
-    and a `raise` from the checked statement, at the body's end.
-  - Facts: `statement_binding`, `declared_result`, `declared_leaves`,
-    `raised_error`, and `statement_warnings`.
-  - Done when `mojito-hir` lowers none of them.
-  - Depends on R3868 (W9.1f).
-  - Model: Opus, Planned.
+- A straight-line statement is built from its checked node since R3597
+  (2026-12-31).
+- A slice leaves the emitted module's text unchanged. R3874 alone renumbers a
+  body's slots.
 
 - [ ] **R3598 A loop or an `if` is emitted from a region tree**
 
@@ -1578,9 +1569,30 @@ ends (`checker/emission.rs`).
     `storage_members.rs`, and `synthesized.rs`), of
     `build_checked_fn_with_captures` (`emitter.rs`), and of
     `build_checked_thunk` (`thunks.rs`).
+  - Move `HirExpr` and `HirPlace` to `mojito-emit`. 23 of its files name them,
+    and R3612 (W9.17) removes them only after the crate is gone.
   - Done when `mojito-emit` calls nothing in `mojito-hir`.
   - Depends on R3601 (W9.6).
   - Model: Opus, Not Planned.
+
+- [ ] **R3874 A body's slots are declared before its first op**
+
+  Slice W9.7a of `docs/pliron-backend-pivot-plan.md`. Upstream creates each
+  `lit.var.decl` at its statement (`IREmitter::emitVarDecl`). Mojito numbers and
+  types every slot of a body first, so no statement can be emitted before the
+  later ones are checked.
+  - Sites that read all of a body's slots:
+    - `declare_slots`, and the slot numbers in a slot's label, a shadow's tag,
+      and a `$sc<N>` name.
+    - `declared_types` and `ref_binding_slots` (`emitter.rs`).
+    - `collect_function_implicit_names` (`hir.rs`), which gives each name that
+      is only assigned a slot ahead of the body.
+    - `declare_binding_slot`, which tags a `comptime` name that any slot of the
+      body shares.
+  - It changes the emitted module's text, and no program's output.
+  - Done when a slot is numbered, typed, and declared at its statement.
+  - Depends on R3602 (W9.7).
+  - Model: Opus, Planned.
 
 - [ ] **R3869 A body is emitted after its last statement is checked**
 
@@ -1591,7 +1603,7 @@ ends (`checker/emission.rs`).
     `ClosureScope::of_unit` registers every closure of the body, and
     `NestedInfo::slotted` asks whether a later closure captures this one.
   - Done when a statement's ops exist before the next statement is checked.
-  - Depends on R3602 (W9.7).
+  - Depends on R3602 (W9.7), R3874 (W9.7a).
   - Model: Opus, Planned.
 
 - [ ] **R3603 The region tree has no reader left**
@@ -1616,8 +1628,8 @@ its consumer converts it.
 - The rule is that a node whose check has ended takes no fact. R3604 (W9.9) puts
   the check in place and lists every site. The other entries fix them by
   family.
-- Each family names the facts of `NodeFacts` it owns. The 67 of this track
-  and the 12 of `waist-w9a` are all 79.
+- Each family names the facts of `NodeFacts` it owns. The 68 of this track
+  and the 11 of `waist-w9a` are all 79.
 
 - [ ] **R3604 A checked node takes facts after its check has ended**
 
@@ -1666,7 +1678,7 @@ its consumer converts it.
   - Facts of the call: `overload_target`, `generic_instantiation`,
     `bound_instantiation`, `call_transfers`, `selected_call`,
     `call_conventions`, `borrowed_arguments`, `parameter_attributes`, and
-    `instantiated_callable_contract`.
+    `instantiated_callable_contract`, and `declared_result`.
   - Facts of its operands and result: `read_temporary_argument`,
     `borrowed_read_call_place`, `call_place_use`, `pack_borrowed_temporary`,
     `indirect_result`, `register_passable_result`, `register_passable_read`,
@@ -2808,8 +2820,8 @@ Every catch-up track closes a gap between Mojito and the pinned Mojo. Within the
   - The checker's discard arm (`StmtKind::Assign` with `_` in
     `checker/statements.rs`) calls `check_consuming`, so the value must be
     copyable or transferred.
-  - HIR lowers the discard as a `Bind` into a fresh `$discard_s` slot
-    (`mojito-hir/src/hir.rs`), so a place's value is copied, or moved at its
+  - The emitter binds the discard's value into a fresh `$discard_s` slot
+    (`Discard::Bound`, `mojito-checked/src/checked.rs`), so a place's value is copied, or moved at its
     last use, into storage that dies at once.
   - The pin's discard takes nothing from a place, which dies at its last
     use as usual.
@@ -5178,7 +5190,7 @@ Within the track, an entry Mojito runs to a wrong result, or accepts where the p
   - Upstream marks `String`'s and `StringSlice`'s `__len__` and
     `Pointer.__bool__` this way.
   - Probe: a nested `@unavailable` `def` is accepted but still lowers its
-    `...` body inside its enclosing function (`Emitter::instruction`).
+    `...` body inside its enclosing function (`Emitter::closure_declaration`).
   - Probe: a `pass` body is accepted, where the pin wants `...`
     ("unexpected function body in @unavailable function declaration, use
     '...'"): the parser reads `...` as `StmtKind::Pass`.
@@ -9372,6 +9384,49 @@ Track: `divergences`.
   `elif` call. Its unimplemented changes are R1817–R1830, and its one
   upstream regression is a probe
   (`var_case_rvalue_tuple_literal_sibling.mojo`), not an entry here.
+
+- [ ] **R3875 An assignment to a loop variable, an `except` name, or a
+  destructured leaf fails in the emitter**
+
+  `var (a, b) = (1, 2)` then `a = 5` checks, and the run then stops with
+  "`main`: slot.untyped is not emitted yet". The pin prints `5 2` for
+  `print(a, b)`.
+  - Cause: `collect_function_implicit_names` (`crates/mojito-hir/src/hir.rs`)
+    gives a slot to each assigned name that `explicit_local_names` does not
+    find, and that finds only `var` and `ref` declarations. The second slot has
+    no use and no type, which the end of the body's emission refuses.
+  - Probe: `for var i in range(2):` with `i = 7` in its body. The pin prints `7`
+    twice for `print(i)`.
+  - Probe: `for ref i in l:` with `i = 7`, over `var l = [1, 2]`. The pin prints
+    `7` for `print(l[0])`.
+  - Probe: `except e:` with `e = Error("y")`. The pin prints `y` for `print(e)`.
+  - Lever: declare a slot only for an assignment whose binding is its own
+    declaration.
+  - Add an `assets/ok` fixture of the four forms.
+  - Found while planning R3597 (2026-12-31).
+  - Depends on nothing.
+  - Model: Opus, Not Planned.
+
+- [ ] **R3876 A closure may declare a variable with the name of its capture**
+
+  The pin refuses it with "invalid redefinition of 'total'". Mojito runs it and
+  prints `4 3`.
+  - Probe:
+
+    ```mojo
+    def main():
+        var total = 3
+        def add(y: Int) {total} -> Int:
+            var total = total + y
+            return total
+        print(add(1), total)
+    ```
+  - Upstream declares a capture in the closure's own scope, so the `var` is a
+    second declaration there.
+  - Add an `assets/type_error` fixture.
+  - Found while planning R3597 (2026-12-31).
+  - Depends on nothing.
+  - Model: Opus, Not Planned.
 
 - [ ] **R3871 An implicit conversion reads every initializer of its target, where
   Mojo reads the `@implicit` ones alone**
@@ -13942,8 +13997,8 @@ deliberately not on this list; they are in [`docs/non-goals.md`](non-goals.md).
   - Lever, upstream's shape: the loop's hidden owned binding is
     `__iter__`'s receiver, so its origin is that binding's. Mint the
     binding's owner at the loop site, as `materialize_borrow_owner` mints
-    one for a temporary method receiver, and have HIR's `Bind` of the
-    source use it.
+    one for a temporary method receiver, and have HIR's `HoldIterable` of
+    the source use it.
   - No corpus fixture reaches it, and R2669's nested rule found none.
   - Found while landing R2655 (2026-11-27).
   - Depends on nothing.

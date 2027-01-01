@@ -3870,10 +3870,9 @@ the top level's from `CheckedTables::roots`, a nested `def`'s or lambda's from
 its `CheckedDef`, a `try` region's from the op, and an expression thunk's its
 prologue bindings' nodes and its returned value's node
 (`Cfg::build_checked_thunk`). No checked statement is found by its source
-location. The emitter lowers an opaque statement and a `try` by matching its
-`CheckedStmtOp` alone, each expression operand the handle of the matching
-`HirStmt::expressions` entry, in the op's operand order; it reads each
-declaration's symbol, signature, and field types from its op, looking up no
+location. The emitter builds a straight-line statement and a `try` by matching
+its `CheckedStmtOp` alone, each expression operand the node the op names; it
+reads each declaration's symbol, signature, and field types from its op, looking up no
 declaration-site row, and finds nested `def`s and lambdas by walking statement
 ids. Source spans index diagnostics and associate a checker-approved
 compile-time value argument with the register produced from that same source
@@ -3885,11 +3884,11 @@ reference-handle preservation are stored canonically on checked nodes, as op
 attributes (`CheckedCallee`, a `CheckedOp::Transfer`'s verdict) and as
 implicit-operation nodes (`CheckedOp::Implicit`). `HirExpr` names its node and
 recursively retains its operands' trees in `CheckedOp::operands` order, with
-the place HIR computed for each; it holds no syntax and no copy of a node
-attribute. The emitter rebuilds no syntax for a body expression or statement; a
-local name is spelled as the slot `Cfg::slots` resolved it to (`Cfg::spelling`)
-only where the emitter names a slot, which is its checked binding's slot
-(`Cfg::bindings`), the one the emitter reads. The emitter reads every checked
+the place each denotes, all read from the tables alone (`HirExpr::of`); it
+holds no syntax and no copy of a node attribute. The emitter rebuilds no syntax
+for a body expression or statement; a local name is spelled as its checked
+binding's slot (`Cfg::spelling`, over `Cfg::bindings`) only where the emitter
+names a slot. The emitter reads every checked
 fact off the checked node HIR's tree names, operand `i` being the `i`th of the
 op's `CheckedOp::operands`, as upstream's emitter reads an operation's operands
 and attributes off it, and the loans and capture accesses that also need the
@@ -3908,8 +3907,7 @@ never a nested signature's annotation syntax). A local display binding holds its
 value's node, which every crossing builds in place (`Emitter::display_read`).
 Literals and name reads lower by matching the node's `CheckedOp`, reading the
 node's own attributes (`Emitter::constant`); a name's slot is its binding's
-(`binding_var`), and HIR's `Cfg::slots` entry for the name is that same slot,
-and the name predicates of the other families match the op too. Calls,
+(`Emitter::local_slot`), and the name predicates of the other families match the op too. Calls,
 callable-value invocations, method calls, and callable type applications
 dispatch the same way (`Emitter::core`): the op decides, the entry points read
 the callee, the method, and every adjustment from the node. Member reads, subscripts, slices,
@@ -4287,8 +4285,8 @@ a call op's result) stay the reference value, as upstream's `lit.call` returns
 `!lit.ref`; no reader takes the convention from them, so a call returning a
 reference-typed value is an rvalue of that type.
 
-Opaque structured statements may retain a source spelling after HIR has
-assigned a shadowed declaration a suffixed slot, so the emitter resolves
+A statement's node keeps a name's source spelling after HIR has assigned a
+shadowed declaration a suffixed slot, so the emitter resolves
 identifier writes through the checked `OwnerId` exactly as it does reads; the
 two halves of augmented assignment cannot select different same-spelled
 bindings.
@@ -5272,20 +5270,29 @@ hir::Cfg
 HIR is the first control-flow-aware representation. It is a region tree of
 basic blocks, the blocks nodes of one `petgraph::StableGraph`, built by walking
 the checked statement and expression nodes (`CheckedStmtOp`, `CheckedOp`), as
-upstream's control-flow lowering consumes typed ops. Expression-bearing ops and
-terminators carry `HirExpr`: a checked node, its operands' trees, and its
-checked place; its type, category, effects, and adjustments are the node's own
-attributes. Opaque statements (`HirStmt`) carry their statement node and their
-expression roots' trees, whose names HIR resolves as any other's. A use names
-its definition rather than a spelling: `Cfg::slots` records the slot each
-local-name node resolves to: its checked binding's slot (`Cfg::bindings`),
-recorded where HIR declares the binding or where an assignment to a name, whose
-target binding the check records on the statement, first writes it, and
-otherwise the name's slot in HIR's lexical scopes. A `try`'s parts are regions
-of the function's own walk (`Lower::try_statement`), so a name in a part, read
-or assigned, is the binding its scope declared, and an `except` region declares
-its handler binding's slot in its own scope first (`HirExcept`). HIR retains
-responsibility for statement control flow.
+upstream's control-flow lowering consumes typed ops. HIR lowers statement
+control flow alone. A straight-line statement (an expression statement, a
+declaration, an assignment or another store, a `comptime` binding, a nested
+`def`, a `return`, or a `raise`) is one `HirStmt`: its statement node and the
+slots it declares or writes. The emitter builds it from the node
+(`Emitter::statement`), as upstream's `StmtParser` emits one from its
+expression. HIR numbers the slots because a loop's and a `match`'s are counted
+between the statements' own. What a discard `_ = e` does with its value is one
+answer both read (`CheckedTables::discard`, a `Discard`): only a value no place
+or reference holds takes a slot.
+
+A control-flow op's condition or iterable is a `HirExpr`: a checked node, its
+operands' trees, and its checked place; its type, category, effects, and
+adjustments are the node's own attributes.
+
+A use names its definition rather than a spelling. Every name the check
+resolves to a local carries its binding, a walrus's target included, and the
+emitter takes the binding's slot, as upstream looks up the declaration
+(`Emitter::local_slot`). `Cfg::bindings` records each binding's slot where HIR
+declares it, or where an assignment first writes it. A parameter's slot is
+bound at its first read, by its spelling. HIR keeps no name scopes. A `try`'s
+parts are regions of the function's own walk (`Lower::try_statement`), and an
+`except` region declares its handler binding's slot first (`HirExcept`).
 
 Statement control flow is structured, as upstream's parser and
 `LowerSemanticCF` build `hlcf` ops. `Cfg::root` is the body's region: its
@@ -5333,7 +5340,8 @@ hidden `$elem<id>` declarations of sequence elements, slices, and union
 payloads (`parent._unsafe_get_union_payload[case]()`) — and the emission makes
 each when the first command it emits needs it, through a per-region
 `PatternState`, upstream's `getPathValue` memo: a cluster's members name the
-shared read (`Cfg::aliases`), and a `|` alternative starts from a copy of the
+shared read (`HirInstr::Alias`, which each case region that reads it binds
+again), and a `|` alternative starts from a copy of the
 state, so it re-reads what the commands before it did not. A starred sequence
 pattern adds no command kind: its from-end elements and its slice are reads of
 ordinary subscripts (`$match<id>[$match<id>.__len__() - k]`,
@@ -5352,8 +5360,8 @@ blocks, so `Cfg::g` holds no edge. HIR lowers only a body's live statements
 (`CheckedTables::live_statements`): the statements after a `return`, `break`,
 `continue`, `raise`, a `comptime assert` that folds to `False`, an expression
 statement whose value is `Never` (a call that never returns,
-`CheckedTables::never_returns`, after which HIR seals the block with
-`Terminator::Unreachable`), an `if` or `comptime if` with an `else` whose every
+`CheckedTables::never_returns`, after which the emitter ends the block with an
+`hlcf.unreachable`), an `if` or `comptime if` with an `else` whose every
 arm ends that way, a `while True` with no `break` of its own, or a `try` whose
 `finally`, or whose normal path and every handler, end that way are erased
 before they lower, as `LowerSemanticCF`'s `eraseOpToEndOfBlock` erases the ops
@@ -5376,8 +5384,8 @@ Each block is sealed with exactly one terminator:
 
 ```rust
 pub enum Terminator {
-    Return(Option<HirExpr>),
-    ReturnWithCleanup { value: Option<HirExpr>, cleanup: Vec<VarId> },
+    End(Option<CheckedNodeId>),
+    Statement,
     TryYield,
     Yield,
     ComptimeYield,
@@ -5388,20 +5396,24 @@ pub enum Terminator {
     ComptimeContinue,
     MatchNext,
     MatchComplete,
-    Raise(HirExpr),
     Unreachable,
 }
 ```
 
-A `raise` statement seals its block with `Terminator::Raise`, as upstream's
-`raise` ends its block; the emitter lowers it to a store of the error into the
+`Terminator::End` is the end of the body, with the value of a function lifted
+for one expression. `Terminator::Statement` says the block's last statement
+ends it, so the emitter adds no op: a `return`, a `raise`, or a call whose
+result is `Never`. The emitter lowers a `raise` to a store of the error into the
 nearest error slot followed by a `lit.try_raise` inside a `try` body, the
 `try`'s slot, and by a `lit.error_return` outside every body, the function's.
 
-Iterator-driven loops use `ReturnWithCleanup` when a source `return` bypasses
-their common exit. The return expression is materialized first, then the
-emitter keeps the current loop binding and synthetic iterator owners alive into
-the return's block, where drop elaboration ends them.
+A source `return` inside an iterator-driven loop bypasses the loop's common
+exit. The return expression is materialized first, then the emitter keeps the
+current loop binding and synthetic iterator owners alive into the return's
+block, where drop elaboration ends them. Each `HirInstr::BindIteration` lists
+its loop's owners (`cleanup`), which the emitter holds for the rest of that
+loop's body (`Emitter::loop_cleanups`), so a `return` in the loop's `else` does
+not keep them.
 
 The core invariant is:
 
@@ -5434,9 +5446,9 @@ and bare returns to read that slot, and exposes its declared type as the
 function result. The caller therefore invokes a named-result function exactly
 like an ordinary returning function and never supplies the `out` argument.
 
-A `var x: T` without an initializer declares its slot (`HirInstr::Declare`,
-carrying the checker's declared type as the statement's `binding_ty`) with no
-def, as upstream allocates the storage without a value. The emitter emits a
+A `var x: T` without an initializer declares its slot
+(`Emitter::uninitialized_declaration`, its type the statement's `binding_ty`)
+with no def, as upstream allocates the storage without a value. The emitter emits a
 `lit.var_decl` of its type and binding, the slot's declaration point: it is no
 liveness def or use, but drop elaboration's region locality counts it as a def
 site, so a slot declared outside a `try` and first assigned inside it survives
@@ -5809,10 +5821,9 @@ callee frame before that temporary frame storage is discarded.
 `try` is represented structurally rather than fully inlining all exceptional
 edges into the surrounding CFG.
 
-HIR emits an `HirInstr::Try` that carries the original `try` statement plus a
-snapshot of the enclosing loops (`EnclosingLoop`: the label or `comptime for`
-a `break`/`continue` names, and a return's cleanup). This is needed for
-source like:
+HIR emits an `HirInstr::Try` whose parts are regions of the same walk, so a
+part knows the loops around it (`LoopTarget`: the label or `comptime for` a
+`break`/`continue` names). This is needed for source like:
 
 ```mojo
 for i in range(10):
@@ -5822,8 +5833,8 @@ for i in range(10):
         print(i)
 ```
 
-The `break` targets a loop outside the `try` region. A seeded try-region CFG
-lowers it to `Terminator::Break(label)` naming that loop, and the dialects'
+The `break` targets a loop outside the `try` region. It is a
+`Terminator::Break(label)` naming that loop, and the dialects'
 `lower-semantic-cf` copies the `finally` before it
 (`transforms/lower_semantic_cf.rs`, as upstream's `lowerTryFinally` pastes
 it). The VM's region cursor resolves the `break`
@@ -7989,7 +8000,7 @@ binds an `Origin`/`OriginSet` parameter, holds a reference or pointer field, or
 its `__next__` returns a reference. When it cannot, nothing extends the
 source's lifetime and ASAP destruction runs its `__deinit__` right after
 the `__iter__` call, as upstream does. Otherwise a borrowed **temporary** — the only
-owner of its storage — is `Bind`-bound and kept live by a `lit.ownership_use` liveness
+owner of its storage — is held in a slot (`HirInstr::HoldIterable`) and kept live by a `lit.ownership_use` liveness
 anchor at the loop exit, then destroyed exactly once after the loop. A borrowed
 **named** source is instead `mojito.ref_make`-bound (a genuine reference, no copy) and
 its dependency is recorded as a loan — a whole-place shared loan, or an
@@ -9126,9 +9137,9 @@ result's `$call_result_tmp_r`) is read back from the slot (`lit.ref_load`),
 never from the register the store consumed.
 
 Iterator-driven loops also place an explicit drop at their common exhaustion or
-`break` exit. A `return` cannot reach that block, so HIR lists its current
-binding and iterator owners on `ReturnWithCleanup`, and the emitter keeps each
-alive into the return's block (`lit.ownership_use`) after the return value is
+`break` exit. A `return` cannot reach that block, so HIR lists each loop's
+current binding and iterator owners on its `HirInstr::BindIteration`, and the
+emitter keeps each alive into the return's block (`lit.ownership_use`) after the return value is
 evaluated; drop elaboration then ends them there, after any `finally` copied
 before the return, which goes before the `lit.ownership_use` run (R828 moves their
 death to the last `__next__`).
@@ -11252,15 +11263,13 @@ emitter's `comprehension_clauses` lowers it right after the binder, through
 `destructure`. The splice is a `MutVisitor` that reaches every block before the
 walk descends into it, lambda bodies included. HIR declares the leaves of a
 destructuring statement, in source order and after its value
-(`HirStmt::declared`), so a leaf that shadows a parameter has a slot of its
+(`HirStmt::slots`), so a leaf that shadows a parameter has a slot of its
 own. It declares a comprehension clause's binder and leaves the same way
-(`Lower::comprehension_names`), each `for` clause's in a scope its own iterable
-is outside of and the later clauses and the element are inside of, as
-upstream's `emitComprehensionsAnd` does, in an opaque statement too; The
-emitter reads their slots from `Cfg::bindings`. A read of a binding HIR gives
-no slot (a nested `def`'s, a local `comptime`'s), whose spelling resolves to
-another binding's slot in scope, records no `Cfg::slots` entry and the emitter
-resolves it by its binding.
+(`Lower::declare_clauses`), each `for` clause's after its own iterable's and
+before those of the later clauses and the element, as upstream's
+`emitComprehensionsAnd` nests them. The emitter reads their slots from
+`Cfg::bindings`. A binding HIR gives no slot (a nested `def`'s, a local
+`comptime`'s) is resolved by the emitter, as every name is, by its binding.
 
 A call through a trait bound that leaves out a requirement's default runs the
 requirement's default, as in current Mojo, even though an instance clone

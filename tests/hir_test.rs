@@ -2,9 +2,11 @@
 //! region ops, their regions' blocks, and terminators — for each control-flow
 //! construct, since Phase 1 is about structure, not instruction contents.
 
+use mojito::checked::{CheckedExpr, CheckedOp, CheckedStmt, CheckedStmtOp};
 use mojito::dialect::pliron::context::Context;
 use mojito::dialect::registered_context;
 use mojito::hir::{Cfg, HirExcept, HirExpr, HirInstr, HirRegion, Terminator};
+use mojito::slot::{SHADOW_SLOT_TAG, VarId};
 use mojito::{check_program, parse};
 
 /// Check a module-scope snippet and lower its statements to a CFG.
@@ -97,6 +99,21 @@ fn loop_try(cfg: &Cfg) -> &HirRegion {
     the_try(cfg, body).0
 }
 
+/// The straight-line statements of `cfg`'s blocks, in graph order: each one's
+/// checked node, and the slots it declares or writes.
+fn statements(cfg: &Cfg) -> impl Iterator<Item = (&CheckedStmt, &[VarId])> {
+    cfg.g
+        .node_weights()
+        .flat_map(|block| &block.instrs)
+        .filter_map(|instruction| match instruction {
+            HirInstr::Stmt(statement) => {
+                let node = cfg.checked.statement(statement.node).expect("a statement");
+                Some((node, statement.slots.as_slice()))
+            }
+            _ => None,
+        })
+}
+
 /// Every block must be sealed with exactly one terminator.
 fn assert_all_sealed(cfg: &Cfg) {
     for b in cfg.g.node_indices() {
@@ -148,7 +165,7 @@ fn straight_line_is_one_block_returning() {
     assert_eq!(c.node_count(), 1);
     assert_eq!(c.root.block, c.entry);
     assert_eq!(c.edge_count(), 0);
-    assert!(matches!(c.term(c.entry), Some(Terminator::Return(None))));
+    assert!(matches!(c.term(c.entry), Some(Terminator::End(None))));
     assert_eq!(c.block(c.entry).instrs.len(), 2); // two Binds
     assert_all_sealed(&c);
 }
@@ -268,7 +285,7 @@ fn a_break_in_a_loop_else_names_the_enclosing_loop() {
 fn return_seals_the_block_with_a_value() {
     let c = checked_function_cfg("def main() -> Int:\n    return 1\n", "main");
     assert_eq!(c.node_count(), 1);
-    assert!(matches!(c.term(c.entry), Some(Terminator::Return(Some(_)))));
+    assert!(matches!(c.term(c.entry), Some(Terminator::Statement)));
     assert_all_sealed(&c);
 }
 
@@ -278,12 +295,12 @@ fn a_returning_arm_does_not_yield() {
         "def main(a: Bool) -> Int:\n    if a:\n        return 1\n    else:\n        pass\n    return 2\n",
         "main",
     );
-    let [HirInstr::If { then, orelse, .. }] = entry_instrs(&c, &c.root) else {
+    let [HirInstr::If { then, orelse, .. }, HirInstr::Stmt(_)] = entry_instrs(&c, &c.root) else {
         panic!("expected one `if` op");
     };
-    assert!(matches!(last_term(&c, then), Terminator::Return(Some(_))));
+    assert!(matches!(last_term(&c, then), Terminator::Statement));
     assert!(matches!(last_term(&c, orelse), Terminator::Yield));
-    assert!(matches!(c.term(c.entry), Some(Terminator::Return(Some(_)))));
+    assert!(matches!(c.term(c.entry), Some(Terminator::Statement)));
     assert_all_sealed(&c);
 }
 
@@ -323,13 +340,11 @@ fn a_returning_comptime_arm_does_not_yield() {
         "def f[n: Int]() -> Int:\n    comptime if n > 0:\n        return 1\n    return 2\n",
         "f",
     );
-    let [HirInstr::ComptimeIf { arms, orelse, .. }] = entry_instrs(&c, &c.root) else {
+    let [HirInstr::ComptimeIf { arms, orelse, .. }, HirInstr::Stmt(_)] = entry_instrs(&c, &c.root)
+    else {
         panic!("expected one `comptime if` op");
     };
-    assert!(matches!(
-        last_term(&c, &arms[0]),
-        Terminator::Return(Some(_))
-    ));
+    assert!(matches!(last_term(&c, &arms[0]), Terminator::Statement));
     assert!(matches!(last_term(&c, orelse), Terminator::ComptimeYield));
     assert_all_sealed(&c);
 }
@@ -480,10 +495,7 @@ fn dead_region_op_is_erased() {
             .iter()
             .any(|instruction| matches!(instruction, HirInstr::If { .. }))
     );
-    assert!(matches!(
-        last_term(&cfg, &cfg.root),
-        Terminator::Return(Some(_))
-    ));
+    assert!(matches!(last_term(&cfg, &cfg.root), Terminator::Statement));
 }
 
 #[test]
@@ -493,14 +505,9 @@ fn raise_erases_rest_of_block() {
         "f",
     );
     assert!(!cfg.vars.iter().any(|name| name == "dead"));
-    // The `raise` ends the block as its terminator, and nothing after it
-    // lowers.
-    assert!(
-        !entry_instrs(&cfg, &cfg.root)
-            .iter()
-            .any(|instruction| matches!(instruction, HirInstr::Stmt(_)))
-    );
-    assert!(matches!(last_term(&cfg, &cfg.root), Terminator::Raise(..)));
+    // The `raise` is the block's one statement, and nothing after it lowers.
+    assert!(matches!(entry_instrs(&cfg, &cfg.root), [HirInstr::Stmt(_)]));
+    assert!(matches!(last_term(&cfg, &cfg.root), Terminator::Statement));
 }
 
 #[test]
@@ -513,15 +520,13 @@ fn checked_hir_retains_semantic_identity_and_type() {
     let checked = check_program(&mut ctx, &body).expect("check");
     let main_body = root_def_body(&checked, 2);
     let cfg = Cfg::build_checked_fn(&ctx, checked.tables(), &[], &main_body);
-    let expression = cfg
-        .g
-        .node_weights()
-        .flat_map(|block| &block.instrs)
-        .find_map(|instr| match instr {
-            mojito::hir::HirInstr::Bind { expr, .. } => Some(expr),
+    let value = statements(&cfg)
+        .find_map(|(node, _)| match &node.op {
+            CheckedStmtOp::VarDecl { value, .. } => Some(*value),
             _ => None,
         })
-        .expect("checked bind");
+        .expect("a declaration");
+    let expression = HirExpr::of(&cfg.checked, value);
     let node = |id| cfg.checked.expression(id).expect("checked node");
     assert!(node(expression.node).ty.is_some());
     assert_eq!(
@@ -561,14 +566,13 @@ fn checked_hir_places_use_owner_identity_and_typed_projections() {
     let checked = check_program(&mut ctx, &program).expect("check");
     let body = root_def_body(&checked, 1);
     let cfg = Cfg::build_checked_fn(&ctx, checked.tables(), &["cell".to_string()], &body);
-    let expression = cfg
-        .g
-        .node_weights()
-        .find_map(|block| match &block.term {
-            Some(Terminator::Return(Some(expression))) => Some(expression),
+    let value = statements(&cfg)
+        .find_map(|(node, _)| match &node.op {
+            CheckedStmtOp::Return(value) => *value,
             _ => None,
         })
         .expect("return expression");
+    let expression = HirExpr::of(&cfg.checked, value);
     let place = expression.place.as_ref().expect("checked place");
     let root = place.root_ty.non_pointer_struct(&ctx);
     assert!(root.is_some_and(|applied| applied.symbol.as_str() == "Cell"));
@@ -588,17 +592,12 @@ fn checked_hir_retains_distinct_comprehension_binding_owners() {
     let checked = check_program(&mut ctx, &program).expect("check");
     let (_, body) = function_body(&checked, "main");
     let cfg = Cfg::build_checked_fn(&ctx, checked.tables(), &[], &body);
-    let expression = cfg
-        .g
-        .node_weights()
-        .flat_map(|block| &block.instrs)
-        .find_map(|instruction| match instruction {
-            mojito::hir::HirInstr::Bind { expr, .. } => cfg
-                .checked
-                .expression(expr.node)
-                .filter(|node| matches!(node.op, mojito::checked::CheckedOp::Comprehension { .. })),
+    let expression: &CheckedExpr = statements(&cfg)
+        .find_map(|(node, _)| match &node.op {
+            CheckedStmtOp::VarDecl { value, .. } => cfg.checked.expression(*value),
             _ => None,
         })
+        .filter(|node| matches!(node.op, CheckedOp::Comprehension { .. }))
         .expect("comprehension binding");
     assert_eq!(expression.comprehension_bindings.len(), 2);
     assert_ne!(
@@ -623,20 +622,12 @@ fn comprehension_targets_are_declared_apart_from_parameters() {
     let (_, body) = function_body(&checked, "f");
     let params = ["a".to_string(), "l".to_string()];
     let cfg = Cfg::build_checked_fn(&ctx, checked.tables(), &params, &body);
-    let mut read = cfg
-        .slots
+    let named_a = cfg
+        .vars
         .iter()
-        .filter(|(node, _)| {
-            cfg.checked.expression(**node).is_some_and(|node| {
-                matches!(&node.op, mojito::checked::CheckedOp::Identifier(name, _) if name == "a")
-            })
-        })
-        .map(|(_, slot)| *slot)
-        .collect::<Vec<_>>();
-    read.sort_unstable();
-    assert_eq!(read.len(), 3, "{:?}", cfg.vars);
-    assert_eq!(read[0], 0, "the parameter's own read");
-    assert!(read[0] < read[1] && read[1] < read[2], "{:?}", cfg.vars);
+        .filter(|name| *name == "a" || name.starts_with(&format!("a{SHADOW_SLOT_TAG}")))
+        .count();
+    assert_eq!(named_a, 3, "{:?}", cfg.vars);
 }
 
 #[test]
@@ -650,41 +641,17 @@ fn checked_hir_carries_nested_declaration_and_call_binding_identity() {
     let body = root_def_body(&checked, 0);
     let cfg = Cfg::build_checked_fn(&ctx, checked.tables(), &[], &body);
 
-    let declarations: Vec<_> = cfg
-        .g
-        .node_weights()
-        .flat_map(|block| &block.instrs)
-        .filter_map(|instruction| match instruction {
-            mojito::hir::HirInstr::Stmt(statement) => cfg
-                .checked
-                .statement(statement.node)
-                .filter(|node| {
-                    matches!(
-                        &node.op,
-                        mojito::checked::CheckedStmtOp::Def(def) if def.name == "choose"
-                    )
-                })
-                .and_then(|node| node.binding),
-            _ => None,
-        })
+    let declarations: Vec<_> = statements(&cfg)
+        .filter(|(node, _)| matches!(&node.op, CheckedStmtOp::Def(def) if def.name == "choose"))
+        .filter_map(|(node, _)| node.binding)
         .collect();
-    let calls: Vec<_> = cfg
-        .g
-        .node_weights()
-        .flat_map(|block| &block.instrs)
-        .filter_map(|instruction| match instruction {
-            mojito::hir::HirInstr::Eval(expression) => cfg
-                .checked
-                .expression(expression.node)
-                .filter(|node| {
-                    matches!(
-                        &node.op,
-                        mojito::checked::CheckedOp::Call { name, .. } if name == "choose"
-                    )
-                })
-                .and_then(|node| node.binding),
+    let calls: Vec<_> = statements(&cfg)
+        .filter_map(|(node, _)| match &node.op {
+            CheckedStmtOp::Expr(value) => cfg.checked.expression(*value),
             _ => None,
         })
+        .filter(|node| matches!(&node.op, CheckedOp::Call { name, .. } if name == "choose"))
+        .filter_map(|node| node.binding)
         .collect();
     assert_eq!(declarations.len(), 2);
     assert_eq!(calls.len(), 2);
@@ -698,14 +665,8 @@ fn checked_hir_next_retains_a_shadowed_loop_binder_identity() {
         "def main():\n    var item = 1\n    var items: List[Int] = [40]\n    for item in items:\n        def read() {item} -> Int:\n            return item\n        print(read())\n",
         "main",
     );
-    let outer = cfg
-        .g
-        .node_weights()
-        .flat_map(|block| &block.instrs)
-        .find_map(|instruction| match instruction {
-            mojito::hir::HirInstr::Bind { binding, .. } => *binding,
-            _ => None,
-        })
+    let outer = statements(&cfg)
+        .find_map(|(node, _)| node.binding)
         .expect("outer item binding");
     let loop_item = cfg
         .g
@@ -838,22 +799,17 @@ def outer[n: Int]():
     );
 }
 
-/// The `Bind` destinations of every block, in graph order.
-fn bind_dests(cfg: &Cfg) -> Vec<mojito::slot::VarId> {
-    cfg.g
-        .node_weights()
-        .flat_map(|block| &block.instrs)
-        .filter_map(|instruction| match instruction {
-            mojito::hir::HirInstr::Bind { dest, .. } => Some(*dest),
-            _ => None,
-        })
+/// The slots `cfg`'s straight-line statements declare or write, in graph order.
+fn written_slots(cfg: &Cfg) -> Vec<VarId> {
+    statements(cfg)
+        .flat_map(|(_, slots)| slots.iter().copied())
         .collect()
 }
 
 #[test]
 fn discard_assignments_bind_distinct_slots() {
     let cfg = checked_function_cfg("def f():\n    _ = 1\n    _ = \"s\"\n", "f");
-    let dests = bind_dests(&cfg);
+    let dests = written_slots(&cfg);
     assert_eq!(dests.len(), 2);
     assert_ne!(dests[0], dests[1]);
     assert!(!cfg.vars.iter().any(|name| name == "_"));
@@ -870,17 +826,16 @@ fn a_discarded_reference_result_binds_no_slot() {
         .count();
     assert_eq!(discards, 1, "only the owned value's discard binds a slot");
     assert!(
-        cfg.g
-            .node_weights()
-            .flat_map(|block| &block.instrs)
-            .any(|instruction| matches!(instruction, HirInstr::Eval(_)))
+        statements(&cfg).any(
+            |(node, slots)| matches!(node.op, CheckedStmtOp::Assign { .. }) && slots.is_empty()
+        )
     );
 }
 
 #[test]
 fn named_local_rebinds_one_slot() {
     let cfg = checked_function_cfg("def f():\n    var x = 1\n    x = 2\n", "f");
-    let dests = bind_dests(&cfg);
+    let dests = written_slots(&cfg);
     assert_eq!(dests.len(), 2);
     assert_eq!(dests[0], dests[1]);
 }
@@ -898,14 +853,15 @@ fn try_ops(cfg: &Cfg) -> Vec<(&HirRegion, Option<&HirExcept>)> {
         .collect()
 }
 
-/// The slots the `Bind`s of `region`'s block write.
-fn region_bind_dests(cfg: &Cfg, region: &HirRegion) -> Vec<u32> {
+/// The slots the straight-line statements of `region`'s block write.
+fn region_slots(cfg: &Cfg, region: &HirRegion) -> Vec<VarId> {
     entry_instrs(cfg, region)
         .iter()
         .filter_map(|instruction| match instruction {
-            HirInstr::Bind { dest, .. } => Some(*dest),
+            HirInstr::Stmt(statement) => Some(statement.slots.iter().copied()),
             _ => None,
         })
+        .flatten()
         .collect()
 }
 
@@ -914,7 +870,7 @@ fn try_region_resolves_a_name_by_its_binding() {
     let src = "def main():\n    var h = 1\n    if True:\n        var h = 2\n        try:\n            h = 5\n            print(h)\n        except e:\n            print(e)\n";
     let cfg = linked_function_cfg(src, "main");
     let (body, _) = try_ops(&cfg)[0];
-    let dests = region_bind_dests(&cfg, body);
+    let dests = region_slots(&cfg, body);
     assert_eq!(dests.len(), 1);
     let outer = cfg
         .vars
@@ -940,7 +896,4 @@ fn sequential_except_names_get_distinct_slots() {
         .collect();
     assert_eq!(handlers.len(), 2);
     assert_ne!(handlers[0], handlers[1]);
-    for handler in &handlers {
-        assert!(cfg.slots.values().any(|read| read == handler));
-    }
 }

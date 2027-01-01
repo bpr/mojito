@@ -3,8 +3,9 @@
 //! `ParserStmts.cpp` and `ParserExprs.cpp`) builds `lit`, `hlcf`, and
 //! `kgen` ops as it parses.
 //!
-//! It walks a body's HIR region tree ([`mojito_hir::hir::Cfg`]) and builds
-//! the `kgen.generator` of it: each slot a `lit.var.decl` or an entry
+//! It walks a body's HIR region tree ([`mojito_hir::hir::Cfg`]), building each
+//! straight-line statement from its checked node, and builds the
+//! `kgen.generator` of it: each slot a `lit.var.decl` or an entry
 //! argument, and each value named `r<N>`, its register.
 //! [`ProgramEmitter`] takes a program's bodies one at a time, each from the
 //! check where its own ends, and builds its module.

@@ -320,6 +320,9 @@ impl Checker<'_> {
                 });
             }
             self.check_consuming(value, found, "walrus assignment")?;
+            if let Some(owner) = self.lookup_owner(name) {
+                self.record_at(target.source_span()).binding = Some(owner);
+            }
             self.record_walrus(expression, destination);
             return Ok(());
         }

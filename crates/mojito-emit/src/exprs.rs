@@ -347,11 +347,9 @@ impl<'a> Emitter<'a> {
     }
 
     /// The local slot name node `node` reads, or a call by name calls: the
-    /// slot its binding was bound to, or a parameter's, which its first read
-    /// binds, found by HIR's resolution of the name, else, in a statement HIR
-    /// keeps whole, by its spelling. A `match` case's declaration HIR did not
-    /// run names the slot that holds its value (`Cfg::aliases`). A name no
-    /// local binding names and one a compile-time binding denotes are refused.
+    /// slot its binding was bound to, or the parameter's its name spells, which
+    /// its first read binds. A name no local binding names and one a
+    /// compile-time binding denotes are refused.
     pub fn local_slot(&mut self, node: &CheckedExpr) -> Result<VarId, EmitError> {
         let Some(binding) = node.binding else {
             return self.refuse("expr.name");
@@ -365,30 +363,25 @@ impl<'a> Emitter<'a> {
         {
             return self.refuse("expr.comptime_name");
         }
-        // An opaque statement's names are resolved by their binding, and
-        // a parameter's first by its spelling.
-        let resolved = self.cfg.slots.get(&node.id).copied().or_else(|| {
-            let (CheckedOp::Identifier(name, _) | CheckedOp::Call { name, .. }) = &node.op else {
-                return None;
-            };
-            self.vars
-                .iter()
-                .take(self.n_params)
-                .position(|var| var == name)
-                .map(|slot| slot as VarId)
-        });
-        match (self.owner_slots.get(&binding).copied(), resolved) {
-            (Some(bound), None) => Ok(bound),
-            (Some(bound), Some(slot)) if bound == slot => Ok(slot),
-            (None, Some(slot))
-                if (slot as usize) < self.n_params
-                    && !self.owner_slots.values().any(|bound| *bound == slot) =>
-            {
-                self.owner_slots.insert(binding, slot);
-                Ok(slot)
-            }
-            _ => self.refuse("expr.name"),
+        if let Some(slot) = self.owner_slots.get(&binding) {
+            return Ok(*slot);
         }
+        // A parameter's first read binds its slot.
+        let (CheckedOp::Identifier(name, _) | CheckedOp::Call { name, .. }) = &node.op else {
+            return self.refuse("expr.name");
+        };
+        let slot = self
+            .vars
+            .iter()
+            .take(self.n_params)
+            .position(|var| var == name)
+            .map(|slot| slot as VarId)
+            .filter(|slot| !self.owner_slots.values().any(|bound| bound == slot));
+        let Some(slot) = slot else {
+            return self.refuse("expr.name");
+        };
+        self.owner_slots.insert(binding, slot);
+        Ok(slot)
     }
 
     /// The function name node `node`, written `name`, reads as a value: the
@@ -403,14 +396,8 @@ impl<'a> Emitter<'a> {
         if self.closure(node.binding).is_some() {
             return None;
         }
-        let spelling = self
-            .cfg
-            .slots
-            .get(&node.id)
-            .and_then(|slot| self.vars.get(*slot as usize))
-            .map_or(name, String::as_str);
-        (!self.names_local(node, spelling) && self.overloads.is_function(spelling))
-            .then(|| spelling.to_string())
+        (!self.names_local(node, name) && self.overloads.is_function(name))
+            .then(|| name.to_string())
     }
 
     /// Whether node `node`, a name or a call by name spelled `spelling`,

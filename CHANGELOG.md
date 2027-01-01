@@ -26,6 +26,15 @@ to evolve under the `0.x` compatibility rules.
   - A program with an error in a body and one in a later signature or default reports the
     later one, where the pin reports both.
 
+- The emitter builds a straight-line statement from its checked node (R3597), as
+  upstream's `StmtParser` does: a declaration, an assignment or another store, a
+  discard, an expression statement, a `return`, a `raise`, and the rest. HIR lists each
+  with the slots it declares or writes, where it built the statement's operand trees and
+  resolved its names. A name now resolves by its checked binding alone. `hir::HirInstr`
+  loses `Declare`, `Bind`, `Eval`, and `Discard`, `hir::Terminator` loses `Return`,
+  `ReturnWithCleanup`, and `Raise`, and `CheckedTables::discard` answers what a discard
+  does with its value. No program's output changes.
+
 - The check emits each body where that body's check ends (R3868), as upstream's parser
   hands a body to its `IREmitter`, where the whole program was checked first. A program
   that does not check still reports the check's error. `checker::check_and_emit` gives the

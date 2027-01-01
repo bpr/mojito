@@ -1,15 +1,16 @@
 //! Statements and structured control flow, the counterpart of upstream's
-//! `ParserStmts.cpp`: each HIR instruction its op, each region its block,
-//! and each terminator its op. A `ref` declaration over a place stores the
-//! place's reference in its slot and establishes its loan, a store into
-//! a place writes it after its steps, and answers what it wrote through,
-//! which a walrus yields ([`Stored`]), and a `for` loop's
-//! iteration protocol is built as upstream's `emitForStmt` builds it
+//! `ParserStmts.cpp`: each straight-line statement built from its checked node
+//! ([`Emitter::statement`]), each HIR control-flow instruction its op, each
+//! region its block, and each terminator its op. A `ref` declaration over a
+//! place stores the place's reference in its slot and establishes its loan, a
+//! store into a place writes it after its steps, and answers what it wrote
+//! through, which a walrus yields ([`Stored`]), and a `for` loop's iteration
+//! protocol is built as upstream's `emitForStmt` builds it
 //! ([`crate::iteration`]).
 //!
-//! An instruction's ops take the location of the expression it tests or
-//! evaluates, else its statement's, and a raise's store the location of the
-//! construct it leaves. A region op's regions are built in source order (an
+//! An instruction's or a statement's ops take the location of the expression it
+//! tests or evaluates, else its statement's, and a `return`'s and a `raise`'s
+//! the location of the construct it leaves. A region op's regions are built in source order (an
 //! `if`'s arm, each `elif`'s test and arm, then its `else`; a `try`'s body,
 //! handlers, `else`, and `finally`), which numbers their values, and placed by
 //! the op's region order; what the argument fill makes in them is numbered in
@@ -32,9 +33,9 @@ use pliron::value::Value;
 
 use mojito_ast::ast::InfixOp;
 use mojito_checked::checked::{
-    AddressOp, CheckedExpr, CheckedOp, CheckedRaiseRoute, CheckedStmt, CheckedStmtId,
-    CheckedStmtOp, ComptimeIteration, ConversionMaterialization, ImplicitOp, InteriorInvalidation,
-    MaterializedTemporary,
+    AddressOp, CheckedExpr, CheckedNodeId, CheckedOp, CheckedRaiseRoute, CheckedStmt,
+    CheckedStmtId, CheckedStmtOp, ComptimeIteration, ConversionMaterialization, Discard,
+    ImplicitOp, InteriorInvalidation, MaterializedTemporary,
 };
 use mojito_checked::closure_uses::LoopIndex;
 use mojito_common::owner::OwnerId;
@@ -73,7 +74,7 @@ use mojito_dialect::type_facts::owns_droppable_storage;
 use mojito_dialect::types::isa;
 use mojito_dialect::value::Const;
 use mojito_dialect::variadic_list::element_lit_ref_type;
-use mojito_hir::hir::{DISCARD_SLOT, HirExcept, HirExpr, HirInstr, HirRegion, Terminator};
+use mojito_hir::hir::{DISCARD_SLOT, HirExcept, HirExpr, HirInstr, HirRegion, HirStmt, Terminator};
 
 use crate::emitter::{EmitError, Emitter, TryTarget};
 use crate::exprs::Uses;
@@ -88,13 +89,18 @@ impl Emitter<'_> {
     pub fn region(&mut self, ctx: &mut Context, region: &HirRegion) -> Result<(), EmitError> {
         let block = &self.cfg.g[region.block];
         for (instruction, statement) in block.instrs.iter().zip(&block.statements) {
-            self.instruction(ctx, instruction, *statement)?;
+            match instruction {
+                HirInstr::Stmt(statement) => self.statement(ctx, statement)?,
+                _ => self.instruction(ctx, instruction, *statement)?,
+            }
         }
         let terminator = match &block.term {
             Some(terminator) => self.terminator(ctx, terminator)?,
-            None => self.try_yield(ctx)?,
+            None => Some(self.try_yield(ctx)?),
         };
-        self.terminate(ctx, terminator);
+        if let Some(terminator) = terminator {
+            self.terminate(ctx, terminator);
+        }
         Ok(())
     }
 
@@ -470,6 +476,39 @@ impl Emitter<'_> {
         }
     }
 
+    /// The ops of straight-line `statement` from its checked node, at the
+    /// location of the expression it evaluates, or else its own. A `return`'s
+    /// and a `raise`'s take the location of the construct they leave.
+    fn statement(&mut self, ctx: &mut Context, statement: &HirStmt) -> Result<(), EmitError> {
+        let Some(node) = self.tables.statement(statement.node) else {
+            return self.refuse("stmt.unchecked");
+        };
+        let evaluated = match &node.op {
+            CheckedStmtOp::Return(value) => return self.return_statement(ctx, *value),
+            CheckedStmtOp::Raise { value, raised } => {
+                return self.raise_statement(ctx, *value, *raised);
+            }
+            CheckedStmtOp::VarDecl { value, .. } => self
+                .tables
+                .expression(*value)
+                .filter(|node| !matches!(node.op, CheckedOp::Uninitialized))
+                .map(|node| node.id),
+            CheckedStmtOp::Assign { value, .. } | CheckedStmtOp::Expr(value) => Some(*value),
+            _ => None,
+        };
+        let location = evaluated
+            .and_then(|value| self.tables.expression(self.tables.held(value)))
+            .map_or_else(|| node.location(), CheckedExpr::location);
+        self.located(ctx, Some(location), |this, ctx| {
+            this.simple_statement(ctx, node, &statement.slots)
+        })?;
+        if self.tables.never_returns(ctx, node.id) {
+            let unreachable = terminator_op::<UnreachableOp>(ctx);
+            self.terminate(ctx, unreachable);
+        }
+        Ok(())
+    }
+
     /// The ops of `instruction`, of checked statement `statement`, at its
     /// location.
     fn instruction(
@@ -483,9 +522,21 @@ impl Emitter<'_> {
                 .and_then(|statement| self.tables.statement(statement))
                 .map(CheckedStmt::location)
         });
+        self.located(ctx, location, |this, ctx| this.dispatch(ctx, instruction))
+    }
+
+    /// What `build` builds at `location`, a statement's or an instruction's:
+    /// its written-back subscripts are stored and its argument anchors flushed
+    /// at its end.
+    fn located(
+        &mut self,
+        ctx: &mut Context,
+        location: Option<SourceSpan>,
+        build: impl FnOnce(&mut Self, &mut Context) -> Result<(), EmitError>,
+    ) -> Result<(), EmitError> {
         let anchors = std::mem::take(&mut self.pending_anchors);
         let built = self.at(location, |this| {
-            this.with_write_backs(ctx, |this, ctx| this.dispatch(ctx, instruction))?;
+            this.with_write_backs(ctx, build)?;
             this.flush_anchors(ctx)
         });
         self.pending_anchors = anchors;
@@ -493,13 +544,190 @@ impl Emitter<'_> {
         built
     }
 
+    /// The ops of checked statement `node`, which declares or writes `slots`.
+    fn simple_statement(
+        &mut self,
+        ctx: &mut Context,
+        node: &CheckedStmt,
+        slots: &[VarId],
+    ) -> Result<(), EmitError> {
+        let tables = self.tables;
+        let expression = |id| HirExpr::of(tables, id);
+        match (&node.op, slots) {
+            (
+                CheckedStmtOp::Pass
+                | CheckedStmtOp::Import { .. }
+                | CheckedStmtOp::FromImport { .. },
+                _,
+            ) => Ok(()),
+            (CheckedStmtOp::VarDecl { value, .. }, &[dest]) => {
+                let Some(held) = self.tables.expression(*value) else {
+                    return self.refuse("expr.unchecked");
+                };
+                if matches!(held.op, CheckedOp::Uninitialized) {
+                    return self.uninitialized_declaration(ctx, node, dest);
+                }
+                let binding_ty = held.binding_ty.map(TypeHandle::from);
+                let value = expression(*value);
+                self.bind(ctx, (dest, &value), (binding_ty, node.binding), &[])
+            }
+            (
+                CheckedStmtOp::Assign {
+                    value,
+                    invalidations,
+                    ..
+                },
+                &[dest],
+            ) => {
+                let value = expression(*value);
+                self.bind(ctx, (dest, &value), (None, node.binding), invalidations)
+            }
+            (CheckedStmtOp::Assign { value, .. }, []) => {
+                let discarded = expression(*value);
+                match self.tables.discard(ctx, *value) {
+                    Discard::Nothing => Ok(()),
+                    Discard::Place => self.discard(ctx, &discarded),
+                    Discard::Evaluated => self.eval(ctx, &discarded),
+                    Discard::Bound => self.refuse("stmt.Assign"),
+                }
+            }
+            (CheckedStmtOp::Expr(value), _) => self.expression_statement(ctx, *value),
+            (CheckedStmtOp::RefDecl { value, .. }, &[reference]) => {
+                let value = expression(*value);
+                self.ref_declaration(ctx, node, &value, reference)
+            }
+            (CheckedStmtOp::SetPlace { place, value }, _) => {
+                let (place, value) = (expression(*place), expression(*value));
+                self.store_place(ctx, &place, &value).map(drop)
+            }
+            (
+                CheckedStmtOp::Comptime {
+                    name,
+                    value,
+                    denotes,
+                    display,
+                    ..
+                },
+                _,
+            ) => {
+                let value = expression(*value);
+                let bound = (denotes.is_some(), display.is_some());
+                self.comptime_binding(ctx, (name, node.binding), bound, &value)
+            }
+            (CheckedStmtOp::Def(_), _) => self.closure_declaration(ctx, node.id, node.binding),
+            (
+                CheckedStmtOp::AugAssign {
+                    place,
+                    value,
+                    inplace,
+                    ..
+                },
+                _,
+            ) => {
+                let (place, value) = (expression(*place), expression(*value));
+                self.augmented_assignment(ctx, &place, inplace.as_deref(), &value)
+            }
+            (
+                CheckedStmtOp::Destructure {
+                    target,
+                    value,
+                    elements,
+                },
+                declared,
+            ) => {
+                let leaves = target.declared_bindings();
+                let bound = leaves.iter().zip(declared);
+                self.owner_slots
+                    .extend(bound.filter_map(|((_, binding), slot)| Some(((*binding)?, *slot))));
+                let places: Vec<_> = target.expressions().into_iter().map(expression).collect();
+                let value = expression(*value);
+                self.destructure(ctx, (target, elements), (&places, &value), declared)
+            }
+            (other, _) => self.refuse(&format!("stmt.{}", other.kind_name())),
+        }
+    }
+
+    /// The declaration `node` of slot `dest` without an initializer: the slot
+    /// exists, uninitialized, and its first assignment initializes it.
+    fn uninitialized_declaration(
+        &mut self,
+        ctx: &mut Context,
+        node: &CheckedStmt,
+        dest: VarId,
+    ) -> Result<(), EmitError> {
+        let Some(ty) = node.binding_ty else {
+            return self.refuse("stmt.VarDecl");
+        };
+        self.slot_tys.insert(dest, ty.0);
+        if let Some(binding) = node.binding {
+            self.owner_slots.insert(binding, dest);
+        }
+        let op = VarDeclareOp::new(ctx, self.slot(dest)?).get_operation();
+        self.define(ctx, op, &[]);
+        Ok(())
+    }
+
+    /// The statement of expression `id`, evaluated for its effects. A type or
+    /// a trait read as a value has no run-time form.
+    fn expression_statement(
+        &mut self,
+        ctx: &mut Context,
+        id: CheckedNodeId,
+    ) -> Result<(), EmitError> {
+        if self.tables.discard(ctx, id) == Discard::Nothing {
+            return Ok(());
+        }
+        let expression = HirExpr::of(self.tables, id);
+        match self.kept_alive(&expression) {
+            Some(kept) => {
+                let var = self.kept_alive_slot(kept)?;
+                self.keep_alive(ctx, var)
+            }
+            None => self.eval(ctx, &expression),
+        }
+    }
+
+    /// The `return` of `value`, which is read before the enclosing loops'
+    /// iterators are kept live into the exit, innermost first, so a move of
+    /// the current element out of one still sees it.
+    fn return_statement(
+        &mut self,
+        ctx: &mut Context,
+        value: Option<CheckedNodeId>,
+    ) -> Result<(), EmitError> {
+        let value = value
+            .map(|value| self.return_value(ctx, &HirExpr::of(self.tables, value)))
+            .transpose()?;
+        self.flush_anchors(ctx)?;
+        for var in self.loop_cleanups.clone().into_iter().rev().flatten() {
+            self.keep_alive(ctx, var)?;
+        }
+        let exit = self.exit(ctx, value)?;
+        self.terminate(ctx, exit);
+        Ok(())
+    }
+
+    /// The `raise` of `value`, which raises the type `raised` before its
+    /// conversion: it leaves every region for the nearest enclosing `try`'s
+    /// handler, or the function ([`Self::raise_exit`]).
+    fn raise_statement(
+        &mut self,
+        ctx: &mut Context,
+        value: CheckedNodeId,
+        raised: Option<AstType>,
+    ) -> Result<(), EmitError> {
+        let value = self.value(ctx, &HirExpr::of(self.tables, value))?;
+        self.flush_anchors(ctx)?;
+        let exit = self.raise_exit(ctx, value, raised.map(TypeHandle::from))?;
+        self.terminate(ctx, exit);
+        Ok(())
+    }
+
     /// The location of the expression `instruction` evaluates or tests,
     /// which its ops take before its statement's.
     fn instruction_location(&self, instruction: &HirInstr) -> Option<SourceSpan> {
-        let (HirInstr::Bind { expr, .. }
+        let (HirInstr::HoldIterable { expr, .. }
         | HirInstr::BorrowIter { expr, .. }
-        | HirInstr::Eval(expr)
-        | HirInstr::Discard(expr)
         | HirInstr::If { cond: expr, .. }
         | HirInstr::ComptimeFor { iter: expr, .. }) = instruction
         else {
@@ -512,85 +740,12 @@ impl Emitter<'_> {
 
     fn dispatch(&mut self, ctx: &mut Context, instruction: &HirInstr) -> Result<(), EmitError> {
         match instruction {
-            HirInstr::Declare { dest, ty, binding } => {
-                self.slot_tys.insert(*dest, ty.0);
-                if let Some(binding) = binding {
-                    self.owner_slots.insert(*binding, *dest);
-                }
-                let slot = self.slot(*dest)?;
-                let op = VarDeclareOp::new(ctx, slot).get_operation();
-                self.define(ctx, op, &[]);
+            HirInstr::KeepAlive(var) => self.keep_alive(ctx, *var),
+            HirInstr::Alias { binding, slot } => {
+                self.owner_slots.insert(*binding, *slot);
                 Ok(())
             }
-            HirInstr::KeepAlive(var) => self.keep_alive(ctx, *var),
-            HirInstr::Stmt(statement) => {
-                let Some(node) = self.tables.statement(statement.node) else {
-                    return self.refuse("stmt.unchecked");
-                };
-                match &node.op {
-                    CheckedStmtOp::Pass
-                    | CheckedStmtOp::Import { .. }
-                    | CheckedStmtOp::FromImport { .. } => Ok(()),
-                    CheckedStmtOp::RefDecl { .. } => {
-                        match (
-                            statement.expressions.as_slice(),
-                            statement.declared.as_slice(),
-                        ) {
-                            ([value], &[reference]) => {
-                                self.ref_declaration(ctx, node, value, reference)
-                            }
-                            _ => self.refuse("stmt.RefDecl"),
-                        }
-                    }
-                    CheckedStmtOp::SetPlace { .. } => match statement.expressions.as_slice() {
-                        [place, value] => self.store_place(ctx, place, value).map(drop),
-                        _ => self.refuse("stmt.SetPlace"),
-                    },
-                    CheckedStmtOp::Comptime {
-                        name,
-                        denotes,
-                        display,
-                        ..
-                    } => match statement.expressions.as_slice() {
-                        [value] => self.comptime_binding(
-                            ctx,
-                            (name, node.binding),
-                            (denotes.is_some(), display.is_some()),
-                            value,
-                        ),
-                        _ => self.refuse("stmt.Comptime"),
-                    },
-                    CheckedStmtOp::Def(_) => {
-                        self.closure_declaration(ctx, statement.node, node.binding)
-                    }
-                    CheckedStmtOp::AugAssign { inplace, .. } => {
-                        match statement.expressions.as_slice() {
-                            [place, value] => {
-                                self.augmented_assignment(ctx, place, inplace.as_deref(), value)
-                            }
-                            _ => self.refuse("stmt.AugAssign"),
-                        }
-                    }
-                    CheckedStmtOp::Destructure {
-                        target, elements, ..
-                    } => {
-                        let declared = &statement.declared;
-                        for ((_, binding), slot) in target.declared_bindings().iter().zip(declared)
-                        {
-                            if let Some(binding) = binding {
-                                self.owner_slots.insert(*binding, *slot);
-                            }
-                        }
-                        match statement.expressions.split_last() {
-                            Some((value, places)) => {
-                                self.destructure(ctx, (target, elements), (places, value), declared)
-                            }
-                            None => self.refuse("stmt.Destructure"),
-                        }
-                    }
-                    other => self.refuse(&format!("stmt.{}", other.kind_name())),
-                }
-            }
+            HirInstr::Stmt(statement) => self.statement(ctx, statement),
             HirInstr::If {
                 cond,
                 then,
@@ -640,7 +795,9 @@ impl Emitter<'_> {
             HirInstr::Loop { label, body } => {
                 let label = loop_label_name(LoopLabel(*label));
                 let op = LoopOp::new(ctx, Vec::new(), Vec::new(), Some(label)).get_operation();
+                let enclosing = self.loop_cleanups.len();
                 self.in_region(ctx, (op, 0), |this, ctx| this.region(ctx, body))?;
+                self.loop_cleanups.truncate(enclosing);
                 self.define(ctx, op, &[]);
                 Ok(())
             }
@@ -663,26 +820,9 @@ impl Emitter<'_> {
             HirInstr::ComptimeFor {
                 iteration: None, ..
             } => self.refuse("hir.comptime_for_unsequenced"),
-            HirInstr::Discard(expression) => self.discard(ctx, expression),
-            HirInstr::Eval(expression) => match self.kept_alive(expression) {
-                Some(kept) => {
-                    let var = self.kept_alive_slot(kept)?;
-                    self.keep_alive(ctx, var)
-                }
-                None => self.eval(ctx, expression),
-            },
-            HirInstr::Bind {
-                dest,
-                expr,
-                binding_ty,
-                binding,
-                invalidations,
-            } => self.bind(
-                ctx,
-                (*dest, expr),
-                (binding_ty.map(TypeHandle::from), *binding),
-                invalidations,
-            ),
+            HirInstr::HoldIterable { dest, expr } => {
+                self.bind(ctx, (*dest, expr), (None, None), &[])
+            }
             HirInstr::BorrowIter {
                 dest,
                 expr,
@@ -729,37 +869,28 @@ impl Emitter<'_> {
                 iter,
                 plan,
                 binding,
-            } => self.bind_iteration(ctx, plan, (*raw, *dest, *iter), *binding),
+                cleanup,
+            } => {
+                self.loop_cleanups.push(cleanup.clone());
+                self.bind_iteration(ctx, plan, (*raw, *dest, *iter), *binding)
+            }
         }
     }
 
-    /// The op standing for `terminator`, its operands' ops emitted first.
+    /// The op standing for `terminator`, its operands' ops emitted first; none
+    /// for a block its last statement ended.
     fn terminator(
         &mut self,
         ctx: &mut Context,
         terminator: &Terminator,
-    ) -> Result<Ptr<Operation>, EmitError> {
-        Ok(match terminator {
-            Terminator::Return(value) => {
+    ) -> Result<Option<Ptr<Operation>>, EmitError> {
+        Ok(Some(match terminator {
+            Terminator::Statement => return Ok(None),
+            Terminator::End(value) => {
                 let value = value
-                    .as_ref()
-                    .map(|value| self.return_value(ctx, value))
+                    .map(|value| self.return_value(ctx, &HirExpr::of(self.tables, value)))
                     .transpose()?;
                 self.flush_anchors(ctx)?;
-                self.exit(ctx, value)?
-            }
-            // The value is read before the loops' iterators are kept live
-            // into the return, so a move of the current element out of
-            // one still sees it.
-            Terminator::ReturnWithCleanup { value, cleanup } => {
-                let value = value
-                    .as_ref()
-                    .map(|value| self.return_value(ctx, value))
-                    .transpose()?;
-                self.flush_anchors(ctx)?;
-                for var in cleanup {
-                    self.keep_alive(ctx, *var)?;
-                }
                 self.exit(ctx, value)?
             }
             Terminator::ElifCond(cond) => {
@@ -784,12 +915,7 @@ impl Emitter<'_> {
             Terminator::MatchNext => terminator_op::<MatchNextOp>(ctx),
             Terminator::MatchComplete => terminator_op::<MatchCompleteOp>(ctx),
             Terminator::Unreachable => terminator_op::<UnreachableOp>(ctx),
-            Terminator::Raise(value, raised) => {
-                let value = self.value(ctx, value)?;
-                self.flush_anchors(ctx)?;
-                self.raise_exit(ctx, value, raised.map(TypeHandle::from))?
-            }
-        })
+        }))
     }
 
     /// A `comptime for` over the sequence the check recorded as
@@ -966,13 +1092,8 @@ impl Emitter<'_> {
         if name != "_mojito_keep_alive" {
             return None;
         }
-        let local = self
-            .cfg
-            .slots
-            .get(&argument.id)
-            .and_then(|slot| self.vars.get(*slot as usize))
-            .unwrap_or(local);
-        Some((argument.binding, local.clone()))
+        let local = self.cfg.spelling(argument.binding, local).to_string();
+        Some((argument.binding, local))
     }
 
     /// The slot a keep-alive of `(binding, name)` keeps live: its binding's

@@ -2,9 +2,10 @@
 //! **region tree** of basic blocks, as upstream's parser and
 //! `LowerSemanticCF` build `hlcf` ops.
 //!
-//! Expressions stay *nested* here (as checked nodes); Stage 5 flattens them to
-//! A-Normal Form. Ownership and liveness analysis (Stages 6–7) run over the
-//! flattened form, not this one.
+//! A straight-line statement is an [`HirStmt`], its checked node and the slots
+//! it declares or writes, which the emitter builds from the node as upstream's
+//! `StmtParser` does. The condition or iterable of a control-flow op stays a
+//! *nested* expression over checked nodes ([`HirExpr`]).
 //!
 //! A [`Cfg`] is built per function body (or the top-level statement list) via
 //! [`Cfg::build_checked_fn`]. Its [`Cfg::root`] region holds the body's
@@ -15,14 +16,15 @@
 //! [`HirInstr::ComptimeFor`] (`hlcf.comptime.for`), and a `try` an
 //! [`HirInstr::Try`] (`lit.try`), each holding its own regions;
 //! `break`/`continue` are region terminators naming their loop, no
-//! terminator jumps between blocks, and every region is one block. A local name resolves to its slot once, here, recorded per node in
-//! [`Cfg::slots`].
+//! terminator jumps between blocks, and every region is one block. Each
+//! declaration's slot is numbered here and recorded by its checked binding in
+//! [`Cfg::bindings`], by which the emitter resolves a name.
 
 use mojito_checked::ast_type::{AstType, TableParam};
 use mojito_checked::checked::{
     CaseCluster, CheckedCommand, CheckedComprehensionClause, CheckedCondition, CheckedExpr,
     CheckedMatchCase, CheckedNodeId, CheckedOp, CheckedPathRead, CheckedStmt, CheckedStmtId,
-    CheckedStmtOp, CheckedTables, EmittedArm, GepIndex, ImplicitOp, MatchEmission, ResidualCase,
+    CheckedStmtOp, CheckedTables, Discard, EmittedArm, GepIndex, MatchEmission, ResidualCase,
 };
 use mojito_common::owner::OwnerId;
 use mojito_common::slot::{SHADOW_SLOT_TAG, VarId};
@@ -45,12 +47,111 @@ pub struct HirExpr {
     pub place: Option<HirPlace>,
 }
 
+impl HirExpr {
+    /// Expression `id` of `tables`: the node, its operands' trees, and the
+    /// place it denotes.
+    ///
+    /// # Panics
+    ///
+    /// When `id` is no node of `tables`.
+    pub fn of(tables: &CheckedTables, id: CheckedNodeId) -> Self {
+        let node = tables
+            .expression(id)
+            .expect("a checked operand names a node of its tables");
+        Self {
+            node: id,
+            children: node
+                .op
+                .operands()
+                .into_iter()
+                .map(|operand| Self::of(tables, operand))
+                .collect(),
+            place: HirPlace::of(tables, node),
+        }
+    }
+}
+
 #[derive(Debug, Clone)]
 pub struct HirPlace {
     pub owner: mojito_common::owner::OwnerId,
     pub root_ty: AstType,
     pub projections: Vec<HirPlaceProjection>,
     pub ty: AstType,
+}
+
+impl HirPlace {
+    /// The place checked expression `node` of `tables` denotes.
+    fn of(tables: &CheckedTables, node: &CheckedExpr) -> Option<Self> {
+        match &node.op {
+            CheckedOp::Identifier(..) => Some(Self {
+                owner: node.binding?,
+                root_ty: node.place_ty?,
+                projections: Vec::new(),
+                ty: node.place_ty?,
+            }),
+            CheckedOp::Member { object, field, .. } => {
+                let base = tables.expression(*object)?;
+                let mut place = Self::of(tables, base)?;
+                let ty = node.place_ty?;
+                let base_ty = place.ty;
+                place.projections.push(HirPlaceProjection {
+                    kind: HirPlaceProjectionKind::Field(field.clone()),
+                    base_ty,
+                    ty,
+                });
+                place.ty = ty;
+                Some(place)
+            }
+            CheckedOp::Index { object, index, .. } => {
+                let base = tables.expression(*object)?;
+                let mut place = Self::of(tables, base)?;
+                let ty = node.place_ty?;
+                let base_ty = place.ty;
+                // A type-keyed accessor's key is an attribute: its place is
+                // the accessor's reference result, never a projection.
+                let mojito_checked::checked::CheckedParamArg::Value(index) = index else {
+                    return None;
+                };
+                place.projections.push(HirPlaceProjection {
+                    kind: HirPlaceProjectionKind::Index(*index),
+                    base_ty,
+                    ty,
+                });
+                place.ty = ty;
+                Some(place)
+            }
+            // A storage's payload projection (`storage[T]` on a field,
+            // `v[String]`) is the tagged payload place.
+            CheckedOp::Variant {
+                op: mojito_checked::checked::VariantOp::Project { index, .. },
+                operands,
+                ..
+            } => {
+                let base = tables.expression(*operands.first()?)?;
+                let mut place = Self::of(tables, base)?;
+                let ty = node.place_ty?;
+                let base_ty = place.ty;
+                place.projections.push(HirPlaceProjection {
+                    kind: HirPlaceProjectionKind::Variant(*index),
+                    base_ty,
+                    ty,
+                });
+                place.ty = ty;
+                Some(place)
+            }
+            // A `rebind` of a place denotes the place's storage; the emitter
+            // retypes it to the rebind's target. A use of its operand's value
+            // where it lies (a borrow, a copy, an uncopied load, a temporary's
+            // slot) denotes the place its operand denotes.
+            CheckedOp::Implicit { op, operand }
+                if op.is_use()
+                    || matches!(op, mojito_checked::checked::ImplicitOp::Rebind { .. }) =>
+            {
+                Self::of(tables, tables.expression(*operand)?)
+            }
+            _ => None,
+        }
+    }
 }
 
 #[derive(Debug, Clone)]
@@ -67,17 +168,15 @@ pub enum HirPlaceProjectionKind {
     Variant(GepIndex),
 }
 
-/// One opaque checked statement, lowered whole by Stage 5.
+/// One straight-line checked statement, which the emitter builds from its node.
 #[derive(Debug, Clone)]
 pub struct HirStmt {
     pub node: CheckedStmtId,
-    /// Checked roots directly owned by this opaque statement, in source
-    /// order. Nested control-flow regions build their own CFGs.
-    pub expressions: Vec<HirExpr>,
-    /// The slots the statement declares, under HIR's runtime names for them:
-    /// a `ref` declaration's one, or those of the leaves a destructuring's
+    /// The slots the statement declares or writes, under HIR's runtime names
+    /// for them: a declaration's or an assignment's one, a `_` discard's fresh
+    /// one when it binds its value, or those of the leaves a destructuring's
     /// target declares, in source order.
-    pub declared: Vec<VarId>,
+    pub slots: Vec<VarId>,
 }
 
 pub type BlockId = NodeIndex;
@@ -86,27 +185,8 @@ pub type BlockId = NodeIndex;
 /// block's [`Terminator`], never here.
 #[derive(Debug, Clone)]
 pub enum HirInstr {
-    /// `var x: T` without an initializer: the slot exists, uninitialized,
-    /// with no def. The first assignment initializes it.
-    Declare {
-        dest: VarId,
-        ty: AstType,
-        binding: Option<mojito_common::owner::OwnerId>,
-    },
-    /// A variable definition (`var x = e`, or a reassignment): a dataflow *def*.
-    /// `binding_ty` is the resolved checked type for an initializing binding.
-    /// Reassignments use `None` and retain the existing slot type.
-    Bind {
-        dest: VarId,
-        expr: HirExpr,
-        binding_ty: Option<AstType>,
-        /// Stable checker identity introduced by this binding, when this is a
-        /// declaration rather than a write to an existing slot.
-        binding: Option<mojito_common::owner::OwnerId>,
-        /// The write effects of an assignment's store
-        /// ([`CheckedStmtOp::Assign`]), applied after `expr` is evaluated.
-        invalidations: Vec<mojito_checked::checked::InteriorInvalidation>,
-    },
+    /// Hold an owned iterable in the slot `dest`, which its `__iter__` reads.
+    HoldIterable { dest: VarId, expr: HirExpr },
     /// Bind a concrete borrowed collection place without invoking its
     /// value-copy lifecycle. `origin` names the checker-proven interior
     /// generation retained by the iterator. The emitter lowers this to an
@@ -121,14 +201,12 @@ pub enum HirInstr {
         /// a whole-place loan of the same source, a value loop's is shared.
         mutable: bool,
     },
-    /// A bare expression evaluated for its effect/value (`f(x)`).
-    Eval(HirExpr),
-    /// A discard of a place, transferred or not (`_ = x.f^`): the place is
-    /// used where it lies, and nothing is bound.
-    Discard(HirExpr),
-    /// Any other straight-line statement (assignment, member-write,
-    /// declaration, …), kept whole for Stage 4 and refined by the emitter.
+    /// A straight-line statement.
     Stmt(HirStmt),
+    /// `binding`, whose declaration a `match`'s emission does not run, names
+    /// `slot`, which holds its value: another case's read of the same path, or
+    /// a cluster's discriminant.
+    Alias { binding: OwnerId, slot: VarId },
     /// A liveness anchor: `var` is read for analysis but not at runtime. Emitted at
     /// a loop exit to keep a split iteration source live through the loop (its only
     /// other use is `GetIter` before the loop), so ASAP-drop does not destroy it
@@ -170,6 +248,11 @@ pub enum HirInstr {
         iter: VarId,
         plan: mojito_checked::checked::CheckedIterationBinding,
         binding: mojito_common::owner::OwnerId,
+        /// The slots a `return` in the loop's body keeps live until its value
+        /// is read: the current element, then the iterator, then an iterable
+        /// the loop holds. The yielded slot is not listed, since the binding
+        /// always consumes it.
+        cleanup: Vec<VarId>,
     },
     /// `lit.try`: `body`, then the `except` handler a raise names when it
     /// raises, `orelse` when it completes, and `finalbody` on every exit.
@@ -288,30 +371,17 @@ pub enum LoopTarget {
     ComptimeFor,
 }
 
-/// One enclosing loop: the target its `break`/`continue` name, and the
-/// values to destroy when a return bypasses its common exit (for a `for`,
-/// the current element followed by the normalized iterator).
-#[derive(Debug, Clone)]
-pub struct EnclosingLoop {
-    pub target: LoopTarget,
-    pub cleanup: Vec<VarId>,
-}
-
 /// How a block hands control to its successor(s). Exactly one per block.
 #[derive(Debug, Clone)]
 pub enum Terminator {
-    Return(Option<HirExpr>),
-    /// A return nested in one or more iterator-driven loops. The value is
-    /// evaluated before `cleanup` is destroyed (innermost iterator first), so
-    /// moving or copying the current element into the result remains valid while
-    /// residual owned iterator storage cannot leak past the function boundary.
-    ReturnWithCleanup {
-        value: Option<HirExpr>,
-        cleanup: Vec<VarId>,
-    },
-    /// `lit.try.yield`: an [`HirInstr::Try`] part completed. Unlike
-    /// `Return(None)` (an explicit bare `return`), the `try` continues to its
-    /// `else`/`finally`, not out of the frame.
+    /// The end of the body: falls off it, or returns the value of a function
+    /// lifted for one expression.
+    End(Option<CheckedNodeId>),
+    /// The block's last statement ends it: a `return`, a `raise`, or a call
+    /// whose result is `Never`.
+    Statement,
+    /// `lit.try.yield`: an [`HirInstr::Try`] part completed, and the `try`
+    /// continues to its `else`/`finally`.
     TryYield,
     /// `hlcf.yield`: an [`HirInstr::If`] arm completed.
     Yield,
@@ -335,15 +405,10 @@ pub enum Terminator {
     /// `hlcf.match.complete`: the innermost [`HirInstr::Match`] case ran;
     /// leave the op.
     MatchComplete,
-    /// A `raise` statement: leave every region for the nearest enclosing
-    /// [`HirInstr::Try`]'s raise edge, or out of the function. The type is
-    /// the one the value raises before its conversion, which the `try`
-    /// routes it by.
-    Raise(HirExpr, Option<AstType>),
     /// `hlcf.unreachable`: no execution reaches the region's end — a case
     /// earlier ones cover, the fall-through of a `match` whose cases cover
     /// its subject, or the rest of a block after a `comptime assert` whose
-    /// condition folds to `False` or after a call whose result is `Never`.
+    /// condition folds to `False`.
     Unreachable,
 }
 
@@ -358,9 +423,9 @@ pub struct BasicBlock {
 
 /// The name prefix of a `_ = value` discard's fresh slot.
 ///
-/// The discard binds its value to the slot ([`HirInstr::Bind`]), which takes
-/// the value's storage, so a `^` transfer hands its source's slot over
-/// without the move initializer.
+/// The discard binds its value to the slot, which takes the value's storage,
+/// so a `^` transfer hands its source's slot over without the move
+/// initializer.
 pub const DISCARD_SLOT: &str = "$discard_s";
 
 /// The region tree for one function body / statement list: [`Cfg::g`] is the
@@ -384,18 +449,9 @@ pub struct Cfg {
     /// copied) with every other function's lowering. Kept by stable node id;
     /// a CFG is handed its body's statement ids and finds no node by location.
     pub checked: Arc<CheckedTables>,
-    /// The slot each local-name node (each `Identifier`) of
-    /// this CFG's expressions reads, as resolved in its lexical scope: the
-    /// value an upstream operand names.
-    pub slots: HashMap<CheckedNodeId, VarId>,
     /// The slot of each checked binding this CFG declared or was seeded
-    /// with, a comprehension clause's included: a local name node's
-    /// [`Cfg::slots`] entry is its binding's slot.
+    /// with, a comprehension clause's included.
     pub bindings: HashMap<OwnerId, VarId>,
-    /// The checked bindings whose declarations a `match`'s emission did not
-    /// run, each naming the slot that holds its value: another case's read
-    /// of the same path, or a cluster's discriminant.
-    pub aliases: HashMap<OwnerId, VarId>,
     /// The statement nodes of the body this CFG lowers.
     pub body: Vec<CheckedStmtId>,
     /// The next loop label free after this CFG's loops, from which the emitter
@@ -456,11 +512,11 @@ impl Cfg {
         )
     }
 
-    /// The run-time spelling of name node `node`, written `written`: its
+    /// The run-time spelling of a read of `binding`, written `written`: its
     /// slot's name, or as written for a name that reads no slot.
-    pub fn spelling<'a>(&'a self, node: CheckedNodeId, written: &'a str) -> &'a str {
-        self.slots
-            .get(&node)
+    pub fn spelling<'a>(&'a self, binding: Option<OwnerId>, written: &'a str) -> &'a str {
+        binding
+            .and_then(|binding| self.bindings.get(&binding))
             .and_then(|slot| self.vars.get(*slot as usize))
             .map_or(written, String::as_str)
     }
@@ -491,8 +547,6 @@ impl Cfg {
         let mut g = StableGraph::new();
         let entry = g.add_node(BasicBlock::default());
         let mut vars = params.to_vec();
-        let mut root_scope: HashMap<String, String> =
-            params.iter().map(|n| (n.clone(), n.clone())).collect();
         let mut lower = Lower {
             ctx,
             g,
@@ -500,12 +554,9 @@ impl Cfg {
             loops: Vec::new(),
             next_label: 0,
             vars: Vec::new(),
-            scopes: Vec::new(),
             captures: shadow_captures,
             checked,
-            slots: HashMap::new(),
             bindings: HashMap::new(),
-            aliases: HashMap::new(),
             statement: None,
         };
         let checked = Arc::clone(&lower.checked);
@@ -516,20 +567,15 @@ impl Cfg {
         let mut implicit: Vec<_> = implicit.into_iter().collect();
         implicit.sort();
         for name in implicit {
-            if !root_scope.contains_key(&name) {
-                vars.push(name.clone());
-                root_scope.insert(name.clone(), name);
+            if !vars.contains(&name) {
+                vars.push(name);
             }
         }
         lower.vars = vars;
-        lower.scopes = vec![root_scope];
         for id in body {
             lower.stmt(*id);
         }
-        if let Some(value) = returned.filter(|_| lower.g[lower.cur].term.is_none()) {
-            lower.ret(Some(value));
-        }
-        lower.seal(Terminator::Return(None)); // implicit `return None` off the end
+        lower.seal(Terminator::End(returned));
         lower.finish(entry, params.len(), body.to_vec())
     }
 }
@@ -593,12 +639,12 @@ fn collect_function_implicit_names(
 
 /// What a pattern's emission has read, upstream's
 /// `PatternEmitState::pathValues`: per match-wide path id, the slot holding
-/// the path's value and its runtime name. A case region, a cluster's arm,
+/// the path's value. A case region, a cluster's arm,
 /// and a `|` alternative each start from a copy, so a read one makes is
 /// not seen by its siblings.
 #[derive(Clone, Default)]
 struct PatternState {
-    paths: HashMap<u32, (VarId, String)>,
+    paths: HashMap<u32, VarId>,
 }
 
 /// Lowering cursor: appends to the "current" block of the region being
@@ -610,99 +656,21 @@ struct Lower<'c> {
     g: StableGraph<BasicBlock, ()>,
     cur: BlockId,
     /// Innermost-last stack of enclosing loops.
-    loops: Vec<EnclosingLoop>,
+    loops: Vec<LoopTarget>,
     /// The next loop label free in this function.
     next_label: u32,
     /// Interner: a variable name's first appearance assigns its `VarId`.
     vars: Vec<String>,
-    scopes: Vec<HashMap<String, String>>,
     captures: HashSet<String>,
     /// The program's checked tables, shared with every other lowering.
     checked: Arc<CheckedTables>,
-    /// The slot each local-name node resolved to.
-    slots: HashMap<CheckedNodeId, VarId>,
     /// The slot of each checked binding declared so far.
     bindings: HashMap<OwnerId, VarId>,
-    /// The bindings a `match`'s emission named by another declaration's
-    /// slot.
-    aliases: HashMap<OwnerId, VarId>,
     /// The statement being lowered, which each instruction pushed lowers.
     statement: Option<CheckedStmtId>,
 }
 
 impl Lower<'_> {
-    fn checked_place(&self, node: &CheckedExpr) -> Option<HirPlace> {
-        match &node.op {
-            CheckedOp::Identifier(..) => Some(HirPlace {
-                owner: node.binding?,
-                root_ty: node.place_ty?,
-                projections: Vec::new(),
-                ty: node.place_ty?,
-            }),
-            CheckedOp::Member { object, field, .. } => {
-                let base = self.checked.expression(*object)?;
-                let mut place = self.checked_place(base)?;
-                let ty = node.place_ty?;
-                let base_ty = place.ty;
-                place.projections.push(HirPlaceProjection {
-                    kind: HirPlaceProjectionKind::Field(field.clone()),
-                    base_ty,
-                    ty,
-                });
-                place.ty = ty;
-                Some(place)
-            }
-            CheckedOp::Index { object, index, .. } => {
-                let base = self.checked.expression(*object)?;
-                let mut place = self.checked_place(base)?;
-                let ty = node.place_ty?;
-                let base_ty = place.ty;
-                // A type-keyed accessor's key is an attribute: its place is
-                // the accessor's reference result, never a projection.
-                let mojito_checked::checked::CheckedParamArg::Value(index) = index else {
-                    return None;
-                };
-                place.projections.push(HirPlaceProjection {
-                    kind: HirPlaceProjectionKind::Index(*index),
-                    base_ty,
-                    ty,
-                });
-                place.ty = ty;
-                Some(place)
-            }
-            // A storage's payload projection (`storage[T]` on a field,
-            // `v[String]`) is the tagged payload place.
-            CheckedOp::Variant {
-                op: mojito_checked::checked::VariantOp::Project { index, .. },
-                operands,
-                ..
-            } => {
-                let base = self.checked.expression(*operands.first()?)?;
-                let mut place = self.checked_place(base)?;
-                let ty = node.place_ty?;
-                let base_ty = place.ty;
-                place.projections.push(HirPlaceProjection {
-                    kind: HirPlaceProjectionKind::Variant(*index),
-                    base_ty,
-                    ty,
-                });
-                place.ty = ty;
-                Some(place)
-            }
-            // A `rebind` of a place denotes the place's storage; the emitter
-            // retypes it to the rebind's target. A use of its operand's value
-            // where it lies (a borrow, a copy, an uncopied load, a temporary's
-            // slot) denotes the place its operand denotes.
-            CheckedOp::Implicit { op, operand }
-                if op.is_use()
-                    || matches!(op, mojito_checked::checked::ImplicitOp::Rebind { .. }) =>
-            {
-                self.checked_place(self.checked.expression(*operand)?)
-            }
-            _ => None,
-        }
-    }
-
     /// A region of its own: a fresh block that `build` lowers into, sealed
     /// with the terminator `build` returns unless a `return`, `break`, or
     /// `continue` sealed it already.
@@ -760,48 +728,26 @@ impl Lower<'_> {
             vars: self.vars,
             n_params,
             checked: self.checked,
-            slots: self.slots,
             bindings: self.bindings,
-            aliases: self.aliases,
             body,
             labels: self.next_label,
         }
     }
 
-    fn resolved(&self, name: &str) -> String {
-        self.scopes
-            .iter()
-            .rev()
-            .find_map(|s| s.get(name))
-            .cloned()
-            .unwrap_or_else(|| name.to_string())
+    /// A slot for a declaration of `name`. A source name can denote several
+    /// checker bindings, in nested scopes or sibling ones, so a slot already
+    /// assigned to an earlier declaration is never recycled.
+    fn declare_var(&mut self, name: &str) -> VarId {
+        if self.vars.iter().any(|candidate| candidate == name) {
+            self.shadow_var(name)
+        } else {
+            self.var(name)
+        }
     }
 
-    fn declare_var(&mut self, name: &str) -> VarId {
-        // A source name can denote several checker bindings even when their
-        // lexical scopes are siblings rather than nested. Compile-time
-        // unrolling makes that distinction observable when the cloned
-        // declarations infer different types, so never recycle a slot that was
-        // already assigned to an earlier declaration.
-        let shadows_active_binding = self
-            .scopes
-            .iter()
-            .rev()
-            .skip(1)
-            .any(|scope| scope.contains_key(name));
-        let runtime =
-            if shadows_active_binding || self.vars.iter().any(|candidate| candidate == name) {
-                format!("{name}{SHADOW_SLOT_TAG}{}", self.vars.len())
-            } else {
-                name.to_string()
-            };
-        if self.scopes.is_empty() {
-            self.scopes.push(HashMap::new());
-        }
-        if let Some(scope) = self.scopes.last_mut() {
-            scope.insert(name.to_string(), runtime.clone());
-        }
-        self.var(&runtime)
+    /// A fresh slot for a binding of `name` another slot has the name of.
+    fn shadow_var(&mut self, name: &str) -> VarId {
+        self.var(&format!("{name}{SHADOW_SLOT_TAG}{}", self.vars.len()))
     }
 
     /// [`Lower::declare_var`] for a declaration of checked `binding`, whose
@@ -814,7 +760,7 @@ impl Lower<'_> {
         slot
     }
 
-    /// Declare an `except` name's slot in the innermost scope: the slot the
+    /// Declare an `except` name's slot: the slot the
     /// frame already gave its binding, else its own spelling unless a slot
     /// of the frame already has it, then one suffixed by its binding.
     fn declare_handler(&mut self, binding: Option<OwnerId>, name: &str) -> VarId {
@@ -827,151 +773,124 @@ impl Lower<'_> {
             _ => name.to_string(),
         };
         let slot = self.var(&runtime);
-        if let Some(scope) = self.scopes.last_mut() {
-            scope.insert(name.to_string(), runtime);
-        }
         if let Some(binding) = binding {
             self.bindings.insert(binding, slot);
         }
         slot
     }
 
-    /// Expression `id` evaluated in this frame: its names resolved to the
-    /// slots in scope here, and its tree.
+    /// Expression `id` evaluated in this frame, its comprehensions' targets
+    /// declared.
     fn expr(&mut self, id: CheckedNodeId) -> HirExpr {
-        self.resolve_names(id);
-        self.tree(id)
+        self.declare_clauses(id);
+        HirExpr::of(&self.checked, id)
     }
 
-    /// Record the slot each local name under `id` reads in this frame's
-    /// scopes. Compile-time parameter arguments, t-string parts, and a
-    /// lambda's `def` name no slot of this frame, so the walk skips them.
-    fn resolve_names(&mut self, id: CheckedNodeId) {
+    /// Declare the targets of the comprehensions under `id`, as upstream's
+    /// `emitComprehensionsAnd` nests its clauses. Compile-time parameter
+    /// arguments, t-string parts, and a lambda's `def` are of no slot of this
+    /// frame, so the walk skips them.
+    fn declare_clauses(&mut self, id: CheckedNodeId) {
         let checked = Arc::clone(&self.checked);
         let Some(node) = checked.expression(id) else {
             return;
         };
-        let name = match &node.op {
-            CheckedOp::Identifier(name, _) => Some(name),
-            _ => None,
-        };
-        if let Some(name) = name
-            && self.scopes.iter().any(|scope| scope.contains_key(name))
-        {
-            // A binding HIR gives no slot (a nested `def`'s, a `comptime`
-            // one's) may shadow the spelling's slot in scope; the emitter
-            // resolves it by its binding.
-            let slot = node
-                .binding
-                .and_then(|binding| self.bindings.get(&binding).copied())
-                .or_else(|| {
-                    let slot = self.var(&self.resolved(name));
-                    let shadowed = node.binding.is_some_and(|binding| {
-                        self.bindings
-                            .iter()
-                            .any(|(owner, declared)| *declared == slot && *owner != binding)
-                    });
-                    (!shadowed).then_some(slot)
-                });
-            if let Some(slot) = slot {
-                let recorded = *self.slots.entry(id).or_insert(slot);
-                debug_assert_eq!(recorded, slot, "a node resolves to one slot per frame");
-            }
-        }
-        if let CheckedOp::Comprehension {
+        let CheckedOp::Comprehension {
             clauses,
             key,
             value,
             ..
         } = &node.op
-        {
-            self.comprehension_names(node, clauses, *key, *value);
+        else {
+            for operand in named_operands(&node.op) {
+                self.declare_clauses(operand);
+            }
             return;
-        }
-        for operand in named_operands(&node.op) {
-            self.resolve_names(operand);
-        }
-    }
-
-    /// [`Lower::resolve_names`] of comprehension `node`, as upstream's
-    /// `emitComprehensionsAnd` nests its clauses: each `for` clause's target
-    /// is declared in a scope of its own, which the later clauses and the
-    /// element see and the clause's own iterable does not.
-    fn comprehension_names(
-        &mut self,
-        node: &CheckedExpr,
-        clauses: &[CheckedComprehensionClause],
-        key: Option<CheckedNodeId>,
-        value: CheckedNodeId,
-    ) {
-        let enclosing = self.scopes.len();
+        };
         let mut binders = node.comprehension_bindings.iter();
         for clause in clauses {
             match clause {
                 CheckedComprehensionClause::For {
                     var, iter, unpack, ..
                 } => {
-                    self.resolve_names(*iter);
-                    self.scopes.push(HashMap::new());
+                    self.declare_clauses(*iter);
                     self.declare_binding(var, binders.next().map(|binder| binder.owner));
                     if let Some(unpack) = unpack {
                         for operand in unpack.target.expressions() {
-                            self.resolve_names(operand);
+                            self.declare_clauses(operand);
                         }
-                        self.resolve_names(unpack.value);
+                        self.declare_clauses(unpack.value);
                         for (name, binding) in unpack.target.declared_bindings() {
                             self.declare_binding(name, binding);
                         }
                     }
                 }
-                CheckedComprehensionClause::If(condition) => self.resolve_names(*condition),
+                CheckedComprehensionClause::If(condition) => self.declare_clauses(*condition),
             }
         }
-        for operand in key.into_iter().chain([value]) {
-            self.resolve_names(operand);
-        }
-        self.scopes.truncate(enclosing);
-    }
-
-    /// Expression `id`'s tree: the node, its operands' trees, and the place
-    /// it denotes.
-    fn tree(&self, id: CheckedNodeId) -> HirExpr {
-        let node = self
-            .checked
-            .expression(id)
-            .expect("a checked operand names a node of its tables");
-        HirExpr {
-            node: id,
-            children: node
-                .op
-                .operands()
-                .into_iter()
-                .map(|operand| self.tree(operand))
-                .collect(),
-            place: self.checked_place(node),
+        for operand in key.iter().copied().chain([*value]) {
+            self.declare_clauses(operand);
         }
     }
 
-    /// Append statement `id` as an opaque one, which the emitter lowers whole.
+    /// Append straight-line statement `id`, which the emitter builds from its
+    /// node, with the slots it declares or writes.
     fn push_statement(&mut self, id: CheckedStmtId) {
-        let expressions = self
-            .checked
-            .statement(id)
-            .map_or_default(|node| checked_statement_roots(&node.op))
-            .into_iter()
-            .map(|expression| self.expr(expression))
-            .collect();
-        self.push(HirInstr::Stmt(HirStmt {
-            node: id,
-            expressions,
-            declared: Vec::new(),
-        }));
+        let slots = self.statement_slots(id);
+        self.push(HirInstr::Stmt(HirStmt { node: id, slots }));
     }
 
-    fn scoped_block(&mut self, body: &[CheckedStmtId]) {
-        self.scopes.push(HashMap::new());
-        self.block(body);
-        self.scopes.pop();
+    /// The slots statement `id` declares or writes ([`HirStmt::slots`]), after
+    /// those its expressions' comprehensions declare.
+    fn statement_slots(&mut self, id: CheckedStmtId) -> Vec<VarId> {
+        let checked = Arc::clone(&self.checked);
+        let Some(statement) = checked.statement(id) else {
+            return Vec::new();
+        };
+        for root in checked_statement_roots(&statement.op) {
+            self.declare_clauses(root);
+        }
+        match &statement.op {
+            CheckedStmtOp::VarDecl { name, .. } | CheckedStmtOp::RefDecl { name, .. } => {
+                vec![self.declare_binding(name, statement.binding)]
+            }
+            CheckedStmtOp::Destructure { target, .. } => target
+                .declared_bindings()
+                .into_iter()
+                .map(|(name, binding)| self.declare_binding(name, binding))
+                .collect(),
+            CheckedStmtOp::Assign { name, value, .. } if name == "_" => {
+                match checked.discard(self.ctx, *value) {
+                    Discard::Bound => {
+                        vec![self.var(&format!("{DISCARD_SLOT}{}", self.vars.len()))]
+                    }
+                    Discard::Nothing | Discard::Place | Discard::Evaluated => Vec::new(),
+                }
+            }
+            CheckedStmtOp::Assign { name, .. } => {
+                vec![self.assigned_slot(name, statement.binding)]
+            }
+            _ => Vec::new(),
+        }
+    }
+
+    /// The slot an assignment to `name`, its checked `binding`, writes: its
+    /// binding's, else, at the first write of a parameter or a name no
+    /// statement declares, the name's own, or a shadow of the immutable
+    /// capture it names.
+    fn assigned_slot(&mut self, name: &str, binding: Option<OwnerId>) -> VarId {
+        if let Some(slot) = binding.and_then(|binding| self.bindings.get(&binding)) {
+            return *slot;
+        }
+        let slot = if self.captures.remove(name) {
+            self.shadow_var(name)
+        } else {
+            self.var(name)
+        };
+        if let Some(binding) = binding {
+            self.bindings.insert(binding, slot);
+        }
+        slot
     }
 
     fn block(&mut self, body: &[CheckedStmtId]) {
@@ -979,21 +898,6 @@ impl Lower<'_> {
         for s in checked.live_statements(self.ctx, body) {
             self.stmt(*s);
         }
-    }
-
-    fn ret(&mut self, value: Option<CheckedNodeId>) {
-        let value = value.map(|value| self.expr(value));
-        let cleanup = self
-            .loops
-            .iter()
-            .rev()
-            .flat_map(|frame| frame.cleanup.iter().copied())
-            .collect::<Vec<_>>();
-        self.seal(if cleanup.is_empty() {
-            Terminator::Return(value)
-        } else {
-            Terminator::ReturnWithCleanup { value, cleanup }
-        });
     }
 
     fn stmt(&mut self, id: CheckedStmtId) {
@@ -1018,7 +922,7 @@ impl Lower<'_> {
             } => {
                 self.comptime_if(id, branches, values, orelse.as_deref());
             }
-            CheckedStmtOp::Scope(body) => self.scoped_block(body),
+            CheckedStmtOp::Scope(body) => self.block(body),
             CheckedStmtOp::ComptimeAssert {
                 value,
                 denotes,
@@ -1056,177 +960,16 @@ impl Lower<'_> {
             CheckedStmtOp::For { .. } => self.for_loop(s),
             CheckedStmtOp::Break => self.leave(id, true),
             CheckedStmtOp::Continue => self.leave(id, false),
-            CheckedStmtOp::Return(value) => self.ret(*value),
-            CheckedStmtOp::Raise { value, raised } => {
-                let value = self.expr(*value);
-                self.seal(Terminator::Raise(value, *raised));
+            CheckedStmtOp::Return(_) | CheckedStmtOp::Raise { .. } => {
+                self.push_statement(id);
+                self.seal(Terminator::Statement);
             }
-
-            CheckedStmtOp::VarDecl { name, value, .. }
-                if checked
-                    .expression(*value)
-                    .is_some_and(|node| matches!(node.op, CheckedOp::Uninitialized)) =>
-            {
-                let Some(ty) = s.binding_ty else {
-                    self.push_statement(id);
-                    return;
-                };
-                let dest = self.declare_binding(name, s.binding);
-                self.push(HirInstr::Declare {
-                    dest,
-                    ty,
-                    binding: s.binding,
-                });
-            }
-            CheckedStmtOp::VarDecl { name, value, .. } => {
-                let binding_ty = checked.expression(*value).and_then(|node| node.binding_ty);
-                let value = self.expr(*value);
-                let v = self.declare_binding(name, s.binding);
-                self.push(HirInstr::Bind {
-                    dest: v,
-                    expr: value,
-                    binding_ty,
-                    binding: s.binding,
-                    invalidations: Vec::new(),
-                });
-            }
-            CheckedStmtOp::RefDecl { name, value } => {
-                let value = self.expr(*value);
-                let runtime = self.declare_binding(name, s.binding);
-                self.push(HirInstr::Stmt(HirStmt {
-                    node: id,
-                    expressions: vec![value],
-                    declared: vec![runtime],
-                }));
-            }
-            CheckedStmtOp::Destructure { target, .. } => {
-                let expressions = checked_statement_roots(&s.op)
-                    .into_iter()
-                    .map(|root| self.expr(root))
-                    .collect();
-                let declared = target
-                    .declared_bindings()
-                    .into_iter()
-                    .map(|(name, binding)| self.declare_binding(name, binding))
-                    .collect();
-                self.push(HirInstr::Stmt(HirStmt {
-                    node: id,
-                    expressions,
-                    declared,
-                }));
-            }
-            // A type or trait read as a value has no run-time form: its
-            // discard, or its statement, lowers to nothing.
-            CheckedStmtOp::Assign { name, value, .. }
-                if name == "_" && is_metatype_value(self.ctx, &checked, *value) => {}
-            CheckedStmtOp::Expr(value) if is_metatype_value(self.ctx, &checked, *value) => {}
-            // `_ = __get_address_as_owned_value(k)` destroys the pointee
-            // where it lies: the value is evaluated, and nothing is bound.
-            CheckedStmtOp::Assign { name, value, .. }
-                if name == "_" && is_pointee_destroy(&checked, *value) =>
-            {
-                let value = self.expr(*value);
-                self.push(HirInstr::Eval(value));
-            }
-            // `_ = ` of a `pop.array` value op discards an op nothing reads,
-            // which the pin erases with its result: the value is evaluated
-            // for its operands, and nothing is bound.
-            CheckedStmtOp::Assign { name, value, .. }
-                if name == "_" && is_pop_array_value_op(&checked, *value) =>
-            {
-                let value = self.expr(*value);
-                self.push(HirInstr::Eval(value));
-            }
-            // `_ = ` of a reference result discards the reference alone, as
-            // upstream binds no variable for it: the value is evaluated, and
-            // nothing is bound.
-            CheckedStmtOp::Assign { name, value, .. }
-                if name == "_" && is_reference_result(&checked, *value) =>
-            {
-                let value = self.expr(*value);
-                self.push(HirInstr::Eval(value));
-            }
-            // `_ = x^` takes nothing out of the place `x`: upstream's
-            // `DiscardDLValue` stores nothing.
-            CheckedStmtOp::Assign { name, value, .. }
-                if name == "_" && is_place(&checked, *value) =>
-            {
-                let value = self.expr(*value);
-                self.push(HirInstr::Discard(value));
-            }
-            // `_` discards: each statement binds a fresh unnamed slot.
-            CheckedStmtOp::Assign {
-                name,
-                value,
-                invalidations,
-            } if name == "_" => {
-                let value = self.expr(*value);
-                let dest = self.var(&format!("{DISCARD_SLOT}{}", self.vars.len()));
-                self.push(HirInstr::Bind {
-                    dest,
-                    expr: value,
-                    binding_ty: None,
-                    binding: s.binding,
-                    invalidations: invalidations.clone(),
-                });
-            }
-            CheckedStmtOp::Assign {
-                value,
-                invalidations,
-                ..
-            } if let Some(dest) = s
-                .binding
-                .and_then(|binding| self.bindings.get(&binding).copied()) =>
-            {
-                let value = self.expr(*value);
-                self.push(HirInstr::Bind {
-                    dest,
-                    expr: value,
-                    binding_ty: None,
-                    binding: s.binding,
-                    invalidations: invalidations.clone(),
-                });
-            }
-            CheckedStmtOp::Assign {
-                name,
-                value,
-                invalidations,
-            } => {
-                let value = self.expr(*value);
-                let captured = self.captures.remove(name);
-                if !self.scopes.iter().any(|s| s.contains_key(name))
-                    && let Some(scope) = self.scopes.last_mut()
-                {
-                    scope.insert(name.clone(), name.clone());
-                }
-                let v = if captured {
-                    let runtime = format!("{name}{SHADOW_SLOT_TAG}{}", self.vars.len());
-                    if let Some(scope) = self.scopes.last_mut() {
-                        scope.insert(name.clone(), runtime.clone());
-                    }
-                    self.var(&runtime)
-                } else {
-                    self.var(&self.resolved(name))
-                };
-                if let Some(binding) = s.binding {
-                    self.bindings.insert(binding, v);
-                }
-                self.push(HirInstr::Bind {
-                    dest: v,
-                    expr: value,
-                    binding_ty: None,
-                    binding: s.binding,
-                    invalidations: invalidations.clone(),
-                });
-            }
-            CheckedStmtOp::Expr(e) => {
-                let e = self.expr(*e);
-                self.push(HirInstr::Eval(e));
+            CheckedStmtOp::Expr(_) => {
+                self.push_statement(id);
                 if checked.never_returns(self.ctx, id) {
-                    self.seal(Terminator::Unreachable);
+                    self.seal(Terminator::Statement);
                 }
             }
-
             CheckedStmtOp::Try {
                 body,
                 handlers,
@@ -1245,8 +988,7 @@ impl Lower<'_> {
                 ),
             ),
 
-            // Everything else (member-write, aug-assign, declarations, imports, …)
-            // is kept whole for Stage 4; Stage 5 refines it.
+            // Every other statement is straight-line.
             _ => self.push_statement(id),
         }
     }
@@ -1308,7 +1050,7 @@ impl Lower<'_> {
     ) {
         let Some(((cond, body), rest)) = branches.split_first() else {
             if let Some(orelse) = orelse {
-                self.scoped_block(orelse);
+                self.block(orelse);
             }
             return;
         };
@@ -1333,15 +1075,12 @@ impl Lower<'_> {
                 reads,
                 ..
             } => {
-                self.scopes.push(HashMap::new());
                 if let Some(anchor) = anchor {
                     self.stmt(*anchor);
                 }
                 let case = self.region(|this| {
-                    this.scopes.push(HashMap::new());
                     this.case_commands(reads, commands, &mut PatternState::default());
                     this.block(body);
-                    this.scopes.pop();
                     Terminator::MatchComplete
                 });
                 let orelse = self.region(|this| {
@@ -1352,7 +1091,6 @@ impl Lower<'_> {
                     cases: vec![case],
                     orelse,
                 });
-                self.scopes.pop();
             }
         }
     }
@@ -1388,7 +1126,7 @@ impl Lower<'_> {
             }
         };
         let orelse = self.region(|this| {
-            this.scoped_block(orelse);
+            this.block(orelse);
             Terminator::Unreachable
         });
         self.push(HirInstr::Match {
@@ -1432,9 +1170,7 @@ impl Lower<'_> {
                     .iter()
                     .all(|&command| cases[entry.case].commands[command].is_bind()) =>
             {
-                self.scopes.push(HashMap::new());
                 self.emit_case(cases, entry, &mut state.clone(), in_case);
-                self.scopes.pop();
             }
             [EmittedArm::Cluster(cluster)] => {
                 self.emit_case_cluster(cases, cluster, state, in_case);
@@ -1444,7 +1180,6 @@ impl Lower<'_> {
                     .iter()
                     .map(|arm| {
                         self.region(|this| {
-                            this.scopes.push(HashMap::new());
                             match arm {
                                 EmittedArm::Case(entry) => {
                                     this.emit_case(cases, entry, &mut state.clone(), true);
@@ -1453,7 +1188,6 @@ impl Lower<'_> {
                                     this.emit_case_cluster(cases, cluster, state, true);
                                 }
                             }
-                            this.scopes.pop();
                             Terminator::MatchComplete
                         })
                     })
@@ -1509,10 +1243,8 @@ impl Lower<'_> {
             let case = &cases[group.test.case];
             let command = &case.commands[group.test.command];
             self.path_reads(&case.reads, command.reads(), &mut state);
-            if let (CheckedCommand::EnumTag { tag: own, .. }, Some((slot, runtime))) =
-                (command, &tag)
-            {
-                self.alias_declaration(*own, *slot, runtime);
+            if let (CheckedCommand::EnumTag { tag: own, .. }, Some(slot)) = (command, tag) {
+                self.alias_declaration(*own, slot);
             }
             if let Some(test) = command.test() {
                 groups.push((test, group));
@@ -1560,9 +1292,7 @@ impl Lower<'_> {
         in_case: bool,
     ) -> HirRegion {
         self.region(|this| {
-            this.scopes.push(HashMap::new());
             this.emit_cases(cases, residuals, state, in_case);
-            this.scopes.pop();
             Terminator::Yield
         })
     }
@@ -1697,9 +1427,8 @@ impl Lower<'_> {
             let Some(read) = reads.get(index as usize) else {
                 continue;
             };
-            if let Some((slot, runtime)) = state.paths.get(&read.path) {
-                let (slot, runtime) = (*slot, runtime.clone());
-                self.alias_declaration(read.declaration, slot, &runtime);
+            if let Some(&slot) = state.paths.get(&read.path) {
+                self.alias_declaration(read.declaration, slot);
             } else {
                 self.stmt(read.declaration);
                 if let Some(declared) = self.declared_slot(read.declaration) {
@@ -1709,35 +1438,25 @@ impl Lower<'_> {
         }
     }
 
-    /// The slot the declaration `declaration` declared, and its runtime
-    /// name.
-    fn declared_slot(&self, declaration: CheckedStmtId) -> Option<(VarId, String)> {
+    /// The slot the declaration `declaration` declared.
+    fn declared_slot(&self, declaration: CheckedStmtId) -> Option<VarId> {
         let statement = self.checked.statement(declaration)?;
-        let slot = statement
+        statement
             .binding
-            .and_then(|binding| self.bindings.get(&binding).copied())?;
-        Some((slot, self.vars[slot as usize].clone()))
+            .and_then(|binding| self.bindings.get(&binding).copied())
     }
 
-    /// Make the declaration `declaration`'s binding name `slot`, whose
-    /// runtime name is `runtime`, without running it: another case's read
-    /// of the same path, or a cluster's discriminant, holds its value.
-    fn alias_declaration(&mut self, declaration: CheckedStmtId, slot: VarId, runtime: &str) {
-        let checked = Arc::clone(&self.checked);
-        let Some(statement) = checked.statement(declaration) else {
-            return;
-        };
-        let (CheckedStmtOp::RefDecl { name, .. } | CheckedStmtOp::VarDecl { name, .. }) =
-            &statement.op
-        else {
-            return;
-        };
-        if let Some(binding) = statement.binding {
+    /// Make the declaration `declaration`'s binding name `slot` without running
+    /// it: another case's read of the same path, or a cluster's discriminant,
+    /// holds its value.
+    fn alias_declaration(&mut self, declaration: CheckedStmtId, slot: VarId) {
+        if let Some(binding) = self
+            .checked
+            .statement(declaration)
+            .and_then(|statement| statement.binding)
+        {
             self.bindings.insert(binding, slot);
-            self.aliases.insert(binding, slot);
-        }
-        if let Some(scope) = self.scopes.last_mut() {
-            scope.insert(name.clone(), runtime.to_string());
+            self.push(HirInstr::Alias { binding, slot });
         }
     }
 
@@ -1775,13 +1494,11 @@ impl Lower<'_> {
             .map(|handler| {
                 let mut slot = None;
                 let body = self.region(|this| {
-                    this.scopes.push(HashMap::new());
                     slot = handler
                         .name
                         .as_deref()
                         .map(|name| this.declare_handler(handler.binding, name));
                     this.block(&handler.body);
-                    this.scopes.pop();
                     Terminator::TryYield
                 });
                 HirExcept {
@@ -1808,7 +1525,7 @@ impl Lower<'_> {
     /// A `try` part: `body` in its own scope, then `try.yield`.
     fn try_part(&mut self, body: &[CheckedStmtId]) -> HirRegion {
         self.region(|this| {
-            this.scoped_block(body);
+            this.block(body);
             Terminator::TryYield
         })
     }
@@ -1817,7 +1534,7 @@ impl Lower<'_> {
     fn arm(&mut self, body: Option<&[CheckedStmtId]>) -> HirRegion {
         self.region(|this| {
             if let Some(body) = body {
-                this.scoped_block(body);
+                this.block(body);
             }
             Terminator::Yield
         })
@@ -1873,9 +1590,7 @@ impl Lower<'_> {
         let (tested, orelse) = (&reached[..tested], reached.get(tested).copied());
         if tested.is_empty() {
             if let Some(case) = orelse {
-                self.scopes.push(HashMap::new());
                 self.comptime_case(case);
-                self.scopes.pop();
             }
             return;
         }
@@ -1901,9 +1616,7 @@ impl Lower<'_> {
     fn comptime_case_arm(&mut self, case: Option<&CheckedMatchCase>) -> HirRegion {
         self.region(|this| {
             if let Some(case) = case {
-                this.scopes.push(HashMap::new());
                 this.comptime_case(case);
-                this.scopes.pop();
             }
             Terminator::ComptimeYield
         })
@@ -1931,7 +1644,7 @@ impl Lower<'_> {
     fn comptime_arm(&mut self, body: Option<&[CheckedStmtId]>) -> HirRegion {
         self.region(|this| {
             if let Some(body) = body {
-                this.scoped_block(body);
+                this.block(body);
             }
             Terminator::ComptimeYield
         })
@@ -1951,17 +1664,12 @@ impl Lower<'_> {
         body: &[CheckedStmtId],
     ) {
         let iter = self.expr(iter);
-        self.scopes.push(HashMap::new());
-        self.loops.push(EnclosingLoop {
-            target: LoopTarget::ComptimeFor,
-            cleanup: Vec::new(),
-        });
+        self.loops.push(LoopTarget::ComptimeFor);
         let body = self.region(|this| {
             this.block(body);
             Terminator::ComptimeContinue
         });
         self.loops.pop();
-        self.scopes.pop();
         let orelse = self.region(|_| Terminator::ComptimeBreak);
         self.push(HirInstr::ComptimeFor {
             iter,
@@ -1986,11 +1694,8 @@ impl Lower<'_> {
             CheckedCondition::Expr(cond) => self.region(|this| {
                 let cond = this.expr(*cond);
                 this.loop_test(cond, label, orelse);
-                this.loops.push(EnclosingLoop {
-                    target: LoopTarget::Loop(label),
-                    cleanup: Vec::new(),
-                });
-                this.scoped_block(body);
+                this.loops.push(LoopTarget::Loop(label));
+                this.block(body);
                 this.loops.pop();
                 Terminator::Continue(label)
             }),
@@ -2004,33 +1709,26 @@ impl Lower<'_> {
                 reads,
                 ..
             } => self.region(|this| {
-                this.scopes.push(HashMap::new());
                 if let Some(anchor) = anchor {
                     this.stmt(*anchor);
                 }
                 let orelse = this.region(|this| {
                     if let Some(body) = orelse {
-                        this.scoped_block(body);
+                        this.block(body);
                     }
                     Terminator::Break(label)
                 });
                 let case = this.region(|this| {
-                    this.scopes.push(HashMap::new());
                     this.case_commands(reads, commands, &mut PatternState::default());
-                    this.loops.push(EnclosingLoop {
-                        target: LoopTarget::Loop(label),
-                        cleanup: Vec::new(),
-                    });
+                    this.loops.push(LoopTarget::Loop(label));
                     this.block(body);
                     this.loops.pop();
-                    this.scopes.pop();
                     Terminator::MatchComplete
                 });
                 this.push(HirInstr::Match {
                     cases: vec![case],
                     orelse,
                 });
-                this.scopes.pop();
                 Terminator::Continue(label)
             }),
         };
@@ -2057,7 +1755,7 @@ impl Lower<'_> {
     fn loop_exit(&mut self, label: u32, orelse: Option<&[CheckedStmtId]>) -> HirRegion {
         self.region(|this| {
             if let Some(body) = orelse {
-                this.scoped_block(body);
+                this.block(body);
             }
             Terminator::Break(label)
         })
@@ -2098,11 +1796,11 @@ impl Lower<'_> {
         // The iterator `__iter__` returns is a value of its own type in a
         // slot of its own, apart from `it_var`, which holds either a
         // `BorrowIter` reference handle to the named source or the
-        // `Bind`-bound owned temporary: a borrowing `__iter__` must not
+        // owned temporary it holds: a borrowing `__iter__` must not
         // clobber the source the iterator still refers to, and an owned
         // one (`__iter__(var self)`) consumes the source, whose slot is
         // empty from then on. A `BorrowIter`'d source (borrowed origin present) is a loan of
-        // storage owned elsewhere; only a `Bind`'d borrowed temporary that
+        // storage owned elsewhere; only a held borrowed temporary that
         // the iterator may refer to is kept alive and dropped by the loop.
         let borrowed = protocol.borrowed_origin.is_some();
         let loop_owns_source = !borrowed
@@ -2118,12 +1816,9 @@ impl Lower<'_> {
                     && binding_plan.mutable,
             });
         } else {
-            self.push(HirInstr::Bind {
+            self.push(HirInstr::HoldIterable {
                 dest: it_var,
                 expr: checked_iter,
-                binding_ty: None,
-                binding: None,
-                invalidations: Vec::new(),
             });
         }
         let iter_var = self.var(&format!("$iterobj{}", self.vars.len()));
@@ -2134,7 +1829,6 @@ impl Lower<'_> {
             protocol: protocol.clone(),
         });
 
-        self.scopes.push(HashMap::new());
         let binding = s
             .binding
             .expect("checked for-loop binding has a stable owner");
@@ -2145,14 +1839,11 @@ impl Lower<'_> {
         );
         let raw_var = self.var(&format!("$yield{}", self.vars.len()));
         let label = self.label();
-        // The yielded slot is not listed: the binding always consumes it.
         let mut cleanup = vec![v, iter_var];
         if loop_owns_source {
             cleanup.push(it_var);
         }
         let body = self.region(|this| {
-            // The loop variable is out of scope in the `else` body.
-            let scope = this.scopes.pop();
             // The typed-raising `__next__` is called in a `try` whose
             // handler leaves the loop through its `else`, as upstream's
             // `emitForStmt` does.
@@ -2182,23 +1873,19 @@ impl Lower<'_> {
                 error_ty: None,
                 reraise_conversion: None,
             });
-            this.scopes.extend(scope);
             this.push(HirInstr::BindIteration {
                 raw: raw_var,
                 dest: v,
                 iter: iter_var,
                 plan: binding_plan,
                 binding,
-            });
-            this.loops.push(EnclosingLoop {
-                target: LoopTarget::Loop(label),
                 cleanup,
             });
+            this.loops.push(LoopTarget::Loop(label));
             this.block(body);
             this.loops.pop();
             Terminator::Continue(label)
         });
-        self.scopes.pop();
         self.push(HirInstr::Loop { label, body });
         // Lowering emits no drops: the synthetic iterator, defined by
         // `GetIter`, dies on every loop exit edge (`break` included),
@@ -2218,11 +1905,11 @@ impl Lower<'_> {
     /// `break` (`exits`) or `continue`: a terminator naming the innermost
     /// enclosing loop; outside every loop, the statement the emitter rejects.
     fn leave(&mut self, id: CheckedStmtId, exits: bool) {
-        let Some(frame) = self.loops.last() else {
+        let Some(&target) = self.loops.last() else {
             self.push_statement(id);
             return;
         };
-        self.seal(match (frame.target, exits) {
+        self.seal(match (target, exits) {
             (LoopTarget::Loop(label), true) => Terminator::Break(label),
             (LoopTarget::Loop(label), false) => Terminator::Continue(label),
             (LoopTarget::ComptimeFor, true) => Terminator::ComptimeBreak,
@@ -2302,8 +1989,8 @@ fn explicit_local_names(
     names
 }
 
-/// The expression roots an opaque statement owns, in source order: the
-/// operands the emitter lowers it against. A nested body's are its own CFG's.
+/// The expressions a straight-line statement evaluates in this frame, in
+/// source order. A nested body's are its own CFG's.
 fn checked_statement_roots(statement: &CheckedStmtOp) -> Vec<CheckedNodeId> {
     match statement {
         CheckedStmtOp::VarDecl { value, .. }
@@ -2318,11 +2005,10 @@ fn checked_statement_roots(statement: &CheckedStmtOp) -> Vec<CheckedNodeId> {
         CheckedStmtOp::Destructure { target, value, .. } => {
             target.expressions().into_iter().chain([*value]).collect()
         }
-        CheckedStmtOp::Return(Some(value)) => vec![*value],
+        CheckedStmtOp::Return(Some(value)) | CheckedStmtOp::Raise { value, .. } => vec![*value],
         CheckedStmtOp::With { items, .. } => items.iter().map(|item| item.context).collect(),
-        // Structured statements and declarations are either decomposed by HIR or
-        // rebuilt as independently checked nested CFGs; their nested expressions
-        // are not roots of this opaque instruction.
+        // HIR takes a structured statement apart, and a declaration's body has a
+        // CFG of its own.
         _ => Vec::new(),
     }
 }
@@ -2349,76 +2035,4 @@ fn named_operands(op: &CheckedOp) -> Vec<CheckedNodeId> {
         CheckedOp::TString { .. } | CheckedOp::Lambda { .. } => Vec::new(),
         _ => op.operands(),
     }
-}
-
-/// Whether the expression `id` is the discarded take
-/// `_ = __get_address_as_owned_value(k)`, which destroys the pointee where
-/// it lies.
-fn is_pointee_destroy(checked: &CheckedTables, id: CheckedNodeId) -> bool {
-    checked.expression(id).is_some_and(|node| {
-        matches!(
-            node.op,
-            CheckedOp::Address {
-                op: mojito_checked::checked::AddressOp::DestroyOwnedValue { .. },
-                ..
-            }
-        )
-    })
-}
-
-/// Whether the expression `id`, under any implicit operation and transfer
-/// over it, is spelled as a place: a name, a field, or a walrus.
-fn is_place(checked: &CheckedTables, id: CheckedNodeId) -> bool {
-    checked.expression(id).is_some_and(|node| match &node.op {
-        CheckedOp::Transfer { value: operand, .. } | CheckedOp::Implicit { operand, .. } => {
-            is_place(checked, *operand)
-        }
-        CheckedOp::Identifier(..) | CheckedOp::Member { .. } | CheckedOp::Named { .. } => true,
-        _ => false,
-    })
-}
-
-/// Whether the expression `id` is a `pop.array` value op (`repeat`,
-/// `get`, `replace`).
-fn is_pop_array_value_op(checked: &CheckedTables, id: CheckedNodeId) -> bool {
-    checked.expression(id).is_some_and(|node| {
-        matches!(
-            node.op,
-            CheckedOp::Mlir {
-                op: mojito_checked::checked::MlirOpKind::ArrayRepeat
-                    | mojito_checked::checked::MlirOpKind::ArrayGet { .. }
-                    | mojito_checked::checked::MlirOpKind::ArrayReplace { .. },
-                ..
-            }
-        )
-    })
-}
-
-/// Whether the expression `id` is a reference result: the referent of the
-/// reference a call returns by its `ref` result convention
-/// ([`ImplicitOp::ReadReference`]), under any implicit operations over it.
-fn is_reference_result(checked: &CheckedTables, id: CheckedNodeId) -> bool {
-    checked.expression(id).is_some_and(|node| match &node.op {
-        CheckedOp::Implicit {
-            op: ImplicitOp::ReadReference { .. },
-            ..
-        } => true,
-        CheckedOp::Implicit { .. } => node
-            .op
-            .operands()
-            .first()
-            .is_some_and(|operand| is_reference_result(checked, *operand)),
-        op => op
-            .callee()
-            .and_then(|callee| callee.contract.as_deref())
-            .is_some_and(|contract| contract.reference_result.is_some()),
-    })
-}
-
-/// Whether the expression `id` is a type or a trait read as a value.
-fn is_metatype_value(ctx: &Context, checked: &CheckedTables, id: CheckedNodeId) -> bool {
-    checked
-        .expression(id)
-        .and_then(|node| node.ty)
-        .is_some_and(|ty| ty.is_metatype(ctx))
 }

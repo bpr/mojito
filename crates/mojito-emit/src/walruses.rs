@@ -283,18 +283,7 @@ impl<'a> Emitter<'a> {
             return self.refuse("expr.unchecked");
         };
         let stored = self.value(ctx, value)?;
-        let Some(slot) = self
-            .cfg
-            .slots
-            .get(&target.id)
-            .copied()
-            .or_else(|| self.owner_slots.get(&target.binding?).copied())
-        else {
-            return self.refuse("expr.name");
-        };
-        if let Some(binding) = target.binding {
-            self.owner_slots.entry(binding).or_insert(slot);
-        }
+        let slot = self.local_slot(target)?;
         let stored = match self.slot_tys.get(&slot).copied() {
             Some(ty) => self.materialize_at(ctx, stored, ty, &at)?,
             None => stored,

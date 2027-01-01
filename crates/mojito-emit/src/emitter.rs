@@ -32,8 +32,8 @@ use pliron::value::{DefiningEntity, Value};
 
 use mojito_ast::ast::{ArgConvention, DeclaredParam, ParamKind};
 use mojito_checked::checked::{
-    CheckedDef, CheckedNodeId, CheckedRaiseRoute, CheckedSignature, CheckedStmtId, CheckedStmtOp,
-    CheckedTables,
+    CheckedDef, CheckedNodeId, CheckedOp, CheckedRaiseRoute, CheckedSignature, CheckedStmt,
+    CheckedStmtId, CheckedStmtOp, CheckedTables,
 };
 use mojito_checked::package::ProgramOverloads;
 use mojito_checked::unit::{CheckedBody, LoweringUnit, MemberOwner};
@@ -60,7 +60,7 @@ use mojito_dialect::place::{LoopLabel, PlaceLoan, TryLabel};
 use mojito_dialect::slots::{BINDING_SLOT_TAG, CALL_RESULT_SLOT};
 use mojito_dialect::type_facts::replace_abstract_self;
 use mojito_dialect::types::isa;
-use mojito_hir::hir::{Cfg, HirExpr, HirInstr};
+use mojito_hir::hir::{Cfg, HirExpr, HirInstr, HirStmt};
 use mojito_symbol::symbol::MODULE_INITIALIZER;
 
 use crate::binders::EnclosingBinders;
@@ -303,6 +303,9 @@ pub struct Emitter<'a> {
     pub returns_value: bool,
     /// The slot each checked binding names, as the walk binds it.
     pub owner_slots: HashMap<OwnerId, VarId>,
+    /// The slots each enclosing loop's current element and iterator are in,
+    /// innermost last, which a `return` keeps live until its value is read.
+    pub loop_cleanups: Vec<Vec<VarId>>,
     /// The type of each value typed as it is built, a literal's, a copy's, or
     /// a reference's; any other value is typed only once its body is built.
     pub value_tys: HashMap<Value, TypeHandle>,
@@ -1170,12 +1173,8 @@ impl Frame {
                 returns_value: !yields_nothing(ctx, result),
                 thunks,
                 thunk_result,
-                owner_slots: captures
-                    .owners
-                    .iter()
-                    .copied()
-                    .chain(cfg.aliases.iter().map(|(binding, slot)| (*binding, *slot)))
-                    .collect(),
+                owner_slots: captures.owners.iter().copied().collect(),
+                loop_cleanups: Vec::new(),
                 value_tys: HashMap::new(),
                 value_places: HashMap::new(),
                 value_spans: HashMap::new(),
@@ -1659,31 +1658,33 @@ fn member_functions<P: DeclaredParam>(
 /// The slot of each `ref` declaration of `cfg`, a `ref` binding wherever the
 /// walk reaches it.
 fn ref_binding_slots(cfg: &Cfg) -> HashSet<VarId> {
-    cfg.g
-        .node_weights()
-        .flat_map(|block| &block.instrs)
-        .filter_map(|instruction| match instruction {
-            HirInstr::Stmt(statement)
-                if cfg
-                    .checked
-                    .statement(statement.node)
-                    .is_some_and(|node| matches!(node.op, CheckedStmtOp::RefDecl { .. })) =>
-            {
-                statement.declared.first().copied()
-            }
-            _ => None,
-        })
+    straight_line(cfg)
+        .filter(|(node, _)| matches!(node.op, CheckedStmtOp::RefDecl { .. }))
+        .filter_map(|(_, statement)| statement.slots.first().copied())
         .collect()
 }
 
 /// Type each slot a declaration without a value declares, before the walk
 /// reaches the declaration.
 fn declared_types(cfg: &Cfg, slot_tys: &mut HashMap<VarId, TypeHandle>) {
-    for block in cfg.g.node_weights() {
-        for instruction in &block.instrs {
-            if let HirInstr::Declare { dest, ty, .. } = instruction {
-                slot_tys.insert(*dest, ty.0);
-            }
-        }
-    }
+    slot_tys.extend(straight_line(cfg).filter_map(|(node, statement)| {
+        let CheckedStmtOp::VarDecl { value, .. } = &node.op else {
+            return None;
+        };
+        cfg.checked
+            .expression(*value)
+            .filter(|value| matches!(value.op, CheckedOp::Uninitialized))?;
+        Some((*statement.slots.first()?, node.binding_ty?.0))
+    }));
+}
+
+/// The straight-line statements of `cfg`, each beside its checked node.
+fn straight_line(cfg: &Cfg) -> impl Iterator<Item = (&CheckedStmt, &HirStmt)> {
+    cfg.g
+        .node_weights()
+        .flat_map(|block| &block.instrs)
+        .filter_map(|instruction| match instruction {
+            HirInstr::Stmt(statement) => Some((cfg.checked.statement(statement.node)?, statement)),
+            _ => None,
+        })
 }

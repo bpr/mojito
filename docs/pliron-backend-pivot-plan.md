@@ -1376,13 +1376,14 @@ package's checked syntax.
 | W9.1d | R3866 (landed 2026-12-31) | The closures of every body are typed after the last body's check. Landed as a lift of one body at a time, over the sealed tables. What was found is below. | `CheckedProgram::new` rewrites nothing. | W9.1 |
 | W9.1e | R3867 (landed 2026-12-31) | Every body is sealed after the last body's check. Landed with every declaration sealed before the first body, and each body sealed and lifted where its check ends. What was found is below. | A body's nodes can be read before the next body is checked. | W9.1b, W9.1d |
 | W9.1f | R3868 (landed 2026-12-31) | The check hands no body to the emitter. Landed with the emitter opened once every declaration is sealed, and given each body where its check ends. What was found is below. | Compiling a source program emits each body before the next is checked. | W9.1c, W9.1e |
-| W9.2 | R3597 | A straight-line statement goes through a region tree before it is emitted. | `mojito-hir` lowers none of them. | W9.1f |
+| W9.2 | R3597 (landed 2026-12-31) | A straight-line statement goes through a region tree before it is emitted. Landed for every straight-line kind, fourteen of them, built from the checked node. The region tree only lists each with the slots it declares or writes. What was found is below. | `mojito-hir` lowers none of them. | W9.1f |
 | W9.3 | R3598 | A loop or an `if` is emitted from a region tree. | `mojito-hir` lowers no loop and no `if`. | W9.2, R1227 |
 | W9.4 | R3599 | A `try` or a `with` is emitted from a region tree. | `mojito-hir` lowers neither. | W9.3 |
 | W9.5 | R3600 | A `match` is emitted from a planned list of commands. | `mojito-hir` lowers no `match`. | W9.3, R2042 (a pattern's value is one node) |
 | W9.6 | R3601 | Compile-time control flow is emitted from a region tree. | `mojito-hir` lowers no compile-time statement. | W9.4, W9.5 |
 | W9.7 | R3602 | Nested functions and thunks are built from a region tree. | `mojito-emit` calls nothing in `mojito-hir`. | W9.6 |
-| W9.7b | R3869 | A body is emitted after its last statement is checked. | A statement's ops exist before the next statement is checked. | W9.7 |
+| W9.7a | R3874 | A body's slots are declared before its first op. | A slot is numbered, typed, and declared at its statement. | W9.7 |
+| W9.7b | R3869 | A body is emitted after its last statement is checked. | A statement's ops exist before the next statement is checked. | W9.7, W9.7a |
 | W9.8 | R3603 | The region tree has no reader left. | The crate is gone from the workspace. | W9.7 |
 | W9.9 | R3604 | A checked node takes facts after its check has ended. | The list is in the pivot plan, and the facts of literals, names, and constants are never late. | W9.1e |
 | W9.10 | R3605 | A conversion is recorded on the value it converts. | None of them is written late. | W9.9 |
@@ -3663,6 +3664,20 @@ package's checked syntax.
   - Building the library peaks at 328 MB, where it peaked at 279 MB, since the
     ops and the check's tables now live together. Its time did not move (5.9 s,
     from 5.8 s).
+- What R3597 (W9.2) found, on 2026-12-31:
+  - A slot's number and its shadow tag count the slots of the loops and the
+    `match`es between the statements. So the region tree still numbers every
+    slot, and W9.7a declares each at its statement instead.
+  - The check never recorded which binding a walrus target names, and the region
+    tree found it by spelling. The check now records it. Every other local name
+    had its binding, so the region tree's name scopes are gone.
+  - An expression's tree and place, and what a discard does with its value, are
+    read from the tables alone.
+  - `declared_result` is a call's fact, read by the checker alone (W9.12), and
+    `statement_warnings` never reaches the emitter.
+  - A `|` pattern runs one declaration twice, with a slot each time, so a
+    statement carries its own slots.
+  - The 7,669 programs emitted the same module text or reported the same error.
 - Not yet known of W6 to W10, and the entry that asks:
   - how many of the 184 `record_at` calls write to a node whose check has
     ended (W9.9).

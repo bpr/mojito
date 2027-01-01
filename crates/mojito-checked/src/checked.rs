@@ -3053,6 +3053,25 @@ impl CheckedStmt {
     }
 }
 
+/// What a discard `_ = value` does with its value
+/// ([`CheckedTables::discard`]).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Discard {
+    /// A type or a trait read as a value has no run-time form.
+    Nothing,
+    /// A place, transferred or not (`_ = x.f^`): it is used where it lies, and
+    /// nothing is taken out of it, as upstream's `DiscardDLValue` stores
+    /// nothing.
+    Place,
+    /// A value no slot holds: a pointee destroyed where it lies
+    /// (`_ = __get_address_as_owned_value(k)`), a `pop.array` op, which the pin
+    /// erases with its result, or the reference a call returns, which upstream
+    /// binds no variable for.
+    Evaluated,
+    /// Any other value, bound to a fresh slot of its own.
+    Bound,
+}
+
 /// Stable identity of a statement within one checked program.
 #[derive(
     Debug,
@@ -5364,6 +5383,32 @@ impl CheckedTables {
             .is_some_and(|ty| ty.isa::<NeverType>(ctx))
     }
 
+    /// What the discard `_ = value` of expression `value` does with it.
+    pub fn discard(&self, ctx: &Context, value: CheckedNodeId) -> Discard {
+        let Some(node) = self.expression(value) else {
+            return Discard::Bound;
+        };
+        if node.ty.is_some_and(|ty| ty.is_metatype(ctx)) {
+            return Discard::Nothing;
+        }
+        match &node.op {
+            CheckedOp::Address {
+                op: AddressOp::DestroyOwnedValue { .. },
+                ..
+            }
+            | CheckedOp::Mlir {
+                op:
+                    MlirOpKind::ArrayRepeat
+                    | MlirOpKind::ArrayGet { .. }
+                    | MlirOpKind::ArrayReplace { .. },
+                ..
+            } => Discard::Evaluated,
+            _ if self.is_reference_result(node) => Discard::Evaluated,
+            _ if self.is_place(node) => Discard::Place,
+            _ => Discard::Bound,
+        }
+    }
+
     /// The tables of one lowering unit: the statement `root` and every node
     /// under it, held as a struct member's unit holds its struct when
     /// `shell` says so, then the statements of a wrapper's `body`.
@@ -5504,6 +5549,38 @@ impl CheckedTables {
                     walk(body, visit);
                 }
             }
+        }
+    }
+
+    /// Whether `node` is a reference result: the referent of the reference a
+    /// call returns by its `ref` result convention
+    /// ([`ImplicitOp::ReadReference`]), under any implicit operations over it.
+    fn is_reference_result(&self, node: &CheckedExpr) -> bool {
+        match &node.op {
+            CheckedOp::Implicit {
+                op: ImplicitOp::ReadReference { .. },
+                ..
+            } => true,
+            CheckedOp::Implicit { operand, .. } => self
+                .expression(*operand)
+                .is_some_and(|operand| self.is_reference_result(operand)),
+            op => op
+                .callee()
+                .and_then(|callee| callee.contract.as_deref())
+                .is_some_and(|contract| contract.reference_result.is_some()),
+        }
+    }
+
+    /// Whether `node`, under any implicit operation and transfer over it, is
+    /// spelled as a place: a name, a field, or a walrus.
+    fn is_place(&self, node: &CheckedExpr) -> bool {
+        match &node.op {
+            CheckedOp::Transfer { value: operand, .. } | CheckedOp::Implicit { operand, .. } => {
+                self.expression(*operand)
+                    .is_some_and(|operand| self.is_place(operand))
+            }
+            CheckedOp::Identifier(..) | CheckedOp::Member { .. } | CheckedOp::Named { .. } => true,
+            _ => false,
         }
     }
 
