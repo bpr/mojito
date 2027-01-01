@@ -1,8 +1,8 @@
 //! Statements and the regions HIR lowers, the counterpart of upstream's
 //! `ParserStmts.cpp`: each statement built from its checked node
 //! ([`Emitter::statement`]), a loop or a conditional by
-//! [`crate::control_flow`], and a `try`, a `match`, or a compile-time
-//! statement from the region tree HIR holds of it: each instruction its op,
+//! [`crate::control_flow`], a `try` by [`crate::try_stmt`], and a `match` or a
+//! compile-time statement from the region tree HIR holds of it: each instruction its op,
 //! each region its block, and each terminator its op. A `ref` declaration over a
 //! place stores the place's reference in its slot and establishes its loan, and
 //! a store into a place writes it after its steps, and answers what it wrote
@@ -10,13 +10,10 @@
 //!
 //! A statement's ops take the location of the expression it evaluates, else its
 //! own, and a `return`'s and a `raise`'s the location of the construct it
-//! leaves. A region op's regions are built in source order (a `try`'s body,
-//! handlers, `else`, and `finally`), which numbers their values, and placed by
-//! the op's region order; what the argument fill makes in them is numbered in
-//! the finished body's order instead, so a `try`'s re-raising handler, built
-//! after its `finally`, comes ahead of the `else` and the `finally`
-//! ([`Emitter::begin_fill`]). A frame's exits inside a `try` part stay as they
-//! are. The argument anchors a statement's calls make are kept alive at its
+//! leaves. A region op's regions are built in source order, which numbers their
+//! values, and placed by the op's region order; what the argument fill makes in
+//! them is numbered in the finished body's order instead
+//! ([`Emitter::begin_fill`]). The argument anchors a statement's calls make are kept alive at its
 //! end, before its store, after its condition, and after a terminator's
 //! operand.
 
@@ -24,7 +21,6 @@ use mojito_checked::ast_type::{AstType, TableParam};
 use mojito_dialect::kgen::types::{DeferredType, ParamListType, StringType};
 use mojito_dialect::lit::origin::place_parts;
 use pliron::context::{Context, Ptr};
-use pliron::linked_list::ContainsLinkedList;
 use pliron::op::Op;
 use pliron::operation::Operation;
 use pliron::r#type::TypeHandle;
@@ -32,9 +28,8 @@ use pliron::value::Value;
 
 use mojito_ast::ast::InfixOp;
 use mojito_checked::checked::{
-    AddressOp, CheckedExpr, CheckedNodeId, CheckedOp, CheckedRaiseRoute, CheckedStmt,
-    CheckedStmtId, CheckedStmtOp, ComptimeIteration, ConversionMaterialization, Discard,
-    ImplicitOp, InteriorInvalidation, MaterializedTemporary,
+    AddressOp, CheckedExpr, CheckedNodeId, CheckedOp, CheckedStmt, CheckedStmtId, CheckedStmtOp,
+    ComptimeIteration, Discard, ImplicitOp, InteriorInvalidation, MaterializedTemporary,
 };
 use mojito_checked::closure_uses::LoopIndex;
 use mojito_common::owner::OwnerId;
@@ -42,8 +37,7 @@ use mojito_common::slot::VarId;
 use mojito_common::token::{DUMMY_SPAN, SourceSpan};
 use mojito_dialect::hlcf::ops::{
     ComptimeForBreakOp, ComptimeForContinueOp, ComptimeForOp, ComptimeForSequence, ComptimeIfOp,
-    ComptimeYieldOp, MatchCompleteOp, MatchNextOp, ReturnOp, UnreachableOp, YieldOp,
-    label as hlcf_label, new_op,
+    ComptimeYieldOp, MatchCompleteOp, MatchNextOp, ReturnOp, UnreachableOp, YieldOp, new_op,
 };
 use mojito_dialect::instantiation::default_literal;
 use mojito_dialect::kgen::comptime::ParamAssertOp;
@@ -53,10 +47,7 @@ use mojito_dialect::kgen::param::{ParamDeclAttr, ParamKey};
 use mojito_dialect::kgen::pog::OptionalType;
 use mojito_dialect::library_names::MLIR_VALUE_FIELD;
 use mojito_dialect::lifecycle_rules::use_constructor_member;
-use mojito_dialect::lit::ops::{
-    ELSE_REGION, ErrorReturnOp, FINALLY_REGION, FIRST_HANDLER_REGION, TRY_REGION, TryOp,
-    TryRaiseOp, TryYieldOp, try_label_name,
-};
+use mojito_dialect::lit::ops::{ErrorReturnOp, TryRaiseOp};
 use mojito_dialect::lit::ownership::OwnershipUseOp;
 use mojito_dialect::lit::types::{OriginMutSlot, RefType};
 use mojito_dialect::lit::var::{Access, LoadConsumeOp, RefStoreOp};
@@ -65,17 +56,16 @@ use mojito_dialect::mojito::loan::{InteriorsInvalidateOp, InvalidateAttr};
 use mojito_dialect::mojito::slot::{
     PayloadUseMode, VarDeclareOp, VarStoreAttr, VarUseAttr, referent,
 };
-use mojito_dialect::mojito::{PayloadErrorSlot, TryErrorSlotsAttr};
-use mojito_dialect::place::{Place, PlaceLoan, TryLabel, UseMode, place_handle_ty};
+use mojito_dialect::place::{Place, PlaceLoan, UseMode, place_handle_ty};
 use mojito_dialect::pop::memory::pointer_struct;
 use mojito_dialect::type_facts::owns_droppable_storage;
 use mojito_dialect::types::isa;
 use mojito_dialect::value::Const;
 use mojito_dialect::variadic_list::element_lit_ref_type;
-use mojito_hir::hir::{DISCARD_SLOT, HirExcept, HirExpr, HirInstr, HirRegion, HirStmt, Terminator};
+use mojito_hir::hir::{DISCARD_SLOT, HirExpr, HirInstr, HirRegion, HirStmt, Terminator};
 
 use crate::control_flow::{Arm, LoopTarget, MatchPart};
-use crate::emitter::{EmitError, Emitter, TryTarget};
+use crate::emitter::{EmitError, Emitter};
 use crate::exprs::Uses;
 use crate::origin_loans::{interior_path, reference_binding_loans};
 use crate::stores::element_store;
@@ -448,76 +438,6 @@ impl Emitter<'_> {
         Ok(op.deref(ctx).get_result(0))
     }
 
-    /// The error slot of handler `index` of `try` `label`, declared here:
-    /// `binding`, the `except`'s own, else a fresh `$try_error<N>`.
-    pub fn try_error_slot(
-        &mut self,
-        ctx: &mut Context,
-        label: TryLabel,
-        binding: Option<VarId>,
-        index: usize,
-    ) -> Result<VarId, EmitError> {
-        let slot = match binding {
-            Some(slot) => slot,
-            None if index == 0 => self.intern_slot(ctx, &format!("$try_error{}", label.0))?,
-            None => self.intern_slot(ctx, &format!("$try_error{}_{index}", label.0))?,
-        };
-        let op = VarDeclareOp::new(ctx, self.slot(slot)?).get_operation();
-        self.define(ctx, op, &[]);
-        Ok(slot)
-    }
-
-    /// The body of `try` op `op`, whose raises enter `target`, built by
-    /// `body`; each error slot it left untyped is then typed.
-    pub fn guarded_part(
-        &mut self,
-        ctx: &mut Context,
-        op: Ptr<Operation>,
-        target: TryTarget,
-        body: impl FnOnce(&mut Self, &mut Context) -> Result<(), EmitError>,
-    ) -> Result<(), EmitError> {
-        let slots = target.slots.clone();
-        let enclosing = self.raise_target.replace(target);
-        let built = self.try_part(ctx, (op, TRY_REGION), body);
-        self.raise_target = enclosing;
-        built?;
-        for slot in slots {
-            let ty = self.slot_ty(ctx, slot);
-            self.slot_tys.insert(slot, ty);
-        }
-        Ok(())
-    }
-
-    /// A part of a `try`, into region `region`, built by `part`: what its
-    /// statements record of the slots reached through references, and of
-    /// the loans the slots' values hold, goes out of scope with it.
-    pub fn try_part(
-        &mut self,
-        ctx: &mut Context,
-        region: (Ptr<Operation>, usize),
-        part: impl FnOnce(&mut Self, &mut Context) -> Result<(), EmitError>,
-    ) -> Result<(), EmitError> {
-        let runtime_aliases = self.runtime_aliases.clone();
-        let aliases = self.aliases.clone();
-        let aggregate_loans = self.aggregate_loans.clone();
-        let anchors_allowed = std::mem::replace(&mut self.anchors_allowed, false);
-        let built = self.in_region(ctx, region, part);
-        self.anchors_allowed = anchors_allowed;
-        self.runtime_aliases = runtime_aliases;
-        self.aliases = aliases;
-        self.aggregate_loans = aggregate_loans;
-        built
-    }
-
-    /// Region `region` as a block holding the terminator `T` alone, as a
-    /// `lit.try` without an `else` or a `finally` has it.
-    pub fn terminated_region<T: Op>(&mut self, ctx: &mut Context, region: (Ptr<Operation>, usize)) {
-        self.in_region(ctx, region, |this, ctx| {
-            let terminator = terminator_op::<T>(ctx);
-            this.terminate(ctx, terminator);
-        });
-    }
-
     /// A compile-time test's value, as its op's `i1` attribute takes it
     /// ([`crate::binders::EnclosingBinders::comptime_test_value`]).
     pub fn comptime_test(
@@ -563,6 +483,9 @@ impl Emitter<'_> {
             | CheckedStmtOp::Break
             | CheckedStmtOp::Continue => self.located(ctx, Some(node.location()), |this, ctx| {
                 this.control_flow(ctx, node, held)
+            }),
+            CheckedStmtOp::Try { .. } => self.located(ctx, Some(node.location()), |this, ctx| {
+                this.try_statement(ctx, node, &held.slots)
             }),
             _ => self.straight_line(ctx, node, &held.slots),
         }
@@ -849,7 +772,7 @@ impl Emitter<'_> {
         }
     }
 
-    /// The ops of a `try` or a compile-time `instruction`.
+    /// The ops of a compile-time `instruction`.
     fn dispatch(&mut self, ctx: &mut Context, instruction: &HirInstr) -> Result<(), EmitError> {
         match instruction {
             HirInstr::ComptimeIf {
@@ -886,24 +809,6 @@ impl Emitter<'_> {
             HirInstr::ComptimeFor {
                 iteration: None, ..
             } => self.refuse("hir.comptime_for_unsequenced"),
-            HirInstr::Try {
-                body,
-                handlers,
-                orelse,
-                finalbody,
-                routes,
-                error_ty,
-                reraise_conversion,
-            } => self.try_region(
-                ctx,
-                (body, handlers),
-                (orelse.as_ref(), finalbody.as_ref()),
-                (
-                    routes,
-                    error_ty.map(TypeHandle::from),
-                    reraise_conversion.as_deref(),
-                ),
-            ),
             HirInstr::Stmt(_)
             | HirInstr::Alias { .. }
             | HirInstr::If { .. }
@@ -915,7 +820,6 @@ impl Emitter<'_> {
     /// ended it.
     fn terminator(&self, ctx: &mut Context, terminator: Terminator) {
         match terminator {
-            Terminator::TryYield => self.end_block::<TryYieldOp>(ctx),
             Terminator::Yield => self.end_block::<YieldOp>(ctx),
             Terminator::ComptimeYield => self.end_block::<ComptimeYieldOp>(ctx),
             Terminator::ComptimeBreak => self.end_block::<ComptimeForBreakOp>(ctx),
@@ -1587,120 +1491,6 @@ impl Emitter<'_> {
         }
         Ok(false)
     }
-
-    /// A `try`: each handler's error slot, the `except`'s or a fresh
-    /// `$try_error<N>`, declared before it and typed as the check typed the
-    /// clause; its body, which a raise enters by the handler its type routes
-    /// to; then each handler, its `else` or a block passing on, and its
-    /// `finally` or an `unreachable` block, as `lit.try` keeps it; and, for a
-    /// `try` without an `except`, the handler re-raising its body's error when
-    /// it has a `finally` its body raises past, else an `unreachable` one. A
-    /// frame's exits inside any of its parts stay as they are.
-    fn try_region(
-        &mut self,
-        ctx: &mut Context,
-        (body, handlers): (&HirRegion, &[HirExcept]),
-        (orelse, finalbody): (Option<&HirRegion>, Option<&HirRegion>),
-        (routes, error_ty, conversion): (
-            &[CheckedRaiseRoute],
-            Option<TypeHandle>,
-            Option<&ConversionMaterialization>,
-        ),
-    ) -> Result<(), EmitError> {
-        let label = TryLabel(self.next_try);
-        self.next_try += 1;
-        let mut slots = Vec::new();
-        for index in 0..handlers.len().max(1) {
-            let binding = handlers.get(index).and_then(|except| except.slot);
-            slots.push(self.try_error_slot(ctx, label, binding, index)?);
-        }
-        for (slot, except) in slots.iter().zip(handlers) {
-            if let Some(ty) = &except.error_ty {
-                self.slot_tys.insert(*slot, ty.0);
-            }
-            if let Some(binding) = except.binding.filter(|_| except.slot.is_some()) {
-                self.owner_slots.insert(binding, *slot);
-            }
-        }
-        if let Some(ty) = error_ty {
-            self.slot_tys.insert(slots[0], ty);
-        }
-        let op = try_op(ctx, label, &slots).get_operation();
-        let target = TryTarget {
-            label,
-            slots: slots.clone(),
-            routes: routes.to_vec(),
-        };
-        self.guarded_part(ctx, op, target, |this, ctx| this.region(ctx, body))?;
-        for (index, except) in handlers.iter().enumerate() {
-            self.try_part(ctx, (op, FIRST_HANDLER_REGION + index), |this, ctx| {
-                this.region(ctx, &except.body)
-            })?;
-        }
-        match orelse {
-            Some(orelse) => {
-                self.try_part(ctx, (op, ELSE_REGION), |this, ctx| this.region(ctx, orelse))?;
-            }
-            None => self.terminated_region::<TryYieldOp>(ctx, (op, ELSE_REGION)),
-        }
-        match finalbody {
-            Some(finalbody) => {
-                self.try_part(ctx, (op, FINALLY_REGION), |this, ctx| {
-                    this.region(ctx, finalbody)
-                })?;
-            }
-            None => self.terminated_region::<UnreachableOp>(ctx, (op, FINALLY_REGION)),
-        }
-        if handlers.is_empty() {
-            let reraises = finalbody.is_some() && raises_to(ctx, op, label);
-            self.in_region(ctx, (op, FIRST_HANDLER_REGION), |this, ctx| {
-                if reraises {
-                    return this.reraising_handler(ctx, slots[0], conversion);
-                }
-                this.end_block::<UnreachableOp>(ctx);
-                Ok(())
-            })?;
-        }
-        self.define(ctx, op, &[]);
-        Ok(())
-    }
-
-    /// The handler a raising `try`/`finally` without an `except` gets: the
-    /// caught error moved out of the `try`'s slot `error`, or converted by the
-    /// check's `conversion` of it to the error type the context propagates
-    /// ([`Emitter::converted_error`]), numbered after the rest of the `try`
-    /// and located at the value first stored into the slot, then raised to the
-    /// nearest error slot outside the `try`.
-    fn reraising_handler(
-        &mut self,
-        ctx: &mut Context,
-        error: VarId,
-        conversion: Option<&ConversionMaterialization>,
-    ) -> Result<(), EmitError> {
-        let ty = self.slot_ty(ctx, error);
-        let span = self.first_stores.get(&error).map(|(span, _)| span.clone());
-        let value = match conversion {
-            Some(conversion) => {
-                let site = span.unwrap_or_else(|| SourceSpan::new(None, DUMMY_SPAN));
-                self.converted_error(ctx, (error, ty), conversion, &site)?
-            }
-            None => self.move_out_of(
-                ctx,
-                (error, ty),
-                span.as_ref().map(|span| (span, Some(error))),
-            )?,
-        };
-        let exit = self.raise_exit(ctx, value, Some(ty))?;
-        self.terminate(ctx, exit);
-        Ok(())
-    }
-}
-
-/// The `lit.try` `label` with one handler for each of its error `slots`, its
-/// regions empty.
-pub fn try_op(ctx: &mut Context, label: TryLabel, slots: &[VarId]) -> TryOp {
-    let slots = slots.iter().map(|slot| PayloadErrorSlot::Var(*slot));
-    TryOp::new(ctx, label, Vec::new(), TryErrorSlotsAttr(slots.collect()))
 }
 
 /// A terminator of `T` with no operands.
@@ -1715,34 +1505,4 @@ fn assertion_message(ctx: &Context, message: TableParam) -> Constant {
         Some(text) => Constant::of(ctx, &Const::Str(text.to_string()), ty),
         _ => Constant::of(ctx, &Const::Param(message.key()), ty),
     }
-}
-
-/// Whether the body of `try` op `op`, labeled `label`, raises to one of
-/// its handlers: a `lit.try.raise` naming it, at any depth.
-fn raises_to(ctx: &Context, op: Ptr<Operation>, label: TryLabel) -> bool {
-    let region = op.deref(ctx).get_region(TRY_REGION);
-    let mut raises = false;
-    region.deref(ctx).iter(ctx).for_each(|block| {
-        block.deref(ctx).iter(ctx).for_each(|nested| {
-            raises |= raises_within(ctx, nested, label);
-        });
-    });
-    raises
-}
-
-/// Whether `op` is a `lit.try.raise` to `label` or holds one.
-fn raises_within(ctx: &Context, op: Ptr<Operation>, label: TryLabel) -> bool {
-    if Operation::is_op::<TryRaiseOp>(op, ctx) && hlcf_label(ctx, op) == Some(try_label_name(label))
-    {
-        return true;
-    }
-    let operation = op.deref(ctx);
-    operation.regions().any(|region| {
-        region.deref(ctx).iter(ctx).any(|block| {
-            block
-                .deref(ctx)
-                .iter(ctx)
-                .any(|nested| raises_within(ctx, nested, label))
-        })
-    })
 }

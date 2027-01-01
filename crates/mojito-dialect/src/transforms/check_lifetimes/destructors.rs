@@ -14,7 +14,6 @@
 //! after an op goes after the op itself, one placed before it before its first
 //! step.
 
-use std::cmp::Reverse;
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use std::ops::Range;
 
@@ -30,8 +29,8 @@ use super::facts::{Body, VarId};
 use super::region_walk::{BackwardRecorder, BackwardScan, BlockLiveness, region_op, walk_backward};
 use super::register_loans::DropFacts;
 use super::register_loans::accesses::{Handle, OpAccesses, Used};
+use super::scan_order::ScanOrder;
 use super::values::DropValues;
-use crate::export::ordered_ops;
 use crate::hlcf::ops::{ReturnOp, UnreachableOp};
 use crate::kgen::types::NeverType;
 use crate::lit::ops::ErrorReturnOp;
@@ -39,7 +38,6 @@ use crate::loan_lattice::LoanGenerationState;
 use crate::mojito::{ATTR_KEY_MOJITO_BODY, BodyAttr};
 use crate::place::OwnedStep;
 use crate::register_loan_lattice::{DropLoanGeneration, RegisterUses};
-use crate::rewriter::region_blocks;
 use crate::types::isa;
 use crate::value::ErrorSlot;
 use crate::value_set::{DenseSet, ValueSet};
@@ -94,9 +92,8 @@ pub(super) fn faults(
         .collect();
     faults.retain(|fault| holed.contains(&fault.root));
     if !faults.is_empty() {
-        let positions: HashMap<Ptr<Operation>, usize> =
-            ordered_ops(ctx, function).into_iter().zip(1..).collect();
-        faults.sort_by_key(|fault| fault.order(ctx, &positions));
+        let order = ScanOrder::of(ctx, function);
+        faults.sort_by_key(|fault| fault.rank(&order));
     }
     Ok(faults)
 }
@@ -123,31 +120,12 @@ pub(super) struct Fault {
 }
 
 impl Fault {
-    /// The sort key of the order the backward walk meets faults in: the op
-    /// later in `positions` first, its deaths before what it moves out, and an
-    /// op's regions, entered once each is walked, in their order.
-    fn order(
-        &self,
-        ctx: &Context,
-        positions: &HashMap<Ptr<Operation>, usize>,
-    ) -> (Reverse<usize>, usize) {
-        let position = |op: Option<Ptr<Operation>>| {
-            Reverse(op.and_then(|op| positions.get(&op)).copied().unwrap_or(0))
-        };
+    /// The sort key of the scan's order `order`: an op's deaths come before what
+    /// it moves out.
+    fn rank(&self, order: &ScanOrder) -> (usize, bool) {
         match self.site {
-            Site::Op(op) => {
-                let moved = matches!(self.kind, FaultKind::LaterUse(_));
-                (position(Some(op)), usize::from(moved))
-            }
-            Site::Entry(block) => {
-                let holder = block.deref(ctx).get_parent_op(ctx);
-                let region = holder.and_then(|op| {
-                    region_blocks(ctx, op)
-                        .iter()
-                        .position(|region| *region == block)
-                });
-                (position(holder), region.unwrap_or(0))
-            }
+            Site::Op(op) => (order.op(op), matches!(self.kind, FaultKind::LaterUse(_))),
+            Site::Entry(block) => (order.block_entry(block), false),
         }
     }
 }

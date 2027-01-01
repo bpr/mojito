@@ -2,7 +2,7 @@
 //!
 //! The emitter builds a statement from its checked node, as upstream's
 //! `StmtParser` does: a straight-line one, an `if`, a `while`, a `for`, a
-//! `guard`, and a `break` or `continue`. A [`Cfg`] holds the slot of every
+//! `guard`, a `break` or `continue`, and a `try`. A [`Cfg`] holds the slot of every
 //! declaration of the body, numbered in one walk of its statements
 //! ([`HirStmt::slots`], [`HirComprehension`]), and the **region tree** of each
 //! statement the emitter does not build from its node yet
@@ -11,7 +11,7 @@
 //! A region tree holds basic blocks, as upstream's parser and `LowerSemanticCF`
 //! build `hlcf` ops: a `comptime if` is an [`HirInstr::ComptimeIf`]
 //! (`hlcf.comptime.if`), a `comptime for` an [`HirInstr::ComptimeFor`]
-//! (`hlcf.comptime.for`), a `try` an [`HirInstr::Try`] (`lit.try`), and a
+//! (`hlcf.comptime.for`), and a
 //! `match` an [`HirInstr::Match`] (`hlcf.match`) whose tests are
 //! [`HirInstr::If`]s, each holding its own regions. Every region is one block,
 //! no terminator jumps between blocks, and a nested statement is its checked
@@ -180,13 +180,14 @@ pub struct HirStmt {
     /// The slots the statement declares or writes, under HIR's runtime names
     /// for them: a declaration's or an assignment's one, a `_` discard's fresh
     /// one when it binds its value, those of the leaves a destructuring's
-    /// target declares, in source order, or a `for` loop's ([`LoopSlots`]).
+    /// target declares, in source order, a `for` loop's ([`LoopSlots`]), or
+    /// those of a `try`'s named handlers, in source order.
     pub slots: Vec<VarId>,
     /// The commands of each condition of an `if`, a `while`, or a `guard`, in
     /// order: for a `case` condition, a block that runs inside its case region,
     /// past the value's anchor and ahead of the branch's body.
     pub conditions: Vec<Option<HirRegion>>,
-    /// The instructions of a `try`, a `match`, or a compile-time statement, run
+    /// The instructions of a `match` or a compile-time statement, run
     /// in the block the statement stands in, which the block's terminator ends
     /// when it has one.
     pub lowered: Option<HirRegion>,
@@ -205,24 +206,6 @@ pub enum HirInstr {
     /// `slot`, which holds its value: another case's read of the same path, or
     /// a cluster's discriminant.
     Alias { binding: OwnerId, slot: VarId },
-    /// `lit.try`: `body`, then the `except` handler a raise names when it
-    /// raises, `orelse` when it completes, and `finalbody` on every exit.
-    /// Every part that completes ends in [`Terminator::TryYield`]; a
-    /// `break`/`continue` in a part names the enclosing loop it leaves.
-    /// `routes` names the handler each raised type enters when there are
-    /// several. A `try` without handlers that the check made re-raise its
-    /// body's errors has `error_ty`, the type they unify to, and
-    /// `reraise_conversion`, that error's conversion to the type its
-    /// enclosing handler takes; otherwise the first raise types its slot.
-    Try {
-        body: HirRegion,
-        handlers: Vec<HirExcept>,
-        orelse: Option<HirRegion>,
-        finalbody: Option<HirRegion>,
-        routes: Vec<mojito_checked::checked::CheckedRaiseRoute>,
-        error_ty: Option<AstType>,
-        reraise_conversion: Option<Box<mojito_checked::checked::ConversionMaterialization>>,
-    },
     /// `hlcf.if`, a `match` case's or cluster's test: `then` when the checked
     /// condition `cond` holds, else each of `elifs` in order, else `orelse`.
     /// Every arm that completes ends in [`Terminator::Yield`].
@@ -295,17 +278,6 @@ pub struct HirElif {
     pub then: HirRegion,
 }
 
-/// An [`HirInstr::Try`]'s `except` part: its handler's checked `binding`
-/// and `slot` when it names the error, the type of its error slot, and its
-/// region, whose scope the handler's name is declared in.
-#[derive(Debug, Clone)]
-pub struct HirExcept {
-    pub binding: Option<OwnerId>,
-    pub slot: Option<VarId>,
-    pub error_ty: Option<AstType>,
-    pub body: HirRegion,
-}
-
 /// The slots of a comprehension, whose clauses the emitter builds from its
 /// checked node: the collection's, and those of each `for` clause's loop, in
 /// clause order.
@@ -319,9 +291,6 @@ pub struct HirComprehension {
 /// ended it.
 #[derive(Debug, Clone, Copy)]
 pub enum Terminator {
-    /// `lit.try.yield`: an [`HirInstr::Try`] part completed, and the `try`
-    /// continues to its `else`/`finally`.
-    TryYield,
     /// `hlcf.yield`: an [`HirInstr::If`] arm completed.
     Yield,
     /// `hlcf.comptime.yield`: an [`HirInstr::ComptimeIf`] arm completed.
@@ -554,9 +523,9 @@ fn collect_function_implicit_names(
                 .chain(orelse.as_deref())
                 .chain(finalbody.as_deref())
                 .collect(),
-            CheckedStmtOp::ComptimeFor { body, .. }
-            | CheckedStmtOp::With { body, .. }
-            | CheckedStmtOp::Scope(body) => vec![body.as_slice()],
+            CheckedStmtOp::ComptimeFor { body, .. } | CheckedStmtOp::Scope(body) => {
+                vec![body.as_slice()]
+            }
             CheckedStmtOp::Match { .. }
             | CheckedStmtOp::ComptimeMatch { .. }
             | CheckedStmtOp::Guard { .. } => statement.op.bodies(),
@@ -883,6 +852,23 @@ impl Lower<'_> {
                 held.conditions.push(self.condition_commands(cond));
                 self.suite(orelse);
             }
+            CheckedStmtOp::Try {
+                body,
+                handlers,
+                orelse,
+                finalbody,
+                ..
+            } => {
+                self.suite(body);
+                for handler in handlers {
+                    if let Some(name) = &handler.name {
+                        (held.slots).push(self.declare_handler(handler.binding, name));
+                    }
+                    self.suite(&handler.body);
+                }
+                self.suite(orelse.as_deref().unwrap_or_default());
+                self.suite(finalbody.as_deref().unwrap_or_default());
+            }
             CheckedStmtOp::Scope(body) => self.suite(body),
             _ if lowers(&statement.op) => {
                 held.lowered = Some(self.instructions(|this| this.lower(statement)));
@@ -953,26 +939,6 @@ impl Lower<'_> {
                 emission,
             } => self.match_statement(*anchor, cases, emission),
             CheckedStmtOp::ComptimeMatch { anchor, cases } => self.comptime_match(*anchor, cases),
-            CheckedStmtOp::Try {
-                body,
-                handlers,
-                orelse,
-                finalbody,
-                routes,
-                reraise_conversion,
-            } => self.try_statement(
-                body,
-                handlers,
-                (orelse.as_deref(), finalbody.as_deref()),
-                routes,
-                (
-                    handlers
-                        .is_empty()
-                        .then_some(statement.binding_ty)
-                        .flatten(),
-                    reraise_conversion.clone(),
-                ),
-            ),
             _ => {}
         }
     }
@@ -1322,62 +1288,6 @@ impl Lower<'_> {
         });
     }
 
-    /// `try`/`except`/`else`/`finally` as `lit.try`, each part a region of
-    /// this walk; a named handler, its checked `binding`, is declared in its
-    /// `except` region's scope.
-    fn try_statement(
-        &mut self,
-        body: &[CheckedStmtId],
-        handlers: &[mojito_checked::checked::CheckedExcept],
-        (orelse, finalbody): (Option<&[CheckedStmtId]>, Option<&[CheckedStmtId]>),
-        routes: &[mojito_checked::checked::CheckedRaiseRoute],
-        (error_ty, reraise_conversion): (
-            Option<AstType>,
-            Option<Box<mojito_checked::checked::ConversionMaterialization>>,
-        ),
-    ) {
-        let body = self.try_part(body);
-        let handlers = handlers
-            .iter()
-            .map(|handler| {
-                let mut slot = None;
-                let body = self.region(|this| {
-                    slot = handler
-                        .name
-                        .as_deref()
-                        .map(|name| this.declare_handler(handler.binding, name));
-                    this.block(&handler.body);
-                    Terminator::TryYield
-                });
-                HirExcept {
-                    binding: handler.name.as_ref().and(handler.binding),
-                    slot,
-                    error_ty: handler.error_ty,
-                    body,
-                }
-            })
-            .collect();
-        let orelse = orelse.map(|body| self.try_part(body));
-        let finalbody = finalbody.map(|body| self.try_part(body));
-        self.push(HirInstr::Try {
-            body,
-            handlers,
-            orelse,
-            finalbody,
-            routes: routes.to_vec(),
-            error_ty,
-            reraise_conversion,
-        });
-    }
-
-    /// A `try` part: `body` in its own scope, then `try.yield`.
-    fn try_part(&mut self, body: &[CheckedStmtId]) -> HirRegion {
-        self.region(|this| {
-            this.block(body);
-            Terminator::TryYield
-        })
-    }
-
     /// `comptime if`/`elif`/`else` as `hlcf.comptime.if`: every condition
     /// first, as the op's attributes, then one region per arm. An arm a
     /// closed condition rules out is a bare `unreachable`, as
@@ -1547,7 +1457,6 @@ fn explicit_local_names(
                 CheckedStmtOp::While { body, .. }
                 | CheckedStmtOp::For { body, .. }
                 | CheckedStmtOp::ComptimeFor { body, .. }
-                | CheckedStmtOp::With { body, .. }
                 | CheckedStmtOp::Scope(body) => walk(ctx, checked, body, names),
                 CheckedStmtOp::Match { .. }
                 | CheckedStmtOp::ComptimeMatch { .. }
@@ -1594,8 +1503,7 @@ fn lowers(op: &CheckedStmtOp) -> bool {
         CheckedStmtOp::Match { anchor, .. } => anchor.is_some(),
         CheckedStmtOp::ComptimeAssert { .. }
         | CheckedStmtOp::ComptimeFor { .. }
-        | CheckedStmtOp::ComptimeMatch { .. }
-        | CheckedStmtOp::Try { .. } => true,
+        | CheckedStmtOp::ComptimeMatch { .. } => true,
         _ => false,
     }
 }
@@ -1617,7 +1525,6 @@ fn checked_statement_roots(statement: &CheckedStmtOp) -> Vec<CheckedNodeId> {
             target.expressions().into_iter().chain([*value]).collect()
         }
         CheckedStmtOp::Return(Some(value)) | CheckedStmtOp::Raise { value, .. } => vec![*value],
-        CheckedStmtOp::With { items, .. } => items.iter().map(|item| item.context).collect(),
         // HIR takes a structured statement apart, and a declaration's body has a
         // CFG of its own.
         _ => Vec::new(),

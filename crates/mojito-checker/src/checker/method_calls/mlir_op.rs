@@ -28,6 +28,12 @@ use mojito_dialect::mojito::IndexType;
 use mojito_dialect::pop::attrs::StringSizeAttr;
 use mojito_dialect::types::PayloadAddressSpace;
 
+/// The `__mlir_op` that marks a place initialized.
+pub(in crate::checker) const MARK_INITIALIZED: &str = "lit.ownership.mark_initialized";
+
+/// The `__mlir_op` that ends a place's value without destroying it.
+pub(in crate::checker) const MARK_DESTROYED: &str = "lit.ownership.mark_destroyed";
+
 impl Checker<'_> {
     /// Type the `__mlir_op` statement `lit.ownership.mark_initialized` or
     /// `lit.ownership.mark_destroyed` over `__get_mvalue_as_litref(place)`.
@@ -37,7 +43,8 @@ impl Checker<'_> {
     /// pointers (`Tuple.consume_elements`). Each is accepted only in the
     /// bundled modules that reach compiler-private storage or, as `SIMD`'s
     /// element list and `StaticTuple`'s initializers do, initialize `out
-    /// self` element by element. Every other
+    /// self` element by element, and over the error the `with` desugar
+    /// stashes (`with_stmt.rs`). Every other
     /// spelling is an LLVM intrinsic call ([`Self::infer_llvm_intrinsic_op`]),
     /// the LLVM dialect's trap ([`Self::infer_llvm_trap_op`]),
     /// a type rebind ([`Self::infer_kgen_rebind_op`]),
@@ -59,8 +66,6 @@ impl Checker<'_> {
         method: &str,
         call: MethodCallArguments<'_>,
     ) -> Result<AstType, TypeError> {
-        const INITIALIZED: &str = "lit.ownership.mark_initialized";
-        const DESTROYED: &str = "lit.ownership.mark_destroyed";
         const LLVM_INTRINSIC: &str = "pop.call_llvm_intrinsic";
         const STRUCT_EXTRACT: &str = "kgen.struct.extract";
         const REF_PACK_EXTRACT: &str = "lit.ref.pack.extract";
@@ -129,7 +134,7 @@ impl Checker<'_> {
         {
             return self.infer_string_op(span, method, StringOp::Address, call);
         }
-        if !matches!(method, INITIALIZED | DESTROYED) {
+        if !matches!(method, MARK_INITIALIZED | MARK_DESTROYED) {
             return self.infer_pop_op(span, method, call);
         }
         let MethodCallArguments {
@@ -140,16 +145,11 @@ impl Checker<'_> {
         } = call;
         let rejected = || {
             TypeError::Unsupported(format!(
-                "'__mlir_op' is accepted only as '{INITIALIZED}' or '{DESTROYED}' over \
+                "'__mlir_op' is accepted only as '{MARK_INITIALIZED}' or '{MARK_DESTROYED}' over \
                  '__get_mvalue_as_litref(place)' in the bundled standard library"
             ))
         };
-        if !param_args.is_empty()
-            || !kwargs.is_empty()
-            || !super::super::overload_support::is_bundled_ownership_marker_source(
-                span.source.as_deref(),
-            )
-        {
+        if !param_args.is_empty() || !kwargs.is_empty() {
             return Err(rejected());
         }
         let [
@@ -170,8 +170,21 @@ impl Checker<'_> {
         let [place] = args.as_slice() else {
             return Err(rejected());
         };
-        if name != "__get_mvalue_as_litref" || !param_args.is_empty() || !kwargs.is_empty() {
+        let admitted = super::super::overload_support::is_bundled_ownership_marker_source(
+            span.source.as_deref(),
+        ) || matches!(&place.kind, ExprKind::Identifier(name) if with_stmt::is_hidden_binding(name));
+        if !admitted
+            || name != "__get_mvalue_as_litref"
+            || !param_args.is_empty()
+            || !kwargs.is_empty()
+        {
             return Err(rejected());
+        }
+        if method == MARK_INITIALIZED
+            && let ExprKind::Identifier(name) = &place.kind
+            && let Some(owner) = self.lookup_owner(name)
+        {
+            self.uninitialized.borrow_mut().remove(&owner);
         }
         self.origin_place(place).map_err(|error| match error {
             TypeError::UndefinedVariable(_) => error,
@@ -180,7 +193,7 @@ impl Checker<'_> {
         self.infer(place)?;
         self.record_mlir_op(
             span.clone(),
-            if method == INITIALIZED {
+            if method == MARK_INITIALIZED {
                 mojito_checked::checked::MlirOpKind::MarkInitialized
             } else {
                 mojito_checked::checked::MlirOpKind::MarkDestroyed

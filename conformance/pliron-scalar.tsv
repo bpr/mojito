@@ -2219,7 +2219,9 @@ assets/ok/where_repeated_clauses.mojo	-	ineligible	no-scalar-entry-shape
 assets/ok/where_type_equality_value_argument.mojo	-	ineligible	no-scalar-entry-shape
 assets/ok/while.mojo	-	ineligible	no-scalar-entry-shape
 assets/ok/with_enter_only.mojo	-	ineligible	no-scalar-entry-shape
+assets/ok/with_exit_consumes_manager.mojo	-	ineligible	no-scalar-entry-shape
 assets/ok/with_exit_error_swallow.mojo	-	ineligible	no-scalar-entry-shape
+assets/ok/with_exit_typed_error.mojo	-	ineligible	no-scalar-entry-shape
 assets/ok/with_inside_match_case.mojo	-	ineligible	no-scalar-entry-shape
 assets/ok/with_multiple.mojo	-	ineligible	no-scalar-entry-shape
 assets/ok/with_multiple_dependent.mojo	-	ineligible	no-scalar-entry-shape

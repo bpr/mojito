@@ -43,6 +43,21 @@ to evolve under the `0.x` compatibility rules.
   as an `HirComprehension`. `ast::ComprehensionClause::For` loses `unpack` and `hir::Cfg`
   loses `labels`. An imported name inside a clause's place target is now linked.
 
+- The emitter builds a `try` from its checked node (R3599), as upstream's `parseTryStmt`
+  does, and a `with` is the `try` its desugar holds. Both `__exit__` methods of a `with`
+  are now called from one `finally`, as upstream's `parseSingleWithStmt` calls them, where
+  the one taking the error ran in a handler. Results change, each to the pin's:
+  - An `__exit__` that takes an error may take its manager by `var self` or `deinit self`
+    (R1820), which was refused as "cannot copy non-Copyable type".
+  - An `__exit__` that takes an error of a type other than `Error`
+    (`def __exit__(self, err: Fault) -> Bool`) is called. It was passed over, and the
+    plain one ran. The body's error must convert to that type. One whose type names a
+    parameter or has an argument is now rejected (R239).
+  - A value that must be explicitly destroyed, left behind in several places, is reported
+    at the one upstream's scan meets first: the first arm of an `if` with no `elif`.
+  - `hir::HirInstr` loses `Try`, `hir::Terminator` loses `TryYield`, and `hir::HirExcept`
+    is gone. HIR keeps a region tree only for a `match` and a compile-time statement.
+
 - The emitter builds an `if`, a `while`, a `for`, a `guard`, a `break`, a `continue`,
   and a comprehension's clauses from their checked nodes (R3598), each op with its
   regions, as upstream's `ParserStmts.cpp` does. HIR lowered them to a region tree first,

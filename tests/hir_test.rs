@@ -1,11 +1,11 @@
 //! HIR tests: the slots a body's statements declare, and the **shape** of the
 //! region tree of each statement the emitter does not build from its node, its
 //! region ops, their regions' blocks, and terminators. The shape of a loop, an
-//! `if`, or a `guard` is a case of `tests/emission/statements/`.
+//! `if`, a `guard`, or a `try` is a case of `tests/emission/statements/`.
 
 use mojito::checked::{CheckedExpr, CheckedOp, CheckedStmt, CheckedStmtOp};
 use mojito::dialect::registered_context;
-use mojito::hir::{Cfg, HirExcept, HirExpr, HirInstr, HirRegion, Terminator};
+use mojito::hir::{Cfg, HirExpr, HirInstr, HirRegion, Terminator};
 use mojito::slot::{SHADOW_SLOT_TAG, VarId};
 use mojito::{check_program, parse};
 
@@ -453,57 +453,41 @@ fn named_local_rebinds_one_slot() {
     assert_eq!(dests[0], dests[1]);
 }
 
-/// The `try` ops HIR keeps in `cfg`, in graph order: each one's body and
-/// first `except` part.
-fn try_ops(cfg: &Cfg) -> Vec<(&HirRegion, Option<&HirExcept>)> {
-    cfg.g
-        .node_weights()
-        .flat_map(|block| &block.instrs)
-        .filter_map(|instruction| match instruction {
-            HirInstr::Try { body, handlers, .. } => Some((body, handlers.first())),
-            _ => None,
-        })
-        .collect()
-}
-
-/// The slots the straight-line statements of `region`'s block write.
-fn region_slots(cfg: &Cfg, region: &HirRegion) -> Vec<VarId> {
-    instrs(cfg, region)
-        .iter()
-        .filter_map(|instruction| match instruction {
-            HirInstr::Stmt(statement) => Some(statement.slots.iter().copied()),
-            _ => None,
-        })
-        .flatten()
-        .collect()
-}
-
 #[test]
-fn try_region_resolves_a_name_by_its_binding() {
+fn a_name_in_a_try_resolves_by_its_binding() {
     let src = "def main():\n    var h = 1\n    if True:\n        var h = 2\n        try:\n            h = 5\n            print(h)\n        except e:\n            print(e)\n";
     let cfg = linked_function_cfg(src, "main");
-    let (body, _) = try_ops(&cfg)[0];
-    let dests = region_slots(&cfg, body);
-    assert_eq!(dests.len(), 1);
-    let outer = cfg
-        .vars
-        .iter()
-        .position(|name| name == "h")
-        .expect("outer h") as u32;
-    assert_ne!(dests[0], outer, "the assignment writes the inner `h`");
-    assert!(cfg.bindings.values().any(|slot| *slot == dests[0]));
+    let named: Vec<VarId> = statements(&cfg)
+        .filter(|(node, _)| {
+            !matches!(
+                node.op,
+                CheckedStmtOp::Try { .. } | CheckedStmtOp::Expr { .. }
+            )
+        })
+        .flat_map(|(_, slots)| slots.iter().copied())
+        .collect();
+    let [outer, inner, assigned] = named[..] else {
+        panic!("expected three writes of an `h`, found {named:?}");
+    };
+    assert_ne!(outer, inner);
+    assert_eq!(assigned, inner, "the assignment writes the inner `h`");
 }
 
 #[test]
 fn sequential_except_names_get_distinct_slots() {
     let src = "def main():\n    try:\n        raise Error(\"a\")\n    except e:\n        print(e)\n    try:\n        raise Error(\"b\")\n    except e:\n        print(e)\n";
     let cfg = linked_function_cfg(src, "main");
-    let handlers: Vec<u32> = try_ops(&cfg)
-        .into_iter()
-        .map(|(_, except)| {
-            let except = except.expect("a handler");
-            let slot = except.slot.expect("a named handler's slot");
-            assert_eq!(cfg.bindings[&except.binding.expect("its binding")], slot);
+    let handlers: Vec<VarId> = statements(&cfg)
+        .filter_map(|(node, slots)| match &node.op {
+            CheckedStmtOp::Try { handlers, .. } => Some((handlers, slots)),
+            _ => None,
+        })
+        .map(|(handlers, slots)| {
+            let [handler] = handlers.as_slice() else {
+                panic!("expected one handler");
+            };
+            let slot = cfg.bindings[&handler.binding.expect("its binding")];
+            assert_eq!(slots, [slot]);
             slot
         })
         .collect();

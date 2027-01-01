@@ -5283,7 +5283,7 @@ statement is an `HirStmt`, in `Cfg::statements`:
   holds takes a slot.
 - the commands of each `case` condition of an `if`, a `while`, or a `guard`
   (`HirStmt::conditions`), a region like a `match` case's.
-- the region tree of a `try`, a `match`, or a compile-time statement
+- the region tree of a `match` or a compile-time statement
   (`HirStmt::lowered`), which `Emitter::region` builds. It holds basic blocks,
   nodes of one `petgraph::StableGraph`, and each statement it nests is that
   statement's checked node again.
@@ -5298,8 +5298,8 @@ emitter takes the binding's slot, as upstream looks up the declaration
 (`Emitter::local_slot`). `Cfg::bindings` records each binding's slot where HIR
 declares it, or where an assignment first writes it. A parameter's slot is
 bound at its first read, by its spelling. HIR keeps no name scopes. A `try`'s
-parts are regions of the function's own walk (`Lower::try_statement`), and an
-`except` region declares its handler binding's slot first (`HirExcept`).
+`HirStmt` lists the slots of its named handlers, each declared ahead of the
+slots of its `except` body.
 
 Statement control flow is structured, as upstream's parser and `LowerSemanticCF`
 build `hlcf` ops. A run-time `if` is an `hlcf.if` (`Emitter::if_statement`)
@@ -5392,7 +5392,6 @@ emitted block that already has one takes no other (`Emitter::block_ended`):
 
 ```rust
 pub enum Terminator {
-    TryYield,
     Yield,
     ComptimeYield,
     ComptimeBreak,
@@ -5820,8 +5819,9 @@ callee frame before that temporary frame storage is discarded.
 `try` is represented structurally rather than fully inlining all exceptional
 edges into the surrounding CFG.
 
-HIR holds an `HirInstr::Try` whose parts are regions, each built by the
-emitter's own walk, so a statement in a part knows the loops around it
+The emitter builds the op and its regions from the checked statement
+(`Emitter::try_statement`, `try_stmt.rs`), each part by its own walk of the
+part's suite, so a statement in a part knows the loops around it
 (`LoopTarget`: the label or `comptime for` a `break`/`continue` names). This is
 needed for source like:
 
@@ -5983,8 +5983,8 @@ the `try`, `Emitter::try_error_slot`), and a raise naming the `try` first
 stores its error in the slot of the handler its type routes to, with a
 `lit.ref_store`, and names that handler (`Emitter::raise_exit`,
 `TryTarget::handler`). A handler's slot takes the type the check gave its
-clause (`HirExcept::error_ty`) before the body lowers, a re-raising `try`'s the
-type its body's raises unify to (`HirInstr::Try::error_ty`); any other `try`'s
+clause (`CheckedExcept::error_ty`) before the body lowers, a re-raising `try`'s the
+type its body's raises unify to (the statement's `binding_ty`); any other `try`'s
 slot is typed by its first raise. The handler reads the error from the slot,
 which dies as a variable: drop elaboration destroys it where it dies, right
 after the store when the handler never reads it. Both backends stage a store
@@ -5998,7 +5998,7 @@ no catch: the VM keeps the error in the slot until `lit.error_return` moves it
 out into the caller's raise edge, and Pliron's `lit.error_return` copies the
 slot into the function's outcome under the error tag (`convert_error_return`,
 `kgen_to_llvm/lower_kgen_to_llvm.rs`). The emitter labels each `try` with the
-function's next `try` number (`Emitter::try_region`, upstream's
+function's next `try` number (`Emitter::try_statement`, upstream's
 `tryCounter`) and lowers a raise in its body naming it and its slot
 (`Emitter::raise_exit`, a `TryTarget`), and one in its handler, `else`, or
 `finally` naming the enclosing `try`, or none. The ownership walks treat a
@@ -6044,7 +6044,7 @@ and break the wrapper loop with the flag, whose results carry it, a raise
 naming a `try` of the callee staying.
 
 The emitter emits a `try` with its `finally` region, as upstream's `IREmitter`
-builds `lit.try` (`Emitter::try_region`). The dialects' `lower-semantic-cf`
+builds `lit.try` (`Emitter::try_statement`). The dialects' `lower-semantic-cf`
 (`transforms/lower_semantic_cf.rs`), upstream's `lowerTryFinally`, then copies
 it, at the head of upstream's `buildCheckLITPipeline`: ahead of the check and
 of drop elaboration (`pre_elaboration::{check_lit_pipeline,
@@ -6075,8 +6075,7 @@ recorded a conversion, and raises it there, so the `finally` is copied before
 that raise, and a `finally` ending in its own exit leaves the error in that
 slot, where it dies as a variable. So once `lower-semantic-cf` has run every
 exit is an ordinary terminator preceded by real ops, and drop elaboration needs
-no side channel: each death has an op to follow or a region entry to lead. HIR
-keeps the `finally` region too.
+no side channel: each death has an op to follow or a region entry to lead.
 
 The VM binds a by-address parameter to its caller's storage's address
 (`Binding::Address`), so a callee's writes land in that storage whether it
@@ -7390,8 +7389,9 @@ the emitter built:
   before anything is inserted, with slots laid out along the moved parts too:
   a part moved while it is live below (`FaultKind::LaterUse`), or a value dying
   without one (`FaultKind::Hole`, `ValueSet::hole`). The deaths of such a value
-  (`FaultKind::Death`) are listed among them in the walk's order, since upstream
-  reports a value once, at the first fault it meets. A call that never returns
+  (`FaultKind::Death`) are listed among them in the walk's order
+  (`check_lifetimes/scan_order.rs`), since upstream reports a value once, at the
+  first fault it meets. A call that never returns
   keeps the values whole at it (`moves::whole_at_traps`), as upstream's
   `liveValueIdsAfterNoReturnCall` does.
 - `check_lifetimes/destructors/stores.rs` is the deaths upstream's
@@ -7506,8 +7506,10 @@ function's `where` clauses, and the condition of each `comptime if` arm around
 it. A death that opens the error region of a call, when the region raises, adds
 upstream's note "value was not consumed when an error is thrown". A `for` loop's
 step ends the loop from there instead, which its `lit.try` says
-(`TryOp::is_loop_step`). Upstream's backward walk reports the later of two values first, so the pass
-asks the last death first, and reports one. A death of a part names the whole
+(`TryOp::is_loop_step`). The pass asks the deaths in the order upstream's walk
+meets them (`check_lifetimes/scan_order.rs`), and reports one. That walk goes
+backward, so the later of two is met first, but the arms of an `if` with no
+`elif`, and of a `comptime if`, are scanned first to last. A death of a part names the whole
 variable. A death in a region that is only `hlcf.unreachable` is not placed.
 The old value a store replaces through a `ref` binding, a pointer, or a
 reference result is in storage upstream tracks no value of, so its report names
@@ -11232,6 +11234,18 @@ a copy or a move, while an `as` binding is an ordinary local destroyed at its
 last use, as the pinned Mojo does. The unbound result of a non-consuming
 `__enter__` is not anchored: it is a discarded temporary destroyed before the
 body runs.
+
+A manager with an `__exit__` that takes an error gets upstream's
+`parseSingleWithStmt` shape in a raising context. An inner `try` sets a flag and
+moves the body's error into a slot of the type that `__exit__` names. The one
+`finally` of an outer `try` then calls the overload the flag selects, and
+raises the error again when the overload returns false. Each call is the
+manager's last use on its path, so either may take it by `var self` or
+`deinit self`. The slot is marked initialized from its declaration, so that
+both paths into the `finally` agree on it, and the mark of its end takes that
+back where no error was stored. These are the ownership markers the bundled
+library spells, which the checker admits over a desugar's hidden names too
+(`is_hidden_binding`).
 
 A sequence destructuring assignment (`[t0, t1] = value`) is the second
 statement the checker desugars, through the same splice (`checker/desugar.rs`,

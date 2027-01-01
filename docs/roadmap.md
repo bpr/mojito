@@ -1512,26 +1512,10 @@ ends (`checker/emission.rs`).
 - A package's bodies come from their checked nodes through the same entry
   points until packages hold ops (W5).
 - A straight-line statement is built from its checked node since R3597
-  (2026-12-31), and an `if`, a loop, a `guard`, and a comprehension's clauses
-  since R3598 (2026-12-31).
+  (2026-12-31), an `if`, a loop, a `guard`, and a comprehension's clauses
+  since R3598 (2026-12-31), and a `try` and a `with` since R3599 (2026-12-31).
 - A slice leaves the emitted module's text unchanged. R3874 alone renumbers a
   body's slots.
-
-- [ ] **R3599 A `try` or a `with` is emitted from a region tree**
-
-  Slice W9.4 of `docs/pliron-backend-pivot-plan.md`.
-  - Emit the op and its regions from the checked statement, as
-    `control_flow.rs` in `mojito-emit` does an `if`, for `try`, `except`,
-    `else`, `finally`, and `with`.
-  - Fact: `try_handling`.
-  - Probe: a `with` whose two `__exit__` methods both raise, above
-    `r^.close()`. The pin reports `r` abandoned with no note. Mojito adds "value
-    was not consumed when an error is thrown". Upstream calls both from one
-    `finally`, the error one last (`ParserStmts.cpp`). Mojito's plain
-    `__exit__` comes last.
-  - Done when `mojito-hir` lowers neither.
-  - Depends on nothing.
-  - Model: Opus, Not Planned.
 
 - [ ] **R3600 A `match` is emitted from a planned list of commands**
 
@@ -4203,7 +4187,7 @@ Within the track, an entry Mojito runs to a wrong result, or accepts where the p
     print("outer", e)`: the pin prints `in AErr(code=1)` and `outer
     AErr(code=1)`; Mojito stops at the parse ("Expected an expression").
   - The raise moves the handler's error slot, which every handler has
-    (`HirExcept::slot`, or `$try_error<N>_<i>` for one without a binding),
+    (its binding's, or `$try_error<N>_<i>` for one without a binding),
     so a bare `raise` re-raises the handler's own type, routed like any
     raise of it.
   - Outside an `except` the pin rejects it; update `docs/grammar.md` first.
@@ -10381,16 +10365,6 @@ Track: `divergences`.
   - Depends on nothing.
   - Model: Opus, Not Planned.
 
-- [ ] **R1820 An error-taking `__exit__` cannot consume its manager**
-
-  `def __exit__(var self, error: Error) -> Bool` on a `with Ctx():` is
-  rejected ("cannot copy non-Copyable type 'Ctx' (consuming receiver of
-  method '__exit__')"), where the pin runs it, as it runs `deinit self`.
-  - The non-error `__exit__` already takes `var self` and `deinit self`.
-  - Found at the 2026-11-01 re-pin.
-  - Depends on nothing.
-  - Model: Opus, Not Planned.
-
 - [ ] **R1821 An integer literal to a negative literal power is a type
   error, where the pin computes a float literal**
 
@@ -13811,7 +13785,7 @@ deliberately not on this list; they are in [`docs/non-goals.md`](non-goals.md).
 
   `parseTryStmt` synthesizes the re-raising handler for every `try` without
   an `except` in a raising context, whether or not its body raises.
-  `Emitter::try_region` (`crates/mojito-emit/src/stmts.rs`) writes it only
+  `Emitter::try_statement` (`crates/mojito-emit/src/try_stmt.rs`) writes it only
   when the body raises to the `try` (`raises_to`).
   - Fix: decide by the context alone, and delete `raises_to` and
     `raises_within`.
@@ -18559,9 +18533,15 @@ residue found inside a task moves to the task that owns its fix.
 
   Problem: the context-manager surface lacks upstream's generic
   `__exit__[E]`.
-  - A small port.
-  - Since `1.3.0.dev2026110105` the error-taking form also takes `var
-    self` and `deinit self` (R1820).
+  - A small port. `Checker::exit_error` (`checker/with_stmt.rs`) refuses an
+    error type that names a parameter or has an argument, since the desugar
+    declares the error's storage by the name of its struct.
+  - Upstream infers a parameter's type from the errors the body raises
+    (`parseSingleWithStmt`, `NameLookupArgWildcardType`).
+  - Probe: `def __exit__[E: AnyType](self, err: E) -> Bool` beside a plain
+    `__exit__`, over a body that raises a `Boom`: the pin calls it.
+  - Probe: `def __exit__(self, err: Int) -> Bool` over `raise 3`: the pin
+    calls it.
   - Depends on nothing.
   - Model: Opus, Not Planned.
 

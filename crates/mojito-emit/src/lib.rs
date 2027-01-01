@@ -6,8 +6,8 @@
 //! It walks a body's checked statements and builds the `kgen.generator` of
 //! it: each slot a `lit.var.decl` or an entry argument, numbered by
 //! [`mojito_hir::hir::Cfg`], and each value named `r<N>`, its register. A
-//! `try`, a `match`, and a compile-time statement come from the region tree
-//! HIR holds of each.
+//! `match` and a compile-time statement come from the region tree HIR holds of
+//! each.
 //! [`ProgramEmitter`] takes a program's bodies one at a time, each from the
 //! check where its own ends, and builds its module.
 //!
@@ -27,9 +27,10 @@
 //! for its parameters' evaluated defaults and its compile-time
 //! expressions ([`thunks`]), each returning one checked expression.
 //!
-//! It builds the loops and the conditionals ([`control_flow`]), and the
+//! It builds the loops and the conditionals ([`control_flow`]), a `try`
+//! ([`try_stmt`]), and the
 //! other statements ([`stmts`]): bindings, `ref` declarations over a place, stores into a
-//! field place, `try` regions and raises, `comptime` bindings, a value
+//! field place, raises, `comptime` bindings, a value
 //! stored to its slot and a display built where it crosses to run time, a
 //! `with`'s keep-alive, and a `for` loop's iteration protocol, built as
 //! upstream's `emitForStmt` ([`iteration`]); the places ([`places`]): a name's slot, the place a
@@ -138,6 +139,7 @@ mod stores;
 mod subscripts;
 mod synthesized;
 mod thunks;
+mod try_stmt;
 mod variant_ops;
 mod walruses;
 mod write_backs;

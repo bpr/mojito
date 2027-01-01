@@ -65,6 +65,7 @@ mod moves;
 pub(crate) mod region_walk;
 pub mod register_ends;
 pub mod register_loans;
+mod scan_order;
 pub mod values;
 
 /// The pass's name, upstream's `CheckLifetimes`'s argument.

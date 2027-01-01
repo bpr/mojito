@@ -1378,7 +1378,7 @@ package's checked syntax.
 | W9.1f | R3868 (landed 2026-12-31) | The check hands no body to the emitter. Landed with the emitter opened once every declaration is sealed, and given each body where its check ends. What was found is below. | Compiling a source program emits each body before the next is checked. | W9.1c, W9.1e |
 | W9.2 | R3597 (landed 2026-12-31) | A straight-line statement goes through a region tree before it is emitted. Landed for every straight-line kind, fourteen of them, built from the checked node. The region tree only lists each with the slots it declares or writes. What was found is below. | `mojito-hir` lowers none of them. | W9.1f |
 | W9.3 | R3598 (landed 2026-12-31) | A loop or an `if` is emitted from a region tree. Landed for `if`, `while`, `for`, `guard`, `break`, `continue`, and a comprehension's clauses, each op and its regions built from the checked statement. HIR keeps their slots, and the commands of a `case` condition until W9.5. What was found is below. | `mojito-hir` lowers no loop and no `if`. | W9.2, R1227 |
-| W9.4 | R3599 | A `try` or a `with` is emitted from a region tree. | `mojito-hir` lowers neither. | W9.3 |
+| W9.4 | R3599 (landed 2026-12-31) | A `try` or a `with` is emitted from a region tree. Landed for both, a `with` being the `try` its desugar holds, whose one `finally` calls either `__exit__`. HIR keeps the slots of the named handlers. What was found is below. | `mojito-hir` lowers neither. | W9.3 |
 | W9.5 | R3600 | A `match` is emitted from a planned list of commands. | `mojito-hir` lowers no `match`. | W9.3, R2042 (a pattern's value is one node) |
 | W9.6 | R3601 | Compile-time control flow is emitted from a region tree. | `mojito-hir` lowers no compile-time statement. | W9.4, W9.5 |
 | W9.7 | R3602 | Nested functions and thunks are built from a region tree. | `mojito-emit` calls nothing in `mojito-hir`. | W9.6 |
@@ -3537,7 +3537,7 @@ package's checked syntax.
     are (`digIntoTypeAtFieldOffset`): `p.a.s` for a field with a `String` in it,
     `p.a` for one that starts with a value whose `__del__` runs.
   - 233 probes were run at the pin, and seven differ. Five do for another reason,
-    and two are a `with` whose two `__exit__` methods raise (R3599).
+    and two are a `with` whose two `__exit__` methods raise, which R3599 settled.
   - The walk was wrong four ways the pin is not: it said "conditionally destroyed"
     or "incomplete", noted a thrown error at a `raise` statement and at a loop's
     end, and hid a hole behind an abandonment.
@@ -3691,6 +3691,25 @@ package's checked syntax.
   - A `for` clause's loop takes the location of the statement that holds the
     comprehension, under an `if` clause too.
   - The 7,671 programs emitted the same module text or reported the same error.
+- What R3599 (W9.4) found, on 2026-12-31:
+  - A `with` needs no emission of its own. The check's desugar holds a `try`,
+    so the `try` emitted from its node covers both.
+  - The desugar's shape was wrong: the error-taking `__exit__` was called from
+    a handler and the plain one from a `finally` guarded by a flag. Upstream
+    calls both from one `finally`, so either may take the manager (R1820).
+  - The stashed error's storage is marked initialized ahead of the body and
+    destroyed on the path with no error. In a loop it is marked again after
+    its value ended, so a mark of a whole slot is not a use.
+  - The reshape did not settle the probe. Upstream meets the arms of an `if`
+    with no `elif` first to last, and of every other op last to first, so which
+    of two faults is reported depends on the op (`scan_order.rs`).
+  - 34 programs that leave one value behind in two places report the pin's
+    line and note. With two values left behind the pin reports both, and
+    Mojito one.
+  - An `__exit__` taking a typed error was passed over in silence. It is called
+    now, and its parameter's type is the type of the slot that holds the error.
+  - Of the 7,671 programs, three changed their module text, each a `with` over
+    an error-taking `__exit__`, and none its output.
 - Not yet known of W6 to W10, and the entry that asks:
   - how many of the 184 `record_at` calls write to a node whose check has
     ended (W9.9).

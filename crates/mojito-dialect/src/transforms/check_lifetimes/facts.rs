@@ -918,18 +918,21 @@ impl<'a> Body<'a> {
                 facts.uses.push(read(root, path, span.clone()));
             }
         } else if Operation::is_op::<MarkInitializedOp>(op, ctx) {
-            // Marking a place initialized writes it without a value: its
-            // parent must hold a value, as for a store.
+            // Marking a place initialized writes it without a value: the
+            // parent of a part must hold a value, as for a store, and a whole
+            // slot may be marked again once its value has ended.
             carried_place(ctx, op).map_or_else(|| self.shape(), Ok)?;
             let (root, path) = self.place_keys(op.deref(ctx).get_operand(0))?;
             let (parent, _) = parent_of(&path);
             facts.effect = Some(Effect::Def(root, path.clone()));
-            facts.uses.push(Use {
-                root,
-                path,
-                touch: Touch::Write { parent },
-                span: self.slots.register_zero.clone(),
-            });
+            if !path.is_empty() {
+                facts.uses.push(Use {
+                    root,
+                    path,
+                    touch: Touch::Write { parent },
+                    span: self.slots.register_zero.clone(),
+                });
+            }
         } else if let Some(mark) = Operation::get_op::<MarkDestroyedOp>(op, ctx) {
             let reference = mark.get_operand(ctx);
             if mark.place(ctx).is_some() {

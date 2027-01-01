@@ -11,6 +11,7 @@
 //! raising context re-raises its body's errors, unified, as one site of
 //! that context.
 
+use super::with_stmt::is_hidden_binding;
 use super::{AstType, Checker, RaiseSite, RaiseSiteKind, SourceSpan, Stmt, TypeError};
 use mojito_ast::ast::{ExceptClause, ExceptHead, Expr, ExprKind};
 use mojito_checked::checked::{CheckedRaiseRoute, HandlerFacts, TryHandling, Warning};
@@ -83,7 +84,20 @@ impl Checker<'_> {
                 let unified = self.unify_try_errors(&matched)?;
                 (matched, unified)
             };
-            if matched.is_empty() && (filter.is_some() || several) {
+            // The clause a `with` desugar stashes its body's error in takes
+            // every site, as upstream's `RaiseContext` over a declared slot.
+            let hidden = matches!(
+                &clause.head,
+                ExceptHead::Typed { binding: Some(name), .. } if is_hidden_binding(name)
+            );
+            if let Some(site) = pending.first().filter(|_| hidden) {
+                return Err(TypeError::TypeMismatch {
+                    context: "the error '__exit__' takes".to_string(),
+                    expected: error_ty.display(self.printer()).to_string(),
+                    found: site.ty.display(self.printer()).to_string(),
+                });
+            }
+            if matched.is_empty() && (filter.is_some() || several) && !hidden {
                 warnings.push(Warning {
                     message: "unreachable 'except' clause".to_string(),
                     span: SourceSpan::new(stmt.module.clone(), clause.span),

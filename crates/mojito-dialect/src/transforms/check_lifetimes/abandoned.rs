@@ -22,6 +22,7 @@ use pliron::value::Value;
 use super::destructor_calls::dying_place;
 use super::destructors::{Fault, FaultKind, Site};
 use super::facts::{Slots, VarId, place_step};
+use super::scan_order::ScanOrder;
 use crate::export::ordered_ops;
 use crate::hlcf::ops::IfOp;
 use crate::kgen::call::RaiseEdgeInterface;
@@ -40,7 +41,7 @@ use mojito_common::error::OwnershipError;
 use mojito_common::token::SourceSpan;
 
 /// The value the generator `function`, whose deaths are placed, abandons: the
-/// last in instruction order, which upstream's backward walk reports first.
+/// first upstream's backward walk meets ([`ScanOrder`]).
 ///
 /// # Errors
 ///
@@ -53,7 +54,10 @@ pub(super) fn abandoned(
     let slots = Slots::of(ctx, function)?;
     let ops = ordered_ops(ctx, function);
     let mut deaths = Deaths::new(ctx, function, types, &slots, &ops);
-    for op in ops.iter().rev() {
+    let order = ScanOrder::of(ctx, function);
+    let mut met: Vec<Ptr<Operation>> = ops.iter().rev().copied().collect();
+    met.sort_by_cached_key(|op| order.death(ctx, *op));
+    for op in &met {
         if let Some(dying) = deaths.dying(*op)?
             && let Some(error) = deaths.judge(Site::Op(*op), thrown(ctx, *op), &dying)?
         {

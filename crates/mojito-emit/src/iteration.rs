@@ -41,7 +41,7 @@ use crate::control_flow::ForHeader;
 use crate::emitter::{EmitError, Emitter, TryTarget};
 use crate::methods::lent;
 use crate::origin_loans::{lends_interior, view_type_interior_loans};
-use crate::stmts::try_op;
+use crate::try_stmt::try_op;
 
 impl Emitter<'_> {
     /// Hold the iterable `iter` in slot `dest`, which its `__iter__` reads, at

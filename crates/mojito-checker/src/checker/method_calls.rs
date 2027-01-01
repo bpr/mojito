@@ -13,7 +13,7 @@ mod call_contract;
 mod intrinsic_receivers;
 mod llvm_intrinsic;
 mod mc_infer;
-mod mlir_op;
+pub(super) mod mlir_op;
 mod pointer_ops;
 mod pop_array_ops;
 mod pop_ops;
