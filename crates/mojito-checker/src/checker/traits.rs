@@ -4379,7 +4379,7 @@ impl Checker<'_> {
             _ => false,
         };
         if reference_result && projected_from_attribute {
-            self.record_at(span).compile_time_load = true;
+            self.emitter.borrow_mut().load(span);
         } else if self.designates_place(value) && self.is_copyable(ty) {
             self.record_at(span).copy_place_value_use = true;
         }
@@ -4853,12 +4853,12 @@ impl Checker<'_> {
         if let Some(construction) = self.spelled_construction(expr) {
             return self.reads_through_reference(&construction);
         }
-        match &expr.kind {
-            ExprKind::Named { value, .. } => self.reads_through_reference(value),
-            _ => self.has_fact(&expr.source_span(), |facts| {
-                facts.reference_result.is_some() && !facts.compile_time_load
-            }),
+        if let ExprKind::Named { value, .. } = &expr.kind {
+            return self.reads_through_reference(value);
         }
+        let span = expr.source_span();
+        self.has_fact(&span, |facts| facts.reference_result.is_some())
+            && !self.value_use(&span).loaded
     }
 
     /// Whether the implicit conversion recorded at `expr` builds its result

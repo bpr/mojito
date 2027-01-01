@@ -197,9 +197,9 @@ annotation site—must be returned as diagnostics, never encoded with `expect`,
   binders.
 - `checker/statements.rs` owns `check_program`, block scoping, and the
   `check_stmt` statement dispatcher, whose `within_statement` enters a
-  statement, checks it, and ends it: what it lifted is settled, and its nodes
-  are final (`Emitter::end_statement`); `check_suite` settles a compound
-  statement's header before a suite, and `check_declaration` checks a `ref` or a
+  statement, checks it, and ends it: its nodes
+  are final (`Emitter::end_statement`); `check_suite` opens a suite of a compound
+  statement and checks it, and `check_declaration` checks a `ref` or a
   `var` the check synthesized, the `ref` read-only when its pattern writes
   nothing; the dispatcher includes generic comptime alias lowering
   (`check_generic_comptime_alias` fills the `Checker.comptime_aliases`
@@ -1274,7 +1274,16 @@ annotation site—must be returned as diagnostics, never encoded with `expect`,
   read: a debug build asserts that no write outside a probe, and none a probe
   keeps, reaches one (`assert_open`). `end_statement` marks a statement's own
   where its check ends, and a debug build asserts that no kept write changes a
-  fact of one (`assert_unchanged`, `NodeFacts::changed`). A body
+  fact of one (`assert_unchanged`, `NodeFacts::changed`).
+  `checker/emit/checks.rs` holds an expression as final when its own check ends:
+  `Checker::checking` (`checker/node_facts.rs`) opens and closes the check, from
+  `infer`, a recording `infer_with_expected`, `infer_toward`, `infer_discarded`,
+  `check_comprehension`, and `check_lambda`; `note_written` and `assert_final` stop a
+  debug build on a later write of any fact outside `WRITTEN_LATE`, and count the rest
+  (`emit.late.…`); `reopen` is a respelled construction's. It also writes a value's
+  use (`read_as`, behind `Checker::record_read_as`, and `load`), journaled with the
+  records, which `Checker::value_use` reads; `Checker::type_at` reads a value's type,
+  a spelled sugar's its construction's. A body
   that types another declaration's syntax again does it in `Checker::query`, a module constant's through
   `Checker::read_comptime_value` (`checker/reflection.rs`).
 - `checker/open_body.rs` takes the body under check a statement at a time, as
@@ -1352,7 +1361,7 @@ annotation site—must be returned as diagnostics, never encoded with `expect`,
   as `NodeFacts::materialized_temporary`, which `CheckedTables::{held,
   materialized_temporary}` and the emitter's `Node::materialized` read, and a
   compile-time load, a copy, and a borrow as `ImplicitOp::{LoadNoCopy, Copy,
-  Borrow}` from `NodeFacts::{compile_time_load, copy_place_value_use,
+  Borrow}` from `ValueUse::loaded` and `NodeFacts::{copy_place_value_use,
   implicitly_copied_consuming_receiver, reference_value_use}`, which
   `ImplicitOp::is_use` keeps at their operand's place and the emitter's handle
   folds onto its operand (`Node::uses`, read by `Node::{borrow_mutability,
@@ -3877,10 +3886,9 @@ program to `kgen.generator` ops. `src/emission.rs` is the driver's side of it
   `Checker::compile_time_callee` finds among `Checker::nested_function_owners`,
   while `calls_run_time_callee` makes a call of any other local callee a
   dynamic value, rejected by a local `comptime`), shares it between equal
-  occurrences (`LiftedApplication`), and keeps the application by the
-  expression (`lifted_expressions`) until its statement's check ends, when
-  `settle_lifted_applications` records it as
-  `NodeFacts::lifted_application`; the seal makes it a
+  occurrences (`LiftedApplication`), and records the application as the use of the
+  expression's value (`Checker::record_read_as`, `ValueUse::constant`); the seal,
+  unless the expression is that constant already (`Seal::read_as`), makes it a
   `CheckedOp::ParamConstant` over the expression (`lifted_node`, its `lifted`
   operand) under its consumer's uses (`ImplicitOp::is_consumer_use`,
   `Seal::wrap`), which the emitter's `Node::new` reads as any operand's, the

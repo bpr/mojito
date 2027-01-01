@@ -113,11 +113,14 @@ impl Checker<'_> {
         let Some(Some((annotation, generated))) = self.return_annotations.last() else {
             return Ok(found);
         };
-        let resolved = if *generated {
-            self.resolve_generated_return_annotation(annotation)
-        } else {
-            self.resolve_return_annotation(annotation)
-        };
+        // The signature's own resolution recorded the annotation's nodes.
+        let resolved = self.query(|| {
+            if *generated {
+                self.resolve_generated_return_annotation(annotation)
+            } else {
+                self.resolve_return_annotation(annotation)
+            }
+        });
         let Ok(bound) = resolved else {
             return Ok(found);
         };

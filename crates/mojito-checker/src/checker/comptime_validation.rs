@@ -1455,22 +1455,23 @@ impl Checker<'_> {
         Ok(condition)
     }
 
-    /// A `comptime assert`: its condition is checked as a `comptime if`
+    /// The `comptime assert` at `at`: its condition is checked as a `comptime if`
     /// condition is, never judged here — the elaborator judges it per
     /// reached instance, and its message is a compile-time string
     /// ([`Self::check_assert_message`]). The condition's bound reading,
     /// for the knowledge it introduces. A condition the pin's parameter
     /// canonicalizer folds to `False` — a closed one, or an open one such as
-    /// `n != n` or `False and n == 2` — is recorded as a failing assertion,
-    /// which ends every path through it.
+    /// `n != n` or `False and n == 2` — is recorded on the statement as a
+    /// failing assertion, which ends every path through it.
     pub(super) fn check_comptime_assert(
         &self,
+        at: &SourceSpan,
         cond: &Expr,
         message: Option<&Expr>,
     ) -> Result<CompiledCondition, TypeError> {
         let condition = self.compile_comptime_condition(cond, ComptimeTest::Assert)?;
         if let Some(message) = message {
-            self.check_assert_message(message)?;
+            self.check_assert_message(at, message)?;
         }
         if truth(self.ctx, condition.value) == Some(false)
             || matches!(
@@ -1479,7 +1480,7 @@ impl Checker<'_> {
                 ConstraintPayload::Bool(false)
             )
         {
-            self.record_at(cond.source_span()).failing_assertion = true;
+            self.record_at(at.clone()).failing_assertion = true;
         }
         Ok(condition)
     }
@@ -1490,11 +1491,11 @@ impl Checker<'_> {
     /// or `StaticString` expression over the parameters in scope
     /// (`String("n is ") + String(n)`, `"lit" + "eral"`). A template string
     /// is first the `String` it writes, the construction
-    /// `String(t"n is {n}")` spelled in its place. Recorded on the
-    /// message's span as the parameter expression it denotes, or the
-    /// application of the function lifted for it, which the elaborator
-    /// evaluates for an instance the assertion fails.
-    fn check_assert_message(&self, message: &Expr) -> Result<(), TypeError> {
+    /// `String(t"n is {n}")` spelled in its place. Recorded on the statement
+    /// at `at`, as upstream's `ParamAssertOp` holds it, as the parameter
+    /// expression it denotes, or the application of the function lifted for it,
+    /// which the elaborator evaluates for an instance the assertion fails.
+    fn check_assert_message(&self, at: &SourceSpan, message: &Expr) -> Result<(), TypeError> {
         let value = if let ExprKind::Str(text) = &message.kind {
             ParamKey::string_literal(self.ctx, text)
         } else {
@@ -1505,7 +1506,7 @@ impl Checker<'_> {
             let written = spelled.as_ref().unwrap_or(message);
             let ty = self.infer(written)?;
             if let Some(construction) = &spelled {
-                self.record_spelled_construction(message, construction.clone(), ty)?;
+                self.record_spelled_construction(message, construction.clone())?;
             }
             let (ctx, given) = (&*self.ctx, ty);
             let stringish = given.is_string_literal(ctx)
@@ -1527,7 +1528,7 @@ impl Checker<'_> {
                     .ok_or(error)
             })?
         };
-        self.record_at(message.source_span()).comptime_value = Some(Box::new(value.into()));
+        self.record_at(at.clone()).comptime_value = Some(Box::new(value.into()));
         Ok(())
     }
 
@@ -1542,9 +1543,7 @@ impl Checker<'_> {
             return None;
         }
         let application = self.named_application(message, &names_read(message), ty)?;
-        self.lifted_expressions
-            .borrow_mut()
-            .insert(message.source_span(), application);
+        self.record_read_as(message.source_span(), application);
         Some(application)
     }
 
@@ -1930,9 +1929,7 @@ impl Checker<'_> {
     fn converted_condition(&self, cond: &Expr) -> Option<ParamKey> {
         let truth = AstType::bool(self.ctx);
         let application = self.named_application(cond, &names_read(cond), truth)?;
-        self.lifted_expressions
-            .borrow_mut()
-            .insert(cond.source_span(), application);
+        self.record_read_as(cond.source_span(), application);
         Some(application)
     }
 
@@ -2298,7 +2295,7 @@ impl Checker<'_> {
     /// spelled: a signature, a field type, or a body. A call of a builtin
     /// function is its body's expression instead. Any other expression of a
     /// body is the application of the function the emitter lifts for it, named
-    /// here, to the binders it reads (`NodeFacts::lifted_application`,
+    /// here, to the binders it reads (`ValueUse::constant`,
     /// [`Self::binders_read`]). Such an expression reads compile-time bindings
     /// alone. Source validation lifts one that names a binder or a local
     /// binding, and leaves a closed one to the elaborator.
@@ -2355,9 +2352,7 @@ impl Checker<'_> {
             Some(application) => application,
             None => self.named_application(expr, &names, ty)?,
         };
-        self.lifted_expressions
-            .borrow_mut()
-            .insert(expr.source_span(), application);
+        self.record_read_as(expr.source_span(), application);
         Some(application)
     }
 
@@ -2395,9 +2390,7 @@ impl Checker<'_> {
                 && !(part.application(self.ctx)).is_some_and(|(function, _)| is_stub(function));
         });
         if applies {
-            self.lifted_expressions
-                .borrow_mut()
-                .insert(expr.source_span(), expression);
+            self.record_read_as(expr.source_span(), expression);
         }
     }
 
@@ -4210,44 +4203,6 @@ impl Checker<'_> {
         Some(read)
     }
 
-    /// Record on each expression the body just checked lifted the
-    /// application it denotes (`NodeFacts::lifted_application`), which the
-    /// seal makes the outermost parameter constant over the expression's
-    /// own op and implicit operations, as upstream's `kgen.param.constant`
-    /// of a `#pop.apply` ([`mojito_checked::checked::CheckedOp::ParamConstant`]'s
-    /// `lifted`). An expression the check compiled to a parameter constant
-    /// of the application's type is that one constant, as upstream emits
-    /// it: a lift over it would return the constant it wraps. A module
-    /// constant's lifted function still lifts, as every read of the
-    /// constant names it, and so does an application of another type, the
-    /// value of an implicit operation over the constant (a truthiness
-    /// test's `Bool`).
-    ///
-    /// An application no node holds stays: its expression's statement is
-    /// checked later (a module constant bound ahead of it), or it was built
-    /// inside an enclosing application, whose attribute already folds it.
-    pub(super) fn settle_lifted_applications(&self) {
-        self.lifted_expressions
-            .borrow_mut()
-            .retain(|span, application| {
-                if !self.emitter.borrow().holds(span) {
-                    return true;
-                }
-                let constant = self
-                    .fact(span, |facts| facts.param_constant().map(|(value, _)| value))
-                    .is_some_and(|value| {
-                        let types = [value.key(), *application].map(|key| key.ty(self.ctx));
-                        same_type(self.ctx, types[0], types[1])
-                            && !names_module_constant(self.ctx, *application)
-                    });
-                if !constant {
-                    self.record_at(span.clone()).lifted_application =
-                        Some(Box::new((*application).into()));
-                }
-                false
-            });
-    }
-
     /// Whether `element` is a nominal `Tuple`, or a non-generic fieldwise
     /// struct, whose elements or fields are numbers, booleans, strings, or
     /// such aggregates: a parameter value a loop binder holds, which a
@@ -4732,9 +4687,7 @@ impl Checker<'_> {
                     let held = self
                         .applied_closed(closed, expected)
                         .filter(|held| held.is_constant(self.ctx))?;
-                    self.lifted_expressions
-                        .borrow_mut()
-                        .insert(value.source_span(), held);
+                    self.record_read_as(value.source_span(), held);
                     Some(held)
                 }),
             },
@@ -4943,9 +4896,7 @@ impl Checker<'_> {
         let ty = ty?.default_literal(self.ctx);
         let application = self.named_application(value, &names_read(value), ty);
         if let Some(application) = application {
-            self.lifted_expressions
-                .borrow_mut()
-                .insert(value.source_span(), application);
+            self.record_read_as(value.source_span(), application);
         }
         self.load_compile_time_result(value, ty, application.is_some());
         Ok(application)
@@ -5069,9 +5020,7 @@ impl Checker<'_> {
         };
         let renamed = mojito_symbol::symbol::lifted_constant_name(name);
         let renamed = apply(self.ctx, &renamed, args.to_vec(), application.ty(self.ctx));
-        self.lifted_expressions
-            .borrow_mut()
-            .insert(value.source_span(), renamed);
+        self.record_read_as(value.source_span(), renamed);
         renamed
     }
 
@@ -5115,9 +5064,7 @@ impl Checker<'_> {
         let Some(alias) = alias else {
             return expression;
         };
-        self.lifted_expressions
-            .borrow_mut()
-            .insert(value.source_span(), alias);
+        self.record_read_as(value.source_span(), alias);
         boolean::respelled(self.ctx, expression, alias)
     }
 
@@ -5835,7 +5782,7 @@ impl Checker<'_> {
             call.span,
         );
         Some(self.infer(&invocation).and_then(|ty| {
-            self.record_spelled_construction(call, invocation, ty)?;
+            self.record_spelled_construction(call, invocation)?;
             Ok(ty)
         }))
     }
@@ -5880,7 +5827,7 @@ impl Checker<'_> {
             &mut spelled,
         );
         Some(self.infer(&spelled).and_then(|ty| {
-            self.record_spelled_construction(expression, spelled, ty)?;
+            self.record_spelled_construction(expression, spelled)?;
             Ok(ty)
         }))
     }
@@ -7778,15 +7725,4 @@ fn conversion_own_arguments<'g>(
         })
         .collect::<Option<Vec<_>>>()?;
     Some((params, arguments))
-}
-
-/// Whether `application` applies a module constant's lifted function
-/// (`$comptime$NAME$module`), which names the constant at every read.
-fn names_module_constant(ctx: &Context, application: ParamKey) -> bool {
-    application.application(ctx).is_some_and(|(function, _)| {
-        matches!(
-            mojito_symbol::symbol::lifted_owner(function),
-            Some(mojito_symbol::symbol::LiftedOwner::Constant(_))
-        )
-    })
 }

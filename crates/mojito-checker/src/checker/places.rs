@@ -255,7 +255,8 @@ impl Checker<'_> {
 
     /// The type of `value`, which its statement discards: a transfer it
     /// spells consumes nothing, so one of storage held by reference is
-    /// allowed.
+    /// allowed, a struct read as a value is its metatype, and an owned address
+    /// value is destroyed where it lies.
     pub(super) fn infer_discarded(&self, value: &Expr) -> Result<AstType, TypeError> {
         let mut transfers = Vec::new();
         let mut used = value;
@@ -264,7 +265,12 @@ impl Checker<'_> {
             used = inner;
         }
         let enclosing = self.discarded_transfers.replace(transfers);
-        let found = self.infer(value);
+        let found = self.checking(value, || {
+            let found = self.infer(value)?;
+            self.record_discarded_metatype(value, found);
+            self.record_discarded_owned_address_value(value);
+            Ok(found)
+        });
         self.discarded_transfers.replace(enclosing);
         found
     }

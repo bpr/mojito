@@ -155,7 +155,11 @@ impl Checker<'_> {
     /// rule for a reference element.  Tuple indices are compile-time constants,
     /// while homogeneous list/pointer storage has one element type.
     pub(super) fn index_storage_ty(&self, object: &Expr, index: &Expr) -> Option<AstType> {
-        let object_ty = self.infer(object).ok()?;
+        let object_ty = match self.type_at(&object.source_span()) {
+            Some(ty) => ty,
+            // `P.Two[1, 2]`, whose object is a generator and no value.
+            None => self.query(|| self.infer(object)).ok()?,
+        };
         if let Some(elements) =
             (object_ty.tuple_elements(self.ctx)).or_else(|| object_ty.storage_elements(self.ctx))
         {
@@ -703,7 +707,7 @@ impl Checker<'_> {
         // The setter typed its value argument against its parameter: a
         // display it took (`d[k] = [5, 6]`) keeps that type, where inferring
         // it again without one would materialize it as an `Array`.
-        let element = match self.fact(&value.source_span(), |facts| facts.ty.as_ref()) {
+        let element = match self.type_at(&value.source_span()) {
             Some(ty) => ty,
             None => self.infer(value)?,
         };
@@ -732,7 +736,7 @@ impl Checker<'_> {
         if !matches!(value.kind, ExprKind::None) {
             return None;
         }
-        self.fact(&value.source_span(), |facts| facts.ty.as_ref())
+        self.type_at(&value.source_span())
     }
 
     /// Forget the facts the setter call recorded on the synthetic `value`

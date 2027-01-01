@@ -186,8 +186,8 @@ impl Checker<'_> {
             return None;
         };
         let reference = self.recorded_reference(expr).or_else(|| {
-            self.fact(&object.source_span(), |facts| facts.ty.as_ref())
-                .or_else(|| self.infer(object).ok())?
+            self.type_at(&object.source_span())
+                .or_else(|| self.query(|| self.infer(object)).ok())?
                 .pointer_lit_ref(self.ctx)
         })?;
         let origin = self.origin_in_body(reference.origin.uncast(self.ctx));

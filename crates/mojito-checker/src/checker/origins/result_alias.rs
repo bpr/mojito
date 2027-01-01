@@ -152,7 +152,7 @@ impl Checker<'_> {
     /// that element; a loan-free value (`self.count`) carries none, whatever
     /// its place's binding carries.
     pub(in crate::checker) fn carried_argument_origins(&self, expression: &Expr) -> Vec<ParamKey> {
-        let checked = self.fact(&expression.source_span(), |facts| facts.ty.as_ref());
+        let checked = self.type_at(&expression.source_span());
         if checked.is_some_and(|ty| {
             !ty.is_pointer(self.ctx)
                 && !self.type_may_carry_loans(ty)

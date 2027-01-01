@@ -291,7 +291,7 @@ impl Checker<'_> {
             },
         );
         let ty = self.infer(&construction)?;
-        self.record_spelled_construction(&sugar, construction, ty)?;
+        self.record_spelled_construction(&sugar, construction)?;
         Ok(Some(ty))
     }
 }

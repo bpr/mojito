@@ -183,7 +183,6 @@ define_marks! {
         nested_def_params: ProbeMark,
         view_result_interiors: ProbeMark,
         statement_desugars: ProbeMark,
-        lifted_expressions: ProbeMark,
         storage_contexts: ProbeMark,
         bound_direct_calls: ProbeMark,
         consumed_parameter_reads: ProbeMark,

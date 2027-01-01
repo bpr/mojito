@@ -805,7 +805,7 @@ impl Checker<'_> {
             call.span,
         );
         Some(self.infer(&spelled).and_then(|ty| {
-            self.record_spelled_construction(call, spelled, ty)?;
+            self.record_spelled_construction(call, spelled)?;
             Ok(ty)
         }))
     }
@@ -880,7 +880,7 @@ impl Checker<'_> {
                 None
             }
             result => Some(result.and_then(|ty| {
-                self.record_spelled_construction(call, spelled, ty)?;
+                self.record_spelled_construction(call, spelled)?;
                 Ok(ty)
             })),
         }
@@ -1412,7 +1412,7 @@ impl Checker<'_> {
             call.span,
         );
         let ty = self.infer(&spelled)?;
-        self.record_spelled_construction(call, spelled, ty)?;
+        self.record_spelled_construction(call, spelled)?;
         Ok(ty)
     }
 

@@ -270,16 +270,15 @@ impl Checker<'_> {
         {
             return StmtReach {
                 diverges: facts
-                    .get(&expr.source_span())
-                    .and_then(|facts| facts.ty.as_ref())
-                    .is_some_and(|ty| self.is_never(*ty)),
+                    .type_at(&expr.source_span())
+                    .is_some_and(|ty| self.is_never(ty)),
                 ..StmtReach::default()
             };
         }
-        if let StmtKind::ComptimeAssert { cond, .. } = &stmt.kind {
+        if let StmtKind::ComptimeAssert { .. } = &stmt.kind {
             return StmtReach {
                 fails: facts
-                    .get(&cond.source_span())
+                    .get(&stmt.source_span())
                     .is_some_and(|facts| facts.failing_assertion),
                 ..StmtReach::default()
             };

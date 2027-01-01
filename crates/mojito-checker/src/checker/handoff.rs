@@ -51,11 +51,6 @@ impl Checker<'_> {
     /// The checked program: the sealed tables beside the declaration-level
     /// ones.
     pub(crate) fn into_program(self) -> Result<CheckedProgram, TypeError> {
-        debug_assert!(
-            (self.lifted_expressions.borrow().keys())
-                .all(|lifted| !self.emitter.borrow().holds(lifted)),
-            "a body's lifted applications are recorded when its check ends"
-        );
         let ctx = &*self.ctx;
         let structs = self.struct_tables();
         let trait_members = self.checked_trait_members();

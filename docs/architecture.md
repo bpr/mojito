@@ -1758,7 +1758,7 @@ computes some way the parameter domain does not express (`g[h(L[0])]()`,
 application too, of a function the check names for the expression
 (`Checker::lifted_application`, from `fold_ct_expr` and
 `compile_dependent_ct_expr` inside a `lifting_position`, recorded as
-`NodeFacts::lifted_application`, which the seal makes the outermost
+the value's use, `ValueUse::constant`, which the seal makes the outermost
 `CheckedOp::ParamConstant` over the expression, its `lifted` operand, as
 upstream's `kgen.param.constant` of a `#pop.apply`): the function is applied to
 the binders the expression reads and those their types name (`binders_read`), or
@@ -3652,11 +3652,17 @@ read takes no fact from then on, which a debug build asserts
 module constant's value or an omitted argument's default, is therefore typed
 inside `Checker::query`, which leaves nothing (`Checker::read_comptime_value`,
 `Checker::applied_default`). A statement is final sooner, where its own check
-ends (`Checker::within_statement`): what it lifted is recorded on its expressions,
-a compound one's header before its first suite (`Checker::check_suite`), and a
+ends (`Checker::within_statement`): a
 later statement that types its syntax again changes no fact of it, which a debug
 build asserts too (`Emitter::end_statement`). A lambda's body ends with the
-statement that holds the lambda. A closure no lift
+statement that holds the lambda. An expression is final when its own check ends
+(`Checker::checking`), as upstream's `emitExpr` returns a value its consumer does
+not write back to. A debug build asserts that too (`checker/emit/checks.rs`), but
+for the facts a consumer still writes (`WRITTEN_LATE`), which the entries of
+`waist-w9b` own. What a consumer makes of a value, the parameter value it reads it
+as or a load with no copy, is held beside the value's node, by its occurrence
+(`mojito_checked::emitted::ValueUse`), and the seal wraps the node in it. A spelled
+sugar's type is its construction's (`Checker::type_at`). A closure no lift
 can type and an occurrence with no node are reported once the whole program is
 checked, so neither hides a later body's error. `Checker::into_program` then only assembles:
 `CheckedProgram::new` takes the sealed tables beside the

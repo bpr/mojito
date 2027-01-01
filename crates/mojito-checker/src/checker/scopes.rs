@@ -497,6 +497,11 @@ impl Checker<'_> {
                 TypeError::InvariantViolation("checker mutability scope stack is empty".to_string())
             })?
             .insert(name.to_string(), mutable);
+        // A constant bound ahead of its statement is the one declaration its
+        // earlier reads name.
+        if predeclared && (self.owner_scopes.last()).is_some_and(|scope| scope.contains_key(name)) {
+            return Ok(());
+        }
         let owner = self.fresh_owner()?;
         self.owner_scopes
             .last_mut()

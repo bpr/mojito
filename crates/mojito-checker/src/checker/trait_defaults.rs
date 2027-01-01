@@ -611,7 +611,6 @@ impl Checker<'_> {
                 *overload_index += 1;
                 self.open_wrapper(*position);
                 self.check_default_wrapper(self_ty, wrapper, index)?;
-                self.settle_lifted_applications();
                 self.seal_wrapper(*position);
                 Ok(())
             });

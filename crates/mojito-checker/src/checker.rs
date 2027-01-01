@@ -634,11 +634,6 @@ pub struct Checker<'c> {
     /// declaration and identity, so that a binding checked again denotes
     /// the function it was first given.
     lifted_displays: RefCell<FactMap<(String, OwnerId), ParamKey>>,
-    /// The application each lifted expression of the executable check
-    /// denotes, by the expression, until its statement's check ends and records
-    /// it on the expression's node ([`Self::settle_lifted_applications`]):
-    /// every inference of the expression has recorded its own by then.
-    lifted_expressions: RefCell<FactMap<SourceSpan, ParamKey>>,
     /// The positional collectors declared `var *args`: forwarding one as a
     /// whole needs the `^`, and a read one cannot be transferred.
     owned_packs: HashSet<OwnerId>,
@@ -1026,7 +1021,6 @@ impl<'c> Checker<'c> {
             declaration_symbols: RefCell::new(HashMap::new()),
             comptime_iterator_elements: RefCell::new(FactMap::default()),
             lifted_displays: RefCell::new(FactMap::default()),
-            lifted_expressions: RefCell::new(FactMap::default()),
             owned_packs: HashSet::new(),
             value_parameter_owners: HashSet::new(),
             nested_function_owners: HashSet::new(),
@@ -1668,13 +1662,11 @@ impl<'c> Checker<'c> {
         // display, an exact literal, or an overloaded callable value). Reuse
         // that checked type instead of independently re-inferring the syntax
         // without its selected parameter contract.
-        let checked_argument_type = |expression: &Expr| {
-            let checked = { self.fact(&expression.source_span(), |facts| facts.ty.as_ref()) };
-            match checked {
+        let checked_argument_type =
+            |expression: &Expr| match self.type_at(&expression.source_span()) {
                 Some(ty) => Ok(ty),
                 None => self.infer(expression),
-            }
-        };
+            };
         let mut types = Vec::with_capacity(1 + param_args.len() + args.len() + kwargs.len());
         types.push(callable);
         for expression in runtime_param_arg_expressions(param_args, attributes) {
@@ -1705,7 +1697,7 @@ impl<'c> Checker<'c> {
         // A bracket argument is a compile-time position.
         let _position = self.comptime_position();
         for expression in runtime_param_arg_expressions(param_args, attributes) {
-            if !self.has_fact(&expression.source_span(), |facts| facts.ty.is_some()) {
+            if self.type_at(&expression.source_span()).is_none() {
                 self.infer(expression)?;
             }
         }
@@ -3080,7 +3072,7 @@ impl<'c> Checker<'c> {
             .emitter
             .borrow()
             .get(span)
-            .map(|facts| self.judge_passing(facts))
+            .map(|facts| self.judge_passing(facts, self.type_at(span)))
         else {
             return;
         };
@@ -3094,8 +3086,13 @@ impl<'c> Checker<'c> {
         }
     }
 
-    /// How the value whose check recorded `facts` is returned and passed.
-    fn judge_passing(&self, facts: &mojito_checked::checked::NodeFacts) -> Passing {
+    /// How the value of type `ty` whose check recorded `facts` is returned and
+    /// passed.
+    fn judge_passing(
+        &self,
+        facts: &mojito_checked::checked::NodeFacts,
+        ty: Option<AstType>,
+    ) -> Passing {
         // An initializer's declared result is its `out self`, the struct at
         // its own parameters, so a conditional `RegisterPassable`
         // conformance is not proven there.
@@ -3110,9 +3107,7 @@ impl<'c> Checker<'c> {
             constructed(conversion.constructor.as_str()).unwrap_or(conversion.ty)
         });
         // A converted temporary is passed as the conversion's result.
-        let passed = converted
-            .filter(|_| facts.read_temporary_argument)
-            .or(facts.ty);
+        let passed = converted.filter(|_| facts.read_temporary_argument).or(ty);
         let read = (facts.borrowed_read_call_place
             || facts.read_temporary_argument
             || facts.read_place_receiver
@@ -3121,7 +3116,7 @@ impl<'c> Checker<'c> {
         let result = facts
             .declared_result
             .or_else(|| facts.overload_target.as_deref().and_then(constructed))
-            .or(facts.ty);
+            .or(ty);
         let raises = facts
             .effects
             .as_ref()
@@ -3136,7 +3131,7 @@ impl<'c> Checker<'c> {
             ),
             read_by_value: read && passed.is_some_and(|ty| !self.memory_only(ty)),
             consumed_by_value: facts.consumed_receiver
-                && facts.ty.is_some_and(|ty| !self.memory_only(ty)),
+                && ty.is_some_and(|ty| !self.memory_only(ty)),
         }
     }
 
@@ -3203,16 +3198,14 @@ impl<'c> Checker<'c> {
         Ok(())
     }
 
-    /// Record condition `expr` as the `Bool` constant it always is
+    /// Read condition `expr` as the `Bool` constant it always is
     /// ([`Self::constant_condition`]). Whether it is one.
     fn record_constant_condition(&self, expr: &Expr) -> bool {
         let Some(value) = self.constant_condition(expr) else {
             return false;
         };
-        let span = expr.source_span();
         let value = bool_constant(self.ctx, BoolDomain::Bool, value);
-        self.record_param_read(span.clone(), value, None);
-        self.record_type(&span, AstType::bool(self.ctx));
+        self.record_read_as(expr.source_span(), value);
         true
     }
 

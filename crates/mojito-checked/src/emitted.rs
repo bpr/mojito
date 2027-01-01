@@ -19,7 +19,9 @@ mod seal;
 
 pub use seal::{OpenStmt, SealSource, Sealing};
 
+use crate::ast_type::TableParam;
 use crate::checked::{CheckedNodeId, CheckedOp, CheckedStmtId, NodeFacts};
+use crate::fact_store::FactMap;
 use mojito_common::token::SourceSpan;
 use std::collections::HashMap;
 
@@ -33,6 +35,10 @@ pub struct EmittedNodes {
     /// and a sequence destructuring's by the statement, a loop target's by
     /// the target.
     pub desugars: HashMap<SourceSpan, EmittedDesugar>,
+    /// What the consumer of an expression makes of its value, keyed by the
+    /// occurrence, since a module constant's initializer is consumed before its
+    /// statement has a node.
+    pub uses: FactMap<SourceSpan, ValueUse>,
 }
 
 impl EmittedNodes {
@@ -56,6 +62,12 @@ impl EmittedNodes {
         }
     }
 
+    /// The use of the value at `at`, the default where its consumer makes
+    /// nothing of it.
+    pub fn value_use(&self, at: &SourceSpan) -> ValueUse {
+        self.uses.get(at).copied().unwrap_or_default()
+    }
+
     /// Every record the check left, by occurrence: the statements' facts,
     /// then the expressions'.
     pub fn records(&self) -> impl Iterator<Item = (&SourceSpan, &NodeFacts)> {
@@ -68,6 +80,24 @@ impl EmittedNodes {
                     .filter_map(|node| Some((&node.at, node.facts.as_deref()?))),
             )
     }
+}
+
+/// What the consumer of a value makes of it, as upstream's consumer builds a
+/// value of its own over its operand's: no fact of the operand.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct ValueUse {
+    /// The parameter value the expression is read as. Most are the application
+    /// of a function the check lifts the expression as: a compile-time `Int` or
+    /// `Bool` expression of a body that it compiles to no parameter expression
+    /// (`h(L[0])`, `n > 2`), written in a type or a parameter argument or bound
+    /// by a local `comptime`, applies the function the emitter lifts over the
+    /// binders it reads, by the name the check gave it. Two spellings of one
+    /// expression over the same bindings carry one application, as the pin
+    /// identifies them by structure. The seal makes it the outermost
+    /// [`CheckedOp::ParamConstant`] over the occurrence.
+    pub constant: Option<TableParam>,
+    /// See [`ImplicitOp::LoadNoCopy`](crate::checked::ImplicitOp::LoadNoCopy).
+    pub loaded: bool,
 }
 
 /// One emitted expression node.

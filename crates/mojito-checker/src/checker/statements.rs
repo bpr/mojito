@@ -427,7 +427,7 @@ impl Checker<'_> {
                     && !self.binds(name)
                     && !self.comptime_aliases.registered(name)
                     && !self.module_trait_constants.contains(name)
-                    && (self.lifts_module_constant(value)
+                    && (self.query(|| self.lifts_module_constant(value))
                         || names_read(value).iter().any(|read| lifted.contains(read)));
                 if lifts {
                     lifted.insert(name);
@@ -451,7 +451,6 @@ impl Checker<'_> {
             // `return` is rejected; `in_loop = false` likewise rejects a
             // top-level `break`.
             self.check_block(std::slice::from_ref(stmt), None, false)?;
-            self.settle_lifted_applications();
             self.seal_root(index, stmt);
         }
         self.seal_initializer();
@@ -476,11 +475,14 @@ impl Checker<'_> {
             return Ok(true);
         }
         let _position = self.comptime_position();
-        let expression = match self.binderless_comptime_expression(
-            name,
-            value,
-            super::comptime_validation::ConstantScope::Module(ty.as_ref()),
-        ) {
+        // The constant's own statement types its initializer and records it.
+        let expression = match self.query(|| {
+            self.binderless_comptime_expression(
+                name,
+                value,
+                super::comptime_validation::ConstantScope::Module(ty.as_ref()),
+            )
+        }) {
             Ok(Some(expression)) => expression,
             Ok(None) | Err(TypeError::UndefinedVariable(_)) => return Ok(false),
             Err(error) => return Err(error),
@@ -490,7 +492,7 @@ impl Checker<'_> {
                 self.resolve_storage_annotation(annotation, super::StorageStrictness::AllowBare)
             }
             None => self
-                .infer(value)
+                .query(|| self.infer(value))
                 .and_then(|found| self.comptime_binding_ty(found, name)),
         };
         let Ok(declared) = declared else {
@@ -568,7 +570,7 @@ impl Checker<'_> {
         {
             return Ok(());
         }
-        if self.lifts_module_constant(value) {
+        if self.query(|| self.lifts_module_constant(value)) {
             return self
                 .with_demands(driver, None, |this| {
                     this.predeclare_lifted_constant(statement)
@@ -576,9 +578,10 @@ impl Checker<'_> {
                 .map(drop);
         }
         let settled = self.with_demands(driver, None, |this| {
-            Ok(this
-                .predeclared_constant_type(statement)
-                .or_else(|| this.settled_value_type(statement)))
+            Ok(this.query_mut(|this| {
+                this.predeclared_constant_type(statement)
+                    .or_else(|| this.settled_value_type(statement))
+            }))
         })?;
         if let Some(ty) = settled
             && !self.binds(name)
@@ -870,7 +873,8 @@ impl Checker<'_> {
             }
             if let StmtKind::ComptimeAssert { cond, message } = &stmt.kind {
                 self.within_statement(stmt, |this| {
-                    let condition = this.check_comptime_assert(cond, message.as_ref())?;
+                    let condition =
+                        this.check_comptime_assert(&stmt.source_span(), cond, message.as_ref())?;
                     this.assume_condition(cond, &condition)
                 })?;
                 asserted += 1;
@@ -1308,7 +1312,6 @@ impl Checker<'_> {
         let before = self.start_statement(slot.unwrap_or(EmittedNodes::MISSING), settles);
         let checked = check(self);
         if checked.is_ok() && settles {
-            self.settle_lifted_applications();
             self.emitter.get_mut().end_statement(stmt, start);
         }
         self.finish_statement(before, checked.is_ok());
@@ -1335,11 +1338,9 @@ impl Checker<'_> {
     }
 
     /// Enter `suite` of the statement under check, the check of whose header is
-    /// done: what the header lifted is recorded on its expressions, and the
-    /// statement's op is built up to the suite.
+    /// done: the statement's op is built up to the suite.
     fn enter_suite(&mut self, suite: Suite) {
         if self.settles_statements() {
-            self.settle_lifted_applications();
             self.open_suite(suite);
         }
     }
@@ -1653,13 +1654,11 @@ impl Checker<'_> {
                 // registers, but introduce no binding and require none.
                 if name == "_" {
                     let found = self.infer_discarded(value)?;
-                    self.record_discarded_metatype(value, found);
                     // A place is used where it lies, transferred or not, and
                     // a discarded reference result is not read.
                     if !self.discards_place(value) && !self.reads_through_reference(value) {
                         self.check_consuming(value, found, "discard assignment")?;
                     }
-                    self.record_discarded_owned_address_value(value);
                     return Ok(());
                 }
                 self.check_capture_access(name, true)?;
@@ -2271,10 +2270,7 @@ impl Checker<'_> {
                     // result is (`comptime q = QS[2]`). A module constant
                     // every read spells as its parameter expression is
                     // evaluated below the check, never read in a body.
-                    let evaluated_below = self
-                        .lifted_expressions
-                        .borrow()
-                        .contains_key(&value.source_span())
+                    let evaluated_below = self.value_use(&value.source_span()).constant.is_some()
                         || (at_module && self.module_constant_value(name).is_some());
                     self.load_compile_time_result(value, ty, evaluated_below);
                     // An `Int` annotation is the binding's type even where
@@ -2324,9 +2320,9 @@ impl Checker<'_> {
             StmtKind::ComptimeFor { var, iter, body } => {
                 self.check_comptime_for(stmt, var, iter, body, ret)
             }
-            StmtKind::ComptimeAssert { cond, message } => {
-                self.check_comptime_assert(cond, message.as_ref()).map(drop)
-            }
+            StmtKind::ComptimeAssert { cond, message } => self
+                .check_comptime_assert(&stmt.source_span(), cond, message.as_ref())
+                .map(drop),
             // The linker lowers `assert` to a call of the standard
             // library's `debug_assert`, which an unlinked program lacks.
             StmtKind::Assert { .. } => Err(TypeError::Unsupported(
@@ -2734,14 +2730,12 @@ impl Checker<'_> {
 
             // Upstream's `kgen.param.assert` op is the form a `comptime
             // assert` denotes, and is checked as one.
-            StmtKind::Expr(expr) if let Some((cond, message)) = expr.kgen_param_assert() => {
-                self.check_comptime_assert(cond, Some(message)).map(drop)
-            }
+            StmtKind::Expr(expr) if let Some((cond, message)) = expr.kgen_param_assert() => self
+                .check_comptime_assert(&stmt.source_span(), cond, Some(message))
+                .map(drop),
             StmtKind::Expr(expr) => {
                 self.register_named_bindings(expr)?;
-                let found = self.infer_discarded(expr)?;
-                self.record_discarded_metatype(expr, found);
-                Ok(())
+                self.infer_discarded(expr).map(drop)
             }
         }
     }

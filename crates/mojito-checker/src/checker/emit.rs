@@ -10,10 +10,10 @@
 //! A node's op is set when the node is allocated, from its syntax, with its
 //! operands the nodes allocated for its operands (`ops`), and never changes:
 //! what the check decides later is a fact on the node, and the seal wraps
-//! the node in a node per implicit operation those facts decide on its
-//! value (`CheckedOp::Implicit`), so lowering sees each as an op. So a probe's
-//! roll-back drops the nodes it allocated, ops and all, and restores only
-//! records.
+//! the node in a node per implicit operation those facts, and its consumer's
+//! use, decide on its value (`CheckedOp::Implicit`), so lowering sees each as
+//! an op. So a probe's roll-back drops the nodes it allocated, ops and all, and
+//! restores only records.
 //!
 //! An index finds an occurrence's node. An occurrence no node holds yet
 //! keeps a pending record, which moves onto the node when one is allocated
@@ -39,16 +39,24 @@
 //! A statement is final sooner, when its own check ends
 //! ([`Emitter::end_statement`]), as the ops of one upstream has parsed are: a
 //! later statement may type its syntax again and record what it holds, but
-//! changes no fact of it, which a debug build asserts too.
+//! changes no fact of it, which a debug build asserts too. An expression is
+//! final when its own check ends, but for the facts its consumer still writes
+//! (`checks`).
+//!
+//! What a consumer makes of a value (the constant it reads it as, a load with no
+//! copy) is held beside the value's node ([`EmittedNodes::uses`]).
 //!
 //! The syntax of each construction the check spelled stays here, beside
 //! its node, for the check's own reads of it, as upstream's parser keeps
 //! its tree while the ops name values: it never crosses the handoff.
 
+mod checks;
 mod ops;
 
+use checks::{Checks, ChecksProbe};
 use mojito_ast::ast::{Expr, Stmt, StmtKind};
 use mojito_ast::visit::{self, Visitor};
+use mojito_checked::ast_type::AstType;
 use mojito_checked::checked::{CheckedNodeId, CheckedStmtId, NodeFacts};
 use mojito_checked::emitted::{
     EmittedDesugar, EmittedExpr, EmittedNodes, EmittedSlot, EmittedStmt,
@@ -71,6 +79,8 @@ pub struct Emitter {
     /// Each kept write of an ended node since the last statement ended, with
     /// the record it displaced, oldest first.
     late: Vec<(EmittedSlot, Option<Box<NodeFacts>>)>,
+    /// The expressions whose check has ended, in a debug build.
+    checks: Checks,
     pending: FactMap<SourceSpan, NodeFacts>,
     /// Each probed node write's slot and the record it displaced, oldest
     /// first.
@@ -94,6 +104,18 @@ impl Emitter {
         match self.nodes.index.get(at) {
             Some(slot) => self.facts(*slot),
             None => self.pending.get(at),
+        }
+    }
+
+    /// The type of the value at `at`: a spelled sugar's is its construction's,
+    /// which its consumer may spell after the sugar was typed.
+    pub(super) fn type_at(&self, at: &SourceSpan) -> Option<AstType> {
+        let facts = self.get(at)?;
+        match facts.spelled_construction {
+            Some(CheckedNodeId(construction)) if !facts.has_operation_record() => {
+                self.type_at(&self.nodes.expressions[construction as usize].at)
+            }
+            _ => facts.ty,
         }
     }
 
@@ -150,6 +172,7 @@ impl Emitter {
     /// syntax and every one allocated since. A struct's or a trait's members
     /// are checked after it.
     pub(super) fn end_statement(&mut self, statement: &Stmt, start: Allocated) {
+        self.assert_final();
         if !cfg!(debug_assertions)
             || matches!(
                 statement.kind,
@@ -187,6 +210,7 @@ impl Emitter {
 
     /// Hold the nodes `sealed` as read: their body's check has ended.
     pub(super) fn close(&mut self, sealed: impl IntoIterator<Item = EmittedSlot>) {
+        self.assert_final();
         self.assert_unchanged();
         self.sealed.extend(sealed);
     }
@@ -262,6 +286,7 @@ impl Emitter {
 
     /// The record at `at`, created if absent: the write path.
     pub(super) fn record(&mut self, at: SourceSpan) -> &mut NodeFacts {
+        self.note_written(&at);
         if let Some(slot) = self.nodes.index.get(&at).copied() {
             return self.write(slot).get_or_insert_default();
         }
@@ -272,6 +297,7 @@ impl Emitter {
     /// The record at `at` handed out for mutation; only an existing one
     /// counts as written.
     pub(super) fn get_mut(&mut self, at: &SourceSpan) -> Option<&mut NodeFacts> {
+        self.note_written(at);
         match self.nodes.index.get(at).copied() {
             Some(slot) if self.facts(slot).is_some() => self.write(slot).as_deref_mut(),
             Some(_) => None,
@@ -281,6 +307,7 @@ impl Emitter {
 
     /// Take the record at `at` out; a removal is journaled.
     pub(super) fn remove(&mut self, at: &SourceSpan) -> Option<NodeFacts> {
+        self.note_written(at);
         let Some(slot) = self.nodes.index.get(at).copied() else {
             return self.pending.remove(at);
         };
@@ -314,6 +341,7 @@ impl Emitter {
     pub(super) fn close_evaluation(&mut self, mark: EvaluationMark) {
         for at in self.evaluated.split_off(mark.0) {
             if !self.nodes.index.contains_key(&at) {
+                self.reopen(&at);
                 self.pending.remove(&at);
             }
         }
@@ -343,6 +371,8 @@ impl Emitter {
             expressions: self.nodes.expressions.len(),
             undo: self.undo.len(),
             respellings: self.respellings.len(),
+            checks: self.checks.open_probe(),
+            uses: self.nodes.uses.open_probe(),
             pending: self.pending.open_probe(),
         }
     }
@@ -383,6 +413,8 @@ impl Emitter {
                 self.constructions.insert(id, displaced);
             }
         }
+        self.checks.roll_back(mark.checks);
+        self.nodes.uses.roll_back(mark.uses);
         self.pending.roll_back(mark.pending);
         self.probes -= 1;
     }
@@ -390,6 +422,8 @@ impl Emitter {
     /// End the innermost probe, keeping its writes and the nodes it
     /// allocated: a probe around it still undoes them.
     pub(super) fn keep_probed(&mut self) {
+        self.checks.keep_probed();
+        self.nodes.uses.keep_probed();
         self.pending.keep_probed();
         self.probes -= 1;
         if self.probes == 0 {
@@ -423,6 +457,7 @@ impl Emitter {
         for node in &mut self.nodes.expressions {
             seal(node.op.is_some(), &mut node.facts);
         }
+        self.assert_final();
         self.assert_unchanged();
         debug_assert!(
             self.pending.is_empty(),
@@ -451,7 +486,7 @@ impl Emitter {
                 continue;
             }
             let (previous, now) = (previous.unwrap_or_default(), self.facts(slot));
-            let changed = previous.changed(now.unwrap_or(&NodeFacts::EMPTY));
+            let changed = previous.changed(now.unwrap_or(&NodeFacts::EMPTY), |_| true);
             debug_assert!(
                 changed.is_empty(),
                 "{} changed after its statement's check ended: {:?}",
@@ -572,6 +607,8 @@ pub(super) struct EmitProbe {
     expressions: usize,
     undo: usize,
     respellings: usize,
+    checks: ChecksProbe,
+    uses: ProbeMark,
     pending: ProbeMark,
 }
 
@@ -705,8 +742,8 @@ fn slot_position(position: usize) -> u32 {
 mod tests {
     use super::Emitter;
     use mojito_ast::ast::{
-        BindingMode, DestructureTarget, DestructureTargetKind, Expr, ExprKind, ParamArg, Stmt,
-        StmtKind,
+        BindingMode, DestructureTarget, DestructureTargetKind, Expr, ExprKind, ParamArg, PrefixOp,
+        Stmt, StmtKind,
     };
     use mojito_checked::checked::{CheckedNodeId, CheckedOp, CheckedParamArg};
     use mojito_checked::emitted::EmittedSlot;
@@ -926,7 +963,7 @@ mod tests {
         emitter.enter_statement(entered);
         emitter
             .record(value(entered).source_span())
-            .compile_time_load = true;
+            .destroyed_transfer = true;
         emitter.end_statement(entered, start);
         emitter
     }
@@ -959,7 +996,7 @@ mod tests {
 
     #[test]
     #[cfg(debug_assertions)]
-    #[should_panic(expected = "compile_time_load changed after its statement's check ended")]
+    #[should_panic(expected = "destroyed_transfer changed after its statement's check ended")]
     fn an_ended_statement_loses_no_fact() {
         let entered = statement();
         let mut emitter = ended(&entered);
@@ -973,7 +1010,7 @@ mod tests {
         let at = value(&entered).source_span();
         let mut emitter = ended(&entered);
         emitter.remove(&at);
-        emitter.record(at.clone()).compile_time_load = true;
+        emitter.record(at.clone()).destroyed_transfer = true;
         let probe = emitter.open_probe();
         emitter.record(at.clone()).truthiness_condition = true;
         emitter.roll_back(probe);
@@ -981,8 +1018,122 @@ mod tests {
         assert!(
             emitter
                 .get(&at)
-                .is_some_and(|facts| facts.compile_time_load && !facts.truthiness_condition)
+                .is_some_and(|facts| facts.destroyed_transfer && !facts.truthiness_condition)
         );
+    }
+
+    /// An emitter holding `entered`, whose value's check has ended.
+    fn checked(entered: &Stmt) -> Emitter {
+        let mut emitter = Emitter::default();
+        emitter.enter_statement(entered);
+        let at = value(entered).source_span();
+        emitter.open_check(at.clone());
+        emitter.record(at).comptime_conditional = true;
+        emitter.close_check(true);
+        emitter
+    }
+
+    #[test]
+    #[cfg(debug_assertions)]
+    #[should_panic(expected = "failing_assertion changed after its expression's check ended")]
+    fn an_ended_expression_takes_no_new_fact() {
+        let entered = statement();
+        let mut emitter = checked(&entered);
+        emitter
+            .record(value(&entered).source_span())
+            .failing_assertion = true;
+        emitter.close([]);
+    }
+
+    #[test]
+    #[cfg(debug_assertions)]
+    #[should_panic(expected = "comptime_conditional changed after its expression's check ended")]
+    fn an_ended_expression_loses_no_fact_a_probe_keeps() {
+        let entered = statement();
+        let mut emitter = checked(&entered);
+        emitter.open_probe();
+        emitter.remove(&value(&entered).source_span());
+        emitter.keep_probed();
+        emitter.close([]);
+    }
+
+    #[test]
+    fn an_ended_expression_takes_what_it_holds_and_what_its_consumer_writes() {
+        let entered = statement();
+        let at = value(&entered).source_span();
+        let mut emitter = checked(&entered);
+        emitter.remove(&at);
+        let record = emitter.record(at.clone());
+        record.comptime_conditional = true;
+        record.truthiness_condition = true;
+        let probe = emitter.open_probe();
+        emitter.record(at).failing_assertion = true;
+        emitter.roll_back(probe);
+        emitter.close([]);
+    }
+
+    #[test]
+    fn an_expression_is_open_until_its_outermost_check_succeeds() {
+        let entered = statement();
+        let at = value(&entered).source_span();
+        let mut emitter = Emitter::default();
+        emitter.enter_statement(&entered);
+        emitter.open_check(at.clone());
+        emitter.close_check(false);
+        emitter.record(at.clone()).comptime_conditional = true;
+        emitter.open_check(at.clone());
+        emitter.open_check(at.clone());
+        emitter.close_check(true);
+        emitter.record(at).failing_assertion = true;
+        emitter.close_check(true);
+        emitter.close([]);
+    }
+
+    #[test]
+    #[cfg(debug_assertions)]
+    #[should_panic(expected = "failing_assertion changed after its expression's check ended")]
+    fn an_operand_with_no_check_ends_with_its_expression() {
+        let operand = truth();
+        let negated = Expr::new(
+            ExprKind::Prefix(PrefixOp::Not, Box::new(operand.clone())),
+            Span::default(),
+        );
+        let mut emitter = checked(&expression_statement(negated));
+        emitter.record(operand.source_span()).failing_assertion = true;
+        emitter.close([]);
+    }
+
+    #[test]
+    fn a_construction_spelled_again_is_checked_again() {
+        let entered = statement();
+        let at = value(&entered).source_span();
+        let mut emitter = checked(&entered);
+        emitter.reopen(&at);
+        emitter.record(at).failing_assertion = true;
+        emitter.close([]);
+    }
+
+    #[test]
+    #[cfg(debug_assertions)]
+    #[should_panic(expected = "the use of a value changed after its statement's check ended")]
+    fn an_ended_statement_keeps_its_values_uses() {
+        let entered = statement();
+        let mut emitter = ended(&entered);
+        emitter.load(value(&entered).source_span());
+        emitter.close([]);
+    }
+
+    #[test]
+    fn a_probe_rolls_back_a_values_use() {
+        let entered = statement();
+        let at = value(&entered).source_span();
+        let mut emitter = ended(&entered);
+        let probe = emitter.open_probe();
+        emitter.load(at.clone());
+        assert!(emitter.nodes().value_use(&at).loaded);
+        emitter.roll_back(probe);
+        emitter.close([]);
+        assert!(!emitter.nodes().value_use(&at).loaded);
     }
 
     #[test]

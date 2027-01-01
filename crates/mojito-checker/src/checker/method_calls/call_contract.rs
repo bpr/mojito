@@ -240,9 +240,7 @@ impl Checker<'_> {
                 .into_iter()
                 .chain(args)
                 .chain(kwargs.iter().map(|argument| &argument.value))
-                .filter_map(|expression| {
-                    self.fact(&expression.source_span(), |facts| facts.ty.as_ref())
-                }),
+                .filter_map(|expression| self.type_at(&expression.source_span())),
         );
         let captures = self.call_capture_effects(argument_types);
         let parameter_arguments = checked_parameter_arguments(

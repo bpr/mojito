@@ -808,7 +808,7 @@ impl Checker<'_> {
     /// origin, as its type names it, and none for a `!kgen.pointer`. `None`
     /// for any other expression.
     fn pointer_result_origins(&self, expression: &Expr) -> Option<Vec<ParamKey>> {
-        let ty = self.fact(&expression.source_span(), |facts| facts.ty.as_ref())?;
+        let ty = self.type_at(&expression.source_span())?;
         if ty.kgen_pointee(self.ctx).is_some() {
             return Some(Vec::new());
         }

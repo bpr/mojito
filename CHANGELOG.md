@@ -14,6 +14,17 @@ to evolve under the `0.x` compatibility rules.
   (R3287). No behavior changes yet. The three slices R751 asked for are R3593
   to R3595.
 
+- An expression is final when its own check ends (R3604), as a value of upstream's
+  `emitExpr` is, but for 42 facts its consumer still writes, which R3605 to R3610 move.
+  A debug build stops on any other late write, and counts those under `--timings`
+  (`emit.late.…`). No program's output changes.
+  - The function an expression is lifted as, and a load with no copy, are held beside the
+    value's node (`ValueUse`), where they were facts of it written at its statement's end.
+  - A sugar answers with the type of the construction spelled for it.
+  - A `comptime assert` holds its message's value and its verdict.
+  - A module constant bound ahead of its statement has one owner, where its statement
+    gave it a second.
+
 - A statement is emitted where its check ends (R3884), where a whole body was checked
   first. A compound statement opens its op, its suites are checked into it, and it
   closes, as in upstream's parser. No program's output changes.

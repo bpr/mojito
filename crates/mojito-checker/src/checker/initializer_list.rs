@@ -59,7 +59,7 @@ impl Checker<'_> {
             self.record_at(construction.source_span())
                 .display_construction = true;
         }
-        self.record_spelled_construction(expression, construction, ty)?;
+        self.record_spelled_construction(expression, construction)?;
         Ok(ty)
     }
 
@@ -72,6 +72,7 @@ impl Checker<'_> {
             *self.record_at(construction.source_span()) =
                 mojito_checked::checked::NodeFacts::default();
             self.forget_memoized(&construction.source_span());
+            (self.emitter.borrow_mut()).reopen(&construction.source_span());
         }
     }
 
@@ -598,15 +599,14 @@ impl Checker<'_> {
         self.structs.contains_key(owner).then(|| owner.clone())
     }
 
-    /// Record that the sugar `expression` checked as `construction` of type
-    /// `ty`: the sugar answers with the construction's type, and its record
+    /// Record that the sugar `expression` checked as `construction`: its record
     /// names the construction's node, which the checked arena hands the
-    /// emitter in the sugar's place.
+    /// emitter in the sugar's place, and whose type the sugar answers with
+    /// ([`Self::type_at`]).
     pub(super) fn record_spelled_construction(
         &self,
         expression: &Expr,
         construction: Expr,
-        ty: AstType,
     ) -> Result<(), TypeError> {
         let node = self
             .emitter
@@ -617,7 +617,6 @@ impl Checker<'_> {
             })?;
         // The construction is the sugar's one operation record.
         let mut record = self.record_at(expression.source_span());
-        record.ty = Some(ty);
         record.clear_operation_record();
         record.construction = None;
         record.spelled_construction = Some(node);
@@ -1332,7 +1331,7 @@ impl Checker<'_> {
                 .insert(spelled.source_span(), initializer_args);
         }
         let ty = self.infer(&spelled)?;
-        self.record_spelled_construction(expression, spelled, ty)?;
+        self.record_spelled_construction(expression, spelled)?;
         Ok(ty)
     }
 

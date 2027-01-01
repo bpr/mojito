@@ -6649,8 +6649,17 @@ pub(crate) fn expression_node(
 /// ([`argument_ops`]); then a truthiness test, whose `__bool__` takes its
 /// operand as an argument. A literal's materialization applies
 /// only to a node of literal type that nothing else converts or borrows,
-/// and a literal not materialized at its own node holds no temporary.
-pub(crate) fn implicit_ops(ctx: &Context, facts: &NodeFacts) -> Vec<ImplicitOp> {
+/// and a literal not materialized at its own node holds no temporary. `ty` is
+/// the type of the node's value, a spelled sugar's its construction's, and
+/// `loaded` its consumer's ([`ValueUse::loaded`]).
+///
+/// [`ValueUse::loaded`]: crate::emitted::ValueUse::loaded
+pub(crate) fn implicit_ops(
+    ctx: &Context,
+    facts: &NodeFacts,
+    ty: Option<AstType>,
+    loaded: bool,
+) -> Vec<ImplicitOp> {
     let conversion = facts.implicit_conversion.clone().map(ImplicitOp::Construct);
     let index = facts.index_normalization.as_ref();
     let literal = matches!(
@@ -6662,10 +6671,7 @@ pub(crate) fn implicit_ops(ctx: &Context, facts: &NodeFacts) -> Vec<ImplicitOp> 
         .as_deref()
         .filter(|operation| match operation {
             ImplicitOp::Materialize { .. } => {
-                facts
-                    .ty
-                    .as_ref()
-                    .is_some_and(|ty| ty.is_numeric_literal(ctx))
+                ty.is_some_and(|ty| ty.is_numeric_literal(ctx))
                     && facts.implicit_conversion.is_none()
                     && facts.index_normalization.is_none()
                     && facts.reference_value_use.is_none()
@@ -6692,7 +6698,7 @@ pub(crate) fn implicit_ops(ctx: &Context, facts: &NodeFacts) -> Vec<ImplicitOp> 
     let truthy = facts
         .truthiness_condition
         .then(|| ImplicitOp::Truthy(facts.truthiness_call.clone()));
-    let load = facts.compile_time_load.then_some(ImplicitOp::LoadNoCopy);
+    let load = loaded.then_some(ImplicitOp::LoadNoCopy);
     let copy = (facts.copy_place_value_use || facts.implicitly_copied_consuming_receiver)
         .then_some(ImplicitOp::Copy);
     let borrow = facts
@@ -6944,12 +6950,6 @@ pub(crate) fn subscript_attribute(facts: &NodeFacts) -> Option<PayloadTyArg> {
             [Some(attribute)] => Some(attribute.clone()),
             _ => None,
         })
-}
-
-/// Whether the check named a lifted function for the expression whose
-/// `facts` these are ([`NodeFacts::lifted_application`]).
-pub(crate) const fn lifted(facts: &NodeFacts) -> bool {
-    facts.lifted_application.is_some()
 }
 
 /// The outermost of a walk's lifted applications, chosen in walk order:
@@ -7212,14 +7212,21 @@ macro_rules! node_facts {
                 true $(&& self.$field.is_none())* $(&& !self.$flag)*
             }
 
-            /// The names of the facts that `other` records otherwise, as
-            /// they print.
-            pub fn changed(&self, other: &Self) -> Vec<&'static str> {
+            /// The names of the facts `considered` holds for that `other`
+            /// records otherwise, as they print.
+            pub fn changed(
+                &self,
+                other: &Self,
+                considered: impl Fn(&'static str) -> bool,
+            ) -> Vec<&'static str> {
                 let mut changed = Vec::new();
-                $(if format!("{:?}", self.$field) != format!("{:?}", other.$field) {
+                $(if (self.$field.is_some() || other.$field.is_some())
+                    && considered(stringify!($field))
+                    && format!("{:?}", self.$field) != format!("{:?}", other.$field)
+                {
                     changed.push(stringify!($field));
                 })*
-                $(if self.$flag != other.$flag {
+                $(if self.$flag != other.$flag && considered(stringify!($flag)) {
                     changed.push(stringify!($flag));
                 })*
                 changed
@@ -7254,8 +7261,8 @@ node_facts! {
         /// The binding a declaring statement introduces.
         statement_binding: mojito_common::owner::OwnerId,
         /// The application a local `comptime` binding denotes, which each
-        /// of its reads materializes, or the parameter expression a
-        /// `comptime assert` message denotes.
+        /// of its reads materializes, or the parameter expression the message
+        /// of a `comptime assert` denotes, each recorded on its statement.
         comptime_value: Box<TableParam>,
         /// A nested declaration's explicit captures.
         captures: Vec<CheckedCapture>,
@@ -7289,16 +7296,6 @@ node_facts! {
         /// The in-place dunder an augmented store's place takes
         /// ([`CheckedStmtOp::AugAssign`]'s `inplace`).
         augmented_in_place: Box<CheckedCallContract>,
-        /// The application the check lifted the occurrence as: a compile-time
-        /// `Int` or `Bool` expression of a body that the check compiles to no
-        /// parameter expression (`h(L[0])`, `n > 2`), written in a type or a
-        /// parameter argument or bound by a local `comptime`, applies the
-        /// function the emitter lifts over the binders it reads, by the name
-        /// the check gave it. Two spellings of one expression over the same
-        /// bindings carry one application, as the pin identifies them by
-        /// structure. The seal makes it the outermost
-        /// [`CheckedOp::ParamConstant`] over the occurrence ([`lifted_node`]).
-        lifted_application: Box<TableParam>,
         /// The sequence a local display binding denotes, recorded on its
         /// statement ([`CheckedStmtOp::Comptime`]'s `display`).
         comptime_display: Box<TableParam>,
@@ -7408,8 +7405,6 @@ node_facts! {
         destroyed_transfer,
         /// A place copied into an owning context ([`ImplicitOp::Copy`]).
         copy_place_value_use,
-        /// See [`ImplicitOp::LoadNoCopy`].
-        compile_time_load,
         /// A `mut` or `ref` argument, kept at its caller place
         /// ([`ImplicitOp::Retain`]).
         call_place_use,
@@ -7465,8 +7460,8 @@ node_facts! {
         /// `xs.__len__()`: the seal installs the method call on the first
         /// argument in place of the call through the type.
         receiver_from_first_argument,
-        /// A `comptime assert` condition that folds to the constant
-        /// `False`: no instance reaching the assertion completes past it,
+        /// A `comptime assert` whose condition folds to the constant
+        /// `False`, recorded on the statement: no instance reaching the assertion completes past it,
         /// as the pin's constraint-failure terminator ends a return path.
         failing_assertion,
     }

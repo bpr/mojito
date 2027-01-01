@@ -2162,7 +2162,6 @@ impl Checker<'_> {
             result
         });
         self.method_site = saved_site;
-        self.settle_lifted_applications();
         result
     }
 

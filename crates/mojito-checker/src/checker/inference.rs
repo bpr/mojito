@@ -52,6 +52,13 @@ impl Checker<'_> {
     /// produced key/value sees all generator bindings. One in a compile-time
     /// expression has no frame to run in, and is refused.
     pub(super) fn check_comprehension(&mut self, expression: &Expr) -> Result<(), TypeError> {
+        if !matches!(expression.kind, ExprKind::Comprehension { .. }) {
+            return Ok(());
+        }
+        self.checking_mut(expression, |this| this.check_clauses(expression))
+    }
+
+    fn check_clauses(&mut self, expression: &Expr) -> Result<(), TypeError> {
         let ExprKind::Comprehension {
             kind,
             key,
@@ -219,11 +226,18 @@ impl Checker<'_> {
     /// registration, and `infer_impl` reads the cache. Its body runs in a frame
     /// of its own, wherever the lambda stands.
     pub(super) fn check_lambda(&mut self, expression: &Expr) -> Result<(), TypeError> {
+        if !matches!(expression.kind, ExprKind::Lambda { .. }) {
+            return Ok(());
+        }
+        self.checking_mut(expression, |this| this.check_lambda_definition(expression))
+    }
+
+    fn check_lambda_definition(&mut self, expression: &Expr) -> Result<(), TypeError> {
         let ExprKind::Lambda { def } = &expression.kind else {
             return Ok(());
         };
         let span = expression.source_span();
-        if self.has_fact(&span, |facts| facts.ty.is_some()) {
+        if self.type_at(&span).is_some() {
             return Ok(());
         }
         let positions = self.comptime_positions.replace(0);
@@ -336,6 +350,8 @@ impl Checker<'_> {
             if let Some(owner) = self.lookup_owner(name) {
                 self.record_at(target.source_span()).binding = Some(owner);
             }
+            self.record_type(&target.source_span(), destination);
+            self.record_at(target.source_span()).place_ty = Some(destination);
             self.record_walrus(expression, destination);
             return Ok(());
         }
@@ -468,6 +484,10 @@ impl Checker<'_> {
     /// nest `wrap(wrap(…))` would otherwise retype its innermost operand a
     /// number of times exponential in its depth.
     pub(super) fn infer(&self, expr: &Expr) -> Result<AstType, TypeError> {
+        self.checking(expr, || self.infer_occurrence(expr))
+    }
+
+    fn infer_occurrence(&self, expr: &Expr) -> Result<AstType, TypeError> {
         let infer = || self.memoized_infer(expr, || self.infer_unmemoized(expr));
         if matches!(
             expr.kind,
@@ -714,13 +734,11 @@ impl Checker<'_> {
                     "function types as compile-time values".to_string(),
                 ))
             }
-            ExprKind::Lambda { .. } => self
-                .fact(&expr.source_span(), |facts| facts.ty.as_ref())
-                .ok_or_else(|| {
-                    TypeError::InvariantViolation(
-                        "lambda reached inference before scoped checking".to_string(),
-                    )
-                }),
+            ExprKind::Lambda { .. } => self.type_at(&expr.source_span()).ok_or_else(|| {
+                TypeError::InvariantViolation(
+                    "lambda reached inference before scoped checking".to_string(),
+                )
+            }),
 
             // The elaborator expands a spread per specialization. A spread
             // of a pack that is still a parameter, among other arguments or
@@ -953,7 +971,7 @@ impl Checker<'_> {
                 self.infer_initializer_list(expr, construction?, instance, true)
             }
             ExprKind::Comprehension { .. } => self
-                .fact(&expr.source_span(), |facts| facts.ty.as_ref())
+                .type_at(&expr.source_span())
                 // One no statement declares the clauses of, a parameter
                 // default's.
                 .ok_or(TypeError::ComptimeComprehension),
@@ -1297,13 +1315,13 @@ impl Checker<'_> {
                     .remove(&construction.source_span());
                 self.forget_respelled(&construction);
                 let ty = self.infer(&construction)?;
-                self.record_spelled_construction(expr, construction, ty)?;
+                self.record_spelled_construction(expr, construction)?;
                 Ok(ty)
             }
             // A walrus types as the destination or the store
             // `register_named_bindings` checked.
             ExprKind::Named { value, .. } => self
-                .fact(&expr.source_span(), |facts| facts.ty.as_ref())
+                .type_at(&expr.source_span())
                 .map_or_else(|| self.infer(value), Ok),
             // Ternary `a if cond else b`: `cond` must be `Bool`; under a
             // contextual type each arm converts to it when every arm does,
@@ -1596,11 +1614,26 @@ impl Checker<'_> {
     /// displays need it to materialize elements (for example `{1, 2}` as
     /// `Set[Float64]`) instead of merely coercing the aggregate shell.
     ///
-    /// Candidate scoring uses `record = false`; after overload selection the
+    /// Candidate scoring uses `record = false`, which is a question about the
+    /// type and no check of the expression; after overload selection the
     /// checked path repeats this with `record = true`, retaining the chosen
     /// root type and any element conversions for the emitter.
-    #[allow(clippy::too_many_lines, reason = "TODO: split this pass")]
     pub(super) fn infer_with_expected(
+        &self,
+        expression: &Expr,
+        expected: AstType,
+        record: bool,
+    ) -> Result<AstType, TypeError> {
+        let infer = || self.infer_occurrence_at(expression, expected, record);
+        if record {
+            self.checking(expression, infer)
+        } else {
+            infer()
+        }
+    }
+
+    #[allow(clippy::too_many_lines, reason = "TODO: split this pass")]
+    fn infer_occurrence_at(
         &self,
         expression: &Expr,
         expected: AstType,
@@ -1668,7 +1701,7 @@ impl Checker<'_> {
             let rewritten = with_contextual_root(expression, &root);
             let ty = self.infer_with_expected(&rewritten, expected, record)?;
             if record {
-                self.record_spelled_construction(expression, rewritten, ty)?;
+                self.record_spelled_construction(expression, rewritten)?;
             }
             return Ok(ty);
         }
@@ -1810,12 +1843,14 @@ impl Checker<'_> {
         expression: &Expr,
         expected: Option<AstType>,
     ) -> Result<AstType, TypeError> {
-        if let Some(expected) = expected
-            && let Some(selected) = self.selected_overload(expression, expected, true)?
-        {
-            return Ok(selected);
-        }
-        self.infer(expression)
+        self.checking(expression, || {
+            if let Some(expected) = expected
+                && let Some(selected) = self.selected_overload(expression, expected, true)?
+            {
+                return Ok(selected);
+            }
+            self.infer(expression)
+        })
     }
 
     /// Infer a value emitted under a contextual type, as upstream emits a

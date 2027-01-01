@@ -9,11 +9,14 @@
 
 use super::Checker;
 use super::emit::EvaluationMark;
-use mojito_ast::ast::InfixOp;
+use mojito_ast::ast::{Expr, InfixOp};
+use mojito_checked::ast_type::AstType;
 use mojito_checked::checked::{
     AddressOp, CheckedConstruction, DecidedOp, MlirOpKind, NodeFacts, VariantOp,
 };
+use mojito_checked::emitted::ValueUse;
 use mojito_common::token::SourceSpan;
+use mojito_dialect::kgen::param::ParamKey;
 use std::cell::RefMut;
 
 /// An open evaluation: where the emitter's evaluated records and the
@@ -27,6 +30,34 @@ pub(super) struct Evaluation {
 }
 
 impl Checker<'_> {
+    /// Run `check`, a check of `expression` that records what it decides. The
+    /// expression is final once it succeeds, unless it is part of another check
+    /// of the same expression, as upstream's `emitExpr` returns a value its
+    /// consumer does not write back to: a debug build stops on a later write
+    /// (`emit/checks.rs`).
+    pub(super) fn checking<T, E>(
+        &self,
+        expression: &Expr,
+        check: impl FnOnce() -> Result<T, E>,
+    ) -> Result<T, E> {
+        self.open_check(expression);
+        let result = check();
+        self.close_check(result.is_ok());
+        result
+    }
+
+    /// [`Self::checking`] for a check that needs the checker mutably.
+    pub(super) fn checking_mut<T, E>(
+        &mut self,
+        expression: &Expr,
+        check: impl FnOnce(&mut Self) -> Result<T, E>,
+    ) -> Result<T, E> {
+        self.open_check(expression);
+        let result = check(self);
+        self.close_check(result.is_ok());
+        result
+    }
+
     /// Run `evaluate`, typing syntax only to evaluate it, then erase every
     /// record it created on syntax no node holds, as upstream's parameter
     /// evaluator emits speculatively and erases the ops it folded into an
@@ -76,7 +107,7 @@ impl Checker<'_> {
     /// Whether the check decided `expr` is a parameter read through a value
     /// or a type, its object kept as the op's operand
     /// ([`MlirOpKind::ParamMember`], [`MlirOpKind::DtypeConstant`]).
-    pub(super) fn reads_parameter_member(&self, expr: &mojito_ast::ast::Expr) -> bool {
+    pub(super) fn reads_parameter_member(&self, expr: &Expr) -> bool {
         self.has_fact(&expr.source_span(), |facts| {
             matches!(
                 facts.operation.as_deref(),
@@ -144,6 +175,23 @@ impl Checker<'_> {
         })
     }
 
+    /// Read the value at `span` as the parameter value `constant`, which the
+    /// seal makes the outermost constant over the expression
+    /// ([`ValueUse::constant`](mojito_checked::emitted::ValueUse::constant)).
+    pub(super) fn record_read_as(&self, span: SourceSpan, constant: ParamKey) {
+        self.emitter.borrow_mut().read_as(span, constant.into());
+    }
+
+    /// The type of the value at `span`, a spelled sugar's its construction's.
+    pub(super) fn type_at(&self, span: &SourceSpan) -> Option<AstType> {
+        self.emitter.borrow().type_at(span)
+    }
+
+    /// What the consumer of the value at `span` makes of it.
+    pub(super) fn value_use(&self, span: &SourceSpan) -> ValueUse {
+        self.emitter.borrow().nodes().value_use(span)
+    }
+
     /// One fact recorded at `span`, copied out.
     pub(super) fn fact<T: Clone>(
         &self,
@@ -202,5 +250,18 @@ impl Checker<'_> {
         record.construction = None;
         record.spelled_construction = None;
         record.operation = Some(Box::new(op));
+    }
+
+    fn open_check(&self, expression: &Expr) {
+        if cfg!(debug_assertions) {
+            let at = expression.source_span();
+            self.emitter.borrow_mut().open_check(at);
+        }
+    }
+
+    fn close_check(&self, succeeded: bool) {
+        if cfg!(debug_assertions) {
+            self.emitter.borrow_mut().close_check(succeeded);
+        }
     }
 }

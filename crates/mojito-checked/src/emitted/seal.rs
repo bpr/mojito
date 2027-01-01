@@ -34,15 +34,16 @@ use crate::checked::{
     CheckedStructComptime, CheckedTables, CheckedTarget, CheckedTargetKind, CheckedTrait,
     CheckedTraitComptime, CheckedTraitDefault, CheckedTraitMethod, CheckedTupleUnpackElement,
     DecidedOp, DeclaredLeaf, ImplicitOp, MatchPlan, NodeFacts, NodeMap, Outermost, Signatures,
-    TransferVerdict, apply_spelled, expression_node, implicit_node, implicit_ops, lifted,
-    lifted_node, map_params, parameter_layout, spelled_construction, statement_node,
-    subscript_attribute,
+    TransferVerdict, apply_spelled, expression_node, implicit_node, implicit_ops, lifted_node,
+    map_params, parameter_layout, spelled_construction, statement_node, subscript_attribute,
 };
 use crate::steps::StmtPart;
 use crate::unit::LoweringUnit;
 use mojito_ast::ast::BindingMode;
 use mojito_common::token::{SourceSpan, Span, SyntaxId};
+use mojito_dialect::kgen::param::order::same_type;
 use mojito_dialect::types::PayloadTyArg;
+use mojito_symbol::symbol::{LiftedOwner, lifted_owner};
 use pliron::context::Context;
 use std::cell::RefCell;
 use std::collections::HashMap;
@@ -439,7 +440,7 @@ impl NodeMap for Seal<'_> {
                 };
                 wrapper = operand;
             }
-            return self.wrap(id, facts);
+            return self.wrap(id, &node.at, facts);
         }
         let bracket_base = self.bracket_base(op);
         let op = self.shape_expression(node, op, facts).map_operands(self);
@@ -452,7 +453,7 @@ impl NodeMap for Seal<'_> {
             facts,
             bracket_base,
         ));
-        self.wrap(id, facts)
+        self.wrap(id, &node.at, facts)
     }
 
     fn statement(&mut self, slot: CheckedStmtId) -> CheckedStmtId {
@@ -527,7 +528,7 @@ impl<'a> Seal<'a> {
             &member.facts,
             None,
         ));
-        self.wrap(id, &member.facts)
+        self.wrap(id, &member.at, &member.facts)
     }
 
     /// The call the check re-spelled syntax op `op` as, `None` where it
@@ -646,33 +647,52 @@ impl<'a> Seal<'a> {
 
     /// Node `id` under the implicit operations its `facts` record, one
     /// node per operation, innermost first ([`implicit_ops`]): the
-    /// outermost, which the parent's operand names. An expression the
-    /// check lifted is the operand of its application's parameter
-    /// constant ([`lifted_node`]), which the trailing consumer uses
+    /// outermost, which the parent's operand names. An expression its
+    /// consumer reads as a parameter value is the operand of that value's
+    /// constant ([`Self::read_as`], [`lifted_node`]), which the trailing consumer uses
     /// ([`ImplicitOp::is_consumer_use`]) apply to, as upstream's consumer
     /// borrows or passes the rvalue `kgen.param.constant` produces: the
     /// lifted function returns the value under them.
-    fn wrap(&mut self, id: CheckedNodeId, facts: &NodeFacts) -> CheckedNodeId {
-        let mut ops = implicit_ops(self.ctx, facts);
-        let uses = facts.lifted_application.as_deref().map(|application| {
+    fn wrap(&mut self, id: CheckedNodeId, at: &SourceSpan, facts: &NodeFacts) -> CheckedNodeId {
+        let ty = self.tables.expressions[id.0 as usize].ty;
+        let loaded = self.emitted.value_use(at).loaded;
+        let mut ops = implicit_ops(self.ctx, facts, ty, loaded);
+        let uses = self.read_as(at, facts).map(|constant| {
             let kept = ops
                 .iter()
                 .rposition(|op| !op.is_consumer_use())
                 .map_or(0, |last| last + 1);
-            (*application, ops.split_off(kept))
+            (constant, ops.split_off(kept))
         });
         let mut outer = self.implicit(id, ops);
-        if let Some((application, uses)) = uses {
+        if let Some((value, uses)) = uses {
             let constant = CheckedNodeId(self.tables.expressions.len() as u32);
-            let node = lifted_node(
-                constant,
-                application,
-                &self.tables.expressions[outer.0 as usize],
-            );
+            let node = lifted_node(constant, value, &self.tables.expressions[outer.0 as usize]);
             self.tables.expressions.push(node);
             outer = self.implicit(constant, uses);
         }
         outer
+    }
+
+    /// The parameter value the consumer of the expression at `at`, whose facts
+    /// are `facts`, reads it as ([`ValueUse::constant`]), which is made the
+    /// outermost parameter constant over the expression's own op and implicit
+    /// operations, as upstream's `kgen.param.constant` of a `#pop.apply`
+    /// ([`CheckedOp::ParamConstant`]'s `lifted`). `None` too where the
+    /// expression is a parameter constant of the value's type, which is that one
+    /// constant, as upstream emits it: a lift over it would return the constant
+    /// it wraps. A module constant's lifted function still lifts, as every read
+    /// of the constant names it, and so does a value of another type, that of an
+    /// implicit operation over the constant (a truthiness test's `Bool`).
+    ///
+    /// [`ValueUse::constant`]: super::ValueUse::constant
+    fn read_as(&self, at: &SourceSpan, facts: &NodeFacts) -> Option<TableParam> {
+        let value = self.emitted.value_use(at).constant?;
+        let same = facts.param_constant().is_some_and(|(constant, _)| {
+            let types = [constant.key(), value.key()].map(|key| key.ty(self.ctx));
+            same_type(self.ctx, types[0], types[1]) && !names_module_constant(self.ctx, value)
+        });
+        (!same).then_some(value)
     }
 
     /// Node `id` under implicit operations `ops`, one node per operation,
@@ -704,7 +724,8 @@ impl<'a> Seal<'a> {
                     .expressions
                     .get(candidate.0 as usize)
                     .is_some_and(|node| {
-                        outermost.admits(node.at.span, lifted(held(node.facts.as_deref())))
+                        let facts = held(node.facts.as_deref());
+                        outermost.admits(node.at.span, self.read_as(&node.at, facts).is_some())
                     })
             })
             .collect()
@@ -1150,13 +1171,8 @@ impl<'a> Seal<'a> {
                 cond: *cond,
                 message: *message,
                 value: self.comptime_condition(*cond),
-                denotes: message.and_then(|message| {
-                    self.expression_facts(message)
-                        .comptime_value
-                        .as_deref()
-                        .copied()
-                }),
-                fails: self.expression_facts(*cond).failing_assertion,
+                denotes: facts.comptime_value.as_deref().copied(),
+                fails: facts.failing_assertion,
             },
             CheckedStmtOp::If { branches, orelse } => CheckedStmtOp::If {
                 branches: self.branches(branches, facts),
@@ -1577,6 +1593,14 @@ fn statement_desugar(emitted: &EmittedNodes, statement: CheckedStmtId) -> Option
         .filter(|desugar| desugar.binder.is_none())
 }
 
+/// Whether `value` applies a module constant's lifted function
+/// (`$comptime$NAME$module`), which names the constant at every read.
+fn names_module_constant(ctx: &Context, value: TableParam) -> bool {
+    (value.key().application(ctx)).is_some_and(|(function, _)| {
+        matches!(lifted_owner(function), Some(LiftedOwner::Constant(_)))
+    })
+}
+
 /// A node's facts, or none recorded.
 fn held(facts: Option<&NodeFacts>) -> &NodeFacts {
     facts.unwrap_or(&NodeFacts::EMPTY)
@@ -1591,16 +1615,19 @@ mod tests {
         CheckedDefaultWrapper, CheckedExcept, CheckedMatchCase, CheckedMethod, CheckedNodeId,
         CheckedOp, CheckedParamArg, CheckedParameter, CheckedPathRead, CheckedSignature,
         CheckedStmtId, CheckedStmtOp, CheckedStruct, CheckedTables, CheckedWithItem,
-        ConformanceFacts, DeclarationSites, ImplicitConstruct, ImplicitOp, MatchEmission,
-        MatchPlan, NodeFacts, Signatures, TransferVerdict,
+        ConformanceFacts, DecidedOp, DeclarationSites, ImplicitConstruct, ImplicitOp,
+        MatchEmission, MatchPlan, NodeFacts, Signatures, TransferVerdict,
     };
     use crate::emitted::Unsealed;
-    use crate::emitted::{EmittedDesugar, EmittedExpr, EmittedNodes, EmittedSlot, EmittedStmt};
+    use crate::emitted::{
+        EmittedDesugar, EmittedExpr, EmittedNodes, EmittedSlot, EmittedStmt, ValueUse,
+    };
     use crate::steps::StmtPart;
     use crate::unit::LoweringUnit;
     use mojito_ast::ast::{Expr, ExprKind, MethodProvenance, ParamArg, Stmt, StmtKind};
     use mojito_common::token::{SourceSpan, SyntaxId};
     use mojito_dialect::declaration::{InlineLevel, ResultConvention};
+    use mojito_dialect::kgen::param::ParamKey;
     use mojito_dialect::named_types::int_literal;
     use mojito_dialect::types::PayloadTyArg;
     use pliron::context::Context;
@@ -2667,12 +2694,16 @@ mod tests {
             Vec::new(),
         );
         emitted.stmt(&statement, CheckedStmtOp::Expr(slot));
+        let loaded = ValueUse {
+            loaded: true,
+            ..ValueUse::default()
+        };
+        emitted.0.uses.insert(name.source_span(), loaded);
         let facts = HashMap::from([(
             name.source_span(),
             NodeFacts {
                 ty: Some(AstType::int(ctx)),
                 place_ty: Some(AstType::int(ctx)),
-                compile_time_load: true,
                 copy_place_value_use: true,
                 reference_value_use: Some(true),
                 ..NodeFacts::default()
@@ -2704,6 +2735,75 @@ mod tests {
                 && node.category == sealed.expressions[0].category
         }));
         assert_eq!(sealed.held(CheckedNodeId(3)), CheckedNodeId(0));
+    }
+
+    /// The ops of a name of `facts`, sealed, whose consumer reads it as `constant`.
+    fn read_as(ctx: &Context, facts: NodeFacts, constant: ParamKey) -> Vec<CheckedOp> {
+        let mut syntax = Syntax::default();
+        let name = syntax.expr(ExprKind::Identifier("x".to_string()));
+        let statement = syntax.stmt(StmtKind::Expr(name.clone()));
+        let mut emitted = Emitted::default();
+        let slot = emitted.expr(
+            &name,
+            CheckedOp::Identifier("x".to_string(), None),
+            Vec::new(),
+        );
+        emitted.stmt(&statement, CheckedStmtOp::Expr(slot));
+        let constant = ValueUse {
+            constant: Some(constant.into()),
+            ..ValueUse::default()
+        };
+        emitted.0.uses.insert(name.source_span(), constant);
+        let facts = HashMap::from([(name.source_span(), facts)]);
+        let sealed = sealed(ctx, &emitted.0, &[statement], &facts).expect("every node was emitted");
+        sealed
+            .expressions
+            .iter()
+            .map(|node| node.op.clone())
+            .collect()
+    }
+
+    #[test]
+    fn a_value_read_as_a_constant_is_under_it_and_its_borrow_over_it() {
+        let ctx = &Context::new();
+        let facts = NodeFacts {
+            ty: Some(AstType::bool(ctx)),
+            reference_value_use: Some(false),
+            ..NodeFacts::default()
+        };
+        let constant = ParamKey::boolean(ctx, true);
+        assert!(matches!(
+            read_as(ctx, facts, constant).as_slice(),
+            [
+                CheckedOp::Identifier(..),
+                CheckedOp::ParamConstant {
+                    lifted: Some(CheckedNodeId(0)),
+                    ..
+                },
+                CheckedOp::Implicit {
+                    op: ImplicitOp::Borrow { mutable: false },
+                    operand: CheckedNodeId(1),
+                },
+            ]
+        ));
+    }
+
+    #[test]
+    fn a_constant_read_as_one_of_its_type_is_that_constant() {
+        let ctx = &Context::new();
+        let constant = ParamKey::boolean(ctx, true);
+        let facts = NodeFacts {
+            ty: Some(AstType::bool(ctx)),
+            operation: Some(Box::new(DecidedOp::ParamConstant {
+                value: constant.into(),
+                literal_target: None,
+            })),
+            ..NodeFacts::default()
+        };
+        assert!(matches!(
+            read_as(ctx, facts, constant).as_slice(),
+            [CheckedOp::ParamConstant { lifted: None, .. }]
+        ));
     }
 
     #[test]

@@ -1543,37 +1543,24 @@ node takes facts after its own check ends, from whatever consumes it, so its
 op cannot be built until the statement is done. Upstream's value is final, and
 its consumer converts it.
 
-- The rule is that a node whose check has ended takes no fact. R3604 (W9.9) puts
-  the check in place and lists every site. The other entries fix them by
-  family.
-- Each family names the facts of `NodeFacts` it owns. The 68 of this track
-  and the 11 of `waist-w9a` are all 79.
-
-- [ ] **R3604 A checked node takes facts after its check has ended**
-
-  Slice W9.9 of `docs/pliron-backend-pivot-plan.md`.
-  - Close a node in `Emitter` when its expression's check returns, and have
-    `record_at` (184 call sites) report a write to a closed one. R3867 (W9.1e)
-    closes it at its body's end already (`Emitter::close`), and a debug build
-    asserts it.
-  - List the writes by fact over the corpus, and correct this track's other
-    entries by the list.
-  - Then fix the literals, names, and constants: `ty`, `binding`,
-    `comptime_value`, `lifted_application`, `comptime_display`,
-    `compile_time_load`, `type_operand`, and `failing_assertion`.
-  - Done when the list is in the pivot plan and those facts are never late.
-  - Depends on R3867 (W9.1e).
-  - Model: Opus, Planned.
+- The rule is that a node whose check has ended takes no fact. A debug build stops
+  on a late write since R3604 (2027-01-01), but for the 42 facts of `WRITTEN_LATE`
+  (`checker/emit/checks.rs`).
+- Each entry owns a row of that table and deletes it. The pivot plan lists every
+  fact with its count and its writer, under what R3604 (W9.9) found. `check
+  --timings` of a debug build counts them for one program (`emit.late.…`).
+- What a consumer makes of a value is held beside its node, as a `ValueUse`
+  (`mojito-checked/src/emitted.rs`), since R3604.
 
 - [ ] **R3605 A conversion is recorded on the value it converts**
 
   Slice W9.10 of `docs/pliron-backend-pivot-plan.md`.
-  - Make each a node of its own over the value, as upstream's
+  - Make each a use of the value (`ValueUse`), as upstream's
     `ExprConversions.cpp` returns a new value.
-  - Facts: `implicit_conversion`, `raise_conversion`,
-    `materialized_temporary`, `copy_place_value_use`, `reference_value_use`,
-    `destroyed_transfer`, `transfer_verdict`, `rebind_assertion`, and
-    `effects`.
+  - Facts: `implicit_conversion`, `implicit_operation` (a literal's
+    materialization, nearly always), `materialized_temporary`,
+    `copy_place_value_use`, `reference_value_use`, `destroyed_transfer`, and
+    `rebind_assertion`.
   - Done when none of them is written late.
   - Depends on R3604 (W9.9).
   - Model: Opus, Planned.
@@ -1583,9 +1570,10 @@ its consumer converts it.
   Slice W9.11 of `docs/pliron-backend-pivot-plan.md`.
   - Return a place as a place, and let the consumer load, borrow, or move it,
     as upstream's `LValue`, `BValue`, and `RValue` do.
-  - Facts: `place_ty`, `binding_ty`, `reference_result`, `reflected_field`,
-    `interior_reference`, `interior_invalidations`, `field_invocation`,
-    `view_result`, and `index_normalization`.
+  - Facts: `place_ty`, `binding_ty`, `reference_result`,
+    `interior_reference`, and `interior_invalidations`.
+  - A declaration writes `binding_ty` on its initializer, so it is the
+    statement's. A store clears `reference_result` from its target.
   - Done when none of them is written late.
   - Depends on R3605 (W9.10).
   - Model: Opus, Planned.
@@ -1594,13 +1582,12 @@ its consumer converts it.
 
   Slice W9.12 of `docs/pliron-backend-pivot-plan.md`.
   - Facts of the call: `overload_target`, `generic_instantiation`,
-    `bound_instantiation`, `call_transfers`, `selected_call`,
-    `call_conventions`, `borrowed_arguments`, `parameter_attributes`, and
-    `instantiated_callable_contract`, and `declared_result`.
+    `selected_call`, `declared_result`, and `effects`.
   - Facts of its operands and result: `read_temporary_argument`,
     `borrowed_read_call_place`, `call_place_use`, `pack_borrowed_temporary`,
-    `indirect_result`, `register_passable_result`, `register_passable_read`,
-    and `register_passable_consume`.
+    `indirect_result`, `register_passable_read`, `register_passable_consume`,
+    `read_place_receiver`, and `consumed_receiver`. `record_argument_borrows`
+    writes most of them.
   - Done when none of them is written late.
   - Depends on R3606 (W9.11).
   - Model: Opus, Planned.
@@ -1608,10 +1595,8 @@ its consumer converts it.
 - [ ] **R3608 A method call's receiver takes facts from the call**
 
   Slice W9.13 of `docs/pliron-backend-pivot-plan.md`.
-  - Facts: `method_instantiation`, `parameterized_method_call`,
-    `read_place_receiver`, `consumed_receiver`,
-    `implicitly_copied_consuming_receiver`, `receiver_value_result`,
-    `receiver_from_first_argument`, and `call_capture_accesses`.
+  - Facts: `method_instantiation`, `implicitly_copied_consuming_receiver`, and
+    `call_capture_accesses`.
   - Done when none of them is written late.
   - Depends on R3607 (W9.12).
   - Model: Opus, Not Planned.
@@ -1620,9 +1605,12 @@ its consumer converts it.
   check**
 
   Slice W9.14 of `docs/pliron-backend-pivot-plan.md`.
-  - Facts: `operation`, `implicit_operation`, `compare_links`,
-    `truthiness_call`, `truthiness_condition`, `subscript_write_back`,
-    `subscript_store`, `augmented_in_place`, and `setter_value_keyword`.
+  - Facts: `operation`, `truthiness_call`, `truthiness_condition`,
+    `subscript_write_back`, `subscript_store`, `augmented_in_place`,
+    `setter_value_keyword`, `comptime_condition`, `instance_assertions`, and
+    `iteration_protocol`, which is the loop's and is recorded on its iterable.
+  - `select_inplace_operator` tries each in-place operator on the place's own
+    record and clears it again.
   - Done when none of them is written late.
   - Depends on R3608 (W9.13).
   - Model: Opus, Not Planned.
@@ -1633,8 +1621,11 @@ its consumer converts it.
   Slice W9.15 of `docs/pliron-backend-pivot-plan.md`.
   - A display keeps its elements until its consumer names a type, as
     upstream's `UValue` does.
-  - Facts: `construction`, `spelled_construction`, `display_construction`, and
+  - Facts: `spelled_construction`, `display_construction`, and
     `tuple_unpack_plan`.
+  - A construction is spelled again over the same node, which its check lets
+    open again (`Emitter::reopen`), and a slice literal takes its construction
+    from its consumer.
   - Done when none of them is written late.
   - Depends on R3608 (W9.13).
   - Model: Opus, Planned.
@@ -1642,14 +1633,13 @@ its consumer converts it.
 - [ ] **R3611 A closure's captures are completed after its body**
 
   Slice W9.16 of `docs/pliron-backend-pivot-plan.md`.
-  - Facts: `captures`, `closure_storage`, and `comprehension_bindings`. Sites
-    also include `closure_uses.rs`, whose `ClosureLift` lifts one body, and
-    the emitter's `closure_analysis.rs`.
+  - Sites: `closure_uses.rs`, whose `ClosureLift` lifts one body, and the
+    emitter's `closure_analysis.rs`. No fact of a closure is written late.
+  - Delete `WRITTEN_LATE` (`checker/emit/checks.rs`), which is empty by then.
   - Emit the statements of a nested `def` as each is checked, and build its
     storage after them, as upstream's `constructClosure` does. Until then they
     are emitted when the `def` ends.
-  - Done when no fact in the program is written late, and the check of R3604
-    (W9.9) is an assertion.
+  - Done when no fact in the program is written late.
   - Depends on R3609 (W9.14), R3610 (W9.15).
   - Model: Opus, Planned.
 

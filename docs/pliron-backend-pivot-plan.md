@@ -1391,14 +1391,14 @@ package's checked syntax.
 | W9.7g | R3883 (landed 2027-01-01) | The emitter holds its place in a body only while it walks it. Landed with every suite built by open, enter, and close steps over an owned state. What was found is below. | The state survives being suspended after every statement. | W9.7c, W9.7d |
 | W9.7h | R3884 (landed 2027-01-01) | A body is emitted after its last statement is checked. Landed with each statement sealed, lifted, declared, and built as its check ends, a compound one a suite at a time. What was found is below. | A statement's ops exist before the next statement is checked. | W9.7f, W9.7g |
 | W9.8 | R3603 (landed 2026-12-31) | The region tree has no reader left. Landed with W9.7. | The crate is gone from the workspace. | W9.7 |
-| W9.9 | R3604 | A checked node takes facts after its check has ended. | The list is in the pivot plan, and the facts of literals, names, and constants are never late. | W9.1e |
+| W9.9 | R3604 (landed 2027-01-01) | A checked node takes facts after its check has ended. Landed with a debug build stopping on a late write of any fact but the 42 the entries below own, and with a value's use held beside its node. What was found, and the list, are below. | The list is in the pivot plan, and the facts of literals, names, and constants are never late. | W9.1e |
 | W9.10 | R3605 | A conversion is recorded on the value it converts. | None of them is written late. | W9.9 |
 | W9.11 | R3606 | A place learns from its consumer how it is read. | None of them is written late. | W9.10 |
 | W9.12 | R3607 | A call's operands take facts from the call. | None of them is written late. | W9.11 |
 | W9.13 | R3608 | A method call's receiver takes facts from the call. | None of them is written late. | W9.12 |
 | W9.14 | R3609 | An operator, a subscript, or a condition is completed after its check. | None of them is written late. | W9.13 |
 | W9.15 | R3610 | A construction or a display is completed by the type it is consumed at. | None of them is written late. | W9.13 |
-| W9.16 | R3611 | A closure's captures are completed after its body. | No fact in the program is written late, and the check of R3604 (W9.9) is an assertion. | W9.14, W9.15 |
+| W9.16 | R3611 | A closure's captures are completed after its body. | No fact in the program is written late, and `WRITTEN_LATE` is gone. | W9.14, W9.15 |
 | W9.17 | R3612 | The emitter reads an expression's operands from the checked nodes. | Only one walk in `mojito-emit` reads a checked node. | W9.7h, W9.8, W9.16 |
 | W9.18 | R3613 | An expression typed only to be evaluated leaves records to erase. | `probe.rs` and the emitter's undo log are deleted. | W9.17, R3290 (packages hold ops) |
 | W9.19 | R3614 | An expression is emitted when its statement ends. | The check of a source program builds no expression node. | W9.18 |
@@ -1431,8 +1431,8 @@ package's checked syntax.
   - `hello.mojo`, warm, takes 0.306 s, 4 ms of it in the front end. The
     emitter's copying of types costs almost nothing, so these stages are for
     structure, not speed.
-  - `NodeFacts` has 79 facts. The `waist-w9a` and `waist-w9b` entries name each
-    once.
+  - `NodeFacts` has 78 facts, since R3604 deleted two. 42 of them are written
+    late. The list under R3604 (W9.9), below, names the entry of each.
   - Outside the tests, 49 files call `export_type`, `mojito-dialect` names `Ty`
     386 times, and `mojito-native` 277. The checker names `TyKind` 1,096
     times.
@@ -3915,9 +3915,102 @@ package's checked syntax.
   - A nested `def` and a lambda are still taken whole, with their statement
     (W9.16, W9.18, W9.19).
   - The modules of 4,108 programs, and the verdicts of 7,669, are unchanged.
-- Not yet known of W6 to W10, and the entry that asks:
-  - how many of the 184 `record_at` calls write to a node whose check has
-    ended (W9.9).
+- What R3604 (W9.9) found, on 2027-01-01:
+  - Upstream's `emitExpr` returns a value, and its consumer makes a new value from it.
+    Nothing is written back to the operand.
+  - "Its check has ended" needs these rules (`checker/emit/checks.rs`):
+    - The check is the outermost one open on the expression, through any of the six
+      functions that check one (`Checker::checking`). A typing that records nothing is a
+      question, and ends nothing.
+    - An operand with no check of its own ends with the expression that holds it: a
+      callee's name, a static receiver, a type operand.
+    - A construction spelled again is a new construction (R3610 removes respelling).
+    - Only a write that is kept counts, and only one that changes a fact.
+  - A debug build stops on a late write of any fact the table below does not list, and
+    counts the rest (`emit.late.…`, under `--timings`). Each later entry deletes its row
+    of `WRITTEN_LATE`, and R3611 deletes the table.
+  - The facts of literals, names, and constants were late at 2,391 places:
+    - `lifted_application` (1,839) and `compile_time_load` (62) were no facts of the value.
+      They say what its consumer makes of it, so they are its `ValueUse` now, held beside
+      the nodes. This is the node over the value that R3605 asks for. The two facts are
+      gone, and no lift waits for its statement's end.
+    - `ty` of a sugar (347) was overwritten by the type of the construction spelled for
+      it. A sugar answers with its construction's type now (`Checker::type_at`).
+    - `binding` (69), and the `ty` of 23 more, came from typing the same syntax twice: a
+      module constant bound ahead of its statement, a `return`'s annotation, a subscript's
+      object. Each is now a question. A predeclared constant has one owner, where its
+      statement gave it a second.
+    - `comptime_value` (20) and `failing_assertion` (1) are a `comptime assert`'s, and are
+      recorded on the statement, as upstream's `ParamAssertOp` holds them.
+    - The rest are a condition's constant (5), which is its use now, and a construction
+      spelled again (24), which is a new one.
+    - `comptime_display` and `type_operand` were never late.
+  - Two typings could not become questions as they stand. The fold of
+    `predeclare_module_constant` records facts that nothing records again, and a question
+    forgets the argument memo, so asking one of a typed subscript object is exponential in
+    the nesting.
+  - A debug build of the standard library takes 66.1 s with the check, and 65.5 s without.
+  - The modules of 4,572 programs are unchanged, but for the numbers of some owners, and
+    a build with debug assertions checks 7,669 with no stop.
+  - The facts still written late. A place is an expression that ends with the fact changed,
+    over the check of 7,669 programs, and then over the build of `std`:
+
+    | Fact | Entry | Places | Programs | In `std` | Written mostly by |
+    |---|---|---|---|---|---|
+    | `register_passable_read` | R3607 | 75,479 | 5,121 | 8,877 | `record_argument_borrows` |
+    | `read_temporary_argument` | R3607 | 66,680 | 4,967 | 5,655 | `record_argument_borrows` |
+    | `implicit_operation` | R3605 | 29,941 | 4,790 | 2,060 | `record_literal_materializations` |
+    | `borrowed_read_call_place` | R3607 | 20,452 | 3,807 | 2,779 | `record_argument_borrows` |
+    | `implicit_conversion` | R3605 | 14,248 | 2,584 | 1,093 | `record_selected_conversion` |
+    | `read_place_receiver` | R3607 | 13,878 | 3,031 | 2,849 | `record_argument_borrows` |
+    | `binding_ty` | R3606 | 12,265 | 4,073 | 1,045 | `check_stmt_kind`, on an initializer |
+    | `copy_place_value_use` | R3605 | 5,375 | 2,334 | 527 | `check_consuming_as` |
+    | `call_place_use` | R3607 | 3,567 | 1,218 | 270 | `solve_call_origins` |
+    | `reference_value_use` | R3605 | 2,944 | 851 | 238 | `check_reference_declaration`, `infer_member` |
+    | `materialized_temporary` | R3605 | 2,775 | 972 | 438 | `materialize_borrow_owner` |
+    | `augmented_in_place` | R3609 | 2,019 | 808 | 236 | `record_augmented_in_place` |
+    | `display_construction` | R3610 | 1,963 | 819 | 91 | `infer_initializer_list` |
+    | `declared_result` | R3607 | 1,895 | 748 | 235 | `record_selected_method_call` |
+    | `interior_invalidations` | R3606 | 1,790 | 741 | 167 | `record_origin_invalidation` |
+    | `iteration_protocol` | R3609 | 839 | 473 | 57 | `check_stmt_kind`, `check_clauses` |
+    | `consumed_receiver` | R3607 | 556 | 158 | 67 | `record_argument_borrows` |
+    | `subscript_store` | R3609 | 544 | 268 | 43 | `check_subscript_reference_assignment` |
+    | `indirect_result` | R3607 | 536 | 232 | 43 | `record_spelled_construction`, `record_selected_method_call` |
+    | `comptime_condition` | R3609 | 527 | 317 | 290 | `compile_comptime_condition` |
+    | `reference_result` | R3606 | 465 | 247 | 43 | `check_subscript_reference_assignment`, clearing it |
+    | `overload_target` | R3607 | 341 | 132 | 5 | `select_inplace_operator` |
+    | `interior_reference` | R3606 | 305 | 68 | 55 | `check_reference_declaration` |
+    | `spelled_construction` | R3610 | 283 | 104 | 35 | `record_spelled_construction` |
+    | `truthiness_condition` | R3609 | 282 | 66 | 30 | `record_truthiness` |
+    | `destroyed_transfer` | R3605 | 205 | 107 | 22 | `check_consumed_receiver` |
+    | `truthiness_call` | R3609 | 201 | 52 | 18 | `record_truthiness` |
+    | `tuple_unpack_plan` | R3610 | 194 | 67 | 14 | `check_destructure` |
+    | `method_instantiation` | R3608 | 190 | 104 | 8 | `record_method_call_instantiation` |
+    | `selected_call` | R3607 | 183 | 97 | 32 | `select_inplace_operator` |
+    | `place_ty` | R3606 | 182 | 74 | 2 | `check_place`, `store_through_subscript` |
+    | `setter_value_keyword` | R3609 | 130 | 45 | 0 | `store_through_subscript` |
+    | `register_passable_consume` | R3607 | 114 | 47 | 26 | `record_argument_borrows` |
+    | `operation` | R3609 | 106 | 53 | 39 | `record_literal_materializations` |
+    | `implicitly_copied_consuming_receiver` | R3608 | 100 | 50 | 19 | `check_consumed_receiver` |
+    | `subscript_write_back` | R3609 | 47 | 12 | 0 | `record_subscript_write_back` |
+    | `pack_borrowed_temporary` | R3607 | 32 | 5 | 0 | `bind_pack_origin` |
+    | `rebind_assertion` | R3605 | 29 | 2 | 0 | `record_conversion_rebind` |
+    | `effects` | R3607 | 6 | 2 | 0 | `record_call_effect` |
+    | `instance_assertions` | R3609 | 4 | 4 | 0 | `record_instance_constraint` |
+    | `generic_instantiation` | R3607 | 1 | 1 | 0 | `record_construction_instantiation` |
+    | `call_capture_accesses` | R3608 | 1 | 1 | 0 | `record_capture_accesses` |
+
+  - Late writes that leave the fact as it was do not count. `select_inplace_operator` tries
+    each in-place operator on the place's own record and clears it again (2,038 places),
+    and `parameter_attributes` is set and replaced (116).
+  - Never late: `bound_instantiation`, `index_normalization`, `raise_conversion`,
+    `captures`, `closure_storage`, `comprehension_bindings`,
+    `instantiated_callable_contract`, `construction`, `parameterized_method_call`,
+    `reflected_field`, `borrowed_arguments`, `view_result`, `compare_links`,
+    `field_invocation`, `transfer_verdict`, `receiver_value_result`,
+    `register_passable_result`, `receiver_from_first_argument`, `callable_defaults`,
+    `comptime_iteration`, `comptime_conditional`, `call_conventions`, and the statements'
+    own.
 - The slice sizes of W2 to W5 are estimates from line counts. The first entry
   of each stage corrects the stage's other entries against the tree it finds.
   In W6 to W10 the first entry of each part does.
