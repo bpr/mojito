@@ -33,7 +33,7 @@
 #
 # Lifting a mask moves a row to another family rather than closing it: the pin
 # reports one complaint at a time.
-# swept-count	1681
+# swept-count	1680
 assets/type_error/address_space_unknown_leading_dot.mojo	compile-reject	agree	error: function instantiation failed
 assets/type_error/address_space_unknown_name.mojo	compile-reject	agree	error: function instantiation failed
 assets/type_error/array_literal_constructor_length_mismatch.mojo	compile-reject	agree	error: no matching function in initialization
@@ -1579,7 +1579,6 @@ assets/type_error/transparent_wrapper_two_fields.mojo	compile-reject	agree	error
 assets/type_error/trivial_register_passable_bound_undeclared.mojo	compile-reject	agree	error: invalid call to 'g': value passed to 'x' cannot be converted from 'S' to 'T', argument type 'S' does not conform to trait 'TrivialRegisterPassable'
 assets/type_error/truthiness_not_raising_bool_nonraising_context.mojo	compile-reject	agree	error: cannot call function that may raise in a context that cannot raise
 assets/type_error/truthiness_raising_bool_nonraising_context.mojo	compile-reject	agree	error: cannot call function that may raise in a context that cannot raise
-assets/type_error/try_finally_reraises_error_into_typed_handlers.mojo	runs	divergence	the pin runs it since 1.4.0.dev2026122505; Mojito rejects: unhandled error types in try body: 'Error' (R3652)
 assets/type_error/try_unhandled_error_types.mojo	compile-reject	agree	error: unhandled error types in try body: 'BErr'
 assets/type_error/try_unhandled_error_types_in_raising_function.mojo	compile-reject	agree	error: unhandled error types in try body: 'BErr'
 assets/type_error/tstring_annotation.mojo	compile-reject	agree	error: cannot implicitly convert 'TString[origin_of(anonymous*), origin_of(__call_result_tmp__)]' value to 'String'

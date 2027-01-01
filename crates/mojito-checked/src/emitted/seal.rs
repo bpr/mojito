@@ -1177,14 +1177,14 @@ impl<'a> Seal<'a> {
                                 ),
                                 binding: decided.and_then(|decided| decided.binding),
                                 error_ty: decided.map(|decided| decided.error_ty),
+                                raises: decided.map_or_default(|decided| decided.raises.clone()),
                                 body: self.spliced(&handler.body),
                             }
                         })
                         .collect(),
                     orelse: optional(orelse),
                     finalbody: optional(finalbody),
-                    routes: handling.map_or_default(|handling| handling.routes.clone()),
-                    reraise_conversion: facts.raise_conversion.clone(),
+                    forwards: handling.map_or_default(|handling| handling.forwards.clone()),
                 }
             }
             CheckedStmtOp::Raise { value, .. } => CheckedStmtOp::Raise {

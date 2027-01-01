@@ -1,8 +1,6 @@
-# expect: unhandled error types in try body: 'Error'
-# A `try` without `except` inside a handling body re-raises its body's
-# errors unified, here to `Error` for a body that raises nothing, as
-# upstream's `parseTryStmt` records its synthesized handler's raise; no
-# typed clause takes an `Error`.
+# A `try` without `except` whose body raises nothing passes nothing on, as
+# upstream's `emitErrorForwardingHandlers` gives it one unreachable handler,
+# so typed clauses around it take every error there is.
 @fieldwise_init
 struct AErr(Writable):
     var code: Int

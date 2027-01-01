@@ -116,8 +116,8 @@ impl Checker<'_> {
         })?;
         let form = self.context_manager_form(manager_ty)?;
         statements.extend(desugar_tail(item, body, synth, &manager, form));
-        // A cleanup `try` re-raises only what its body raises, as upstream's
-        // `parseSingleWithStmt` finalizes its error slot as optional.
+        // A cleanup `try` passes its body's errors on at their unified type,
+        // as upstream's `parseSingleWithStmt` finalizes its error slot.
         self.with_cleanup_tries.borrow_mut().extend(
             statements
                 .iter()

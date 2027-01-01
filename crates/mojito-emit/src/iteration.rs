@@ -27,7 +27,9 @@ use mojito_common::token::{DUMMY_SPAN, SourceSpan};
 use mojito_dialect::hlcf::ops::UnreachableOp;
 use mojito_dialect::kgen::param::ParamKey;
 use mojito_dialect::kgen::pog::OptionalType;
-use mojito_dialect::lit::ops::{ELSE_REGION, FINALLY_REGION, FIRST_HANDLER_REGION, TryYieldOp};
+use mojito_dialect::lit::ops::{
+    ELSE_REGION, FINALLY_REGION, FIRST_HANDLER_REGION, TRY_REGION, TryOp, TryYieldOp,
+};
 use mojito_dialect::lit::origin::{
     PayloadSeg, cast_to, mut_cast, place_owner, place_parts, places, root_and_path, step, union,
 };
@@ -38,12 +40,11 @@ use mojito_dialect::place::{Place, PlaceLoan, TryLabel};
 use mojito_dialect::types::{PayloadAddressSpace, dyn_cast};
 
 use crate::control_flow::ForHeader;
-use crate::emitter::{EmitError, Emitter, TryTarget, region_block};
+use crate::emitter::{EmitError, Emitter, region_block};
 use crate::expr_tree::ExprTree;
 use crate::exprs::Uses;
 use crate::methods::lent;
 use crate::origin_loans::{lends_interior, view_type_interior_loans};
-use crate::try_stmt::try_op;
 
 impl Emitter<'_> {
     /// Hold the iterable `iter` in a fresh slot (`$iter<N>`), which its
@@ -69,7 +70,8 @@ impl Emitter<'_> {
     }
 
     /// The `try` a round of loop `header` opens with: its body calls the
-    /// iterator's `__next__` ([`Self::call_next`]), located at the iterable. The
+    /// iterator's `__next__` ([`Self::call_next`]), located at the iterable,
+    /// whose error is the only one it raises. The
     /// block of its one handler, entered when the iterator is spent, is answered
     /// empty: what leaves the loop is built there once the loop's body is.
     pub fn next_element(
@@ -81,16 +83,7 @@ impl Emitter<'_> {
         let location = self.location_of(header.iter);
         let label = TryLabel(self.next_try);
         self.next_try += 1;
-        let slots = vec![self.try_error_slot(ctx, label, None, 0)?];
-        let guarded = try_op(ctx, label, &slots);
-        guarded.mark_loop_step(ctx);
-        let op = guarded.get_operation();
-        let target = TryTarget {
-            label,
-            slots,
-            routes: Vec::new(),
-        };
-        self.guarded_part(ctx, op, target, |this, ctx| {
+        let (body, raises) = self.guarded_body(ctx, label, |this, ctx| {
             let raw = (iterator, yielded, plan.yielded_ty.0);
             let error = header.protocol.exhaustion.0;
             this.call_next(ctx, raw, &header.protocol.next, error, &location)?;
@@ -98,6 +91,11 @@ impl Emitter<'_> {
             this.end_block::<TryYieldOp>(ctx);
             Ok(())
         })?;
+        let guarded = TryOp::new(ctx, label, Vec::new(), 1);
+        guarded.set_error_slots(ctx, raises.first_slot());
+        guarded.mark_loop_step(ctx);
+        let op = guarded.get_operation();
+        body.insert_at_back(op.deref(ctx).get_region(TRY_REGION), ctx);
         let exit = region_block(ctx, (op, FIRST_HANDLER_REGION));
         self.terminated_region::<TryYieldOp>(ctx, (op, ELSE_REGION));
         self.terminated_region::<UnreachableOp>(ctx, (op, FINALLY_REGION));

@@ -50,11 +50,12 @@
 //! ranks its reads and forwards by parameter ([`CallSetup::rank`]). Each
 //! default a call leaves out is built right before its call op and passed at
 //! its parameter ([`crate::defaults`]), and the collector of a call's `*args`
-//! right after them ([`crate::collectors`]). A call whose error the check
-//! converts to its context's error type raises through a slot of its own, and
-//! its error region converts the error into the nearest error slot
-//! ([`Emitter::converted_error`]), as upstream's `emitRaise` converts a raised
-//! value to its error slot's type. A pack a call unpacks among its arguments
+//! right after them ([`crate::collectors`]). A call outside every
+//! `try` whose error the check converts to its function's error type raises
+//! through a slot of its own, and its error region converts the error into the
+//! function's error slot ([`Emitter::converted_error`]), as upstream's
+//! `emitRaise` converts a raised value to its error slot's type. Inside a
+//! `try` the handler that takes the error converts it ([`crate::try_stmt`]). A pack a call unpacks among its arguments
 //! (`show(0, *args)`) is read where it is written
 //! ([`Emitter::unpacked_operand`]) and becomes its callee's collector, or a
 //! segment of it ([`crate::collectors`]). A `**kwargs` callee is refused by
@@ -85,7 +86,7 @@ use mojito_checked::checked::{
     ImplicitOp, InteriorInvalidation, MlirOpKind, TransferVerdict, VariantOp,
 };
 use mojito_common::slot::VarId;
-use mojito_common::token::SourceSpan;
+use mojito_common::token::{DUMMY_SPAN, SourceSpan};
 use mojito_dialect::declaration::ResultConvention;
 use mojito_dialect::hlcf::ops::{IfOp, YieldOp, new_op};
 use mojito_dialect::import::pointer_conversion;
@@ -96,7 +97,6 @@ use mojito_dialect::kgen::types::{
     GeneratorType, ParamType, StructType as LiteralStructType, VariantType,
 };
 use mojito_dialect::lifecycle_rules::initializer_arguments;
-use mojito_dialect::lit::ops::{ErrorReturnOp, TryRaiseOp};
 use mojito_dialect::lit::ownership::MarkInitializedOp;
 use mojito_dialect::lit::type_decl_info::is_trivially_register_passable_leaf;
 use mojito_dialect::lit::types::{OriginMutSlot, RefType, StructType};
@@ -275,13 +275,14 @@ pub fn raise_conversion(node: &CheckedExpr) -> Option<&ConversionMaterialization
 }
 
 /// A raising call's edge: the flag it defines, the error slot it writes,
-/// the error's type, and the conversion of the error to its context's
-/// error type, with the site it is located at.
+/// the error's type, the conversion of the error to the type the function
+/// raises, and the site it is located at.
 pub struct RaiseEdge {
     flag: (u32, RegSpan),
     slot: VarId,
     ty: TypeHandle,
-    conversion: Option<(ConversionMaterialization, SourceSpan)>,
+    conversion: Option<ConversionMaterialization>,
+    site: SourceSpan,
 }
 
 /// What a call of a declared function carries beside its positional
@@ -976,7 +977,7 @@ impl<'a> Emitter<'a> {
         if let Some(edge) = edge {
             let flag = op.deref(ctx).get_result(0);
             self.value_tys.insert(flag, AstType::bool(ctx).0);
-            self.error_region(ctx, flag, (edge.slot, edge.ty), edge.conversion.as_ref())?;
+            self.error_region(ctx, flag, edge)?;
         }
         Ok(value)
     }
@@ -1017,7 +1018,15 @@ impl<'a> Emitter<'a> {
                 return self.refuse("slot.untyped");
             };
             let flag = op.deref(ctx).get_result(0);
-            self.error_region(ctx, flag, (slot, error), None)?;
+            let site = SourceSpan::new(None, DUMMY_SPAN);
+            let edge = RaiseEdge {
+                flag: (registers[0], (site.clone(), None)),
+                slot,
+                ty: error,
+                conversion: None,
+                site,
+            };
+            self.error_region(ctx, flag, &edge)?;
         }
         Ok(op.deref(ctx).get_result(registers.len() - 1))
     }
@@ -1160,12 +1169,12 @@ impl<'a> Emitter<'a> {
 
     /// The raise edge of a call raising `raised` at `location`: a fresh
     /// flag numbered where it is made, after a call's result and
-    /// invalidations, or before a subscript's result, and the
-    /// error slot it writes, the handler's its `try` routes it to, else
-    /// the frame's, else a fresh `$edge_error<N>` of its own, typed as the
-    /// error where untyped. An error the check converts by `conversion` is
-    /// written to a fresh `$edge_error<N>` instead, which the error region
-    /// converts from.
+    /// invalidations, or before a subscript's result, and the error slot it
+    /// writes: the one of its type the innermost `try` has, whose handler
+    /// converts it ([`crate::try_stmt::RaiseContext`]), else the frame's, else
+    /// a fresh `$edge_error<N>` of its own, typed as the error where untyped.
+    /// An error the function raises converted by `conversion` is written to a
+    /// fresh `$edge_error<N>` instead, which the error region converts from.
     pub fn raise_edge(
         &mut self,
         ctx: &mut Context,
@@ -1176,37 +1185,22 @@ impl<'a> Emitter<'a> {
             return Ok(None);
         };
         let flag = self.fresh(location, None);
-        let routed = match &self.raise_target {
-            Some(target) => match target.handler(ctx, Some(ty)) {
-                Some((_, slot)) => Some(slot),
-                None => return self.refuse("call.raise_unrouted"),
-            },
-            None => self.error_slot,
-        };
-        let slot = match routed {
-            Some(slot) => slot,
-            None => self.typed_slot(ctx, &format!("$edge_error{}", flag.0), ty)?,
+        let slot = if self.raise_context.is_some() {
+            self.error_slot_of(ctx, ty)?
+        } else if let Some(slot) = self.error_slot.filter(|_| conversion.is_none()) {
+            slot
+        } else {
+            self.typed_slot(ctx, &format!("$edge_error{}", flag.0), ty)?
         };
         if !self.slot_tys.contains_key(&slot) {
             self.type_slot(ctx, slot, ty);
         }
-        let Some(conversion) = conversion else {
-            return Ok(Some(RaiseEdge {
-                flag,
-                slot,
-                ty,
-                conversion: None,
-            }));
-        };
-        let slot = match routed {
-            Some(_) => self.typed_slot(ctx, &format!("$edge_error{}", flag.0), ty)?,
-            None => slot,
-        };
         Ok(Some(RaiseEdge {
             flag,
             slot,
             ty,
-            conversion: Some((conversion.clone(), location.clone())),
+            conversion: conversion.cloned(),
+            site: location.clone(),
         }))
     }
 
@@ -2594,39 +2588,29 @@ impl<'a> Emitter<'a> {
         self.materialize_in_slot(ctx, expression, value, ty)
     }
 
-    /// The error region of a call raising an error of type `ty` into slot
-    /// `slot`, its flag `flag`: an `hlcf.if` on the flag whose `then` marks
-    /// the error slot initialized and raises to the `try` the call is in, or
-    /// out of the function, through that slot, or, given the error's
-    /// `conversion`, through the nearest error slot, which it stores the
-    /// converted error into; and whose `else` yields.
+    /// The error region of a call raising along `edge`, its flag `flag`: an
+    /// `hlcf.if` on the flag whose `then` marks the error slot initialized and
+    /// leaves through it ([`Self::raise_from`]), or, given the error's
+    /// conversion, raises the converted error; and whose `else` yields.
     fn error_region(
         &mut self,
         ctx: &mut Context,
         flag: Value,
-        (slot, ty): (VarId, TypeHandle),
-        conversion: Option<&(ConversionMaterialization, SourceSpan)>,
+        edge: &RaiseEdge,
     ) -> Result<(), EmitError> {
         let op = IfOp::new(ctx, flag, Vec::new(), 0).get_operation();
         self.in_region(ctx, (op, 0), |this, ctx| {
-            let place = Place::root(slot, Some(ty));
+            let place = Place::root(edge.slot, Some(edge.ty));
             let (reference, attr, steps) = this.place_operand(ctx, &place)?;
             let marked = MarkInitializedOp::new(ctx, reference, attr).get_operation();
             this.define_after_steps(ctx, steps, marked, &[]);
-            if let Some((conversion, site)) = conversion {
-                let error = this.converted_error(ctx, (slot, ty), conversion, site)?;
-                let exit = this.raise_exit(ctx, error, Some(ty))?;
-                this.terminate(ctx, exit);
-                return Ok(());
-            }
-            let exit = match &this.raise_target {
-                Some(target) => {
-                    let Some((handler, _)) = target.handler(ctx, Some(ty)) else {
-                        return this.refuse("call.raise_unrouted");
-                    };
-                    TryRaiseOp::new(ctx, target.label, handler, Vec::new()).get_operation()
+            let exit = match &edge.conversion {
+                Some(conversion) => {
+                    let raised = (edge.slot, edge.ty);
+                    let error = this.converted_error(ctx, raised, conversion, &edge.site)?;
+                    this.raise_exit(ctx, error, Some(conversion.ty.0))?
                 }
-                None => new_op::<ErrorReturnOp>(ctx, Vec::new(), Vec::new(), 0).get_operation(),
+                None => this.raise_from(ctx, Some(edge.slot), Some(edge.site.clone())),
             };
             this.terminate(ctx, exit);
             Ok::<_, EmitError>(())

@@ -2016,12 +2016,15 @@ assets/ok/trivial_register_transfer_copies.mojo	main	exe-differential	sanitized
 assets/ok/truthiness_operand_by_address.mojo	main	exe-differential	sanitized
 assets/ok/truthiness_raising_bool.mojo	main	exe-differential	sanitized
 assets/ok/try_break_continue.mojo	main	exe-differential	sanitized
+assets/ok/try_converts_errors_of_conversions_and_iteration.mojo	main	exe-differential	sanitized
 assets/ok/try_else_raise_crosses_finally.mojo	main	exe-differential	sanitized
 assets/ok/try_finally_break_carries_value.mojo	main	exe-differential	sanitized
 assets/ok/try_finally_break_reads_loop_reference.mojo	main	exe-differential	sanitized
 assets/ok/try_finally_break_value_read_after.mojo	main	exe-differential	sanitized
+assets/ok/try_finally_forwards_each_error_type.mojo	main	exe-differential	sanitized
 assets/ok/try_finally_raise_out_of_function_destroys.mojo	main	exe-differential	sanitized
 assets/ok/try_finally_raise_skips_own_handler.mojo	main	exe-differential	sanitized
+assets/ok/try_finally_reraises_error_into_typed_handlers.mojo	main	exe-differential	sanitized
 assets/ok/try_finally_return_overrides_owned_value.mojo	main	exe-differential	sanitized
 assets/ok/try_finally_return_reads_loop_reference.mojo	main	exe-differential	sanitized
 assets/ok/try_handler_exit_raise_edge_drop.mojo	main	exe-differential	sanitized

@@ -2335,29 +2335,23 @@ impl Checker<'_> {
             // value to its error slot's type. Inside a handling `try` it
             // raises its own materialized type (`raise 7` an `Int`, `raise
             // "x"` a `String`), as `parseRaiseStmt` stores into an
-            // unresolved slot, and the `try` unifies it with the body's
-            // other raises. The raises *effect* (that this must be in a
-            // `raises` function or a `try`) is deliberately not analyzed.
+            // unresolved slot, and the handler that takes it converts it.
             StmtKind::Raise(expr) => {
                 self.register_named_bindings(expr)?;
                 let ty = self.infer(expr)?;
                 let propagated = self.propagated_error();
-                let converted = match propagated {
-                    Some(target) if !target.is_equal_canon(self.ctx, ty) => self
-                        .record_implicit_conversion(expr, ty, target)?
-                        .then_some(target),
-                    _ => None,
-                };
+                let error = propagated.or_else(|| self.merge_target(ty)).unwrap_or(ty);
+                if !error.is_equal_canon(self.ctx, ty)
+                    && !self.record_implicit_conversion(expr, ty, error)?
+                {
+                    return Err(self.raise_mismatch(ty, error));
+                }
                 // The error slot owns the value.
                 self.check_consuming(expr, ty, "raised value")?;
-                if propagated.is_some() {
-                    return self.require_error("'raise'", converted.unwrap_or(ty));
+                if propagated.is_none() {
+                    self.record_at(stmt.source_span()).raised_error = Some(error);
                 }
-                // The materialized type is the one a handling `try` routes
-                // the raise by.
-                let error = self.merge_target(ty).unwrap_or(ty);
-                self.record_at(stmt.source_span()).raised_error = Some(error);
-                self.require_raise_value(expr, ty, error)
+                self.require_error("'raise'", error)
             }
 
             // Imports are parsed but not resolved (no module system yet), so

@@ -1384,7 +1384,7 @@ package's checked syntax.
 | W9.7 | R3602 (landed 2026-12-31) | Nested functions and thunks are built from a region tree. Landed with the slot numbering and the expression tree moved to `mojito-emit`, which left `mojito-hir` empty (W9.8). What was found is below. | `mojito-emit` calls nothing in `mojito-hir`. | W9.6 |
 | W9.7a | R3874 (landed 2026-12-31) | A body's slots are declared before its first op. What was found is below. | A slot is numbered, typed, and declared at its statement. | W9.7 |
 | W9.7b | R3869 (landed 2026-12-31) | A statement takes facts after its check has ended. Landed with every statement final when its check ends, but for the facts W9.7c and W9.7d move, and with a loop's `else` built after its body. W9.7c to W9.7h are the rest of the entry. What was found is below. | A debug build refuses a later change of a finished statement's facts. | W9.7, W9.7a |
-| W9.7c | R3879 | A raise is converted to its handler's type before its `try` is known. | No handler's type is read before the `try` body is built. | W9.7b |
+| W9.7c | R3879 (landed 2026-12-31) | A raise is converted to its handler's type before its `try` is known. Landed for every raise inside a `try`, with R3652, whose `finally` keeps an error's type. What was found is below. | No handler's type is read before the `try` body is built. | W9.7b |
 | W9.7d | R3880 | A case's body is checked before the next case's pattern. | No plan is recorded after a body it governs is checked. | W9.7b |
 | W9.7e | R3881 | A body's closures and lifted functions are found before its first op. | Emitting a statement reads nothing of a later one. | W9.7b |
 | W9.7f | R3882 | A body is sealed, lifted, and declared after its last statement. | The three work on a prefix of a body. | W9.7e |
@@ -3800,6 +3800,23 @@ package's checked syntax.
     identities of its own, as a `comptime for` already had.
   - Of 7,669 programs, none trips the assertion, and none changed its
     diagnostics.
+- What R3879 (W9.7c) found, on 2026-12-31:
+  - A clause lists its conversions by the type raised, not by raise. Two raises
+    of one type convert in the same way, and the emitter knows each raise's type
+    once it has built it.
+  - R3652 had to land with it. The handlers a `try` without an `except` gets are
+    upstream's forwarding handlers, one for each type raised, and not one
+    handler for a unified type. The cleanup `try` of a `with` is the exception:
+    `parseSingleWithStmt` unifies its errors first.
+  - A raise with no node of its own, a raising implicit conversion's or a raising
+    iteration's, converts inside a `try` with no more work, since the handler
+    makes the conversion. At function level it still has none, where upstream's
+    context is eager (R2092, `docs/non-goals.md`).
+  - A slot is numbered by the first raise of its type, ahead of the slots the
+    handlers declare. Over 338 programs with a `try`, no output changed but the fixture R3652
+    names.
+  - Two gaps older than the slice showed: a `finally` that raises over a pending
+    error (R3886), and the place an unread error is destroyed (R3887).
 - Not yet known of W6 to W10, and the entry that asks:
   - how many of the 184 `record_at` calls write to a node whose check has
     ended (W9.9).

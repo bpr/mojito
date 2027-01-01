@@ -18,13 +18,14 @@ use super::{
     CheckedCallContract, CheckedCallValueAdjustment, CheckedCallee, CheckedCapture,
     CheckedClosureStorage, CheckedClosureUses, CheckedCompareLink, CheckedComprehensionBinding,
     CheckedComprehensionClause, CheckedConstruction, CheckedDef, CheckedDefaultWrapper,
-    CheckedExpr, CheckedField, CheckedIterationBinding, CheckedIteratorCall, CheckedMethod,
-    CheckedOp, CheckedParamArg, CheckedParameter, CheckedSequenceTarget, CheckedSignature,
-    CheckedStmt, CheckedStmtOp, CheckedStorageField, CheckedStruct, CheckedSubscriptLValue,
-    CheckedSubscriptStore, CheckedSubscriptWriteBack, CheckedTarget, CheckedTargetKind,
-    CheckedTruthinessCall, CheckedTupleUnpackElement, ComptimeIteration, ConformanceFacts,
-    ConversionMaterialization, DeclarationEffect, EffectFacts, FunctionReference,
-    ImplicitConstruct, ImplicitOp, IterationProtocol, MlirOpKind, ReflectedFieldStep, VariantOp,
+    CheckedExcept, CheckedExpr, CheckedField, CheckedForward, CheckedIterationBinding,
+    CheckedIteratorCall, CheckedMethod, CheckedOp, CheckedParamArg, CheckedParameter, CheckedRaise,
+    CheckedSequenceTarget, CheckedSignature, CheckedStmt, CheckedStmtOp, CheckedStorageField,
+    CheckedStruct, CheckedSubscriptLValue, CheckedSubscriptStore, CheckedSubscriptWriteBack,
+    CheckedTarget, CheckedTargetKind, CheckedTruthinessCall, CheckedTupleUnpackElement,
+    ComptimeIteration, ConformanceFacts, ConversionMaterialization, DeclarationEffect, EffectFacts,
+    FunctionReference, ImplicitConstruct, ImplicitOp, IterationProtocol, MlirOpKind,
+    ReflectedFieldStep, VariantOp,
 };
 use crate::ast_type::{AstType, TableParam};
 use mojito_dialect::kgen::memory::GepIndex;
@@ -994,16 +995,10 @@ impl RewriteTypes for CheckedStmtOp {
                 handlers,
                 orelse: _,
                 finalbody: _,
-                routes,
-                reraise_conversion,
+                forwards,
             } => {
-                for handler in handlers {
-                    handler.error_ty.rewrite_types(rewrite);
-                }
-                for route in routes {
-                    route.raised.rewrite_types(rewrite);
-                }
-                reraise_conversion.rewrite_types(rewrite);
+                handlers.rewrite_types(rewrite);
+                forwards.rewrite_types(rewrite);
             }
             Self::ComptimeMatch { anchor: _, cases } => {
                 for case in cases {
@@ -1051,6 +1046,41 @@ impl RewriteTypes for CheckedStmtOp {
             | Self::Continue
             | Self::Expr(_) => {}
         }
+    }
+}
+
+impl RewriteTypes for CheckedExcept {
+    fn rewrite_types(&mut self, rewrite: &mut dyn Rewrite) {
+        let Self {
+            name: _,
+            binding: _,
+            error_ty,
+            raises,
+            body: _,
+        } = self;
+        error_ty.rewrite_types(rewrite);
+        raises.rewrite_types(rewrite);
+    }
+}
+
+impl RewriteTypes for CheckedForward {
+    fn rewrite_types(&mut self, rewrite: &mut dyn Rewrite) {
+        let Self {
+            error_ty,
+            raises,
+            conversion,
+        } = self;
+        error_ty.rewrite_types(rewrite);
+        raises.rewrite_types(rewrite);
+        conversion.rewrite_types(rewrite);
+    }
+}
+
+impl RewriteTypes for CheckedRaise {
+    fn rewrite_types(&mut self, rewrite: &mut dyn Rewrite) {
+        let Self { raised, conversion } = self;
+        raised.rewrite_types(rewrite);
+        conversion.rewrite_types(rewrite);
     }
 }
 

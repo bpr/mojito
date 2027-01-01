@@ -545,22 +545,20 @@ infer type parameter ... from the arguments").
   its binder on the function yourself.
 - Revisit when a library struct declares such a parameter.
 
-### A raising implicit conversion or iteration does not join a `try`'s unification
+### A raising implicit conversion is not converted to its function's error type
 
-Inside a `try` with an `except`, a raise site with no conversion seam (an
-implicit conversion through a raising `@implicit` initializer, or a raising
-iteration) must raise the type the body unifies to. Mojito rejects one
-whose type differs ("raising operation produces 'AErr', but this context
-propagates 'Error'"), where upstream's `finalizeErrorSlots` converts it at
-its raise like any other site.
+Outside every `try`, an implicit conversion through a raising `@implicit`
+initializer must raise the type its function raises. Mojito rejects one whose
+type differs ("raising operation produces 'AErr', but this context propagates
+'Error'"), where upstream converts the error as it does a call's. The site has
+no node of its own to record the conversion on.
 
-- The same sites already take no conversion at function level, so the
-  rule is one rule in both contexts.
+- Inside a `try` it converts like any other raise (R3879). A `for` loop's
+  raising `__iter__` has the same limit, which R2092 is to lift.
 - No corpus fixture or bundled library function spells such a site
   (2026-12-06).
 - Spelling that runs: construct explicitly (`take(C(-2))` instead of
-  `take(-2)`), which is a call whose error converts in its error region,
-  or move the raising iteration into its own `try`.
+  `take(-2)`), which is a call whose error converts in its error region.
 - Revisit when a library function spells one.
 
 ### A function-local `comptime` of a list-valued `__mlir_attr` is rejected

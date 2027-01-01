@@ -3,44 +3,68 @@
 //! and its regions built from the checked statement. A `with` statement is
 //! the statements the check desugars it to, its `try` among them.
 //!
-//! The regions are built in source order, the body, the handlers, the `else`,
-//! and the `finally`, and a `try` without an `except` gets its one handler
-//! last, which numbers their values. A frame's exits inside a part stay as they
-//! are. A raise of the body enters the handler its type routes to
-//! ([`TryTarget`]).
+//! The body is built first, before its handlers are known. Each raise of it
+//! stores its error, unconverted, into a slot of the error's own type
+//! ([`RaiseContext`], upstream's). Then each handler, in source order, takes
+//! the raises of the types the check lists for it ([`Emitter::take_raises`]):
+//! it goes back to each, converts the error before the raise's terminator, and
+//! names itself there. The `else` and the `finally` come last. A frame's exits
+//! inside a part stay as they are.
 
 use pliron::basic_block::BasicBlock;
 use pliron::context::{Context, Ptr};
-use pliron::linked_list::ContainsLinkedList;
 use pliron::op::Op;
 use pliron::operation::Operation;
+use pliron::r#type::TypeHandle;
 
 use mojito_checked::checked::{
-    CheckedStmt, CheckedStmtId, CheckedStmtOp, ConversionMaterialization,
+    CheckedForward, CheckedRaise, CheckedStmt, CheckedStmtId, CheckedStmtOp,
 };
 use mojito_common::slot::VarId;
 use mojito_common::token::{DUMMY_SPAN, SourceSpan};
-use mojito_dialect::hlcf::ops::{UnreachableOp, label as hlcf_label};
+use mojito_dialect::hlcf::ops::UnreachableOp;
+use mojito_dialect::kgen::param::order::same_type;
 use mojito_dialect::lit::ops::{
-    ELSE_REGION, FINALLY_REGION, FIRST_HANDLER_REGION, TRY_REGION, TryOp, TryRaiseOp, TryYieldOp,
-    try_label_name,
+    ELSE_REGION, ErrorReturnOp, FINALLY_REGION, FIRST_HANDLER_REGION, TRY_REGION, TryOp,
+    TryRaiseOp, TryYieldOp,
 };
 use mojito_dialect::mojito::slot::VarDeclareOp;
 use mojito_dialect::mojito::{PayloadErrorSlot, TryErrorSlotsAttr};
 use mojito_dialect::place::TryLabel;
 
-use crate::emitter::{EmitError, Emitter, TryTarget, region_block};
+use crate::emitter::{EmitError, Emitter, free_block, region_block};
 use crate::stmts::terminator_op;
 
+/// What the raises of a `try`'s body leave through, upstream's `RaiseContext`:
+/// an error slot for each type raised, and each raise, until a handler takes
+/// it.
+pub struct RaiseContext {
+    label: TryLabel,
+    /// The block the `try` stands in, which its error slots are declared in,
+    /// ahead of it.
+    outer: Ptr<BasicBlock>,
+    /// The location of the `try`.
+    location: Option<SourceSpan>,
+    slots: Vec<VarId>,
+    sites: Vec<RaiseSite>,
+}
+
+impl RaiseContext {
+    /// The slot of the one error type the body raises, as the one handler of a
+    /// loop's step takes it.
+    pub fn first_slot(&self) -> TryErrorSlotsAttr {
+        error_slots(&[self.slots.first().copied()])
+    }
+}
+
 impl Emitter<'_> {
-    /// `try` statement `node`: each handler's error slot, the `except`'s name's
-    /// or a fresh `$try_error<N>`, declared before it and typed as the check
-    /// typed the clause; its body, which a raise enters by the handler its type routes
-    /// to; then each handler, its `else` or a block passing on, and its
-    /// `finally` or an `unreachable` block, as `lit.try` keeps it; and, for a
-    /// `try` without an `except`, the handler re-raising its body's error when
-    /// it has a `finally` its body raises past, else an `unreachable` one. A
-    /// frame's exits inside any of its parts stay as they are.
+    /// `try` statement `node`: its body, each raise of which stores its error
+    /// into a slot of the error's type; then each handler, which takes its
+    /// raises and binds their error to the `except`'s name; then its `else` or
+    /// a block passing on, and its `finally` or an `unreachable` block, as
+    /// `lit.try` keeps it. A `try` without an `except` gets a handler passing
+    /// on each error its body raises, else one `unreachable` one. A frame's
+    /// exits inside any of its parts stay as they are.
     pub fn try_statement(
         &mut self,
         ctx: &mut Context,
@@ -51,49 +75,54 @@ impl Emitter<'_> {
             handlers,
             orelse,
             finalbody,
-            routes,
-            reraise_conversion,
+            forwards,
         } = &node.op
         else {
             return self.refuse(&format!("stmt.{}", node.op.kind_name()));
         };
         let label = TryLabel(self.next_try);
         self.next_try += 1;
+        let (block, mut raises) =
+            self.guarded_body(ctx, label, |this, ctx| this.try_suite(ctx, body))?;
+        // A raise the check lists may be dead, which is never built.
+        let forwards: Vec<&CheckedForward> = forwards
+            .iter()
+            .filter(|forward| {
+                let mut sites = raises.sites.iter();
+                sites.any(|site| self.raise_taken(ctx, &forward.raises, site).is_some())
+            })
+            .collect();
+        let count = (handlers.len() + forwards.len()).max(1);
+        let guarded = TryOp::new(ctx, label, Vec::new(), count);
+        let op = guarded.get_operation();
+        block.insert_at_back(op.deref(ctx).get_region(TRY_REGION), ctx);
         let mut slots = Vec::new();
         for (index, except) in handlers.iter().enumerate() {
-            let binding = match &except.name {
-                Some(name) => Some(self.declare_local(ctx, name)?),
-                None => None,
+            let Some(ty) = except.error_ty else {
+                return self.refuse("except.untyped");
             };
-            let slot = self.try_error_slot(ctx, label, binding, index)?;
-            if let (Some(slot), Some(owner)) = (binding, except.binding) {
+            let slot = self.take_raises(ctx, &mut raises, (&except.raises, ty.0), index)?;
+            if let Some(name) = &except.name {
+                self.rename_slot(ctx, slot, name)?;
+            }
+            if let Some(owner) = except.binding {
                 self.owner_slots.insert(owner, slot);
             }
-            slots.push(slot);
-        }
-        for (slot, except) in slots.iter().zip(handlers) {
-            if let Some(ty) = except.error_ty {
-                self.type_slot(ctx, *slot, ty.0);
-            }
-        }
-        if handlers.is_empty() {
-            let slot = self.try_error_slot(ctx, label, None, 0)?;
-            if let Some(ty) = node.binding_ty {
-                self.type_slot(ctx, slot, ty.0);
-            }
-            slots.push(slot);
-        }
-        let op = try_op(ctx, label, &slots).get_operation();
-        let target = TryTarget {
-            label,
-            slots: slots.clone(),
-            routes: routes.clone(),
-        };
-        self.guarded_part(ctx, op, target, |this, ctx| this.try_suite(ctx, body))?;
-        for (index, except) in handlers.iter().enumerate() {
+            slots.push(Some(slot));
             self.try_part(ctx, (op, FIRST_HANDLER_REGION + index), |this, ctx| {
                 this.try_suite(ctx, &except.body)
             })?;
+        }
+        for (index, forward) in forwards.into_iter().enumerate() {
+            let slot = self.forwarding_handler(ctx, &mut raises, forward, (op, index))?;
+            slots.push(Some(slot));
+        }
+        if slots.is_empty() {
+            self.terminated_region::<UnreachableOp>(ctx, (op, FIRST_HANDLER_REGION));
+            slots.push(None);
+        }
+        if !raises.sites.is_empty() {
+            return self.refuse("raise.unrouted");
         }
         match orelse {
             Some(orelse) => {
@@ -111,58 +140,69 @@ impl Emitter<'_> {
             }
             None => self.terminated_region::<UnreachableOp>(ctx, (op, FINALLY_REGION)),
         }
-        if handlers.is_empty() {
-            let reraises = finalbody.is_some() && raises_to(ctx, op, label);
-            self.in_region(ctx, (op, FIRST_HANDLER_REGION), |this, ctx| {
-                if reraises {
-                    return this.reraising_handler(ctx, slots[0], reraise_conversion.as_deref());
-                }
-                this.end_block::<UnreachableOp>(ctx);
-                Ok(())
-            })?;
-        }
+        guarded.set_error_slots(ctx, error_slots(&slots));
         self.define(ctx, op, &[]);
         Ok(())
     }
 
-    /// The error slot of handler `index` of `try` `label`, declared here:
-    /// `binding`, the `except`'s own, else a fresh `$try_error<N>`.
-    pub fn try_error_slot(
+    /// The body of the `try` `label`, built by `body` into a block of its own,
+    /// and the raises it makes, which its handlers take.
+    pub fn guarded_body(
         &mut self,
         ctx: &mut Context,
         label: TryLabel,
-        binding: Option<VarId>,
-        index: usize,
-    ) -> Result<VarId, EmitError> {
-        let slot = match binding {
-            Some(slot) => slot,
-            None if index == 0 => self.declare_local(ctx, &format!("$try_error{}", label.0))?,
-            None => self.declare_local(ctx, &format!("$try_error{}_{index}", label.0))?,
-        };
-        let op = VarDeclareOp::new(ctx, self.slot(slot)?).get_operation();
-        self.define(ctx, op, &[]);
-        Ok(slot)
+        body: impl FnOnce(&mut Self, &mut Context) -> Result<(), EmitError>,
+    ) -> Result<(Ptr<BasicBlock>, RaiseContext), EmitError> {
+        let block = free_block(ctx);
+        let enclosing = self.raise_context.replace(RaiseContext {
+            label,
+            outer: self.block(),
+            location: self.location(),
+            slots: Vec::new(),
+            sites: Vec::new(),
+        });
+        let built = self.try_part_in(ctx, block, body);
+        let raises = std::mem::replace(&mut self.raise_context, enclosing);
+        built?;
+        match raises {
+            Some(raises) => Ok((block, raises)),
+            None => self.refuse("raise.no_context"),
+        }
     }
 
-    /// The body of `try` op `op`, whose raises enter `target`, built by
-    /// `body`; each error slot it left untyped is then typed.
-    pub fn guarded_part(
+    /// The slot the innermost `try` keeps errors of type `ty` in
+    /// ([`Self::slot_in`]).
+    pub fn error_slot_of(&mut self, ctx: &mut Context, ty: TypeHandle) -> Result<VarId, EmitError> {
+        let Some(mut raises) = self.raise_context.take() else {
+            return self.refuse("raise.no_context");
+        };
+        let slot = self.slot_in(ctx, &mut raises, ty);
+        self.raise_context = Some(raises);
+        slot
+    }
+
+    /// What leaves through error slot `slot`, the error in it coming from
+    /// `source`: a raise of the innermost `try`, which awaits its handler, as
+    /// upstream's `recordRaiseSite` records it, or else the frame's error
+    /// return.
+    pub fn raise_from(
         &mut self,
         ctx: &mut Context,
-        op: Ptr<Operation>,
-        target: TryTarget,
-        body: impl FnOnce(&mut Self, &mut Context) -> Result<(), EmitError>,
-    ) -> Result<(), EmitError> {
-        let slots = target.slots.clone();
-        let enclosing = self.raise_target.replace(target);
-        let built = self.try_part(ctx, (op, TRY_REGION), body);
-        self.raise_target = enclosing;
-        built?;
-        for slot in slots {
-            let ty = self.slot_ty(ctx, slot);
-            self.type_slot(ctx, slot, ty);
-        }
-        Ok(())
+        slot: Option<VarId>,
+        source: Option<SourceSpan>,
+    ) -> Ptr<Operation> {
+        let location = self.location();
+        let (Some(raises), Some(slot)) = (&mut self.raise_context, slot) else {
+            return terminator_op::<ErrorReturnOp>(ctx);
+        };
+        let terminator = TryRaiseOp::new(ctx, raises.label, 0, Vec::new());
+        raises.sites.push(RaiseSite {
+            slot,
+            terminator,
+            source,
+            location,
+        });
+        terminator.get_operation()
     }
 
     /// A part of a `try`, into region `region`, built by `part`
@@ -214,70 +254,166 @@ impl Emitter<'_> {
         Ok(())
     }
 
-    /// The handler a raising `try`/`finally` without an `except` gets: the
-    /// caught error moved out of the `try`'s slot `error`, or converted by the
-    /// check's `conversion` of it to the error type the context propagates
-    /// ([`Emitter::converted_error`]), numbered after the rest of the `try`
-    /// and located at the value first stored into the slot, then raised to the
-    /// nearest error slot outside the `try`.
-    fn reraising_handler(
+    /// The error slot of `raises` of type `ty`, upstream's
+    /// `getOrCreateErrorSlot`: the one there is, else a fresh
+    /// `$try_error<N>`, declared ahead of the `try`.
+    fn slot_in(
         &mut self,
         ctx: &mut Context,
-        error: VarId,
-        conversion: Option<&ConversionMaterialization>,
-    ) -> Result<(), EmitError> {
-        let ty = self.slot_ty(ctx, error);
-        let span = self.first_stores.get(&error).map(|(span, _)| span.clone());
-        let value = match conversion {
-            Some(conversion) => {
-                let site = span.unwrap_or_else(|| SourceSpan::new(None, DUMMY_SPAN));
-                self.converted_error(ctx, (error, ty), conversion, &site)?
-            }
-            None => self.move_out_of(
-                ctx,
-                (error, ty),
-                span.as_ref().map(|span| (span, Some(error))),
-            )?,
+        raises: &mut RaiseContext,
+        ty: TypeHandle,
+    ) -> Result<VarId, EmitError> {
+        let known =
+            raises.slots.iter().copied().find(|slot| {
+                (self.slot_tys.get(slot)).is_some_and(|known| same_type(ctx, *known, ty))
+            });
+        if let Some(slot) = known {
+            return Ok(slot);
+        }
+        let label = raises.label.0;
+        let slot = match raises.slots.len() {
+            0 => self.declare_local(ctx, &format!("$try_error{label}"))?,
+            other => self.declare_local(ctx, &format!("$try_error{label}_{other}"))?,
         };
-        let exit = self.raise_exit(ctx, value, Some(ty))?;
-        self.terminate(ctx, exit);
-        Ok(())
-    }
-}
-
-/// The `lit.try` `label` with one handler for each of its error `slots`, its
-/// regions empty.
-pub fn try_op(ctx: &mut Context, label: TryLabel, slots: &[VarId]) -> TryOp {
-    let slots = slots.iter().map(|slot| PayloadErrorSlot::Var(*slot));
-    TryOp::new(ctx, label, Vec::new(), TryErrorSlotsAttr(slots.collect()))
-}
-
-/// Whether the body of `try` op `op`, labeled `label`, raises to one of
-/// its handlers: a `lit.try.raise` naming it, at any depth.
-fn raises_to(ctx: &Context, op: Ptr<Operation>, label: TryLabel) -> bool {
-    let region = op.deref(ctx).get_region(TRY_REGION);
-    let mut raises = false;
-    region.deref(ctx).iter(ctx).for_each(|block| {
-        block.deref(ctx).iter(ctx).for_each(|nested| {
-            raises |= raises_within(ctx, nested, label);
+        self.type_slot(ctx, slot, ty);
+        let declared = self.slot(slot)?;
+        self.in_block(ctx, raises.outer, |this, ctx| {
+            this.at(raises.location.clone(), |this| {
+                let op = VarDeclareOp::new(ctx, declared).get_operation();
+                this.define(ctx, op, &[]);
+            });
         });
-    });
-    raises
+        raises.slots.push(slot);
+        Ok(slot)
+    }
+
+    /// The raise of `listed`, those a handler takes, that `site` is, by the
+    /// type of its error.
+    fn raise_taken<'r>(
+        &self,
+        ctx: &Context,
+        listed: &'r [CheckedRaise],
+        site: &RaiseSite,
+    ) -> Option<&'r CheckedRaise> {
+        let ty = *self.slot_tys.get(&site.slot)?;
+        listed
+            .iter()
+            .find(|raise| same_type(ctx, raise.raised.0, ty))
+    }
+
+    /// Route the raises of `raises` listed in `taken` to handler `index`, of
+    /// errors of type `ty`, and answer its slot, as upstream's
+    /// `finalizeErrorSlotsForHandler` and `finalizeErrorSlots` do. The handler
+    /// owns the slot: only those a raise still pending writes stay, so a later
+    /// handler of the same type gets one of its own.
+    fn take_raises(
+        &mut self,
+        ctx: &mut Context,
+        raises: &mut RaiseContext,
+        (taken, ty): (&[CheckedRaise], TypeHandle),
+        index: usize,
+    ) -> Result<VarId, EmitError> {
+        let Ok(handler) = u32::try_from(index) else {
+            return self.refuse("except.count");
+        };
+        let slot = self.slot_in(ctx, raises, ty)?;
+        for site in std::mem::take(&mut raises.sites) {
+            let Some(raise) = self.raise_taken(ctx, taken, &site) else {
+                raises.sites.push(site);
+                continue;
+            };
+            if site.slot != slot {
+                self.convert_raise(ctx, &site, raise, slot)?;
+            }
+            site.terminator.set_handler(ctx, handler);
+        }
+        let sites = &raises.sites;
+        raises
+            .slots
+            .retain(|slot| sites.iter().any(|site| site.slot == *slot));
+        Ok(slot)
+    }
+
+    /// Convert the error of `site`, before its terminator, to the type of its
+    /// handler's slot `slot`, as `raise` does ([`Emitter::converted_error`]),
+    /// and store it there.
+    fn convert_raise(
+        &mut self,
+        ctx: &mut Context,
+        site: &RaiseSite,
+        raise: &CheckedRaise,
+        slot: VarId,
+    ) -> Result<(), EmitError> {
+        let Some(conversion) = &raise.conversion else {
+            return self.refuse("raise.unconverted");
+        };
+        let terminator = site.terminator.get_operation();
+        let Some(block) = terminator.deref(ctx).get_parent_block() else {
+            return self.refuse("raise.unplaced");
+        };
+        let raised = (site.slot, self.slot_ty(ctx, site.slot));
+        let source = (site.source.clone()).unwrap_or_else(|| SourceSpan::new(None, DUMMY_SPAN));
+        terminator.unlink(ctx);
+        self.in_block(ctx, block, |this, ctx| {
+            this.at(site.location.clone(), |this| {
+                let error = this.converted_error(ctx, raised, conversion, &source)?;
+                this.store_error(ctx, error, slot)?;
+                this.terminate(ctx, terminator);
+                Ok(())
+            })
+        })
+    }
+
+    /// Handler `index` of `try` op `op`, which has no `except`, and its slot:
+    /// it takes the raises `forward` lists and raises their error again outside
+    /// the `try`, moved out of the slot, or converted to the type the function
+    /// raises, at the first raise's source.
+    fn forwarding_handler(
+        &mut self,
+        ctx: &mut Context,
+        raises: &mut RaiseContext,
+        forward: &CheckedForward,
+        (op, index): (Ptr<Operation>, usize),
+    ) -> Result<VarId, EmitError> {
+        let source = raises
+            .sites
+            .iter()
+            .find(|site| self.raise_taken(ctx, &forward.raises, site).is_some())
+            .and_then(|site| site.source.clone());
+        let ty = forward.error_ty.0;
+        let slot = self.take_raises(ctx, raises, (&forward.raises, ty), index)?;
+        self.in_region(ctx, (op, FIRST_HANDLER_REGION + index), |this, ctx| {
+            let (error, ty) = if let Some(conversion) = &forward.conversion {
+                let source = source.unwrap_or_else(|| SourceSpan::new(None, DUMMY_SPAN));
+                let error = this.converted_error(ctx, (slot, ty), conversion, &source)?;
+                (error, conversion.ty.0)
+            } else {
+                let located = source.as_ref().map(|source| (source, Some(slot)));
+                (this.move_out_of(ctx, (slot, ty), located)?, ty)
+            };
+            let exit = this.raise_exit(ctx, error, Some(ty))?;
+            this.terminate(ctx, exit);
+            Ok(slot)
+        })
+    }
 }
 
-/// Whether `op` is a `lit.try.raise` to `label` or holds one.
-fn raises_within(ctx: &Context, op: Ptr<Operation>, label: TryLabel) -> bool {
-    if Operation::is_op::<TryRaiseOp>(op, ctx) && hlcf_label(ctx, op) == Some(try_label_name(label))
-    {
-        return true;
-    }
-    let operation = op.deref(ctx);
-    operation.regions().any(|region| {
-        region.deref(ctx).iter(ctx).any(|block| {
-            block
-                .deref(ctx)
-                .iter(ctx)
-                .any(|nested| raises_within(ctx, nested, label))
-        })
-    })
+/// A raise no handler has taken yet, upstream's `RaiseSite`.
+struct RaiseSite {
+    /// The slot its error is in, of the error's own type.
+    slot: VarId,
+    terminator: TryRaiseOp,
+    /// Where its error comes from.
+    source: Option<SourceSpan>,
+    /// The location of the construct raising it.
+    location: Option<SourceSpan>,
+}
+
+/// The error slots of a `lit.try`'s handlers, a handler no raise reaches
+/// having none.
+fn error_slots(slots: &[Option<VarId>]) -> TryErrorSlotsAttr {
+    let slots = slots
+        .iter()
+        .map(|slot| slot.map_or(PayloadErrorSlot::Absent, PayloadErrorSlot::Var));
+    TryErrorSlotsAttr(slots.collect())
 }

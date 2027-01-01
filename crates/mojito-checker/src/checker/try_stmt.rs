@@ -7,14 +7,19 @@
 //! site whose error converts implicitly to `T`
 //! (`finalizeErrorSlotsForHandler`); a catch-all takes the rest, unified
 //! (`finalizeErrorSlots`). A clause no site reaches warns, and a site no
-//! clause takes is an error at the `try`. A `try` without `except` in a
-//! raising context re-raises its body's errors, unified, as one site of
-//! that context.
+//! clause takes is an error at the `try`. Each clause lists the types of the
+//! raises it takes with their conversions ([`CheckedRaise`]), so nothing of a
+//! raise changes once its statement has ended.
+//!
+//! A `try` without `except` in a context that can raise passes each error of
+//! its body on with its own type, one handler for each
+//! (`emitErrorForwardingHandlers`). The cleanup `try` of a `with` unifies them
+//! first, as `parseSingleWithStmt` does.
 
 use super::with_stmt::is_hidden_binding;
-use super::{AstType, Checker, RaiseSite, RaiseSiteKind, SourceSpan, Stmt, TypeError};
+use super::{AstType, Checker, RaiseSite, SourceSpan, Stmt, TypeError};
 use mojito_ast::ast::{ExceptClause, ExceptHead, Expr, ExprKind};
-use mojito_checked::checked::{CheckedRaiseRoute, HandlerFacts, TryHandling, Warning};
+use mojito_checked::checked::{CheckedForward, CheckedRaise, HandlerFacts, TryHandling, Warning};
 use mojito_dialect::lit::origin::OwnerId;
 
 impl Checker<'_> {
@@ -30,10 +35,10 @@ impl Checker<'_> {
         in_loop: bool,
     ) -> Result<(), TypeError> {
         // Upstream gives a `try` its own raise context when it handles its
-        // body's errors, or when it re-raises them into an enclosing raise
+        // body's errors, or when it passes them on into an enclosing raise
         // context: a handling `try` body's, or a raising function's.
-        let reraises = handlers.is_empty() && self.raising_allowed();
-        let collects = !handlers.is_empty() || reraises;
+        let forwards = handlers.is_empty() && self.raising_allowed();
+        let collects = !handlers.is_empty() || forwards;
         if collects {
             self.open_try_raise_sites();
         }
@@ -44,8 +49,8 @@ impl Checker<'_> {
             Vec::new()
         };
         body_result?;
-        if reraises {
-            self.reraise_try_errors(stmt, &sites)?;
+        if forwards {
+            self.forward_try_errors(stmt, &sites)?;
         } else if !handlers.is_empty() {
             self.check_except_clauses(stmt, handlers, sites, ret, in_loop)?;
         }
@@ -71,9 +76,9 @@ impl Checker<'_> {
         let several = handlers.len() > 1;
         let body_raises = !sites.is_empty();
         let mut pending = sites;
-        let mut handling = TryHandling::default();
+        self.record_at(stmt.source_span()).try_handling = Some(TryHandling::default());
         let mut warnings = Vec::new();
-        for (index, clause) in handlers.iter().enumerate() {
+        for clause in handlers {
             let filter = self.except_filter(&clause.head)?;
             let (matched, error_ty) = if let Some(ty) = &filter {
                 let (matched, rest) = self.route_typed_handler(pending, *ty)?;
@@ -103,19 +108,6 @@ impl Checker<'_> {
                     span: SourceSpan::new(stmt.module.clone(), clause.span),
                 });
             }
-            let handler = u32::try_from(index).map_err(|_| {
-                TypeError::Unsupported("a 'try' with more 'except' clauses than fit".into())
-            })?;
-            for site in &matched {
-                if !(handling.routes.iter())
-                    .any(|route| route.raised.is_equal_canon(self.ctx, site.ty))
-                {
-                    handling.routes.push(CheckedRaiseRoute {
-                        raised: site.ty,
-                        handler,
-                    });
-                }
-            }
             let name = match &clause.head {
                 ExceptHead::CatchAll(name) | ExceptHead::Typed { binding: name, .. } => {
                     name.clone()
@@ -126,28 +118,28 @@ impl Checker<'_> {
             // an error never stored: reading it is a read of an
             // uninitialized value, as upstream's `CheckLifetimes` finds.
             let unreached = matched.is_empty() && body_raises;
+            let raises = self.caught_raises(&matched, error_ty)?;
             self.push_scope();
-            let result = self.check_handler(
-                (name.as_deref(), error_ty, unreached),
-                &clause.body,
-                ret,
-                in_loop,
-            );
+            let result = self
+                .declare_caught(name.as_deref(), error_ty, unreached)
+                .and_then(|binding| {
+                    self.record_at(stmt.source_span())
+                        .try_handling
+                        .get_or_insert_default()
+                        .handlers
+                        .push(HandlerFacts {
+                            name,
+                            binding,
+                            error_ty,
+                            raises,
+                        });
+                    self.check_suite(&clause.body, ret, in_loop)
+                });
             self.pop_scope();
-            let binding = result?;
-            handling.handlers.push(HandlerFacts {
-                name,
-                binding,
-                error_ty,
-            });
+            result?;
         }
-        if !several {
-            handling.routes.clear();
-        }
-        let mut record = self.record_at(stmt.source_span());
-        record.try_handling = Some(handling);
-        record.statement_warnings = (!warnings.is_empty()).then_some(warnings);
-        drop(record);
+        self.record_at(stmt.source_span()).statement_warnings =
+            (!warnings.is_empty()).then_some(warnings);
         if !pending.is_empty() {
             let mut types: Vec<String> = Vec::new();
             for site in &pending {
@@ -161,42 +153,60 @@ impl Checker<'_> {
         Ok(())
     }
 
-    /// Check one handler's body with the caught error bound to `name`, of
-    /// the handler's type, returning the binding's owner. The binding of an
+    /// Declare the caught error of a handler's scope as `name`, of the
+    /// handler's type, returning the binding's owner. The binding of an
     /// `unreached` handler starts uninitialized.
-    fn check_handler(
+    fn declare_caught(
         &mut self,
-        (name, error_ty, unreached): (Option<&str>, AstType, bool),
-        body: &[Stmt],
-        ret: Option<AstType>,
-        in_loop: bool,
+        name: Option<&str>,
+        error_ty: AstType,
+        unreached: bool,
     ) -> Result<Option<OwnerId>, TypeError> {
-        let binding = match name {
-            Some(name) => {
-                self.declare(name, error_ty)?;
-                self.lookup_owner(name)
-            }
-            None => None,
+        let Some(name) = name else {
+            return Ok(None);
         };
+        self.declare(name, error_ty)?;
+        let binding = self.lookup_owner(name);
         if let Some(owner) = binding.filter(|_| unreached) {
             self.uninitialized.borrow_mut().insert(owner);
         }
-        self.check_suite(body, ret, in_loop)?;
         Ok(binding)
     }
 
-    /// Re-raise the errors `sites` of the body of `stmt`, a `try` without
-    /// `except` in a raising context, as one site of that context: their
-    /// unified type (`Error` when nothing raises), as upstream's
-    /// `parseTryStmt` records its synthesized handler's raise. A `with`
-    /// desugar's cleanup `try` re-raises only when its body raises.
-    fn reraise_try_errors(&self, stmt: &Stmt, sites: &[RaiseSite]) -> Result<(), TypeError> {
-        if sites.is_empty() && self.with_cleanup_tries.borrow().contains(&stmt.syntax_id) {
-            return Ok(());
-        }
-        let unified = self.unify_try_errors(sites)?;
-        self.record_at(stmt.source_span()).binding_ty = Some(unified);
-        self.require_error_at(RaiseSiteKind::Reraise(stmt.source_span()), "'try'", unified)
+    /// Pass the errors `sites` of the body of `stmt`, a `try` without
+    /// `except`, on to the context it stands in, each type through a handler
+    /// of its own. A `with`'s cleanup `try` passes them on unified.
+    fn forward_try_errors(&self, stmt: &Stmt, sites: &[RaiseSite]) -> Result<(), TypeError> {
+        let unifies = self.with_cleanup_tries.borrow().contains(&stmt.syntax_id);
+        let types = if unifies && !sites.is_empty() {
+            vec![self.unify_try_errors(sites)?]
+        } else {
+            self.raised_types(sites)
+        };
+        let forwards = types
+            .into_iter()
+            .map(|error_ty| {
+                let raises = if unifies {
+                    self.caught_raises(sites, error_ty)?
+                } else {
+                    vec![CheckedRaise {
+                        raised: error_ty,
+                        conversion: None,
+                    }]
+                };
+                let conversion = self.raise_into_context(None, "'try'", error_ty)?;
+                Ok(CheckedForward {
+                    error_ty,
+                    raises,
+                    conversion: conversion.map(Box::new),
+                })
+            })
+            .collect::<Result<_, TypeError>>()?;
+        self.record_at(stmt.source_span()).try_handling = Some(TryHandling {
+            handlers: Vec::new(),
+            forwards,
+        });
+        Ok(())
     }
 
     /// The type an `except` clause's head filters by, or `None` for a
@@ -222,8 +232,8 @@ impl Checker<'_> {
         }
     }
 
-    /// Split `pending` into the sites a typed handler of `ty` takes, each
-    /// converted to `ty`, and the rest, as upstream's
+    /// Split `pending` into the sites a typed handler of `ty` takes and the
+    /// rest, as upstream's
     /// `finalizeErrorSlotsForHandler` splits them by
     /// `canImplicitlyConvertToType`.
     fn route_typed_handler(
@@ -235,7 +245,6 @@ impl Checker<'_> {
         let mut rest = Vec::new();
         for site in pending {
             if site.ty.is_equal_canon(self.ctx, ty) || self.converts_implicitly(site.ty, ty)? {
-                self.amending(|| self.convert_raise_site(&site, ty))?;
                 matched.push(site);
             } else {
                 rest.push(site);

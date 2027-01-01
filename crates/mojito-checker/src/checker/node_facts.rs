@@ -62,10 +62,8 @@ impl Checker<'_> {
     }
 
     /// Run `amend`, whose records may belong to a statement whose check has
-    /// ended ([`super::emit::Emitter::end_statement`]): a raise converted to
-    /// its handler's type once the clauses are known (R3879 ends that), and the
-    /// plan of a `case` condition, which the value its anchor declares holds
-    /// (R3880).
+    /// ended ([`super::emit::Emitter::end_statement`]): the plan of a `case`
+    /// condition, which the value its anchor declares holds (R3880).
     pub(super) fn amending<R>(&self, amend: impl FnOnce() -> R) -> R {
         self.emitter.borrow_mut().open_amendment();
         let result = amend();

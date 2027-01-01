@@ -89,22 +89,26 @@ pub fn try_label(name: &str) -> Result<TryLabel> {
 pub struct TryOp;
 
 impl TryOp {
-    /// A `try` labeled `label` with `results` and one empty `except`
-    /// region per `error_slots` entry, its regions empty.
+    /// A `try` labeled `label` with `results` and `handlers` `except`
+    /// regions, its regions empty. [`Self::set_error_slots`] names each
+    /// handler's error slot.
     pub fn new(
         ctx: &mut Context,
         label: TryLabel,
         results: Vec<TypeHandle>,
-        error_slots: TryErrorSlotsAttr,
+        handlers: usize,
     ) -> Self {
-        let handlers = error_slots.0.len();
         let op: Self = new_op(ctx, results, Vec::new(), FIRST_HANDLER_REGION + handlers);
         set_label(ctx, op.get_operation(), Some(try_label_name(label)));
-        op.get_operation()
+        op
+    }
+
+    /// Name each handler's error slot, in the handlers' order.
+    pub fn set_error_slots(&self, ctx: &Context, error_slots: TryErrorSlotsAttr) {
+        self.get_operation()
             .deref_mut(ctx)
             .attributes
             .set(ATTR_KEY_MOJITO_TRY_ERROR_SLOTS.clone(), error_slots);
-        op
     }
 
     /// Make the `try` a `for` loop's step ([`ATTR_KEY_MOJITO_LOOP_STEP`]).
@@ -293,12 +297,18 @@ impl TryRaiseOp {
     pub fn new(ctx: &mut Context, label: TryLabel, handler: u32, values: Vec<Value>) -> Self {
         let op: Self = new_op(ctx, Vec::new(), values, 0);
         set_label(ctx, op.get_operation(), Some(try_label_name(label)));
+        op.set_handler(ctx, handler);
+        op
+    }
+
+    /// Route the raise to handler `handler`, upstream's
+    /// `setHandlerIndexAttr`.
+    pub fn set_handler(&self, ctx: &mut Context, handler: u32) {
         let index = handler_index(ctx, handler);
-        op.get_operation()
+        self.get_operation()
             .deref_mut(ctx)
             .attributes
             .set(ATTR_KEY_HANDLER_INDEX.clone(), index);
-        op
     }
 
     /// The handler the raise enters.

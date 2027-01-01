@@ -1,9 +1,9 @@
 # RUN: mojito import-mojo %s | FileCheck %s
 
 # A `try` is one op whose regions are emitted from the checked statement, in
-# the order upstream's `parseTryStmt` emits them: the body, the `else`, the
-# `finally`, then a region for each handler. A `with` is a `try` whose
-# `finally` exits its manager.
+# the order upstream's `parseTryStmt` emits them: the body, each handler, the
+# `else`, then the `finally`. The op prints its handlers last. A `with` is a
+# `try` whose `finally` exits its manager.
 
 
 struct Coded(Movable):
@@ -18,6 +18,18 @@ def might() raises:
 
 
 def coded() raises Coded:
+    raise Coded(1)
+
+
+struct Wide(Movable):
+    var code: Int
+
+    @implicit
+    def __init__(out self, error: Coded):
+        self.code = error.code
+
+
+def wide() raises Wide:
     raise Coded(1)
 
 
@@ -36,12 +48,15 @@ struct Ctx:
 
 
 # Each handler has an error slot of its type, and a raise enters the first
-# handler its error converts to. A `try` without an `else` or a `finally` has
-# both regions, which only end.
+# handler its error converts to. The slots are made by the raises, in their
+# order, and a handler names the one it takes. A `try` without an `else` or a
+# `finally` has both regions, which only end.
 # CHECK-LABEL: kgen.generator {{.*}}mojito_symbol: builtin.string "typed_handlers"
-# CHECK: [[C:[a-z0-9_]+]] = lit.var_decl () [] [mojito_var: mojito.var <"c"
 # CHECK: [[E:[a-z0-9_]+]] = lit.var_decl () [] [mojito_var: mojito.var <"e"
-# CHECK: lit.try () [] [label: builtin.string [[TRY:"try<0>"]], mojito_try_error_slots: mojito.try_error_slots <[Var(0), Var(1)]>]
+# CHECK: [[C:[a-z0-9_]+]] = lit.var_decl () [] [mojito_var: mojito.var <"c"
+# CHECK: mojito.var_declare ([[E]])
+# CHECK-NEXT: mojito.var_declare ([[C]])
+# CHECK-NEXT: lit.try () [] [label: builtin.string [[TRY:"try<0>"]], mojito_try_error_slots: mojito.try_error_slots <[Var(2), Var(0)]>]
 # CHECK-NEXT: {
 # CHECK: kgen.call ([[E]]) {{.*}}"might"
 # CHECK: lit.try_raise () [] [label: builtin.string [[TRY]], handlerIndex: builtin.integer <1: i64>]
@@ -74,7 +89,64 @@ def typed_handlers():
         print(e)
 
 
-# A `try` with no `except` has one handler, which re-raises the error.
+# One handler takes errors of two types. The body stores each in a slot of its
+# own type, and the handler goes back to the raise of the other and converts its
+# error there, before the raise.
+# CHECK-LABEL: kgen.generator {{.*}}mojito_symbol: builtin.string "converted"
+# CHECK: [[CODED:[a-z0-9_]+]] = lit.var_decl () [] [mojito_var: mojito.var <"$try_error0"
+# CHECK: [[WIDE:[a-z0-9_]+]] = lit.var_decl () [] [mojito_var: mojito.var <"e"
+# CHECK: lit.try () [] [label: builtin.string "try<0>", mojito_try_error_slots: mojito.try_error_slots <[Var(2)]>]
+# CHECK: kgen.call ([[CODED]]) {{.*}}"coded"
+# CHECK: lit.ownership_mark_initialized ([[CODED]])
+# CHECK-NEXT: [[FROM:[a-z0-9_]+]] = mojito.ref_make ([[CODED]])
+# CHECK-NEXT: [[TO:[a-z0-9_]+]] = kgen.call ([[FROM]]) {{.*}}"Wide.__init__
+# CHECK-NEXT: lit.ref_store ([[TO]], [[WIDE]])
+# CHECK-NEXT: lit.try_raise ()
+# CHECK: kgen.call ([[WIDE]]) {{.*}}"wide"
+# CHECK: lit.ownership_mark_initialized ([[WIDE]])
+# CHECK-NEXT: lit.try_raise ()
+def converted():
+    try:
+        coded()
+        wide()
+    except e:
+        print(e.code)
+
+
+# A `try` with no `except` has a handler for each type its body raises, which
+# passes the error on with its type: here the function takes one as it is and
+# converts the other.
+# CHECK-LABEL: kgen.generator {{.*}}mojito_symbol: builtin.string "forwarded"
+# CHECK: [[OUT:[a-z0-9_]+]] = lit.var_decl () [] [mojito_var: mojito.var <"$error"
+# CHECK: [[CODED:[a-z0-9_]+]] = lit.var_decl () [] [mojito_var: mojito.var <"$try_error0"
+# CHECK: [[WIDE:[a-z0-9_]+]] = lit.var_decl () [] [mojito_var: mojito.var <"$try_error0_1"
+# CHECK: lit.try ()
+# CHECK: kgen.call ([[CODED]]) {{.*}}"coded"
+# CHECK: lit.try_raise () [] [label: builtin.string "try<0>", handlerIndex: builtin.integer <0: i64>]
+# CHECK: kgen.call ([[WIDE]]) {{.*}}"wide"
+# CHECK: lit.try_raise () [] [label: builtin.string "try<0>", handlerIndex: builtin.integer <1: i64>]
+# CHECK: mojito.string <"finally" : kgen.string >
+# CHECK: lit.try_yield ()
+# CHECK-NEXT: }
+# CHECK: [[FROM:[a-z0-9_]+]] = mojito.ref_make ([[CODED]])
+# CHECK-NEXT: [[TO:[a-z0-9_]+]] = kgen.call ([[FROM]]) {{.*}}"Wide.__init__
+# CHECK-NEXT: lit.ref_store ([[TO]], [[OUT]])
+# CHECK-NEXT: lit.error_return ()
+# CHECK-NEXT: }
+# CHECK: [[SAME:[a-z0-9_]+]] = lit.load_consume ([[WIDE]])
+# CHECK-NEXT: lit.ref_store ([[SAME]], [[OUT]])
+# CHECK-NEXT: lit.error_return ()
+# CHECK-NEXT: }
+# CHECK-NEXT: hlcf.return
+def forwarded() raises Wide:
+    try:
+        coded()
+        wide()
+    finally:
+        print("finally")
+
+
+# With one type there is one handler, which re-raises the error.
 # CHECK-LABEL: kgen.generator {{.*}}mojito_symbol: builtin.string "reraised"
 # CHECK: [[OUT:[a-z0-9_]+]] = lit.var_decl () [] [mojito_var: mojito.var <"$error"
 # CHECK: [[SLOT:[a-z0-9_]+]] = lit.var_decl () [] [mojito_var: mojito.var <"$try_error0"
@@ -94,9 +166,9 @@ def reraised() raises:
         print("finally")
 
 
-# Nothing enters that handler when the body raises nothing.
+# A body that raises nothing gets one handler nothing enters, with no slot.
 # CHECK-LABEL: kgen.generator {{.*}}mojito_symbol: builtin.string "unraised"
-# CHECK: lit.try ()
+# CHECK: lit.try () [] [label: builtin.string "try<0>", mojito_try_error_slots: mojito.try_error_slots <[Absent]>]
 # CHECK-NOT: lit.load_consume
 # CHECK: mojito.string <"finally" : kgen.string >
 # CHECK: lit.try_yield ()

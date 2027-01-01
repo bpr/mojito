@@ -39,8 +39,8 @@
 //! A statement is final sooner, when its own check ends
 //! ([`Emitter::end_statement`]), as the ops of one upstream has parsed are: a
 //! later statement may type its syntax again and record what it holds, but
-//! changes no fact of it, which a debug build asserts too. Two kinds of fact
-//! are still written later ([`Emitter::open_amendment`]).
+//! changes no fact of it, which a debug build asserts too. One kind of fact
+//! is still written later ([`Emitter::open_amendment`]).
 //!
 //! The syntax of each construction the check spelled stays here, beside
 //! its node, for the check's own reads of it, as upstream's parser keeps

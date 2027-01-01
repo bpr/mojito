@@ -32,6 +32,7 @@ use function_symbol::FunctionSymbol;
 use generics::*;
 use mojito_ast::lang_items::LangItem;
 use mojito_checked::ast_type::{AstType, SignatureTypes, TableClauses, TableParam, TableParams};
+use mojito_checked::checked::{CheckedRaise, ConversionMaterialization};
 use mojito_checked::fact_store::{FactLog, FactMap, FactSet};
 use mojito_dialect::call_contract::inflated_callee;
 use mojito_dialect::conformance::COMPILER_TRAITS;
@@ -920,13 +921,13 @@ pub struct Checker<'c> {
     deferred_result_bodies: Vec<bool>,
     raising_context: Vec<Option<AstType>>,
     handled_raise_depth: usize,
-    /// One frame per enclosing handling `try` body, innermost last: every
-    /// raise site checked in it, in first-raise order, as upstream's lazy
-    /// `RaiseContext` collects its raise sites until `finalizeErrorSlots`
-    /// unifies them.
+    /// One frame per enclosing `try` body that takes its raises, innermost
+    /// last: every raise site checked in it, in first-raise order, as
+    /// upstream's lazy `RaiseContext` collects them until the handlers take
+    /// them.
     handled_raise_sites: RefCell<Vec<Vec<RaiseSite>>>,
-    /// The cleanup `try` statements of `with` desugars, which re-raise
-    /// only what their bodies raise ([`Self::check_try`]).
+    /// The cleanup `try` statements of `with` desugars, which pass their
+    /// bodies' errors on unified ([`Self::forward_try_errors`]).
     with_cleanup_tries: RefCell<HashSet<SyntaxId>>,
     uninitialized: RefCell<HashSet<OwnerId>>,
     /// The module and name of the struct whose method is being checked, for
@@ -1363,8 +1364,13 @@ impl<'c> Checker<'c> {
                 .is_some_and(|error| error.is_some_and(|ty| !self.is_never(ty)))
     }
 
+    /// Require the context of an operation with no node of its own to take
+    /// `error`, which a handler converts and the function takes as it is.
     fn require_error(&self, operation: impl Into<String>, error: AstType) -> Result<(), TypeError> {
-        self.require_error_at(RaiseSiteKind::Fixed, operation, error)
+        self.raise_into_context(None, operation, error)?
+            .map_or(Ok(()), |conversion| {
+                Err(self.raise_mismatch(error, conversion.ty))
+            })
     }
 
     /// Record that the call at `span` raises `error`, and require its
@@ -1379,27 +1385,10 @@ impl<'c> Checker<'c> {
         error: AstType,
     ) -> Result<(), TypeError> {
         self.record_call_effect(&span, error);
-        self.require_error_at(RaiseSiteKind::Call(span), operation, error)
-    }
-
-    /// Require the context of the `raise` of `value` to take `error`, the
-    /// type the value raises: inside a handling `try` the site joins the
-    /// body's unification ([`Self::unify_try_errors`]), which converts the
-    /// value where its type is not the unified one.
-    fn require_raise_value(
-        &self,
-        value: &Expr,
-        source: AstType,
-        error: AstType,
-    ) -> Result<(), TypeError> {
-        self.require_error_at(
-            RaiseSiteKind::Value {
-                expr: value.clone(),
-                source,
-            },
-            "'raise'",
-            error,
-        )
+        if let Some(conversion) = self.raise_into_context(Some(&span), operation, error)? {
+            self.record_at(span).raise_conversion = Some(Box::new(conversion));
+        }
+        Ok(())
     }
 
     /// The error type a `raise` here propagates out of the function: the
@@ -1429,23 +1418,14 @@ impl<'c> Checker<'c> {
         sites
     }
 
-    /// The error type a handling `try` binds, unified over the raise sites
-    /// of its body as upstream's `RaiseContext::finalizeErrorSlots` does:
-    /// `Error` when nothing raises, else the pairwise common type of the
-    /// distinct raised types in first-raise order (`getCommonType`, which
-    /// fails on an ambiguous merge too), else `Error` when every raised
-    /// type converts to it implicitly. Each site raising another type
-    /// converts to the unified one at its raise.
+    /// The error type a catch-all binds, unified over the raise `sites` it
+    /// takes as upstream's `RaiseContext::findUnifiedErrorType` does: `Error`
+    /// when there are none, else the pairwise common type of the distinct
+    /// raised types in first-raise order (`getCommonType`, which fails on an
+    /// ambiguous merge too), else `Error` when every raised type converts to
+    /// it implicitly.
     fn unify_try_errors(&self, sites: &[RaiseSite]) -> Result<AstType, TypeError> {
-        let mut distinct: Vec<AstType> = Vec::new();
-        for site in sites {
-            if !distinct
-                .iter()
-                .any(|known| known.is_equal_canon(self.ctx, site.ty))
-            {
-                distinct.push(site.ty);
-            }
-        }
+        let distinct = self.raised_types(sites);
         let error = AstType::error(self.ctx);
         let Some((first, rest)) = distinct.split_first() else {
             return Ok(error);
@@ -1458,64 +1438,82 @@ impl<'c> Checker<'c> {
                 operators::CommonType::Ambiguous | operators::CommonType::Incompatible => None,
             };
         }
-        let unified = if let Some(ty) = merged {
-            ty
-        } else {
-            for ty in &distinct {
-                if !self.converts_implicitly(*ty, error)? {
-                    return Err(TypeError::TryErrorUnification {
-                        types: distinct
-                            .iter()
-                            .map(|ty| ty.display(self.printer()).to_string())
-                            .collect(),
-                    });
-                }
+        if let Some(ty) = merged {
+            return Ok(ty);
+        }
+        for ty in &distinct {
+            if !self.converts_implicitly(*ty, error)? {
+                return Err(TypeError::TryErrorUnification {
+                    types: distinct
+                        .iter()
+                        .map(|ty| ty.display(self.printer()).to_string())
+                        .collect(),
+                });
             }
-            error
-        };
+        }
+        Ok(error)
+    }
+
+    /// The distinct types `sites` raise, in first-raise order, as upstream's
+    /// `RaiseContext` has an error slot for each.
+    fn raised_types(&self, sites: &[RaiseSite]) -> Vec<AstType> {
+        let mut distinct: Vec<AstType> = Vec::new();
         for site in sites {
-            self.amending(|| self.convert_raise_site(site, unified))?;
+            if !distinct
+                .iter()
+                .any(|known| known.is_equal_canon(self.ctx, site.ty))
+            {
+                distinct.push(site.ty);
+            }
         }
-        Ok(unified)
+        distinct
     }
 
-    /// Convert the error `site` raises to `to`, its handler's type, at the
-    /// raise, as upstream's raise site converts into the handler's error
-    /// slot: a `raise` statement's operand as an implicit conversion, a
-    /// call's or a re-raising `try`'s error through the recorded
-    /// `raise_conversion`; a site without a conversion seam must raise
-    /// `to` already.
-    fn convert_raise_site(&self, site: &RaiseSite, to: AstType) -> Result<(), TypeError> {
-        let mismatch = || TypeError::RaiseTypeMismatch {
-            expected: to.display(self.printer()).to_string(),
-            found: site.ty.display(self.printer()).to_string(),
-        };
-        match &site.at {
-            RaiseSiteKind::Value { expr, source } => {
-                if !source.is_equal_canon(self.ctx, to)
-                    && !self.record_implicit_conversion(expr, *source, to)?
-                {
-                    return Err(mismatch());
-                }
-            }
-            _ if site.ty.is_equal_canon(self.ctx, to) => {}
-            RaiseSiteKind::Call(span) | RaiseSiteKind::Reraise(span) => {
-                let conversion = self.raise_conversion(site.ty, to)?.ok_or_else(mismatch)?;
-                self.record_at(span.clone()).raise_conversion = Some(Box::new(conversion));
-            }
-            RaiseSiteKind::Fixed => return Err(mismatch()),
-        }
-        Ok(())
-    }
-
-    fn require_error_at(
+    /// The raises of `sites`, by type, as the handler of `to` takes them: each
+    /// of another type through `to`'s `@implicit` constructor, which the
+    /// handler runs at the raise once it takes it, as upstream's
+    /// `finalizeErrorSlotsForHandler` converts from the raise's own slot.
+    fn caught_raises(
         &self,
-        site: RaiseSiteKind,
+        sites: &[RaiseSite],
+        to: AstType,
+    ) -> Result<Vec<CheckedRaise>, TypeError> {
+        self.raised_types(sites)
+            .into_iter()
+            .map(|raised| {
+                let conversion = if raised.is_equal_canon(self.ctx, to) {
+                    None
+                } else {
+                    let conversion = self
+                        .raise_conversion(raised, to)?
+                        .ok_or_else(|| self.raise_mismatch(raised, to))?;
+                    Some(Box::new(conversion))
+                };
+                Ok(CheckedRaise { raised, conversion })
+            })
+            .collect()
+    }
+
+    fn raise_mismatch(&self, found: AstType, expected: AstType) -> TypeError {
+        TypeError::RaiseTypeMismatch {
+            expected: expected.display(self.printer()).to_string(),
+            found: found.display(self.printer()).to_string(),
+        }
+    }
+
+    /// Raise `error` into the context: a site of the innermost `try` that
+    /// takes its body's errors, which converts it once its handlers are
+    /// checked, else out of the function, the answer being the conversion to
+    /// the type the function raises where it is another. `call` is the
+    /// raising call, which is one site however often it is checked.
+    fn raise_into_context(
+        &self,
+        call: Option<&SourceSpan>,
         operation: impl Into<String>,
         error: AstType,
-    ) -> Result<(), TypeError> {
+    ) -> Result<Option<ConversionMaterialization>, TypeError> {
         if self.resolving_accessor_only.get() {
-            return Ok(());
+            return Ok(None);
         }
         // A raising operation escapes the innermost observed region (a
         // linear owned-iteration body) unless a `try` INSIDE that region
@@ -1529,34 +1527,31 @@ impl<'c> Checker<'c> {
             if let Some(sites) = self.handled_raise_sites.borrow_mut().last_mut() {
                 let site = RaiseSite {
                     ty: error,
-                    at: site,
+                    call: call.cloned(),
                 };
-                // A call checked again (an overload's re-run) is one site,
-                // at the type its last check raised.
-                match sites.iter_mut().find(|known| known.at.same_call(&site.at)) {
+                // A call checked again (an overload's re-run) is at the type
+                // its last check raised.
+                match sites
+                    .iter_mut()
+                    .find(|known| known.call.is_some() && known.call == site.call)
+                {
                     Some(known) => *known = site,
                     None => sites.push(site),
                 }
             }
-            return Ok(());
+            return Ok(None);
         }
         if let Some(Some(expected)) = self.raising_context.last().copied() {
             if expected.is_equal_canon(self.ctx, error) {
-                return Ok(());
+                return Ok(None);
             }
-            if let RaiseSiteKind::Call(span) | RaiseSiteKind::Reraise(span) = site
-                && let Some(conversion) = self.raise_conversion(error, expected)?
-            {
-                self.record_at(span).raise_conversion = Some(Box::new(conversion));
-                return Ok(());
-            }
-            return Err(TypeError::RaiseTypeMismatch {
-                expected: expected.display(self.printer()).to_string(),
-                found: error.display(self.printer()).to_string(),
-            });
+            return self
+                .raise_conversion(error, expected)?
+                .map(Some)
+                .ok_or_else(|| self.raise_mismatch(error, expected));
         }
         if self.raising_allowed() {
-            Ok(())
+            Ok(None)
         } else {
             Err(TypeError::UnhandledRaise(operation.into()))
         }
@@ -1569,7 +1564,7 @@ impl<'c> Checker<'c> {
         &self,
         from: AstType,
         to: AstType,
-    ) -> Result<Option<mojito_checked::checked::ConversionMaterialization>, TypeError> {
+    ) -> Result<Option<ConversionMaterialization>, TypeError> {
         let Some(selected) = self
             .implicit_conversion_constructor(from, to)?
             .filter(|selected| {
@@ -1580,7 +1575,7 @@ impl<'c> Checker<'c> {
         else {
             return Ok(None);
         };
-        Ok(Some(mojito_checked::checked::ConversionMaterialization {
+        Ok(Some(ConversionMaterialization {
             instantiated_args: self.conversion_instantiation(&selected, None),
             constructor: selected.target,
             ty: to,
@@ -2257,7 +2252,7 @@ impl<'c> Checker<'c> {
         };
         let instantiated_args = self.conversion_instantiation(&materialize, None);
         Ok(Some(SelectedConversion {
-            materialization: Some(mojito_checked::checked::ConversionMaterialization {
+            materialization: Some(ConversionMaterialization {
                 constructor: materialize.target,
                 by_address: !selected.consumes_source
                     && selected
@@ -4270,7 +4265,7 @@ struct SelectedConversion {
     borrowed_origin: Option<ParamRef>,
     /// The materialization of a `@__nonmaterializable` source the
     /// constructor converts the target of.
-    materialization: Option<mojito_checked::checked::ConversionMaterialization>,
+    materialization: Option<ConversionMaterialization>,
 }
 
 /// The lowered body of a [`ComptimeAlias`]: a symbolic type template, a
@@ -4968,38 +4963,12 @@ struct ValueAdjustmentSnapshot {
     reference_result: Option<RefType>,
 }
 
-/// One raise in a handling `try` body: the type it raises and where, as
-/// upstream's `RaiseSite` names the raise terminator whose error slot
-/// converts to the unified one.
+/// One raise in the body of a `try` that takes it: the type it raises, and
+/// the call raising it, if one does. Upstream's `RaiseSite` names its error
+/// slot and its terminator, which the emitter's does here.
 struct RaiseSite {
     ty: AstType,
-    at: RaiseSiteKind,
-}
-
-/// Where a [`RaiseSite`] raises, which decides how its error converts to
-/// the `try`'s unified type.
-enum RaiseSiteKind {
-    /// A raising call, whose error region runs the recorded
-    /// `raise_conversion`.
-    Call(SourceSpan),
-    /// The handler a `try` without `except` re-raises its body's unified
-    /// error through, which runs the `raise_conversion` recorded at the
-    /// statement.
-    Reraise(SourceSpan),
-    /// A `raise` statement's operand of type `source`, converted as an
-    /// implicit conversion of the operand.
-    Value { expr: Expr, source: AstType },
-    /// A raising iteration or implicit conversion, which has no
-    /// conversion seam: its type must be the unified one.
-    Fixed,
-}
-
-impl RaiseSiteKind {
-    /// Whether both sites are the call, or the re-raising `try`, at one
-    /// span.
-    fn same_call(&self, other: &Self) -> bool {
-        matches!((self, other), (Self::Call(a), Self::Call(b)) | (Self::Reraise(a), Self::Reraise(b)) if a == b)
-    }
+    call: Option<SourceSpan>,
 }
 
 mod places;

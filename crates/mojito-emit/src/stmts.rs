@@ -40,7 +40,6 @@ use mojito_dialect::kgen::param::domain::is_function;
 use mojito_dialect::kgen::pog::OptionalType;
 use mojito_dialect::library_names::MLIR_VALUE_FIELD;
 use mojito_dialect::lifecycle_rules::use_constructor_member;
-use mojito_dialect::lit::ops::{ErrorReturnOp, TryRaiseOp};
 use mojito_dialect::lit::ownership::OwnershipUseOp;
 use mojito_dialect::lit::types::{OriginMutSlot, RefType};
 use mojito_dialect::lit::var::{Access, LoadConsumeOp, RefStoreOp};
@@ -196,37 +195,44 @@ impl<'a> Emitter<'a> {
     }
 
     /// The exit raising `value` from where the walk stands: `value` stored
-    /// into the error slot of the handler `raised`, its type before
-    /// conversion, routes it to, or else the frame's, typing an untyped slot;
-    /// then `lit.try.raise` to that handler, or else `lit.error_return`.
+    /// into the error slot of its type `raised` the innermost `try` has, or
+    /// else the frame's, typing an untyped slot; then what leaves through it
+    /// ([`Self::raise_from`]).
     pub fn raise_exit(
         &mut self,
         ctx: &mut Context,
         value: Value,
         raised: Option<TypeHandle>,
     ) -> Result<Ptr<Operation>, EmitError> {
-        let (exit, slot) = match &self.raise_target {
-            Some(target) => {
-                let Some((handler, slot)) = target.handler(ctx, raised) else {
-                    return self.refuse("term.raise_unrouted");
-                };
-                let op = TryRaiseOp::new(ctx, target.label, handler, Vec::new()).get_operation();
-                (op, Some(slot))
-            }
-            None => (terminator_op::<ErrorReturnOp>(ctx), self.error_slot),
+        let source = self.value_spans.get(&value).map(|(span, _)| span.clone());
+        let slot = if self.raise_context.is_some() {
+            let Some(ty) = raised.or_else(|| self.value_tys.get(&value).copied()) else {
+                return self.refuse("raise.untyped");
+            };
+            Some(self.error_slot_of(ctx, ty)?)
+        } else {
+            self.error_slot
         };
-        let Some(slot) = slot else {
-            return Ok(exit);
-        };
+        if let Some(slot) = slot {
+            self.store_error(ctx, value, slot)?;
+        }
+        Ok(self.raise_from(ctx, slot, source))
+    }
+
+    /// The store of the error `value` into error slot `slot`, typing it where
+    /// untyped.
+    pub fn store_error(
+        &mut self,
+        ctx: &mut Context,
+        value: Value,
+        slot: VarId,
+    ) -> Result<(), EmitError> {
         let ty = match self.slot_tys.get(&slot) {
             Some(ty) => Some(*ty),
             None => self.value_tys.get(&value).copied().inspect(|ty| {
                 self.type_slot(ctx, slot, *ty);
             }),
         };
-        if let Some(span) = self.value_spans.get(&value).cloned() {
-            self.first_stores.entry(slot).or_insert(span);
-        }
         let binding_ty = ty.map_or(OptionalType::Absent, OptionalType::Some);
         let access = Access::Store(VarStoreAttr {
             binding_ty,
@@ -235,7 +241,7 @@ impl<'a> Emitter<'a> {
         let reference = self.slot(slot)?;
         let op = RefStoreOp::new(ctx, value, reference, Some(access)).get_operation();
         self.define(ctx, op, &[]);
-        Ok(exit)
+        Ok(())
     }
 
     /// The store of `value` into the place `target` designates, one that is no

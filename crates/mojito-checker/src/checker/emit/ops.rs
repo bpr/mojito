@@ -406,14 +406,14 @@ impl Ops<'_> {
                             name: clause.binding().map(str::to_string),
                             binding: None,
                             error_ty: None,
+                            raises: Vec::new(),
                             body: self.block(&clause.body)?,
                         })
                     })
                     .collect::<Result<_, _>>()?,
                 orelse: self.optional_block(orelse.as_deref())?,
                 finalbody: self.optional_block(finalbody.as_deref())?,
-                routes: Vec::new(),
-                reraise_conversion: None,
+                forwards: Vec::new(),
             },
             StmtKind::Import { path, alias } => CheckedStmtOp::Import {
                 path: path.clone(),

@@ -3239,8 +3239,8 @@ pub enum CheckedStmtOp {
     },
     Return(Option<CheckedNodeId>),
     /// `raise value`. `raised` is the type the operand raises before its
-    /// conversion to the error its context takes, which a handling `try`
-    /// routes the raise by ([`CheckedRaiseRoute`]).
+    /// conversion to the error its context takes, which the handlers of an
+    /// enclosing `try` are entered by ([`CheckedRaise`]).
     Raise {
         value: CheckedNodeId,
         raised: Option<AstType>,
@@ -3259,18 +3259,16 @@ pub enum CheckedStmtOp {
         body: Vec<CheckedStmtId>,
     },
     /// `lit.try`: `body`, its `except` clauses as `handlers` in source
-    /// order, `orelse`, and `finalbody`. `routes` names the handler each
-    /// raised type enters when there are several. A `try` without `except`
-    /// inside a handling `try` body re-raises its body's errors, unified to
-    /// the statement's `binding_ty`, converted by `reraise_conversion`, as
-    /// upstream's `parseTryStmt` records its synthesized handler's raise.
+    /// order, `orelse`, and `finalbody`. `forwards` are the handlers a `try`
+    /// without `except` gets in a context that can raise, as upstream's
+    /// `emitErrorForwardingHandlers` synthesizes them: none where its body
+    /// raises nothing.
     Try {
         body: Vec<CheckedStmtId>,
         handlers: Vec<CheckedExcept>,
         orelse: Option<Vec<CheckedStmtId>>,
         finalbody: Option<Vec<CheckedStmtId>>,
-        routes: Vec<CheckedRaiseRoute>,
-        reraise_conversion: Option<Box<ConversionMaterialization>>,
+        forwards: Vec<CheckedForward>,
     },
     Scope(Vec<CheckedStmtId>),
     Pass,
@@ -3756,8 +3754,7 @@ impl CheckedStmtOp {
                 handlers,
                 orelse,
                 finalbody,
-                routes,
-                reraise_conversion,
+                forwards,
             } => Self::Try {
                 body: block(map, body),
                 handlers: handlers
@@ -3769,8 +3766,7 @@ impl CheckedStmtOp {
                     .collect(),
                 orelse: optional_block(map, orelse),
                 finalbody: optional_block(map, finalbody),
-                routes: routes.clone(),
-                reraise_conversion: reraise_conversion.clone(),
+                forwards: forwards.clone(),
             },
             Self::Scope(body) => Self::Scope(block(map, body)),
             Self::Import { .. }
@@ -4100,42 +4096,57 @@ pub struct CheckedTraitComptime {
 
 /// One `except` clause of a checked `try`, `lit.try`'s except region:
 /// the name it binds the caught error to, that binding's owner, the type
-/// of its error slot, and its handler body.
+/// of its error slot, the raises that enter it, and its handler body.
 #[derive(Debug, Clone, serde::Serialize, serde::Deserialize)]
 pub struct CheckedExcept {
     pub name: Option<String>,
     pub binding: Option<mojito_common::owner::OwnerId>,
     pub error_ty: Option<AstType>,
+    pub raises: Vec<CheckedRaise>,
     pub body: Vec<CheckedStmtId>,
 }
 
-/// The handler a raise of `raised`, its type before conversion, enters.
+/// The raises of type `raised` a handler takes, and the conversion of their
+/// error to the handler's type, `None` where it is that type.
 ///
-/// A `try` with several `except` clauses routes each raise to the first
-/// handler whose type it converts to, as upstream's
-/// `finalizeErrorSlotsForHandler` stamps each raise site with its index.
+/// It is listed by type, not by raise, since each raise stores its error in
+/// the `try`'s slot of the error's own type, as upstream's
+/// `getOrCreateErrorSlot` makes them, and is converted from there.
 #[derive(Debug, Clone, serde::Serialize, serde::Deserialize)]
-pub struct CheckedRaiseRoute {
+pub struct CheckedRaise {
     pub raised: AstType,
-    pub handler: u32,
+    pub conversion: Option<Box<ConversionMaterialization>>,
 }
 
-/// What the check decided about a handling `try` statement: its clauses,
-/// in source order, and the routes of its raises ([`CheckedStmtOp::Try`]).
+/// A handler a `try` without `except` gets, which passes an error of its
+/// body on to the enclosing context.
+#[derive(Debug, Clone, serde::Serialize, serde::Deserialize)]
+pub struct CheckedForward {
+    pub error_ty: AstType,
+    pub raises: Vec<CheckedRaise>,
+    /// The conversion of the error to the type the function raises, `None`
+    /// where it is that type and where an enclosing `try` takes the error.
+    pub conversion: Option<Box<ConversionMaterialization>>,
+}
+
+/// What the check decided about the handlers of a `try` statement: its
+/// clauses, in source order, or those it gets without one
+/// ([`CheckedStmtOp::Try`]).
 #[derive(Debug, Clone, Default)]
 pub struct TryHandling {
     pub handlers: Vec<HandlerFacts>,
-    pub routes: Vec<CheckedRaiseRoute>,
+    pub forwards: Vec<CheckedForward>,
 }
 
 /// What the check decided about one `except` clause: the name it binds
 /// (`None` for a bare `except NAME:` that names a struct), that binding's
-/// owner, and the type of its error slot.
+/// owner, the type of its error slot, and the raises that enter it.
 #[derive(Debug, Clone)]
 pub struct HandlerFacts {
     pub name: Option<String>,
     pub binding: Option<mojito_common::owner::OwnerId>,
     pub error_ty: AstType,
+    pub raises: Vec<CheckedRaise>,
 }
 
 /// One `with` item: its context as a node.

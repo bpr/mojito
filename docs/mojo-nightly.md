@@ -70,7 +70,7 @@ The other language changes:
   type and `raises` are inferred (R3648).
 - A reference-returning assignment target is evaluated before the right side
   (R3649), a function type takes a `mut *args` pack (R3650), and a `finally`
-  keeps an error's type (R3652).
+  keeps an error's type, as in Mojito since R3652.
 - A conditional type refines under `and` and `or` (R3653), and `Array`
   elements at constant indices have their own origins (R3654).
 - `__accesses` takes a parametric `nested_origins=` mode, which the pinned

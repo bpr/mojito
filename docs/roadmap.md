@@ -30,7 +30,7 @@ landing, filing, or moving an entry edits that entry alone. The **Model:**
 bullet is an estimate, not a sort key. An entry marked *(standing)* is
 guidance kept in view, never scheduled.
 
-Next free ID: **R3886**.
+Next free ID: **R3888**.
 
 ## Ordered Work
 
@@ -1507,7 +1507,9 @@ and emits it where the body's check ends (`checker/emission.rs`).
 - Every kind of statement is emitted from its checked nodes, at the body's end.
   R3884 (W9.7h) moves them all to where their check ends.
 - A statement is final when its check ends since R3869 (2026-12-31), apart from
-  the two kinds of fact R3879 and R3880 move.
+  the plan of a `case` condition, which R3880 moves.
+- A raise inside a `try` keeps its error in a slot of its own type since R3879
+  (2026-12-31), and the handler that takes it converts it after the body.
 - A package's bodies come from their checked nodes through the same entry
   points until packages hold ops (W5).
 - A straight-line statement is built from its checked node since R3597
@@ -1521,29 +1523,6 @@ and emits it where the body's check ends (`checker/emission.rs`).
   (2026-12-31). The order is the one the values are destroyed in, so a slice
   leaves the emitted module's text unchanged, unless it moves a construct to
   upstream's order, as R3869 moved a loop's `else` and R3880 moves a case.
-
-- [ ] **R3879 A raise is converted to its handler's type before its `try` is
-  known**
-
-  Slice W9.7c of `docs/pliron-backend-pivot-plan.md`.
-  - The emitter reads each handler's type before the `try` body. The check knows
-    it only after the body, once every raise has reported its type.
-  - Store a raise into an error slot of its own type, as upstream's
-    `RaiseContext` does. When the clauses are processed, go back to each raise,
-    insert the conversion before its terminator, and route it
-    (`finalizeErrorSlots`, `finalizeErrorSlotsForHandler` in `IREmitter.cpp`).
-  - Make the conversion a fact of the `try`'s clause, listed by raise. Today
-    `convert_raise_site` (`checker.rs`) writes it on a statement that has ended,
-    inside `Checker::amending`.
-  - Sites in the check: `unify_try_errors`, `convert_raise_site`,
-    `require_error_at`, and `checker/try_stmt.rs`.
-  - Sites in the emitter: `try_stmt.rs`, `raise_exit` (`stmts.rs`), a raising
-    call's exit (`calls.rs`), and the `try` of a loop's `__next__`
-    (`iteration.rs`).
-  - Done when no raise is amended and no handler's type is read before the `try`
-    body is built.
-  - Depends on nothing.
-  - Model: Opus, Planned.
 
 - [ ] **R3880 A case's body is checked before the next case's pattern**
 
@@ -2953,6 +2932,24 @@ Every catch-up track closes a gap between Mojito and the pinned Mojo. Within the
   - Depends on nothing.
   - Model: Opus, Not Planned.
 
+- [ ] **R3887 An error no handler reads is destroyed after the values that die
+  with it**
+
+  A caught error whose clause does not bind or read it dies where it is raised.
+  The pin destroys it first there, and Mojito last.
+  - Probe: `var t = N(7)`, then `try: fa(N(2), True); print(t.n)` and `except:
+    print("caught")`, where `fa` raises an `AErr` and both structs print in
+    `__deinit__`. The pin prints `~N 2`, `~AErr`, `~N 7`, `caught`. Mojito
+    prints `~N 2`, `~N 7`, `~AErr`, `caught`.
+  - Probe: the same where the clause converts the error, to `BErr` from `AErr`.
+    The pin destroys the converted `BErr` before the `AErr` it read, and Mojito
+    after it.
+  - Site: the drops `check-lifetimes` places on the edge a `lit.try_raise` takes
+    (`mojito-dialect/src/transforms/check_lifetimes/destructors/`).
+  - Found while landing R3879 (2026-12-31).
+  - Depends on nothing.
+  - Model: Opus, Not Planned.
+
 - [ ] **R828 A `for` loop's iterator outlives its last `__next__` on a
   `return` path**
 
@@ -4078,18 +4075,28 @@ Within the track, an entry Mojito runs to a wrong result, or accepts where the p
   - Depends on nothing.
   - Model: Opus, Not Planned.
 
-- [ ] **R3652 A `finally` between typed handlers turns every error into
-  `Error`**
+- [ ] **R3886 An error a `finally` raises overwrites the pending one without
+  destroying it**
 
-  Since upstream `075692a3211` (modular issue 7819) an exception passes
-  through a `finally` with its own type, so an enclosing `except` clause can
-  catch it by type.
-  - Mojito reports "unhandled error types in try body: 'Error'" for
-    `assets/type_error/try_finally_reraises_error_into_typed_handlers.mojo`,
-    which runs at the pin (a `divergence` row).
-  - Found at the 2026-12-25 re-pin.
+  When a `finally` raises while an error of its own type is pending, the new
+  error is stored over the old one. The old error is never destroyed, and the
+  new one is destroyed twice.
+  - Upstream puts the body of a raising `finally` in a `try` of its own, so its
+    errors have slots apart from the pending one's, and forwards each to the
+    enclosing context (`handleRaisingFinallyRegion`, `ParserStmts.cpp:3844`).
+  - Probe: with `BErr` a struct of one `String` field whose `__deinit__` prints,
+    `try: try: raise BErr("a") finally: raise_b()` in an outer `except e:
+    print("caught", e)`, where `raise_b` raises `BErr("b")`. The pin destroys
+    each error once. Mojito prints the line of `b` twice and none for `a`.
+  - Probe: the same where the pending error is an `AErr` the outer clause
+    converts to `BErr`.
+  - Lever: `Emitter::forwarding_handler` and `RaiseContext`
+    (`mojito-emit/src/try_stmt.rs`) already build such a `try`. The check must
+    also collect what a `finally` raises apart from the rest
+    (`Checker::forward_try_errors`, `checker/try_stmt.rs`).
+  - Found while landing R3879 (2026-12-31).
   - Depends on nothing.
-  - Model: Opus, Not Planned.
+  - Model: Opus, Planned.
 
 - [ ] **R3630 A function with a bare `ref` parameter does not conform to a
   `def(ref ...)` bound**
@@ -4241,7 +4248,7 @@ Within the track, an entry Mojito runs to a wrong result, or accepts where the p
     print("outer", e)`: the pin prints `in AErr(code=1)` and `outer
     AErr(code=1)`; Mojito stops at the parse ("Expected an expression").
   - The raise moves the handler's error slot, which every handler has
-    (its binding's, or `$try_error<N>_<i>` for one without a binding),
+    (its binding's, or a `$try_error<N>` for one without a binding),
     so a bare `raise` re-raises the handler's own type, routed like any
     raise of it.
   - Outside an `except` the pin rejects it; update `docs/grammar.md` first.
@@ -13820,19 +13827,15 @@ deliberately not on this list; they are in [`docs/non-goals.md`](non-goals.md).
   - Depends on nothing.
   - Model: Opus, Not Planned.
 
-- [ ] **R1292 A `try`/`finally` whose body raises nothing gets an
-  `hlcf.unreachable` handler, where upstream's gets the re-raising one**
+- [ ] **R1292 The VM keeps a `lit.try`'s `else` region optional, where every
+  `lit.try` has one**
 
-  `parseTryStmt` synthesizes the re-raising handler for every `try` without
-  an `except` in a raising context, whether or not its body raises.
-  `Emitter::try_statement` (`crates/mojito-emit/src/try_stmt.rs`) writes it only
-  when the body raises to the `try` (`raises_to`).
-  - Fix: decide by the context alone, and delete `raises_to` and
-    `raises_within`.
-  - Probe: every `lit.try` holds an `else` region, a lone `lit.try_yield`
-    where the source has none, as upstream's does. The VM's
-    `RegionOp::Try` still keeps `orelse` optional, for a `try` with none
-    (`crates/mojito-vm/src/machine/regions.rs`): the option and its case go.
+  A `try` with no `else` holds upstream's stub, a lone `lit.try_yield`. The VM
+  decodes the stub as no region at all (`RegionOp::Try`'s `orelse`,
+  `crates/mojito-vm/src/machine/regions.rs`, from `TryOp::has_stub_else` in
+  `machine/dialect.rs`), so the two cases step differently.
+  - Fix: make `orelse` a block like an `if`'s, and delete the case for none.
+  - Measure what the extra step costs in `benchmarks/`.
   - Found while landing R1264 (2026-10-23).
   - Depends on nothing.
   - Model: Opus, Not Planned.

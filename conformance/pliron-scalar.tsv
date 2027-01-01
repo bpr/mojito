@@ -2015,12 +2015,15 @@ assets/ok/trivial_register_transfer_copies.mojo	-	ineligible	no-scalar-entry-sha
 assets/ok/truthiness_operand_by_address.mojo	-	ineligible	no-scalar-entry-shape
 assets/ok/truthiness_raising_bool.mojo	-	ineligible	no-scalar-entry-shape
 assets/ok/try_break_continue.mojo	-	ineligible	no-scalar-entry-shape
+assets/ok/try_converts_errors_of_conversions_and_iteration.mojo	-	ineligible	no-scalar-entry-shape
 assets/ok/try_else_raise_crosses_finally.mojo	-	ineligible	no-scalar-entry-shape
 assets/ok/try_finally_break_carries_value.mojo	-	ineligible	no-scalar-entry-shape
 assets/ok/try_finally_break_reads_loop_reference.mojo	-	ineligible	no-scalar-entry-shape
 assets/ok/try_finally_break_value_read_after.mojo	-	ineligible	no-scalar-entry-shape
+assets/ok/try_finally_forwards_each_error_type.mojo	-	ineligible	no-scalar-entry-shape
 assets/ok/try_finally_raise_out_of_function_destroys.mojo	-	ineligible	no-scalar-entry-shape
 assets/ok/try_finally_raise_skips_own_handler.mojo	-	ineligible	no-scalar-entry-shape
+assets/ok/try_finally_reraises_error_into_typed_handlers.mojo	-	ineligible	no-scalar-entry-shape
 assets/ok/try_finally_return_overrides_owned_value.mojo	-	ineligible	no-scalar-entry-shape
 assets/ok/try_finally_return_reads_loop_reference.mojo	-	ineligible	no-scalar-entry-shape
 assets/ok/try_handler_exit_raise_edge_drop.mojo	-	ineligible	no-scalar-entry-shape

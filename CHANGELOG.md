@@ -14,12 +14,23 @@ to evolve under the `0.x` compatibility rules.
   (R3287). No behavior changes yet. The three slices R751 asked for are R3593
   to R3595.
 
+- A raise inside a `try` keeps its error in a slot of its own type, and the clause that
+  takes it converts it once the body is built (R3879), as upstream's `RaiseContext`
+  does, where the conversion was made at the raise.
+  - An error passes through a `finally` with its own type, so an enclosing clause can
+    catch it by that type (R3652). It became an `Error` before.
+  - A `try` whose body raises nothing raises nothing on, where one with a `finally`
+    raised an `Error` into its context.
+  - The error of a raising implicit conversion or iteration inside a `try` is converted
+    to its clause's type, where the check rejected it.
+  - `CheckedStmtOp::Try` has `forwards` in place of `routes` and `reraise_conversion`,
+    and a `CheckedExcept` lists the `raises` it takes.
+
 - A checked statement is final when its check ends (R3869), as the ops of a statement
   upstream has parsed are. This is the first part of emitting each statement as it is
   checked. R3879 to R3884 are the rest.
-  - A debug build stops on a later change of a finished statement's facts. The
-    conversion of a raise to its handler's type (R3879) and the plan of a `case`
-    condition (R3880) are still written later.
+  - A debug build stops on a later change of a finished statement's facts. The plan
+    of a `case` condition (R3880) is still written later.
   - A `ref` the check declares for a pattern is read-only from its declaration, where it
     was made so afterward.
   - Each statement records the applications it lifted, where its body's end did.

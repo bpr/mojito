@@ -3635,11 +3635,10 @@ ends (`Checker::within_statement`): what it lifted is recorded on its expression
 a compound one's header before its first suite (`Checker::check_suite`), and a
 later statement that types its syntax again changes no fact of it, which a debug
 build asserts too (`Emitter::end_statement`). A lambda's body ends with the
-statement that holds the lambda. Two facts are still written later, each inside
-`Checker::amending`: a raise's conversion to its handler's type (R3879), and the
-plan of a `case` condition (R3880). A closure no lift can type and an occurrence with
-no node are reported once the whole program is checked, so neither hides a
-later body's error. `Checker::into_program` then only assembles:
+statement that holds the lambda. One fact is still written later, inside
+`Checker::amending`: the plan of a `case` condition (R3880). A closure no lift
+can type and an occurrence with no node are reported once the whole program is
+checked, so neither hides a later body's error. `Checker::into_program` then only assembles:
 `CheckedProgram::new` takes the sealed tables beside the
 `DeclarationSites` they were sealed with (annotation types, generic
 parameters, declaration effects, declaration symbols), an
@@ -5960,38 +5959,43 @@ outside every `try`, and a raise out of it first stores its error there
 (`Emitter::raise_exit`); the slot holds nothing on entry, so drop elaboration
 demands it at each `lit.error_return` alone (`ExitDemands::error`), as
 upstream's error argument is initialized on error, and destroys at its death an
-error a `finally`'s `return` replaced. A raise is emitted already converted to
-its slot's type: the checker records the slot type's `@implicit` initializer at
-a `raise`'s operand, or as the `raise_conversion` a call's error region runs,
-as upstream converts a raise's value to its error slot's type. Inside a
-handling `try`, the checker collects the body's raise sites and unifies their
-types, as `RaiseContext::finalizeErrorSlots` does
-(`Checker::unify_try_errors`), and converts each site raising another type to
-the unified one; a `raise` there raises its operand's own materialized type, as
-`parseRaiseStmt` stores into an unresolved slot. Several `except` clauses route
-the sites in source order (`Checker::check_try`, `checker/try_stmt.rs`): a
-typed clause takes the pending sites whose type converts implicitly to its own,
-converting each, as `finalizeErrorSlotsForHandler` does, and a catch-all
-unifies the rest; the check records each raised type's handler index
-(`CheckedStmtOp::Try::routes`, keyed by the type a site raises before
-conversion, which a `raise` statement carries as
-`CheckedStmtOp::Raise::raised`), and rejects a type no clause takes. A `try`
-without an `except` in a raising context collects its body's sites too and
-re-raises their unified type as one site of the enclosing context, converted
-there by the conversion it records (`CheckedStmtOp::Try::reraise_conversion`).
-`sroa` and `mem-2-reg` keep the slot whole, and `renumber_slots` renumbers it.
-Likewise upstream's `parseTryStmt` declares `__try_error__` before each
-`lit.try`, which takes it as its `$err` operand, each handler of a `lit.try`
-names its error slot (`mojito.try_error_slots`; the `except` binding's own slot
-when the clause binds one, else a `$try_error<N>` (`$try_error<N>_<i>` for
-handler `i` past the first) the emitter declares with a `lit.var_decl` before
-the `try`, `Emitter::try_error_slot`), and a raise naming the `try` first
-stores its error in the slot of the handler its type routes to, with a
-`lit.ref_store`, and names that handler (`Emitter::raise_exit`,
-`TryTarget::handler`). A handler's slot takes the type the check gave its
-clause (`CheckedExcept::error_ty`) before the body lowers, a re-raising `try`'s the
-type its body's raises unify to (the statement's `binding_ty`); any other `try`'s
-slot is typed by its first raise. The handler reads the error from the slot,
+error a `finally`'s `return` replaced. A raise out of a function is emitted
+already converted to the type the function raises: the checker records that
+type's `@implicit` initializer at a `raise`'s operand, or as the
+`raise_conversion` a call's error region runs, as upstream's eager
+`RaiseContext` does.
+
+A raise inside a `try` is converted only once its handler is known, as
+upstream's lazy `RaiseContext` does it. The checker collects the types the body
+raises (`RaiseSite`), a `raise` statement's being its operand's own materialized
+type, as `parseRaiseStmt` stores into an unresolved slot. Then it takes the
+`except` clauses in source order (`Checker::check_try`, `checker/try_stmt.rs`).
+A typed clause takes the pending raises whose type converts implicitly to its
+own (`finalizeErrorSlotsForHandler`), and a catch-all takes the rest at their
+common type (`finalizeErrorSlots`, `Checker::unify_try_errors`). Each clause
+lists the types it takes, each with its conversion (`CheckedExcept::raises`, a
+`CheckedRaise` each), before its suite is checked, so nothing is written on a
+raise whose statement has ended. A type no clause takes is rejected. A `try`
+without an `except` in a context that can raise passes each error of its body on
+with its own type, through one handler for each type
+(`CheckedStmtOp::Try::forwards`, upstream's `emitErrorForwardingHandlers`), and
+nothing where its body raises nothing. The cleanup `try` of a `with` unifies
+them first, as `parseSingleWithStmt` does.
+
+The emitter builds the body before it reads any of that
+(`Emitter::try_statement`, `mojito-emit/src/try_stmt.rs`). Its `RaiseContext`
+has one error slot for each type raised, made by the first raise of the type and
+declared ahead of the `try` (`Emitter::error_slot_of`, upstream's
+`getOrCreateErrorSlot`), and a `RaiseSite` for each raise. Each handler then
+takes the raises its clause lists (`Emitter::take_raises`): it goes back to each,
+converts the error before the raise's terminator and stores it in the handler's
+slot, and sets the terminator's handler index. The handler owns that slot, which
+an `except`'s name renames (`Emitter::rename_slot`). A handler names its slot in
+`mojito.try_error_slots`, where upstream's raise path names `__try_error__`: a
+`$try_error<N>`, a `$try_error<N>_<i>` for a later type, or the name its clause
+binds. The one handler of a `try` whose body raises nothing holds
+`hlcf.unreachable` and names none. `sroa` and `mem-2-reg` keep a slot whole, and
+`renumber_slots` renumbers it. The handler reads the error from the slot,
 which dies as a variable: drop elaboration destroys it where it dies, right
 after the store when the handler never reads it. Both backends stage a store
 into an error slot as the raise's: the VM's test-only lifecycle log records the
@@ -6005,8 +6009,8 @@ out into the caller's raise edge, and Pliron's `lit.error_return` copies the
 slot into the function's outcome under the error tag (`convert_error_return`,
 `kgen_to_llvm/lower_kgen_to_llvm.rs`). The emitter labels each `try` with the
 function's next `try` number (`Emitter::try_statement`, upstream's
-`tryCounter`) and lowers a raise in its body naming it and its slot
-(`Emitter::raise_exit`, a `TryTarget`), and one in its handler, `else`, or
+`tryCounter`) and lowers a raise in its body naming it
+(`Emitter::raise_from`), and one in its handler, `else`, or
 `finally` naming the enclosing `try`, or none. The ownership walks treat a
 `lit.try_raise` as an exit to its `try`'s body frame (`RegionFrame::Try`,
 `region_walk.rs`: a forward walk joins its state into the frame's leave set,
@@ -6018,8 +6022,8 @@ call (direct, indirect, or a method's) carries its error contract as `Raises {
 ty, flag, error }`: its error flag is a result of the op, and `error` is the
 slot it writes its error into when it raises, the one upstream's
 `findNearestErrorSlot` returns and its throwing `lit.call` passes as the
-callee's `ByRefError` argument: the enclosing `try`'s error slot, else the
-function's (`Emitter::raises_to`). The emitter follows it, past its call tail
+callee's `ByRefError` argument: the enclosing `try`'s error slot of its type,
+else the function's (`Emitter::raise_edge`). The emitter follows it, past its call tail
 (keep-alives, transferred loans, an explicit destructor's consume of its
 receiver), with its error region, an `if` on the flag whose `then` region marks
 the slot initialized (`lit.ownership_mark_initialized`, which drop
@@ -6032,12 +6036,12 @@ verifier requires an `if` on the flag after each raising call in its block, or
 a block terminator carrying the flag out to the error region past an inlined
 body, nothing between them reading the op's results; inlining and its folds may
 turn the region's raise into a break, the handler of a `try` they elide, or an
-`if` selecting a result's value. A call raising a type other than the one its
-context propagates carries the checker's conversion
+`if` selecting a result's value. A call outside every `try` raising a type other
+than the function's carries the checker's conversion
 (`CheckedCallee::raise_conversion`, recorded by `Checker::require_call_error`
 from the context type's `@implicit` initializers): its edge writes a slot of
 its own (`$edge_error<N>`), and its region moves the error out of it and calls
-that initializer on it before storing it into the nearest slot and raising
+that initializer on it before storing it into the function's slot and raising
 (`Emitter::raise_edge`), as upstream's `emitRaise` converts the raised value to
 its error slot's type. The VM sets the flag and writes the slot when the op
 raises, a child frame's `raise` popping into its caller's call; Pliron compares
@@ -7127,8 +7131,7 @@ The structure is upstream's `lit.try`:
   verifier rejects an index out of range (`TryRaiseOp::verify`); each
   handler names its own error slot and arguments; a `try` nothing raises
   to and without an `except` holds one `hlcf.unreachable`, the stub
-  region upstream's `parseTryStmt` gives a `try`/`finally`; the emitter
-  emits one handler per `try` today
+  region upstream's `parseTryStmt` gives a `try`/`finally`
 - `else` runs only when the body completes normally
 - `finally` is `lit.try`'s `finally` region, which the dialects'
   `lower-semantic-cf` copies before each exit of the other parts; a body
@@ -7139,8 +7142,7 @@ The structure is upstream's `lit.try`:
   none (`TryOp::getEntryTargets`); every raise entering a handler carries that
   handler's arguments as `lit.try_raise`'s operands; the body's `lit.try_yield`
   carries the `else`'s arguments; and the handlers' and `else`'s
-  `lit.try_yield`s carry the op's results, which the body's carries instead
-  when there is no `else` (R1292)
+  `lit.try_yield`s carry the op's results
 
 ### Structured Region Ops
 

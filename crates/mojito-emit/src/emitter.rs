@@ -33,7 +33,7 @@ use pliron::value::{DefiningEntity, Value};
 
 use mojito_ast::ast::{ArgConvention, DeclaredParam, ParamKind};
 use mojito_checked::checked::{
-    CheckedDef, CheckedNodeId, CheckedRaiseRoute, CheckedSignature, CheckedStmtId, CheckedTables,
+    CheckedDef, CheckedNodeId, CheckedSignature, CheckedStmtId, CheckedTables,
 };
 use mojito_checked::package::ProgramOverloads;
 use mojito_checked::unit::{CheckedBody, LoweringUnit, MemberOwner};
@@ -45,7 +45,6 @@ use mojito_dialect::declarations::Declarations;
 use mojito_dialect::import::register_name;
 use mojito_dialect::kgen::decl::{function_parts, undeclared_signature};
 use mojito_dialect::kgen::ops::{GeneratorOp, Signature, signature_func};
-use mojito_dialect::kgen::param::order::same_type;
 use mojito_dialect::lit::type_decl_info::TypeDeclInfo;
 use mojito_dialect::lit::var::VarDeclOp;
 use mojito_dialect::location::{Locate, OpLoc, RegSpan, arguments_location, locate_op};
@@ -55,7 +54,7 @@ use mojito_dialect::mojito::slot::{
 use mojito_dialect::mojito::{
     ATTR_KEY_MOJITO_BODY, ATTR_KEY_MOJITO_FN_DECL, BodyAttr, FnDeclAttr, PayloadErrorSlot,
 };
-use mojito_dialect::place::{PlaceLoan, TryLabel};
+use mojito_dialect::place::PlaceLoan;
 use mojito_dialect::type_facts::replace_abstract_self;
 use mojito_dialect::types::isa;
 use mojito_symbol::symbol::MODULE_INITIALIZER;
@@ -75,6 +74,7 @@ use crate::expr_tree::ExprTree;
 use crate::storage_members::StorageCall;
 use crate::synthesized::{SynthesizedBody, SynthesizedOwner, fieldwise_frame, lifecycle_frame};
 use crate::thunks::{emit_defaults, emit_thunks};
+use crate::try_stmt::RaiseContext;
 use crate::walruses::WalrusYield;
 use crate::write_backs::PendingWriteBack;
 
@@ -233,9 +233,16 @@ pub fn emit_closure_body(
 
 /// A new block, with no arguments, at the end of region `index` of `op`.
 pub fn region_block(ctx: &mut Context, (op, index): (Ptr<Operation>, usize)) -> Ptr<BasicBlock> {
+    let block = free_block(ctx);
+    block.insert_at_back(op.deref(ctx).get_region(index), ctx);
+    block
+}
+
+/// A new block of no region yet, for what is built before the op it is a part
+/// of.
+pub fn free_block(ctx: &mut Context) -> Ptr<BasicBlock> {
     let block = BasicBlock::new(ctx, None, Vec::new());
     block.deref_mut(ctx).set_loc(Location::Unknown);
-    block.insert_at_back(op.deref(ctx).get_region(index), ctx);
     block
 }
 
@@ -320,8 +327,8 @@ pub struct Emitter<'a> {
     /// addresses, as the read or the reference was built: where a chained
     /// comparison's middle operand lies, which its next link reads again.
     pub value_places: HashMap<Value, mojito_dialect::place::Place>,
-    /// The span of each value, which a re-raising handler's caught error
-    /// takes from the first store into its `try`'s slot.
+    /// The span of each value, which the conversion of a raised one to its
+    /// handler's type takes ([`RaiseContext`]).
     pub value_spans: HashMap<Value, RegSpan>,
     /// The register each value the walk defined is numbered, which names
     /// the call-result slot holding it.
@@ -334,15 +341,13 @@ pub struct Emitter<'a> {
     pub walrus_destinations: HashMap<CheckedNodeId, mojito_dialect::place::Place>,
     /// The walrus whose setter's value is being built.
     pub walrus_yield: Option<WalrusYield>,
-    /// The span of the value first stored into each error slot.
-    pub first_stores: HashMap<VarId, RegSpan>,
     /// The frame's error slot, which a raise outside every `try` leaves
     /// through.
     pub error_slot: Option<VarId>,
     /// The next `try`'s number.
     pub next_try: u32,
-    /// The `try` whose body is being built, which a raise enters.
-    pub raise_target: Option<TryTarget>,
+    /// The `try` whose body is being built, which takes its raises.
+    pub raise_context: Option<RaiseContext>,
     /// The loops a statement being built is inside, innermost last.
     pub loops: Vec<LoopTarget>,
     /// The next loop's number.
@@ -581,24 +586,38 @@ impl Emitter<'_> {
     /// handle no read goes through: a borrowed iteration source, or a
     /// `__next__` result slot holding a reference.
     pub fn mark_ref_binding(&mut self, ctx: &Context, var: VarId) -> Result<(), EmitError> {
-        if let DefiningEntity::Op(decl) = self.slot(var)?.defining_entity()
-            && let Some(name) = self.vars.get(var as usize)
-        {
-            let payload = PayloadVar {
-                name: name.clone(),
-                ref_binding: true,
-            };
-            decl.deref_mut(ctx)
-                .attributes
-                .set(ATTR_KEY_MOJITO_VAR.clone(), VarAttr(payload));
+        if let Some(name) = self.vars.get(var as usize) {
+            self.describe_slot(ctx, var, (name.clone(), true))?;
         }
         self.ref_bindings.insert(var);
+        Ok(())
+    }
+
+    /// Name slot `var`, a handler's, after the `name` its `except` binds the
+    /// error to, as upstream's `parseTryStmt` renames the slot's declaration:
+    /// tagged by its number when a slot already is, as a declaration of `name`
+    /// is ([`Self::declare_local`]).
+    pub fn rename_slot(&mut self, ctx: &Context, var: VarId, name: &str) -> Result<(), EmitError> {
+        let name = if self.vars.iter().any(|known| known == name) {
+            format!("{name}{SHADOW_SLOT_TAG}{var}")
+        } else {
+            name.to_string()
+        };
+        self.describe_slot(ctx, var, (name.clone(), false))?;
+        if let Some(known) = self.vars.get_mut(var as usize) {
+            *known = name;
+        }
         Ok(())
     }
 
     /// The block ops are appended to.
     pub const fn block(&self) -> Ptr<BasicBlock> {
         self.block
+    }
+
+    /// The location of the construct being built.
+    pub fn location(&self) -> Option<SourceSpan> {
+        self.loc.clone()
     }
 
     /// A fresh register and its span: `span` without its syntax, and the
@@ -784,6 +803,23 @@ impl Emitter<'_> {
         locate_op(ctx, self.locate, op, own.as_ref());
     }
 
+    /// Declare slot `var` as a variable `name`, a `ref` binding as
+    /// `ref_binding`. A parameter's slot has no declaration.
+    fn describe_slot(
+        &self,
+        ctx: &Context,
+        var: VarId,
+        (name, ref_binding): (String, bool),
+    ) -> Result<(), EmitError> {
+        if let DefiningEntity::Op(decl) = self.slot(var)?.defining_entity() {
+            let payload = PayloadVar { name, ref_binding };
+            decl.deref_mut(ctx)
+                .attributes
+                .set(ATTR_KEY_MOJITO_VAR.clone(), VarAttr(payload));
+        }
+        Ok(())
+    }
+
     /// The location an op whose first result spans `first` takes as its
     /// own: that span, else the construct's.
     fn own_location(&self, first: Option<&RegSpan>) -> Option<OpLoc> {
@@ -843,33 +879,6 @@ impl Deref for SlotTypes {
 
     fn deref(&self) -> &Self::Target {
         &self.0
-    }
-}
-
-/// The `try` a raise enters: its label, its handlers' error slots, and
-/// the handler each raised type routes to when the check routed them.
-#[derive(Clone)]
-pub struct TryTarget {
-    pub label: TryLabel,
-    pub slots: Vec<VarId>,
-    pub routes: Vec<CheckedRaiseRoute>,
-}
-
-impl TryTarget {
-    /// The handler a raise of `raised`, its type before conversion,
-    /// enters, and that handler's slot; `None` for a raise of a type the
-    /// routes do not name.
-    pub fn handler(&self, ctx: &Context, raised: Option<TypeHandle>) -> Option<(u32, VarId)> {
-        let handler = if self.routes.is_empty() {
-            0
-        } else {
-            let raised = raised?;
-            self.routes
-                .iter()
-                .find(|route| same_type(ctx, route.raised.0, raised))?
-                .handler
-        };
-        Some((handler, *self.slots.get(handler as usize)?))
     }
 }
 
@@ -1059,10 +1068,9 @@ impl Frame {
                 indexes: HashMap::new(),
                 walrus_destinations: HashMap::new(),
                 walrus_yield: None,
-                first_stores: HashMap::new(),
                 error_slot,
                 next_try: 0,
-                raise_target: None,
+                raise_context: None,
                 loops: Vec::new(),
                 next_loop: 0,
                 statement: None,
