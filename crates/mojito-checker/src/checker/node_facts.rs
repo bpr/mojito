@@ -17,7 +17,7 @@ use mojito_checked::checked::{
 use mojito_checked::emitted::ValueUse;
 use mojito_common::token::SourceSpan;
 use mojito_dialect::kgen::param::ParamKey;
-use std::cell::RefMut;
+use std::cell::{Ref, RefMut};
 
 /// An open evaluation: where the emitter's evaluated records and the
 /// typing memos stood when it opened.
@@ -187,9 +187,24 @@ impl Checker<'_> {
         self.emitter.borrow().type_at(span)
     }
 
-    /// What the consumer of the value at `span` makes of it.
-    pub(super) fn value_use(&self, span: &SourceSpan) -> ValueUse {
-        self.emitter.borrow().nodes().value_use(span)
+    /// What the consumer of the value at `span` makes of it. The emitter stays
+    /// borrowed while the answer lives: nothing may record meanwhile.
+    pub(super) fn value_use(&self, span: &SourceSpan) -> Ref<'_, ValueUse> {
+        Ref::map(self.emitter.borrow(), |emitter| {
+            emitter.nodes().value_use(span)
+        })
+    }
+
+    /// What the consumer of the value at `span` makes of it, created if absent:
+    /// the write path of a conversion, a copy, or a borrow.
+    pub(super) fn use_at(&self, span: SourceSpan) -> RefMut<'_, ValueUse> {
+        RefMut::map(self.emitter.borrow_mut(), |emitter| emitter.use_value(span))
+    }
+
+    /// [`Self::use_at`] where a consumer recorded one, to clear or settle what
+    /// it holds.
+    pub(super) fn use_mut(&self, span: &SourceSpan) -> Option<RefMut<'_, ValueUse>> {
+        RefMut::filter_map(self.emitter.borrow_mut(), |emitter| emitter.use_mut(span)).ok()
     }
 
     /// One fact recorded at `span`, copied out.

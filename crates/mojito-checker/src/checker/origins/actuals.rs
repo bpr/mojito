@@ -438,7 +438,7 @@ impl Checker<'_> {
                 .borrow()
                 .contains(&expr.source_span())
             && !self.is_trivial_register_passable(ty)
-            && !self.has_fact(&expr.source_span(), |facts| facts.copy_place_value_use)
+            && !self.value_use(&expr.source_span()).copied
         {
             let _ = self.materialize_borrow_owner(expr, false);
         }
@@ -455,37 +455,47 @@ impl Checker<'_> {
         self.consumed_parameter_reads
             .borrow_mut()
             .insert(expr.source_span());
-        let mut records = self.emitter.borrow_mut();
-        let Some(facts) = records.get_mut(&expr.source_span()) else {
-            return;
-        };
-        let parameter_value = facts.param_constant().is_some()
-            || (facts.construction.is_none() && facts.spelled_construction.is_none());
-        if parameter_value {
-            facts.materialized_temporary = None;
+        let constructed = self.has_fact(&expr.source_span(), |facts| {
+            facts.param_constant().is_none()
+                && (facts.construction.is_some() || facts.spelled_construction.is_some())
+        });
+        if !constructed && let Some(mut made) = self.use_mut(&expr.source_span()) {
+            made.materialized_temporary = None;
         }
     }
 
-    /// Record `value` as the parameter constant read at `span`, converted
-    /// to `literal_target` where it is used. A read recorded anew is the
-    /// constant itself: a slot a borrow held an earlier record's read in
-    /// goes with that record, and the borrow materializes the read again
-    /// ([`Self::materialize_borrow_owner`]).
-    pub(in crate::checker) fn record_param_read(
-        &self,
-        span: SourceSpan,
-        value: ParamKey,
-        literal_target: Option<AstType>,
-    ) {
+    /// Record `value` as the parameter constant read at `span`. A read
+    /// recorded anew is the constant itself: a slot a borrow held an earlier
+    /// record's read in goes with that record, and the borrow materializes the
+    /// read again ([`Self::materialize_borrow_owner`]). So does the conversion
+    /// of an earlier constant's literal. An operation folded to the constant
+    /// (`c - 3` of `c - 3 and f.n`) keeps the conversion made of it.
+    pub(in crate::checker) fn record_param_read(&self, span: SourceSpan, value: ParamKey) {
+        let constant = self.has_fact(&span, |facts| facts.param_constant().is_some());
+        if let Some(mut made) = self.use_mut(&span) {
+            made.materialized_temporary = None;
+            if constant {
+                made.clear_literal_materialization();
+            }
+        }
         let mut record = self.record_at(span);
-        record.materialized_temporary = None;
         // The parameter read is the occurrence's one operation record.
         record.construction = None;
         record.spelled_construction = None;
         record.operation = Some(Box::new(DecidedOp::ParamConstant {
             value: value.into(),
-            literal_target,
         }));
+    }
+
+    /// Whether the occurrence at `span` is recorded as a read of `value`.
+    pub(in crate::checker) fn reads_parameter_value(
+        &self,
+        span: &SourceSpan,
+        value: ParamKey,
+    ) -> bool {
+        self.has_fact(span, |facts| {
+            (facts.param_constant()).is_some_and(|held| same(self.ctx, held.key(), value))
+        })
     }
 
     /// Whether the check compiled `expr` to its parameter value: a
@@ -645,10 +655,7 @@ impl Checker<'_> {
 
     /// The hidden owner a call result has been materialized as, if any.
     pub(in crate::checker) fn materialized_temporary_owner(&self, expr: &Expr) -> Option<OwnerId> {
-        self.emitter
-            .borrow()
-            .get(&expr.source_span())
-            .and_then(mojito_checked::checked::NodeFacts::materialized_owner)
+        self.value_use(&expr.source_span()).materialized_owner()
     }
 
     /// The anonymous owner a temporary expression materializes as when a
@@ -670,7 +677,7 @@ impl Checker<'_> {
         expr: &Expr,
         mutable: bool,
     ) -> Result<OwnerId, TypeError> {
-        use mojito_checked::checked::{CheckedConstruction, ImplicitOp, MaterializedTemporary};
+        use mojito_checked::checked::MaterializedTemporary;
         // Sugar the checker spells as a construction (a value pack read as
         // its `ParameterList`, a display) materializes that construction,
         // in the slot a reading before the spelling minted for the sugar.
@@ -682,8 +689,32 @@ impl Checker<'_> {
             drop(owners);
             return self.materialize_borrow_owner(&construction, mutable);
         }
-        let mut record = self.record_at(expr.source_span());
-        let lent = match record.implicit_operation.as_deref() {
+        let lent = self.lent_temporary(expr)?;
+        let mut made = self.use_at(expr.source_span());
+        if let Some(temporary) = &mut made.materialized_temporary {
+            temporary.mutable = lent.unwrap_or(temporary.mutable || mutable);
+            return Ok(temporary.owner);
+        }
+        let owner = self.temporary_owner(expr)?;
+        made.materialized_temporary = Some(MaterializedTemporary {
+            owner,
+            mutable: lent.unwrap_or(mutable),
+        });
+        Ok(owner)
+    }
+
+    /// The capability the slot of the temporary `expr` is lent with whatever
+    /// its borrow needs, which decides it where this is `None`
+    /// ([`Self::materialize_borrow_owner`]). An operation that holds no slot is
+    /// an error.
+    fn lent_temporary(&self, expr: &Expr) -> Result<Option<bool>, TypeError> {
+        use mojito_checked::checked::CheckedConstruction;
+        let emitter = self.emitter.borrow();
+        let Some(record) = emitter.get(&expr.source_span()) else {
+            return Ok(None);
+        };
+        let made = emitter.nodes().value_use(&expr.source_span());
+        let lent = match record.construction.as_deref() {
             _ if matches!(
                 record.operation.as_deref(),
                 Some(DecidedOp::Address(AddressOp::MvalueAsLitRef { .. }))
@@ -696,27 +727,14 @@ impl Checker<'_> {
             }
             _ if record.view_result.is_some() => Some(true),
             _ if record.param_constant().is_some() => Some(false),
-            _ if let Some(construction) = record.construction.as_deref() => match construction {
-                CheckedConstruction::Collection(_) => Some(true),
-                CheckedConstruction::Initializer(_) => return Err(non_place_reference()),
-            },
-            _ if record.spelled_construction.is_some() => {
-                return Err(non_place_reference());
-            }
-            Some(ImplicitOp::Materialize { .. }) => Some(true),
-            _ if record.call_capture_accesses.is_some() => Some(true),
-            _ => None,
+            Some(CheckedConstruction::Collection(_)) => Some(true),
+            Some(CheckedConstruction::Initializer(_)) => return Err(non_place_reference()),
+            None if record.spelled_construction.is_some() => return Err(non_place_reference()),
+            None => (made.literal_materialization().is_some()
+                || record.call_capture_accesses.is_some())
+            .then_some(true),
         };
-        if let Some(temporary) = &mut record.materialized_temporary {
-            temporary.mutable = lent.unwrap_or(temporary.mutable || mutable);
-            return Ok(temporary.owner);
-        }
-        let owner = self.temporary_owner(expr)?;
-        record.materialized_temporary = Some(MaterializedTemporary {
-            owner,
-            mutable: lent.unwrap_or(mutable),
-        });
-        Ok(owner)
+        Ok(lent)
     }
 
     /// The hidden slot the temporary `expr` materializes as: minted once
@@ -740,7 +758,9 @@ impl Checker<'_> {
     /// dereference of it is lent as a pointer's is
     /// ([`Self::materialize_borrow_owner`]).
     pub(in crate::checker) fn record_place_address(&self, span: SourceSpan, mutable: bool) {
-        if let Some(temporary) = &mut self.record_at(span.clone()).materialized_temporary {
+        if let Some(mut made) = self.use_mut(&span)
+            && let Some(temporary) = &mut made.materialized_temporary
+        {
             temporary.mutable = true;
         }
         self.record_address_op(

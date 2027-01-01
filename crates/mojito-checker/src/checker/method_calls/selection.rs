@@ -5,6 +5,7 @@
 use super::*;
 use mojito_ast::call::SpreadBinding;
 use mojito_checked::checked::NodeFacts;
+use mojito_checked::emitted::ValueUse;
 use mojito_dialect::kgen::param::ParamKey;
 use mojito_dialect::lit::origin::{
     OriginOfAttr, SelfOriginAttr, mut_cast, origin_of, place_owner, replace_origins, reprojected,
@@ -373,7 +374,7 @@ impl Checker<'_> {
             |source: CheckedCallArgumentSource, expression: &Expr| -> CheckedCallArgumentBoundary {
                 let value_source = expression.source_span();
                 let facts = records.get(&value_source).unwrap_or(&NodeFacts::EMPTY);
-                let adjustments = call_value_adjustments(facts);
+                let adjustments = call_value_adjustments(records.nodes().value_use(&value_source));
                 let prior = before
                     .invalidations
                     .get(&value_source)
@@ -430,11 +431,12 @@ impl Checker<'_> {
             .iter()
             .map(|source| {
                 let facts = records.get(source).unwrap_or(&NodeFacts::EMPTY);
+                let made = records.nodes().value_use(source);
                 ValueAdjustmentSnapshot {
                     source: source.clone(),
                     overload_target: facts.overload_target.clone(),
-                    implicit_conversion: facts.implicit_conversion.clone(),
-                    index_normalization: facts.index_normalization.clone(),
+                    implicit_conversion: made.implicit_conversion.clone(),
+                    index_normalization: made.index_normalization.clone(),
                     construction: facts.construction.clone(),
                     spelled: facts.spelled_construction,
                     decided: facts.operation.clone(),
@@ -454,8 +456,6 @@ impl Checker<'_> {
         let mut records = self.emitter.borrow_mut();
         for snapshot in snapshots {
             let restores_any = snapshot.overload_target.is_some()
-                || snapshot.implicit_conversion.is_some()
-                || snapshot.index_normalization.is_some()
                 || snapshot.construction.is_some()
                 || snapshot.spelled.is_some()
                 || snapshot.decided.is_some()
@@ -467,18 +467,25 @@ impl Checker<'_> {
             };
             if let Some(facts) = facts {
                 facts.overload_target.clone_from(&snapshot.overload_target);
-                facts
-                    .implicit_conversion
-                    .clone_from(&snapshot.implicit_conversion);
-                facts
-                    .index_normalization
-                    .clone_from(&snapshot.index_normalization);
                 facts.construction.clone_from(&snapshot.construction);
                 facts.spelled_construction = snapshot.spelled;
                 facts.operation.clone_from(&snapshot.decided);
                 facts
                     .reference_result
                     .clone_from(&snapshot.reference_result);
+            }
+            let converts =
+                snapshot.implicit_conversion.is_some() || snapshot.index_normalization.is_some();
+            let made = if converts {
+                Some(records.use_value(snapshot.source.clone()))
+            } else {
+                records.use_mut(&snapshot.source)
+            };
+            if let Some(made) = made {
+                made.implicit_conversion
+                    .clone_from(&snapshot.implicit_conversion);
+                made.index_normalization
+                    .clone_from(&snapshot.index_normalization);
             }
         }
         drop(records);
@@ -730,19 +737,19 @@ impl Checker<'_> {
     }
 }
 
-/// The adaptations `facts` record at one source operand, as a call's
+/// The adaptations a call makes of one source operand (`made`), as the call's
 /// boundary freezes them for that call alone. A conversion reads its
 /// source by address when its constructor's declared parameter does, the
 /// node's own [`mojito_checked::checked::ConversionSource::Read`].
 pub(in crate::checker) fn call_value_adjustments(
-    facts: &NodeFacts,
+    made: &ValueUse,
 ) -> Vec<mojito_checked::checked::CheckedCallValueAdjustment> {
     use mojito_checked::checked::CheckedCallValueAdjustment;
-    if let Some(target) = &facts.index_normalization {
+    if let Some(target) = &made.index_normalization {
         vec![CheckedCallValueAdjustment::IndexNormalization {
             target: target.clone(),
         }]
-    } else if let Some(conversion) = &facts.implicit_conversion {
+    } else if let Some(conversion) = &made.implicit_conversion {
         conversion
             .materialization
             .clone()
@@ -758,8 +765,8 @@ pub(in crate::checker) fn call_value_adjustments(
             }])
             .collect()
     } else {
-        facts.literal_materialization().map_or_default(|target| {
-            vec![CheckedCallValueAdjustment::MaterializeLiteral { target: *target }]
+        made.literal_materialization().map_or_default(|target| {
+            vec![CheckedCallValueAdjustment::MaterializeLiteral { target }]
         })
     }
 }

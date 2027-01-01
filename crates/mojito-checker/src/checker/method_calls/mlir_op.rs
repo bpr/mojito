@@ -666,7 +666,7 @@ impl Checker<'_> {
             return Err(invalid("op requires zero operands".to_string()));
         }
         let value = ParamKey::index(self.ctx, op.value());
-        self.record_param_read(span.clone(), value, None);
+        self.record_param_read(span.clone(), value);
         Ok(AstType::index(self.ctx))
     }
 
@@ -738,7 +738,6 @@ impl Checker<'_> {
                 self.record_at(span.clone()).operation = Some(Box::new(
                     mojito_checked::checked::DecidedOp::ParamConstant {
                         value: value.into(),
-                        literal_target: None,
                     },
                 ));
             }

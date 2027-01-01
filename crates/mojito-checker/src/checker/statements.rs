@@ -1395,7 +1395,7 @@ impl Checker<'_> {
         {
             self.record_at(value.source_span()).interior_reference = Some(origin);
         }
-        self.record_at(value.source_span()).reference_value_use = Some(mutable);
+        self.use_at(value.source_span()).borrowed = Some(mutable);
         self.record_at(stmt.source_span()).binding_ty = Some(AstType(reference.handle(self.ctx)));
         self.declare_reference(name, &reference, mutable)?;
         self.record_statement_binding(stmt, name);
@@ -2685,7 +2685,7 @@ impl Checker<'_> {
                     .last()
                     .is_some_and(Option::is_some);
                 if returning_reference && let Some(expression) = expr {
-                    self.record_at(expression.source_span()).reference_value_use = Some(false);
+                    self.use_at(expression.source_span()).borrowed = Some(false);
                 }
                 if let Some(e) = expr
                     && !returning_reference

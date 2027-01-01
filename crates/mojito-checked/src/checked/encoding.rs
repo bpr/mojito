@@ -374,7 +374,6 @@ mod tests {
         let node = CheckedExpr {
             op: CheckedOp::ParamConstant {
                 value: ParamKey::boolean(ctx, true).into(),
-                literal_target: Some(AstType::int(ctx)),
                 applications: vec![super::super::CheckedNodeId(2)],
                 lifted: Some(super::super::CheckedNodeId(3)),
             },

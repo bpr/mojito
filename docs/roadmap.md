@@ -1544,26 +1544,15 @@ op cannot be built until the statement is done. Upstream's value is final, and
 its consumer converts it.
 
 - The rule is that a node whose check has ended takes no fact. A debug build stops
-  on a late write since R3604 (2027-01-01), but for the 42 facts of `WRITTEN_LATE`
+  on a late write since R3604 (2027-01-01), but for the 35 facts of `WRITTEN_LATE`
   (`checker/emit/checks.rs`).
 - Each entry owns a row of that table and deletes it. The pivot plan lists every
   fact with its count and its writer, under what R3604 (W9.9) found. `check
   --timings` of a debug build counts them for one program (`emit.late.…`).
 - What a consumer makes of a value is held beside its node, as a `ValueUse`
-  (`mojito-checked/src/emitted.rs`), since R3604.
-
-- [ ] **R3605 A conversion is recorded on the value it converts**
-
-  Slice W9.10 of `docs/pliron-backend-pivot-plan.md`.
-  - Make each a use of the value (`ValueUse`), as upstream's
-    `ExprConversions.cpp` returns a new value.
-  - Facts: `implicit_conversion`, `implicit_operation` (a literal's
-    materialization, nearly always), `materialized_temporary`,
-    `copy_place_value_use`, `reference_value_use`, `destroyed_transfer`, and
-    `rebind_assertion`.
-  - Done when none of them is written late.
-  - Depends on R3604 (W9.9).
-  - Model: Opus, Planned.
+  (`mojito-checked/src/emitted.rs`), since R3604: its conversion, a copy, a borrow,
+  and a temporary's slot since R3605 (2027-01-01). A use is erased where its value's
+  record is, and is final when its consumer's statement ends.
 
 - [ ] **R3606 A place learns from its consumer how it is read**
 
@@ -1588,6 +1577,9 @@ its consumer converts it.
     `indirect_result`, `register_passable_read`, `register_passable_consume`,
     `read_place_receiver`, and `consumed_receiver`. `record_argument_borrows`
     writes most of them.
+  - The facts of an operand are uses of it (`ValueUse`), as a conversion is since
+    R3605: `argument_ops` wraps the value in them, and `judge_passing` has the use at
+    hand.
   - Done when none of them is written late.
   - Depends on R3606 (W9.11).
   - Model: Opus, Planned.
@@ -1597,6 +1589,8 @@ its consumer converts it.
   Slice W9.13 of `docs/pliron-backend-pivot-plan.md`.
   - Facts: `method_instantiation`, `implicitly_copied_consuming_receiver`, and
     `call_capture_accesses`.
+  - `implicitly_copied_consuming_receiver` seals as an `ImplicitOp::Copy`, as
+    `ValueUse::copied` does, and can become it if nothing tells the two apart.
   - Done when none of them is written late.
   - Depends on R3607 (W9.12).
   - Model: Opus, Not Planned.
@@ -1609,6 +1603,10 @@ its consumer converts it.
     `subscript_write_back`, `subscript_store`, `augmented_in_place`,
     `setter_value_keyword`, `comptime_condition`, `instance_assertions`, and
     `iteration_protocol`, which is the loop's and is recorded on its iterable.
+  - `operation` is late at 10 places in 7 programs since R3605, and nowhere in
+    `std`. One writer is `record_folded_literal`, which `and` and `or` call on their
+    left operand (`assets/ok/constant_condition_kills_arm.mojo`). The others are not
+    traced.
   - `select_inplace_operator` tries each in-place operator on the place's own
     record and clears it again.
   - Done when none of them is written late.

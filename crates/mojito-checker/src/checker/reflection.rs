@@ -904,13 +904,16 @@ impl Checker<'_> {
             return;
         }
         let mut record = self.record_at(span.clone());
-        if let Some((recorded, literal_target)) = record.param_constant_mut() {
-            *recorded = value.into();
-            *literal_target = None;
+        let Some(recorded) = record.param_constant_mut() else {
+            drop(record);
+            self.record_param_read(span, value);
             return;
-        }
+        };
+        *recorded = value.into();
         drop(record);
-        self.record_param_read(span, value, None);
+        if let Some(mut made) = self.use_mut(&span) {
+            made.clear_literal_materialization();
+        }
     }
 
     /// Element `index` of a reflected field-type list: a closed list selects

@@ -15,7 +15,7 @@ use pliron::r#type::TypeHandle;
 
 use mojito_checked::ast_type::AstType;
 use mojito_checked::checked::{
-    CheckedNodeId, CheckedOp, CheckedParamArg, CheckedTables, WalkResult, Walked,
+    CheckedNodeId, CheckedOp, CheckedParamArg, CheckedTables, ImplicitOp, WalkResult, Walked,
 };
 use mojito_checked::closure_uses::{LoopIndex, value_names};
 use mojito_common::owner::OwnerId;
@@ -264,14 +264,17 @@ impl NodeNames {
                 // names, which the walk visits.
                 CheckedOp::ParamConstant {
                     value,
-                    literal_target,
                     lifted: None,
                     ..
                 } => {
                     names.types.extend(expression.ty);
-                    names.types.extend(*literal_target);
                     names.expression_and_types(ctx, value.key());
                 }
+                // A literal a use converts is emitted at the type it takes.
+                CheckedOp::Implicit {
+                    op: ImplicitOp::Materialize { target },
+                    ..
+                } => names.types.push(*target),
                 CheckedOp::Lambda { .. } => names.types.extend(expression.ty),
                 // A construction the check spelled for an instance no bracket
                 // names (`SIMD(0)` for `Scalar[dtype](0)`) constructs its type.

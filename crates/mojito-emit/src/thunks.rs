@@ -136,13 +136,7 @@ impl Emitter<'_> {
             return self.refuse("expr.unchecked");
         };
         if let Some(application) = self.thunks.application(ctx, node) {
-            let literal_target = match &node.op {
-                CheckedOp::ParamConstant { literal_target, .. } => *literal_target,
-                _ => None,
-            };
-            return self
-                .param_constant(ctx, node, application, literal_target.map(TypeHandle::from))
-                .map(Some);
+            return self.param_constant(ctx, node, application).map(Some);
         }
         let displays = self.thunks.displays_read(self.tables, node.id);
         if displays.is_empty() {

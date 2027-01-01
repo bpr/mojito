@@ -1281,8 +1281,10 @@ annotation site—must be returned as diagnostics, never encoded with `expect`,
   `check_comprehension`, and `check_lambda`; `note_written` and `assert_final` stop a
   debug build on a later write of any fact outside `WRITTEN_LATE`, and count the rest
   (`emit.late.…`); `reopen` is a respelled construction's. It also writes a value's
-  use (`read_as`, behind `Checker::record_read_as`, and `load`), journaled with the
-  records, which `Checker::value_use` reads; `Checker::type_at` reads a value's type,
+  use (`use_value` and `use_mut`, behind `Checker::{use_at, use_mut}`, which record a
+  conversion, a copy, or a borrow; `read_as`, behind `Checker::record_read_as`; and
+  `load`), journaled with the records, which `Checker::value_use` reads, and erases it
+  where the record is erased whole (`forget_use`); `Checker::type_at` reads a value's type,
   a spelled sugar's its construction's. A body
   that types another declaration's syntax again does it in `Checker::query`, a module constant's through
   `Checker::read_comptime_value` (`checker/reflection.rs`).
@@ -1351,18 +1353,20 @@ annotation site—must be returned as diagnostics, never encoded with `expect`,
   an `InvariantViolation`. The seal's composition helpers live in `checked.rs`:
   `expression_node`, `statement_node`, `spelled_construction`, `apply_spelled`,
   `implicit_ops` and `implicit_node` (each implicit operation the facts at a
-  node record, `checked::ImplicitOp`, sealed as a `CheckedOp::Implicit` node
+  node and its consumer's `emitted::ValueUse` record, `checked::ImplicitOp`, sealed as a `CheckedOp::Implicit` node
   wrapping the node, innermost first, by `Seal::wrap`, an `@implicit`
   conversion as `ImplicitOp::Construct` over the `checked::ImplicitConstruct`
-  the check records whole as `NodeFacts::implicit_conversion`, an index
-  normalization from `NodeFacts::index_normalization`, a borrowed temporary's
+  the check records whole as `ValueUse::implicit_conversion`, an index
+  normalization from `ValueUse::index_normalization`, a literal's
+  materialization or a function's inflation as `ValueUse::implicit_operation`
+  holds it, a `rebind` from `ValueUse::rebind_assertion`, a borrowed temporary's
   hidden slot as `ImplicitOp::MaterializeTemporary` over the
   `checked::MaterializedTemporary` `Checker::materialize_borrow_owner` records
-  as `NodeFacts::materialized_temporary`, which `CheckedTables::{held,
+  as `ValueUse::materialized_temporary`, which `CheckedTables::{held,
   materialized_temporary}` and the emitter's `Node::materialized` read, and a
   compile-time load, a copy, and a borrow as `ImplicitOp::{LoadNoCopy, Copy,
-  Borrow}` from `ValueUse::loaded` and `NodeFacts::{copy_place_value_use,
-  implicitly_copied_consuming_receiver, reference_value_use}`, which
+  Borrow}` from `ValueUse::{loaded, copied, borrowed}` and
+  `NodeFacts::implicitly_copied_consuming_receiver`, which
   `ImplicitOp::is_use` keeps at their operand's place and the emitter's handle
   folds onto its operand (`Node::uses`, read by `Node::{borrow_mutability,
   copies_place, loads_without_copy}`), and an argument's passing as
@@ -1406,13 +1410,14 @@ annotation site—must be returned as diagnostics, never encoded with `expect`,
   argument of the dunder call any operator is are `CheckedOp::operator_call`,
   which `CheckedOp::call_arguments`, `CheckedTables::method_receiver`, and the
   emitter's `Node::call_receiver` answer through), and
-  `CheckedOp::ParamConstant { value, literal_target, applications }`,
+  `CheckedOp::ParamConstant { value, applications, lifted }`,
   upstream's `kgen.param.constant`: a compile-time value read at run time
   (`Checker::record_param_read`, `origins/actuals.rs`, read back through
   `NodeFacts::{param_constant, param_constant_mut}` and cleared as the
   occurrence's one operation record by `NodeFacts::clear_operation_record`),
   installed over no value operand but the outermost lifted applications under
-  the syntax it replaces (`Seal::lifted_under`), which the emitter's
+  the syntax it replaces (`Seal::lifted_under`), a literal's conversion over
+  it the `ImplicitOp::Materialize` any literal's is, which the emitter's
   `Emitter::constant` lowers as `Const::Param` (`param_constant`), its place
   only the slot a borrow holds it in (`Emitter::materialized_place`), a field
   off it read from its materialized temporary and a view borrowing that slot;
@@ -1789,7 +1794,7 @@ annotation site—must be returned as diagnostics, never encoded with `expect`,
   verdict is the transfer node's `transfer_verdict` fact, which the seal makes
   the `verdict` field of `CheckedOp::Transfer` (`None` for a `^` bound to a
   read parameter, `TransferVerdict::Destroy` for an explicit destructor's
-  receiver, the `destroyed_transfer` fact, whose place the emitter's
+  receiver, `ValueUse::destroyed`, whose place the emitter's
   `Node::consuming_receiver` hands the call); the emitter's
   `Node::transfer_verdict` reads it, so `transfer` (`mojito-emit/src/exprs.rs`)
   and `eval` (`calls.rs`) copy a `TrivialCopy` source rather than move it.
@@ -4488,7 +4493,7 @@ program to `kgen.generator` ops. `src/emission.rs` is the driver's side of it
   `CheckedOp::ParamConstant` that `Checker::infer_member` records, its root
   kept from materializing (`consumed_parameter_reads`, which an owned
   consumer's operand joins); a borrowed one materializes through its
-  `materialized_temporary` fact, as a collection display's does. Only a pack's
+  `ValueUse::materialized_temporary`, as a collection display's does. Only a pack's
   or a raw list's read takes a slot (`AstType::binder_read_takes_slot`, shared
   with `Checker::value_binder_read`).
 - A type's compile-time value member (`T.K`, `Self.T.K`, `A.K`, `B[4].K`,

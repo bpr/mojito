@@ -1003,15 +1003,9 @@ impl Checker<'_> {
                     .value_binder_read(name)
                     .or_else(|| self.module_constant_value(name))
                     .or_else(|| self.local_comptime_application(name))
+                    && !self.reads_parameter_value(&expr.source_span(), value)
                 {
-                    let recorded = self.has_fact(&expr.source_span(), |facts| {
-                        facts
-                            .param_constant()
-                            .is_some_and(|(recorded, _)| same(self.ctx, recorded.key(), value))
-                    });
-                    if !recorded {
-                        self.record_param_read(expr.source_span(), value, None);
-                    }
+                    self.record_param_read(expr.source_span(), value);
                 }
                 // A raw-list parameter (`raw: KGENParamList[T]`) has no
                 // runtime form: a compile-time position reads the binder.
@@ -1024,7 +1018,7 @@ impl Checker<'_> {
                         ));
                     }
                     if let Some(value) = self.value_parameter_in_scope(name) {
-                        self.record_param_read(expr.source_span(), value, None);
+                        self.record_param_read(expr.source_span(), value);
                     }
                 }
                 if self.lookup_overloads(name).is_some() {
@@ -1243,7 +1237,7 @@ impl Checker<'_> {
                     // A projection value read copies a Copyable payload out of
                     // the variant's storage rather than aliasing it.
                     if self.is_implicitly_copyable(result) {
-                        self.record_at(expr.source_span()).copy_place_value_use = true;
+                        self.use_at(expr.source_span()).copied = true;
                     }
                     return Ok(result);
                 }
@@ -1523,7 +1517,7 @@ impl Checker<'_> {
                         },
                     );
                     if self.is_implicitly_copyable(alternative) {
-                        self.record_at(span).copy_place_value_use = true;
+                        self.use_at(span).copied = true;
                     }
                     Ok(alternative)
                 }
@@ -2589,7 +2583,7 @@ impl Checker<'_> {
         }
         let value = self.value_parameter_in_scope(name)?;
         let ty = AstType(spellable_type(self.ctx, value.ty(self.ctx))?);
-        self.record_param_read(expr.source_span(), value, None);
+        self.record_param_read(expr.source_span(), value);
         Some(ty)
     }
 

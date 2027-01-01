@@ -2853,9 +2853,9 @@ impl<'c> Checker<'c> {
             }
         }
         {
-            let mut record = self.record_at(span.clone());
-            record.index_normalization = None;
-            record.implicit_conversion = Some(Box::new(conversion));
+            let mut made = self.use_at(span.clone());
+            made.index_normalization = None;
+            made.implicit_conversion = Some(Box::new(conversion));
         }
         self.settle_passing(&span);
         Ok(())
@@ -2878,10 +2878,11 @@ impl<'c> Checker<'c> {
         if self.inflates_to(from, to)
             && let Some(signature) = self.inflated_signature(to)
         {
-            // The inflation is the reference's one operation record.
-            let mut record = self.record_at(expression.source_span());
-            record.clear_operation_record();
-            record.implicit_operation =
+            // The inflated reference is no parameter constant.
+            if let Some(facts) = (self.emitter.borrow_mut()).get_mut(&expression.source_span()) {
+                facts.clear_operation_record();
+            }
+            self.use_at(expression.source_span()).implicit_operation =
                 Some(Box::new(mojito_checked::checked::ImplicitOp::Inflate {
                     ty: to,
                     signature,
@@ -2962,24 +2963,17 @@ impl<'c> Checker<'c> {
                     ),
                 });
             }
-            // A literal parameter value read (`A.K` of `comptime K = 7`)
-            // stays the literal, converted where it is used.
-            let mut record = self.record_at(expression.source_span());
-            if let Some((_, literal_target)) = record.param_constant_mut() {
-                *literal_target = Some(to);
-                return Ok(());
-            }
+            let constant = self.is_parameter_value_read(expression);
             // Upstream's `@implicit SIMD.__init__(FloatLiteral)` is no
             // builtin body: the conversion is its call, whose instance
             // asserts a float dtype. A value-less literal (`1 / 2`) is
             // still the `Float64` it materializes as (R1849), and a scalar-typed
             // expression that folds to a literal is no conversion.
-            let literal_typed = record
-                .ty
-                .as_ref()
-                .is_some_and(|ty| ty.is_float_literal(self.ctx));
-            drop(record);
-            if literal_typed
+            let literal_typed = self.has_fact(&expression.source_span(), |facts| {
+                facts.ty.is_some_and(|ty| ty.is_float_literal(self.ctx))
+            });
+            if !constant
+                && literal_typed
                 && from.is_float_literal(self.ctx)
                 && self
                     .structs
@@ -2989,20 +2983,18 @@ impl<'c> Checker<'c> {
             {
                 return self.record_selected_conversion(expression, from, selected, to);
             }
-            // The materialization is the literal's one operation record. A
-            // slot a borrow already holds the literal in is lent as a
-            // literal's is ([`Self::materialize_borrow_owner`]); one held
-            // for the operation it replaces goes with it.
-            let mut record = self.record_at(expression.source_span());
-            if record.has_operation_record() {
-                record.clear_operation_record();
-                record.materialized_temporary = None;
-            }
-            record.implicit_operation =
+            // A slot a borrow already holds the literal in is lent as a
+            // literal's is, or as a parameter constant's (`A.K` of `comptime
+            // K = 7`), which stays the literal this use converts
+            // ([`Self::materialize_borrow_owner`]).
+            let mut made = self.use_at(expression.source_span());
+            made.implicit_operation =
                 Some(Box::new(mojito_checked::checked::ImplicitOp::Materialize {
                     target: to,
                 }));
-            if let Some(temporary) = &mut record.materialized_temporary {
+            if let Some(temporary) = &mut made.materialized_temporary
+                && !constant
+            {
                 temporary.mutable = true;
             }
             return Ok(());
@@ -3068,29 +3060,37 @@ impl<'c> Checker<'c> {
     /// and so is a `deinit` receiver whose type is not memory-only
     /// ([`mojito_checked::checked::ImplicitOp::Consume`]).
     pub(crate) fn settle_passing(&self, span: &SourceSpan) {
-        let Some(passing) = self
-            .emitter
-            .borrow()
-            .get(span)
-            .map(|facts| self.judge_passing(facts, self.type_at(span)))
-        else {
-            return;
+        let passing = {
+            let emitter = self.emitter.borrow();
+            self.judge_passing(
+                (emitter.get(span)).unwrap_or(&mojito_checked::checked::NodeFacts::EMPTY),
+                emitter.nodes().value_use(span),
+                emitter.type_at(span),
+            )
         };
         if let Some(facts) = self.emitter.borrow_mut().get_mut(span) {
             facts.indirect_result = passing.result == ResultConvention::Slot;
-            if let Some(conversion) = facts.implicit_conversion.as_deref_mut() {
-                conversion.indirect_result = passing.conversion == ResultConvention::Slot;
-            }
             facts.register_passable_read = passing.read_by_value;
             facts.register_passable_consume = passing.consumed_by_value;
         }
+        // Only a change is a write: most values settled have no conversion.
+        let indirect = passing.conversion == ResultConvention::Slot;
+        let settled = (self.value_use(span).implicit_conversion.as_deref())
+            .is_none_or(|conversion| conversion.indirect_result == indirect);
+        if !settled
+            && let Some(mut made) = self.use_mut(span)
+            && let Some(conversion) = made.implicit_conversion.as_deref_mut()
+        {
+            conversion.indirect_result = indirect;
+        }
     }
 
-    /// How the value of type `ty` whose check recorded `facts` is returned and
-    /// passed.
+    /// How the value of type `ty` whose check recorded `facts`, and of which its
+    /// consumer makes `made`, is returned and passed.
     fn judge_passing(
         &self,
         facts: &mojito_checked::checked::NodeFacts,
+        made: &mojito_checked::emitted::ValueUse,
         ty: Option<AstType>,
     ) -> Passing {
         // An initializer's declared result is its `out self`, the struct at
@@ -3102,7 +3102,7 @@ impl<'c> Checker<'c> {
                 .filter(|(_, rest)| rest.is_empty() || rest.starts_with('$'))
                 .and_then(|(name, _)| self.self_instance_ty(name))
         };
-        let conversion = facts.implicit_conversion.as_deref();
+        let conversion = made.implicit_conversion.as_deref();
         let converted = conversion.map(|conversion| {
             constructed(conversion.constructor.as_str()).unwrap_or(conversion.ty)
         });

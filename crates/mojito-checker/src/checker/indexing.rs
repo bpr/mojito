@@ -239,7 +239,7 @@ impl Checker<'_> {
                         // the projected payload replaces it, so references
                         // into the previous payload's interior expire (the
                         // storage's own replacement rule).
-                        self.record_at(place.source_span()).reference_value_use = Some(true);
+                        self.use_at(place.source_span()).borrowed = Some(true);
                         // The handle's own origin names the payload it
                         // replaces (`v["value"]`), whose generation the write
                         // keeps; one naming no place stales the receiver's.
@@ -402,7 +402,7 @@ impl Checker<'_> {
                 });
                 match reference {
                     Some(reference) if self.require_writable_reference(&reference) => {
-                        self.record_at(span).reference_value_use = Some(true);
+                        self.use_at(span).borrowed = Some(true);
                         Ok(AstType(reference.referent))
                     }
                     Some(_) => Err(TypeError::ImmutableBinding(format!(
@@ -421,7 +421,7 @@ impl Checker<'_> {
                 let reference = self.fact(&span, |facts| facts.reference_result.as_ref());
                 match reference {
                     Some(reference) if self.require_writable_reference(&reference) => {
-                        self.record_at(span).reference_value_use = Some(true);
+                        self.use_at(span).borrowed = Some(true);
                         Ok(AstType(reference.referent))
                     }
                     _ => Err(TypeError::ImmutableExpression),
@@ -494,8 +494,8 @@ impl Checker<'_> {
         for operand in &operands {
             // A read of the same subscript checked earlier left the index
             // the getter's conversion, which is not the operand's own.
-            if let Some(facts) = self.emitter.borrow_mut().get_mut(&operand.source_span()) {
-                facts.implicit_conversion = None;
+            if let Some(mut made) = self.use_mut(&operand.source_span()) {
+                made.implicit_conversion = None;
             }
             self.infer(operand)?;
         }
@@ -751,18 +751,12 @@ impl Checker<'_> {
         setter: &mut mojito_checked::checked::CheckedCallContract,
     ) {
         let value_source = value.source_span();
-        self.clear_fact(&value_source, |facts| facts.implicit_conversion.take());
-        self.clear_fact(&value_source, |facts| facts.index_normalization.take());
-        self.clear_fact(&value_source, |facts| facts.ty.take());
-        if self
-            .emitter
-            .borrow()
-            .get(&value_source)
-            .and_then(mojito_checked::checked::NodeFacts::literal_materialization)
-            .is_some()
-        {
-            self.clear_fact(&value_source, |facts| facts.implicit_operation.take());
+        if let Some(mut made) = self.use_mut(&value_source) {
+            made.implicit_conversion = None;
+            made.index_normalization = None;
+            made.clear_literal_materialization();
         }
+        self.clear_fact(&value_source, |facts| facts.ty.take());
         self.clear_flag(&value_source, |facts| &mut facts.read_temporary_argument);
         self.settle_passing(&value_source);
         for argument in &mut setter.boundary.arguments {
@@ -800,7 +794,7 @@ impl Checker<'_> {
             .and_then(|contract| contract.reference_result);
         match reference {
             Some(reference) if self.require_writable_reference(&reference) => {
-                self.record_at(span).reference_value_use = Some(true);
+                self.use_at(span).borrowed = Some(true);
                 Ok(referent)
             }
             Some(reference) => Err(unwritable_reference(self.ctx, &reference, "__getitem__")),
@@ -1367,11 +1361,10 @@ impl Checker<'_> {
 
     pub(super) fn has_index_normalization(&self, expression: &Expr, expected: AstType) -> bool {
         expected.is_int(self.ctx)
-            && self
-                .emitter
-                .borrow()
-                .get(&expression.source_span())
-                .is_some_and(|facts| facts.index_normalization.is_some())
+            && (self
+                .value_use(&expression.source_span())
+                .index_normalization)
+                .is_some()
     }
 
     /// Prepare a subscript argument for checked lowering: primitive pointer
@@ -1405,10 +1398,11 @@ impl Checker<'_> {
     /// method `method` ([`mojito_checked::checked::ImplicitOp::IndexOf`]),
     /// which replaces any conversion recorded there.
     fn record_index_normalization(&self, expression: &Expr, method: String) {
-        let mut record = self.record_at(expression.source_span());
-        record.implicit_conversion = None;
-        record.index_normalization = Some(method);
-        drop(record);
+        {
+            let mut made = self.use_at(expression.source_span());
+            made.implicit_conversion = None;
+            made.index_normalization = Some(method);
+        }
         self.settle_passing(&expression.source_span());
     }
 
@@ -1479,7 +1473,7 @@ impl Checker<'_> {
             && let Some(list) = self.type_list_operand(object)?
         {
             let value = ParamListSizeAttr::get(self.ctx, list).map_err(param_error)?;
-            self.record_param_read(span, value, None);
+            self.record_param_read(span, value);
             return Ok(AstType::int(self.ctx));
         }
         if let Some(read) = self.read_type_member(span.clone(), object, field) {
@@ -1500,7 +1494,7 @@ impl Checker<'_> {
             let value = value?;
             if let Some(ty) = self.value_type(value) {
                 self.consume_parameter_read(object);
-                self.record_param_read(span, value, None);
+                self.record_param_read(span, value);
                 return Ok(ty);
             }
         }
@@ -1549,9 +1543,9 @@ impl Checker<'_> {
         // A place check that writes through the handle already marked it
         // mutable; projecting the written field keeps that mark.
         if let Some(reference) = self.infer_reference_value(object) {
-            let mut facts = self.record_at(object.source_span());
-            let written = facts.reference_value_use == Some(true);
-            facts.reference_value_use = Some(written || reference.origin.is_mutable(self.ctx));
+            let mut made = self.use_at(object.source_span());
+            let written = made.borrowed == Some(true);
+            made.borrowed = Some(written || reference.origin.is_mutable(self.ctx));
         }
         if field == "length"
             && let Some(read) = self.simd_length_read(span.clone(), obj_ty)
@@ -1790,13 +1784,14 @@ impl Checker<'_> {
     /// Record `value` as the member read at `span`. A read re-inferred
     /// keeps the conversion its use already applied to the literal.
     pub(super) fn record_member_value(&self, span: SourceSpan, value: ParamKey) {
-        let literal_target = self.fact(&span, |facts| {
-            facts
-                .param_constant()
-                .filter(|(held, _)| same(self.ctx, held.key(), value))
-                .and_then(|(_, literal_target)| literal_target)
-        });
-        self.record_param_read(span, value, literal_target);
+        let converted = self
+            .reads_parameter_value(&span, value)
+            .then(|| self.value_use(&span).implicit_operation.clone())
+            .flatten();
+        self.record_param_read(span.clone(), value);
+        if converted.is_some() {
+            self.use_at(span).implicit_operation = converted;
+        }
     }
 
     /// A dtype constant read as a value: the `dtype` of a `SIMD` type operand

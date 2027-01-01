@@ -72,7 +72,9 @@ impl Checker<'_> {
             *self.record_at(construction.source_span()) =
                 mojito_checked::checked::NodeFacts::default();
             self.forget_memoized(&construction.source_span());
-            (self.emitter.borrow_mut()).reopen(&construction.source_span());
+            let mut emitter = self.emitter.borrow_mut();
+            emitter.forget_use(&construction.source_span());
+            emitter.reopen(&construction.source_span());
         }
     }
 

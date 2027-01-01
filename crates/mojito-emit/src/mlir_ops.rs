@@ -74,7 +74,7 @@ impl Emitter<'_> {
         match op {
             MlirOpKind::ParamMember { value } => {
                 self.parameter_receiver(ctx, expression)?;
-                self.param_constant(ctx, node, value.key(), None)
+                self.param_constant(ctx, node, value.key())
             }
             MlirOpKind::DtypeConstant { dtype } => {
                 self.parameter_receiver(ctx, expression)?;

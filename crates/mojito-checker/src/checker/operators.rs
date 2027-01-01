@@ -213,7 +213,7 @@ impl Checker<'_> {
                     .infer_operator_call(span, op, left, right, receiver, Some(rt))?
                     .ok_or_else(|| self.bad_infix_operator(op, receiver, rt));
             }
-            let before = self.record_at(left.source_span()).operation.clone();
+            let before = (self.value_use(&left.source_span()).implicit_operation).clone();
             self.record_literal_materializations(left, lt, receiver)?;
             if let Some(dunder) = op.dunder()
                 && let Some(ty) = self.infer_operator_method_call(
@@ -226,7 +226,7 @@ impl Checker<'_> {
             {
                 return Ok(ty);
             }
-            self.record_at(left.source_span()).operation = before;
+            self.use_at(left.source_span()).implicit_operation = before;
             return self
                 .infer_reflected_operator_call(span, op, left, right, rt)?
                 .ok_or_else(|| self.bad_infix_operator(op, receiver, rt));
@@ -555,7 +555,7 @@ impl Checker<'_> {
         if let Ok(value) = self.compile_dependent_ct_expr(operand)
             && value.is_constant(self.ctx)
         {
-            self.record_param_read(operand.source_span(), value, None);
+            self.record_param_read(operand.source_span(), value);
         }
     }
 
@@ -737,23 +737,19 @@ impl Checker<'_> {
         Ok(AstType::bool(self.ctx))
     }
 
-    /// Take the conversion a chain link's check recorded at `middle`, a
-    /// middle operand, off its record, frozen as that link's own
+    /// Take the conversion a chain link's check made of `middle`, a middle
+    /// operand, off its use, frozen as that link's own
     /// adaptations ([`super::method_calls::call_value_adjustments`]).
     fn take_middle_conversion(
         &self,
         middle: &Expr,
     ) -> Vec<mojito_checked::checked::CheckedCallValueAdjustment> {
-        let mut records = self.emitter.borrow_mut();
-        let Some(facts) = records.get_mut(&middle.source_span()) else {
+        let Some(mut made) = self.use_mut(&middle.source_span()) else {
             return Vec::new();
         };
-        let adjustments = super::method_calls::call_value_adjustments(facts);
-        if facts.implicit_conversion.take().is_none()
-            && facts.index_normalization.take().is_none()
-            && facts.literal_materialization().is_some()
-        {
-            facts.implicit_operation = None;
+        let adjustments = super::method_calls::call_value_adjustments(&made);
+        if made.implicit_conversion.take().is_none() && made.index_normalization.take().is_none() {
+            made.clear_literal_materialization();
         }
         adjustments
     }
@@ -792,7 +788,7 @@ impl Checker<'_> {
         if let Some(dunder) = op.dunder()
             && lt.is_numeric_literal(self.ctx)
         {
-            let before = self.record_at(left.source_span()).operation.clone();
+            let before = (self.value_use(&left.source_span()).implicit_operation).clone();
             self.record_literal_materializations(left, lt, materialized)?;
             if let Some(ty) = self.infer_operator_method_call(
                 span,
@@ -803,7 +799,7 @@ impl Checker<'_> {
             )? {
                 return Ok(Some(ty));
             }
-            self.record_at(left.source_span()).operation = before;
+            self.use_at(left.source_span()).implicit_operation = before;
         }
         match rt {
             Some(rt) => self.infer_reflected_operator_call(span, op, left, right, rt),
@@ -1349,8 +1345,7 @@ impl Checker<'_> {
         // the pointer's referent: the handle is retained, never read out.
         let reference = self.infer_reference_value(value);
         if let Some(reference) = &reference {
-            self.record_at(value.source_span()).reference_value_use =
-                Some(reference.origin.is_mutable(ctx));
+            self.use_at(value.source_span()).borrowed = Some(reference.origin.is_mutable(ctx));
         }
         let mutability = self.place_mutability(value, origin);
         // A call's reference result is the `!lit.ref` itself, under the

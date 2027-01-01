@@ -30,6 +30,32 @@ def ones() -> SIMD[DType.int32, 4]:
     return 1
 
 
+comptime THREE = 3
+
+
+# A read of a literal constant is the literal, which its use converts as it
+# does a written one: the constant has no type to convert at of its own.
+# CHECK-LABEL: kgen.generator {{.*}}mojito_symbol: builtin.string "converted_constant"
+# CHECK: [[LITERAL:[a-z0-9_]+]] = kgen.param_constant {{.*}}lit.struct <[]> : lit.struct <"IntLiteral" [Val(pop.int_literal <3>)]>]
+# CHECK-NEXT: [[LANES:[a-z0-9_]+]] = mojito.literal_materialize ([[LITERAL]]) [] []: <{{.*}} -> (kgen.simd <Expr({{.*}}"w"{{.*}}), Expr({{.*}}"dt"{{.*}})>)>
+# CHECK-NEXT: [[VECTOR:[a-z0-9_]+]] = kgen.struct_create ([[LANES]]) [] []: <{{.*}} -> (lit.struct <"SIMD" [{{.*}}"dt"{{.*}}"w"{{.*}}]>)>
+# CHECK-NEXT: hlcf.return [[VECTOR]]
+def converted_constant[dt: DType, w: SIMDLength]() -> SIMD[dt, w]:
+    return THREE
+
+
+# A local `comptime` binding annotated with a vector holds the converted
+# constant, and no `IntLiteral`.
+# CHECK-LABEL: kgen.generator {{.*}}mojito_symbol: builtin.string "annotated_constant"
+# CHECK: [[THREES:[a-z0-9_]+]] = lit.var_decl () [] [mojito_var: mojito.var <"threes"{{.*}} -> (lit.ref <lit.struct <"SIMD" [
+# CHECK: [[LANES:[a-z0-9_]+]] = mojito.literal_materialize
+# CHECK-NEXT: [[VECTOR:[a-z0-9_]+]] = kgen.struct_create ([[LANES]])
+# CHECK-NEXT: lit.ref_store ([[VECTOR]], [[THREES]])
+def annotated_constant[dt: DType, w: SIMDLength]() -> SIMD[dt, w]:
+    comptime threes: SIMD[dt, w] = THREE
+    return threes
+
+
 def doubled(x: SIMD[DType.float64, 2] = 0.5) -> SIMD[DType.float64, 2]:
     return x * 2
 

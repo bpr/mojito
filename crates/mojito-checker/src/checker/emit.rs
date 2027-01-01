@@ -43,8 +43,9 @@
 //! final when its own check ends, but for the facts its consumer still writes
 //! (`checks`).
 //!
-//! What a consumer makes of a value (the constant it reads it as, a load with no
-//! copy) is held beside the value's node ([`EmittedNodes::uses`]).
+//! What a consumer makes of a value (its conversion, a copy or a borrow of it,
+//! the constant it reads it as) is held beside the value's node
+//! ([`EmittedNodes::uses`]), and erased where its record is.
 //!
 //! The syntax of each construction the check spelled stays here, beside
 //! its node, for the check's own reads of it, as upstream's parser keeps
@@ -93,7 +94,8 @@ pub struct Emitter {
     respellings: Vec<(CheckedNodeId, Expr)>,
     /// The evaluations open.
     evaluations: u32,
-    /// Each pending record an open evaluation created, oldest first.
+    /// Each occurrence an open evaluation created a pending record or a use at,
+    /// oldest first.
     evaluated: Vec<SourceSpan>,
 }
 
@@ -305,8 +307,10 @@ impl Emitter {
         }
     }
 
-    /// Take the record at `at` out; a removal is journaled.
+    /// Take the record at `at` out, and erase the use of its value; a removal is
+    /// journaled.
     pub(super) fn remove(&mut self, at: &SourceSpan) -> Option<NodeFacts> {
+        self.forget_use(at);
         self.note_written(at);
         let Some(slot) = self.nodes.index.get(at).copied() else {
             return self.pending.remove(at);
@@ -327,7 +331,7 @@ impl Emitter {
         self.nodes.index.contains_key(at)
     }
 
-    /// Start an evaluation: a pending record created from here until
+    /// Start an evaluation: a pending record or use created from here until
     /// `close_evaluation(mark)` is erased then, unless a node holds its
     /// occurrence by that time. Evaluations nest.
     pub(super) const fn open_evaluation(&mut self) -> EvaluationMark {
@@ -335,20 +339,21 @@ impl Emitter {
         EvaluationMark(self.evaluated.len())
     }
 
-    /// End the evaluation `mark` opened, erasing every record it created
-    /// on syntax no node holds; the erasure is journaled, so a probe
+    /// End the evaluation `mark` opened, erasing every record and use it
+    /// created on syntax no node holds; the erasure is journaled, so a probe
     /// around the evaluation restores it when it rolls back.
     pub(super) fn close_evaluation(&mut self, mark: EvaluationMark) {
         for at in self.evaluated.split_off(mark.0) {
             if !self.nodes.index.contains_key(&at) {
                 self.reopen(&at);
                 self.pending.remove(&at);
+                self.forget_use(&at);
             }
         }
         self.evaluations -= 1;
     }
 
-    /// Erase the record of every occurrence in `expression` no node holds,
+    /// Erase the record and use of every occurrence in `expression` no node holds,
     /// and of each construction such an occurrence spelled: syntax that
     /// turned out, once typed, to have been typed only to evaluate it.
     pub(super) fn discard_unheld(&mut self, expression: &Expr) {
@@ -462,6 +467,10 @@ impl Emitter {
         debug_assert!(
             self.pending.is_empty(),
             "a record was left on syntax no node holds"
+        );
+        debug_assert!(
+            (self.nodes.uses.keys()).all(|at| self.nodes.index.contains_key(at)),
+            "a use was left on syntax no node holds"
         );
         timing::count("emit.node_records", on_nodes);
         timing::count("emit.opless_nodes", opless);
@@ -580,9 +589,13 @@ impl Emitter {
         *vacant.insert(slot)
     }
 
-    /// Note a pending record an open evaluation is about to create at `at`.
+    /// Note the first pending record or use an open evaluation is about to
+    /// create at `at`.
     fn note_evaluated(&mut self, at: &SourceSpan) {
-        if self.evaluations > 0 && !self.pending.contains_key(at) {
+        if self.evaluations > 0
+            && !self.pending.contains_key(at)
+            && !self.nodes.uses.contains_key(at)
+        {
             self.evaluated.push(at.clone());
         }
     }
@@ -664,7 +677,7 @@ impl Ending<'_> {
     }
 }
 
-/// The walk that erases the pending record of every occurrence no node
+/// The walk that erases the pending record and use of every occurrence no node
 /// holds, collecting the constructions those occurrences spelled.
 struct Unheld<'a> {
     emitter: &'a mut Emitter,
@@ -679,6 +692,7 @@ impl Visitor for Unheld<'_> {
         }
         if !self.emitter.holds(&at) {
             self.emitter.pending.remove(&at);
+            self.emitter.forget_use(&at);
         }
     }
 }
@@ -963,7 +977,7 @@ mod tests {
         emitter.enter_statement(entered);
         emitter
             .record(value(entered).source_span())
-            .destroyed_transfer = true;
+            .comptime_conditional = true;
         emitter.end_statement(entered, start);
         emitter
     }
@@ -996,7 +1010,7 @@ mod tests {
 
     #[test]
     #[cfg(debug_assertions)]
-    #[should_panic(expected = "destroyed_transfer changed after its statement's check ended")]
+    #[should_panic(expected = "comptime_conditional changed after its statement's check ended")]
     fn an_ended_statement_loses_no_fact() {
         let entered = statement();
         let mut emitter = ended(&entered);
@@ -1010,7 +1024,7 @@ mod tests {
         let at = value(&entered).source_span();
         let mut emitter = ended(&entered);
         emitter.remove(&at);
-        emitter.record(at.clone()).destroyed_transfer = true;
+        emitter.record(at.clone()).comptime_conditional = true;
         let probe = emitter.open_probe();
         emitter.record(at.clone()).truthiness_condition = true;
         emitter.roll_back(probe);
@@ -1018,7 +1032,7 @@ mod tests {
         assert!(
             emitter
                 .get(&at)
-                .is_some_and(|facts| facts.destroyed_transfer && !facts.truthiness_condition)
+                .is_some_and(|facts| facts.comptime_conditional && !facts.truthiness_condition)
         );
     }
 
@@ -1134,6 +1148,42 @@ mod tests {
         emitter.roll_back(probe);
         emitter.close([]);
         assert!(!emitter.nodes().value_use(&at).loaded);
+    }
+
+    #[test]
+    fn a_removed_record_takes_its_values_use() {
+        let entered = statement();
+        let at = value(&entered).source_span();
+        let mut emitter = Emitter::default();
+        emitter.enter_statement(&entered);
+        emitter.load(at.clone());
+        let probe = emitter.open_probe();
+        emitter.remove(&at);
+        assert!(!emitter.nodes().value_use(&at).loaded);
+        emitter.roll_back(probe);
+        assert!(emitter.nodes().value_use(&at).loaded);
+    }
+
+    #[test]
+    fn a_use_is_created_by_a_write_alone() {
+        let entered = statement();
+        let at = value(&entered).source_span();
+        let mut emitter = ended(&entered);
+        assert!(emitter.use_mut(&at).is_none());
+        emitter.forget_use(&at);
+        emitter.close([]);
+        assert!(emitter.nodes().uses.is_empty());
+    }
+
+    #[test]
+    #[cfg(debug_assertions)]
+    #[should_panic(expected = "a use was left on syntax no node holds")]
+    fn a_use_no_node_holds_fails_the_handoff() {
+        let (entered, evaluated) = (statement(), truth());
+        let mut emitter = Emitter::default();
+        emitter.enter_statement(&entered);
+        emitter.load(evaluated.source_span());
+        emitter.into_nodes();
     }
 
     #[test]
@@ -1268,6 +1318,29 @@ mod tests {
                 .map(|facts| facts.truthiness_condition),
             Some(true)
         );
+    }
+
+    #[test]
+    fn an_evaluation_erases_only_the_unheld_uses_it_created() {
+        let (entered, existing, evaluated) = (statement(), truth(), truth());
+        let mut emitter = Emitter::default();
+        emitter.enter_statement(&entered);
+        emitter.load(existing.source_span());
+        let evaluation = emitter.open_evaluation();
+        emitter.load(value(&entered).source_span());
+        emitter.use_value(existing.source_span()).copied = true;
+        emitter.load(evaluated.source_span());
+        emitter.close_evaluation(evaluation);
+        assert!(
+            emitter
+                .nodes()
+                .value_use(&value(&entered).source_span())
+                .loaded
+        );
+        assert!(emitter.nodes().value_use(&existing.source_span()).copied);
+        assert!(!emitter.nodes().value_use(&evaluated.source_span()).loaded);
+        emitter.discard_unheld(&existing);
+        assert_eq!(emitter.nodes().uses.len(), 1);
     }
 
     #[test]

@@ -13,8 +13,9 @@
 //! The facts of [`WRITTEN_LATE`] are still written by the expression's
 //! consumer, and are counted instead (`emit.late.…`, under `--timings`).
 //!
-//! What a consumer makes of a value is no fact of it ([`ValueUse`]). Its
-//! consumer's statement records it, and it is final when that statement ends.
+//! What a consumer makes of a value, its conversion, its copy, or a borrow of
+//! it, is no fact of it ([`ValueUse`]). Its consumer's statement records it, and
+//! it is final when that statement ends.
 //!
 //! [`Checker::checking`]: crate::checker::Checker::checking
 
@@ -102,6 +103,30 @@ impl Emitter {
         self.use_value(at).loaded = true;
     }
 
+    /// The use of the value at `at`, created if absent: the write path.
+    pub(in crate::checker) fn use_value(&mut self, at: SourceSpan) -> &mut ValueUse {
+        self.note_used(&at);
+        self.note_evaluated(&at);
+        self.nodes.uses.entry(at).or_default()
+    }
+
+    /// The use of the value at `at` handed out for mutation; only an existing
+    /// one counts as written.
+    pub(in crate::checker) fn use_mut(&mut self, at: &SourceSpan) -> Option<&mut ValueUse> {
+        if self.nodes.uses.contains_key(at) {
+            self.note_used(at);
+        }
+        self.nodes.uses.get_mut(at)
+    }
+
+    /// Erase the use of the value at `at`, as its record is erased.
+    pub(in crate::checker) fn forget_use(&mut self, at: &SourceSpan) {
+        if self.nodes.uses.contains_key(at) {
+            self.note_used(at);
+            self.nodes.uses.remove(at);
+        }
+    }
+
     /// Note the record at `at` before a write, when the expression's check has
     /// ended.
     pub(super) fn note_written(&mut self, at: &SourceSpan) {
@@ -141,9 +166,11 @@ impl Emitter {
             }
         }
         for (at, previous) in std::mem::take(&mut self.checks.late_uses).into_inner() {
+            let changed = previous.changed(self.nodes.value_use(&at), |_| true);
             assert!(
-                previous == self.nodes.value_use(&at),
-                "the use of a value changed after its statement's check ended: {at:?}"
+                changed.is_empty(),
+                "the use of a value changed after its statement's check ended: {}: {at:?}",
+                changed.join(", "),
             );
         }
     }
@@ -172,16 +199,17 @@ impl Emitter {
         self.checks.open.contains(at)
     }
 
-    fn use_value(&mut self, at: SourceSpan) -> &mut ValueUse {
+    /// Note the use of the value at `at` before a write, when its statement's
+    /// check has ended.
+    fn note_used(&mut self, at: &SourceSpan) {
         let ended = |slot: &EmittedSlot| self.is_late(*slot) || self.sealed.contains(slot);
         if cfg!(debug_assertions)
-            && self.nodes.index.get(&at).is_some_and(ended)
-            && !self.checks.late_uses.contains_key(&at)
+            && self.nodes.index.get(at).is_some_and(ended)
+            && !self.checks.late_uses.contains_key(at)
         {
-            let previous = self.nodes.value_use(&at);
+            let previous = self.nodes.value_use(at).clone();
             self.checks.late_uses.insert(at.clone(), previous);
         }
-        self.nodes.uses.entry(at).or_default()
     }
 }
 
@@ -192,17 +220,7 @@ fn is_written_late(fact: &str) -> bool {
 
 /// The facts an expression's consumer still writes to it, a row per entry of
 /// the roadmap's `waist-w9b` track that ends them.
-const WRITTEN_LATE: [&[&str]; 6] = [
-    // R3605: a conversion is recorded on the value it converts.
-    &[
-        "copy_place_value_use",
-        "destroyed_transfer",
-        "implicit_conversion",
-        "implicit_operation",
-        "materialized_temporary",
-        "rebind_assertion",
-        "reference_value_use",
-    ],
+const WRITTEN_LATE: [&[&str]; 5] = [
     // R3606: a place learns from its consumer how it is read.
     &[
         "binding_ty",

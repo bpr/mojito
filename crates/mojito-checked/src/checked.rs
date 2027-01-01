@@ -1,6 +1,7 @@
 //! Checked semantic handoff between the frontend and lowering.
 
 use crate::ast_type::{AstType, TableClauses, TableParam, TableParams};
+use crate::emitted::ValueUse;
 use mojito_ast::ast::{
     ArgConvention, BindingMode, CollectionKind, ImportNames, InfixOp, MethodProvenance, ParamKind,
     PrefixOp,
@@ -943,13 +944,11 @@ pub enum DecidedOp {
     /// op: the seal installs it with the lifted applications under the
     /// syntax it replaces ([`Self::operands`] answers none, and the seal
     /// never consults it for this op).
-    ParamConstant {
-        value: TableParam,
-        /// The type a literal value (`comptime K = 3`) converts to where it
-        /// is used (`SIMD[dt, w](1) * K`): upstream's implicit literal
-        /// conversion applies at the use, and the alias stays the literal.
-        literal_target: Option<AstType>,
-    },
+    ///
+    /// A literal value (`comptime K = 3`) stays the literal where its use
+    /// converts it (`SIMD[dt, w](1) * K`), as upstream's alias does: the
+    /// conversion is the use's ([`ImplicitOp::Materialize`]).
+    ParamConstant { value: TableParam },
 }
 
 impl DecidedOp {
@@ -989,12 +988,8 @@ impl DecidedOp {
                     None,
                 )
             }
-            Self::ParamConstant {
-                value,
-                literal_target,
-            } => CheckedOp::ParamConstant {
+            Self::ParamConstant { value } => CheckedOp::ParamConstant {
                 value: *value,
-                literal_target: *literal_target,
                 applications: operands,
                 lifted: None,
             },
@@ -1800,8 +1795,7 @@ pub enum CheckedOp {
     /// value binder, or a field chain of a compile-time binding (`q.a` in `def
     /// f[q: Q]()`, upstream's struct extract on the parameter attribute, never
     /// a read of the whole struct). `value` is its attribute, which the
-    /// elaborator folds per instance; `literal_target` is
-    /// [`DecidedOp::ParamConstant`]'s. It has no value operand: `applications`
+    /// elaborator folds per instance. It has no value operand: `applications`
     /// are the outermost lifted applications under the syntax it replaced,
     /// whose thunks `value` applies (the emitter lifts them; it never lowers
     /// them as values), as [`Self::TypeValue`]'s are.
@@ -1815,7 +1809,6 @@ pub enum CheckedOp {
     /// `None` for a read of a compile-time value.
     ParamConstant {
         value: TableParam,
-        literal_target: Option<AstType>,
         applications: Vec<CheckedNodeId>,
         lifted: Option<CheckedNodeId>,
     },
@@ -2505,12 +2498,10 @@ impl CheckedOp {
             },
             Self::ParamConstant {
                 value,
-                literal_target,
                 applications,
                 lifted,
             } => Self::ParamConstant {
                 value: *value,
-                literal_target: *literal_target,
                 applications: values(map, applications),
                 lifted: lifted.map(|lifted| map.expression(lifted)),
             },
@@ -6637,8 +6628,8 @@ pub(crate) fn expression_node(
     }
 }
 
-/// The implicit operations the check's `facts` at a node apply to its
-/// value, innermost first: the `kgen.param.assert` of each builtin the node
+/// The implicit operations the check's `facts` at a node, and what the
+/// value's consumer makes of it (`made`), apply to its value, innermost first: the `kgen.param.assert` of each builtin the node
 /// applies, ahead of its own op, in application order; a reference
 /// result's referent, read through
 /// the reference its call returns; a literal's materialization; then the hidden
@@ -6650,31 +6641,25 @@ pub(crate) fn expression_node(
 /// operand as an argument. A literal's materialization applies
 /// only to a node of literal type that nothing else converts or borrows,
 /// and a literal not materialized at its own node holds no temporary. `ty` is
-/// the type of the node's value, a spelled sugar's its construction's, and
-/// `loaded` its consumer's ([`ValueUse::loaded`]).
-///
-/// [`ValueUse::loaded`]: crate::emitted::ValueUse::loaded
+/// the type of the node's value, a spelled sugar's its construction's.
 pub(crate) fn implicit_ops(
     ctx: &Context,
     facts: &NodeFacts,
     ty: Option<AstType>,
-    loaded: bool,
+    made: &ValueUse,
 ) -> Vec<ImplicitOp> {
-    let conversion = facts.implicit_conversion.clone().map(ImplicitOp::Construct);
-    let index = facts.index_normalization.as_ref();
-    let literal = matches!(
-        facts.implicit_operation.as_deref(),
-        Some(ImplicitOp::Materialize { .. })
-    );
-    let operation = facts
+    let conversion = made.implicit_conversion.clone().map(ImplicitOp::Construct);
+    let index = made.index_normalization.as_ref();
+    let literal = made.literal_materialization().is_some();
+    let operation = made
         .implicit_operation
         .as_deref()
         .filter(|operation| match operation {
             ImplicitOp::Materialize { .. } => {
                 ty.is_some_and(|ty| ty.is_numeric_literal(ctx))
-                    && facts.implicit_conversion.is_none()
-                    && facts.index_normalization.is_none()
-                    && facts.reference_value_use.is_none()
+                    && made.implicit_conversion.is_none()
+                    && made.index_normalization.is_none()
+                    && made.borrowed.is_none()
             }
             _ => true,
         })
@@ -6683,11 +6668,11 @@ pub(crate) fn implicit_ops(
         Some(materialize @ ImplicitOp::Materialize { .. }) => (Some(materialize), None),
         operation => (None, operation),
     };
-    let temporary = facts
+    let temporary = made
         .materialized_temporary
         .filter(|_| !literal || materialization.is_some())
         .map(ImplicitOp::MaterializeTemporary);
-    let rebind = facts
+    let rebind = made
         .rebind_assertion
         .as_ref()
         .filter(|assertion| !assertion.operand.is_equal_canon(ctx, assertion.dest))
@@ -6698,12 +6683,10 @@ pub(crate) fn implicit_ops(
     let truthy = facts
         .truthiness_condition
         .then(|| ImplicitOp::Truthy(facts.truthiness_call.clone()));
-    let load = loaded.then_some(ImplicitOp::LoadNoCopy);
-    let copy = (facts.copy_place_value_use || facts.implicitly_copied_consuming_receiver)
-        .then_some(ImplicitOp::Copy);
-    let borrow = facts
-        .reference_value_use
-        .map(|mutable| ImplicitOp::Borrow { mutable });
+    let load = made.loaded.then_some(ImplicitOp::LoadNoCopy);
+    let copy =
+        (made.copied || facts.implicitly_copied_consuming_receiver).then_some(ImplicitOp::Copy);
+    let borrow = made.borrowed.map(|mutable| ImplicitOp::Borrow { mutable });
     let read = facts
         .reference_result
         .clone()
@@ -6837,7 +6820,6 @@ pub(crate) fn lifted_node(
         id,
         op: CheckedOp::ParamConstant {
             value: application,
-            literal_target: None,
             applications: Vec::new(),
             lifted: Some(operand.id),
         },
@@ -7186,20 +7168,23 @@ fn node_subscript_lvalue(facts: &NodeFacts) -> Option<Box<CheckedSubscriptLValue
         .map(Box::new)
 }
 
-macro_rules! node_facts {
+/// A record of what the check decided at an occurrence, each fact absent or
+/// present and each flag clear or set.
+macro_rules! occurrence_record {
     (
+        $(#[$record_doc:meta])*
+        $record:ident
         facts { $($(#[$doc:meta])* $field:ident: $value:ty,)* }
         flags { $($(#[$flag_doc:meta])* $flag:ident,)* }
     ) => {
-        /// Every fact the check recorded at one occurrence, as an op holds
-        /// its own attributes.
+        $(#[$record_doc])*
         #[derive(Debug, Clone, Default)]
-        pub struct NodeFacts {
+        pub struct $record {
             $($(#[$doc])* pub $field: Option<$value>,)*
             $($(#[$flag_doc])* pub $flag: bool,)*
         }
 
-        impl NodeFacts {
+        impl $record {
             /// An occurrence the check recorded nothing at.
             pub const EMPTY: Self = Self {
                 $($field: None,)*
@@ -7234,8 +7219,13 @@ macro_rules! node_facts {
         }
     };
 }
+pub(crate) use occurrence_record;
 
-node_facts! {
+occurrence_record! {
+    /// Every fact the check recorded at one occurrence, as an op holds its own
+    /// attributes. What the occurrence's consumer makes of its value is a
+    /// [`ValueUse`].
+    NodeFacts
     facts {
         /// The callable a call or name resolved to.
         overload_target: String,
@@ -7247,12 +7237,6 @@ node_facts! {
         /// to its requirement's declared parameters, as upstream's call
         /// binds every parameter of the requirement function it applies.
         bound_instantiation: Vec<PayloadTyArg>,
-        /// The `@implicit` constructor conversion of the occurrence's
-        /// value ([`ImplicitOp::Construct`]).
-        implicit_conversion: Box<ImplicitConstruct>,
-        /// The exact `__mlir_index__` method an `Indexer` occurrence is
-        /// normalized through ([`ImplicitOp::IndexOf`]).
-        index_normalization: String,
         /// The conversion a raising call's error takes to the error type
         /// its context propagates.
         raise_conversion: Box<ConversionMaterialization>,
@@ -7317,13 +7301,6 @@ node_facts! {
         /// The op the check decided the occurrence is, which the seal
         /// installs in place of its syntax op ([`DecidedOp`]).
         operation: Box<DecidedOp>,
-        /// The implicit operation the check decided on the occurrence's
-        /// value as an operation of its own: a literal's materialization
-        /// or a function's inflation ([`implicit_ops`]).
-        implicit_operation: Box<ImplicitOp>,
-        /// The hidden slot the occurrence's temporary is held in for a
-        /// borrow of it ([`ImplicitOp::MaterializeTemporary`]).
-        materialized_temporary: MaterializedTemporary,
         /// See [`CheckedCallee::param_decls`].
         parameterized_method_call: AstType,
         /// The field a `reflect[T].field_ref[idx](s)` call references,
@@ -7357,10 +7334,6 @@ node_facts! {
         borrowed_arguments: Vec<(CheckedCallArgumentSource, bool)>,
         /// See [`CheckedCallee::view_result`].
         view_result: Vec<String>,
-        /// A reference to the occurrence's place: whether it is writable
-        /// ([`ImplicitOp::Borrow`]).
-        reference_value_use: bool,
-        rebind_assertion: RebindAssertion,
         /// The `Bool` parameter value of a compile-time test's condition,
         /// which the seal installs as its op's attribute
         /// ([`CheckedStmtOp::ComptimeIf`]'s `values`,
@@ -7400,11 +7373,6 @@ node_facts! {
         truthiness_call: Box<CheckedTruthinessCall>,
     }
     flags {
-        /// A `^` receiver of an explicit destructor call
-        /// ([`TransferVerdict::Destroy`]).
-        destroyed_transfer,
-        /// A place copied into an owning context ([`ImplicitOp::Copy`]).
-        copy_place_value_use,
         /// A `mut` or `ref` argument, kept at its caller place
         /// ([`ImplicitOp::Retain`]).
         call_place_use,
@@ -7468,33 +7436,19 @@ node_facts! {
 }
 
 impl NodeFacts {
-    /// The anonymous owner the occurrence's temporary materializes as
-    /// ([`Self::materialized_temporary`]).
-    pub fn materialized_owner(&self) -> Option<mojito_common::owner::OwnerId> {
-        self.materialized_temporary
-            .as_ref()
-            .map(|temporary| temporary.owner)
-    }
-
-    /// The compile-time value the occurrence reads as a run-time value,
-    /// and its literal target ([`DecidedOp::ParamConstant`]).
-    pub fn param_constant(&self) -> Option<(&TableParam, Option<&AstType>)> {
+    /// The compile-time value the occurrence reads as a run-time value
+    /// ([`DecidedOp::ParamConstant`]).
+    pub fn param_constant(&self) -> Option<&TableParam> {
         match self.operation.as_deref() {
-            Some(DecidedOp::ParamConstant {
-                value,
-                literal_target,
-            }) => Some((value, literal_target.as_ref())),
+            Some(DecidedOp::ParamConstant { value }) => Some(value),
             _ => None,
         }
     }
 
     /// [`Self::param_constant`], to rewrite in place.
-    pub fn param_constant_mut(&mut self) -> Option<(&mut TableParam, &mut Option<AstType>)> {
+    pub fn param_constant_mut(&mut self) -> Option<&mut TableParam> {
         match self.operation.as_deref_mut() {
-            Some(DecidedOp::ParamConstant {
-                value,
-                literal_target,
-            }) => Some((value, literal_target)),
+            Some(DecidedOp::ParamConstant { value }) => Some(value),
             _ => None,
         }
     }
@@ -7511,14 +7465,6 @@ impl NodeFacts {
     pub fn clear_operation_record(&mut self) {
         if self.param_constant().is_some() {
             self.operation = None;
-        }
-    }
-
-    /// The target the check materializes the occurrence's literal to.
-    pub fn literal_materialization(&self) -> Option<&AstType> {
-        match self.implicit_operation.as_deref() {
-            Some(ImplicitOp::Materialize { target, .. }) => Some(target),
-            _ => None,
         }
     }
 }

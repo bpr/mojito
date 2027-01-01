@@ -728,7 +728,7 @@ impl Checker<'_> {
         // A place receiver copies out of its storage exactly like an
         // implicit place copy of an `ImplicitlyCopyable` value.
         if self.designates_place(object) {
-            self.record_at(object.source_span()).copy_place_value_use = true;
+            self.use_at(object.source_span()).copied = true;
         }
         Some(value_read_resolution(obj_ty, TableParams::empty(self.ctx)))
     }

@@ -4338,7 +4338,7 @@ impl Checker<'_> {
                 && self.is_parameter_read(expr)
                 && self.is_materialized_parameter_read(expr);
             if !parameter_field {
-                self.record_at(expr.source_span()).copy_place_value_use = true;
+                self.use_at(expr.source_span()).copied = true;
             }
             self.consume_parameter_read(expr);
         }
@@ -4381,7 +4381,7 @@ impl Checker<'_> {
         if reference_result && projected_from_attribute {
             self.emitter.borrow_mut().load(span);
         } else if self.designates_place(value) && self.is_copyable(ty) {
-            self.record_at(span).copy_place_value_use = true;
+            self.use_at(span).copied = true;
         }
     }
 
@@ -4867,13 +4867,12 @@ impl Checker<'_> {
     /// `read` or `ref` source to the `@implicit` initializer and binds the
     /// position to the initializer's result.
     fn converted_without_consuming(&self, expr: &Expr) -> bool {
-        self.has_fact(&expr.source_span(), |facts| {
-            facts
-                .implicit_conversion
-                .as_deref()
-                .is_some_and(|conversion| {
-                    conversion.source != mojito_checked::checked::ConversionSource::Owned
-                })
+        (self
+            .value_use(&expr.source_span())
+            .implicit_conversion
+            .as_deref())
+        .is_some_and(|conversion| {
+            conversion.source != mojito_checked::checked::ConversionSource::Owned
         })
     }
 

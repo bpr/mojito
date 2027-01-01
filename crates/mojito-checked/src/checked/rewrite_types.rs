@@ -589,12 +589,10 @@ impl RewriteTypes for CheckedOp {
             }
             Self::ParamConstant {
                 value,
-                literal_target,
                 applications: _,
                 lifted: _,
             } => {
                 value.rewrite_types(rewrite);
-                literal_target.rewrite_types(rewrite);
             }
             Self::Call {
                 name: _,

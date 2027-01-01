@@ -1392,7 +1392,7 @@ package's checked syntax.
 | W9.7h | R3884 (landed 2027-01-01) | A body is emitted after its last statement is checked. Landed with each statement sealed, lifted, declared, and built as its check ends, a compound one a suite at a time. What was found is below. | A statement's ops exist before the next statement is checked. | W9.7f, W9.7g |
 | W9.8 | R3603 (landed 2026-12-31) | The region tree has no reader left. Landed with W9.7. | The crate is gone from the workspace. | W9.7 |
 | W9.9 | R3604 (landed 2027-01-01) | A checked node takes facts after its check has ended. Landed with a debug build stopping on a late write of any fact but the 42 the entries below own, and with a value's use held beside its node. What was found, and the list, are below. | The list is in the pivot plan, and the facts of literals, names, and constants are never late. | W9.1e |
-| W9.10 | R3605 | A conversion is recorded on the value it converts. | None of them is written late. | W9.9 |
+| W9.10 | R3605 (landed 2027-01-01) | A conversion is recorded on the value it converts. Landed with the index normalization and a parameter constant's literal conversion too. What was found is below. | None of them is written late. | W9.9 |
 | W9.11 | R3606 | A place learns from its consumer how it is read. | None of them is written late. | W9.10 |
 | W9.12 | R3607 | A call's operands take facts from the call. | None of them is written late. | W9.11 |
 | W9.13 | R3608 | A method call's receiver takes facts from the call. | None of them is written late. | W9.12 |
@@ -1431,8 +1431,9 @@ package's checked syntax.
   - `hello.mojo`, warm, takes 0.306 s, 4 ms of it in the front end. The
     emitter's copying of types costs almost nothing, so these stages are for
     structure, not speed.
-  - `NodeFacts` has 78 facts, since R3604 deleted two. 42 of them are written
-    late. The list under R3604 (W9.9), below, names the entry of each.
+  - `NodeFacts` has 70 facts, since R3604 deleted two and R3605 moved eight to
+    `ValueUse`. 35 of them are written late. The list under R3604 (W9.9), below,
+    names the entry of each.
   - Outside the tests, 49 files call `export_type`, `mojito-dialect` names `Ty`
     386 times, and `mojito-native` 277. The checker names `TyKind` 1,096
     times.
@@ -3952,22 +3953,17 @@ package's checked syntax.
   - A debug build of the standard library takes 66.1 s with the check, and 65.5 s without.
   - The modules of 4,572 programs are unchanged, but for the numbers of some owners, and
     a build with debug assertions checks 7,669 with no stop.
-  - The facts still written late. A place is an expression that ends with the fact changed,
+  - The facts still written late, less those R3605 moved. A place is an expression that ends with the fact changed,
     over the check of 7,669 programs, and then over the build of `std`:
 
     | Fact | Entry | Places | Programs | In `std` | Written mostly by |
     |---|---|---|---|---|---|
     | `register_passable_read` | R3607 | 75,479 | 5,121 | 8,877 | `record_argument_borrows` |
     | `read_temporary_argument` | R3607 | 66,680 | 4,967 | 5,655 | `record_argument_borrows` |
-    | `implicit_operation` | R3605 | 29,941 | 4,790 | 2,060 | `record_literal_materializations` |
     | `borrowed_read_call_place` | R3607 | 20,452 | 3,807 | 2,779 | `record_argument_borrows` |
-    | `implicit_conversion` | R3605 | 14,248 | 2,584 | 1,093 | `record_selected_conversion` |
     | `read_place_receiver` | R3607 | 13,878 | 3,031 | 2,849 | `record_argument_borrows` |
     | `binding_ty` | R3606 | 12,265 | 4,073 | 1,045 | `check_stmt_kind`, on an initializer |
-    | `copy_place_value_use` | R3605 | 5,375 | 2,334 | 527 | `check_consuming_as` |
     | `call_place_use` | R3607 | 3,567 | 1,218 | 270 | `solve_call_origins` |
-    | `reference_value_use` | R3605 | 2,944 | 851 | 238 | `check_reference_declaration`, `infer_member` |
-    | `materialized_temporary` | R3605 | 2,775 | 972 | 438 | `materialize_borrow_owner` |
     | `augmented_in_place` | R3609 | 2,019 | 808 | 236 | `record_augmented_in_place` |
     | `display_construction` | R3610 | 1,963 | 819 | 91 | `infer_initializer_list` |
     | `declared_result` | R3607 | 1,895 | 748 | 235 | `record_selected_method_call` |
@@ -3982,7 +3978,6 @@ package's checked syntax.
     | `interior_reference` | R3606 | 305 | 68 | 55 | `check_reference_declaration` |
     | `spelled_construction` | R3610 | 283 | 104 | 35 | `record_spelled_construction` |
     | `truthiness_condition` | R3609 | 282 | 66 | 30 | `record_truthiness` |
-    | `destroyed_transfer` | R3605 | 205 | 107 | 22 | `check_consumed_receiver` |
     | `truthiness_call` | R3609 | 201 | 52 | 18 | `record_truthiness` |
     | `tuple_unpack_plan` | R3610 | 194 | 67 | 14 | `check_destructure` |
     | `method_instantiation` | R3608 | 190 | 104 | 8 | `record_method_call_instantiation` |
@@ -3990,11 +3985,10 @@ package's checked syntax.
     | `place_ty` | R3606 | 182 | 74 | 2 | `check_place`, `store_through_subscript` |
     | `setter_value_keyword` | R3609 | 130 | 45 | 0 | `store_through_subscript` |
     | `register_passable_consume` | R3607 | 114 | 47 | 26 | `record_argument_borrows` |
-    | `operation` | R3609 | 106 | 53 | 39 | `record_literal_materializations` |
     | `implicitly_copied_consuming_receiver` | R3608 | 100 | 50 | 19 | `check_consumed_receiver` |
     | `subscript_write_back` | R3609 | 47 | 12 | 0 | `record_subscript_write_back` |
     | `pack_borrowed_temporary` | R3607 | 32 | 5 | 0 | `bind_pack_origin` |
-    | `rebind_assertion` | R3605 | 29 | 2 | 0 | `record_conversion_rebind` |
+    | `operation` | R3609 | 10 | 7 | 0 | `record_folded_literal` |
     | `effects` | R3607 | 6 | 2 | 0 | `record_call_effect` |
     | `instance_assertions` | R3609 | 4 | 4 | 0 | `record_instance_constraint` |
     | `generic_instantiation` | R3607 | 1 | 1 | 0 | `record_construction_instantiation` |
@@ -4003,7 +3997,7 @@ package's checked syntax.
   - Late writes that leave the fact as it was do not count. `select_inplace_operator` tries
     each in-place operator on the place's own record and clears it again (2,038 places),
     and `parameter_attributes` is set and replaced (116).
-  - Never late: `bound_instantiation`, `index_normalization`, `raise_conversion`,
+  - Never late: `bound_instantiation`, `raise_conversion`,
     `captures`, `closure_storage`, `comprehension_bindings`,
     `instantiated_callable_contract`, `construction`, `parameterized_method_call`,
     `reflected_field`, `borrowed_arguments`, `view_result`, `compare_links`,
@@ -4011,6 +4005,26 @@ package's checked syntax.
     `register_passable_result`, `receiver_from_first_argument`, `callable_defaults`,
     `comptime_iteration`, `comptime_conditional`, `call_conventions`, and the statements'
     own.
+- What R3605 (W9.10) found, on 2027-01-01:
+  - Upstream's `emitImplicitConversionToType`, `emitBValue`, `emitCopyOfValue`, and
+    `emitIndex` each take the operand's value and return a new one. So a conversion, a
+    borrow, a copy, a temporary's slot, a `rebind`, and a destructor's `^` are the
+    consumer's `ValueUse`, and no facts of the value.
+  - Two more moved than the entry named:
+    - `index_normalization`. A value is converted or normalized, never both, and a write
+      of one clears the other, so the two belong in one record.
+    - The type a parameter constant's literal converts to (`literal_target`). It is the
+      conversion any literal has, and was 96 of the 106 late writes of `operation`. The
+      seal wraps the constant in an `ImplicitOp::Materialize` now, as it wraps a literal.
+  - A constant folded from an operation (`c - 3` of `c - 3 and f.n`) keeps the conversion
+    made of the operation. A constant recorded over another constant drops the one it had.
+  - A use is erased wherever its value's record is erased whole: `Emitter::remove`,
+    `Checker::forget_respelled`, the end of an evaluation, and `discard_unheld`. The
+    handoff asserts that no use is left on syntax no node holds.
+  - A local `comptime q: SIMD[dt, w] = K`, where `K` is a literal constant, was bound as
+    the literal and did not elaborate. It binds the converted vector now, as at the pin.
+  - The 7,669 programs leave the other 35 facts late where they were. The modules of 4,572
+    programs are unchanged.
 - The slice sizes of W2 to W5 are estimates from line counts. The first entry
   of each stage corrects the stage's other entries against the tree it finds.
   In W6 to W10 the first entry of each part does.

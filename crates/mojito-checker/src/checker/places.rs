@@ -49,10 +49,11 @@ impl Checker<'_> {
         // A converted place's argument is the conversion's result, a
         // temporary of its own.
         let designates_place = |arg: &Expr| {
-            self.designates_place(arg)
-                && !self.has_fact(&arg.source_span(), |facts| {
-                    facts.implicit_conversion.is_some() || facts.index_normalization.is_some()
-                })
+            if !self.designates_place(arg) {
+                return false;
+            }
+            let made = self.value_use(&arg.source_span());
+            made.implicit_conversion.is_none() && made.index_normalization.is_none()
         };
         let collected = gathered.read();
         // A slice literal is no place or temporary read: the initializer
@@ -248,7 +249,7 @@ impl Checker<'_> {
             });
         }
         if place {
-            self.record_at(operand.source_span()).copy_place_value_use = true;
+            self.use_at(operand.source_span()).copied = true;
         }
         Ok(())
     }
@@ -477,9 +478,8 @@ impl Checker<'_> {
     /// temporary's slot, a value rather than a place.
     fn is_param_value_read(&self, expr: &Expr) -> bool {
         matches!(expr.kind, ExprKind::Identifier(_) | ExprKind::Member { .. })
-            && self.has_fact(&expr.source_span(), |facts| {
-                facts.materialized_temporary.is_none() && facts.param_constant().is_some()
-            })
+            && self.is_parameter_value_read(expr)
+            && self.materialized_temporary_owner(expr).is_none()
     }
 
     /// Whether `expr` is a subscript whose selected getter returns by value,

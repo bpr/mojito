@@ -678,19 +678,16 @@ impl Checker<'_> {
         // its source place: the conversion result carries that origin exactly
         // like the explicit construction's `ref [origin]` argument does, so
         // escape and staleness checks see through the implicit spelling.
-        if !self.has_fact(&expression.source_span(), |facts| {
-            facts
-                .implicit_conversion
-                .as_ref()
-                .is_some_and(|conversion| {
-                    matches!(
-                        conversion.source,
-                        mojito_checked::checked::ConversionSource::Borrow { .. }
-                    )
-                })
-        }) {
-            return None;
-        }
+        let converted = (self.value_use(&expression.source_span()))
+            .implicit_conversion
+            .as_ref()
+            .filter(|conversion| {
+                matches!(
+                    conversion.source,
+                    mojito_checked::checked::ConversionSource::Borrow { .. }
+                )
+            })
+            .map(|conversion| conversion.ty)?;
         // A constructor refining `out self` to an interior of its source
         // names what the result carries in its type.
         let interior = |origin: &ParamKey| {
@@ -699,20 +696,18 @@ impl Checker<'_> {
                     .any(|segment| matches!(segment, PayloadSeg::Interior(_)))
             })
         };
-        let named: Vec<ParamKey> = self
-            .fact(&expression.source_span(), |facts| {
-                facts.implicit_conversion.as_ref()
-            })
-            .and_then(|conversion| conversion.ty.dyn_cast::<StructType>(self.ctx))
-            .map_or_default(|applied| {
-                (applied.args.iter())
-                    .filter_map(|argument| match argument {
-                        PayloadTyArg::Origin(origin) => Some(origin.uncast(self.ctx)),
-                        _ => None,
-                    })
-                    .filter(interior)
-                    .collect()
-            });
+        let named: Vec<ParamKey> =
+            converted
+                .dyn_cast::<StructType>(self.ctx)
+                .map_or_default(|applied| {
+                    (applied.args.iter())
+                        .filter_map(|argument| match argument {
+                            PayloadTyArg::Origin(origin) => Some(origin.uncast(self.ctx)),
+                            _ => None,
+                        })
+                        .filter(interior)
+                        .collect()
+                });
         if !named.is_empty() {
             return Some(named);
         }

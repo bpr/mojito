@@ -955,7 +955,8 @@ S3 landed 2026-12-03 (R2782). As built:
   `infer_string_op`, `record_element_index`), and
   `SemanticAdjustment::ParamValue` is gone. A census before the change
   found 6919 such reads in the corpus and 1644 in the bundled library,
-  none beside another decided op.
+  none beside another decided op. `literal_target` went with R3605: the
+  conversion is its use's `ImplicitOp::Materialize`, as a literal's is.
 - The op has no value operand. `applications` are the outermost lifted
   applications under the syntax it replaced (`Seal::lifted_under`), kept
   as `TypeValue`'s are: reached by the walk, never lowered as values. A

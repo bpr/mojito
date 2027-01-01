@@ -39,7 +39,7 @@ impl Checker<'_> {
                 // The method writes through a handle whose mutability is the
                 // instance's: it lends mutably, as a store through it does.
                 if self.reference_mutability(&reference).reads_binder(self.ctx) {
-                    self.record_at(object.source_span()).reference_value_use = Some(true);
+                    self.use_at(object.source_span()).borrowed = Some(true);
                 }
             } else {
                 // An rvalue receiver is upstream's "invalid use of mutating
@@ -190,7 +190,7 @@ impl Checker<'_> {
                 .get(self.ctx, applied.symbol.as_str())
                 .is_some_and(|info| info.explicit_destructors.contains_key(method))
         {
-            self.record_at(object.source_span()).destroyed_transfer = true;
+            self.use_at(object.source_span()).destroyed = true;
         }
         Ok(())
     }

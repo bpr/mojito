@@ -5955,7 +5955,7 @@ impl Checker<'_> {
         if reads_binder(self.ctx, pack)
             && let Ok(value) = ParamListSizeAttr::get(self.ctx, pack)
         {
-            self.record_param_read(span, value, None);
+            self.record_param_read(span, value);
         }
     }
 
@@ -5970,7 +5970,7 @@ impl Checker<'_> {
     ) -> Result<(), TypeError> {
         if reads_binder(self.ctx, pack) {
             let value = self.pack_proposition_value(proposition)?;
-            self.record_param_read(span, value, None);
+            self.record_param_read(span, value);
         }
         Ok(())
     }

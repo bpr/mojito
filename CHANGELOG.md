@@ -14,6 +14,14 @@ to evolve under the `0.x` compatibility rules.
   (R3287). No behavior changes yet. The three slices R751 asked for are R3593
   to R3595.
 
+- A conversion is recorded on the value it makes, not on the one it converts (R3605), as
+  upstream's `emitImplicitConversionToType` returns a new value. A borrow, a copy, a
+  temporary's slot, an index normalization, a `rebind`, and a destructor's `^` are too
+  (`ValueUse`). 35 facts are still written after their expression's check, from 42.
+  - A literal constant is converted where it is used as a written literal is. A local
+    `comptime q: SIMD[dt, w] = K` over such a constant now runs, where it failed to
+    elaborate.
+
 - An expression is final when its own check ends (R3604), as a value of upstream's
   `emitExpr` is, but for 42 facts its consumer still writes, which R3605 to R3610 move.
   A debug build stops on any other late write, and counts those under `--timings`

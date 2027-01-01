@@ -19,9 +19,13 @@ mod seal;
 
 pub use seal::{OpenStmt, SealSource, Sealing};
 
-use crate::ast_type::TableParam;
-use crate::checked::{CheckedNodeId, CheckedOp, CheckedStmtId, NodeFacts};
+use crate::ast_type::{AstType, TableParam};
+use crate::checked::{
+    CheckedNodeId, CheckedOp, CheckedStmtId, ImplicitConstruct, ImplicitOp, MaterializedTemporary,
+    NodeFacts, RebindAssertion, occurrence_record,
+};
 use crate::fact_store::FactMap;
+use mojito_common::owner::OwnerId;
 use mojito_common::token::SourceSpan;
 use std::collections::HashMap;
 
@@ -64,8 +68,8 @@ impl EmittedNodes {
 
     /// The use of the value at `at`, the default where its consumer makes
     /// nothing of it.
-    pub fn value_use(&self, at: &SourceSpan) -> ValueUse {
-        self.uses.get(at).copied().unwrap_or_default()
+    pub fn value_use(&self, at: &SourceSpan) -> &ValueUse {
+        self.uses.get(at).unwrap_or(&ValueUse::EMPTY)
     }
 
     /// Every record the check left, by occurrence: the statements' facts,
@@ -82,22 +86,77 @@ impl EmittedNodes {
     }
 }
 
-/// What the consumer of a value makes of it, as upstream's consumer builds a
-/// value of its own over its operand's: no fact of the operand.
-#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
-pub struct ValueUse {
-    /// The parameter value the expression is read as. Most are the application
-    /// of a function the check lifts the expression as: a compile-time `Int` or
-    /// `Bool` expression of a body that it compiles to no parameter expression
-    /// (`h(L[0])`, `n > 2`), written in a type or a parameter argument or bound
-    /// by a local `comptime`, applies the function the emitter lifts over the
-    /// binders it reads, by the name the check gave it. Two spellings of one
-    /// expression over the same bindings carry one application, as the pin
-    /// identifies them by structure. The seal makes it the outermost
-    /// [`CheckedOp::ParamConstant`] over the occurrence.
-    pub constant: Option<TableParam>,
-    /// See [`ImplicitOp::LoadNoCopy`](crate::checked::ImplicitOp::LoadNoCopy).
-    pub loaded: bool,
+occurrence_record! {
+    /// What the consumer of a value makes of it, as upstream's consumer builds a
+    /// value of its own over its operand's: no fact of the operand. The seal
+    /// applies them in one order (`implicit_ops`).
+    ValueUse
+    facts {
+        /// The parameter value the expression is read as. Most are the application
+        /// of a function the check lifts the expression as: a compile-time `Int` or
+        /// `Bool` expression of a body that it compiles to no parameter expression
+        /// (`h(L[0])`, `n > 2`), written in a type or a parameter argument or bound
+        /// by a local `comptime`, applies the function the emitter lifts over the
+        /// binders it reads, by the name the check gave it. Two spellings of one
+        /// expression over the same bindings carry one application, as the pin
+        /// identifies them by structure. The seal makes it the outermost
+        /// [`CheckedOp::ParamConstant`] over the occurrence.
+        constant: TableParam,
+        /// The `@implicit` constructor's conversion of the value
+        /// ([`ImplicitOp::Construct`]). A value is converted or normalized to an
+        /// index, never both: recording either replaces the other.
+        implicit_conversion: Box<ImplicitConstruct>,
+        /// The exact `__mlir_index__` method an `Indexer` value is normalized
+        /// through ([`ImplicitOp::IndexOf`]).
+        index_normalization: String,
+        /// The conversion that calls no constructor: a literal's materialization,
+        /// a literal parameter constant's included, or a function's inflation.
+        implicit_operation: Box<ImplicitOp>,
+        /// The hidden slot a borrow holds the temporary in
+        /// ([`ImplicitOp::MaterializeTemporary`]).
+        materialized_temporary: MaterializedTemporary,
+        /// A reference to the value's place: whether it is writable
+        /// ([`ImplicitOp::Borrow`]).
+        borrowed: bool,
+        /// The type the value is read at, equal to its own per instance
+        /// ([`ImplicitOp::Rebind`]).
+        rebind_assertion: RebindAssertion,
+    }
+    flags {
+        /// See [`ImplicitOp::LoadNoCopy`].
+        loaded,
+        /// A place copied into an owning context ([`ImplicitOp::Copy`]).
+        copied,
+        /// A `^` value an explicit destructor call ends
+        /// ([`TransferVerdict::Destroy`](crate::checked::TransferVerdict::Destroy)).
+        destroyed,
+    }
+}
+
+impl ValueUse {
+    /// The anonymous owner the temporary materializes as
+    /// ([`Self::materialized_temporary`]).
+    pub fn materialized_owner(&self) -> Option<OwnerId> {
+        self.materialized_temporary
+            .as_ref()
+            .map(|temporary| temporary.owner)
+    }
+
+    /// The type the literal converts to ([`ImplicitOp::Materialize`]).
+    pub fn literal_materialization(&self) -> Option<AstType> {
+        match self.implicit_operation.as_deref() {
+            Some(ImplicitOp::Materialize { target }) => Some(*target),
+            _ => None,
+        }
+    }
+
+    /// Drop the literal's conversion ([`Self::literal_materialization`]), and
+    /// no other operation.
+    pub fn clear_literal_materialization(&mut self) {
+        if self.literal_materialization().is_some() {
+            self.implicit_operation = None;
+        }
+    }
 }
 
 /// One emitted expression node.

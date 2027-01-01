@@ -526,22 +526,15 @@ impl<'a> Emitter<'a> {
     /// The run-time value of compile-time value `value`, parameter constant
     /// node `node`: a closed scalar's or literal's constant, else the
     /// parameter constant the elaborator folds per instance; then a literal
-    /// materialized at the node's type, and a numeric literal at the type its
-    /// use takes (`literal_target`).
+    /// materialized at the node's type.
     pub fn param_constant(
         &mut self,
         ctx: &mut Context,
         node: &CheckedExpr,
         value: ParamKey,
-        literal_target: Option<TypeHandle>,
     ) -> Result<Value, EmitError> {
         let location = node.location();
-        self.param_constant_at(
-            ctx,
-            (&location, node.ty.map(TypeHandle::from)),
-            value,
-            literal_target,
-        )
+        self.param_constant_at(ctx, (&location, node.ty.map(TypeHandle::from)), value)
     }
 
     /// Literal `value` materialized at `target`, at `location`: at a `SIMD`,
@@ -688,7 +681,7 @@ impl<'a> Emitter<'a> {
             let Some(ty) = self.binders.declared_type(ctx, reference) else {
                 return self.refuse("dtype.unsupported");
             };
-            self.param_constant_at(ctx, (&location, Some(ty)), dtype, None)
+            self.param_constant_at(ctx, (&location, Some(ty)), dtype)
         } else if dtype.as_struct(ctx).is_some() {
             let typed = (Some(AstType::dtype(ctx).0), None);
             self.constant_at(ctx, &location, typed, &Const::Value(dtype))
@@ -786,6 +779,12 @@ impl<'a> Emitter<'a> {
             ImplicitOp::MaterializeTemporary(_) => self.operand(ctx, operand, uses),
             ImplicitOp::Materialize { target } => {
                 let value = self.value(ctx, operand)?;
+                // A parameter constant typed a literal may hold a scalar.
+                let scalar =
+                    (self.value_tys.get(&value)).is_some_and(|ty| !is_numeric_literal(ctx, *ty));
+                if scalar {
+                    return Ok(value);
+                }
                 self.materialize(ctx, value, target.0, &node.location())
             }
             ImplicitOp::Truthy(None) => self.truth(ctx, operand),
@@ -909,11 +908,7 @@ impl<'a> Emitter<'a> {
                 self.value_tys.insert(value, AstType::bool(ctx).0);
                 Ok(value)
             }
-            CheckedOp::ParamConstant {
-                value,
-                literal_target,
-                ..
-            } => self.param_constant(ctx, node, value.key(), literal_target.map(TypeHandle::from)),
+            CheckedOp::ParamConstant { value, .. } => self.param_constant(ctx, node, value.key()),
             CheckedOp::Identifier(name, _) => self.name_read(ctx, node, name, uses),
             CheckedOp::Member { object, .. }
             | CheckedOp::Index { object, .. }
@@ -1012,7 +1007,6 @@ impl<'a> Emitter<'a> {
         ctx: &mut Context,
         (location, ty): (&SourceSpan, Option<TypeHandle>),
         value: ParamKey,
-        literal_target: Option<TypeHandle>,
     ) -> Result<Value, EmitError> {
         // A lane its storage types, and a mask, keep their type.
         let library_scalar = value.isa::<SIMDAttr>(ctx)
@@ -1030,16 +1024,9 @@ impl<'a> Emitter<'a> {
             },
         };
         let typed = constant.value_ty(ctx, ty);
-        let mut value = self.constant_at(ctx, location, (typed, ty), &constant)?;
-        if let Some(ty) = ty {
-            value = self.materialize_at(ctx, value, ty, location)?;
-        }
-        let literal = self
-            .value_tys
-            .get(&value)
-            .is_some_and(|ty| is_numeric_literal(ctx, *ty));
-        match literal_target.filter(|_| literal) {
-            Some(target) => self.materialize(ctx, value, target, location),
+        let value = self.constant_at(ctx, location, (typed, ty), &constant)?;
+        match ty {
+            Some(ty) => self.materialize_at(ctx, value, ty, location),
             None => Ok(value),
         }
     }
@@ -1303,7 +1290,7 @@ impl<'a> Emitter<'a> {
             return self.constant(ctx, node, &Const::Function(SymbolRef::new(function)));
         }
         if let Some(value) = self.denoted_name(ctx, node) {
-            return self.param_constant(ctx, node, value, None);
+            return self.param_constant(ctx, node, value);
         }
         let slot = self.local_slot(node)?;
         if let Some(loan) = self.aliases.get(&slot).cloned() {

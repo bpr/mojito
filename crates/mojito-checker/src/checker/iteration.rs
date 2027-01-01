@@ -165,7 +165,7 @@ impl Checker<'_> {
             let origin = reference.origin.uncast(self.ctx);
             let mutable = (self.reference_mutability(&reference).known())
                 .unwrap_or_else(|| owned_mutably(origin));
-            self.record_at(iter.source_span()).reference_value_use = Some(mutable);
+            self.use_at(iter.source_span()).borrowed = Some(mutable);
             return (Some(origin), mutable);
         }
         let source = self.place_origin(iter).ok();

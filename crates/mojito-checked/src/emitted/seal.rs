@@ -645,18 +645,18 @@ impl<'a> Seal<'a> {
         id
     }
 
-    /// Node `id` under the implicit operations its `facts` record, one
-    /// node per operation, innermost first ([`implicit_ops`]): the
-    /// outermost, which the parent's operand names. An expression its
-    /// consumer reads as a parameter value is the operand of that value's
-    /// constant ([`Self::read_as`], [`lifted_node`]), which the trailing consumer uses
+    /// Node `id` under the implicit operations its `facts` and its consumer's
+    /// use ([`ValueUse`](super::ValueUse)) record, one node per operation,
+    /// innermost first ([`implicit_ops`]): the outermost, which the parent's
+    /// operand names. An expression its consumer reads as a parameter value is
+    /// the operand of that value's constant ([`Self::read_as`],
+    /// [`lifted_node`]), which the trailing consumer uses
     /// ([`ImplicitOp::is_consumer_use`]) apply to, as upstream's consumer
     /// borrows or passes the rvalue `kgen.param.constant` produces: the
     /// lifted function returns the value under them.
     fn wrap(&mut self, id: CheckedNodeId, at: &SourceSpan, facts: &NodeFacts) -> CheckedNodeId {
         let ty = self.tables.expressions[id.0 as usize].ty;
-        let loaded = self.emitted.value_use(at).loaded;
-        let mut ops = implicit_ops(self.ctx, facts, ty, loaded);
+        let mut ops = implicit_ops(self.ctx, facts, ty, self.emitted.value_use(at));
         let uses = self.read_as(at, facts).map(|constant| {
             let kept = ops
                 .iter()
@@ -688,7 +688,7 @@ impl<'a> Seal<'a> {
     /// [`ValueUse::constant`]: super::ValueUse::constant
     fn read_as(&self, at: &SourceSpan, facts: &NodeFacts) -> Option<TableParam> {
         let value = self.emitted.value_use(at).constant?;
-        let same = facts.param_constant().is_some_and(|(constant, _)| {
+        let same = facts.param_constant().is_some_and(|constant| {
             let types = [constant.key(), value.key()].map(|key| key.ty(self.ctx));
             same_type(self.ctx, types[0], types[1]) && !names_module_constant(self.ctx, value)
         });
@@ -963,7 +963,7 @@ impl<'a> Seal<'a> {
             CheckedOp::Transfer { value, .. } => CheckedOp::Transfer {
                 value: *value,
                 verdict: (!facts.borrowed_read_call_place).then(|| {
-                    if facts.destroyed_transfer {
+                    if self.emitted.value_use(&node.at).destroyed {
                         TransferVerdict::Destroy
                     } else {
                         facts.transfer_verdict.unwrap_or(TransferVerdict::PlaceMove)
@@ -1693,6 +1693,11 @@ mod tests {
                 .insert(syntax.source_span(), EmittedSlot::Statement(id));
             id
         }
+
+        /// What the consumer of `syntax` makes of its value.
+        fn used(&mut self, syntax: &Expr, made: ValueUse) {
+            self.0.uses.insert(syntax.source_span(), made);
+        }
     }
 
     /// What `seal` leaves of `emitted`, over no declaration site.
@@ -1995,12 +2000,18 @@ mod tests {
             Vec::new(),
         );
         emitted.stmt(&statement, CheckedStmtOp::Expr(sugar_slot));
+        emitted.used(
+            &sugar,
+            ValueUse {
+                implicit_conversion: Some(Box::new(ImplicitConstruct::named(ctx, "convert"))),
+                ..ValueUse::default()
+            },
+        );
         let facts = HashMap::from([
             (
                 sugar.source_span(),
                 NodeFacts {
                     spelled_construction: Some(construction_slot),
-                    implicit_conversion: Some(Box::new(ImplicitConstruct::named(ctx, "convert"))),
                     ..NodeFacts::default()
                 },
             ),
@@ -2176,14 +2187,20 @@ mod tests {
         let mut emitted = Emitted::default();
         let slot = emitted.expr(&literal, CheckedOp::Int(5u64.into()), Vec::new());
         emitted.stmt(&statement, CheckedStmtOp::Expr(slot));
-        let facts = HashMap::from([(
-            literal.source_span(),
-            NodeFacts {
-                ty: Some(AstType(int_literal(ctx, &5_i64.into()))),
+        emitted.used(
+            &literal,
+            ValueUse {
                 implicit_operation: Some(Box::new(ImplicitOp::Materialize {
                     target: AstType::int(ctx),
                 })),
                 materialized_temporary: Some(temporary),
+                ..ValueUse::default()
+            },
+        );
+        let facts = HashMap::from([(
+            literal.source_span(),
+            NodeFacts {
+                ty: Some(AstType(int_literal(ctx, &5_i64.into()))),
                 truthiness_condition: true,
                 ..NodeFacts::default()
             },
@@ -2258,10 +2275,9 @@ mod tests {
             Vec::new(),
         );
         emitted.stmt(&statement, CheckedStmtOp::Expr(slot));
-        let facts = HashMap::from([(
-            name.source_span(),
-            NodeFacts {
-                ty: Some(AstType::int(ctx)),
+        emitted.used(
+            &name,
+            ValueUse {
                 implicit_operation: Some(Box::new(ImplicitOp::Materialize {
                     target: AstType::int(ctx),
                 })),
@@ -2269,6 +2285,13 @@ mod tests {
                     owner: mojito_common::owner::OwnerId(7),
                     mutable: true,
                 }),
+                ..ValueUse::default()
+            },
+        );
+        let facts = HashMap::from([(
+            name.source_span(),
+            NodeFacts {
+                ty: Some(AstType::int(ctx)),
                 ..NodeFacts::default()
             },
         )]);
@@ -2694,18 +2717,20 @@ mod tests {
             Vec::new(),
         );
         emitted.stmt(&statement, CheckedStmtOp::Expr(slot));
-        let loaded = ValueUse {
-            loaded: true,
-            ..ValueUse::default()
-        };
-        emitted.0.uses.insert(name.source_span(), loaded);
+        emitted.used(
+            &name,
+            ValueUse {
+                loaded: true,
+                copied: true,
+                borrowed: Some(true),
+                ..ValueUse::default()
+            },
+        );
         let facts = HashMap::from([(
             name.source_span(),
             NodeFacts {
                 ty: Some(AstType::int(ctx)),
                 place_ty: Some(AstType::int(ctx)),
-                copy_place_value_use: true,
-                reference_value_use: Some(true),
                 ..NodeFacts::default()
             },
         )]);
@@ -2737,8 +2762,8 @@ mod tests {
         assert_eq!(sealed.held(CheckedNodeId(3)), CheckedNodeId(0));
     }
 
-    /// The ops of a name of `facts`, sealed, whose consumer reads it as `constant`.
-    fn read_as(ctx: &Context, facts: NodeFacts, constant: ParamKey) -> Vec<CheckedOp> {
+    /// The ops of a name of `facts`, sealed, whose consumer makes `made` of it.
+    fn consumed(ctx: &Context, facts: NodeFacts, made: ValueUse) -> Vec<CheckedOp> {
         let mut syntax = Syntax::default();
         let name = syntax.expr(ExprKind::Identifier("x".to_string()));
         let statement = syntax.stmt(StmtKind::Expr(name.clone()));
@@ -2749,11 +2774,7 @@ mod tests {
             Vec::new(),
         );
         emitted.stmt(&statement, CheckedStmtOp::Expr(slot));
-        let constant = ValueUse {
-            constant: Some(constant.into()),
-            ..ValueUse::default()
-        };
-        emitted.0.uses.insert(name.source_span(), constant);
+        emitted.used(&name, made);
         let facts = HashMap::from([(name.source_span(), facts)]);
         let sealed = sealed(ctx, &emitted.0, &[statement], &facts).expect("every node was emitted");
         sealed
@@ -2768,12 +2789,15 @@ mod tests {
         let ctx = &Context::new();
         let facts = NodeFacts {
             ty: Some(AstType::bool(ctx)),
-            reference_value_use: Some(false),
             ..NodeFacts::default()
         };
-        let constant = ParamKey::boolean(ctx, true);
+        let made = ValueUse {
+            constant: Some(ParamKey::boolean(ctx, true).into()),
+            borrowed: Some(false),
+            ..ValueUse::default()
+        };
         assert!(matches!(
-            read_as(ctx, facts, constant).as_slice(),
+            consumed(ctx, facts, made).as_slice(),
             [
                 CheckedOp::Identifier(..),
                 CheckedOp::ParamConstant {
@@ -2796,13 +2820,45 @@ mod tests {
             ty: Some(AstType::bool(ctx)),
             operation: Some(Box::new(DecidedOp::ParamConstant {
                 value: constant.into(),
-                literal_target: None,
             })),
             ..NodeFacts::default()
         };
+        let made = ValueUse {
+            constant: Some(constant.into()),
+            ..ValueUse::default()
+        };
         assert!(matches!(
-            read_as(ctx, facts, constant).as_slice(),
+            consumed(ctx, facts, made).as_slice(),
             [CheckedOp::ParamConstant { lifted: None, .. }]
+        ));
+    }
+
+    #[test]
+    fn a_literal_constants_conversion_wraps_it_as_a_literals_does() {
+        let ctx = &Context::new();
+        let literal = ParamKey::int_literal(ctx, &3_i64.into());
+        let facts = NodeFacts {
+            ty: Some(AstType(int_literal(ctx, &3_i64.into()))),
+            operation: Some(Box::new(DecidedOp::ParamConstant {
+                value: literal.into(),
+            })),
+            ..NodeFacts::default()
+        };
+        let made = ValueUse {
+            implicit_operation: Some(Box::new(ImplicitOp::Materialize {
+                target: AstType::int(ctx),
+            })),
+            ..ValueUse::default()
+        };
+        assert!(matches!(
+            consumed(ctx, facts, made).as_slice(),
+            [
+                CheckedOp::ParamConstant { lifted: None, .. },
+                CheckedOp::Implicit {
+                    op: ImplicitOp::Materialize { .. },
+                    operand: CheckedNodeId(0),
+                },
+            ]
         ));
     }
 
@@ -2938,7 +2994,7 @@ mod tests {
         let name = syntax.expr(ExprKind::Identifier("x".to_string()));
         let transfer = syntax.expr(ExprKind::Transfer(Box::new(name.clone())));
         let statement = syntax.stmt(StmtKind::Expr(transfer.clone()));
-        let verdict = |facts: NodeFacts| {
+        let verdict = |facts: NodeFacts, made: ValueUse| {
             let mut emitted = Emitted::default();
             let operand = emitted.expr(
                 &name,
@@ -2954,6 +3010,7 @@ mod tests {
                 Vec::new(),
             );
             emitted.stmt(&statement, CheckedStmtOp::Expr(slot));
+            emitted.used(&transfer, made);
             let facts = HashMap::from([(transfer.source_span(), facts)]);
             let sealed = sealed(ctx, &emitted.0, std::slice::from_ref(&statement), &facts)
                 .expect("every node was emitted");
@@ -2963,28 +3020,37 @@ mod tests {
             }
         };
         assert_eq!(
-            verdict(NodeFacts::default()),
+            verdict(NodeFacts::default(), ValueUse::default()),
             Some(TransferVerdict::PlaceMove)
         );
         assert_eq!(
-            verdict(NodeFacts {
-                transfer_verdict: Some(TransferVerdict::TrivialCopy),
-                ..NodeFacts::default()
-            }),
+            verdict(
+                NodeFacts {
+                    transfer_verdict: Some(TransferVerdict::TrivialCopy),
+                    ..NodeFacts::default()
+                },
+                ValueUse::default()
+            ),
             Some(TransferVerdict::TrivialCopy)
         );
         assert_eq!(
-            verdict(NodeFacts {
-                destroyed_transfer: true,
-                ..NodeFacts::default()
-            }),
+            verdict(
+                NodeFacts::default(),
+                ValueUse {
+                    destroyed: true,
+                    ..ValueUse::default()
+                }
+            ),
             Some(TransferVerdict::Destroy)
         );
         assert_eq!(
-            verdict(NodeFacts {
-                borrowed_read_call_place: true,
-                ..NodeFacts::default()
-            }),
+            verdict(
+                NodeFacts {
+                    borrowed_read_call_place: true,
+                    ..NodeFacts::default()
+                },
+                ValueUse::default()
+            ),
             None
         );
     }

@@ -2742,7 +2742,7 @@ bound to a `ref` parameter (`argument_reference_actual`, which lends the rvalue
 immutably, before and after its slot is materialized, as the pin's
 `Span(List(…))` is `mut=False`; a `ref` binding's
 `materialized_reference_actual` owns it mutably; both record the slot as
-`NodeFacts::materialized_temporary` whatever other operation the occurrence
+`ValueUse::materialized_temporary` whatever other operation the occurrence
 carries; the seal wraps the occurrence's value, under any conversion of it, in
 an `ImplicitOp::MaterializeTemporary { owner, mutable }` node, upstream's
 temporary held in a slot for as long as its borrower lives, and the emitter's
@@ -3659,9 +3659,14 @@ statement that holds the lambda. An expression is final when its own check ends
 (`Checker::checking`), as upstream's `emitExpr` returns a value its consumer does
 not write back to. A debug build asserts that too (`checker/emit/checks.rs`), but
 for the facts a consumer still writes (`WRITTEN_LATE`), which the entries of
-`waist-w9b` own. What a consumer makes of a value, the parameter value it reads it
-as or a load with no copy, is held beside the value's node, by its occurrence
-(`mojito_checked::emitted::ValueUse`), and the seal wraps the node in it. A spelled
+`waist-w9b` own. What a consumer makes of a value is held beside the value's node, by
+its occurrence (`mojito_checked::emitted::ValueUse`): its conversion, index
+normalization, or `rebind`, the slot a borrow holds it in, a borrow, a copy, or a load
+with no copy, an explicit destructor's taking it, and the parameter value it is read as.
+The seal wraps the node in each (`implicit_ops`), as upstream's
+`emitImplicitConversionToType`, `emitBValue`, and `emitCopyOfValue` return a new value
+over the one they take. It is erased where the value's record is, and is final when its
+consumer's statement ends. A spelled
 sugar's type is its construction's (`Checker::type_at`). A closure no lift
 can type and an occurrence with no node are reported once the whole program is
 checked, so neither hides a later body's error. `Checker::into_program` then only assembles:
@@ -3763,13 +3768,14 @@ the call `m.__radd__(1)` with its left operand evaluated first, and for a
 comparison its mirrored dunder, `0 < v` the call `v.__gt__(0)`
 (`InfixOp::right_operand_dunder`, upstream's
 `getReflectedComparisonSpecialFunction`), or a compile-time value read at run
-time, `CheckedOp::ParamConstant { value, literal_target, applications }`,
+time, `CheckedOp::ParamConstant { value, applications, lifted }`,
 recorded by `Checker::record_param_read` (and by `infer_string_op` and
 `record_element_index`), as upstream's `IREmitter` emits `kgen.param.constant`:
 it takes no value operand of its syntax op, only the outermost lifted
 applications under it, whose thunks `value` applies, as
-`CheckedOp::TypeValue`'s are (`Seal::lifted_under`), and its value category is
-`Value`; `Seal::shape_expression`, `DecidedOp::{operands, install}`), re-spells
+`CheckedOp::TypeValue`'s are (`Seal::lifted_under`), its value category is
+`Value`, and a literal one's conversion is its use's, as a literal's is;
+`Seal::shape_expression`, `DecidedOp::{operands, install}`), re-spells
 a call the check typed as another call before that (`Seal::respelled`): an
 instance method called through its type (`List[Int].__len__(xs)`,
 `NodeFacts::receiver_from_first_argument`) is the method call on its first
@@ -6641,7 +6647,7 @@ statement), and a `Variant` payload. The emitter also emits `Forward` for a
 conditional expression's merge read (`Emitter::conditional`), of one the
 checker did not find a reference: each arm
 initializes the result temporary (a `^` arm by a move, a place arm by a copy
-the checker marks `copy_place_value_use`), and the consumer takes it as any
+the checker marks `ValueUse::copied`), and the consumer takes it as any
 other rvalue.
 
 ### Partial Moves
