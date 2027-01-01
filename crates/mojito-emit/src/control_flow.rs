@@ -21,8 +21,8 @@ use pliron::op::Op;
 use pliron::operation::Operation;
 
 use mojito_checked::checked::{
-    CheckedCondition, CheckedNodeId, CheckedStmt, CheckedStmtId, CheckedStmtOp, IterationMode,
-    IterationProtocol,
+    CaseSubject, CheckedCondition, CheckedNodeId, CheckedStmt, CheckedStmtId, CheckedStmtOp,
+    IterationMode, IterationProtocol,
 };
 use mojito_common::owner::OwnerId;
 use mojito_dialect::hlcf::ops::{
@@ -497,7 +497,7 @@ impl Emitter<'_> {
     ) -> Result<(), EmitError> {
         match cond {
             CheckedCondition::Case {
-                anchor: Some(anchor),
+                subject: CaseSubject::Anchor(anchor),
                 ..
             } => self.statement(ctx, *anchor),
             _ => Ok(()),

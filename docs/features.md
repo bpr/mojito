@@ -54,7 +54,11 @@ arguments, error, and source passing, as upstream's
 `emitImplicitConversionToType` emits the constructor's call, where it was nine
 adjustments on the operand (R2710). A temporary a borrow holds in a hidden slot
 is a node too, `ImplicitOp::MaterializeTemporary` wrapping the held value,
-where its owner rode on eight adjustments (R2711). An rvalue lent to a `ref`
+where its owner rode on eight adjustments (R2711). One source occurrence builds
+one checked node, in the library too: a `case` pattern's value is the operand of
+the test it compiles to and a `case` condition's value its anchor's initializer,
+and the checked program holds no pattern, as upstream lowers one into its
+commands (R2042). An rvalue lent to a `ref`
 argument or receiver is lent immutably, before and after its slot is
 materialized, so a `Span` over a temporary `List` or display is `mut=False` at
 run time and as a compile-time argument, and a store through it is rejected, as

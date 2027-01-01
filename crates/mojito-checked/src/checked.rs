@@ -4146,18 +4146,15 @@ pub struct CheckedWithItem {
 }
 
 /// An `if`/`elif`/`while` condition: a boolean node, or a `case` test of a
-/// value's node by a pattern.
+/// value by a pattern.
 #[derive(Debug, Clone, serde::Serialize, serde::Deserialize)]
 pub enum CheckedCondition {
     Expr(CheckedNodeId),
-    /// `case pattern = value`: the value's node, the anchor declaring the
-    /// hidden subject the check synthesized over it, and the pattern's
-    /// commands and path reads, as a `match` case's; a failed test takes
-    /// the branch's else path.
+    /// `case pattern = value`: the value tested, and the commands and path
+    /// reads the pattern compiled to, as a `match` case's; a failed test
+    /// takes the branch's else path.
     Case {
-        pattern: CheckedPattern,
-        value: CheckedNodeId,
-        anchor: Option<CheckedStmtId>,
+        subject: CaseSubject,
         commands: Vec<CheckedCommand>,
         reads: Vec<CheckedPathRead>,
     },
@@ -4172,18 +4169,14 @@ impl CheckedCondition {
         }
     }
 
-    /// The condition's nodes in checked order: the value, then a
-    /// pattern's embedded expressions, then its commands'.
+    /// The condition's nodes in checked order: the value no anchor holds
+    /// yet, then the commands'.
     pub fn expressions(&self) -> Vec<CheckedNodeId> {
         match self {
             Self::Expr(value) => vec![*value],
             Self::Case {
-                pattern,
-                value,
-                commands,
-                ..
-            } => std::iter::once(*value)
-                .chain(pattern.expressions())
+                subject, commands, ..
+            } => (subject.value().into_iter())
                 .chain(commands.iter().flat_map(CheckedCommand::expressions))
                 .collect(),
         }
@@ -4195,12 +4188,10 @@ impl CheckedCondition {
         match self {
             Self::Expr(_) => Vec::new(),
             Self::Case {
-                anchor,
+                subject,
                 commands,
                 reads,
-                ..
-            } => anchor
-                .iter()
+            } => (subject.anchor().into_iter())
                 .map(std::slice::from_ref)
                 .chain(reads.iter().map(CheckedPathRead::statement))
                 .chain(commands.iter().flat_map(CheckedCommand::statements))
@@ -4212,20 +4203,17 @@ impl CheckedCondition {
         match self {
             Self::Expr(value) => Self::Expr(map.expression(*value)),
             Self::Case {
-                pattern,
-                value,
-                anchor,
+                subject,
                 commands,
                 reads,
             } => {
-                let value = map.expression(*value);
-                let pattern = pattern.map_operands(map);
-                let anchor = anchor.map(|anchor| map.statement(anchor));
+                let subject = match subject {
+                    CaseSubject::Value(value) => CaseSubject::Value(map.expression(*value)),
+                    CaseSubject::Anchor(anchor) => CaseSubject::Anchor(map.statement(*anchor)),
+                };
                 let reads = reads.iter().map(|read| read.map_operands(map)).collect();
                 Self::Case {
-                    pattern,
-                    value,
-                    anchor,
+                    subject,
                     commands: commands
                         .iter()
                         .map(|command| command.map_operands(map))
@@ -4237,11 +4225,44 @@ impl CheckedCondition {
     }
 }
 
-/// One `case` arm of a `match`: its pattern, the commands the check
-/// compiled it to and the path reads they make, its guard, and its body.
+/// The value a `case` condition tests.
+#[derive(Debug, Clone, Copy, serde::Serialize, serde::Deserialize)]
+pub enum CaseSubject {
+    /// The value as written: its node, at which the check records the
+    /// condition's plan.
+    Value(CheckedNodeId),
+    /// The anchor the plan declares the hidden subject by, whose
+    /// initializer the value is: what a sealed condition names, so that the
+    /// value is one node.
+    Anchor(CheckedStmtId),
+}
+
+impl CaseSubject {
+    /// The value's own node, when no anchor holds it.
+    pub const fn value(&self) -> Option<CheckedNodeId> {
+        match self {
+            Self::Value(value) => Some(*value),
+            Self::Anchor(_) => None,
+        }
+    }
+
+    /// The declaration anchoring the value.
+    pub const fn anchor(&self) -> Option<&CheckedStmtId> {
+        match self {
+            Self::Anchor(anchor) => Some(anchor),
+            Self::Value(_) => None,
+        }
+    }
+}
+
+/// One `case` arm of a `match`: the commands the check compiled its pattern
+/// to and the path reads they make, its guard, and its body.
+///
+/// The pattern itself is no part of the arm, as upstream's is lowered into
+/// its commands: a value it compares is one operand of one test, and a head
+/// it names is a case index or a type.
 #[derive(Debug, Clone, serde::Serialize, serde::Deserialize)]
 pub struct CheckedMatchCase {
-    pub pattern: CheckedPattern,
     /// The case's command list in pattern order, as upstream's: each test,
     /// which advances to the next case when it fails, and each binding,
     /// whose declaration is made once every test has passed. A `comptime
@@ -4267,13 +4288,12 @@ pub struct CheckedMatchCase {
 }
 
 impl CheckedMatchCase {
-    /// The arm's nodes in checked order: the pattern's, the tests', the
-    /// guard, then the compile-time condition.
+    /// The arm's nodes in checked order: the tests', the guard, then the
+    /// compile-time condition.
     pub fn expressions(&self) -> Vec<CheckedNodeId> {
-        self.pattern
-            .expressions()
-            .into_iter()
-            .chain(self.commands.iter().flat_map(CheckedCommand::expressions))
+        self.commands
+            .iter()
+            .flat_map(CheckedCommand::expressions)
             .chain(self.guard)
             .chain(self.condition)
             .collect()
@@ -4290,10 +4310,9 @@ impl CheckedMatchCase {
     }
 
     /// The case with each node it names replaced by `map`'s, in the order
-    /// the case's nodes are built: the pattern's, the reads', the
-    /// commands', the guard, the condition, then the body.
+    /// the case's nodes are built: the reads', the commands', the guard,
+    /// the condition, then the body.
     fn map_operands(&self, map: &mut dyn NodeMap) -> Self {
-        let pattern = self.pattern.map_operands(map);
         let reads = self
             .reads
             .iter()
@@ -4312,7 +4331,6 @@ impl CheckedMatchCase {
             .map(|statement| map.statement(*statement))
             .collect();
         Self {
-            pattern,
             commands,
             reads,
             guard,
@@ -4662,162 +4680,6 @@ impl MatchPlan {
 pub struct Warning {
     pub message: String,
     pub span: SourceSpan,
-}
-
-/// A checked `case` pattern: the source pattern
-/// ([`MatchPattern`](mojito_ast::ast::MatchPattern)) with each embedded
-/// expression replaced by its node.
-///
-/// The names it binds are definitions the pattern facts of the statement
-/// describe, not nodes.
-#[derive(Debug, Clone, serde::Serialize, serde::Deserialize)]
-pub struct CheckedPattern {
-    pub kind: CheckedPatternKind,
-    pub span: Span,
-    #[serde(with = "mojito_common::token::node_syntax")]
-    pub syntax_id: SyntaxId,
-}
-
-impl CheckedPattern {
-    /// The pattern's nodes in checked order.
-    pub fn expressions(&self) -> Vec<CheckedNodeId> {
-        let mut out = Vec::new();
-        self.collect_expressions(&mut out);
-        out
-    }
-
-    fn collect_expressions(&self, out: &mut Vec<CheckedNodeId>) {
-        match &self.kind {
-            CheckedPatternKind::Literal(value)
-            | CheckedPatternKind::Equal(value)
-            | CheckedPatternKind::Head(value) => out.push(*value),
-            CheckedPatternKind::As { pattern, .. } => pattern.collect_expressions(out),
-            CheckedPatternKind::Tuple(items) | CheckedPatternKind::Or(items) => {
-                for item in items {
-                    item.collect_expressions(out);
-                }
-            }
-            CheckedPatternKind::Sequence(items) => {
-                for item in items {
-                    item.pattern().collect_expressions(out);
-                }
-            }
-            CheckedPatternKind::Call { head, args, kwargs } => {
-                out.push(*head);
-                for pattern in args {
-                    pattern.collect_expressions(out);
-                }
-                for (_, pattern) in kwargs {
-                    pattern.collect_expressions(out);
-                }
-            }
-            CheckedPatternKind::Fields(fields) => {
-                for (_, pattern) in fields {
-                    pattern.collect_expressions(out);
-                }
-            }
-            CheckedPatternKind::Wildcard | CheckedPatternKind::Bind { .. } => {}
-        }
-    }
-
-    pub(crate) fn map_operands(&self, map: &mut dyn NodeMap) -> Self {
-        let kind = match &self.kind {
-            CheckedPatternKind::Wildcard => CheckedPatternKind::Wildcard,
-            CheckedPatternKind::Bind { name, mode } => CheckedPatternKind::Bind {
-                name: name.clone(),
-                mode: *mode,
-            },
-            CheckedPatternKind::Literal(value) => {
-                CheckedPatternKind::Literal(map.expression(*value))
-            }
-            CheckedPatternKind::Equal(value) => CheckedPatternKind::Equal(map.expression(*value)),
-            CheckedPatternKind::Head(value) => CheckedPatternKind::Head(map.expression(*value)),
-            CheckedPatternKind::Tuple(items) => {
-                CheckedPatternKind::Tuple(items.iter().map(|item| item.map_operands(map)).collect())
-            }
-            CheckedPatternKind::Or(items) => {
-                CheckedPatternKind::Or(items.iter().map(|item| item.map_operands(map)).collect())
-            }
-            CheckedPatternKind::Sequence(items) => CheckedPatternKind::Sequence(
-                items
-                    .iter()
-                    .map(|item| match item {
-                        CheckedSequencePattern::Element(pattern) => {
-                            CheckedSequencePattern::Element(pattern.map_operands(map))
-                        }
-                        CheckedSequencePattern::Star(pattern) => {
-                            CheckedSequencePattern::Star(pattern.map_operands(map))
-                        }
-                    })
-                    .collect(),
-            ),
-            CheckedPatternKind::Call { head, args, kwargs } => CheckedPatternKind::Call {
-                head: map.expression(*head),
-                args: args.iter().map(|item| item.map_operands(map)).collect(),
-                kwargs: kwargs
-                    .iter()
-                    .map(|(name, pattern)| (name.clone(), pattern.map_operands(map)))
-                    .collect(),
-            },
-            CheckedPatternKind::Fields(fields) => CheckedPatternKind::Fields(
-                fields
-                    .iter()
-                    .map(|(name, pattern)| (name.clone(), pattern.map_operands(map)))
-                    .collect(),
-            ),
-            CheckedPatternKind::As { pattern, name } => CheckedPatternKind::As {
-                pattern: Box::new(pattern.map_operands(map)),
-                name: name.clone(),
-            },
-        };
-        Self {
-            kind,
-            span: self.span,
-            syntax_id: self.syntax_id,
-        }
-    }
-}
-
-/// The forms of a [`CheckedPattern`], one per
-/// [`MatchPatternKind`](mojito_ast::ast::MatchPatternKind).
-#[derive(Debug, Clone, serde::Serialize, serde::Deserialize)]
-pub enum CheckedPatternKind {
-    Wildcard,
-    Bind {
-        name: String,
-        mode: BindingMode,
-    },
-    Literal(CheckedNodeId),
-    Equal(CheckedNodeId),
-    Tuple(Vec<CheckedPattern>),
-    Sequence(Vec<CheckedSequencePattern>),
-    Call {
-        head: CheckedNodeId,
-        args: Vec<CheckedPattern>,
-        kwargs: Vec<(String, CheckedPattern)>,
-    },
-    Head(CheckedNodeId),
-    Fields(Vec<(String, CheckedPattern)>),
-    Or(Vec<CheckedPattern>),
-    As {
-        pattern: Box<CheckedPattern>,
-        name: String,
-    },
-}
-
-/// One element of a checked sequence pattern.
-#[derive(Debug, Clone, serde::Serialize, serde::Deserialize)]
-pub enum CheckedSequencePattern {
-    Element(CheckedPattern),
-    Star(CheckedPattern),
-}
-
-impl CheckedSequencePattern {
-    pub const fn pattern(&self) -> &CheckedPattern {
-        match self {
-            Self::Element(pattern) | Self::Star(pattern) => pattern,
-        }
-    }
 }
 
 /// A checked destructuring target: the source target
@@ -5527,9 +5389,6 @@ impl CheckedTables {
                     walk(std::slice::from_ref(anchor), visit);
                 }
                 for case in cases {
-                    for node in case.pattern.expressions() {
-                        self.walk_expression(node, visit);
-                    }
                     if let Some(condition) = case.condition {
                         self.walk_expression(condition, visit);
                     }

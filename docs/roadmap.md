@@ -1520,8 +1520,9 @@ ends (`checker/emission.rs`).
 - [ ] **R3600 A `match` is emitted from a planned list of commands**
 
   Slice W9.5 of `docs/pliron-backend-pivot-plan.md`.
-  - Emit each `case`'s test from its checked pattern, as `ExprPatterns.cpp`
-    does.
+  - Emit each `case`'s tests and bindings from its `CheckedCommand`s, as
+    `ExprPatterns.cpp` does from its `PatternCommand`s. The checked program
+    holds no pattern since R2042 (2026-12-31).
   - Fact: `match_plan`.
   - The commands of an `if`, `while`, or `guard` with a `case` condition are
     still HIR's too (`HirStmt::conditions`), and move with them.
@@ -6799,31 +6800,6 @@ Within the track, an entry Mojito runs to a wrong result, or accepts where the p
     `denotes`), as a binding of an application already is, so the lifted
     function names the owner's lowered lambda instead of re-binding it.
   - Found while landing R1940 (2026-11-05).
-  - Depends on nothing.
-  - Model: Opus, Not Planned.
-
-- [ ] **R2042 A `case` pattern's value builds a checked node of its own
-  beside the one inside the case's planned test**
-
-  The checked arena builds a node for each expression a `case` pattern
-  embeds (`CheckedPattern`), and again for the clone of that expression
-  the pattern compiler put in the case's planned test (`subject ==
-  value`) or `comptime match` condition, so one source occurrence builds
-  two nodes.
-  - Upstream's pattern is lowered into its tests: the value is one
-    operand of one comparison, never a node of its own.
-  - Lever: let the checked pattern name the test's operand, or carry no
-    expression nodes at all, and move the readers of
-    `CheckedPattern::expressions` (HIR, the comptime rewrite) to the
-    commands.
-  - Probe: `checked_boundary_keys_template_source_provenance_by_occurrence`
-    in `tests/checker_test.rs` with `MOJITO_STD_PACKAGE=0` and the
-    whole-program check (`checked.expressions()` instead of
-    `own_expressions`) reports 99 duplicates, every one a pattern value:
-    `case "bool":` and `case .bool:` in `DType`, `comptime match width:
-    case 8:`, and `comptime match dtype: case .float16:` in
-    `utils/numerics.mojo`, `math/math.mojo`, and `simd.mojo`.
-  - Restore that test's whole-program check with the fix.
   - Depends on nothing.
   - Model: Opus, Not Planned.
 

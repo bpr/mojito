@@ -883,8 +883,8 @@ impl Lower<'_> {
     fn condition_subject(&mut self, cond: &CheckedCondition) {
         match cond {
             CheckedCondition::Expr(test) => self.lower_comprehensions(*test),
-            CheckedCondition::Case { anchor, .. } => {
-                if let Some(anchor) = anchor {
+            CheckedCondition::Case { subject, .. } => {
+                if let Some(anchor) = subject.anchor() {
                     self.hold(*anchor);
                 }
             }

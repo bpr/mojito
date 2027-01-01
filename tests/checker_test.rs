@@ -211,6 +211,33 @@ fn own_expressions(
         .filter(|expression| !from_library(expression.source.as_deref()))
 }
 
+/// Assert that each occurrence of source syntax in `checked`, the library's
+/// included when the program holds it, built one node. An implicit operation's
+/// node, and a lifted constant's, is at its operand's occurrence.
+fn assert_one_node_per_occurrence(checked: &mojito::checked::CheckedProgram) {
+    let mut locations = std::collections::HashSet::new();
+    let duplicates: Vec<_> = checked
+        .expressions()
+        .iter()
+        .filter(|expression| {
+            !matches!(
+                expression.op,
+                CheckedOp::Implicit { .. }
+                    | CheckedOp::ParamConstant {
+                        lifted: Some(_),
+                        ..
+                    }
+            )
+        })
+        .filter(|expression| !locations.insert(expression.location()))
+        .map(|expression| (expression.location(), &expression.op))
+        .collect();
+    assert!(
+        duplicates.is_empty(),
+        "one checked syntax occurrence must build exactly one node: {duplicates:#?}"
+    );
+}
+
 /// The name the statement `op` declares, as upstream's symbol op names
 /// itself.
 fn declared_name(op: &mojito::checked::CheckedStmtOp) -> Option<&str> {
@@ -460,16 +487,32 @@ fn checked_boundary_keys_template_source_provenance_by_occurrence() {
     });
     assert_eq!(xs, 1);
 
-    // An implicit operation's node is at its operand's occurrence.
-    let mut locations = std::collections::HashSet::new();
-    for expression in own_expressions(checked)
-        .filter(|expression| !matches!(expression.op, mojito::checked::CheckedOp::Implicit { .. }))
-    {
-        assert!(
-            locations.insert(expression.location()),
-            "one checked syntax occurrence must build exactly one node"
-        );
+    assert_one_node_per_occurrence(checked);
+}
+
+#[test]
+fn a_case_patterns_value_is_one_checked_node() {
+    let source = "def classify(x: Int, y: Optional[Int]) -> Int:\n    match x:\n        case 101 | 102:\n            return 10\n        case == Int(107):\n            return 20\n        case _:\n            pass\n    if case .some(103) = y:\n        return 30\n    while case (104, _) = (x, x):\n        return 40\n    guard case 105 = x else:\n        return 50\n    return 60\n\ndef width[n: Int]() -> Int:\n    comptime match n:\n        case 108:\n            return 1\n        case 116 | 132:\n            return 2\n        case _:\n            return 3\n\ndef main():\n    print(classify(1, 2), width[9](), width[64]())\n";
+    let program = checked_source_with_std(source, "pattern_values.mojo").expect("check");
+    let checked = program.checked();
+    assert_one_node_per_occurrence(checked);
+    for value in [101, 102, 103, 104, 105, 108, 116, 132] {
+        let spelled = own_expressions(checked)
+            .filter(|expression| {
+                matches!(&expression.op, CheckedOp::Int(literal) if literal.to_string() == value.to_string())
+            })
+            .count();
+        assert_eq!(spelled, 1, "{value} is one operand of one test");
     }
+}
+
+#[test]
+fn a_called_fields_read_is_a_node_beside_its_call() {
+    let source = "struct Holder[F: def(Int) -> Int](Movable):\n    var callback: Self.F\n\n    def __init__(out self, var callback: Self.F):\n        self.callback = callback^\n\n    def apply(self, x: Int) -> Int:\n        return self.callback(x)\n\ndef twice(x: Int) -> Int:\n    return 2 * x\n\ndef main():\n    print(Holder(twice).apply(4))\n";
+    let program = checked_source_with_std(source, "called_field.mojo").expect("check");
+    let checked = program.checked();
+    assert!(own_expressions(checked).any(|node| matches!(node.op, CheckedOp::Invoke { .. })));
+    assert_one_node_per_occurrence(checked);
 }
 
 #[test]
@@ -477,24 +520,7 @@ fn type_member_construction_spells_its_alias_under_the_call_identity() {
     let source = "def seed() -> Int:\n    return 3\n\nstruct Holder[v: Int = seed(), //](TrivialRegisterPassable):\n    var _d: Int\n\n    def __init__(out self):\n        self._d = 0\n\n    comptime current = Holder[v=seed()]\n\n    def get(self) -> Int:\n        return Self.v\n\ndef main():\n    print(Holder.current().get())\n    print(Holder.current().get())\n";
     let program = checked_source_with_std(source, "alias_construction.mojo").expect("check");
     let checked = program.checked();
-    // An implicit operation's node, and a lifted constant's, is at its
-    // operand's occurrence.
-    let mut locations = std::collections::HashSet::new();
-    for expression in own_expressions(checked).filter(|expression| {
-        !matches!(
-            expression.op,
-            CheckedOp::Implicit { .. }
-                | CheckedOp::ParamConstant {
-                    lifted: Some(_),
-                    ..
-                }
-        )
-    }) {
-        assert!(
-            locations.insert(expression.location()),
-            "one checked syntax occurrence must build exactly one node: {expression:?}"
-        );
-    }
+    assert_one_node_per_occurrence(checked);
 }
 
 #[test]

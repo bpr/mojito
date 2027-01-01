@@ -13,18 +13,17 @@
 use super::EmittedSlot;
 use mojito_ast::ast::{
     BindingMode, ComprehensionClause, Condition, DestructureTarget, DestructureTargetKind, Expr,
-    ExprKind, FnParam, KwArg, MatchCase, MatchPattern, MatchPatternKind, ParamArg, SequencePattern,
-    SequenceTarget, Stmt, StmtKind, SubscriptArg, TStringPart,
+    ExprKind, FnParam, KwArg, MatchCase, ParamArg, SequenceTarget, Stmt, StmtKind, SubscriptArg,
+    TStringPart,
 };
 use mojito_ast::visit::{self, Visitor};
 use mojito_checked::checked::{
-    CheckedComprehensionClause, CheckedCondition, CheckedDef, CheckedField, CheckedFnParam,
-    CheckedKwArg, CheckedMatchCase, CheckedMethod, CheckedNodeId, CheckedOp, CheckedParamArg,
-    CheckedParameter, CheckedPattern, CheckedPatternKind, CheckedSequencePattern,
-    CheckedSequenceTarget, CheckedSignature, CheckedStmtId, CheckedStmtOp, CheckedStruct,
-    CheckedStructComptime, CheckedSubscriptArg, CheckedTStringPart, CheckedTarget,
-    CheckedTargetKind, CheckedTrait, CheckedTraitComptime, CheckedTraitDefault, CheckedTraitMethod,
-    CheckedWithItem, MatchEmission,
+    CaseSubject, CheckedComprehensionClause, CheckedCondition, CheckedDef, CheckedField,
+    CheckedFnParam, CheckedKwArg, CheckedMatchCase, CheckedMethod, CheckedNodeId, CheckedOp,
+    CheckedParamArg, CheckedParameter, CheckedSequenceTarget, CheckedSignature, CheckedStmtId,
+    CheckedStmtOp, CheckedStruct, CheckedStructComptime, CheckedSubscriptArg, CheckedTStringPart,
+    CheckedTarget, CheckedTargetKind, CheckedTrait, CheckedTraitComptime, CheckedTraitDefault,
+    CheckedTraitMethod, CheckedWithItem, MatchEmission,
 };
 use mojito_common::token::SourceSpan;
 use mojito_dialect::declaration::{InlineLevel, ResultConvention};
@@ -460,63 +459,6 @@ impl Ops<'_> {
             .collect()
     }
 
-    fn pattern(&self, pattern: &MatchPattern) -> Result<CheckedPattern, Missing> {
-        let patterns = |items: &[MatchPattern]| -> Result<Vec<CheckedPattern>, Missing> {
-            items.iter().map(|item| self.pattern(item)).collect()
-        };
-        let named =
-            |items: &[(String, MatchPattern)]| -> Result<Vec<(String, CheckedPattern)>, Missing> {
-                items
-                    .iter()
-                    .map(|(name, pattern)| Ok((name.clone(), self.pattern(pattern)?)))
-                    .collect()
-            };
-        let kind = match &pattern.kind {
-            MatchPatternKind::Wildcard => CheckedPatternKind::Wildcard,
-            MatchPatternKind::Bind { name, mode } => CheckedPatternKind::Bind {
-                name: name.clone(),
-                mode: *mode,
-            },
-            MatchPatternKind::Literal { value, .. } => {
-                CheckedPatternKind::Literal(self.expr(value)?)
-            }
-            MatchPatternKind::Equal { value, .. } => CheckedPatternKind::Equal(self.expr(value)?),
-            MatchPatternKind::Head(value) => CheckedPatternKind::Head(self.expr(value)?),
-            MatchPatternKind::Tuple(items) => CheckedPatternKind::Tuple(patterns(items)?),
-            MatchPatternKind::Or(items) => CheckedPatternKind::Or(patterns(items)?),
-            MatchPatternKind::Sequence(items) => CheckedPatternKind::Sequence(
-                items
-                    .iter()
-                    .map(|item| {
-                        Ok(match item {
-                            SequencePattern::Element(pattern) => {
-                                CheckedSequencePattern::Element(self.pattern(pattern)?)
-                            }
-                            SequencePattern::Star(pattern) => {
-                                CheckedSequencePattern::Star(self.pattern(pattern)?)
-                            }
-                        })
-                    })
-                    .collect::<Result<_, _>>()?,
-            ),
-            MatchPatternKind::Call { head, args, kwargs } => CheckedPatternKind::Call {
-                head: self.expr(head)?,
-                args: patterns(args)?,
-                kwargs: named(kwargs)?,
-            },
-            MatchPatternKind::Fields(fields) => CheckedPatternKind::Fields(named(fields)?),
-            MatchPatternKind::As { pattern, name } => CheckedPatternKind::As {
-                pattern: Box::new(self.pattern(pattern)?),
-                name: name.clone(),
-            },
-        };
-        Ok(CheckedPattern {
-            kind,
-            span: pattern.span,
-            syntax_id: pattern.syntax_id,
-        })
-    }
-
     fn stmt(&self, statement: &Stmt) -> Result<CheckedStmtId, Missing> {
         match self.index.get(&statement.source_span()) {
             Some(EmittedSlot::Statement(id)) => Ok(*id),
@@ -557,10 +499,8 @@ impl Ops<'_> {
     fn condition(&self, condition: &Condition) -> Result<CheckedCondition, Missing> {
         Ok(match condition {
             Condition::Expr(value) => CheckedCondition::Expr(self.expr(value)?),
-            Condition::Case { pattern, value } => CheckedCondition::Case {
-                value: self.expr(value)?,
-                pattern: self.pattern(pattern)?,
-                anchor: None,
+            Condition::Case { value, .. } => CheckedCondition::Case {
+                subject: CaseSubject::Value(self.expr(value)?),
                 commands: Vec::new(),
                 reads: Vec::new(),
             },
@@ -584,7 +524,6 @@ impl Ops<'_> {
             .iter()
             .map(|case| {
                 Ok(CheckedMatchCase {
-                    pattern: self.pattern(&case.pattern)?,
                     commands: Vec::new(),
                     reads: Vec::new(),
                     guard: self.optional(case.guard.as_ref())?,

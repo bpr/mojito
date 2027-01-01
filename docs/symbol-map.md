@@ -441,9 +441,10 @@ annotation site—must be returned as diagnostics, never encoded with `expect`,
   from copies of the state and whose else region advances the enclosing case,
   and every binding's declaration follows the commands. `check_case_condition`
   checks an `if`/`elif`/`while` `case pattern = value` branch the same way (the
-  anchor by `anchor_subject`, the plan recorded at the pattern, the body in the
-  bindings' scope); `CheckedCondition::Case` carries the anchor and commands,
-  and the emitter's `conditional_chain` and `while_loop` build them as a one-case
+  anchor by `anchor_subject`, the plan recorded at the value, the body in the
+  bindings' scope); `CheckedCondition::Case` carries the anchor
+  (`CaseSubject::Anchor`, which the seal puts in place of the value's own node)
+  and the commands, and the emitter's `conditional_chain` and `while_loop` build them as a one-case
   `hlcf.match` in the chain's else region or the loop's header. A runtime
   `guard` (`StmtKind::Guard`, `parser/stmts.rs`'s `parse_guard`) is
   `check_guard` in `checker/patterns.rs`: a `case` condition goes through the
@@ -3717,7 +3718,7 @@ program to `kgen.generator` ops. `src/emission.rs` is the driver's side of it
 | If you change… | Start at… | Also inspect… |
 |---|---|---|
 | Syntax or AST shape | [`grammar.md`](grammar.md), `parser.rs`, `ast.rs` | Parser tests, `frontend.md`, feature matrix. |
-| A `case` pattern, a destructuring target, or a `case` condition | `parser/patterns.rs` (`parse_match`, `parse_condition`, `parse_guard`, `parse_target_display`, `parse_loop_target` for `for` and comprehension targets, `expr_to_target`), `ast.rs` (`MatchPattern`, `DestructureTarget`, `Condition`, `MatchCase`) | `visit.rs` (`walk_pattern`, `walk_target`, `walk_condition`), `checked.rs` (`CheckedPattern`, `CheckedTarget`, `CheckedCondition`), every AST walker (`module.rs`, `comptime/rewrite.rs`, `explicit_destroy.rs`), `docs/notes/pattern-matching-evidence.md`. |
+| A `case` pattern, a destructuring target, or a `case` condition | `parser/patterns.rs` (`parse_match`, `parse_condition`, `parse_guard`, `parse_target_display`, `parse_loop_target` for `for` and comprehension targets, `expr_to_target`), `ast.rs` (`MatchPattern`, `DestructureTarget`, `Condition`, `MatchCase`) | `visit.rs` (`walk_pattern`, `walk_target`, `walk_condition`), `checked.rs` (`CheckedCommand`, `CheckedTarget`, `CheckedCondition`; no pattern crosses the check), every AST walker (`module.rs`, `comptime/rewrite.rs`, `explicit_destroy.rs`), `docs/notes/pattern-matching-evidence.md`. |
 | Argument binding | `call.rs` | Checker adapters, the VM's parameter `Binding`s, and call-parity tests. |
 | Whether a struct method constructs a vector at a lane its own parameters spell | `mojito-ast/simd_width.rs` (`method_constructs_at_own_lane`) | No caller in the workspace. |
 | An AST walk (read-only `Visitor`, in-place `MutVisitor`; patterns and targets have their own hooks) | `mojito-ast/visit.rs` | `comptime/pack_qualification.rs`, `ast::stamp_source`, `checker/rebind.rs`. |

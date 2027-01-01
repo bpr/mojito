@@ -14,6 +14,15 @@ to evolve under the `0.x` compatibility rules.
   (R3287). No behavior changes yet. The three slices R751 asked for are R3593
   to R3595.
 
+- One source occurrence builds one checked node (R2042). A `case` pattern's value is the
+  operand of the test it compiles to, as in upstream's `PatternCommand`s, where the
+  checked program held the pattern too, with a second node for each value. The value of
+  an `if case`, `while case`, or `guard case` is the initializer of its anchor alone, and
+  the field read under `holder.callback(1)` has an identity of its own.
+  `checked::CheckedPattern`, `CheckedPatternKind`, and `CheckedSequencePattern` are gone,
+  and `CheckedCondition::Case` holds a `CaseSubject` in place of `value` and `anchor`. The
+  package format changes. No program's output changes.
+
 - A parameter default is checked with its signature, before any body (R3864), as
   upstream checks it, where a method's, a trait default's, and a requirement's waited
   for its body. Results change, each to the pin's:

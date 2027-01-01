@@ -23,14 +23,15 @@ use super::{
 };
 use crate::ast_type::TableParam;
 use crate::checked::{
-    CheckedCommand, CheckedComprehensionClause, CheckedCondition, CheckedDef, CheckedExcept,
-    CheckedMatchCase, CheckedMethod, CheckedNodeId, CheckedOp, CheckedParamArg, CheckedParameter,
-    CheckedPathRead, CheckedStmtId, CheckedStmtOp, CheckedStruct, CheckedStructComptime,
-    CheckedTables, CheckedTarget, CheckedTargetKind, CheckedTrait, CheckedTraitComptime,
-    CheckedTraitDefault, CheckedTraitMethod, CheckedTupleUnpackElement, DecidedOp, DeclaredLeaf,
-    ImplicitOp, MatchPlan, NodeFacts, NodeMap, Outermost, Signatures, TransferVerdict,
-    apply_spelled, expression_node, implicit_node, implicit_ops, lifted, lifted_node, map_params,
-    parameter_layout, spelled_construction, statement_node, subscript_attribute,
+    CaseSubject, CheckedCommand, CheckedComprehensionClause, CheckedCondition, CheckedDef,
+    CheckedExcept, CheckedMatchCase, CheckedMethod, CheckedNodeId, CheckedOp, CheckedParamArg,
+    CheckedParameter, CheckedPathRead, CheckedStmtId, CheckedStmtOp, CheckedStruct,
+    CheckedStructComptime, CheckedTables, CheckedTarget, CheckedTargetKind, CheckedTrait,
+    CheckedTraitComptime, CheckedTraitDefault, CheckedTraitMethod, CheckedTupleUnpackElement,
+    DecidedOp, DeclaredLeaf, ImplicitOp, MatchPlan, NodeFacts, NodeMap, Outermost, Signatures,
+    TransferVerdict, apply_spelled, expression_node, implicit_node, implicit_ops, lifted,
+    lifted_node, map_params, parameter_layout, spelled_construction, statement_node,
+    subscript_attribute,
 };
 use crate::unit::LoweringUnit;
 use mojito_ast::ast::BindingMode;
@@ -249,6 +250,11 @@ struct Seal<'a> {
 /// no syntax spells ([`Seal::synthesize`]), above every emitted slot.
 const SYNTHESIZED: u32 = u32::MAX / 2;
 
+/// The ordinal a callable field's read derives its identity from the
+/// method-call spelling by ([`SyntaxId::derived`]), clear of the ordinals the
+/// check derives by.
+const FIELD_READ_ORDINAL: u32 = u32::MAX - 75;
+
 /// A member read a re-spelled call applies that no syntax spells: member
 /// `field` of the emitted operand `object`, at `at`, with the facts
 /// `facts`, as upstream's emitter reads `holder.callback` before it calls
@@ -418,7 +424,15 @@ impl<'a> Seal<'a> {
                     callee: self.synthesize(SynthesizedMember {
                         object: *object,
                         field: method.clone(),
-                        at: node.at.clone(),
+                        // The read is no syntax of its own: it takes an
+                        // identity derived from the call's.
+                        at: SourceSpan {
+                            syntax: node
+                                .at
+                                .syntax
+                                .map(|call| SyntaxId::derived(call, FIELD_READ_ORDINAL)),
+                            ..node.at.clone()
+                        },
                         facts: NodeFacts {
                             ty: Some(*callable),
                             ..NodeFacts::EMPTY
@@ -1228,21 +1242,23 @@ impl<'a> Seal<'a> {
             .collect()
     }
 
-    /// A `case` condition with the plan the check recorded on its value.
+    /// A `case` condition with the plan the check recorded on its value,
+    /// which the plan's anchor then holds.
     fn condition(&self, condition: &CheckedCondition) -> CheckedCondition {
         match condition {
-            CheckedCondition::Case { pattern, value, .. } => {
+            CheckedCondition::Case {
+                subject: subject @ CaseSubject::Value(value),
+                ..
+            } => {
                 let plan = self.expression_facts(*value).match_plan.as_ref();
                 let (commands, reads) = Self::case_program(plan, 0);
                 CheckedCondition::Case {
-                    pattern: pattern.clone(),
-                    value: *value,
-                    anchor: Self::anchor(plan),
+                    subject: Self::anchor(plan).map_or(*subject, CaseSubject::Anchor),
                     commands,
                     reads,
                 }
             }
-            condition @ CheckedCondition::Expr(_) => condition.clone(),
+            condition => condition.clone(),
         }
     }
 
@@ -1259,7 +1275,6 @@ impl<'a> Seal<'a> {
                     .and_then(|plan| plan.conditions.get(index).copied())
                     .flatten();
                 CheckedMatchCase {
-                    pattern: case.pattern.clone(),
                     commands,
                     reads,
                     guard: case.guard.filter(|_| !comptime),
@@ -1465,10 +1480,9 @@ mod tests {
     use crate::checked::{
         BracketBinding, BracketBound, CheckedCommand, CheckedDef, CheckedDefaultWrapper,
         CheckedMatchCase, CheckedMethod, CheckedNodeId, CheckedOp, CheckedParamArg,
-        CheckedParameter, CheckedPathRead, CheckedPattern, CheckedPatternKind, CheckedSignature,
-        CheckedStmtId, CheckedStmtOp, CheckedStruct, CheckedTables, ConformanceFacts,
-        DeclarationSites, ImplicitConstruct, ImplicitOp, MatchEmission, MatchPlan, NodeFacts,
-        Signatures, TransferVerdict,
+        CheckedParameter, CheckedPathRead, CheckedSignature, CheckedStmtId, CheckedStmtOp,
+        CheckedStruct, CheckedTables, ConformanceFacts, DeclarationSites, ImplicitConstruct,
+        ImplicitOp, MatchEmission, MatchPlan, NodeFacts, Signatures, TransferVerdict,
     };
     use crate::emitted::Unsealed;
     use crate::emitted::{EmittedDesugar, EmittedExpr, EmittedNodes, EmittedSlot, EmittedStmt};
@@ -2263,11 +2277,6 @@ mod tests {
             CheckedStmtOp::Match {
                 anchor: None,
                 cases: vec![CheckedMatchCase {
-                    pattern: CheckedPattern {
-                        kind: CheckedPatternKind::Wildcard,
-                        span: Span::default(),
-                        syntax_id: SyntaxId(0),
-                    },
                     commands: Vec::new(),
                     reads: Vec::new(),
                     guard: None,
