@@ -23,7 +23,7 @@ use crate::declare::{
     Added, BodyPlace, DeclaredPart, OpenDeclaration, Signatures, UnitFrame,
     address_unchecked_arguments,
 };
-use crate::emitter::{EmitInput, Emitted, emit_module_initializer, emit_unit};
+use crate::emitter::{EmitInput, Emitted, OpenUnit, end_unit, open_module_initializer, open_unit};
 
 /// A program's module as the emitter built it.
 pub struct EmittedProgram {
@@ -107,13 +107,25 @@ impl<'a> ProgramEmitter<'a> {
     /// whose nodes `checked` holds. Nothing is emitted for one that is not among
     /// the program's.
     pub fn body(&mut self, ctx: &mut Context, checked: CheckedBody<'_>, unit: LoweringUnit<'_>) {
-        let Some(mut body) = self.open(ctx, checked, unit) else {
-            return;
-        };
+        if let Some((body, unit)) = self.begin(ctx, checked, unit) {
+            self.run(ctx, checked, &body, unit);
+        }
+    }
+
+    /// Declare the whole body of the lowering `unit` ([`Self::body`]), and begin
+    /// it ([`Self::start`]).
+    pub fn begin(
+        &mut self,
+        ctx: &mut Context,
+        checked: CheckedBody<'_>,
+        unit: LoweringUnit<'_>,
+    ) -> Option<(OpenEmission, OpenUnit)> {
+        let mut body = self.open(ctx, checked, unit)?;
         let frame = UnitFrame::of(unit, checked);
         let statements = frame.as_ref().map_or(&[][..], UnitFrame::statements);
         self.declare_statements(ctx, checked, &mut body, statements);
-        self.emit(ctx, checked, &body, unit);
+        let started = self.start(ctx, checked, &body, unit)?;
+        Some((body, started))
     }
 
     /// Open the body of the lowering `unit`, no constant, none of whose
@@ -165,9 +177,8 @@ impl<'a> ProgramEmitter<'a> {
         body: &OpenEmission,
         unit: LoweringUnit<'_>,
     ) {
-        if body.declared {
-            let emitted = emit_unit(ctx, &self.input(checked), unit);
-            self.bodies.insert(body.declaration.place(), emitted);
+        if let Some(unit) = self.start(ctx, checked, body, unit) {
+            self.run(ctx, checked, body, unit);
         }
     }
 
@@ -180,13 +191,67 @@ impl<'a> ProgramEmitter<'a> {
         body: &OpenEmission,
         statements: &[CheckedStmtId],
     ) {
-        if body.declared {
-            let emitted = emit_module_initializer(ctx, &self.input(checked), statements);
-            let (initializer, lifted) = emitted
-                .into_iter()
-                .partition(|(name, _)| name == MODULE_INITIALIZER);
-            self.bodies.insert(BodyPlace::Lifted, lifted);
-            self.bodies.insert(BodyPlace::Initializer, initializer);
+        if let Some(unit) = self.start_initializer(ctx, checked, body, statements) {
+            self.run(ctx, checked, body, unit);
+        }
+    }
+
+    /// Begin the functions of `body` ([`Self::emit`]), none of whose steps is
+    /// taken. `None` for a body whose declarations were not made.
+    pub fn start(
+        &self,
+        ctx: &mut Context,
+        checked: CheckedBody<'_>,
+        body: &OpenEmission,
+        unit: LoweringUnit<'_>,
+    ) -> Option<OpenUnit> {
+        (body.declared).then(|| open_unit(ctx, &self.input(checked), unit))
+    }
+
+    /// Begin the module initializer `body` ([`Self::emit_initializer`]), as
+    /// [`Self::start`] begins any other.
+    pub fn start_initializer(
+        &self,
+        ctx: &mut Context,
+        checked: CheckedBody<'_>,
+        body: &OpenEmission,
+        statements: &[CheckedStmtId],
+    ) -> Option<OpenUnit> {
+        (body.declared).then(|| open_module_initializer(ctx, &self.input(checked), statements))
+    }
+
+    /// Take the next step of `unit`, over the nodes `checked` holds; whether
+    /// there was one.
+    pub fn advance(
+        &self,
+        ctx: &mut Context,
+        checked: CheckedBody<'_>,
+        unit: &mut OpenUnit,
+    ) -> bool {
+        unit.advance(ctx, &self.input(checked))
+    }
+
+    /// Keep the functions of `body`, each step of whose `unit` is taken, for
+    /// the module.
+    pub fn end(
+        &mut self,
+        ctx: &mut Context,
+        checked: CheckedBody<'_>,
+        body: &OpenEmission,
+        unit: OpenUnit,
+    ) {
+        let emitted = end_unit(ctx, &self.input(checked), unit);
+        match body.declaration.place() {
+            BodyPlace::Lifted => {
+                let (initializer, lifted) = emitted
+                    .into_iter()
+                    .partition(|(name, _)| name == MODULE_INITIALIZER);
+                self.bodies.insert(BodyPlace::Lifted, lifted);
+                self.bodies.insert(BodyPlace::Initializer, initializer);
+            }
+            place => {
+                self.bodies.insert(place, emitted);
+            }
         }
     }
 
@@ -265,6 +330,18 @@ impl<'a> ProgramEmitter<'a> {
             declaration: Signatures::open_module(ctx, place),
             declared: true,
         }
+    }
+
+    /// Take every step of `unit`, the functions of `body`, and end it.
+    fn run(
+        &mut self,
+        ctx: &mut Context,
+        checked: CheckedBody<'_>,
+        body: &OpenEmission,
+        mut unit: OpenUnit,
+    ) {
+        while self.advance(ctx, checked, &mut unit) {}
+        self.end(ctx, checked, body, unit);
     }
 
     /// What a body `checked` holds is emitted from.

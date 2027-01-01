@@ -147,7 +147,7 @@ impl<'a> Emitter<'a> {
             .map(SymbolRef::new);
         let built = binary_op(
             ctx,
-            (op, self.name),
+            (op, &self.name),
             (lhs, rhs),
             ty,
             (resolved.as_ref(), None),
@@ -336,7 +336,7 @@ impl<'a> Emitter<'a> {
         let built = if op == PrefixOp::Not {
             NotOp::new(ctx, value, ty).get_operation()
         } else {
-            unary_op(ctx, (op, self.name), value, ty, over_index)
+            unary_op(ctx, (op, &self.name), value, ty, over_index)
                 .map_err(|error| self.failed(&error))?
         };
         self.define(ctx, built, &[result]);

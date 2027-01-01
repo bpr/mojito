@@ -74,6 +74,19 @@ pub struct Reach {
     pub lowered: bool,
 }
 
+impl Reach {
+    /// How a body's first statement is reached.
+    pub const BODY: Self = Self {
+        live: true,
+        lowered: true,
+    };
+
+    /// Whether the statement is one lowering builds.
+    pub const fn is_built(self) -> bool {
+        self.live && self.lowered
+    }
+}
+
 /// How the next statement of each suite of a compound statement, or of a body,
 /// is reached.
 #[derive(Debug, Clone)]
@@ -82,10 +95,7 @@ pub struct Suites(Vec<Reach>);
 impl Suites {
     /// The one suite of a body.
     pub fn body() -> Self {
-        Self(vec![Reach {
-            live: true,
-            lowered: true,
-        }])
+        Self(vec![Reach::BODY])
     }
 
     /// Those of the compound statement `op`, reached as `at`.

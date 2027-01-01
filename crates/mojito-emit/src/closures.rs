@@ -176,7 +176,8 @@ impl Emitter<'_> {
         if self.lifted_for_expression() {
             return Ok(());
         }
-        self.thunks.take_expression(ctx, self.tables, id, None);
+        let tables = self.tables;
+        self.thunks.take_expression(ctx, tables, id, None);
         self.emit_requests(ctx);
         let defs = self.tables.expression_lambda_defs(ctx, id);
         self.register_closures(ctx, &defs)
@@ -205,8 +206,9 @@ impl Emitter<'_> {
             | CheckedStmtOp::Trait(_) => Ok(()),
             CheckedStmtOp::Def(_) => self.register_closures(ctx, &[node.id]),
             _ => {
-                self.thunks
-                    .take_statement(ctx, (self.tables, true), node, &self.binders)
+                let (tables, body) = (self.tables, &mut *self.body);
+                body.thunks
+                    .take_statement(ctx, (tables, true), node, &body.binders)
                     .map_err(|message| self.failure(message))?;
                 self.emit_requests(ctx);
                 let defs = self.tables.statement_lambda_defs(ctx, node);
@@ -239,7 +241,7 @@ impl Emitter<'_> {
 
     /// Where the closures registered from here on begin
     /// ([`Self::emit_unreached_closures`]).
-    pub const fn closure_mark(&self) -> usize {
+    pub fn closure_mark(&self) -> usize {
         self.scope.registered
     }
 
@@ -454,7 +456,8 @@ impl Emitter<'_> {
         declarations: &[CheckedStmtId],
     ) -> Result<(), EmitError> {
         for declaration in declarations {
-            (self.scope.register(ctx, self.checked, *declaration))
+            let checked = self.checked;
+            (self.scope.register(ctx, checked, *declaration))
                 .map_err(|message| self.failure(message))?;
         }
         Ok(())

@@ -16,9 +16,9 @@ use mojito_dialect::call_contract::CalleeResults;
 use mojito_dialect::declaration::TraitDeclaration;
 use mojito_dialect::kgen::types::NoneType;
 use mojito_dialect::lit::types::OriginMutSlot;
-use std::collections::{HashMap, HashSet};
+use std::collections::{HashMap, HashSet, VecDeque};
 use std::fmt;
-use std::ops::Deref;
+use std::ops::{Deref, DerefMut};
 
 use pliron::basic_block::BasicBlock;
 use pliron::builtin::types::FunctionType;
@@ -36,6 +36,7 @@ use mojito_checked::checked::{
     CheckedDef, CheckedNodeId, CheckedSignature, CheckedStmtId, CheckedTables,
 };
 use mojito_checked::package::ProgramOverloads;
+use mojito_checked::steps::Reach;
 use mojito_checked::unit::{CheckedBody, LoweringUnit, MemberOwner};
 use mojito_common::owner::OwnerId;
 use mojito_common::slot::{SHADOW_SLOT_TAG, VarId};
@@ -49,7 +50,8 @@ use mojito_dialect::lit::type_decl_info::TypeDeclInfo;
 use mojito_dialect::lit::var::VarDeclOp;
 use mojito_dialect::location::{Locate, OpLoc, RegSpan, arguments_location, locate_op};
 use mojito_dialect::mojito::slot::{
-    ATTR_KEY_MOJITO_SLOTS, ATTR_KEY_MOJITO_VAR, PayloadVar, VarAttr, declare_slots, slot_type,
+    ATTR_KEY_MOJITO_SLOTS, ATTR_KEY_MOJITO_VAR, PayloadVar, SlotsAttr, VarAttr, declare_slots,
+    slot_type,
 };
 use mojito_dialect::mojito::{
     ATTR_KEY_MOJITO_BODY, ATTR_KEY_MOJITO_FN_DECL, BodyAttr, FnDeclAttr, PayloadErrorSlot,
@@ -72,6 +74,7 @@ use crate::declare::{
 };
 use crate::expr_tree::ExprTree;
 use crate::storage_members::StorageCall;
+use crate::suites::{BodyStep, OpenSuites, body_steps};
 use crate::synthesized::{SynthesizedBody, SynthesizedOwner, fieldwise_frame, lifecycle_frame};
 use crate::thunks::{emit_defaults, emit_thunks};
 use crate::try_stmt::RaiseContext;
@@ -167,20 +170,32 @@ pub fn yields_nothing(ctx: &Context, ty: TypeHandle) -> bool {
 /// build ([`EmitError::Refused`]), or a builder's failure. One's refusal never
 /// refuses another. A name the unit lifts twice is its first owner's.
 pub fn emit_unit(ctx: &mut Context, input: &EmitInput<'_>, unit: LoweringUnit<'_>) -> Vec<Emitted> {
+    let mut unit = open_unit(ctx, input, unit);
+    while unit.advance(ctx, input) {}
+    end_unit(ctx, input, unit)
+}
+
+/// Begin `unit`, none of whose body's steps is taken ([`emit_unit`]).
+pub fn open_unit(ctx: &mut Context, input: &EmitInput<'_>, unit: LoweringUnit<'_>) -> OpenUnit {
+    unit_functions(ctx, input, unit).unwrap_or_else(|| OpenUnit::whole(Vec::new()))
+}
+
+/// The functions of `unit`, each of whose steps is taken ([`emit_unit`]).
+pub fn end_unit(ctx: &mut Context, input: &EmitInput<'_>, unit: OpenUnit) -> Vec<Emitted> {
     let mut names = HashSet::new();
-    let mut functions = unit_functions(ctx, input, unit).unwrap_or_default();
+    let mut functions = unit.finish(ctx, input);
     functions.retain(|(name, _)| names.insert(name.clone()));
     functions
 }
 
-/// The module initializer, whose statements are `statements`, the program's
-/// top-level ones but its declarations, with the functions lifted from it and
-/// the closures it declares, as [`emit_unit`] orders them.
-pub fn emit_module_initializer(
+/// Begin the module initializer, whose statements are `statements`, the
+/// program's top-level ones but its declarations. Its functions are it, those
+/// lifted from it, and the closures it declares, as [`emit_unit`] orders them.
+pub fn open_module_initializer(
     ctx: &mut Context,
     input: &EmitInput<'_>,
     statements: &[CheckedStmtId],
-) -> Vec<Emitted> {
+) -> OpenUnit {
     let binders = EnclosingBinders::new(ctx);
     let scope = ClosureScope::new(binders, &HashMap::new());
     let frame = Frame {
@@ -198,7 +213,7 @@ pub fn emit_module_initializer(
         returns_reference: false,
         source: BodySource::Statements,
     };
-    frame.emit(ctx, input)
+    frame.start(ctx, input)
 }
 
 /// The generator of the closure `def`, whose lifted body is `symbol`,
@@ -228,38 +243,38 @@ pub fn emit_closure_body(
 
 /// A new block, with no arguments, at the end of region `index` of `op`.
 pub fn region_block(ctx: &mut Context, (op, index): (Ptr<Operation>, usize)) -> Ptr<BasicBlock> {
-    let block = free_block(ctx);
+    let block = BasicBlock::new(ctx, None, Vec::new());
+    block.deref_mut(ctx).set_loc(Location::Unknown);
     block.insert_at_back(op.deref(ctx).get_region(index), ctx);
     block
 }
 
-/// A new block of no region yet, for what is built before the op it is a part
-/// of.
-pub fn free_block(ctx: &mut Context) -> Ptr<BasicBlock> {
-    let block = BasicBlock::new(ctx, None, Vec::new());
-    block.deref_mut(ctx).set_loc(Location::Unknown);
-    block
-}
-
-/// The builder's state over one body.
-pub struct Emitter<'a> {
-    pub name: &'a str,
-    pub tables: &'a CheckedTables,
+/// What is emitted of one body so far, between two of its steps
+/// ([`BodyStep`]).
+///
+/// It borrows nothing of the checked program, whose tables may take more
+/// nodes before the next step: upstream's statement parser keeps its builder,
+/// its scope, and its raise context so, and makes an `IREmitter` of them where
+/// it emits ([`Self::emitter`]).
+pub struct OpenBody {
+    /// The body's generator.
+    op: Ptr<Operation>,
+    /// The attributes the generator takes once its body is built.
+    params_attr: SlotsAttr,
+    extra: Option<FnDeclAttr>,
+    /// The steps not taken yet.
+    steps: VecDeque<BodyStep>,
+    /// What a step refused, after which none is taken.
+    error: Option<EmitError>,
+    /// The value a function lifted for one expression returns at its end.
+    pub returned: Option<CheckedNodeId>,
+    pub name: String,
     /// How many of the frame's leading slots are its parameters and its
     /// named result, those holding its captures aside.
     pub n_params: usize,
-    pub declarations: &'a Declarations,
-    pub types: &'a TypeDeclInfo,
-    pub locate: Locate<'a>,
-    /// The program's overload sets, which tell a function's name read as
-    /// a value from an unbound name.
-    pub overloads: &'a ProgramOverloads,
     /// The binders in scope: the declaration's, then the `comptime for`
     /// indices entered.
     pub binders: EnclosingBinders,
-    /// What the check says of the body, whose closures the walk emits where
-    /// their declarations stand ([`Self::emit_closure`]).
-    pub checked: CheckedBody<'a>,
     /// The closures in scope and those of the body's own not emitted yet.
     pub scope: ClosureScope,
     /// The functions of each closure the walk emitted, with its place
@@ -277,7 +292,7 @@ pub struct Emitter<'a> {
     /// The entry block, which declares the slots.
     entry: Ptr<BasicBlock>,
     /// Each slot's type, by its `VarId`: the entry's, then what the walk types
-    /// each at ([`Self::type_slot`]).
+    /// each at ([`Emitter::type_slot`]).
     pub slot_tys: SlotTypes,
     /// The slots holding a reference a read or a write goes through: the
     /// reference parameters.
@@ -297,7 +312,7 @@ pub struct Emitter<'a> {
     /// The loans each conversion of a materialized temporary holds on the
     /// slot the temporary was stored in, by the conversion's node.
     pub conversion_view_loans: HashMap<CheckedNodeId, Vec<PlaceLoan>>,
-    /// The body's `ref` bindings ([`Self::mark_ref_binding`]).
+    /// The body's `ref` bindings ([`Emitter::mark_ref_binding`]).
     pub ref_bindings: HashSet<VarId>,
     /// What the body's local `comptime` bindings denote, and the functions
     /// it lifts, as far as the walk has reached.
@@ -351,6 +366,10 @@ pub struct Emitter<'a> {
     pub loops: Vec<LoopTarget>,
     /// The next loop's number.
     pub next_loop: u32,
+    /// The compound statements open, outermost first.
+    pub open: Vec<OpenSuites>,
+    /// How the next statement of the suite being taken is reached.
+    pub reach: Reach,
     /// The location of the statement being built.
     pub statement: Option<SourceSpan>,
     /// The slot of an initializer's `out self`, which a `return value`
@@ -367,7 +386,7 @@ pub struct Emitter<'a> {
     pub pending_reads: Vec<Value>,
     /// The results of the setter calls subscript stores make, in the order the
     /// walk reaches them, numbered after every other value
-    /// ([`Self::define_late`]).
+    /// ([`Emitter::define_late`]).
     pending_stores: Vec<Value>,
     /// Whether the call whose operands are being built anchors a loan-carrying
     /// temporary argument: not a construction of its own type's, nor a call
@@ -381,14 +400,14 @@ pub struct Emitter<'a> {
     /// on, an accessor's or a method's from after its slot's loans.
     pub awaited_setup: Option<AwaitedSetup>,
     /// The op the setup of the subscript being called begins after, else the
-    /// block's head ([`Self::locate_appended`]).
+    /// block's head ([`Emitter::locate_appended`]).
     pub appended_after: Option<Ptr<Operation>>,
     /// The value of each local display binding the walk reached, built in
     /// place where it crosses (`materialize[L]()`).
     pub display_values: HashMap<OwnerId, ExprTree>,
     /// The written-back subscripts whose stores await the end of the
-    /// operation using them ([`Self::with_write_backs`]).
-    pub pending_write_backs: Vec<PendingWriteBack<'a>>,
+    /// operation using them ([`Emitter::with_write_backs`]).
+    pub pending_write_backs: Vec<PendingWriteBack>,
     /// The calls whose interior invalidations are made, by node.
     pub called: HashSet<CheckedNodeId>,
     /// The locations of the calls whose interior invalidations are made.
@@ -415,6 +434,110 @@ pub struct Emitter<'a> {
     block: Ptr<BasicBlock>,
 }
 
+impl OpenBody {
+    /// The emitter of one step of the body, which reads `input`.
+    fn emitter<'a>(&'a mut self, input: &EmitInput<'a>) -> Emitter<'a> {
+        Emitter {
+            tables: input.checked.tables(),
+            declarations: input.declarations,
+            types: input.types,
+            locate: input.locate,
+            overloads: input.checked.overloads(),
+            checked: input.checked,
+            body: self,
+        }
+    }
+
+    /// Take the next step; whether there was one. What is open when one is
+    /// refused is abandoned, and the steps left are dropped.
+    fn advance(&mut self, ctx: &mut Context, input: &EmitInput<'_>) -> bool {
+        let Some(step) = self.steps.pop_front() else {
+            return false;
+        };
+        let mut emitter = self.emitter(input);
+        if let Err(error) = emitter.step(ctx, step) {
+            emitter.abandon(ctx);
+            self.steps.clear();
+            self.error = Some(error);
+        }
+        true
+    }
+
+    /// Push onto `functions` those the body's compile-time expressions lifted,
+    /// its own generator, and those of the closures it declares, one the walk
+    /// did not reach included. A refused body's generator is erased.
+    fn finish(
+        mut self: Box<Self>,
+        ctx: &mut Context,
+        input: &EmitInput<'_>,
+        functions: &mut Vec<Emitted>,
+    ) {
+        self.emitter(input).emit_unreached_closures(ctx, 0);
+        if self.error.is_none() {
+            self.emitter(input).number_pending(ctx);
+        }
+        functions.append(&mut self.lifted);
+        let op = self.op;
+        let built = if let Some(error) = self.error {
+            Operation::erase(op, ctx);
+            Err(error)
+        } else {
+            let attributes = &mut op.deref_mut(ctx).attributes;
+            if !self.vars.is_empty() {
+                attributes.set(ATTR_KEY_MOJITO_SLOTS.clone(), self.params_attr);
+            }
+            let error_slot = self.error_slot;
+            attributes.set(
+                ATTR_KEY_MOJITO_BODY.clone(),
+                BodyAttr {
+                    error_slot: error_slot.map_or(PayloadErrorSlot::Absent, PayloadErrorSlot::Var),
+                    removed_params: Vec::new(),
+                    callee_removed_params: Vec::new(),
+                    removed_args: Vec::new(),
+                    callee_removed_args: Vec::new(),
+                },
+            );
+            if let Some(extra) = self.extra {
+                attributes.set(ATTR_KEY_MOJITO_FN_DECL.clone(), extra);
+            }
+            Ok(op)
+        };
+        functions.push((self.name, built));
+        self.closures.sort_by_key(|(place, _)| *place);
+        functions.extend(self.closures.into_iter().flat_map(|(_, emitted)| emitted));
+    }
+}
+
+/// One step of a body's emission: the body's state, which it derefs to, and
+/// what the step reads, borrowed for the step alone.
+pub struct Emitter<'a> {
+    pub tables: &'a CheckedTables,
+    pub declarations: &'a Declarations,
+    pub types: &'a TypeDeclInfo,
+    pub locate: Locate<'a>,
+    /// The program's overload sets, which tell a function's name read as
+    /// a value from an unbound name.
+    pub overloads: &'a ProgramOverloads,
+    /// What the check says of the body, whose closures the walk emits where
+    /// their declarations stand ([`Self::emit_closure`]).
+    pub checked: CheckedBody<'a>,
+    pub body: &'a mut OpenBody,
+}
+
+impl Deref for Emitter<'_> {
+    type Target = OpenBody;
+
+    fn deref(&self) -> &OpenBody {
+        self.body
+    }
+}
+
+impl DerefMut for Emitter<'_> {
+    fn deref_mut(&mut self) -> &mut OpenBody {
+        self.body
+    }
+}
+
 impl<'a> Emitter<'a> {
     /// What the functions lifted from this body are emitted from, as it is.
     pub const fn input(&self) -> EmitInput<'a> {
@@ -430,20 +553,20 @@ impl<'a> Emitter<'a> {
 impl Emitter<'_> {
     /// A refusal of `construct` in this body.
     pub fn refuse<T>(&self, construct: &str) -> Result<T, EmitError> {
-        Err(refused(self.name, construct))
+        Err(refused(&self.name, construct))
     }
 
     /// The failure `message` in this body.
     pub fn failure(&self, message: String) -> EmitError {
         EmitError::Failed {
-            body: self.name.to_string(),
+            body: self.name.clone(),
             message,
         }
     }
 
     /// Whether the body is a function lifted for one expression, which lifts
     /// none of its own and declares only that expression's lambdas.
-    pub const fn lifted_for_expression(&self) -> bool {
+    pub fn lifted_for_expression(&self) -> bool {
         self.thunk_result.is_some()
     }
 
@@ -487,7 +610,7 @@ impl Emitter<'_> {
 
     /// Number `value`, the result of an op built at [`Self::late`]'s
     /// register, after every other value of the body
-    /// ([`Self::pending_stores`]), the op located at the construct, as
+    /// ([`OpenBody::pending_stores`]), the op located at the construct, as
     /// the store it stands for is, unless its raise flag, numbered where
     /// the call raises, comes first and locates it.
     pub fn define_late(&mut self, ctx: &Context, value: Value) {
@@ -633,13 +756,18 @@ impl Emitter<'_> {
     }
 
     /// The block ops are appended to.
-    pub const fn block(&self) -> Ptr<BasicBlock> {
+    pub fn block(&self) -> Ptr<BasicBlock> {
         self.block
     }
 
     /// The location of the construct being built.
     pub fn location(&self) -> Option<SourceSpan> {
         self.loc.clone()
+    }
+
+    /// Set the location of the construct being emitted.
+    pub fn set_location(&mut self, location: Option<SourceSpan>) {
+        self.loc = location;
     }
 
     /// A fresh register and its span: `span` without its syntax, and the
@@ -689,7 +817,7 @@ impl Emitter<'_> {
     /// Append `op` to the block at no location, unlike [`Self::define`]
     /// never the construct's, as a frame's exit builds it: its one result,
     /// if it has one, at no span and named only once the body is built,
-    /// after the body's values ([`Self::pending_exits`]).
+    /// after the body's values ([`OpenBody::pending_exits`]).
     pub fn define_unlocated(&mut self, ctx: &Context, op: Ptr<Operation>) {
         let results = op.deref(ctx).get_num_results();
         let spans = vec![None; results];
@@ -703,7 +831,7 @@ impl Emitter<'_> {
     }
 
     /// Append `op`, whose one result is numbered after the body's values
-    /// and the exits' ([`Self::pending_reads`]) and has no span, at the
+    /// and the exits' ([`OpenBody::pending_reads`]) and has no span, at the
     /// construct's location.
     pub fn define_pending(&mut self, ctx: &Context, op: Ptr<Operation>) {
         let location = arguments_location(ctx, self.locate, &[None]);
@@ -737,7 +865,7 @@ impl Emitter<'_> {
     }
 
     /// The next register, of a value with no span.
-    pub const fn next_register(&mut self) -> u32 {
+    pub fn next_register(&mut self) -> u32 {
         let reg = self.next_reg;
         self.next_reg += 1;
         reg
@@ -781,20 +909,44 @@ impl Emitter<'_> {
         self.in_block(ctx, block, emit)
     }
 
-    /// Emit `emit` at the end of `block`, then return to the block being
-    /// built. The argument anchors pending outside it stay pending past it.
+    /// Emit `emit` at the end of `block` ([`Self::enter_block`]), then return to
+    /// the block being built.
     pub fn in_block<T>(
         &mut self,
         ctx: &mut Context,
         block: Ptr<BasicBlock>,
         emit: impl FnOnce(&mut Self, &mut Context) -> T,
     ) -> T {
-        let outer = std::mem::replace(&mut self.block, block);
-        let anchors = std::mem::take(&mut self.pending_anchors);
+        let left = self.enter_block(block);
         let value = emit(self, ctx);
-        self.pending_anchors = anchors;
-        self.block = outer;
+        self.leave_block(left);
         value
+    }
+
+    /// Build at the end of `block` from here on, until [`Self::leave_block`].
+    /// The argument anchors pending outside it stay pending past it.
+    pub fn enter_block(&mut self, block: Ptr<BasicBlock>) -> LeftBlock {
+        LeftBlock {
+            block: std::mem::replace(&mut self.block, block),
+            anchors: std::mem::take(&mut self.pending_anchors),
+        }
+    }
+
+    /// Build in a new block of region `index` of `op` ([`region_block`]) from
+    /// here on, as [`Self::enter_block`] does.
+    pub fn enter_region(
+        &mut self,
+        ctx: &mut Context,
+        region: (Ptr<Operation>, usize),
+    ) -> LeftBlock {
+        let block = region_block(ctx, region);
+        self.enter_block(block)
+    }
+
+    /// Return to the block `left` was entered from.
+    pub fn leave_block(&mut self, left: LeftBlock) {
+        self.pending_anchors = left.anchors;
+        self.block = left.block;
     }
 
     /// Append `op`, whose results span `spans`, to the block: located by
@@ -892,6 +1044,13 @@ impl Emitter<'_> {
     }
 }
 
+/// The block a region was entered from, and the anchors pending in it
+/// ([`Emitter::enter_block`]).
+pub struct LeftBlock {
+    block: Ptr<BasicBlock>,
+    anchors: Vec<VarId>,
+}
+
 /// Each slot's type, by its `VarId`: read anywhere, and set by
 /// [`Emitter::type_slot`] alone, which types the declaration with it.
 pub struct SlotTypes(HashMap<VarId, TypeHandle>);
@@ -931,24 +1090,24 @@ impl Frame {
     /// The functions the body's compile-time expressions lift, its own
     /// generator, then those of the closures it declares.
     pub fn emit(self, ctx: &mut Context, input: &EmitInput<'_>) -> Vec<Emitted> {
-        let name = self.name.clone();
-        let mut functions = Vec::new();
-        let mut closures = Vec::new();
-        let body = self.build(ctx, input, (&mut functions, &mut closures));
-        functions.push((name, body));
-        functions.append(&mut closures);
-        functions
+        self.start(ctx, input).run(ctx, input)
     }
 
-    /// The body's generator ([`Self::emit`]), each function its walk lifted for
-    /// an expression pushed onto `lifted`, and each closure it reached onto
-    /// `closures`.
-    fn build(
-        self,
-        ctx: &mut Context,
-        input: &EmitInput<'_>,
-        (lifted, closures): (&mut Vec<Emitted>, &mut Vec<Emitted>),
-    ) -> Result<Ptr<Operation>, EmitError> {
+    /// Begin the body ([`Self::emit`]), none of whose steps is taken.
+    pub fn start(self, ctx: &mut Context, input: &EmitInput<'_>) -> OpenUnit {
+        let name = self.name.clone();
+        match self.open(ctx, input) {
+            Ok(body) => OpenUnit {
+                functions: Vec::new(),
+                body: Some(Box::new(body)),
+            },
+            Err(error) => OpenUnit::whole(vec![(name, Err(error))]),
+        }
+    }
+
+    /// The body's generator, with its entry block's slots declared, and its
+    /// steps. What is synthesized has none, and is built here.
+    fn open(self, ctx: &mut Context, input: &EmitInput<'_>) -> Result<OpenBody, EmitError> {
         let Self {
             name,
             names,
@@ -1039,129 +1198,174 @@ impl Frame {
         let op = generator.get_operation();
         let block = generator.body(ctx);
         block.deref_mut(ctx).set_loc(Location::Unknown);
-        let built = (|| {
-            let (values, params_attr) =
-                declare_slots(ctx, block, &slots, params.len()).map_err(failed)?;
-            let last_decl = values.iter().skip(params.len()).last().and_then(|value| {
-                match value.defining_entity() {
-                    DefiningEntity::Op(op) => Some(op),
-                    DefiningEntity::Block(_) => None,
-                }
-            });
-            let mut emitter = Emitter {
-                name: &name,
-                tables: input.checked.tables(),
-                n_params,
-                declarations: input.declarations,
-                types: input.types,
-                locate: input.locate,
-                overloads: input.checked.overloads(),
-                binders: scope.binders.clone(),
-                checked: input.checked,
-                scope,
-                closures: Vec::new(),
-                vars,
-                slots: values,
-                last_decl,
-                entry: block,
-                slot_tys: SlotTypes(slot_tys),
-                runtime_aliases: reference_params,
-                read_params,
-                handle_binders,
-                aliases: HashMap::new(),
-                aggregate_loans: HashMap::new(),
-                conversion_view_loans: HashMap::new(),
-                ref_bindings: HashSet::new(),
-                returns_reference,
-                returns_value: !yields_nothing(ctx, result),
-                thunks,
-                lifted: Vec::new(),
-                thunk_result,
-                owner_slots: captures.owners.iter().copied().collect(),
-                loop_cleanups: Vec::new(),
-                value_tys: HashMap::new(),
-                value_places: HashMap::new(),
-                value_spans: HashMap::new(),
-                value_regs: HashMap::new(),
-                indexes: HashMap::new(),
-                walrus_destinations: HashMap::new(),
-                walrus_yield: None,
-                error_slot,
-                next_try: 0,
-                raise_context: None,
-                loops: Vec::new(),
-                next_loop: 0,
-                statement: None,
-                receiver_result: named_result
-                    .as_ref()
-                    .filter(|result| result.receiver)
-                    .map(|result| result.slot),
-                returned_result: named_result
-                    .as_ref()
-                    .filter(|result| !result.in_memory)
-                    .and_then(|result| Some((result.slot, returned_ty?))),
-                pending_exits: Vec::new(),
-                pending_reads: Vec::new(),
-                pending_stores: Vec::new(),
-                anchors_allowed: false,
-                pending_anchors: Vec::new(),
-                awaited_setup: None,
-                appended_after: None,
-                display_values: HashMap::new(),
-                pending_write_backs: Vec::new(),
-                called: HashSet::new(),
-                call_sites: HashSet::new(),
-                subscript_calls: HashSet::new(),
-                postludes: HashMap::new(),
-                constructed_copies: HashSet::new(),
-                iteration_sources: HashMap::new(),
-                next_reg: 0,
-                loc: None,
-                block,
-            };
-            let bound = captures.storage.as_ref().map_or(Ok(()), |storage| {
+        let (values, params_attr) = match declare_slots(ctx, block, &slots, params.len()) {
+            Ok(declared) => declared,
+            Err(error) => {
+                Operation::erase(op, ctx);
+                return Err(failed(error));
+            }
+        };
+        let last_decl = values.iter().skip(params.len()).last().and_then(|value| {
+            match value.defining_entity() {
+                DefiningEntity::Op(op) => Some(op),
+                DefiningEntity::Block(_) => None,
+            }
+        });
+        let mut open = OpenBody {
+            op,
+            params_attr,
+            extra,
+            steps: VecDeque::new(),
+            error: None,
+            returned: match &source {
+                BodySource::Expression(value, _) => Some(*value),
+                BodySource::Statements
+                | BodySource::Synthesized(_)
+                | BodySource::StorageCall(_) => None,
+            },
+            name: name.clone(),
+            n_params,
+            binders: scope.binders.clone(),
+            scope,
+            closures: Vec::new(),
+            vars,
+            slots: values,
+            last_decl,
+            entry: block,
+            slot_tys: SlotTypes(slot_tys),
+            runtime_aliases: reference_params,
+            read_params,
+            handle_binders,
+            aliases: HashMap::new(),
+            aggregate_loans: HashMap::new(),
+            conversion_view_loans: HashMap::new(),
+            ref_bindings: HashSet::new(),
+            returns_reference,
+            returns_value: !yields_nothing(ctx, result),
+            thunks,
+            lifted: Vec::new(),
+            thunk_result,
+            owner_slots: captures.owners.iter().copied().collect(),
+            loop_cleanups: Vec::new(),
+            value_tys: HashMap::new(),
+            value_places: HashMap::new(),
+            value_spans: HashMap::new(),
+            value_regs: HashMap::new(),
+            indexes: HashMap::new(),
+            walrus_destinations: HashMap::new(),
+            walrus_yield: None,
+            error_slot,
+            next_try: 0,
+            raise_context: None,
+            loops: Vec::new(),
+            next_loop: 0,
+            open: Vec::new(),
+            reach: Reach::BODY,
+            statement: None,
+            receiver_result: named_result
+                .as_ref()
+                .filter(|result| result.receiver)
+                .map(|result| result.slot),
+            returned_result: named_result
+                .as_ref()
+                .filter(|result| !result.in_memory)
+                .and_then(|result| Some((result.slot, returned_ty?))),
+            pending_exits: Vec::new(),
+            pending_reads: Vec::new(),
+            pending_stores: Vec::new(),
+            anchors_allowed: false,
+            pending_anchors: Vec::new(),
+            awaited_setup: None,
+            appended_after: None,
+            display_values: HashMap::new(),
+            pending_write_backs: Vec::new(),
+            called: HashSet::new(),
+            call_sites: HashSet::new(),
+            subscript_calls: HashSet::new(),
+            postludes: HashMap::new(),
+            constructed_copies: HashSet::new(),
+            iteration_sources: HashMap::new(),
+            next_reg: 0,
+            loc: None,
+            block,
+        };
+        let mut emitter = open.emitter(input);
+        let begun = (captures.storage.as_ref())
+            .map_or(Ok(()), |storage| {
                 emitter.capture_storage_prologue(ctx, storage)
-            });
-            let walked = bound.and_then(|()| match &source {
+            })
+            .and_then(|()| match &source {
                 BodySource::Synthesized(body) => {
                     emitter.synthesized_member(ctx, body, named_result.as_ref())
                 }
                 BodySource::StorageCall(call) => emitter.storage_call(ctx, call),
-                BodySource::Statements => emitter.body(ctx, &statements, None),
-                BodySource::Expression(value, _) => emitter.body(ctx, &statements, Some(*value)),
+                BodySource::Statements | BodySource::Expression(..) => {
+                    emitter.steps = body_steps(emitter.tables, &statements).into();
+                    Ok(())
+                }
             });
-            emitter.emit_unreached_closures(ctx, 0);
-            lifted.append(&mut emitter.lifted);
-            emitter.closures.sort_by_key(|(place, _)| *place);
-            closures.extend(emitter.closures.drain(..).flat_map(|(_, emitted)| emitted));
-            walked?;
-            emitter.number_pending(ctx);
-            let attributes = &mut op.deref_mut(ctx).attributes;
-            if !emitter.vars.is_empty() {
-                attributes.set(ATTR_KEY_MOJITO_SLOTS.clone(), params_attr);
-            }
-            attributes.set(
-                ATTR_KEY_MOJITO_BODY.clone(),
-                BodyAttr {
-                    error_slot: error_slot.map_or(PayloadErrorSlot::Absent, PayloadErrorSlot::Var),
-                    removed_params: Vec::new(),
-                    callee_removed_params: Vec::new(),
-                    removed_args: Vec::new(),
-                    callee_removed_args: Vec::new(),
-                },
-            );
-            if let Some(extra) = extra {
-                attributes.set(ATTR_KEY_MOJITO_FN_DECL.clone(), extra);
-            }
-            Ok(())
-        })();
-        match built {
-            Ok(()) => Ok(op),
-            Err(error) => {
-                Operation::erase(op, ctx);
-                Err(error)
-            }
+        open.error = begun.err();
+        Ok(open)
+    }
+}
+
+/// The functions of a lowering unit ([`emit_unit`]), its body's steps taken
+/// one at a time.
+///
+/// It borrows nothing of the program, as [`OpenBody`] does not:
+/// any number may be open at once, and each step is taken over the checked
+/// nodes there are then.
+pub struct OpenUnit {
+    /// The functions before the body's, each built whole.
+    functions: Vec<Emitted>,
+    /// `None` for a unit with no body, and for one refused before its first
+    /// step.
+    body: Option<Box<OpenBody>>,
+}
+
+impl OpenUnit {
+    /// A unit whose functions are `functions`, with no step to take.
+    pub const fn whole(functions: Vec<Emitted>) -> Self {
+        Self {
+            functions,
+            body: None,
         }
+    }
+
+    /// The unit with `functions` before its own.
+    #[must_use]
+    pub fn after(self, mut functions: Vec<Emitted>) -> Self {
+        functions.extend(self.functions);
+        Self {
+            functions,
+            body: self.body,
+        }
+    }
+
+    /// The step [`Self::advance`] takes next.
+    pub fn next_step(&self) -> Option<BodyStep> {
+        self.body.as_ref()?.steps.front().copied()
+    }
+
+    /// Take the next step; whether there was one. A step that is refused is the
+    /// last.
+    pub fn advance(&mut self, ctx: &mut Context, input: &EmitInput<'_>) -> bool {
+        (self.body.as_mut()).is_some_and(|body| body.advance(ctx, input))
+    }
+
+    /// The unit's functions, once no step is left.
+    pub fn finish(self, ctx: &mut Context, input: &EmitInput<'_>) -> Vec<Emitted> {
+        let mut functions = self.functions;
+        if let Some(body) = self.body {
+            body.finish(ctx, input, &mut functions);
+        }
+        functions
+    }
+
+    /// Take every step left, then [`Self::finish`].
+    pub fn run(mut self, ctx: &mut Context, input: &EmitInput<'_>) -> Vec<Emitted> {
+        while self.advance(ctx, input) {}
+        self.finish(ctx, input)
     }
 }
 
@@ -1230,10 +1434,15 @@ impl<P: DeclaredParam> Callable<'_, P> {
     /// scope's; any other body's are its owner's, then its own, and those of
     /// the closures it declares.
     fn emit(self, ctx: &mut Context, input: &EmitInput<'_>) -> Vec<Emitted> {
+        self.start(ctx, input).run(ctx, input)
+    }
+
+    /// Begin the body ([`Self::emit`]), none of whose steps is taken.
+    fn start(self, ctx: &mut Context, input: &EmitInput<'_>) -> OpenUnit {
         let symbol = self.symbol.to_string();
         match self.frame(ctx, input) {
-            Ok(frame) => frame.emit(ctx, input),
-            Err(error) => vec![(symbol, Err(error))],
+            Ok(frame) => frame.start(ctx, input),
+            Err(error) => OpenUnit::whole(vec![(symbol, Err(error))]),
         }
     }
 
@@ -1407,7 +1616,7 @@ fn unit_functions(
     ctx: &mut Context,
     input: &EmitInput<'_>,
     unit: LoweringUnit<'_>,
-) -> Option<Vec<Emitted>> {
+) -> Option<OpenUnit> {
     let checked = input.checked;
     Some(match UnitFrame::of(unit, checked)? {
         UnitFrame::Function(def) => {
@@ -1424,7 +1633,7 @@ fn unit_functions(
                     binders: &binders,
                     ty: def.signature.default_param(position).copied(),
                 });
-            let mut functions = emit_defaults(ctx, input, sites);
+            let functions = emit_defaults(ctx, input, sites);
             let callable = Callable {
                 symbol: &def.symbol,
                 signature: &def.signature,
@@ -1435,8 +1644,7 @@ fn unit_functions(
                 captures: !def.captures.is_empty(),
                 closure: None,
             };
-            functions.extend(callable.emit(ctx, input));
-            functions
+            callable.start(ctx, input).after(functions)
         }
         UnitFrame::Member(owner, member) => member_functions(ctx, input, owner, &member),
         UnitFrame::Wrapper(owner, member) => member_functions(ctx, input, owner, &member),
@@ -1462,18 +1670,18 @@ fn unit_functions(
                         .map(|ty| AstType(replace_abstract_self(ctx, ty.0, self_type))),
                 })
                 .collect();
-            emit_defaults(ctx, input, sites.into_iter())
+            OpenUnit::whole(emit_defaults(ctx, input, sites.into_iter()))
         }
         UnitFrame::Fieldwise(structure) => {
             let parameters = structure.fieldwise_parameters();
             let owner = SynthesizedOwner::of(ctx, &structure);
             let frame = fieldwise_frame(ctx, input, &owner, &parameters);
-            frame.emit(ctx, input)
+            frame.start(ctx, input)
         }
         UnitFrame::Lifecycle(structure, member) => {
             let owner = SynthesizedOwner::of(ctx, &structure);
             let frame = lifecycle_frame(ctx, input, &owner, &structure.fields(), member);
-            frame.emit(ctx, input)
+            frame.start(ctx, input)
         }
         UnitFrame::Constant(root) => {
             let binders = EnclosingBinders::new(ctx);
@@ -1482,10 +1690,10 @@ fn unit_functions(
             let taken = (checked.tables().statement(root)).map_or(Ok(()), |statement| {
                 thunks.take_statement(ctx, tables, statement, &binders)
             });
-            match taken {
+            OpenUnit::whole(match taken {
                 Ok(()) => emit_thunks(ctx, input, &thunks.take_requests(), &HashMap::new()),
                 Err(message) => vec![failed(MODULE_INITIALIZER, message)],
-            }
+            })
         }
     })
 }
@@ -1496,7 +1704,7 @@ fn member_functions<P: DeclaredParam>(
     input: &EmitInput<'_>,
     owner: MemberOwner<'_>,
     member: &StructMember<'_, P>,
-) -> Vec<Emitted> {
+) -> OpenUnit {
     let binders = member_binders(ctx, input.checked, owner, member.signature);
     let sites = member
         .params
@@ -1510,7 +1718,7 @@ fn member_functions<P: DeclaredParam>(
             binders: &binders,
             ty: member.signature.default_param(position).copied(),
         });
-    let mut functions = emit_defaults(ctx, input, sites);
+    let functions = emit_defaults(ctx, input, sites);
     let callable = Callable {
         symbol: member.lowered,
         signature: member.signature,
@@ -1521,6 +1729,5 @@ fn member_functions<P: DeclaredParam>(
         captures: false,
         closure: None,
     };
-    functions.extend(callable.emit(ctx, input));
-    functions
+    callable.start(ctx, input).after(functions)
 }

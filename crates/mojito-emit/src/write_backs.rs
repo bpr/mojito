@@ -17,10 +17,8 @@ use crate::stores::SubscriptDLValue;
 /// One written-back subscript whose store awaits the end of the operation
 /// using it: the subscript `target`, whose core is `node`, its accessor
 /// `plan`, its formed `lvalue`, and the `element` its getter loaded.
-pub struct PendingWriteBack<'a> {
+pub struct PendingWriteBack {
     target: ExprTree,
-    node: &'a CheckedExpr,
-    plan: &'a CheckedSubscriptWriteBack,
     lvalue: SubscriptDLValue,
     element: Place,
 }
@@ -59,8 +57,6 @@ impl Emitter<'_> {
             self.load_subscript(ctx, (target, node), &lvalue, (&plan.getter, plan.element.0))?;
         self.pending_write_backs.push(PendingWriteBack {
             target: target.clone(),
-            node,
-            plan,
             lvalue,
             element: element.clone(),
         });
@@ -76,6 +72,27 @@ impl Emitter<'_> {
         write_back(node).map(|_| node.id)
     }
 
+    /// Store each written-back subscript pending, innermost first.
+    pub fn store_write_backs(&mut self, ctx: &mut Context) -> Result<(), EmitError> {
+        while let Some(pending) = self.pending_write_backs.pop() {
+            let tables = self.tables;
+            let Some((node, plan)) = tables
+                .expression(pending.target.node)
+                .and_then(|node| Some((node, write_back(node)?)))
+            else {
+                return self.refuse("access.write_back");
+            };
+            self.store_subscript(
+                ctx,
+                (&pending.target, node),
+                &pending.lvalue,
+                (&plan.getter, &plan.setter),
+                &pending.element,
+            )?;
+        }
+        Ok(())
+    }
+
     /// Build what `build` builds, an operation that may use written-back
     /// subscripts, then store each back, innermost first, as upstream stores
     /// a `SubscriptDLValue` once the operation through it returns.
@@ -85,18 +102,7 @@ impl Emitter<'_> {
         build: impl FnOnce(&mut Self, &mut Context) -> Result<R, EmitError>,
     ) -> Result<R, EmitError> {
         let enclosing = std::mem::take(&mut self.pending_write_backs);
-        let built = build(self, ctx).and_then(|built| {
-            while let Some(pending) = self.pending_write_backs.pop() {
-                self.store_subscript(
-                    ctx,
-                    (&pending.target, pending.node),
-                    &pending.lvalue,
-                    (&pending.plan.getter, &pending.plan.setter),
-                    &pending.element,
-                )?;
-            }
-            Ok(built)
-        });
+        let built = build(self, ctx).and_then(|built| self.store_write_backs(ctx).map(|()| built));
         self.pending_write_backs = enclosing;
         built
     }

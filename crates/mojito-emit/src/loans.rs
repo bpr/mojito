@@ -319,10 +319,11 @@ impl Emitter<'_> {
 
     /// What `find` finds over the slots this body's loans are placed on.
     pub fn loaned<T>(&mut self, ctx: &Context, find: impl FnOnce(&mut LoanSlots<'_>) -> T) -> T {
+        let body = &mut *self.body;
         find(&mut LoanSlots {
             ctx,
-            owners: &mut self.owner_slots,
-            types: &self.slot_tys,
+            owners: &mut body.owner_slots,
+            types: &body.slot_tys,
         })
     }
 

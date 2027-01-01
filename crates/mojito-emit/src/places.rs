@@ -289,7 +289,7 @@ impl Emitter<'_> {
             Some(value) => Ok(*value),
             None => pliron::input_err_noloc!("a place's index %r{} is not built", reg.0),
         };
-        let (reference, attr) = place_reference(ctx, self.name, (root, place), &index, &mut steps)
+        let (reference, attr) = place_reference(ctx, &self.name, (root, place), &index, &mut steps)
             .map_err(|error| self.failed(&error))?;
         Ok((reference, attr, steps))
     }

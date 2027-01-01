@@ -59,8 +59,13 @@ impl Checker<'_> {
             });
             rest = after;
         }
+        let inline = match (arms.as_slice(), entries) {
+            ([EmittedArm::Case(_)], [entry]) => entry.commands().all(CoverCommand::is_bind),
+            (arms, _) => matches!(arms, [EmittedArm::Cluster(_)]),
+        };
         Ok(MatchEmission {
             arms,
+            inline,
             concluding: entries.iter().any(|entry| entry.concluding),
         })
     }

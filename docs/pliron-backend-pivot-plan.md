@@ -1388,7 +1388,7 @@ package's checked syntax.
 | W9.7d | R3880 (landed 2027-01-01) | A case's body is checked before the next case's pattern. Landed for a `match`, a `comptime match`, a `comptime if`, and the `case` condition of an `if`, a `while`, and a `guard`. What was found is below. | No plan is recorded after a body it governs is checked. | W9.7b |
 | W9.7e | R3881 (landed 2027-01-01) | A body's closures and lifted functions are found before its first op. | Emitting a statement reads nothing of a later one. | W9.7b |
 | W9.7f | R3882 (landed 2027-01-01) | A body is sealed, lifted, and declared after its last statement. Landed with the three taking a statement, or a part of a compound one, before the next, and with upstream's names for nested functions. What was found is below. | The three work on a prefix of a body. | W9.7e |
-| W9.7g | R3883 | The emitter holds its place in a body only while it walks it. | The state survives being suspended after every statement. | W9.7c, W9.7d |
+| W9.7g | R3883 (landed 2027-01-01) | The emitter holds its place in a body only while it walks it. Landed with every suite built by open, enter, and close steps over an owned state. What was found is below. | The state survives being suspended after every statement. | W9.7c, W9.7d |
 | W9.7h | R3884 | A body is emitted after its last statement is checked. | A statement's ops exist before the next statement is checked. | W9.7f, W9.7g |
 | W9.8 | R3603 (landed 2026-12-31) | The region tree has no reader left. Landed with W9.7. | The crate is gone from the workspace. | W9.7 |
 | W9.9 | R3604 | A checked node takes facts after its check has ended. | The list is in the pivot plan, and the facts of literals, names, and constants are never late. | W9.1e |
@@ -3778,7 +3778,7 @@ package's checked syntax.
     | `Sealing::body` | the body's nodes | W9.7f, landed |
     | `ClosureLift` | how often the scope spells each nested name | W9.7f, landed |
     | `settle_lifted_applications` | each statement's own, since this slice | none left |
-    | `Emitter<'a>` | tables nothing changes meanwhile | W9.7g |
+    | `Emitter<'a>` | tables nothing changes meanwhile | W9.7g, landed |
 
   - The check's order was not the order the ops are built in for five constructs.
     Upstream's is the one to reach:
@@ -3881,6 +3881,21 @@ package's checked syntax.
     name. None changed its output. Taking a statement at a time changed no text.
   - Two gaps are filed: a function-typed argument inside a closure of a generic `def`
     (R1431), and two nested `def`s of one name in one block (R3891).
+- What R3883 (W9.7g) found, on 2027-01-01:
+  - The steps are upstream's moves of its builder: a statement's op is attached where
+    the statement opens, and each suite is entered after what governs it.
+  - Only a `try` has regions whose number its head does not give. Upstream replaces the
+    op when its body forwards more than one error type. Pliron adds a region to an op,
+    and the handlers are an op's last ones, so Mojito appends them.
+  - Upstream reads every condition of a `comptime if` or a `comptime match` before it
+    creates the op, so those are read as the op opens, and its suites stay unread.
+  - Whether a `match` of one case stands inline depends on that case's commands. The
+    check knows it where it plans the cases, and records it (`MatchEmission::inline`).
+  - A cluster still reads ahead: its value and each group's test come from cases
+    checked later. The check has to record them first, which R3884 does.
+  - A dead statement, an untaken arm, and a covered case take the same steps, which
+    keep the stack and build nothing.
+  - The modules of 4,108 programs, and the verdicts of 7,669, are unchanged.
 - Not yet known of W6 to W10, and the entry that asks:
   - how many of the 184 `record_at` calls write to a node whose check has
     ended (W9.9).

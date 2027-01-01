@@ -2,6 +2,7 @@ pub use mojito_ast::{ast, call, lang_items};
 pub use mojito_checked::ast_type;
 pub use mojito_checked::checked;
 pub use mojito_checked::package as checked_package;
+pub use mojito_checked::steps as checked_steps;
 pub use mojito_checked::unit as checked_unit;
 pub use mojito_checker::checker;
 pub use mojito_common::{error, literal, slot, timing, token};

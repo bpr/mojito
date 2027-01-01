@@ -339,7 +339,7 @@ impl Emitter<'_> {
                 ctx,
                 (&source.symbol, &source.arguments),
                 (declared, shape),
-                self.name,
+                &self.name,
                 self.types.module(),
             )
             .map_err(|error| self.failed(&error))?,

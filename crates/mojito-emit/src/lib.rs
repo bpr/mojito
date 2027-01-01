@@ -3,8 +3,9 @@
 //! `ParserStmts.cpp` and `ParserExprs.cpp`) builds `lit`, `hlcf`, and
 //! `kgen` ops as it parses.
 //!
-//! It walks a body's checked statements and builds the `kgen.generator` of
-//! it: each slot an entry argument or a `lit.var.decl`, made where its
+//! It takes a body a step at a time ([`suites`]), a compound statement opened,
+//! entered a suite at a time, and closed, and between two steps holds nothing
+//! of the checked program. It builds the body's `kgen.generator`: each slot an entry argument or a `lit.var.decl`, made where its
 //! statement is emitted ([`emitter`]), and each value named `r<N>`, its
 //! register.
 //! [`ProgramEmitter`] takes a program's bodies one at a time, each from the
@@ -22,7 +23,7 @@
 //! named result, an `out` parameter or an initializer's `out self`; a
 //! member the compiler synthesizes for a struct ([`synthesized`]), built
 //! field by field; or the module initializer's
-//! ([`emit_module_initializer`]). Beside a body stand the functions lifted
+//! ([`emitter::open_module_initializer`]). Beside a body stand the functions lifted
 //! for its parameters' evaluated defaults and its compile-time
 //! expressions ([`thunks`]), each returning one checked expression.
 //!
@@ -140,6 +141,7 @@ mod storage_binders;
 mod storage_members;
 mod stores;
 mod subscripts;
+mod suites;
 mod synthesized;
 mod thunks;
 mod try_stmt;
@@ -148,5 +150,6 @@ mod walruses;
 mod write_backs;
 
 pub use declare::{DeclaredPart, Signatures, declare_signatures};
-pub use emitter::{EmitError, EmitInput, Emitted, emit_module_initializer, emit_unit};
+pub use emitter::{EmitError, EmitInput, Emitted, OpenUnit, emit_unit};
 pub use program::{EmittedProgram, OpenEmission, ProgramEmitter};
+pub use suites::{BodyStep, Suite};

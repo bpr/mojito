@@ -1528,28 +1528,9 @@ and emits it where the body's check ends (`checker/emission.rs`).
   since R3881 (2027-01-01).
 - A statement is sealed, its closures lifted, and the functions it nests declared
   before the next one since R3882 (2027-01-01), still where the body's check ends.
-
-- [ ] **R3883 The emitter holds its place in a body only while it walks it**
-
-  Slice W9.7g of `docs/pliron-backend-pivot-plan.md`.
-  - `Emitter<'a>` borrows the checked tables for a whole body, which the check
-    cannot change meanwhile. Split it into an owned state of the body and the
-    inputs it borrows again for each statement.
-  - `PendingWriteBack` holds borrowed nodes. Hold their ids.
-  - Give each construct that holds a suite an open step and a close step, over a
-    stack of the open ones. `region_block` and `Emitter::in_block` already return
-    to a block left open.
-  - The walk over sealed nodes calls the same steps, since packages keep it until
-    W9.20.
-  - Suites are built in `control_flow.rs`, `try_stmt.rs`, `patterns.rs`,
-    `comptime_flow.rs`, and `stmts.rs`. A comprehension is an expression and stays
-    whole.
-  - A dead statement, an untaken arm, and a covered case are checked and not
-    emitted, so the state needs a closed form that builds nothing.
-  - Done when every suite is built through the steps, and a test that suspends
-    the state after every statement gets the same text.
-  - Depends on R3879 (W9.7c), R3880 (W9.7d).
-  - Model: Opus, Planned.
+- The emitter holds nothing of the checked program between two steps of a body since
+  R3883 (2027-01-01). A compound statement opens its op, enters each suite, and closes
+  (`crates/mojito-emit/src/suites.rs`).
 
 - [ ] **R3884 A body is emitted after its last statement is checked**
 
@@ -1570,9 +1551,20 @@ and emits it where the body's check ends (`checker/emission.rs`).
   - `Sealing::unshared` wants one owner of the tables, so a step drops its share
     before the next statement is checked.
   - An error erases the half-built generator.
+  - The steps are `BodyStep`'s, which `ProgramEmitter::{start, advance, end}` takes a
+    body through. Today `body_steps` lists them once the body is sealed.
+  - A step reads the sealed parts of its statement up to the suite it enters, but
+    `OpenStmt::node` (`mojito-checked/src/emitted/seal.rs`) still holds the emitted
+    ones until the statement closes.
+  - A cluster of a `match` reads its tested value and each group's test from cases
+    checked later. Record them in the plan where `emit_match_cluster`
+    (`checker/patterns/emission.rs`) reads them, and drop the exemption in
+    `a_step_reads_only_the_parts_taken` (`tests/emit_test.rs`). The fixtures are
+    `assets/ok/match_literal_clusters.mojo`, and `match_enum_tag_clusters.mojo` and
+    `match_enum_cases_custom.mojo` under `assets/extensions/ok/`.
   - Done when a statement's ops exist before the next statement is checked, and a
     test on the check's side pins it.
-  - Depends on R3883 (W9.7g).
+  - Depends on nothing.
   - Model: Opus, Planned.
 
 ### The Check Emits: An Expression Is Final When Its Check Ends

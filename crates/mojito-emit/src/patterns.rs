@@ -11,6 +11,10 @@
 //! the first command needing it runs, and every later one in the region names
 //! that read ([`PatternState`]).
 //!
+//! The cases' bodies are suites, entered one at a time ([`crate::suites`]), so
+//! the nested lists are taken as the flat steps they come to ([`CaseStep`]), and
+//! entering a case takes those up to its body.
+//!
 //! The `case` condition of an `if`, a `while`, or a `guard` runs its commands
 //! alone ([`Emitter::condition_commands`]), in the case region
 //! [`crate::control_flow`] builds.
@@ -20,46 +24,112 @@ use std::collections::HashMap;
 use pliron::context::Context;
 
 use mojito_checked::checked::{
-    CaseCluster, CheckedCommand, CheckedCondition, CheckedMatchCase, CheckedNodeId,
-    CheckedPathRead, CheckedStmt, CheckedStmtId, CheckedStmtOp, EmittedArm, MatchEmission,
-    ResidualCase,
+    CheckedCommand, CheckedCondition, CheckedMatchCase, CheckedPathRead, CheckedStmt,
+    CheckedStmtId, CheckedStmtOp, CommandRef, EmittedArm, MatchEmission, ResidualCase,
 };
 use mojito_common::slot::VarId;
 use mojito_dialect::hlcf::ops::{MatchCompleteOp, MatchNextOp, UnreachableOp, YieldOp};
 
-use crate::control_flow::{Arm, MatchPart};
+use crate::control_flow::{OpenIf, OpenMatch};
 use crate::emitter::{EmitError, Emitter};
+use crate::suites::Suite;
 
-/// What a list's emission has read, upstream's `PatternEmitState::pathValues`:
-/// per match-wide path, the slot holding its value. Each case region, cluster
-/// arm, and `|` alternative starts from a copy, so that no sibling names a read
-/// it did not run.
-#[derive(Clone, Default)]
-struct PatternState {
-    paths: HashMap<u32, VarId>,
+/// An open `match`.
+pub struct MatchCases {
+    /// What is left to build of its cases.
+    steps: std::vec::IntoIter<CaseStep>,
+    /// What has been read where the next case is built, and around it,
+    /// outermost first.
+    states: Vec<PatternState>,
+    /// The ops its cases stand in, outermost first.
+    levels: Vec<CaseLevel>,
+    /// The `hlcf.if` of a guard around the body being built.
+    guarded: Option<OpenIf>,
+}
+
+/// The cases of `emission` in the order they are built: as the lists and the
+/// clusters in them arrange them.
+pub fn case_order(emission: &MatchEmission) -> Vec<usize> {
+    let mut steps = Vec::new();
+    list_steps(emission, false, &mut steps);
+    let cases = steps.into_iter().filter_map(|step| match step {
+        CaseStep::Case(entry, _) => Some(entry.case),
+        _ => None,
+    });
+    cases.collect()
 }
 
 impl Emitter<'_> {
-    /// `match` statement `node`: the declaration
-    /// anchoring its subject in the enclosing scope, then its cases.
-    pub fn match_statement(
+    /// Open `match` statement `node`: the declaration anchoring its subject in
+    /// the enclosing scope. Its cases are built as their bodies are entered, in
+    /// the order [`case_order`] tells.
+    pub fn open_cases(
         &mut self,
         ctx: &mut Context,
         node: &CheckedStmt,
-    ) -> Result<(), EmitError> {
+    ) -> Result<MatchCases, EmitError> {
         let CheckedStmtOp::Match {
             anchor: Some(anchor),
-            cases,
             emission,
+            ..
         } = &node.op
         else {
             return self.refuse(&format!("stmt.{}", node.op.kind_name()));
         };
         self.statement(ctx, *anchor)?;
-        if self.block_ended(ctx) {
+        let mut steps = Vec::new();
+        if !self.block_ended(ctx) {
+            list_steps(emission, false, &mut steps);
+        }
+        Ok(MatchCases {
+            steps: steps.into_iter(),
+            states: vec![PatternState::default()],
+            levels: Vec::new(),
+            guarded: None,
+        })
+    }
+
+    /// Enter the body of case `suite` of `match` statement `node`, past what
+    /// stands before it. No case is built once the subject ends the block.
+    pub fn enter_case(
+        &mut self,
+        ctx: &mut Context,
+        open: &mut MatchCases,
+        node: &CheckedStmt,
+        suite: Suite,
+    ) -> Result<(), EmitError> {
+        let CheckedStmtOp::Match { cases, .. } = &node.op else {
+            return self.refuse("stmt.Match");
+        };
+        if open.steps.len() == 0 {
+            self.reach.live = false;
             return Ok(());
         }
-        self.emit_cases(ctx, cases, emission, &PatternState::default(), false)
+        while let Some(step) = open.steps.next() {
+            let entered =
+                matches!(&step, CaseStep::Case(entry, _) if suite == Suite::Case(entry.case));
+            self.case_step(ctx, open, cases, step)?;
+            if entered {
+                return Ok(());
+            }
+        }
+        self.refuse("stmt.Match")
+    }
+
+    /// Close `match` statement `node`, past the body of its last case.
+    pub fn close_cases(
+        &mut self,
+        ctx: &mut Context,
+        mut open: MatchCases,
+        node: &CheckedStmt,
+    ) -> Result<(), EmitError> {
+        let CheckedStmtOp::Match { cases, .. } = &node.op else {
+            return self.refuse("stmt.Match");
+        };
+        while let Some(step) = open.steps.next() {
+            self.case_step(ctx, &mut open, cases, step)?;
+        }
+        Ok(())
     }
 
     /// The commands of condition `cond`, when it is a `case` one: a failed test
@@ -78,160 +148,6 @@ impl Emitter<'_> {
         let commands: Vec<_> = commands.iter().collect();
         let state = &mut PatternState::default();
         self.pattern_commands(ctx, reads, &commands, state)
-    }
-
-    /// The case entries `emission` lists, upstream's `emitCases`. In a case region
-    /// (`in_case`) the list ends the block being built: a match completes the
-    /// enclosing case and a failure advances it. Elsewhere both fall through.
-    fn emit_cases(
-        &mut self,
-        ctx: &mut Context,
-        cases: &[CheckedMatchCase],
-        emission: &MatchEmission,
-        state: &PatternState,
-        in_case: bool,
-    ) -> Result<(), EmitError> {
-        if let [arm] = emission.arms.as_slice()
-            && stands_alone(cases, arm)
-        {
-            return self.emit_arm(ctx, cases, arm, state, in_case);
-        }
-        self.match_op(ctx, emission.arms.len(), |this, ctx, part| match part {
-            MatchPart::Case(index) => this.emit_arm(ctx, cases, &emission.arms[index], state, true),
-            MatchPart::Else => {
-                match (emission.concluding, in_case) {
-                    (true, _) => this.end_block::<UnreachableOp>(ctx),
-                    (false, true) => this.end_block::<MatchNextOp>(ctx),
-                    (false, false) => this.end_block::<YieldOp>(ctx),
-                }
-                Ok(())
-            }
-        })?;
-        if in_case {
-            self.end_block::<MatchCompleteOp>(ctx);
-        }
-        Ok(())
-    }
-
-    /// Arm `arm` of a list, from its own copy of `state`.
-    fn emit_arm(
-        &mut self,
-        ctx: &mut Context,
-        cases: &[CheckedMatchCase],
-        arm: &EmittedArm,
-        state: &PatternState,
-        in_case: bool,
-    ) -> Result<(), EmitError> {
-        let state = state.clone();
-        match arm {
-            EmittedArm::Case(entry) => self.emit_case(ctx, cases, entry, state, in_case),
-            EmittedArm::Cluster(cluster) => {
-                self.emit_case_cluster(ctx, cases, cluster, state, in_case)
-            }
-        }
-    }
-
-    /// One case entry: its commands, its guard, and its body. In a case region a
-    /// failed guard advances and the body completes the case. Elsewhere the body
-    /// is the guard's `then` arm, and both fall through. A case earlier ones cover
-    /// builds nothing.
-    fn emit_case(
-        &mut self,
-        ctx: &mut Context,
-        cases: &[CheckedMatchCase],
-        entry: &ResidualCase,
-        mut state: PatternState,
-        in_case: bool,
-    ) -> Result<(), EmitError> {
-        let (case, commands) = entry.of(cases);
-        if case.unreachable {
-            for node in case.expressions() {
-                self.take_expression(ctx, node)?;
-            }
-            self.take_dead_suite(ctx, &case.body)?;
-            // A value the earlier cases miss still reaches the region of a
-            // covered one in a match, and goes on to the next case.
-            if in_case {
-                self.end_block::<MatchNextOp>(ctx);
-            } else {
-                self.end_block::<UnreachableOp>(ctx);
-            }
-            return Ok(());
-        }
-        self.pattern_commands(ctx, &case.reads, &commands, &mut state)?;
-        match case.guard {
-            Some(guard) if !in_case => {
-                return self.if_op(ctx, guard, &[], |this, ctx, arm| match arm {
-                    Arm::Then => this.suite(ctx, &case.body),
-                    Arm::Elif(_) | Arm::Else => Ok(()),
-                });
-            }
-            Some(guard) => self.case_test(ctx, guard)?,
-            None => {}
-        }
-        self.suite(ctx, &case.body)?;
-        if in_case {
-            self.end_block::<MatchCompleteOp>(ctx);
-        }
-        Ok(())
-    }
-
-    /// The cases of `cluster`, which share a leading test, upstream's
-    /// `emitCaseCluster`: the tested path's value, and an enum's discriminant,
-    /// read once, then an `hlcf.if` comparing it with each group's key in order,
-    /// each arm the group's residuals, and the `else` the complement. In a case
-    /// region the `hlcf.if` is followed by what a failure of every arm does.
-    fn emit_case_cluster(
-        &mut self,
-        ctx: &mut Context,
-        cases: &[CheckedMatchCase],
-        cluster: &CaseCluster,
-        mut state: PatternState,
-        in_case: bool,
-    ) -> Result<(), EmitError> {
-        let (case, tested) = cluster.tested.of(cases);
-        self.path_reads(ctx, &case.reads, tested.reads(), &mut state)?;
-        let tag = match tested {
-            CheckedCommand::EnumTag { tag, .. } => self.pattern_declaration(ctx, *tag)?,
-            _ => None,
-        };
-        // Each group's test is its first member's, naming the value and the
-        // discriminant the cluster read.
-        let mut tests = Vec::new();
-        for group in &cluster.groups {
-            let (case, command) = group.test.of(cases);
-            self.path_reads(ctx, &case.reads, command.reads(), &mut state)?;
-            if let (CheckedCommand::EnumTag { tag: own, .. }, Some(slot)) = (command, tag) {
-                self.name_declaration(*own, slot);
-            }
-            tests.extend(command.test());
-        }
-        let Some((first, elifs)) = tests
-            .split_first()
-            .filter(|_| tests.len() == cluster.groups.len())
-        else {
-            return self.refuse("stmt.Match");
-        };
-        self.if_op(ctx, *first, elifs, |this, ctx, arm| {
-            let residuals = match arm {
-                Arm::Then => Some(&cluster.groups[0].residuals),
-                Arm::Elif(index) => Some(&cluster.groups[1 + index].residuals),
-                Arm::Else => cluster.complement.as_ref(),
-            };
-            if let Some(residuals) = residuals {
-                return this.emit_cases(ctx, cases, residuals, &state, in_case);
-            }
-            if cluster.concluding {
-                this.end_block::<UnreachableOp>(ctx);
-            }
-            Ok(())
-        })?;
-        match (in_case, cluster.concluding) {
-            (true, true) => self.end_block::<UnreachableOp>(ctx),
-            (true, false) => self.end_block::<MatchNextOp>(ctx),
-            (false, _) => {}
-        }
-        Ok(())
     }
 
     /// Command list `commands`, upstream's `emitCommands` then
@@ -265,19 +181,16 @@ impl Emitter<'_> {
                 }
                 CheckedCommand::Bind { .. } | CheckedCommand::Consume { .. } => {}
                 CheckedCommand::Alternatives(alternatives) => {
-                    self.match_op(ctx, alternatives.len(), |this, ctx, part| match part {
-                        MatchPart::Case(index) => {
-                            let commands: Vec<_> = alternatives[index].iter().collect();
-                            let state = &mut state.clone();
-                            this.pattern_commands(ctx, reads, &commands, state)?;
-                            this.end_block::<MatchCompleteOp>(ctx);
-                            Ok(())
-                        }
-                        MatchPart::Else => {
-                            this.end_block::<MatchNextOp>(ctx);
-                            Ok(())
-                        }
-                    })?;
+                    let mut open = self.open_match(ctx, alternatives.len());
+                    for (index, commands) in alternatives.iter().enumerate() {
+                        self.enter_match_case(ctx, &mut open, index);
+                        let commands: Vec<_> = commands.iter().collect();
+                        self.pattern_commands(ctx, reads, &commands, &mut state.clone())?;
+                        self.end_block::<MatchCompleteOp>(ctx);
+                    }
+                    self.enter_match_else(ctx, &mut open);
+                    self.end_block::<MatchNextOp>(ctx);
+                    self.close_match(ctx, open)?;
                 }
             }
         }
@@ -333,25 +246,272 @@ impl Emitter<'_> {
         }
     }
 
-    /// Test `test` of a case, whose failure advances to the next one.
-    fn case_test(&mut self, ctx: &mut Context, test: CheckedNodeId) -> Result<(), EmitError> {
-        self.if_op(ctx, test, &[], |this, ctx, arm| {
-            if matches!(arm, Arm::Else) {
-                this.end_block::<MatchNextOp>(ctx);
+    /// Build `step` of a `match` over `cases`.
+    fn case_step(
+        &mut self,
+        ctx: &mut Context,
+        open: &mut MatchCases,
+        cases: &[CheckedMatchCase],
+        step: CaseStep,
+    ) -> Result<(), EmitError> {
+        match step {
+            CaseStep::OpenList(arms) => {
+                let list = self.open_match(ctx, arms);
+                open.levels.push(CaseLevel::List(list));
             }
-            Ok(())
-        })
+            CaseStep::Arm(index) => {
+                let Some(CaseLevel::List(list)) = open.levels.last_mut() else {
+                    return self.refuse("stmt.Match");
+                };
+                self.enter_match_case(ctx, list, index);
+            }
+            CaseStep::CloseList {
+                concluding,
+                in_case,
+            } => {
+                let Some(CaseLevel::List(mut list)) = open.levels.pop() else {
+                    return self.refuse("stmt.Match");
+                };
+                self.enter_match_else(ctx, &mut list);
+                match (concluding, in_case) {
+                    (true, _) => self.end_block::<UnreachableOp>(ctx),
+                    (false, true) => self.end_block::<MatchNextOp>(ctx),
+                    (false, false) => self.end_block::<YieldOp>(ctx),
+                }
+                self.close_match(ctx, list)?;
+                if in_case {
+                    self.end_block::<MatchCompleteOp>(ctx);
+                }
+            }
+            CaseStep::OpenCluster(tested) => {
+                let (case, tested) = tested.of(cases);
+                let mut state = open.state();
+                self.path_reads(ctx, &case.reads, tested.reads(), &mut state)?;
+                let tag = match tested {
+                    CheckedCommand::EnumTag { tag, .. } => self.pattern_declaration(ctx, *tag)?,
+                    _ => None,
+                };
+                open.states.push(state);
+                open.levels.push(CaseLevel::Cluster { tag, chain: None });
+            }
+            CaseStep::Group {
+                index,
+                groups,
+                test,
+            } => self.enter_group(ctx, open, test.of(cases), (index, groups))?,
+            CaseStep::Complement { concluding } => {
+                let Some(CaseLevel::Cluster {
+                    chain: Some(chain), ..
+                }) = open.levels.last_mut()
+                else {
+                    return self.refuse("stmt.Match");
+                };
+                self.else_arm(ctx, chain);
+                if concluding {
+                    self.end_block::<UnreachableOp>(ctx);
+                }
+            }
+            CaseStep::CloseCluster {
+                concluding,
+                in_case,
+            } => {
+                open.states.pop();
+                let Some(CaseLevel::Cluster {
+                    chain: Some(chain), ..
+                }) = open.levels.pop()
+                else {
+                    return self.refuse("stmt.Match");
+                };
+                self.close_if(ctx, chain)?;
+                match (in_case, concluding) {
+                    (true, true) => self.end_block::<UnreachableOp>(ctx),
+                    (true, false) => self.end_block::<MatchNextOp>(ctx),
+                    (false, _) => {}
+                }
+            }
+            CaseStep::Case(entry, in_case) => {
+                open.guarded = self.open_case(ctx, entry.of(cases), open.state(), in_case)?;
+            }
+            CaseStep::EndCase { in_case } => {
+                if let Some(guard) = open.guarded.take() {
+                    self.close_then(ctx, guard)?;
+                }
+                if in_case {
+                    self.end_block::<MatchCompleteOp>(ctx);
+                }
+            }
+        }
+        Ok(())
+    }
+
+    /// Enter group `index` of the `groups` of the cluster being built, whose
+    /// test is `command` of `case`, the group's first member. It names the value
+    /// and the discriminant the cluster read, so it reads nothing itself.
+    fn enter_group(
+        &mut self,
+        ctx: &mut Context,
+        open: &mut MatchCases,
+        (case, command): (&CheckedMatchCase, &CheckedCommand),
+        (index, groups): (usize, usize),
+    ) -> Result<(), EmitError> {
+        let (Some(state), Some(CaseLevel::Cluster { tag, chain }), Some(test)) = (
+            open.states.last_mut(),
+            open.levels.last_mut(),
+            command.test(),
+        ) else {
+            return self.refuse("stmt.Match");
+        };
+        self.path_reads(ctx, &case.reads, command.reads(), state)?;
+        if let (CheckedCommand::EnumTag { tag: own, .. }, Some(slot)) = (command, *tag) {
+            self.name_declaration(*own, slot);
+        }
+        match chain {
+            Some(chain) => self.next_arm(ctx, chain, (index - 1, test))?,
+            None => *chain = Some(self.open_if(ctx, test, groups - 1)?),
+        }
+        Ok(())
+    }
+
+    /// Enter the body of `case`, past `commands`, those it still runs, and its
+    /// guard. In a case region (`in_case`) a failed guard advances; elsewhere the
+    /// body is the `then` arm of the guard's `hlcf.if`, which is answered. A
+    /// case earlier ones cover builds nothing: a value they miss still reaches
+    /// its region in a match, and goes on to the next case.
+    fn open_case(
+        &mut self,
+        ctx: &mut Context,
+        (case, commands): (&CheckedMatchCase, Vec<&CheckedCommand>),
+        mut state: PatternState,
+        in_case: bool,
+    ) -> Result<Option<OpenIf>, EmitError> {
+        if case.unreachable {
+            for node in case.expressions() {
+                self.take_expression(ctx, node)?;
+            }
+            if in_case {
+                self.end_block::<MatchNextOp>(ctx);
+            } else {
+                self.end_block::<UnreachableOp>(ctx);
+            }
+            self.reach.lowered = false;
+            return Ok(None);
+        }
+        self.pattern_commands(ctx, &case.reads, &commands, &mut state)?;
+        match case.guard {
+            Some(guard) if !in_case => return self.open_if(ctx, guard, 0).map(Some),
+            Some(guard) => self.case_test(ctx, guard)?,
+            None => {}
+        }
+        Ok(None)
     }
 }
 
-/// Whether `arm`, the only one of its list, needs no `hlcf.match`: a cluster, or
-/// a case of `cases` whose every command binds.
-fn stands_alone(cases: &[CheckedMatchCase], arm: &EmittedArm) -> bool {
-    match arm {
-        EmittedArm::Cluster(_) => true,
-        EmittedArm::Case(entry) => {
-            let (_, commands) = entry.of(cases);
-            commands.iter().all(|command| command.is_bind())
-        }
+impl MatchCases {
+    /// A copy of what has been read where the next case is built.
+    fn state(&self) -> PatternState {
+        self.states.last().cloned().unwrap_or_default()
     }
+}
+
+/// What a list's emission has read, upstream's `PatternEmitState::pathValues`:
+/// per match-wide path, the slot holding its value. Each case region, cluster
+/// arm, and `|` alternative starts from a copy, so that no sibling names a read
+/// it did not run.
+#[derive(Clone, Default)]
+struct PatternState {
+    paths: HashMap<u32, VarId>,
+}
+
+/// An op the cases of an open `match` stand in.
+enum CaseLevel {
+    /// A list of cases, one region each.
+    List(OpenMatch),
+    /// A cluster: the slot of its discriminant, when its cases test an enum's,
+    /// and the `hlcf.if` comparing the value with each group's key, once the
+    /// first group is entered.
+    Cluster {
+        tag: Option<VarId>,
+        chain: Option<OpenIf>,
+    },
+}
+
+/// A step of the cases of a `match`, as upstream's `emitCases` and
+/// `emitCaseCluster` nest them. `in_case` tells whether it is taken in a case
+/// region, where a match completes the enclosing case and a failure advances
+/// it; elsewhere both fall through.
+enum CaseStep {
+    /// Open a list with this many arms.
+    OpenList(usize),
+    /// Enter the arm at this index of a list.
+    Arm(usize),
+    /// Close a list, which ends the block it stands in when that is a case
+    /// region. `concluding` tells whether one of its cases always matches.
+    CloseList { concluding: bool, in_case: bool },
+    /// Open a cluster, whose cases share a leading test: the tested path's
+    /// value, and an enum's discriminant, read once.
+    OpenCluster(CommandRef),
+    /// Enter the arm of a cluster's group at `index`, which its first member's
+    /// test guards.
+    Group {
+        index: usize,
+        groups: usize,
+        test: CommandRef,
+    },
+    /// Enter the `else` of a cluster, which holds its complement.
+    /// `concluding` tells whether it has none and is never reached.
+    Complement { concluding: bool },
+    /// Close a cluster. In a case region its `hlcf.if` is followed by what a
+    /// failure of every arm does.
+    CloseCluster { concluding: bool, in_case: bool },
+    /// Build a case up to its body.
+    Case(ResidualCase, bool),
+    /// End a case, past its body.
+    EndCase { in_case: bool },
+}
+
+/// Push the steps of the cases `emission` lists.
+fn list_steps(emission: &MatchEmission, in_case: bool, steps: &mut Vec<CaseStep>) {
+    if let ([arm], true) = (emission.arms.as_slice(), emission.inline) {
+        return arm_steps(arm, in_case, steps);
+    }
+    steps.push(CaseStep::OpenList(emission.arms.len()));
+    for (index, arm) in emission.arms.iter().enumerate() {
+        steps.push(CaseStep::Arm(index));
+        arm_steps(arm, true, steps);
+    }
+    steps.push(CaseStep::CloseList {
+        concluding: emission.concluding,
+        in_case,
+    });
+}
+
+/// Push the steps of arm `arm` of a list.
+fn arm_steps(arm: &EmittedArm, in_case: bool, steps: &mut Vec<CaseStep>) {
+    let cluster = match arm {
+        EmittedArm::Case(entry) => {
+            steps.push(CaseStep::Case(entry.clone(), in_case));
+            steps.push(CaseStep::EndCase { in_case });
+            return;
+        }
+        EmittedArm::Cluster(cluster) => cluster,
+    };
+    steps.push(CaseStep::OpenCluster(cluster.tested));
+    for (index, group) in cluster.groups.iter().enumerate() {
+        steps.push(CaseStep::Group {
+            index,
+            groups: cluster.groups.len(),
+            test: group.test,
+        });
+        list_steps(&group.residuals, in_case, steps);
+    }
+    steps.push(CaseStep::Complement {
+        concluding: cluster.complement.is_none() && cluster.concluding,
+    });
+    if let Some(complement) = &cluster.complement {
+        list_steps(complement, in_case, steps);
+    }
+    steps.push(CaseStep::CloseCluster {
+        concluding: cluster.concluding,
+        in_case,
+    });
 }

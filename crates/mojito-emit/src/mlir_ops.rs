@@ -249,7 +249,7 @@ impl Emitter<'_> {
                 let over_index = typed(ctx, lhs, isa::<IndexType>);
                 binary_op(
                     ctx,
-                    (infix, self.name),
+                    (infix, &self.name),
                     (*lhs, *rhs),
                     ty,
                     (None, None),
@@ -259,7 +259,7 @@ impl Emitter<'_> {
             }
             (MlirLowering::Negate, [value]) => {
                 let over_index = typed(ctx, value, isa::<IndexType>);
-                unary_op(ctx, (PrefixOp::Neg, self.name), *value, ty, over_index)
+                unary_op(ctx, (PrefixOp::Neg, &self.name), *value, ty, over_index)
                     .map_err(|error| self.failed(&error))?
             }
             (MlirLowering::Splat, [value]) => SplatOp::new(ctx, *value, ty).get_operation(),
@@ -287,7 +287,7 @@ impl Emitter<'_> {
             (MlirLowering::Reduce(SimdReduction::Or), [vector]) => {
                 ReduceOrOp::new(ctx, *vector, ty).get_operation()
             }
-            (MlirLowering::Pop(op), _) => pop_op(ctx, (op, self.name), values, ty, flags)
+            (MlirLowering::Pop(op), _) => pop_op(ctx, (op, &self.name), values, ty, flags)
                 .map_err(|error| self.failed(&error))?,
             (MlirLowering::BuiltinCast, [value]) => {
                 let to_builtin = typed(ctx, value, isa::<SimdType>);
@@ -411,7 +411,7 @@ impl Emitter<'_> {
                     PopOp::PointerToIndex
                 };
                 let ty = at.1;
-                let op = pop_op(ctx, (op, self.name), values, ty, None)
+                let op = pop_op(ctx, (op, &self.name), values, ty, None)
                     .map_err(|error| self.failed(&error))?;
                 self.yielded(ctx, op, at)
             }
@@ -465,7 +465,7 @@ impl Emitter<'_> {
         };
         let op = atomic_op(
             ctx,
-            (op, self.name),
+            (op, &self.name),
             (reference, &values),
             attributes,
             result,

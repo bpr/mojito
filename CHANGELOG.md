@@ -14,6 +14,11 @@ to evolve under the `0.x` compatibility rules.
   (R3287). No behavior changes yet. The three slices R751 asked for are R3593
   to R3595.
 
+- The emitter builds a body in steps (R3883), where it walked a whole body over borrowed
+  tables. A compound statement opens its op, enters each suite, and closes, as in
+  upstream's parser, and between two steps the emitter holds nothing of the checked
+  program. No program's output changes.
+
 - The nodes of a statement are sealed, its closures lifted, and the functions it nests
   declared before the next statement is taken (R3882), where each of the three took the
   whole body. Each now works on a prefix of a body, as upstream's parser does.

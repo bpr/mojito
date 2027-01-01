@@ -7,17 +7,16 @@
 //! arms the elaborator takes one of, after ownership has decided all of them. A
 //! `comptime for` is an `hlcf.comptime.for` over the iterator protocol the check
 //! recorded, which the elaborator unrolls, and a `comptime assert` a
-//! `kgen.param.assert`, judged per reached instance.
+//! `kgen.param.assert`, judged per reached instance. An arm and a loop's body are
+//! suites, entered and left by the steps of [`crate::suites`].
 
-use pliron::context::Context;
+use pliron::context::{Context, Ptr};
 use pliron::op::Op;
+use pliron::operation::Operation;
 
 use mojito_checked::ast_type::TableParam;
-use mojito_checked::checked::{
-    CheckedMatchCase, CheckedStmt, CheckedStmtId, CheckedStmtOp, CheckedTables, ComptimeIteration,
-};
+use mojito_checked::checked::{CheckedMatchCase, CheckedStmt, CheckedStmtOp, CheckedTables};
 use mojito_checked::closure_uses::LoopIndex;
-use mojito_common::owner::OwnerId;
 use mojito_dialect::hlcf::ops::{
     ComptimeForBreakOp, ComptimeForContinueOp, ComptimeForOp, ComptimeForSequence, ComptimeIfOp,
     ComptimeYieldOp, UnreachableOp,
@@ -28,78 +27,48 @@ use mojito_dialect::kgen::param::{ParamDeclAttr, ParamKey};
 use mojito_dialect::kgen::types::StringType;
 use mojito_dialect::value::Const;
 
+use crate::binders::EnclosingBinders;
 use crate::control_flow::LoopTarget;
-use crate::emitter::{EmitError, Emitter};
+use crate::emitter::{EmitError, Emitter, LeftBlock};
+use crate::stmts::Located;
+use crate::suites::Suite;
 
-/// What an arm of an `hlcf.comptime.if` runs, or `None` for one no instance
-/// takes.
-type ComptimeArm<'a> = Option<Vec<&'a [CheckedStmtId]>>;
+/// An open `hlcf.comptime.if`.
+pub struct ComptimeArms {
+    op: Ptr<Operation>,
+    located: Located,
+    /// Whether some instance takes each arm, the `else` last.
+    taken: Vec<bool>,
+    /// The block the arm being built was entered from.
+    left: Option<LeftBlock>,
+    /// Whether the `else` is built.
+    orelse: bool,
+}
+
+/// An open `comptime match`.
+pub struct ComptimeCases {
+    /// The cases tested, by index, whose order is their arms'.
+    tested: Vec<usize>,
+    /// The case that always matches, whose arm is the `else`.
+    concluding: Option<usize>,
+    /// The op, when a case is tested.
+    pub chain: Option<ComptimeArms>,
+}
+
+/// An open `comptime for`.
+pub struct ComptimeLoop {
+    op: Ptr<Operation>,
+    /// The `hlcf.comptime.if` its body is.
+    test: Ptr<Operation>,
+    located: Located,
+    /// The binders in scope outside it.
+    pub binders: EnclosingBinders,
+    /// The blocks its body, and the arm of that one's test, were entered from.
+    body: LeftBlock,
+    arm: LeftBlock,
+}
 
 impl Emitter<'_> {
-    /// Compile-time statement `node`: a `comptime if`, `for`, `match`, or
-    /// `assert`.
-    pub fn comptime_statement(
-        &mut self,
-        ctx: &mut Context,
-        node: &CheckedStmt,
-    ) -> Result<(), EmitError> {
-        match &node.op {
-            CheckedStmtOp::ComptimeIf {
-                branches,
-                values,
-                orelse,
-            } if branches.iter().all(|(cond, _)| cond.boolean().is_some()) => {
-                // An arm a closed condition rules out is a bare `unreachable`,
-                // as `markRegionDeadDueToConstantCond` leaves it, so the
-                // ownership checks never see its body.
-                let (taken, orelse_taken) = CheckedTables::comptime_arms_taken(ctx, values);
-                let bodies = branches.iter().map(|(_, body)| body.as_slice());
-                let arms: Vec<ComptimeArm<'_>> = bodies
-                    .zip(taken)
-                    .map(|(body, taken)| taken.then(|| vec![body]))
-                    .collect();
-                for (body, _) in (branches.iter().map(|(_, body)| body.as_slice()))
-                    .zip(&arms)
-                    .filter(|(_, arm)| arm.is_none())
-                {
-                    self.take_dead_suite(ctx, body)?;
-                }
-                if !orelse_taken {
-                    self.take_dead_suite(ctx, orelse.as_deref().unwrap_or_default())?;
-                }
-                let orelse = orelse_taken.then(|| orelse.as_deref().into_iter().collect());
-                self.comptime_if(ctx, values, (&arms, &orelse))
-            }
-            CheckedStmtOp::ComptimeFor {
-                iter,
-                body,
-                iteration: Some(iteration),
-                ..
-            } => {
-                let location = self.location_of(*iter);
-                self.located(ctx, Some(location), |this, ctx| {
-                    this.comptime_for(ctx, iteration, node.binding, body)
-                })
-            }
-            CheckedStmtOp::ComptimeMatch { anchor, cases } => {
-                self.comptime_match(ctx, *anchor, cases)
-            }
-            CheckedStmtOp::ComptimeAssert {
-                value,
-                denotes,
-                fails,
-                ..
-            } => {
-                self.comptime_assert(ctx, *value, *denotes)?;
-                if *fails {
-                    self.end_block::<UnreachableOp>(ctx);
-                }
-                Ok(())
-            }
-            other => self.refuse(&format!("stmt.{}", other.kind_name())),
-        }
-    }
-
     /// A compile-time test's value, as its op's `i1` attribute takes it
     /// ([`crate::binders::EnclosingBinders::comptime_test_value`]).
     pub fn comptime_test(
@@ -113,84 +82,138 @@ impl Emitter<'_> {
         }
     }
 
-    /// The `hlcf.comptime.if` testing `values`, at the statement's location:
-    /// every condition first, as the op's attributes, then a region for each of
-    /// `arms` and one for `orelse`. An arm that completes ends in
-    /// `hlcf.comptime.yield`.
-    fn comptime_if(
+    /// Open `comptime if` statement `node`.
+    pub fn open_comptime_if(
         &mut self,
         ctx: &mut Context,
-        values: &[Option<TableParam>],
-        (arms, orelse): (&[ComptimeArm<'_>], &ComptimeArm<'_>),
-    ) -> Result<(), EmitError> {
-        let location = self.statement.clone();
-        self.located(ctx, location, |this, ctx| {
-            let conds = values
-                .iter()
-                .map(|value| this.comptime_test(ctx, *value))
-                .collect::<Result<Vec<_>, _>>()?;
-            let op = ComptimeIfOp::new(ctx, Vec::new(), &conds).get_operation();
-            for (index, arm) in arms.iter().chain([orelse]).enumerate() {
-                this.in_region(ctx, (op, index), |this, ctx| {
-                    let Some(suites) = arm else {
-                        this.end_block::<UnreachableOp>(ctx);
-                        return Ok(());
-                    };
-                    this.suites(ctx, suites)?;
-                    this.end_block::<ComptimeYieldOp>(ctx);
-                    Ok(())
-                })?;
+        node: &CheckedStmt,
+    ) -> Result<ComptimeArms, EmitError> {
+        match &node.op {
+            CheckedStmtOp::ComptimeIf {
+                branches, values, ..
+            } if branches.iter().all(|(cond, _)| cond.boolean().is_some()) => {
+                let (mut taken, orelse) = CheckedTables::comptime_arms_taken(ctx, values);
+                taken.push(orelse);
+                self.open_comptime_arms(ctx, values, taken)
             }
-            this.define(ctx, op, &[]);
-            Ok(())
+            other => self.refuse(&format!("stmt.{}", other.kind_name())),
+        }
+    }
+
+    /// Enter the arm `suite` is, past the one being built. One no instance takes
+    /// is a bare `unreachable`, as `markRegionDeadDueToConstantCond` leaves it,
+    /// so the ownership checks never see its body.
+    pub fn enter_comptime_arm(&mut self, ctx: &mut Context, open: &mut ComptimeArms, suite: Suite) {
+        self.end_comptime_arm(ctx, open);
+        let orelse = open.taken.len() - 1;
+        let index = match suite {
+            Suite::Arm(index) => index,
+            _ => orelse,
+        };
+        open.orelse = index == orelse;
+        open.left = Some(self.enter_region(ctx, (open.op, index)));
+        if !open.taken[index] {
+            self.end_block::<UnreachableOp>(ctx);
+            self.reach.lowered = false;
+        }
+    }
+
+    /// Close `open`, whose `else` passes on when it has none.
+    pub fn close_comptime_arms(
+        &mut self,
+        ctx: &mut Context,
+        mut open: ComptimeArms,
+    ) -> Result<(), EmitError> {
+        if !open.orelse {
+            self.enter_comptime_arm(ctx, &mut open, Suite::Else);
+        }
+        self.end_comptime_arm(ctx, &mut open);
+        self.close_located(ctx, open.located)
+    }
+
+    /// Open `comptime match` statement `node`: the declaration anchoring its
+    /// subject in the enclosing scope, then an `hlcf.comptime.if` with an arm
+    /// per tested case and the concluding case its `else`
+    /// ([`CheckedMatchCase::comptime_arms`]). With no tested case the
+    /// concluding one is built where the statement stands.
+    pub fn open_comptime_cases(
+        &mut self,
+        ctx: &mut Context,
+        node: &CheckedStmt,
+    ) -> Result<ComptimeCases, EmitError> {
+        let CheckedStmtOp::ComptimeMatch { anchor, cases } = &node.op else {
+            return self.refuse(&format!("stmt.{}", node.op.kind_name()));
+        };
+        if let Some(anchor) = anchor {
+            self.statement(ctx, *anchor)?;
+        }
+        let (tested, concluding) = CheckedMatchCase::comptime_arms(cases);
+        let values: Vec<_> = (tested.iter())
+            .map(|case| cases[*case].condition_value)
+            .collect();
+        let chain = if tested.is_empty() {
+            None
+        } else {
+            Some(self.open_comptime_arms(ctx, &values, vec![true; tested.len() + 1])?)
+        };
+        Ok(ComptimeCases {
+            tested,
+            concluding,
+            chain,
         })
     }
 
-    /// `comptime match` over `cases`: the declaration anchoring its subject in
-    /// the enclosing scope, then an `hlcf.comptime.if` with an arm per tested
-    /// case and the concluding case its `else`
-    /// ([`CheckedMatchCase::comptime_arms`]), each running its case's bindings,
-    /// then its body. With no tested case the concluding one is built where the
-    /// statement stands.
-    fn comptime_match(
+    /// Enter the body of case `suite` of `comptime match` statement `node`, past
+    /// the case's bindings. A case earlier ones cover is no arm.
+    pub fn enter_comptime_case(
         &mut self,
         ctx: &mut Context,
-        anchor: Option<CheckedStmtId>,
-        cases: &[CheckedMatchCase],
+        open: &mut ComptimeCases,
+        node: &CheckedStmt,
+        suite: Suite,
     ) -> Result<(), EmitError> {
-        if let Some(anchor) = anchor {
-            self.statement(ctx, anchor)?;
+        let (CheckedStmtOp::ComptimeMatch { cases, .. }, Suite::Case(index)) = (&node.op, suite)
+        else {
+            return self.refuse("stmt.ComptimeMatch");
+        };
+        let arm = open.tested.iter().position(|case| *case == index);
+        if arm.is_none() && open.concluding != Some(index) {
+            self.reach.lowered = false;
+            return Ok(());
         }
-        let (tested, orelse) = CheckedMatchCase::comptime_arms(cases);
-        for case in cases {
-            let built = (tested.iter().copied().chain(orelse)).any(|arm| std::ptr::eq(arm, case));
-            if !built {
-                self.take_dead_suite(ctx, &case.body)?;
-            }
+        if let Some(chain) = &mut open.chain {
+            self.enter_comptime_arm(ctx, chain, arm.map_or(Suite::Else, Suite::Arm));
         }
-        let orelse = orelse.map_or_default(CheckedMatchCase::suites);
-        if tested.is_empty() {
-            return self.suites(ctx, &orelse);
+        for binding in cases[index].statements().into_iter().flatten() {
+            self.statement(ctx, *binding)?;
         }
-        let values: Vec<_> = tested.iter().map(|case| case.condition_value).collect();
-        let arms: Vec<_> = tested.iter().map(|case| Some(case.suites())).collect();
-        self.comptime_if(ctx, &values, (&arms, &Some(orelse)))
+        Ok(())
     }
 
-    /// A `comptime for` of `binding` over the sequence the check recorded as
-    /// `hlcf.comptime.for`, as `LowerSemanticCF` leaves it: its body one
+    /// Enter the body of `comptime for` statement `node`: an
+    /// `hlcf.comptime.for` over the sequence the check recorded, as
+    /// `LowerSemanticCF` leaves it: its body one
     /// `hlcf.comptime.if` on `has_next`, whose arm is the suite and whose
     /// `else` leaves the loop, both under the loop's index, and an empty
     /// `else`. The suite is built once, with the trip count unknown, and a
     /// `break` or a `continue` in it is the loop's. The target is an alias of the
     /// element over the loop's iterator, with no slot.
-    fn comptime_for(
+    pub fn enter_comptime_for(
         &mut self,
         ctx: &mut Context,
-        iteration: &ComptimeIteration,
-        binding: Option<OwnerId>,
-        body: &[CheckedStmtId],
+        open: &mut Option<ComptimeLoop>,
+        node: &CheckedStmt,
     ) -> Result<(), EmitError> {
+        let CheckedStmtOp::ComptimeFor {
+            iter,
+            iteration: Some(iteration),
+            ..
+        } = &node.op
+        else {
+            return self.refuse(&format!("stmt.{}", node.op.kind_name()));
+        };
+        let location = self.location_of(*iter);
+        let located = self.open_located(Some(location));
         let [initial, has_next, get_next_iter, next_value] = [
             iteration.initial,
             iteration.has_next,
@@ -205,36 +228,58 @@ impl Emitter<'_> {
             get_next_iter,
             next_value,
         };
-        let test = condition(ctx, iteration.has_next.key());
         let op = ComptimeForOp::new(ctx, Vec::new(), Vec::new(), sequence).get_operation();
-        let index = LoopIndex::of(ctx, iteration, binding);
-        self.in_region(ctx, (op, 0), |this, ctx| {
-            let test = ComptimeIfOp::new(ctx, Vec::new(), &[test]).get_operation();
-            let outer = this.binders.clone();
-            this.binders = outer.with_loops(ctx, std::slice::from_ref(&index));
-            let inner = this.binders.clone();
-            this.thunks.enter_loop((binding, iteration), &inner);
-            let suite = this.in_region(ctx, (test, 0), |this, ctx| {
-                this.within_loop(LoopTarget::ComptimeFor, |this| this.suite(ctx, body))?;
-                this.end_block::<ComptimeForContinueOp>(ctx);
-                Ok(())
-            });
-            this.binders = outer;
-            this.thunks.leave_loop();
-            suite?;
-            this.terminated_region::<ComptimeForBreakOp>(ctx, (test, 1));
-            this.define(ctx, test, &[]);
-            this.end_block::<UnreachableOp>(ctx);
-            Ok(())
-        })?;
-        self.terminated_region::<UnreachableOp>(ctx, (op, 1));
         self.define(ctx, op, &[]);
+        let body = self.enter_region(ctx, (op, 0));
+        let test = condition(ctx, has_next);
+        let test = ComptimeIfOp::new(ctx, Vec::new(), &[test]).get_operation();
+        self.define(ctx, test, &[]);
+        let index = LoopIndex::of(ctx, iteration, node.binding);
+        let inner = (self.binders).with_loops(ctx, std::slice::from_ref(&index));
+        self.thunks.enter_loop((node.binding, iteration), &inner);
+        let binders = std::mem::replace(&mut self.binders, inner);
+        let arm = self.enter_region(ctx, (test, 0));
+        self.loops.push(LoopTarget::ComptimeFor);
+        *open = Some(ComptimeLoop {
+            op,
+            test,
+            located,
+            binders,
+            body,
+            arm,
+        });
         Ok(())
+    }
+
+    pub fn close_comptime_for(
+        &mut self,
+        ctx: &mut Context,
+        open: Option<ComptimeLoop>,
+    ) -> Result<(), EmitError> {
+        let Some(open) = open else {
+            return self.refuse("stmt.ComptimeFor");
+        };
+        self.loops.pop();
+        self.end_block::<ComptimeForContinueOp>(ctx);
+        self.leave_block(open.arm);
+        self.leave_comptime_loop(open.binders);
+        self.terminated_region::<ComptimeForBreakOp>(ctx, (open.test, 1));
+        self.end_block::<UnreachableOp>(ctx);
+        self.leave_block(open.body);
+        self.terminated_region::<UnreachableOp>(ctx, (open.op, 1));
+        self.close_located(ctx, open.located)
+    }
+
+    /// Take the index of the innermost open `comptime for` out of scope, where
+    /// `binders` are in scope.
+    pub fn leave_comptime_loop(&mut self, binders: EnclosingBinders) {
+        self.binders = binders;
+        self.thunks.leave_loop();
     }
 
     /// The `kgen.param.assert` of condition `value`, at the statement's
     /// location, failing with the message `message` denotes.
-    fn comptime_assert(
+    pub fn comptime_assert(
         &mut self,
         ctx: &mut Context,
         value: Option<TableParam>,
@@ -250,9 +295,40 @@ impl Emitter<'_> {
         })
     }
 
-    /// The ops of each of `suites` into the block being built, in order.
-    fn suites(&mut self, ctx: &mut Context, suites: &[&[CheckedStmtId]]) -> Result<(), EmitError> {
-        suites.iter().try_for_each(|suite| self.suite(ctx, suite))
+    /// Open the `hlcf.comptime.if` testing `values`, at the statement's location:
+    /// every condition first, as the op's attributes, which its regions follow,
+    /// one for each and one for the `else`. `taken` tells whether some instance
+    /// takes each.
+    fn open_comptime_arms(
+        &mut self,
+        ctx: &mut Context,
+        values: &[Option<TableParam>],
+        taken: Vec<bool>,
+    ) -> Result<ComptimeArms, EmitError> {
+        let location = self.statement.clone();
+        let located = self.open_located(location);
+        let conds = values
+            .iter()
+            .map(|value| self.comptime_test(ctx, *value))
+            .collect::<Result<Vec<_>, _>>()?;
+        let op = ComptimeIfOp::new(ctx, Vec::new(), &conds).get_operation();
+        self.define(ctx, op, &[]);
+        Ok(ComptimeArms {
+            op,
+            located,
+            taken,
+            left: None,
+            orelse: false,
+        })
+    }
+
+    /// End the arm of `open` being built. One that completes ends in
+    /// `hlcf.comptime.yield`.
+    fn end_comptime_arm(&mut self, ctx: &mut Context, open: &mut ComptimeArms) {
+        if let Some(left) = open.left.take() {
+            self.end_block::<ComptimeYieldOp>(ctx);
+            self.leave_block(left);
+        }
     }
 }
 

@@ -3,7 +3,7 @@
 //! source order around the element's insertion, and the collection moved
 //! out of its slot.
 //!
-//! Each `for` clause is the loop a `for` statement is ([`Emitter::for_loop`]),
+//! Each `for` clause is the loop a `for` statement is ([`Emitter::open_for`]),
 //! as upstream's `emitComprehensionsAnd` emits it through `emitForStmt`, so
 //! only the collection is built here.
 
@@ -20,7 +20,7 @@ use mojito_common::slot::VarId;
 use mojito_dialect::place::Place;
 
 use crate::calls::CallTarget;
-use crate::control_flow::{Arm, ForHeader};
+use crate::control_flow::ForHeader;
 use crate::emitter::{EmitError, Emitter};
 use crate::expr_tree::ExprTree;
 
@@ -99,16 +99,17 @@ impl Emitter<'_> {
                     protocol,
                     name: var,
                 };
-                self.for_loop(ctx, &header, &[], |this, ctx| {
-                    this.suite(ctx, target)?;
-                    this.clauses(ctx, nest, clauses, binders)
-                })
+                let open = self.open_for(ctx, &header)?;
+                for statement in target {
+                    self.statement(ctx, *statement)?;
+                }
+                self.clauses(ctx, nest, clauses, binders)?;
+                self.close_for(ctx, open)
             }
             CheckedComprehensionClause::If(test) => {
-                self.if_op(ctx, *test, &[], |this, ctx, arm| match arm {
-                    Arm::Then => this.clauses(ctx, nest, clauses, binders),
-                    Arm::Elif(_) | Arm::Else => Ok(()),
-                })
+                let open = self.open_if(ctx, *test, 0)?;
+                self.clauses(ctx, nest, clauses, binders)?;
+                self.close_then(ctx, open)
             }
         }
     }

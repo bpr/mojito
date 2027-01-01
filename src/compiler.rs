@@ -472,6 +472,12 @@ impl CheckedSource {
     pub fn statements(&self) -> &[Stmt] {
         &self.own
     }
+    /// The context the program was checked in, and the checked program, to emit
+    /// the one into the other.
+    #[must_use]
+    pub fn into_parts(self) -> (Context, CheckedProgram) {
+        (self.ctx, self.checked)
+    }
 }
 
 impl fmt::Debug for CheckedSource {

@@ -339,7 +339,7 @@ impl Emitter<'_> {
             (name, callee, shape),
             receiver,
             instantiated,
-            self.name,
+            &self.name,
             self.types.module(),
         )
         .map_err(|error| self.failed(&error))

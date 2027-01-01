@@ -1656,7 +1656,7 @@ last. The conditions of a `comptime if` are checked before its first arm in the
 same way (`Checker::check_conditional`). The checked
 handoff carries `CheckedStmtOp::ComptimeMatch` with each case's
 `CheckedMatchCase::condition`, and the emitter builds an `hlcf.comptime_if`
-from them (`Emitter::comptime_match`, over `CheckedMatchCase::comptime_arms`),
+from them (`Emitter::open_comptime_cases`, over `CheckedMatchCase::comptime_arms`),
 so everything below sees only the existing op. The template keeps every
 `comptime for` in a generic body, as upstream
 keeps its parameter `for` (`comptime/elab.rs::elaborated_stmt`): the checker
@@ -5282,8 +5282,38 @@ crates/mojito-emit/src/emitter.rs
 Main types:
 
 ```rust
-Frame, Emitter
+Frame, OpenBody, Emitter
 ```
+
+A body's emission stands still between any two of its steps, so nothing it holds is
+borrowed from the checked program. `OpenBody` owns what the body has so far: its
+generator, the block it builds into, its slots, the loops and the `try` around it, the
+writes it still owes, and the steps not taken. An `Emitter` is that state with the
+checked tables and the program's declarations, borrowed for one step, as upstream's
+`StmtParser` keeps its builder, scope, and raise context and makes an `IREmitter` of
+them where it emits. The steps (`BodyStep`, `suites.rs`) are the moves upstream's parser
+makes:
+
+- `Statement` builds a statement that holds no suite.
+- `Open` creates a compound statement's op and pushes it on the stack of open ones
+  (`OpenSuites`). Every region whose number the statement gives is created with it. A
+  `try`'s forwarding handlers, known only once its body is built, are appended.
+- `Enter` leaves the suite before and moves into the next, after what governs it: a
+  condition, a loop's header, or a case's commands.
+- `Close` leaves the last suite, builds what only a missing `else` or `finally` shows,
+  and pops the statement.
+- `End` builds the exit at the body's end.
+
+`body_steps` lists the steps of a body whose nodes are all sealed, and `OpenUnit` takes
+them one at a time or all at once (`OpenUnit::{advance, run}`). Each step is one rule
+wherever the statement stands. In a dead statement, an untaken arm, or a covered case,
+which are checked and not emitted, the steps keep the stack and build nothing
+(`Reach::is_built`). A step that refuses its construct closes what is open
+(`Emitter::abandon`), and the generator is erased.
+
+A step reads the parts of its statement up to the suite it enters. The conditions of a
+`comptime if` or `comptime match` are all read as it opens, as upstream reads them. A
+cluster of a `match` still reads its value and tests from its own later cases (R3884).
 
 A frame is entered with the slots its signature gives it: its parameters, a named
 result, a lifted closure's captures, and the error of a function that raises. Every
@@ -5314,12 +5344,10 @@ collection ahead of its clauses.
 The emitter builds a statement from its checked node, as upstream's `StmtParser` emits
 one while it parses: a straight-line statement (an expression statement,
 a declaration, an assignment or another store, a `comptime` binding, a nested
-`def`, a `return`, or a `raise`) by `Emitter::statement`, and an `if`, a
-`while`, a `for`, a `guard`, a `break`, and a `continue` by
-`Emitter::control_flow`, which walks the suites each nests, a `try` by
-`Emitter::try_statement`, a `match` by `Emitter::match_statement`, and a
-`comptime if`, `for`, `match`, or `assert` by `Emitter::comptime_statement`
-(`comptime_flow.rs`). A pattern's declarations take their slots as its commands are
+`def`, a `return`, a `raise`, a `break`, a `continue`, or a `comptime assert`) by
+`Emitter::statement`, and a compound one by its steps: an `if`, a `while`, a `for`, and
+a `guard` in `control_flow.rs`, a `try` in `try_stmt.rs`, a `match` in `patterns.rs`,
+and a `comptime if`, `for`, or `match` in `comptime_flow.rs`. A pattern's declarations take their slots as its commands are
 built, and one built in two regions, as a path read two `|` alternatives make, has a
 slot in each. What a discard `_ = e` does with its value is one answer
 (`CheckedTables::discard`, a `Discard`): only a value no place or reference holds takes
@@ -5338,26 +5366,26 @@ assignment writes the slot of the binding it names, whichever statement declared
 is bound at its first read, by its spelling. The emitter keeps no name scopes.
 
 Statement control flow is structured, as upstream's parser and `LowerSemanticCF`
-build `hlcf` ops. A run-time `if` is an `hlcf.if` (`Emitter::if_statement`)
+build `hlcf` ops. A run-time `if` is an `hlcf.if` (`Emitter::enter_arm`)
 whose first condition is its operand and each `elif` a condition region ended by
 `hlcf.if_elifcond_yield`; every arm that completes ends in `hlcf.yield`. A
-`while` or `for` is an `hlcf.loop` (`Emitter::{while_loop, for_loop}`) labeled
+`while` or `for` is an `hlcf.loop` (`Emitter::{enter_while, enter_for}`) labeled
 uniquely in its function, as `LowerSemanticCF` numbers loops. A `while`'s body
 opens with an `hlcf.if` on the condition, whose else arm holds the loop's `else`
 body and then a break naming the loop; a `for`'s opens with the `try` around
 `__next__`, whose handler holds them. That block is left empty until the loop's
-body is built (`emitter::region_block`, `Emitter::in_block`), since upstream
+body is built (`Emitter::enter_block`), since upstream
 parses the `else` after the body, and the order numbers their slots. The body ends
 in a continue naming the loop. The `else` body is built outside its loop, so its own `break`/`continue`
 name the enclosing loop (`lowerLITLoop`): the emitter keeps the loops around a
 statement (`LoopTarget`), whether an `hlcf.loop` or a `comptime for`. A
-`comptime for` is an `hlcf.comptime_for` (`Emitter::comptime_for`), left with
+`comptime for` is an `hlcf.comptime_for` (`Emitter::enter_comptime_for`), left with
 `hlcf.comptime_for_break` and iterated with `hlcf.comptime_for_continue`. Its
 body opens with an `hlcf.comptime_if` on `has_next`, whose else arm leaves the
 loop, as `LowerSemanticCF` leaves upstream's body. The elaborator unrolls the
 body N+1 times, the exhausted
 iterator's copy keeping only the stop arm. A `comptime if` is an
-`hlcf.comptime_if` (`Emitter::comptime_if`): its conditions, computed first as
+`hlcf.comptime_if` (`Emitter::open_comptime_if`): its conditions, computed first as
 upstream's parser does, then one arm region per condition and an else region,
 each arm that completes ended by `hlcf.comptime_yield`. An arm a closed
 condition rules out (`CheckedTables::comptime_arms_taken`) is a bare
@@ -5421,7 +5449,7 @@ whose every arm ends that way, a `while True` with no `break` of its own, or a
 `try` whose `finally`, or whose normal path and every handler, end that way are
 erased before they lower, as `LowerSemanticCF`'s `eraseOpToEndOfBlock` erases
 the ops after a terminator, so they reach no slot, block, or nested function
-(`CheckedTables::nested_defs` and `Emitter::suite` read the same rule). Every
+(`CheckedTables::nested_defs` and `Emitter::step` read the same rule). Every
 later pass reads the region ops; only Pliron lowers them to blocks
 (`kgen_to_llvm/lower_control_flow.rs`), as upstream's `LowerControlFlow` lowers
 `hlcf` on its way to LLVM.
@@ -5850,8 +5878,8 @@ callee frame before that temporary frame storage is discarded.
 edges into the surrounding CFG.
 
 The emitter builds the op and its regions from the checked statement
-(`Emitter::try_statement`, `try_stmt.rs`), each part by its own walk of the
-part's suite, so a statement in a part knows the loops around it
+(`Emitter::{enter_try, close_try}`, `try_stmt.rs`), each part entered with
+tables of its own (`Emitter::enter_part`), so a statement in a part knows the loops around it
 (`LoopTarget`: the label or `comptime for` a `break`/`continue` names). This is
 needed for source like:
 
@@ -6009,7 +6037,7 @@ nothing where its body raises nothing. The cleanup `try` of a `with` unifies
 them first, as `parseSingleWithStmt` does.
 
 The emitter builds the body before it reads any of that
-(`Emitter::try_statement`, `mojito-emit/src/try_stmt.rs`). Its `RaiseContext`
+(`Emitter::open_guarded`, `mojito-emit/src/try_stmt.rs`). Its `RaiseContext`
 has one error slot for each type raised, made by the first raise of the type and
 declared ahead of the `try` (`Emitter::error_slot_of`, upstream's
 `getOrCreateErrorSlot`), and a `RaiseSite` for each raise. Each handler then
@@ -6034,7 +6062,7 @@ no catch: the VM keeps the error in the slot until `lit.error_return` moves it
 out into the caller's raise edge, and Pliron's `lit.error_return` copies the
 slot into the function's outcome under the error tag (`convert_error_return`,
 `kgen_to_llvm/lower_kgen_to_llvm.rs`). The emitter labels each `try` with the
-function's next `try` number (`Emitter::try_statement`, upstream's
+function's next `try` number (`Emitter::open_guarded`, upstream's
 `tryCounter`) and lowers a raise in its body naming it
 (`Emitter::raise_from`), and one in its handler, `else`, or
 `finally` naming the enclosing `try`, or none. The ownership walks treat a
@@ -6080,7 +6108,7 @@ and break the wrapper loop with the flag, whose results carry it, a raise
 naming a `try` of the callee staying.
 
 The emitter emits a `try` with its `finally` region, as upstream's `IREmitter`
-builds `lit.try` (`Emitter::try_statement`). The dialects' `lower-semantic-cf`
+builds `lit.try` (`Emitter::enter_try`). The dialects' `lower-semantic-cf`
 (`transforms/lower_semantic_cf.rs`), upstream's `lowerTryFinally`, then copies
 it, at the head of upstream's `buildCheckLITPipeline`: ahead of the check and
 of drop elaboration (`pre_elaboration::{check_lit_pipeline,
@@ -11320,7 +11348,7 @@ comprehension is evaluated, ahead of those of its clauses' loops. The emitter bu
 nest from the checked clauses where the expression is evaluated
 (`Emitter::comprehension`), between the construction of the empty collection and
 its move out of its slot: each `for` clause by the `for` statement's own
-`Emitter::for_loop` with the rest of the clauses as its body, as upstream's
+`Emitter::{open_for, close_for}` with the rest of the clauses as its body, as upstream's
 `emitComprehensionsAnd` calls `emitForStmt`, each filter an `hlcf.if`, and the
 innermost step the element's insertion.
 

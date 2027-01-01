@@ -1,8 +1,6 @@
 //! Statements, the counterpart of upstream's `ParserStmts.cpp`: each built from
-//! its checked node ([`Emitter::statement`]), a loop or a conditional by
-//! [`crate::control_flow`], a `try` by [`crate::try_stmt`], a `match` by
-//! [`crate::patterns`], and a compile-time statement by
-//! [`crate::comptime_flow`]. A `ref` declaration over a place stores the place's
+//! its checked node ([`Emitter::statement`]), and one that holds a suite by the
+//! steps of [`crate::suites`]. A `ref` declaration over a place stores the place's
 //! reference in its slot and establishes its loan, and a store into a place
 //! writes it after its steps, and answers what it wrote through, which a walrus
 //! yields ([`Stored`]).
@@ -25,6 +23,7 @@ use pliron::op::Op;
 use pliron::operation::Operation;
 use pliron::r#type::TypeHandle;
 use pliron::value::Value;
+use std::collections::HashMap;
 
 use mojito_ast::ast::InfixOp;
 use mojito_checked::checked::{
@@ -60,21 +59,25 @@ use crate::exprs::Uses;
 use crate::origin_loans::{interior_path, reference_binding_loans};
 use crate::stores::element_store;
 use crate::walruses::Stored;
+use crate::write_backs::PendingWriteBack;
+
+/// The construct being emitted around one at a location of its own, and what
+/// waits for its end ([`Emitter::open_located`]).
+pub struct Located {
+    location: Option<SourceSpan>,
+    anchors: Vec<VarId>,
+    walruses: HashMap<CheckedNodeId, Place>,
+    write_backs: Vec<PendingWriteBack>,
+}
 
 impl<'a> Emitter<'a> {
-    /// The ops of the body: its `statements`, then the exit its end is, which
-    /// returns `returned`, the value of a function lifted for one expression.
-    pub fn body(
-        &mut self,
-        ctx: &mut Context,
-        statements: &[CheckedStmtId],
-        returned: Option<CheckedNodeId>,
-    ) -> Result<(), EmitError> {
-        self.suite(ctx, statements)?;
+    /// The exit the body's end is, unless a statement ended it: one returning
+    /// the value of a function lifted for one expression, or nothing.
+    pub fn end_body(&mut self, ctx: &mut Context) -> Result<(), EmitError> {
         if self.block_ended(ctx) {
             return Ok(());
         }
-        let value = returned
+        let value = (self.returned)
             .map(|value| self.return_value(ctx, &ExprTree::of(self.tables, value)))
             .transpose()?;
         self.flush_anchors(ctx)?;
@@ -83,8 +86,9 @@ impl<'a> Emitter<'a> {
         Ok(())
     }
 
-    /// The ops of checked statement `id`, one of a suite, after what it
-    /// declares ([`Self::take_statement`]).
+    /// The ops of checked statement `id`, which holds no suite, after what it
+    /// declares ([`Self::take_statement`]). A compound one is taken by steps
+    /// ([`Self::step`]).
     pub fn statement(&mut self, ctx: &mut Context, id: CheckedStmtId) -> Result<(), EmitError> {
         let Some(node) = self.tables.statement(id) else {
             return self.refuse("stmt.unchecked");
@@ -433,28 +437,29 @@ impl<'a> Emitter<'a> {
         match &node.op {
             CheckedStmtOp::Return(value) => self.return_statement(ctx, *value),
             CheckedStmtOp::Raise { value, raised } => self.raise_statement(ctx, *value, *raised),
-            CheckedStmtOp::Scope(body) => self.suite(ctx, body),
-            CheckedStmtOp::If { .. }
-            | CheckedStmtOp::While { .. }
-            | CheckedStmtOp::For { .. }
-            | CheckedStmtOp::Guard { .. }
-            | CheckedStmtOp::Break
-            | CheckedStmtOp::Continue => self.located(ctx, Some(node.location()), |this, ctx| {
-                this.control_flow(ctx, node)
-            }),
-            CheckedStmtOp::Try { .. } => self.located(ctx, Some(node.location()), |this, ctx| {
-                this.try_statement(ctx, node)
-            }),
-            CheckedStmtOp::Match { .. } => self.match_statement(ctx, node),
-            CheckedStmtOp::ComptimeIf { .. }
-            | CheckedStmtOp::ComptimeFor { .. }
-            | CheckedStmtOp::ComptimeMatch { .. }
-            | CheckedStmtOp::ComptimeAssert { .. } => self.comptime_statement(ctx, node),
+            CheckedStmtOp::Break | CheckedStmtOp::Continue => {
+                self.located(ctx, Some(node.location()), |this, ctx| {
+                    this.leave(ctx, node)
+                })
+            }
+            CheckedStmtOp::ComptimeAssert {
+                value,
+                denotes,
+                fails,
+                ..
+            } => {
+                self.comptime_assert(ctx, *value, *denotes)?;
+                if *fails {
+                    self.end_block::<UnreachableOp>(ctx);
+                }
+                Ok(())
+            }
             _ => self.straight_line(ctx, node),
         }
     }
 
-    /// The ops of straight-line statement `node`, at the location of the expression it evaluates, or else its own.
+    /// The ops of straight-line statement `node`, at the location of the
+    /// expression it evaluates, or else its own.
     fn straight_line(&mut self, ctx: &mut Context, node: &CheckedStmt) -> Result<(), EmitError> {
         let evaluated = match &node.op {
             CheckedStmtOp::VarDecl { value, .. } => self
@@ -478,26 +483,53 @@ impl<'a> Emitter<'a> {
         Ok(())
     }
 
-    /// What `build` builds at `location`, a statement's or an instruction's:
-    /// its written-back subscripts are stored and its argument anchors flushed
-    /// at its end. One inside a comprehension leaves those of the statement
-    /// evaluating it pending.
+    /// What `build` builds at `location` ([`Self::open_located`]).
     pub fn located<T>(
         &mut self,
         ctx: &mut Context,
         location: Option<SourceSpan>,
         build: impl FnOnce(&mut Self, &mut Context) -> Result<T, EmitError>,
     ) -> Result<T, EmitError> {
-        let anchors = std::mem::take(&mut self.pending_anchors);
-        let walruses = std::mem::take(&mut self.walrus_destinations);
-        let built = self.at(location, |this| {
-            let built = this.with_write_backs(ctx, build)?;
-            this.flush_anchors(ctx)?;
-            Ok(built)
-        });
-        self.pending_anchors = anchors;
-        self.walrus_destinations = walruses;
-        built
+        let left = self.open_located(location);
+        match build(self, ctx) {
+            Ok(built) => self.close_located(ctx, left).map(|()| built),
+            Err(error) => {
+                self.leave_located(left);
+                Err(error)
+            }
+        }
+    }
+
+    /// Open a construct at `location`, a statement's or an instruction's, until
+    /// [`Self::close_located`]: its written-back subscripts are stored and its
+    /// argument anchors flushed at its end. One inside a comprehension leaves
+    /// those of the statement evaluating it pending.
+    pub fn open_located(&mut self, location: Option<SourceSpan>) -> Located {
+        let left = Located {
+            location: self.location(),
+            anchors: std::mem::take(&mut self.pending_anchors),
+            walruses: std::mem::take(&mut self.walrus_destinations),
+            write_backs: std::mem::take(&mut self.pending_write_backs),
+        };
+        if let Some(location) = location {
+            self.set_location(Some(location.without_syntax()));
+        }
+        left
+    }
+
+    /// Close the construct opened over `left`.
+    pub fn close_located(&mut self, ctx: &mut Context, left: Located) -> Result<(), EmitError> {
+        let closed = (self.store_write_backs(ctx)).and_then(|()| self.flush_anchors(ctx));
+        self.leave_located(left);
+        closed
+    }
+
+    /// Return to the construct around the one opened over `left`.
+    fn leave_located(&mut self, left: Located) {
+        self.set_location(left.location);
+        self.pending_anchors = left.anchors;
+        self.walrus_destinations = left.walruses;
+        self.pending_write_backs = left.write_backs;
     }
 
     /// The ops of straight-line statement `node`, which makes the slots it

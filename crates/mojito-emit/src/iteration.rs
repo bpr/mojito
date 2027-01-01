@@ -3,7 +3,7 @@
 //! raising `__next__` called each time round inside the loop's `try`, whose
 //! handler leaves the loop, and the loop target bound to each element.
 //!
-//! The protocol has four steps, which [`Emitter::for_loop`] takes: the borrow of
+//! The protocol has four steps, which [`Emitter::open_for`] takes: the borrow of
 //! the source, or its value held, the call of `__iter__`, the call of `__next__`
 //! in a `try`, and the binding of its result. Both calls go through the ordinary
 //! method-call target rule ([`Emitter::method_call_target`]), over the contracts
@@ -27,16 +27,14 @@ use mojito_common::token::{DUMMY_SPAN, SourceSpan};
 use mojito_dialect::hlcf::ops::UnreachableOp;
 use mojito_dialect::kgen::param::ParamKey;
 use mojito_dialect::kgen::pog::OptionalType;
-use mojito_dialect::lit::ops::{
-    ELSE_REGION, FINALLY_REGION, FIRST_HANDLER_REGION, TRY_REGION, TryOp, TryYieldOp,
-};
+use mojito_dialect::lit::ops::{ELSE_REGION, FINALLY_REGION, FIRST_HANDLER_REGION, TryYieldOp};
 use mojito_dialect::lit::origin::{
     PayloadSeg, cast_to, mut_cast, place_owner, place_parts, places, root_and_path, step, union,
 };
 use mojito_dialect::lit::types::{OriginMutSlot, RefType};
 use mojito_dialect::lit::var::{Access, RefLoadOp, RefStoreOp};
 use mojito_dialect::mojito::slot::VarStoreAttr;
-use mojito_dialect::place::{Place, PlaceLoan, TryLabel};
+use mojito_dialect::place::{Place, PlaceLoan};
 use mojito_dialect::types::{PayloadAddressSpace, dyn_cast};
 
 use crate::control_flow::ForHeader;
@@ -82,25 +80,19 @@ impl Emitter<'_> {
         plan: &CheckedIterationBinding,
     ) -> Result<Ptr<BasicBlock>, EmitError> {
         let location = self.location_of(header.iter);
-        let label = TryLabel(self.next_try);
-        self.next_try += 1;
-        let (body, raises) = self.guarded_body(ctx, label, |this, ctx| {
-            let raw = (iterator, yielded, plan.yielded_ty.0);
-            let error = header.protocol.exhaustion.0;
-            this.call_next(ctx, raw, &header.protocol.next, error, &location)?;
-            this.flush_anchors(ctx)?;
-            this.end_block::<TryYieldOp>(ctx);
-            Ok(())
-        })?;
-        let guarded = TryOp::new(ctx, label, Vec::new(), 1);
+        let body = self.open_guarded(ctx, 1);
+        let raw = (iterator, yielded, plan.yielded_ty.0);
+        let error = header.protocol.exhaustion.0;
+        self.call_next(ctx, raw, &header.protocol.next, error, &location)?;
+        self.flush_anchors(ctx)?;
+        self.end_block::<TryYieldOp>(ctx);
+        let (guarded, raises) = self.close_guarded(body)?;
         guarded.set_error_slots(ctx, raises.first_slot());
         guarded.mark_loop_step(ctx);
         let op = guarded.get_operation();
-        body.insert_at_back(op.deref(ctx).get_region(TRY_REGION), ctx);
         let exit = region_block(ctx, (op, FIRST_HANDLER_REGION));
         self.terminated_region::<TryYieldOp>(ctx, (op, ELSE_REGION));
         self.terminated_region::<UnreachableOp>(ctx, (op, FINALLY_REGION));
-        self.define(ctx, op, &[]);
         Ok(exit)
     }
 

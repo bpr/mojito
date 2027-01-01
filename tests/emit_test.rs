@@ -49,13 +49,19 @@
 
 mod module_ops;
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, HashMap, HashSet};
 use std::path::Path;
-use std::sync::Mutex;
 use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::{Arc, Mutex};
 
 use mojito::Compiler;
+use mojito::checked::{
+    CheckedNodeId, CheckedProgram, CheckedStmt, CheckedStmtId, CheckedStmtOp, EmittedArm,
+    MatchEmission, NodeMap,
+};
 use mojito::checked_package::Package;
+use mojito::checked_steps::StmtPart;
+use mojito::checked_unit::LoweringUnit;
 use mojito::compiler::{CompiledProgram, ImportedSource, ModuleStage};
 use mojito::declaration::FunctionDeclaration;
 use mojito::dialect::export::ordered_ops;
@@ -79,9 +85,13 @@ use mojito::dialect::pliron::linked_list::ContainsLinkedList;
 use mojito::dialect::pliron::op::Op;
 use mojito::dialect::pliron::operation::{Operation, verify_operation};
 use mojito::dialect::pliron::printable::Printable;
+use mojito::dialect::print::canonical_text;
 use mojito::dialect::transforms::pre_elaboration::check_lit_pipeline;
 use mojito::dialect::transforms::verify_parameters::verify_parameters;
-use mojito::emit::{EmitInput, emit_unit};
+use mojito::emission::emit_declared_program;
+use mojito::emit::{
+    BodyStep, EmitInput, OpenUnit, ProgramEmitter, Signatures, Suite, declare_signatures, emit_unit,
+};
 
 /// Probe programs: statements, branches, loops, and returns over `Bool`
 /// literals and slot copies, and `comptime if`, `comptime assert`, and
@@ -1927,6 +1937,291 @@ def main():
     l.append(1)
     _ = rv(l)
 ";
+
+/// Every construct that holds a suite, nested in others, with what a suite
+/// nobody builds holds: dead code, an arm no instance takes, a covered case.
+const SUITES: &str = "\
+enum Side:
+    case left
+    case right
+    case top
+
+@fieldwise_init
+struct AErr(Copyable, Movable):
+    var code: Int
+
+@fieldwise_init
+struct BErr(Copyable, Movable):
+    var code: Int
+
+struct Ctx:
+    def __init__(out self):
+        pass
+
+    def __enter__(self) -> Int:
+        return 1
+
+    def __exit__(self):
+        pass
+
+def fails(k: Int) raises AErr:
+    if k == 1:
+        raise AErr(k)
+
+def breaks(k: Int) raises BErr:
+    if k == 2:
+        raise BErr(k)
+
+def apply[F: def(Int) -> Int](f: F, n: Int) -> Int:
+    return f(n)
+
+def loops(n: Int, t: Tuple[Int, Int]) -> Int:
+    var total = 0
+    var k = n
+    while k > 0:
+        k -= 1
+        if k == 3:
+            continue
+        elif k == 7:
+            break
+        elif k > 9:
+            total += 1
+        else:
+            total += 2
+        for i in range(k):
+            def add(x: Int) {imm total} -> Int:
+                return x + total
+
+            total += apply(add, i)
+            if case (1, m) = t:
+                total += m
+            elif i == 2:
+                continue
+            elif case (a, 4) = t:
+                total += a
+                break
+            else:
+                total -= 1
+        else:
+            total += 5
+    else:
+        total += 7
+    while case (2, m) = t:
+        total += m
+        break
+    else:
+        total += 1
+    return total
+
+def guards(t: Tuple[Int, Int], k: Int) -> Int:
+    guard k > 2 else:
+        return 0
+    guard case (x, 1) = t else:
+        if k == 4:
+            return 1
+        return 2
+    return x + k
+    for i in range(k):
+        _ = i
+
+def forwards(k: Int) -> Int:
+    var seen = 0
+    try:
+        try:
+            fails(k)
+            breaks(k)
+            for i in range(k):
+                try:
+                    fails(i)
+                except:
+                    seen += 1
+                    continue
+        finally:
+            if k > 1:
+                seen += 1
+    except AErr as a:
+        seen += a.code
+    except BErr as b:
+        while seen < b.code:
+            seen += 1
+    else:
+        with Ctx() as c:
+            seen += c
+    finally:
+        seen += 1
+    return seen
+
+def matches(s: Side, x: Int, t: Tuple[Int, Int]) -> Int:
+    var n = 0
+    match s:
+        case .left:
+            for i in range(x):
+                n += i
+        case .right | .top:
+            match x:
+                case 1 | 2:
+                    n += 1
+                case y if y > 4:
+                    if y == 5:
+                        return y
+                    n += y
+                case _:
+                    n += 2
+        case .left:
+            n += 9
+    match t:
+        case (1, 2):
+            n += 1
+        case (1, b):
+            n += b
+        case (a, 2) if a > 3:
+            n += a
+        case (a, b):
+            n += a + b
+    match x:
+        case y if y > 3:
+            while n > y:
+                n -= 1
+    match x:
+        case z:
+            n += z
+    match n:
+        case 2:
+            n += 1
+        case 1:
+            if x > 1:
+                n += 2
+    return n
+
+def compiled[n: Int](k: Int) -> Int:
+    var total = 0
+    comptime if n == 1:
+        def one(x: Int) {imm k} -> Int:
+            return x + k
+
+        total += apply(one, 1)
+    elif n == 2:
+        if k > 1:
+            total += 2
+    else:
+        total += 3
+    comptime if 2 < 1:
+        def untaken(x: Int) {imm k} -> Int:
+            return x - k
+
+        total += apply(untaken, 1)
+    comptime for i in range(3):
+        def each(x: Int) {imm k} -> Int:
+            return x * k + i
+
+        comptime if i == 1:
+            continue
+        for j in range(i):
+            total += apply(each, j)
+    comptime match n:
+        case 1:
+            total += 1
+        case 2:
+            while total > 8:
+                total -= 1
+        case m:
+            total += m
+    return total
+
+struct Holder:
+    var n: Int
+
+    def __init__(out self, n: Int):
+        if n > 3:
+            self.n = n
+        else:
+            self.n = 3
+
+    def total(self, k: Int) -> Int:
+        var pairs = [x * y for x in range(k) if x > 1 for y in range(self.n)]
+        var total = 0
+        for pair in pairs:
+            total += pair
+        return total
+
+def main():
+    for k in range(4):
+        print(loops(k * 4, (k, 4)), guards((k, 1), k + 1), forwards(k))
+        print(matches(Side.right, k, (k, 2)), compiled[1](k), compiled[3](k))
+    print(Holder(2).total(4))
+";
+
+/// A body's emission stands still between any two of its steps: the bodies of a
+/// program come to one module whether each is emitted whole or all are open at
+/// once, a step of each in turn.
+#[test]
+fn a_body_suspended_after_each_step_emits_the_same_text() {
+    let (mut ctx, checked) = checked_suites();
+    let whole = {
+        let signatures = declared_signatures(&mut ctx, &checked);
+        let emitted = emit_declared_program(&mut ctx, &checked, signatures, &|_| None)
+            .unwrap_or_else(|errors| panic!("{errors:?}"));
+        canonical_text(&ctx, emitted.module).expect("the module prints")
+    };
+    let mut rounds = 0;
+    let in_turn = emitted_by_steps(&mut ctx, &checked, |ctx, emitter, units| {
+        loop {
+            let taken = (units.iter_mut())
+                .map(|unit| emitter.advance(ctx, checked.body(), unit))
+                .filter(|taken| *taken)
+                .count();
+            if taken == 0 {
+                break;
+            }
+            rounds += 1;
+        }
+    });
+    assert!(rounds > 20, "the bodies took turns {rounds} times");
+    same_lines(&in_turn, &whole);
+}
+
+/// A step reads the parts of its statement taken before it, and no later one: a
+/// statement opens before any is checked, and a suite is entered before its
+/// statements are. The conditions of a `comptime if` are all read as it opens,
+/// as upstream reads them. A `match` still reads the commands of a cluster's
+/// cases ahead (R3884).
+#[test]
+fn a_step_reads_only_the_parts_taken() {
+    let (mut ctx, checked) = checked_suites();
+    let mut steps = Vec::new();
+    let whole = emitted_by_steps(&mut ctx, &checked, |ctx, emitter, units| {
+        for unit in units {
+            while let Some(step) = unit.next_step() {
+                steps.push(step);
+                emitter.advance(ctx, checked.body(), unit);
+            }
+        }
+    });
+    let suites = suites_by_statement(&steps);
+    let mut hidden = 0;
+    let partial = emitted_by_steps(&mut ctx, &checked, |ctx, emitter, units| {
+        for unit in units {
+            while let Some(step) = unit.next_step() {
+                let taken = match step {
+                    BodyStep::Open(id) => Some((id, 0)),
+                    BodyStep::Enter(id, suite) => {
+                        let at = suites[&id].iter().position(|(found, _)| *found == suite);
+                        Some((id, at.expect("the suite is a step") + 1))
+                    }
+                    _ => None,
+                };
+                let mut tables = Arc::clone(checked.tables());
+                if let Some((id, taken)) = taken {
+                    let node = &mut Arc::make_mut(&mut tables).statements[id.0 as usize];
+                    hidden += hide_later_parts(node, &suites[&id], taken);
+                }
+                emitter.advance(ctx, checked.body().over(&tables), unit);
+            }
+        }
+    });
+    assert!(hidden > 100, "{hidden} parts were hidden");
+    same_lines(&partial, &whole);
+}
 
 #[test]
 fn emits_frames_and_bare_returns() {
@@ -8934,6 +9229,170 @@ fn library_bodies_emit() {
     });
     let wrong = wrong.into_inner().expect("no unit panics");
     assert!(wrong.is_empty(), "{}", wrong.join("\n"));
+}
+
+/// The suites of a statement and the statements of each, in the order they are
+/// entered.
+type Suites = Vec<(Suite, Vec<CheckedStmtId>)>;
+
+/// [`SUITES`], checked. Its compiler-made names count what the process has
+/// synthesized, so only emissions of one check compare.
+fn checked_suites() -> (Context, CheckedProgram) {
+    Compiler::default()
+        .check_source(SUITES, Path::new("emit.mojo"))
+        .expect("the probe checks")
+        .into_parts()
+}
+
+/// The signatures of `checked`, which imports the bundled library.
+fn declared_signatures(ctx: &mut Context, checked: &CheckedProgram) -> Signatures {
+    let package = mojito::package::bundled_std_package(false)
+        .expect("the bundled library imports")
+        .expect("the bundled library is packaged");
+    declare_signatures(ctx, checked.declarations(), Some(&package.declarations))
+        .expect("the signatures are declared")
+}
+
+/// The text of the module the bodies of `checked` come to, all opened before
+/// `take` takes their steps.
+fn emitted_by_steps(
+    ctx: &mut Context,
+    checked: &CheckedProgram,
+    take: impl FnOnce(&mut Context, &ProgramEmitter<'_>, &mut [OpenUnit]),
+) -> String {
+    let signatures = declared_signatures(ctx, checked);
+    let mut emitter = ProgramEmitter::new(ctx, signatures, &|_| None).expect("they import");
+    let (bodies, mut units): (Vec<_>, Vec<_>) = (checked.lowering_units(ctx).into_iter())
+        .filter(|unit| !matches!(unit, LoweringUnit::Constant { .. }))
+        .filter_map(|unit| emitter.begin(ctx, checked.body(), unit))
+        .unzip();
+    take(ctx, &emitter, &mut units);
+    for (body, unit) in bodies.iter().zip(units) {
+        emitter.end(ctx, checked.body(), body, unit);
+    }
+    let mut initializer = ProgramEmitter::open_initializer(ctx);
+    let statements = checked.module_initializer();
+    emitter.declare_statements(ctx, checked.body(), &mut initializer, &statements);
+    emitter.emit_initializer(ctx, checked.body(), &initializer, &statements);
+    let emitted = (emitter.finish(ctx)).unwrap_or_else(|errors| panic!("{errors:?}"));
+    canonical_text(ctx, emitted.module).expect("the module prints")
+}
+
+/// `found` is `expected`, which a failure shows the first line of that differs.
+#[track_caller]
+fn same_lines(found: &str, expected: &str) {
+    for (at, (found, expected)) in found.lines().zip(expected.lines()).enumerate() {
+        assert_eq!(found, expected, "line {at}");
+    }
+    assert_eq!(found.lines().count(), expected.lines().count());
+}
+
+/// Each compound statement `steps` open, and its suites.
+fn suites_by_statement(steps: &[BodyStep]) -> HashMap<CheckedStmtId, Suites> {
+    let mut found = HashMap::new();
+    let mut open: Vec<(CheckedStmtId, Suites)> = Vec::new();
+    for step in steps {
+        if let (BodyStep::Statement(id) | BodyStep::Open(id), Some((_, suites))) =
+            (step, open.last_mut())
+        {
+            suites.last_mut().expect("a suite is entered").1.push(*id);
+        }
+        match step {
+            BodyStep::Open(id) => open.push((*id, Vec::new())),
+            BodyStep::Enter(_, suite) => {
+                let (_, suites) = open.last_mut().expect("its statement is open");
+                suites.push((*suite, Vec::new()));
+            }
+            BodyStep::Close(_) => found.extend(open.pop()),
+            BodyStep::Statement(_) | BodyStep::End => {}
+        }
+    }
+    found
+}
+
+/// Make each part of `node` unreadable that comes after the first `taken` of its
+/// `suites` are entered, the statements of the last among them, and count them.
+fn hide_later_parts(node: &mut CheckedStmt, suites: &Suites, taken: usize) -> usize {
+    struct Hidden<I>(I);
+    impl<I: Iterator<Item = bool>> NodeMap for Hidden<I> {
+        fn expression(&mut self, id: CheckedNodeId) -> CheckedNodeId {
+            let read = self.0.next() == Some(true);
+            if read { id } else { CheckedNodeId(u32::MAX) }
+        }
+        fn statement(&mut self, id: CheckedStmtId) -> CheckedStmtId {
+            let read = self.0.next() == Some(true);
+            if read { id } else { CheckedStmtId(u32::MAX) }
+        }
+    }
+    let comptime = matches!(
+        node.op,
+        CheckedStmtOp::ComptimeIf { .. }
+            | CheckedStmtOp::ComptimeFor { .. }
+            | CheckedStmtOp::ComptimeMatch { .. }
+    );
+    let anchor = match &node.op {
+        CheckedStmtOp::Match { anchor, .. } | CheckedStmtOp::ComptimeMatch { anchor, .. } => {
+            *anchor
+        }
+        _ => None,
+    };
+    let mut clustered = HashSet::new();
+    if let CheckedStmtOp::Match { emission, .. } = &node.op {
+        clustered_cases(emission, &mut clustered);
+    }
+    let is_clustered =
+        |suite: &Suite| matches!(suite, Suite::Case(case) if clustered.contains(case));
+    // A part before a suite's statements is what governs the suite.
+    let mut governed = suites.len();
+    let mut read: Vec<bool> = (node.op.parts().iter().rev())
+        .map(|part| {
+            if let StmtPart::Statement { id, .. } = part
+                && let Some(at) = suites.iter().position(|(_, body)| body.contains(id))
+            {
+                governed = at;
+                return at + 1 < taken;
+            }
+            let exempt = match part {
+                StmtPart::Expression(_) => comptime,
+                StmtPart::Statement { id, .. } => anchor == Some(*id),
+            };
+            exempt
+                || governed < taken
+                || (suites.get(governed)).is_some_and(|(suite, _)| is_clustered(suite))
+        })
+        .collect();
+    read.reverse();
+    let hidden = read.iter().filter(|read| !**read).count();
+    node.op = node.op.map_operands(&mut Hidden(read.into_iter()));
+    if let CheckedStmtOp::Match { cases, .. } | CheckedStmtOp::ComptimeMatch { cases, .. } =
+        &mut node.op
+    {
+        for (suite, _) in &suites[taken..] {
+            if let Suite::Case(case) = suite
+                && !is_clustered(suite)
+            {
+                cases[*case].commands.clear();
+                cases[*case].reads.clear();
+            }
+        }
+    }
+    hidden
+}
+
+/// The cases whose tests stand for a cluster's or a group's of `emission`.
+fn clustered_cases(emission: &MatchEmission, cases: &mut HashSet<usize>) {
+    for arm in &emission.arms {
+        if let EmittedArm::Cluster(cluster) = arm {
+            cases.insert(cluster.tested.case);
+            for group in &cluster.groups {
+                cases.insert(group.test.case);
+                clustered_cases(&group.residuals, cases);
+            }
+            if let Some(complement) = &cluster.complement {
+                clustered_cases(complement, cases);
+            }
+        }
+    }
 }
 
 /// Emit every function of the package unit placing the function at `row`,
