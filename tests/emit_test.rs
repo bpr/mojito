@@ -2022,7 +2022,7 @@ def main():
     let own = first(types.unwrap().unwrap().param_list);
     assert_ne!(own, binder("outer"));
     assert_eq!(binder("$default$outer$cap$__storage.cap$x"), own);
-    assert_eq!(binder("$default$outer$plain$x"), binder("outer"));
+    assert_eq!(binder("$default$outer$plain$ov$Int$x"), binder("outer"));
 }
 
 /// A struct's row, its initializer's struct prefix, and a function's list hold
@@ -6444,11 +6444,11 @@ def main():
         source,
         &[
             "outer",
-            "outer$inner",
+            "outer$inner$ov$Int",
             "held",
-            "held$inner",
+            "held$inner$ov$Int",
             "bracket",
-            "bracket$pick",
+            "bracket$pick$ov$Int",
             "thin",
             &lambda,
         ],
@@ -6460,27 +6460,36 @@ fn emits_closures_where_declared() {
     emits(
         include_str!("../assets/ok/comptime_for_nested_sibling_call_instances.mojo"),
         &[
-            "deeper$top",
-            "deeper$mid",
-            "deeper$leaf",
-            "generic_param$mid",
+            "deeper$top$ov$Arr$V$$module$std$builtin$$stubs$paramfor$next$value$$$module$std$range$$ZeroStartingRange$DType$int$$$$iter$$$$1$Int",
+            "deeper$mid$ov$Arr$V$$module$std$builtin$$stubs$paramfor$next$value$$$module$std$range$$ZeroStartingRange$DType$int$$$$iter$$$$1$Int",
+            "deeper$leaf$ov$Arr$V$$module$std$builtin$$stubs$paramfor$next$value$$$module$std$range$$ZeroStartingRange$DType$int$$$$iter$$$$1$Int",
+            "generic_param$mid$ov$Arr$Vn$$$$$module$std$builtin$$stubs$paramfor$next$value$$$module$std$range$$ZeroStartingRange$DType$int$$$$iter$$Int",
         ],
     );
     emits(
         include_str!("../assets/ok/nested_callable_symbol_enclosing_binders.mojo"),
-        &["mixed", "mixed$k", "pack$k"],
+        &["mixed", "mixed$k$ov$", "pack$k$ov$"],
     );
     emits(
         include_str!("../assets/ok/comptime_if_nested_def_call.mojo"),
-        &["Box.run", "Box.run$helper", "outer$inside", "main$inner"],
+        &[
+            "Box.run",
+            "Box.run$helper$ov$U$Copyable",
+            "outer$inside$ov$U$Copyable",
+            "main$inner$ov$U$Copyable",
+        ],
     );
     emits(
         include_str!("../assets/ok/thin_nested_def_reads_value_parameter.mojo"),
-        &["nested$middle", "nested$middle$inner", "Holder.get$inner"],
+        &[
+            "nested$middle$ov$",
+            "nested$middle$ov$$inner$ov$",
+            "Holder.get$inner$ov$",
+        ],
     );
     emits(
         include_str!("../assets/ok/nested_callable_parameter_symbol.mojo"),
-        &["main", "main$seven", "outer$step"],
+        &["main", "main$seven$ov$", "outer$step$ov$Int"],
     );
 }
 
@@ -6880,8 +6889,8 @@ def main():
             "moves$use$__storage.use",
             "borrowed$bump$__storage.bump",
             "deep$outer$__storage.outer",
-            "deep$outer$__storage.outer$inner$__storage.inner",
-            "deep$outer$__storage.outer$inner$__storage.inner$leaf$__storage.leaf",
+            "deep$outer$ov$Int$inner$__storage.inner",
+            "deep$outer$ov$Int$inner$ov$Int$leaf$__storage.leaf",
         ],
     );
 }
@@ -6991,10 +7000,7 @@ def main():
 fn emits_moved_storage_binders() {
     emits(
         include_str!("../assets/ok/nested_callable_symbol_scopes.mojo"),
-        &[
-            "in_closure$cl$__storage.cl",
-            "in_closure$cl$__storage.cl$inner",
-        ],
+        &["in_closure$cl$__storage.cl", "in_closure$cl$ov$$inner$ov$"],
     );
     emits(
         include_str!("../assets/ok/closure_storage_method_binders.mojo"),
@@ -7122,11 +7128,11 @@ def main():
             "Pair.pick$go$__storage.go",
             "size$add$__storage.add",
             "deep$outer$__storage.outer",
-            "deep$outer$__storage.outer$inner$__storage.inner",
-            "deep$outer$__storage.outer$inner$__storage.inner$leaf$__storage.leaf",
-            "deep$outer$__storage.outer$plain",
+            "deep$outer$ov$Int$inner$__storage.inner",
+            "deep$outer$ov$Int$inner$ov$Int$leaf$__storage.leaf",
+            "deep$outer$ov$Int$plain$ov$U$Copyable$Deinitable$T$Copyable$Deinitable",
             "called$go$__storage.go",
-            "called$go$__storage.go$twice$__storage.twice",
+            "called$go$ov$T$Copyable$Deinitable$twice$__storage.twice",
             "variants$go$__storage.go",
             "raising$go$__storage.go",
             "lane$go$__storage.go",
@@ -7400,8 +7406,8 @@ def main():
             "$default$spelled$s",
             "$default$spelled$n",
             "$default$Asked.asked$n",
-            "$default$nested$inner$x",
-            "nested$inner",
+            "$default$nested$inner$ov$Int$x",
+            "nested$inner$ov$Int",
         ],
     );
     emits(

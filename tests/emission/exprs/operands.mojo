@@ -186,11 +186,11 @@ def apply_val(f: def(x: Int) thin -> Int) -> Int:
 # register-passable, and its value is passed.
 # CHECK-LABEL: kgen.generator {{.*}}mojito_symbol: builtin.string "function_values"
 # CHECK: [[DBL:[a-z0-9_]+]] = lit.var_decl () [] [mojito_var: mojito.var <"$mat_{{.*}}lit.struct <"$inflated${{.*}}kgen.func_symbol <"dbl", []>
-# CHECK: [[TPL:[a-z0-9_]+]] = lit.var_decl () [] [mojito_var: mojito.var <"$mat_{{.*}}lit.struct <"$inflated${{.*}}kgen.func_symbol <"function_values$tpl", []>
+# CHECK: [[TPL:[a-z0-9_]+]] = lit.var_decl () [] [mojito_var: mojito.var <"$mat_{{.*}}lit.struct <"$inflated${{.*}}kgen.func_symbol <"function_values$tpl$ov$Int", []>
 # CHECK: [[ADDRESS:[a-z0-9_]+]] = mojito.ref_make ([[DBL]])
 # CHECK-NEXT: {{.*}} = kgen.call ([[ADDRESS]]) [] [callee: kgen.func_symbol <"apply", [Ty(lit.struct <"$inflated${{.*}}func_symbol <"dbl"
 # CHECK: [[ADDRESS:[a-z0-9_]+]] = mojito.ref_make ([[TPL]])
-# CHECK-NEXT: {{.*}} = kgen.call ([[ADDRESS]]) [] [callee: kgen.func_symbol <"apply", [Ty(lit.struct <"$inflated${{.*}}func_symbol <"function_values$tpl"
+# CHECK-NEXT: {{.*}} = kgen.call ([[ADDRESS]]) [] [callee: kgen.func_symbol <"apply", [Ty(lit.struct <"$inflated${{.*}}func_symbol <"function_values$tpl$ov$Int"
 # CHECK: [[VALUE:[a-z0-9_]+]] = kgen.param_constant {{.*}}kgen.func_symbol <"dbl", []>
 # CHECK-NEXT: {{.*}} = kgen.call ([[VALUE]]) [] [callee: kgen.func_symbol <"apply_val"
 def function_values():

@@ -147,6 +147,6 @@ mod variant_ops;
 mod walruses;
 mod write_backs;
 
-pub use declare::{Signatures, declare_signatures};
+pub use declare::{DeclaredPart, Signatures, declare_signatures};
 pub use emitter::{EmitError, EmitInput, Emitted, emit_module_initializer, emit_unit};
-pub use program::{EmittedProgram, ProgramEmitter};
+pub use program::{EmittedProgram, OpenEmission, ProgramEmitter};

@@ -3456,11 +3456,17 @@ impl CheckedStmtOp {
     /// ([`CheckedTables::comptime_arms_taken`]), a case earlier ones cover,
     /// and a `comptime match`'s cases after the one that always matches.
     pub fn lowered_bodies(&self, ctx: &Context) -> Vec<&[CheckedStmtId]> {
-        fn case_bodies(case: &CheckedMatchCase) -> impl Iterator<Item = &[CheckedStmtId]> {
-            case.statements()
-                .into_iter()
-                .chain(std::iter::once(case.body.as_slice()))
-        }
+        (self.bodies().into_iter().zip(self.lowered_suites(ctx)))
+            .filter_map(|(body, lowered)| lowered.then_some(body))
+            .collect()
+    }
+
+    /// Whether lowering builds each of [`Self::bodies`]
+    /// ([`Self::lowered_bodies`]).
+    pub fn lowered_suites(&self, ctx: &Context) -> Vec<bool> {
+        let suites = |case: &CheckedMatchCase, lowered: bool| {
+            std::iter::repeat_n(lowered, case.statements().len() + 1)
+        };
         match self {
             Self::ComptimeIf {
                 branches,
@@ -3468,39 +3474,27 @@ impl CheckedStmtOp {
                 orelse,
             } => {
                 let (taken, orelse_taken) = CheckedTables::comptime_arms_taken(ctx, values);
-                branches
-                    .iter()
-                    .zip(taken)
-                    .flat_map(|((condition, body), taken)| {
-                        condition
-                            .statements()
-                            .into_iter()
-                            .chain(taken.then_some(body.as_slice()))
+                (branches.iter().zip(taken))
+                    .flat_map(|((condition, _), taken)| {
+                        std::iter::repeat_n(true, condition.statements().len()).chain([taken])
                     })
-                    .chain(orelse.as_deref().filter(|_| orelse_taken))
+                    .chain(orelse.as_ref().map(|_| orelse_taken))
                     .collect()
             }
-            Self::Match { anchor, cases, .. } => anchor
-                .iter()
-                .map(std::slice::from_ref)
-                .chain(
-                    cases
-                        .iter()
-                        .filter(|case| !case.unreachable)
-                        .flat_map(case_bodies),
-                )
+            Self::Match { anchor, cases, .. } => (anchor.iter().map(|_| true))
+                .chain((cases.iter()).flat_map(|case| suites(case, !case.unreachable)))
                 .collect(),
             Self::ComptimeMatch { anchor, cases } => {
-                let mut bodies: Vec<_> = anchor.iter().map(std::slice::from_ref).collect();
-                for case in cases.iter().filter(|case| !case.unreachable) {
-                    bodies.extend(case_bodies(case));
-                    if case.condition.is_none() {
-                        break;
-                    }
-                }
-                bodies
+                let mut concluded = false;
+                (anchor.iter().map(|_| true))
+                    .chain(cases.iter().flat_map(|case| {
+                        let lowered = !case.unreachable && !concluded;
+                        concluded |= lowered && case.condition.is_none();
+                        suites(case, lowered)
+                    }))
+                    .collect()
             }
-            _ => self.bodies(),
+            _ => vec![true; self.bodies().len()],
         }
     }
 
@@ -6092,13 +6086,14 @@ impl CheckedProgram {
     pub fn new(
         ctx: &Context,
         tables: Arc<CheckedTables>,
-        sites: DeclarationSites,
+        mut sites: DeclarationSites,
         occurrences: OccurrenceIndex,
         declarations: DeclarationTables,
     ) -> Self {
+        let symbols = std::mem::take(&mut sites.declaration_symbols);
         let program = Self::assembled(tables, sites, occurrences, declarations);
         debug_assert_eq!(
-            program.unlifted_names(ctx),
+            program.unlifted_names(ctx, &symbols),
             [""; 0],
             "no body names a closure another declares"
         );
@@ -6293,9 +6288,9 @@ pub struct DeclarationSites {
     pub checked_types: HashMap<AnnotationSite, AstType>,
     pub generic_parameters: HashMap<GenericSite, AstType>,
     pub declaration_effects: HashMap<AnnotationSite, DeclarationEffect>,
-    /// The symbol each overloaded module `def` lowers to, as the check
-    /// spelled it from the declaration's typed signature: what the seal
-    /// names the declaration's op by. A package unit's nodes already hold
+    /// The own symbol of each overloaded module `def` and each nested one,
+    /// as the check spelled it from the declaration's typed signature: what the
+    /// seal names the declaration's op by. A package unit's nodes already hold
     /// theirs, so its sites have none.
     pub declaration_symbols: HashMap<GenericSite, String>,
 }
@@ -6512,21 +6507,17 @@ impl Signatures<'_> {
     }
 
     /// The symbol the `def` named `name`, declared at `declaration` (with
-    /// identity `syntax`) in `module` inside `functions` function bodies,
-    /// lowers to, as the check names its owner: a module `def`'s the check
-    /// spelled from its typed signature when its name is overloaded, its
-    /// own name otherwise.
+    /// identity `syntax`) in `module`, lowers to, as the check names its
+    /// owner: the one the check spelled from its typed signature for an
+    /// overloaded module `def` and for a nested one, which the lift puts
+    /// under its enclosing path, its own name otherwise.
     pub(crate) fn function_symbol(
         &self,
-        functions: usize,
         module: Option<&String>,
         declaration: Span,
         syntax: SyntaxId,
         name: &str,
     ) -> String {
-        if functions > 0 {
-            return name.to_string();
-        }
         self.declaration_symbols
             .get(&GenericSite::Function {
                 module: module.cloned(),

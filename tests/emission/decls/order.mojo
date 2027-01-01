@@ -13,12 +13,12 @@ def apply[F: def(Int) -> Int](f: F, x: Int) -> Int:
 # read: the nested `def`s first, `inner` within `cap`, and then each lambda in
 # the order the text holds them.
 # CHECK-LABEL: kgen.generator {{.*}}mojito_symbol: builtin.string "outer"
-# CHECK-LABEL: kgen.generator {{.*}}mojito_symbol: builtin.string "outer$ten"
+# CHECK-LABEL: kgen.generator {{.*}}mojito_symbol: builtin.string "outer$ten$ov$"
 # CHECK-LABEL: kgen.generator {{.*}}mojito_symbol: builtin.string "outer$cap$__storage.__init__"
 # CHECK-LABEL: kgen.generator {{.*}}mojito_symbol: builtin.string "outer$cap$__storage.__call__"
 # CHECK-LABEL: kgen.generator {{.*}}mojito_symbol: builtin.string "outer$cap$__storage.cap"
-# CHECK-LABEL: kgen.generator {{.*}}mojito_symbol: builtin.string "outer$cap$__storage.cap$inner"
-# CHECK-LABEL: kgen.generator {{.*}}mojito_symbol: builtin.string "outer$cap$__storage.cap$$lambda$
+# CHECK-LABEL: kgen.generator {{.*}}mojito_symbol: builtin.string "outer$cap$ov$Int$inner$ov$Int"
+# CHECK-LABEL: kgen.generator {{.*}}mojito_symbol: builtin.string "outer$cap$ov$Int$$lambda$
 # CHECK-LABEL: kgen.generator {{.*}}mojito_symbol: builtin.string "outer$$lambda$
 # CHECK: pop.int_literal <3>)]>]:
 # CHECK-LABEL: kgen.generator {{.*}}mojito_symbol: builtin.string "outer$$lambda$
@@ -54,7 +54,7 @@ struct Held:
 # CHECK-LABEL: kgen.generator {{.*}}mojito_symbol: builtin.string "main"
 # CHECK-LABEL: kgen.generator {{.*}}mojito_symbol: builtin.string "main$$lambda$
 # CHECK: pop.int_literal <5>)]>]:
-# CHECK-LABEL: kgen.generator {{.*}}mojito_symbol: builtin.string "main$seven"
+# CHECK-LABEL: kgen.generator {{.*}}mojito_symbol: builtin.string "main$seven$ov$"
 # CHECK-LABEL: kgen.generator {{.*}}mojito_symbol: builtin.string "main$$lambda$
 # CHECK: pop.int_literal <3>)]>]:
 # CHECK-LABEL: kgen.generator {{.*}}mojito_symbol: builtin.string "__toplevel__"

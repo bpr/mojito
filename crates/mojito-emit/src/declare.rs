@@ -9,22 +9,23 @@
 //! body. It links an imported
 //! package's declarations, adopts each trait default wrapper's member
 //! defaults, and records each struct's lifecycle members.
-//! [`Signatures::declare_unit`] then declares what one body nests
-//! ([`nested`]): the functions its compile-time expressions lift, and its
-//! nested `def`s and lambdas, with each closure storage and its members, and
-//! the struct of each function it inflates. The walk of a body reads every
-//! declaration from the result and makes none.
-//! [`Signatures::declare_constant`] does the same for a module constant.
+//! [`Signatures::open_body`] then opens what one body nests ([`nested`]), and
+//! [`Signatures::declare`] declares what one statement of it, or one part of a
+//! compound statement, does: the functions its compile-time expressions lift,
+//! and its nested `def`s and lambdas, with each closure storage and its
+//! members, and the struct of each function it inflates. The walk of a body
+//! reads every declaration from the result and makes none.
 
 use mojito_ast::ast::{ArgConvention, DeclaredParam, ParamKind, PrefixOp};
 use mojito_ast::call::{effective_keyword_only_index, regular_marker_index};
 use mojito_ast::lang_items::LangItem;
 use mojito_checked::ast_type::{AstType, TableParams};
 use mojito_checked::checked::{
-    CheckedDef, CheckedFnParam, CheckedNodeId, CheckedOp, CheckedSignature, CheckedStmtId,
-    CheckedStmtOp, CheckedStruct, CheckedTables, CheckedTraitMethod, DeclarationEffect,
-    GenericSite, ImplicitOp, SignatureParam, WalkResult, Walked,
+    CheckedDef, CheckedFnParam, CheckedNodeId, CheckedOp, CheckedSignature, CheckedStmt,
+    CheckedStmtId, CheckedStmtOp, CheckedStruct, CheckedTables, CheckedTraitMethod,
+    DeclarationEffect, GenericSite, ImplicitOp, SignatureParam, WalkResult, Walked,
 };
+use mojito_checked::steps::Reach;
 use mojito_checked::unit::{CheckedBody, LoweringUnit, MemberOwner, ProgramDeclarations, UnitId};
 use mojito_common::token::SourceSpan;
 use mojito_dialect::declaration::{
@@ -50,6 +51,7 @@ use mojito_dialect::struct_reads::LIFECYCLE_MEMBERS;
 use mojito_dialect::type_facts::replace_abstract_self;
 use mojito_dialect::types::PayloadTyArg;
 use mojito_dialect::variadic_list::variadic_collector_type;
+use mojito_symbol::symbol::MODULE_INITIALIZER;
 use pliron::context::Context;
 use pliron::input_error_noloc;
 use pliron::r#type::TypeHandle;
@@ -58,7 +60,7 @@ use std::sync::Arc;
 
 pub mod nested;
 
-use nested::{declare_body, declare_module_thunks, declare_thunk};
+use nested::{BodyDeclaration, Declaring, declare_thunk};
 
 use crate::binders::EnclosingBinders;
 
@@ -93,80 +95,88 @@ impl Signatures {
         &mut self.declarations.functions[start..]
     }
 
-    /// Declare what the body of the lowering `unit`, at `place`, nests: the
-    /// struct of each function it inflates, the functions lifted from it, and
-    /// its closures. A unit without a body, a constant or a member the
-    /// compiler synthesizes, declares nothing here.
-    ///
-    /// # Errors
-    ///
-    /// Each violation of the checked-program contract found declaring them.
-    pub fn declare_unit(
-        &mut self,
+    /// Open the body of the lowering `unit`, at `place`, none of whose
+    /// statements is declared. `checked` holds its declaration.
+    pub fn open_body(
         ctx: &Context,
         place: BodyPlace,
         checked: CheckedBody<'_>,
         unit: LoweringUnit<'_>,
-    ) -> Result<Added, Vec<String>> {
-        let frame = UnitFrame::of(unit, checked);
-        let statements = frame.as_ref().map_or(&[][..], UnitFrame::statements);
-        self.declare_nested(ctx, place, (checked, statements), |declarations, errors| {
-            let body = match &frame {
-                Some(UnitFrame::Function(def)) => {
-                    Some((&*def.symbol, function_binders(ctx, &def.signature)))
-                }
-                Some(UnitFrame::Member(owner, member)) => Some((
-                    member.lowered,
-                    member_binders(ctx, checked, *owner, member.signature),
-                )),
-                Some(UnitFrame::Wrapper(owner, member)) => Some((
-                    member.lowered,
-                    member_binders(ctx, checked, *owner, member.signature),
-                )),
-                _ => None,
-            };
-            if let Some((name, binders)) = body {
-                let body = (checked, name, statements);
-                declare_body(ctx, body, &binders, declarations, errors);
+    ) -> OpenDeclaration {
+        let body = match UnitFrame::of(unit, checked) {
+            Some(UnitFrame::Function(def)) => {
+                Some((&*def.symbol, function_binders(ctx, &def.signature)))
             }
-        })
+            Some(UnitFrame::Member(owner, member)) => Some((
+                member.lowered,
+                member_binders(ctx, checked, owner, member.signature),
+            )),
+            Some(UnitFrame::Wrapper(owner, member)) => Some((
+                member.lowered,
+                member_binders(ctx, checked, owner, member.signature),
+            )),
+            _ => None,
+        };
+        OpenDeclaration {
+            place,
+            body: body.map(|(name, binders)| BodyDeclaration::new(name, binders, HashMap::new())),
+        }
     }
 
-    /// Declare what the value of the module constant whose statement is `root`,
-    /// the program's statement at `position`, inflates and lifts.
+    /// Open the module initializer or a module constant, at `place`.
+    pub fn open_module(ctx: &Context, place: BodyPlace) -> OpenDeclaration {
+        let binders = EnclosingBinders::new(ctx);
+        OpenDeclaration {
+            place,
+            body: Some(BodyDeclaration::new(
+                MODULE_INITIALIZER,
+                binders,
+                HashMap::new(),
+            )),
+        }
+    }
+
+    /// Declare what `part` of the body `open`, reached as `reach`, nests: the
+    /// struct of each function it inflates, the functions lifted from it, and
+    /// its closures.
     ///
     /// # Errors
     ///
-    /// As [`Self::declare_unit`].
-    pub fn declare_constant(
-        &mut self,
-        ctx: &Context,
-        position: usize,
-        checked: CheckedBody<'_>,
-        root: CheckedStmtId,
-    ) -> Result<Added, Vec<String>> {
-        let place = BodyPlace::Constant(position);
-        self.declare_nested(ctx, place, (checked, &[root]), |declarations, errors| {
-            declare_module_thunks(ctx, checked, &[root], declarations, errors);
-        })
-    }
-
-    /// Declare what the module initializer, whose statements are
-    /// `statements`, inflates and lifts.
-    ///
-    /// # Errors
-    ///
-    /// As [`Self::declare_unit`].
-    pub fn declare_initializer(
+    /// Each violation of the checked-program contract found declaring them.
+    pub fn declare(
         &mut self,
         ctx: &Context,
         checked: CheckedBody<'_>,
-        statements: &[CheckedStmtId],
+        open: &mut OpenDeclaration,
+        (part, reach): (DeclaredPart<'_>, Reach),
     ) -> Result<Added, Vec<String>> {
-        let body = (checked, statements);
-        self.declare_nested(ctx, BodyPlace::Lifted, body, |declarations, errors| {
-            declare_module_thunks(ctx, checked, statements, declarations, errors);
-        })
+        let added = self.added();
+        let tables = checked.tables();
+        self.inflate(ctx, |visit| match part {
+            DeclaredPart::Statement(id) => tables.walk(&[id], visit),
+            DeclaredPart::Expression(_, id) => tables.walk_expression(id, visit),
+        });
+        let mut errors = Vec::new();
+        if let Some(body) = &mut open.body {
+            let into = &mut Declaring {
+                ctx,
+                checked,
+                declarations: &mut self.declarations,
+                invariant_errors: &mut errors,
+            };
+            match part {
+                DeclaredPart::Statement(id) => body.statement(into, id, reach),
+                DeclaredPart::Expression(statement, id) => {
+                    body.expression(into, statement, id, reach);
+                }
+            }
+        }
+        self.place(open.place, Part::Body);
+        if errors.is_empty() {
+            Ok(added)
+        } else {
+            Err(errors)
+        }
     }
 
     /// The program's whole declarations, in its order whatever order its
@@ -187,27 +197,11 @@ impl Signatures {
         }
     }
 
-    /// Declare the struct of each function the body of `statements`, at
-    /// `place`, inflates, then what `declare` does.
-    fn declare_nested(
-        &mut self,
-        ctx: &Context,
-        place: BodyPlace,
-        (checked, statements): (CheckedBody<'_>, &[CheckedStmtId]),
-        declare: impl FnOnce(&mut Declarations, &mut Vec<String>),
-    ) -> Result<Added, Vec<String>> {
-        let added = Added {
+    /// How many functions and structs are declared so far.
+    pub const fn added(&self) -> Added {
+        Added {
             functions: self.declarations.functions.len(),
             structs: self.declarations.structs.len(),
-        };
-        let mut errors = Vec::new();
-        self.declare_inflated(ctx, checked.tables(), statements, &HashSet::new());
-        declare(&mut self.declarations, &mut errors);
-        self.place(place, Part::Body);
-        if errors.is_empty() {
-            Ok(added)
-        } else {
-            Err(errors)
         }
     }
 
@@ -220,7 +214,22 @@ impl Signatures {
         statements: &[CheckedStmtId],
         bodies: &HashSet<CheckedStmtId>,
     ) {
-        for (name, signature) in inflated_functions(ctx, tables, statements, bodies) {
+        self.inflate(ctx, |visit| {
+            tables.walk(statements, &mut |node| match node {
+                Walked::Statement(statement) if bodies.contains(&statement.id) => WalkResult::Skip,
+                _ => visit(node),
+            });
+        });
+    }
+
+    /// Declare the struct of each function the nodes `walk` visits inflate,
+    /// unless it is declared.
+    fn inflate(
+        &mut self,
+        ctx: &Context,
+        walk: impl FnOnce(&mut dyn FnMut(Walked<'_>) -> WalkResult),
+    ) {
+        for (name, signature) in inflated_functions(ctx, walk) {
             let structs = &mut self.declarations.structs;
             if !structs.iter().any(|held| held.declaration.name == name) {
                 structs.push(inflated_function_declaration(ctx, &name, signature));
@@ -239,9 +248,41 @@ impl Signatures {
     }
 }
 
-/// Where in a program's declarations a body's own begin
-/// ([`Signatures::declare_unit`]).
-#[derive(Debug, Clone, Copy)]
+/// A body some of whose statements are declared ([`Signatures::open_body`]).
+pub struct OpenDeclaration {
+    place: BodyPlace,
+    /// What its statements declare; `None` for a body the compiler
+    /// synthesizes and for a bodiless requirement.
+    body: Option<BodyDeclaration>,
+}
+
+impl OpenDeclaration {
+    /// Its place in the program's module.
+    pub const fn place(&self) -> BodyPlace {
+        self.place
+    }
+
+    /// Close the compound statement `statement`, each of whose parts is
+    /// declared.
+    pub fn close(&mut self, statement: &CheckedStmt) {
+        if let Some(body) = &mut self.body {
+            body.close(statement);
+        }
+    }
+}
+
+/// What of a body is declared at once.
+#[derive(Clone, Copy)]
+pub enum DeclaredPart<'a> {
+    /// A statement whose node is closed.
+    Statement(CheckedStmtId),
+    /// An expression of an open compound statement.
+    Expression(&'a CheckedStmt, CheckedNodeId),
+}
+
+/// Where in a program's declarations those one part of a body makes begin
+/// ([`Signatures::declare`]).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Added {
     pub functions: usize,
     pub structs: usize,
@@ -1669,35 +1710,26 @@ fn struct_declaration(
     Some(DeclaredStruct { declaration, types })
 }
 
-/// The name of the type each function `statements` inflate to where the
-/// program binds a `def(...)` bound with it ([`ImplicitOp::Inflate`]), with
-/// the signature it stands for, sorted by name. The statements of `bodies`
-/// under them are left out. Every signature recorded under one name is equal
-/// up to its own binders (`mojito_dialect::mangling::inflated_function_name`),
-/// so any one of them declares it.
+/// The name of the type each function inflates to where a node `walk` visits
+/// binds a `def(...)` bound with it ([`ImplicitOp::Inflate`]), with the
+/// signature it stands for, sorted by name. Every signature recorded under one
+/// name is equal up to its own binders
+/// (`mojito_dialect::mangling::inflated_function_name`), so any one of them
+/// declares it.
 fn inflated_functions(
     ctx: &Context,
-    tables: &CheckedTables,
-    statements: &[CheckedStmtId],
-    bodies: &HashSet<CheckedStmtId>,
+    walk: impl FnOnce(&mut dyn FnMut(Walked<'_>) -> WalkResult),
 ) -> BTreeMap<String, AstType> {
     let mut signatures = BTreeMap::new();
-    tables.walk(statements, &mut |node| {
-        match node {
-            Walked::Statement(statement) if bodies.contains(&statement.id) => {
-                return WalkResult::Skip;
-            }
-            Walked::Expression(expression) => {
-                if let CheckedOp::Implicit {
-                    op: ImplicitOp::Inflate { ty, signature },
-                    ..
-                } = &expression.op
-                    && let Some(inflated) = ty.non_simd_struct(ctx)
-                {
-                    signatures.insert(inflated.symbol.clone(), *signature);
-                }
-            }
-            Walked::Statement(_) => {}
+    walk(&mut |node| {
+        if let Walked::Expression(expression) = node
+            && let CheckedOp::Implicit {
+                op: ImplicitOp::Inflate { ty, signature },
+                ..
+            } = &expression.op
+            && let Some(inflated) = ty.non_simd_struct(ctx)
+        {
+            signatures.insert(inflated.symbol.clone(), *signature);
         }
         WalkResult::Advance
     });

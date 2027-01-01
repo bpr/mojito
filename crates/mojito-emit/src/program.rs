@@ -10,7 +10,8 @@ use pliron::builtin::ops::ModuleOp;
 use pliron::context::Context;
 use pliron::printable::Printable;
 
-use mojito_checked::checked::CheckedStmtId;
+use mojito_checked::checked::{CheckedStmt, CheckedStmtId};
+use mojito_checked::steps::{Reach, Suites};
 use mojito_checked::unit::{CheckedBody, LoweringUnit};
 use mojito_dialect::declarations::Declarations;
 use mojito_dialect::import::GeneratorModule;
@@ -18,7 +19,10 @@ use mojito_dialect::lit::type_decl_info::TypeDeclInfo;
 use mojito_dialect::location::Locate;
 use mojito_symbol::symbol::MODULE_INITIALIZER;
 
-use crate::declare::{Added, BodyPlace, Signatures, address_unchecked_arguments};
+use crate::declare::{
+    Added, BodyPlace, DeclaredPart, OpenDeclaration, Signatures, UnitFrame,
+    address_unchecked_arguments,
+};
 use crate::emitter::{EmitInput, Emitted, emit_module_initializer, emit_unit};
 
 /// A program's module as the emitter built it.
@@ -34,11 +38,28 @@ pub struct EmittedProgram {
     pub units: Vec<Range<usize>>,
 }
 
+/// A body the program emitter is given a statement at a time
+/// ([`ProgramEmitter::open`]).
+pub struct OpenEmission {
+    declaration: OpenDeclaration,
+    /// Whether every part of it so far was declared.
+    declared: bool,
+}
+
+impl OpenEmission {
+    /// Close the compound statement `statement`, each of whose parts is
+    /// declared.
+    pub fn close(&mut self, statement: &CheckedStmt) {
+        self.declaration.close(statement);
+    }
+}
+
 /// The emission of a program, a body at a time, as upstream's parser emits
 /// each body into the module it is reading.
 ///
-/// It reads one body's checked nodes when it is given that body
-/// ([`Self::body`]), beside the signatures of the whole program. Its bodies
+/// It declares what a body nests a statement at a time, as its nodes are sealed
+/// ([`Self::open`], [`Self::declare`]), and emits the body once it holds them
+/// all ([`Self::emit`]), beside the signatures of the whole program. Its bodies
 /// may come in any order: [`Self::finish`] places each by its lowering unit's
 /// position, and each module constant by its statement's.
 pub struct ProgramEmitter<'a> {
@@ -82,53 +103,106 @@ impl<'a> ProgramEmitter<'a> {
         Ok(emitter)
     }
 
-    /// Emit the lowering `unit`, no constant, whose nodes `checked` holds: what
-    /// its body declares, then its functions. Nothing is emitted for one that
-    /// is not among the program's.
+    /// Declare and emit the whole body of the lowering `unit`, no constant,
+    /// whose nodes `checked` holds. Nothing is emitted for one that is not among
+    /// the program's.
     pub fn body(&mut self, ctx: &mut Context, checked: CheckedBody<'_>, unit: LoweringUnit<'_>) {
-        let Some(place) = self.declared.place_of(unit) else {
+        let Some(mut body) = self.open(ctx, checked, unit) else {
             return;
         };
-        let added = self.declared.declare_unit(ctx, place, checked, unit);
-        if self.declares(ctx, added) {
-            let emitted = emit_unit(ctx, &self.input(checked), unit);
-            self.bodies.insert(place, emitted);
-        }
+        let frame = UnitFrame::of(unit, checked);
+        let statements = frame.as_ref().map_or(&[][..], UnitFrame::statements);
+        self.declare_statements(ctx, checked, &mut body, statements);
+        self.emit(ctx, checked, &body, unit);
     }
 
-    /// Emit what the value of the module constant whose statement is `root`,
-    /// the program's statement at `position`, lifts.
-    pub fn constant(
+    /// Open the body of the lowering `unit`, no constant, none of whose
+    /// statements is declared. `checked` holds its declaration. `None` for a
+    /// unit that is not among the program's.
+    pub fn open(
+        &self,
+        ctx: &Context,
+        checked: CheckedBody<'_>,
+        unit: LoweringUnit<'_>,
+    ) -> Option<OpenEmission> {
+        let place = self.declared.place_of(unit)?;
+        Some(OpenEmission {
+            declaration: Signatures::open_body(ctx, place, checked, unit),
+            declared: true,
+        })
+    }
+
+    /// Open the module initializer.
+    pub fn open_initializer(ctx: &Context) -> OpenEmission {
+        Self::open_module(ctx, BodyPlace::Lifted)
+    }
+
+    /// Open the value of the module constant the program's statement at
+    /// `position` declares.
+    pub fn open_constant(ctx: &Context, position: usize) -> OpenEmission {
+        Self::open_module(ctx, BodyPlace::Constant(position))
+    }
+
+    /// Declare what `part` of `body`, reached as `reach`, nests.
+    pub fn declare(
         &mut self,
         ctx: &mut Context,
-        position: usize,
         checked: CheckedBody<'_>,
-        root: CheckedStmtId,
+        body: &mut OpenEmission,
+        (part, reach): (DeclaredPart<'_>, Reach),
     ) {
-        let added = self.declared.declare_constant(ctx, position, checked, root);
-        if self.declares(ctx, added) {
-            let unit = LoweringUnit::Constant { root };
-            let emitted = emit_unit(ctx, &self.input(checked), unit);
-            self.bodies.insert(BodyPlace::Constant(position), emitted);
-        }
+        let declaration = &mut body.declaration;
+        let added = (self.declared).declare(ctx, checked, declaration, (part, reach));
+        body.declared &= self.declares(ctx, added);
     }
 
-    /// Emit the module initializer, whose statements are `statements`, nodes
-    /// `checked` holds.
-    pub fn initializer(
+    /// Emit `body`, each of whose statements is declared: the functions of the
+    /// lowering `unit`, or what a module constant's value lifts.
+    pub fn emit(
         &mut self,
         ctx: &mut Context,
         checked: CheckedBody<'_>,
+        body: &OpenEmission,
+        unit: LoweringUnit<'_>,
+    ) {
+        if body.declared {
+            let emitted = emit_unit(ctx, &self.input(checked), unit);
+            self.bodies.insert(body.declaration.place(), emitted);
+        }
+    }
+
+    /// Emit the module initializer `body`, whose statements are `statements`,
+    /// nodes `checked` holds.
+    pub fn emit_initializer(
+        &mut self,
+        ctx: &mut Context,
+        checked: CheckedBody<'_>,
+        body: &OpenEmission,
         statements: &[CheckedStmtId],
     ) {
-        let added = self.declared.declare_initializer(ctx, checked, statements);
-        if self.declares(ctx, added) {
+        if body.declared {
             let emitted = emit_module_initializer(ctx, &self.input(checked), statements);
             let (initializer, lifted) = emitted
                 .into_iter()
                 .partition(|(name, _)| name == MODULE_INITIALIZER);
             self.bodies.insert(BodyPlace::Lifted, lifted);
             self.bodies.insert(BodyPlace::Initializer, initializer);
+        }
+    }
+
+    /// Declare `statements`, the closed nodes of the whole of `body`.
+    pub fn declare_statements(
+        &mut self,
+        ctx: &mut Context,
+        checked: CheckedBody<'_>,
+        body: &mut OpenEmission,
+        statements: &[CheckedStmtId],
+    ) {
+        let mut suites = Suites::body();
+        for id in statements {
+            let part = (DeclaredPart::Statement(*id), suites.reach(0));
+            self.declare(ctx, checked, body, part);
+            suites.take(ctx, checked.tables(), 0, *id);
         }
     }
 
@@ -186,6 +260,13 @@ impl<'a> ProgramEmitter<'a> {
         })
     }
 
+    fn open_module(ctx: &Context, place: BodyPlace) -> OpenEmission {
+        OpenEmission {
+            declaration: Signatures::open_module(ctx, place),
+            declared: true,
+        }
+    }
+
     /// What a body `checked` holds is emitted from.
     const fn input<'b>(&'b self, checked: CheckedBody<'b>) -> EmitInput<'b> {
         EmitInput {
@@ -200,6 +281,9 @@ impl<'a> ProgramEmitter<'a> {
     /// it, and otherwise the finding is kept for [`Self::finish`].
     fn declares(&mut self, ctx: &mut Context, added: Result<Added, Vec<String>>) -> bool {
         let declared = added.and_then(|added| {
+            if added == self.declared.added() {
+                return Ok(());
+            }
             let structs = &self.declared.declarations().structs[added.structs..];
             self.module
                 .declare_more_structs(ctx, structs)

@@ -14,6 +14,17 @@ to evolve under the `0.x` compatibility rules.
   (R3287). No behavior changes yet. The three slices R751 asked for are R3593
   to R3595.
 
+- The nodes of a statement are sealed, its closures lifted, and the functions it nests
+  declared before the next statement is taken (R3882), where each of the three took the
+  whole body. Each now works on a prefix of a body, as upstream's parser does.
+  - A nested `def` is named by its enclosing symbols and its own signature
+    (`outer$choose$ov$Int`), as upstream's `getNestedSymbolPath` names it, and not by
+    how often its scope spells it. What a closure nests is named under the closure.
+  - A second capturing nested `def` of one name in a function is rejected, as at the pin.
+  - A nested `def` declared in two blocks, or inside a capturing one, is applied
+    directly by a compile-time call, with no function lifted around it (two of R2171's
+    probes).
+
 - The emitter finds each closure and lifted function of a body at the statement that
   holds it (R3881), as upstream's `ClosureEmitter` does, where it found them all before
   the body's first op. Emitting a statement reads nothing of a later one.

@@ -2,7 +2,7 @@
 //! a body's ops as it reads it.
 
 use super::Checker;
-use mojito_checked::checked::{CheckedDefaultWrapper, CheckedStmtId, CheckedStmtOp};
+use mojito_checked::checked::{CheckedStmtId, CheckedStmtOp};
 use mojito_checked::unit::{CheckedBody, LoweringUnit, ProgramDeclarations};
 use mojito_dialect::location::Locate;
 use mojito_dialect::package_declarations::PackageDeclarations;
@@ -84,18 +84,6 @@ impl<'c> Checker<'c> {
         };
     }
 
-    /// Emit the body `unit` names, whose check has ended.
-    pub(super) fn emit_body(
-        &mut self,
-        unit: impl Fn(&[CheckedDefaultWrapper]) -> Option<LoweringUnit<'_>>,
-    ) {
-        let wrappers = std::mem::take(&mut self.sealed.wrappers);
-        if let Some(unit) = unit(&wrappers) {
-            self.with_emitter(|emitter, ctx, checked| emitter.body(ctx, checked, unit));
-        }
-        self.sealed.wrappers = wrappers;
-    }
-
     /// Emit the members the compiler synthesizes for the struct `root`, or
     /// the defaults of each method the trait `root` only requires.
     pub(super) fn emit_bodiless(&mut self, root: CheckedStmtId) {
@@ -128,26 +116,17 @@ impl<'c> Checker<'c> {
         });
     }
 
-    /// Emit what the value of the module constant `root`, the statement at
-    /// `position`, lifts.
-    pub(super) fn emit_constant(&mut self, position: usize, root: CheckedStmtId) {
-        self.with_emitter(|emitter, ctx, checked| emitter.constant(ctx, position, checked, root));
-    }
-
-    /// Emit the module initializer, whose statements are `statements`.
-    pub(super) fn emit_initializer(&mut self, statements: &[CheckedStmtId]) {
-        self.with_emitter(|emitter, ctx, checked| emitter.initializer(ctx, checked, statements));
-    }
-
-    fn with_emitter(
+    /// What `emit` makes of the program's emitter and the nodes sealed so far;
+    /// `None` when the check emits nothing.
+    pub(super) fn with_emitter<R>(
         &mut self,
-        emit: impl FnOnce(&mut ProgramEmitter<'c>, &mut Context, CheckedBody<'_>),
-    ) {
+        emit: impl FnOnce(&mut ProgramEmitter<'c>, &mut Context, CheckedBody<'_>) -> R,
+    ) -> Option<R> {
         if self.sealed.is_incomplete() {
             self.emission = Emission::None;
         }
         let Emission::Open(emitter) = &mut self.emission else {
-            return;
+            return None;
         };
         let _emit = mojito_common::timing::span("emit");
         let checked = CheckedBody::new(
@@ -156,6 +135,6 @@ impl<'c> Checker<'c> {
             self.generic_parameters.get_mut(),
             &self.overload_sets,
         );
-        emit(emitter, self.ctx, checked);
+        Some(emit(emitter, self.ctx, checked))
     }
 }

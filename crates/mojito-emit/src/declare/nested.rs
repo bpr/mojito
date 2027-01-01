@@ -21,8 +21,11 @@ use mojito_ast::ast::{ArgConvention, DeclaredParam, ParamKind};
 use mojito_ast::call::{effective_keyword_only_index, regular_marker_index};
 use mojito_ast::lang_items::LangItem;
 use mojito_checked::ast_type::AstType;
-use mojito_checked::checked::{CheckedDef, CheckedStmtId};
+use mojito_checked::checked::{
+    CheckedDef, CheckedNodeId, CheckedStmt, CheckedStmtId, CheckedStmtOp,
+};
 use mojito_checked::closure_uses::LoopIndex;
+use mojito_checked::steps::{Reach, StmtPart, Suites};
 use mojito_checked::unit::CheckedBody;
 use mojito_common::owner::OwnerId;
 use mojito_dialect::attr_type_replacer::Replacement;
@@ -41,7 +44,6 @@ use mojito_dialect::kgen::types::{FuncType, NoneType};
 use mojito_dialect::lit::signature::{FnOriginMetadata, PayloadEnvironment};
 use mojito_dialect::lit::types::{OriginMutSlot, RefType};
 use mojito_dialect::mangling::contract_target;
-use mojito_symbol::symbol::MODULE_INITIALIZER;
 use pliron::r#type::TypeHandle;
 
 use super::{
@@ -53,59 +55,179 @@ use crate::closure_analysis::{
     ClosureStorage, NestedCapture, NestedInfo, NestedNode, analyze_node, capture_parameters,
     def_of, inherited_registry, register, thunk_callables,
 };
-use crate::comptime_thunks::ComptimeThunks;
+use crate::comptime_thunks::{ComptimeThunks, ThunkRequest};
 use crate::storage_binders::StorageReplacement;
 
-/// Declare what the body of the function `name` nests, its statements
-/// `statements`, over the `binders` in scope there: the function each of
-/// its compile-time expressions lifts, then each `def` and lambda.
-pub(super) fn declare_body(
-    ctx: &Context,
-    (checked, name, statements): (CheckedBody<'_>, &str, &[CheckedStmtId]),
-    binders: &EnclosingBinders,
-    declarations: &mut Declarations,
-    invariant_errors: &mut Vec<String>,
-) {
-    let children = scope_closures(ctx, checked, statements);
-    let registry = scope_registry(ctx, &children, &HashMap::new());
-    let scope = Scope {
-        name,
-        binders,
-        registry: &registry,
-    };
-    declare_thunks(
-        ctx,
-        (checked, statements),
-        scope,
-        declarations,
-        invariant_errors,
-    );
-    for child in &children {
-        declare_nested(ctx, (checked, child), scope, declarations, invariant_errors);
-    }
+/// What the statements of one body declare as they are taken: the function each
+/// of their compile-time expressions lifts, and each `def` and lambda.
+///
+/// It is what the declarations know of the body between two of its statements.
+/// A compound statement is taken a part at a time
+/// ([`mojito_checked::steps::StmtPart`]), as its nodes are sealed.
+pub struct BodyDeclaration {
+    name: String,
+    /// The binders in scope at the body's root.
+    binders: EnclosingBinders,
+    /// The index of each `comptime for` entered, outermost first. A closure's
+    /// declaration lists them as parameters of its own.
+    loops: Vec<LoopIndex>,
+    /// The closures in scope: the enclosing bodies', then those declared here.
+    registry: HashMap<OwnerId, NestedInfo>,
+    thunks: ComptimeThunks,
 }
 
-/// Declare the function each compile-time expression of `statements`, at
-/// module scope, lifts, which is all a module body has declared.
-pub(super) fn declare_module_thunks(
-    ctx: &Context,
-    checked: CheckedBody<'_>,
-    statements: &[CheckedStmtId],
-    declarations: &mut Declarations,
-    invariant_errors: &mut Vec<String>,
-) {
-    let scope = Scope {
-        name: MODULE_INITIALIZER,
-        binders: &EnclosingBinders::new(ctx),
-        registry: &HashMap::new(),
-    };
-    declare_thunks(
-        ctx,
-        (checked, statements),
-        scope,
-        declarations,
-        invariant_errors,
-    );
+/// Where a body's declarations go, and the nodes they are read from.
+pub struct Declaring<'a> {
+    pub ctx: &'a Context,
+    pub checked: CheckedBody<'a>,
+    pub declarations: &'a mut Declarations,
+    pub invariant_errors: &'a mut Vec<String>,
+}
+
+impl BodyDeclaration {
+    /// Those of the body of the function `name`, over the `binders` in scope
+    /// there and the closures `registry` of the bodies around it.
+    pub fn new(
+        name: &str,
+        binders: EnclosingBinders,
+        registry: HashMap<OwnerId, NestedInfo>,
+    ) -> Self {
+        Self {
+            name: name.to_string(),
+            thunks: ComptimeThunks::new(name, &binders),
+            binders,
+            loops: Vec::new(),
+            registry,
+        }
+    }
+
+    /// Declare what statement `id`, whose node is closed, declares where it is
+    /// reached as `reach`.
+    pub fn statement(&mut self, into: &mut Declaring<'_>, id: CheckedStmtId, reach: Reach) {
+        let tables = into.checked.tables();
+        let Some(node) = tables.statement(id).filter(|_| reach.live) else {
+            return;
+        };
+        if node.op.is_compound() {
+            let mut suites = Suites::of(into.ctx, &node.op, reach);
+            for part in node.op.parts() {
+                match part {
+                    StmtPart::Expression(expression) => {
+                        self.expression(into, node, expression, reach);
+                    }
+                    StmtPart::Statement { id, suite } => {
+                        self.statement(into, id, suites.reach(suite));
+                        suites.take(into.ctx, tables, suite, id);
+                    }
+                }
+            }
+            self.close(node);
+            return;
+        }
+        match &node.op {
+            CheckedStmtOp::Def(_) => self.closures(into, vec![id]),
+            CheckedStmtOp::Struct(_) | CheckedStmtOp::Trait(_) => {}
+            _ => {
+                if reach.lowered {
+                    let binders = self.binders.with_loops(into.ctx, &self.loops);
+                    // The body's emission reports a display that lifts nothing.
+                    let _ = (self.thunks).take_statement(into.ctx, (tables, false), node, &binders);
+                    self.requested(into);
+                }
+                self.closures(into, tables.statement_lambda_defs(into.ctx, node));
+            }
+        }
+    }
+
+    /// Declare what expression `id` of the open compound statement `statement`,
+    /// reached as `reach`, declares. Past its iterable, a `comptime for` has
+    /// entered its loop.
+    pub fn expression(
+        &mut self,
+        into: &mut Declaring<'_>,
+        statement: &CheckedStmt,
+        id: CheckedNodeId,
+        reach: Reach,
+    ) {
+        let (ctx, tables) = (into.ctx, into.checked.tables());
+        let iteration = match &statement.op {
+            CheckedStmtOp::ComptimeFor { iteration, .. } => iteration.as_deref(),
+            _ => None,
+        };
+        if reach.live {
+            if reach.lowered {
+                self.thunks.take_expression(ctx, tables, id, iteration);
+                self.requested(into);
+            }
+            self.closures(into, tables.expression_lambda_defs(ctx, id));
+        }
+        if let Some(iteration) = iteration {
+            (self.loops).push(LoopIndex::of(ctx, iteration, statement.binding));
+            let inner = self.binders.with_loops(ctx, &self.loops);
+            self.thunks
+                .enter_loop((statement.binding, iteration), &inner);
+        }
+    }
+
+    /// Close the compound statement `statement`, each of whose parts is taken.
+    pub fn close(&mut self, statement: &CheckedStmt) {
+        if let CheckedStmtOp::ComptimeFor {
+            iteration: Some(_), ..
+        } = &statement.op
+        {
+            self.loops.pop();
+            self.thunks.leave_loop();
+        }
+    }
+
+    /// Declare the functions the last part lifts. One the check named is its
+    /// first owner's.
+    fn requested(&mut self, into: &mut Declaring<'_>) {
+        let requests = self.thunks.take_requests();
+        if requests.is_empty() {
+            return;
+        }
+        let callables = thunk_callables(&self.registry);
+        for request in requests {
+            let thunk = lifted_thunk(request);
+            let declared = &into.declarations.functions;
+            if !(declared.iter()).any(|held| held.declaration.lowered_name == thunk.name) {
+                declare_thunk(
+                    into.ctx,
+                    (into.checked, &thunk),
+                    &callables,
+                    into.declarations,
+                    into.invariant_errors,
+                );
+            }
+        }
+    }
+
+    /// Declare the closures of the statements `defs`, which one part declares:
+    /// each is registered before any is declared.
+    fn closures(&mut self, into: &mut Declaring<'_>, defs: Vec<CheckedStmtId>) {
+        let children = (defs.into_iter())
+            .map(|def| Nested {
+                node: analyze_node(into.ctx, into.checked, def),
+                loops: self.loops.clone(),
+            })
+            .collect::<Vec<_>>();
+        register_closures(into.ctx, &children, &mut self.registry);
+        for child in &children {
+            let scope = Scope {
+                name: &self.name,
+                binders: &self.binders,
+                registry: &self.registry,
+            };
+            declare_nested(
+                into.ctx,
+                (into.checked, child),
+                scope,
+                into.declarations,
+                into.invariant_errors,
+            );
+        }
+    }
 }
 
 /// Declare the function `thunk` lifted for one expression, and the lambdas
@@ -126,7 +248,8 @@ pub(super) fn declare_thunk(
             loops: Vec::new(),
         })
         .collect();
-    let registry = scope_registry(ctx, &children, callables);
+    let mut registry = inherited_registry(callables);
+    register_closures(ctx, &children, &mut registry);
     let scope = Scope {
         name: &thunk.name,
         binders: &thunk.binders,
@@ -153,32 +276,26 @@ struct Nested {
     loops: Vec<LoopIndex>,
 }
 
-/// The closures the scope of `statements` declares.
-fn scope_closures(
-    ctx: &Context,
-    checked: CheckedBody<'_>,
-    statements: &[CheckedStmtId],
-) -> Vec<Nested> {
-    (checked.tables().nested_defs(ctx, statements).into_iter())
-        .map(|site| Nested {
-            node: analyze_node(ctx, checked, site.node),
-            loops: site.loop_indices(ctx, checked.tables()),
-        })
-        .collect()
-}
-
-/// The closures in scope in a body declaring `children`, in the scope
-/// registering `inherited`. The body's emission reports one it cannot register.
-fn scope_registry(
+/// Register `children`, which one part of a body declares, among the closures in
+/// scope there. The body's emission reports one it cannot register.
+fn register_closures(
     ctx: &Context,
     children: &[Nested],
-    inherited: &HashMap<OwnerId, NestedInfo>,
-) -> HashMap<OwnerId, NestedInfo> {
-    let mut registry = inherited_registry(inherited);
+    registry: &mut HashMap<OwnerId, NestedInfo>,
+) {
     for child in children {
-        drop(register(ctx, &mut registry, &child.node));
+        drop(register(ctx, registry, &child.node));
     }
-    registry
+}
+
+/// What the declaration of the function `request` asks for reads of it.
+fn lifted_thunk(request: ThunkRequest) -> LiftedThunk {
+    LiftedThunk {
+        name: request.name,
+        node: request.node,
+        binders: request.binders,
+        ty: request.ty,
+    }
 }
 
 /// The default of each regular parameter of the nested declaration `node`,
@@ -214,39 +331,6 @@ fn regular_parameters(
     def.params.iter().enumerate().filter(|(_, parameter)| {
         parameter.kind == ParamKind::Regular && !parameter.is_named_result()
     })
-}
-
-/// Declare the function each compile-time expression of `statements`, the
-/// body of `scope`, lifts. One the check named is its first owner's.
-fn declare_thunks(
-    ctx: &Context,
-    (checked, statements): (CheckedBody<'_>, &[CheckedStmtId]),
-    scope: Scope<'_>,
-    declarations: &mut Declarations,
-    invariant_errors: &mut Vec<String>,
-) {
-    let thunks =
-        ComptimeThunks::declared(ctx, checked.tables(), statements, scope.name, scope.binders)
-            .unwrap_or_default();
-    if thunks.is_empty() {
-        return;
-    }
-    let callables = thunk_callables(scope.registry);
-    for thunk in &thunks {
-        if !declarations
-            .functions
-            .iter()
-            .any(|declared| declared.declaration.lowered_name == thunk.name)
-        {
-            declare_thunk(
-                ctx,
-                (checked, thunk),
-                &callables,
-                declarations,
-                invariant_errors,
-            );
-        }
-    }
 }
 
 /// Declare the closure `nested` in the body of `scope`: its storage
@@ -295,22 +379,18 @@ fn declare_nested(
     if let Some(storage) = storage {
         declare_call_witness(ctx, storage, declarations);
     }
-    let children = scope_closures(ctx, checked, &def.body);
-    let registry = scope_registry(ctx, &children, scope.registry);
-    let inner = Scope {
-        name: symbol,
-        binders: &binders,
-        registry: &registry,
-    };
-    declare_thunks(
+    let registry = inherited_registry(scope.registry);
+    let mut body = BodyDeclaration::new(symbol, binders, registry);
+    let into = &mut Declaring {
         ctx,
-        (checked, &def.body),
-        inner,
+        checked,
         declarations,
         invariant_errors,
-    );
-    for child in &children {
-        declare_nested(ctx, (checked, child), inner, declarations, invariant_errors);
+    };
+    let mut suites = Suites::body();
+    for id in &def.body {
+        body.statement(into, *id, suites.reach(0));
+        suites.take(ctx, checked.tables(), 0, *id);
     }
     if let Some(storage) = storage.filter(|storage| storage.moves_binders()) {
         own_storage_binders(ctx, storage, from, declarations).unwrap_or_else(|error| {

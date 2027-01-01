@@ -96,10 +96,10 @@ def contextual_overload():
 # CHECK: [[FUNCTION:[a-z0-9_]+]] = lit.var_decl () [] [mojito_var: mojito.var <"function"
 # CHECK-NOT: mojito.var <"lend"
 # CHECK-NOT: kgen.param_constant {{.*}}kgen.func_symbol <
-# CHECK: [[CLOSURE:[a-z0-9_]+]] = mojito.closure_make () [] [callee: kgen.func_symbol <"nested_function_value$lend", [Origin<mojito.local_origin <{{[0-9]+}}> : lit.origin <Known(true)>>, Origin<mojito.local_origin <{{[0-9]+}}> : lit.origin <Known(true)>>]{{.*}} -> (kgen.func <builtin.function <(lit.ref <{{.*}}, mojito.local_origin <{{[0-9]+}}> : lit.origin <Known(true)>, Known(0)>) -> (lit.ref <{{.*}}, mojito.local_origin <{{[0-9]+}}> : lit.origin <Known(true)>, Known(0)>)>, <[Ref], <false, true>, <{{[0-9]+}}, Thin>>
+# CHECK: [[CLOSURE:[a-z0-9_]+]] = mojito.closure_make () [] [callee: kgen.func_symbol <"nested_function_value$lend$ov$Int", [Origin<mojito.local_origin <{{[0-9]+}}> : lit.origin <Known(true)>>, Origin<mojito.local_origin <{{[0-9]+}}> : lit.origin <Known(true)>>]{{.*}} -> (kgen.func <builtin.function <(lit.ref <{{.*}}, mojito.local_origin <{{[0-9]+}}> : lit.origin <Known(true)>, Known(0)>) -> (lit.ref <{{.*}}, mojito.local_origin <{{[0-9]+}}> : lit.origin <Known(true)>, Known(0)>)>, <[Ref], <false, true>, <{{[0-9]+}}, Thin>>
 # CHECK-NEXT: lit.ref_store ([[CLOSURE]], [[FUNCTION]])
 # CHECK-NOT: kgen.param_constant {{.*}}kgen.func_symbol <
-# CHECK-LABEL: kgen.generator {{.*}}mojito_symbol: builtin.string "nested_function_value$lend"
+# CHECK-LABEL: kgen.generator {{.*}}mojito_symbol: builtin.string "nested_function_value$lend$ov$Int"
 def nested_function_value():
     var value = 40
 

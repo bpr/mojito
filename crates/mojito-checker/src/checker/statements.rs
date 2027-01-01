@@ -3286,7 +3286,7 @@ impl Checker<'_> {
         };
         if !lambda && !self.function_bases.is_empty() {
             self.record_nested_symbol(stmt);
-            self.list_nested_application(stmt);
+            self.list_nested_application(stmt, &signature.symbol);
         }
         let DefSignature {
             symbol,
@@ -3454,10 +3454,10 @@ impl Checker<'_> {
             binders.extend(&declared.generator(self.ctx));
             (Some(symbol.clone()), Some(binders))
         } else {
-            self.nested_body_scope(name, lambda, captures.is_some(), &declared)
+            self.nested_body_scope(&symbol, lambda, &declared)
                 .map_or((None, None), |(symbol, binders)| (symbol, Some(binders)))
         };
-        self.enter_nested_scope(nested_symbol, nested_binders, body);
+        self.enter_nested_scope(nested_symbol, nested_binders);
         self.push_scope();
         self.function_bases.push(self.scopes.len() - 1);
         if let Some(policy) = capture_policy {
@@ -3983,8 +3983,12 @@ impl Checker<'_> {
         )?;
         // Two overloads of one name are two declarations, so each owns its
         // binders under its own declaration-relative owner; the symbol a
-        // call to it spells is spelled once from its typed signature.
-        if !self.overloads_module_function(name, params.len()) {
+        // call to it spells is spelled once from its typed signature. A nested
+        // `def`'s symbol always spells its signature, as the pin mangles every
+        // function's: its enclosing path is joined where its body is lifted.
+        let nested = !lambda && !self.function_bases.is_empty();
+        let overloaded = self.overloads_module_function(name, params.len());
+        if !nested && !overloaded {
             return self.def_signature_owned_by(stmt, &shape, name, unavailable, &required);
         }
         let site = mojito_checked::checked::GenericSite::Function {
@@ -3992,7 +3996,11 @@ impl Checker<'_> {
             declaration: stmt.span,
             syntax: stmt.syntax_id,
         };
-        let owner = self.module_def_owner(name, stmt.source_span());
+        let owner = if overloaded {
+            self.module_def_owner(name, stmt.source_span())
+        } else {
+            name.clone()
+        };
         let mut signature =
             self.def_signature_owned_by(stmt, &shape, &owner, unavailable, &required)?;
         let recorded = self.declaration_symbols.borrow().get(&site).cloned();
@@ -4001,13 +4009,15 @@ impl Checker<'_> {
         } else {
             signature.symbol =
                 callable_lowered_name(self.ctx, name, signature.fn_ty).ok_or_else(|| {
-                    TypeError::InvariantViolation(format!("overload '{name}' has no callable type"))
+                    TypeError::InvariantViolation(format!("function '{name}' has no callable type"))
                 })?;
             self.declaration_symbols
                 .borrow_mut()
                 .insert(site, signature.symbol.clone());
         }
-        self.publish_def_symbol(stmt, &signature.symbol);
+        if overloaded {
+            self.publish_def_symbol(stmt, &signature.symbol);
+        }
         Ok(signature)
     }
 
@@ -4366,7 +4376,8 @@ impl Checker<'_> {
             ));
         };
         if !lambda && !self.function_bases.is_empty() {
-            self.declare_nested_signature(name, signature.fn_ty)?;
+            let storage = (captures.as_ref()).is_some_and(|list| !list.is_empty());
+            self.declare_nested_signature(name, signature.fn_ty, storage)?;
         }
         // A function's name is not a variable: assigning it is rejected.
         self.declare_immutable(name, signature.fn_ty)?;
@@ -5102,8 +5113,9 @@ impl Checker<'_> {
 /// A function declaration's resolved signature: what binding its name and
 /// checking its body read.
 pub(super) struct DefSignature {
-    /// The symbol the declaration lowers to: its name, or an overload's
-    /// signature-qualified symbol.
+    /// The declaration's own symbol: its name, signature-qualified for an
+    /// overload and for a nested `def`, which lowers to it under its
+    /// enclosing path.
     symbol: String,
     /// Its declared list.
     declared: TableParams,

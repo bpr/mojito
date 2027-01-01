@@ -4,7 +4,7 @@
 # them, and a function is lifted for one only where the check names it.
 
 
-# CHECK-LABEL: kgen.generator {{.*}}mojito_symbol: builtin.string "live_nested_def$g"
+# CHECK-LABEL: kgen.generator {{.*}}mojito_symbol: builtin.string "live_nested_def$g$ov$"
 def live_nested_def() -> Int:
     def g() -> Int:
         return 41
@@ -13,9 +13,9 @@ def live_nested_def() -> Int:
 
 
 # A nested `def` no path reaches is not emitted.
-# CHECK-NOT: "dead_nested_def$g"
+# CHECK-NOT: "dead_nested_def$g$ov$"
 # CHECK-LABEL: kgen.generator {{.*}}mojito_symbol: builtin.string "dead_nested_def"
-# CHECK-NOT: "dead_nested_def$g"
+# CHECK-NOT: "dead_nested_def$g$ov$"
 def dead_nested_def(c: Bool) -> Int:
     var a = 1
     if c:

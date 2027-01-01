@@ -380,8 +380,8 @@ Vec<Stmt>
   -> check: every declaration, then
        their signatures (mojito_emit::declare_signatures)
   -> each body in turn: its check, then its emission
-       (mojito_emit::ProgramEmitter::body): what it declares, its slots,
-       then its statements
+       (mojito_emit::ProgramEmitter): what each statement declares, then its
+       slots and statements
   -> kgen.generator ops (mojito-emit), one module to the end
   -> lower-semantic-cf (each `finally` copied, dead code erased)
   -> check-lifetimes (ownership, borrow, and liveness, then drop elaboration)
@@ -1240,16 +1240,21 @@ name_nested_callee}`). A bracket binding its own parameters read as a value
   nested declaration (`CheckedDef::symbol`) under the symbol of the body
   declaring it: the lowering unit's root, the module initializer at module scope, a default's
   lifted function for a lambda in it, the function a compile-time expression is
-  lifted to for a lambda in that (`CheckedTables::lifted_function`), the
-  storage's method for a body that is one, and an ordinal for a spelling one
-  body declares twice (`outer$choose$decl1`). Such a lambda is lowered once, by
-  the lifted function (`CheckedTables::lifted_lambda_defs`); its owner's scope
-  does not declare it. The struct's parameters are its own, declared for the
+  lifted to for a lambda in that (`CheckedTables::lifted_function`), and the
+  closure's own symbol for a body that is its storage's method. A lambda in a
+  lifted expression is lowered once, by the lifted function
+  (`CheckedTables::lifted_lambda_defs`); its owner's scope does not declare it.
+  A `def` adds its own overload symbol to that path, so two of one name in
+  different blocks differ by their signatures (`outer$choose$ov$Int`), and a
+  storage adds the name alone (`outer$choose$__storage`), as upstream's
+  `getNestedSymbolPath` and `liftClosure` name them. A function has one
+  capturing closure of a name: the check rejects a second, as the pin does. The
+  struct's parameters are its own, declared for the
   enclosing binders the closure names, in its fields, its signature, or its
   body, nested declarations included, which the same lift collects over
   the checked tables, as upstream's `usesFromAbove` runs once the body is
-  emitted (`ClosureLift` in `mojito-checked`'s `closure_uses.rs`, one body at a
-  time, before the `CheckedProgram` holds the tables; recorded as
+  emitted (`ClosureLift` in `mojito-checked`'s `closure_uses.rs`, one statement at
+  a time, before the `CheckedProgram` holds the tables; recorded as
   `CheckedClosureStorage::uses`, a
   `CheckedClosureUses` of the binders, in scope order, and whether the body is
   the storage's method, which it is not when it names an enclosing callable
@@ -1286,7 +1291,8 @@ name_nested_callee}`). A bracket binding its own parameters read as a value
   (`symbol::closure_method_name`), as upstream's `liftClosureIntoMethod` nests
   it in `fn::__storage`: its declaration has a `read` receiver, only its own
   parameters, and no `enclosing` or region binders, and the declarations nested
-  in it are named under it, as an ordinary method's are. It binds each capture
+  in it are named under the closure's own symbol (`outer$add$ov$Int$inner$ov$`),
+  as the pin names them. It binds each capture
   to a frame local holding a reference to the field keeping it, made at the
   head of the body (`CaptureStorage`, `Emitter::capture_storage_prologue`), as
   `liftClosureIntoMethod` rewires a capture's uses to a field reference of
@@ -3623,14 +3629,17 @@ each body once and seals it where its check ends, as upstream's parser resolves
 every declaration and then emits one body at a time. Before the first body
 `Checker::seal_declarations` seals each `def`, struct, and trait with its bodies
 empty: its signature, its parameter defaults, its constraints, its fields, and
-its methods' heads. Each body then seals into the declaration that holds it
-(`emitted::Sealing`, over the emitted nodes, each holding its facts as one
-`NodeFacts` record, as an op holds its attributes) and its closures are lifted
-(`closure_uses::ClosureLift`): a function's and a module constant's where its
-root statement ends, a method's, a trait member's, and a default wrapper's
-where its own check ends, and the module initializer's after the last root. So
-a body's nodes can be read before the next body is checked, and
-`check_and_emit` emits them there (`checker/emission.rs`), as upstream's parser
+its methods' heads. Each body then seals into the declaration that holds it, a
+statement at a time (`emitted::Sealing`, over the emitted nodes, each holding its
+facts as one `NodeFacts` record, as an op holds its attributes). A statement's
+closures are lifted (`closure_uses::ClosureLift`) and the functions it nests are
+declared before the next statement is sealed. A compound statement is taken by
+its parts (`mojito_checked::steps`), each an expression of its own or a statement
+of a suite, and its own node is sealed last. This happens for a function, a
+module constant, and a statement of the module initializer where its root
+statement ends, and for a method, a trait member, and a default wrapper where
+its own check ends. So a body's nodes can be read before the next body is
+checked, and `check_and_emit` emits them there (`checker/emission.rs`), as upstream's parser
 hands a body to its `IREmitter`. `Checker::open_emission` declares the
 signatures and opens the `ProgramEmitter` once every declaration is sealed.
 Each `seal_` call then emits what it sealed: a body, a struct's synthesized
@@ -5874,7 +5883,7 @@ Main entry points:
 ```rust
 checker::check_and_emit(ctx, program, installed, context, into: EmitInto) -> (CheckedProgram, Emitted)
 mojito_emit::declare_signatures(ctx, checked: ProgramDeclarations, package) -> Signatures
-mojito_emit::ProgramEmitter::{new, body, constant, initializer, finish}
+mojito_emit::ProgramEmitter::{new, open, declare, emit, body, finish}
 emission::emit_declared_program(ctx, checked: &CheckedProgram, signatures: Signatures, locate) -> EmittedProgram
 emission::emit_package_unit(ctx: &mut Context, package: &Package, row: usize)
 ```
@@ -5886,9 +5895,10 @@ each body where its check ends. `emit_declared_program` emits a program checked
 without an emitter, for phase tests and the second emission a package build
 compares its bodies with. The emitter reads no whole program: a
 `ProgramEmitter` owns the module and is handed one body at a time, as a
-`CheckedBody`, which answers by node, site, or name and lists nothing. It
-declares what that body holds (its nested functions, closure storages, lifted
-functions, and the functions it inflates) right before emitting it. The order
+`CheckedBody`, which answers by node, site, or name and lists nothing. A
+statement at a time (`open`, `declare`), it declares what that body holds (its
+nested functions, closure storages, lifted functions, and the functions it
+inflates), and then it emits the body (`emit`). The order
 the bodies come in changes nothing: `finish` places each by its lowering unit,
 and a module constant by its statement. A body may read a constant declared
 below it, which it reads as the constant's checked expression, so the constant

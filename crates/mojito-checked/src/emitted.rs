@@ -18,7 +18,7 @@
 
 mod seal;
 
-pub use seal::{SealSource, Sealing};
+pub use seal::{OpenStmt, SealSource, Sealing};
 
 use crate::checked::{CheckedNodeId, CheckedOp, CheckedStmtId, NodeFacts};
 use mojito_common::token::SourceSpan;

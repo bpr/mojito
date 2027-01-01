@@ -404,6 +404,11 @@ impl<'a> Specializer<'a> {
             ));
         }
         let mut arguments = arguments;
+        // A body nested in a closure is named under the closure's path, not
+        // as a member of its storage.
+        let nested_in_storage = (bindings.self_instance.as_ref())
+            .is_some_and(|(owner, _)| mojito_symbol::symbol::is_closure_storage_name(owner))
+            && self.enclosing_declaration(ctx, template)?.is_some();
         let owner = match bindings.self_instance.as_ref() {
             // A method that removed one of its struct's parameters is a
             // generator over the ones it kept, as upstream's method
@@ -412,11 +417,14 @@ impl<'a> Specializer<'a> {
             // lifecycle member too, which each struct instance's member
             // table names, and a constructor, which each
             // construction names.
+            //
+            // So is a body nested in a closure's storage.
             Some((owner_template, _))
-                if self
-                    .removed_params(template, bindings.reduced)
-                    .iter()
-                    .any(|id| *id.owner == **owner_template) =>
+                if nested_in_storage
+                    || self
+                        .removed_params(template, bindings.reduced)
+                        .iter()
+                        .any(|id| *id.owner == **owner_template) =>
             {
                 let removed = self.removed_params(template, bindings.reduced);
                 arguments = self

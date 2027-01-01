@@ -3209,8 +3209,8 @@ fn a_nested_body_ignoring_its_argument_is_called_as_its_reduced_generator() {
         specialized.names(|name| name.starts_with("outer$")),
         [
             "outer$cap$__storage.cap$REMOVED$ARG$mono",
-            "outer$ign",
-            "outer$ign$REMOVED$ARG"
+            "outer$ign$ov$Int",
+            "outer$ign$ov$Int$REMOVED$ARG"
         ]
     );
     assert_eq!(
@@ -3218,7 +3218,7 @@ fn a_nested_body_ignoring_its_argument_is_called_as_its_reduced_generator() {
         [
             ("outer$cap$__storage.cap$REMOVED$ARG$mono".to_string(), 1),
             ("outer$cap$__storage.cap$REMOVED$ARG$mono".to_string(), 1),
-            ("outer$ign$REMOVED$ARG".to_string(), 0),
+            ("outer$ign$ov$Int$REMOVED$ARG".to_string(), 0),
             ("apply".to_string(), 1),
         ]
     );

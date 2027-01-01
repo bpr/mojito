@@ -1,19 +1,19 @@
-//! The enclosing binders each closure names, collected once its body is
-//! checked.
+//! The lift of each closure a body declares, and the enclosing binders it
+//! names.
 //!
 //! Upstream's `usesFromAbove` collects the values a closure uses from above
 //! after its body is emitted: `emitClosureInstance` applies the closure's
 //! storage struct to them, and `liftClosure` declares them as the struct's
 //! own parameters.
 //!
-//! [`ClosureLift`] lifts the closures of one body at a time, over the checked
-//! tables and declaration sites before a [`CheckedProgram`] holds them, and
-//! records what it collects on each storage
+//! [`ClosureLift`] lifts the closures of a body a statement at a time, over the
+//! checked tables and declaration sites before a [`CheckedProgram`] holds them,
+//! and records what it collects on each storage
 //! ([`CheckedClosureStorage::uses`]). It names each nested
 //! declaration and storage struct as it goes ([`CheckedDef::symbol`],
-//! [`CheckedClosureStorage::name`]), under the symbol of the body declaring
-//! it, as upstream's front end names a lifted closure where it lifts it.
-//! Last, as `liftClosure` replaces every use of a nested op's symbol, it
+//! [`CheckedClosureStorage::name`]) by its enclosing path and its own symbol, as
+//! upstream's `getNestedSymbolPath` names a lifted closure where it lifts it.
+//! Then, as `liftClosure` replaces every use of a nested op's symbol, it
 //! renames each reference the check made to a capture-free nested body
 //! ([`mojito_symbol::symbol::nested_check_name`]) to the lifted symbol
 //! applied to the binders its lowered generator closes over, types each
@@ -60,11 +60,21 @@ pub struct NestedDefSite {
 }
 
 impl NestedDefSite {
+    /// The declarations at `nodes`, each inside `loops`.
+    fn list(nodes: Vec<CheckedStmtId>, loops: &[CheckedStmtId]) -> Vec<Self> {
+        (nodes.into_iter())
+            .map(|node| Self {
+                node,
+                loops: loops.to_vec(),
+            })
+            .collect()
+    }
+
     /// The index of each `comptime for` loop around the declaration, outermost
     /// first: the binders of the regions it is declared in.
     pub fn loop_indices(&self, ctx: &Context, tables: &CheckedTables) -> Vec<LoopIndex> {
         (self.loops.iter())
-            .filter_map(|id| tables.comptime_loop_index(ctx, *id))
+            .filter_map(|id| LoopIndex::of_loop(ctx, tables.statement(*id)?))
             .collect()
     }
 }
@@ -72,7 +82,7 @@ impl NestedDefSite {
 /// A `comptime for` index in scope: the binder the check recorded on the
 /// loop's iterable, of its iterator's type, and the loop variable's checked
 /// binding.
-#[derive(Clone)]
+#[derive(Debug, Clone)]
 pub struct LoopIndex {
     pub binder: ParamRef,
     pub ty: AstType,
@@ -88,6 +98,19 @@ impl LoopIndex {
             ty: AstType(iteration.initial.key().ty(ctx)),
             binding,
         }
+    }
+
+    /// The index `statement` binds, as its body sees it; `None` for a statement
+    /// that is no `comptime for`, or one the check recorded no iteration on.
+    pub fn of_loop(ctx: &Context, statement: &CheckedStmt) -> Option<Self> {
+        let CheckedStmtOp::ComptimeFor {
+            iteration: Some(iteration),
+            ..
+        } = &statement.op
+        else {
+            return None;
+        };
+        Some(Self::of(ctx, iteration, statement.binding))
     }
 
     /// The loops `indices`, outermost first, each a value parameter of a body
@@ -193,21 +216,6 @@ impl CheckedTables {
         .then_some(function)
     }
 
-    /// The index the `comptime for` statement `id` binds, as its body sees
-    /// it; `None` for any other statement, or one the check recorded no
-    /// iteration on.
-    fn comptime_loop_index(&self, ctx: &Context, id: CheckedStmtId) -> Option<LoopIndex> {
-        let node = self.statement(id)?;
-        let CheckedStmtOp::ComptimeFor {
-            iteration: Some(iteration),
-            ..
-        } = &node.op
-        else {
-            return None;
-        };
-        Some(LoopIndex::of(ctx, iteration, node.binding))
-    }
-
     /// Name the declaration at `id` as `lifted` says: its symbol, and its
     /// storage's name and uses.
     fn set_lifted(&mut self, id: CheckedStmtId, lifted: Lifted) {
@@ -244,29 +252,12 @@ impl CheckedTables {
             // (conditions, iterables, values, arguments) declare hidden nested
             // definitions in this scope, but for those in an expression the
             // check lifted, which its function declares.
-            out.extend(
-                (self.statement_lambda_defs(ctx, node).into_iter()).map(|node| NestedDefSite {
-                    node,
-                    loops: loops.clone(),
-                }),
-            );
+            out.extend(NestedDefSite::list(
+                self.statement_lambda_defs(ctx, node),
+                loops,
+            ));
             for expression in statement_lambda_operands(&node.op) {
-                self.walk_expression(expression, &mut |walked| match walked {
-                    Walked::Expression(expression) => {
-                        match self.lifted_function(ctx, expression.id) {
-                            Some(function) => {
-                                lifted.push(LiftedSite {
-                                    node: expression.id,
-                                    function: function.to_string(),
-                                    loops: loops.clone(),
-                                });
-                                WalkResult::Skip
-                            }
-                            None => WalkResult::SkipBodies,
-                        }
-                    }
-                    Walked::Statement(_) => WalkResult::SkipBodies,
-                });
+                self.find_lifted(ctx, expression, loops, lifted);
             }
             let bodies = match &node.op {
                 CheckedStmtOp::Def(_) => {
@@ -301,6 +292,31 @@ impl CheckedTables {
         }
     }
 
+    /// Find the expressions under `expression`, one a statement inside `loops`
+    /// evaluates, the check lifted to functions of their own into `lifted`.
+    fn find_lifted(
+        &self,
+        ctx: &Context,
+        expression: CheckedNodeId,
+        loops: &[CheckedStmtId],
+        lifted: &mut Vec<LiftedSite>,
+    ) {
+        self.walk_expression(expression, &mut |walked| match walked {
+            Walked::Expression(expression) => match self.lifted_function(ctx, expression.id) {
+                Some(function) => {
+                    lifted.push(LiftedSite {
+                        node: expression.id,
+                        function: function.to_string(),
+                        loops: loops.to_vec(),
+                    });
+                    WalkResult::Skip
+                }
+                None => WalkResult::SkipBodies,
+            },
+            Walked::Statement(_) => WalkResult::SkipBodies,
+        });
+    }
+
     /// The `def` of the declaration at statement node `id`.
     fn def(&self, id: CheckedStmtId) -> Option<&CheckedDef> {
         match &self.statement(id)?.op {
@@ -310,12 +326,33 @@ impl CheckedTables {
     }
 }
 
-/// The lift of the closures of a checked module, one body at a time, as
-/// upstream's `emitClosureInstance` and `ClosureEmitter::emitClosure` lift a
-/// closure where its own declaration resolves.
+/// The lift of the closures of a checked module, a statement of a body at a
+/// time, as upstream's `emitClosureInstance` and `ClosureEmitter::emitClosure`
+/// lift a closure where its own declaration resolves.
+///
+/// Each nested declaration is named by its path ([`CheckedDef::symbol`]): the
+/// path of the body declaring it, then its own signature-qualified symbol. That
+/// body is a function, a parameter default's lifted function for a lambda in
+/// it, or the function a compile-time expression is lifted to for a lambda in
+/// that ([`CheckedTables::lifted_function`]). A closure's storage is named by
+/// its source name under the same path, and what the closure nests by the
+/// closure's own path. No name depends on what follows a declaration.
+///
+/// Each closure storage records the enclosing binders its closure names
+/// ([`CheckedClosureStorage::uses`]). A closure's scope is its body's, with the
+/// indices of the `comptime for` loops around it and the parameters of each
+/// declaration it is nested in.
+///
+/// Each reference to a capture-free nested body by its check-time symbol then
+/// becomes the lifted one, each closure's type its storage struct applied to
+/// its uses, and each call through a closure selects that struct's `__call__`.
+/// Only what follows a closure names it, so a part's nodes are rewritten as it
+/// is taken. A declaration no lowering reaches keeps its check-time symbol, and
+/// a closure whose storage names no uses keeps its type.
 ///
 /// It reads and rewrites the sealed `tables` and the `sites` they were sealed
-/// with, whose types are nodes of `ctx`.
+/// with, whose types are nodes of `ctx`. What it knows of a body between two of
+/// its statements is a [`BodyLift`].
 pub struct ClosureLift<'a> {
     ctx: &'a Context,
     tables: &'a mut CheckedTables,
@@ -331,86 +368,208 @@ impl<'a> ClosureLift<'a> {
         Self { ctx, tables, sites }
     }
 
-    /// Lift the closures of `unit`'s body, which is sealed.
+    /// Open the body of `unit`, whose declaration is sealed, and lift the
+    /// lambdas of its parameters' defaults, each default's a scope of its own.
+    /// `None` for a member the struct synthesizes.
     ///
     /// # Errors
     ///
     /// A closure whose uses cannot be collected, which names it.
-    pub fn unit(&mut self, unit: LoweringUnit<'_>) -> Result<(), String> {
-        Body::of(self.ctx, self.tables, &self.sites, unit).map_or(Ok(()), |body| self.body(&body))
+    pub fn open_body(&mut self, unit: LoweringUnit<'_>) -> Result<Option<BodyLift>, String> {
+        let Some((mut body, defaults)) = BodyLift::of(self.ctx, self.tables, &self.sites, unit)
+        else {
+            return Ok(None);
+        };
+        for (parameter, default) in defaults {
+            let sites = NestedDefSite::list(self.tables.lifted_lambda_defs(self.ctx, default), &[]);
+            let name = mojito_symbol::symbol::lifted_default_name(&body.symbol, &parameter);
+            let scope = body.scope.clone();
+            let found = self.collect(&mut body, |collector, _| {
+                collector.scope(sites, &name, &scope, &mut HashMap::new())
+            })?;
+            let nodes = Nodes::under(self.tables, &[], &[default]);
+            self.settle(&mut body, found, &nodes);
+        }
+        Ok(Some(body))
     }
 
-    /// Lift the closures of the module initializer's `statements`.
-    pub fn initializer(&mut self, statements: Vec<CheckedStmtId>) -> Result<(), String> {
-        self.body(&Body {
-            statements,
-            defaults: Vec::new(),
-            symbol: mojito_symbol::symbol::MODULE_INITIALIZER.to_string(),
-            scope: BinderScope::new(self.ctx),
+    /// Lift the closures of statement `id`, one that is no compound statement,
+    /// unless it is dead (`live`), and rewrite its nodes.
+    ///
+    /// # Errors
+    ///
+    /// As [`Self::open_body`].
+    pub fn statement(
+        &mut self,
+        body: &mut BodyLift,
+        id: CheckedStmtId,
+        live: bool,
+    ) -> Result<(), String> {
+        self.part(body, &[id], &[], live)
+    }
+
+    /// Open the compound statement `statement`, none of whose parts is lifted:
+    /// what follows calls through what it binds.
+    pub fn open(&self, body: &mut BodyLift, statement: &CheckedStmt) {
+        body.bindings.extend(self.binding(statement));
+    }
+
+    /// Lift the closures of expression `id` of the open statement `statement`,
+    /// unless it is dead (`live`), and rewrite its nodes. Past its iterable, a
+    /// `comptime for` has entered its loop, whose index its suite's closures may
+    /// name, and its iteration may name the iterable's closures.
+    ///
+    /// # Errors
+    ///
+    /// As [`Self::open_body`].
+    pub fn expression(
+        &mut self,
+        body: &mut BodyLift,
+        statement: &mut CheckedStmt,
+        id: CheckedNodeId,
+        live: bool,
+    ) -> Result<(), String> {
+        let lifted = self.part(body, &[], &[id], live);
+        if matches!(statement.op, CheckedStmtOp::ComptimeFor { .. }) {
+            self.rewrite_statement(body, statement);
+            body.loops.push(LoopIndex::of_loop(self.ctx, statement));
+        }
+        lifted
+    }
+
+    /// Rewrite the own node of the open statement `statement`, each of whose
+    /// parts is lifted.
+    pub fn close(&self, body: &mut BodyLift, statement: &mut CheckedStmt) {
+        self.rewrite_statement(body, statement);
+        if matches!(statement.op, CheckedStmtOp::ComptimeFor { .. }) {
+            body.loops.pop();
+        }
+    }
+
+    /// Lift the closures of `statements` and `expressions`, one part of a body,
+    /// unless it is dead (`live`), and rewrite its nodes.
+    fn part(
+        &mut self,
+        body: &mut BodyLift,
+        statements: &[CheckedStmtId],
+        expressions: &[CheckedNodeId],
+        live: bool,
+    ) -> Result<(), String> {
+        let found = if live {
+            self.find(body, statements, expressions)?
+        } else {
+            Vec::new()
+        };
+        if body.references.is_empty() {
+            return Ok(());
+        }
+        let nodes = Nodes::under(self.tables, statements, expressions);
+        self.settle(body, found, &nodes);
+        Ok(())
+    }
+
+    /// The closures `statements` and `expressions` declare, in the scope of
+    /// `body` and the loops entered.
+    fn find(
+        &self,
+        body: &mut BodyLift,
+        statements: &[CheckedStmtId],
+        expressions: &[CheckedNodeId],
+    ) -> Result<Vec<(CheckedStmtId, Lifted)>, String> {
+        let (ctx, tables) = (self.ctx, &*self.tables);
+        let (mut sites, mut lifted) = (Vec::new(), Vec::new());
+        tables.find_nested_defs(ctx, statements, &mut Vec::new(), &mut sites, &mut lifted);
+        for expression in expressions {
+            let defs = tables.expression_lambda_defs(ctx, *expression);
+            sites.extend(NestedDefSite::list(defs, &[]));
+            tables.find_lifted(ctx, *expression, &[], &mut lifted);
+        }
+        if sites.is_empty() && lifted.is_empty() {
+            return Ok(Vec::new());
+        }
+        let loops: Vec<LoopIndex> = body.loops.iter().flatten().cloned().collect();
+        let scope = body.scope.with_loops(ctx, &loops);
+        let symbol = body.symbol.clone();
+        self.collect(body, |collector, registry| {
+            collector.scope(sites, &symbol, &scope, registry)?;
+            collector.lifted(lifted, &scope)
         })
     }
 
-    /// Lift the closures `body` declares.
-    ///
-    /// Each nested declaration is named under the symbol of the body
-    /// declaring it ([`CheckedDef::symbol`]): `body`'s own, a parameter
-    /// default's lifted function for a lambda in it, the function a
-    /// compile-time expression is lifted to for a lambda in that
-    /// ([`CheckedTables::lifted_function`]), and a storage's method for a
-    /// body that is one. Each closure storage records the enclosing binders
-    /// its closure names ([`CheckedClosureStorage::uses`]). A closure's scope
-    /// is `body`'s, with the indices of the `comptime for` loops around it
-    /// and the parameters of each declaration it is nested in.
-    ///
-    /// Then each reference to a capture-free nested body by its check-time
-    /// symbol becomes the lifted one, each closure's type becomes its storage
-    /// struct applied to its uses, and each call through a closure selects
-    /// that struct's `__call__`. A declaration no lowering reaches keeps its
-    /// check-time symbol, and a closure whose storage names no uses keeps its
-    /// type.
-    fn body(&mut self, body: &Body) -> Result<(), String> {
-        let ctx = self.ctx;
+    /// What `take` collects, over the closures `body` has registered.
+    fn collect(
+        &self,
+        body: &mut BodyLift,
+        take: impl FnOnce(&mut Collector<'_>, &mut HashMap<OwnerId, AstType>) -> Result<(), String>,
+    ) -> Result<Vec<(CheckedStmtId, Lifted)>, String> {
         let mut collector = Collector {
-            ctx,
+            ctx: self.ctx,
             tables: self.tables,
             found: Vec::new(),
-            references: HashMap::new(),
+            references: std::mem::take(&mut body.references),
         };
-        collector.declaration(
-            &body.statements,
-            &body.defaults,
-            &body.symbol,
-            &body.scope,
-            &HashMap::new(),
-        )?;
-        let (found, references) = (collector.found, collector.references);
-        if found.is_empty() {
-            return Ok(());
-        }
-        let nodes = body.nodes(self.tables);
+        let taken = take(&mut collector, &mut body.registry);
+        body.references = collector.references;
+        taken.map(|()| collector.found)
+    }
+
+    /// Name each closure of `found`, and rewrite `nodes`, those of the part it
+    /// was found in.
+    fn settle(&mut self, body: &mut BodyLift, found: Vec<(CheckedStmtId, Lifted)>, nodes: &Nodes) {
+        let ctx = self.ctx;
         let closures: Vec<CheckedStmtId> = found.iter().map(|(id, _)| *id).collect();
         for (id, lifted) in found {
             self.tables.set_lifted(id, lifted);
         }
         self.rewrite(
-            &nodes,
-            &mut Replacing::new(ctx, &NestedReferences(references)),
+            nodes,
+            &mut Replacing::new(ctx, &NestedReferences(&body.references)),
         );
-        let storages = self.storage_types(&closures);
-        if storages.is_empty() {
-            return Ok(());
+        body.storages.extend(self.storage_types(&closures));
+        if body.storages.is_empty() {
+            return;
         }
-        for (id, target) in self.storage_calls(&nodes, &storages) {
+        body.bindings.extend(
+            (nodes.statements.iter())
+                .filter_map(|id| self.tables.statement(*id))
+                .filter_map(|statement| self.binding(statement)),
+        );
+        for (id, target) in self.storage_calls(nodes, body) {
             let node = &mut self.tables.expressions[id.0 as usize];
             if let Some(selected) = node.op.callee_slot() {
                 selected.get_or_insert_default().retarget(&target);
             }
         }
         self.rewrite(
-            &nodes,
-            &mut Replacing::new(ctx, &ClosureStorageTypes(&storages)),
+            nodes,
+            &mut Replacing::new(ctx, &ClosureStorageTypes(&body.storages)),
         );
-        Ok(())
+    }
+
+    /// Rewrite the types the own node of `statement`, no declaration, holds.
+    fn rewrite_statement(&self, body: &BodyLift, statement: &mut CheckedStmt) {
+        if !body.references.is_empty() {
+            statement.rewrite_types(&mut Replacing::new(
+                self.ctx,
+                &NestedReferences(&body.references),
+            ));
+        }
+        if !body.storages.is_empty() {
+            statement.rewrite_types(&mut Replacing::new(
+                self.ctx,
+                &ClosureStorageTypes(&body.storages),
+            ));
+        }
+    }
+
+    /// What `statement` binds, with its type: its own, or a `def`'s function
+    /// type.
+    fn binding(&self, statement: &CheckedStmt) -> Option<(OwnerId, AstType)> {
+        let ty = statement.binding_ty.or_else(|| match statement.op {
+            CheckedStmtOp::Def(_) => self.function_type(statement),
+            _ => None,
+        })?;
+        Some((statement.binding?, ty))
     }
 
     /// The checked type of the `def` at `statement`.
@@ -441,33 +600,18 @@ impl<'a> ClosureLift<'a> {
             .collect()
     }
 
-    /// Each call among `nodes` through a closure one of `storages` types,
-    /// with the `__call__` of its storage: a call naming a binding the closure
-    /// types, invoking an expression it types, or naming the `__call__`
-    /// method of an expression it types, at explicit compile-time parameters
-    /// or not. A binding's type is its statement's, and a `def`'s is its
-    /// function type.
-    fn storage_calls(
-        &self,
-        nodes: &BodyNodes,
-        storages: &HashMap<String, LiftedStorage>,
-    ) -> Vec<(CheckedNodeId, String)> {
+    /// Each call among `nodes` through a closure one of `body`'s storages
+    /// types, with the `__call__` of its storage: a call naming a binding the
+    /// closure types, invoking an expression it types, or naming the `__call__`
+    /// method of an expression it types, at explicit compile-time parameters or
+    /// not.
+    fn storage_calls(&self, nodes: &Nodes, body: &BodyLift) -> Vec<(CheckedNodeId, String)> {
         let (ctx, tables) = (self.ctx, &*self.tables);
-        let bindings: HashMap<OwnerId, AstType> = (nodes.statements.iter())
-            .filter_map(|id| {
-                let statement = tables.statement(*id)?;
-                let ty = statement.binding_ty.or_else(|| match statement.op {
-                    CheckedStmtOp::Def(_) => self.function_type(statement),
-                    _ => None,
-                })?;
-                Some((statement.binding?, ty))
-            })
-            .collect();
         (nodes.expressions.iter())
             .filter_map(|id| {
                 let node = tables.expression(*id)?;
                 let callee = match &node.op {
-                    CheckedOp::Call { .. } => *bindings.get(&node.binding?)?,
+                    CheckedOp::Call { .. } => *body.bindings.get(&node.binding?)?,
                     CheckedOp::MethodCall { object, method, .. } if method == "__call__" => {
                         tables.expression(*object)?.ty?
                     }
@@ -477,7 +621,7 @@ impl<'a> ClosureLift<'a> {
                     }
                     _ => return None,
                 };
-                let name = &storages.get(&nested_storage(ctx, callee)?)?.name;
+                let name = &body.storages.get(&nested_storage(ctx, callee)?)?.name;
                 Some((
                     node.id,
                     mojito_symbol::symbol::qualified_method_symbol(name, "__call__", None),
@@ -488,7 +632,7 @@ impl<'a> ClosureLift<'a> {
 
     /// Rebuild through `rewrite` every type `nodes` hold, and every type the
     /// sites of each `def` among them hold.
-    fn rewrite(&mut self, nodes: &BodyNodes, rewrite: &mut dyn Rewrite) {
+    fn rewrite(&mut self, nodes: &Nodes, rewrite: &mut dyn Rewrite) {
         for id in &nodes.expressions {
             self.tables.expressions[id.0 as usize].rewrite_types(rewrite);
         }
@@ -506,8 +650,12 @@ impl CheckedProgram {
     /// [`mojito_symbol::symbol::nested_check_name`]) that the program still
     /// holds. None once each body is lifted, as only the body declaring a
     /// closure names it. A declaration no lowering reaches is not lifted and
-    /// keeps its name.
-    pub(crate) fn unlifted_names(&self, ctx: &Context) -> Vec<String> {
+    /// keeps its name, and the own symbol `symbols` records for it.
+    pub(crate) fn unlifted_names(
+        &self,
+        ctx: &Context,
+        symbols: &HashMap<GenericSite, String>,
+    ) -> Vec<String> {
         fn read<'t, T: RewriteTypes + Clone + 't>(
             walk: &mut dyn Rewrite,
             held: impl IntoIterator<Item = &'t T>,
@@ -528,13 +676,19 @@ impl CheckedProgram {
         let met = met.0.into_inner();
         (self.tables().statements.iter())
             .filter_map(|statement| match &statement.op {
-                CheckedStmtOp::Def(def) => Some((statement.syntax_id, def)),
+                CheckedStmtOp::Def(def) => Some((statement, def)),
                 _ => None,
             })
-            .flat_map(|(syntax, def)| {
+            .flat_map(|(statement, def)| {
+                let syntax = statement.syntax_id;
                 let storage = def.storage.as_ref();
                 let typed = storage.is_some_and(|storage| storage.uses.is_some());
-                let named = def.symbol != def.name;
+                let own = symbols.get(&GenericSite::Function {
+                    module: statement.module.clone(),
+                    declaration: statement.span,
+                    syntax,
+                });
+                let named = def.symbol != *own.unwrap_or(&def.name);
                 [
                     typed.then(|| mojito_symbol::symbol::nested_closure_storage_name(syntax)),
                     named.then(|| mojito_symbol::symbol::nested_check_name(syntax)),
@@ -546,109 +700,21 @@ impl CheckedProgram {
     }
 }
 
-/// The nodes of one body, in source preorder: its statements' and its
-/// defaults', and those of every declaration nested in them.
-struct BodyNodes {
+/// The nodes of one part of a body, in source preorder, those of every
+/// declaration nested in it among them.
+struct Nodes {
     expressions: Vec<CheckedNodeId>,
     statements: Vec<CheckedStmtId>,
 }
 
-/// One body the check checked, as its lift reads it.
-struct Body {
-    statements: Vec<CheckedStmtId>,
-    /// Its declaration's parameter defaults, by parameter name.
-    defaults: Vec<(String, CheckedNodeId)>,
-    /// The symbol it lowers to, which its nested declarations are named
-    /// under.
-    symbol: String,
-    /// The binders in scope at its root: a function's own, a method's or
-    /// default wrapper's struct's and then its own, a trait default's trait's
-    /// and then its own, none at module scope.
-    scope: BinderScope,
-}
-
-impl Body {
-    /// The body of `unit`; `None` for a member the struct synthesizes, or a
-    /// unit naming no declaration of `tables`.
-    fn of(
-        ctx: &Context,
+impl Nodes {
+    /// Every node a walk of `statements`, then of `expressions`, reaches.
+    fn under(
         tables: &CheckedTables,
-        sites: &SiteTypes<'_>,
-        unit: LoweringUnit<'_>,
-    ) -> Option<Self> {
-        let outside = BinderScope::new(ctx);
-        let in_struct = |module: &Option<String>, declaration: &str| {
-            let list = sites.generic_parameters.get(&GenericSite::Struct {
-                module: module.clone(),
-                declaration: declaration.to_string(),
-            });
-            outside.with(ctx, &TableParams::of_recorded(ctx, list.copied()).list(ctx))
-        };
-        Some(match unit {
-            LoweringUnit::Function { root } => {
-                let def = tables.def(root)?;
-                Self {
-                    statements: def.body.clone(),
-                    defaults: defaults(&def.params),
-                    symbol: def.symbol.clone(),
-                    scope: outside.with(ctx, &def.signature.param_list(ctx)),
-                }
-            }
-            LoweringUnit::Method { root, member, .. } => {
-                let node = tables.statement(root)?;
-                let CheckedStmtOp::Struct(declaration) = &node.op else {
-                    return None;
-                };
-                let method = declaration.methods.get(member)?;
-                Self {
-                    statements: method.body.clone(),
-                    defaults: defaults(&method.params),
-                    symbol: method.symbol.clone(),
-                    scope: in_struct(&node.module, &declaration.name)
-                        .with(ctx, &method.signature.param_list(ctx)),
-                }
-            }
-            LoweringUnit::TraitMember { root, member, .. } => {
-                let CheckedStmtOp::Trait(declaration) = &tables.statement(root)?.op else {
-                    return None;
-                };
-                let method = declaration.methods.get(member)?;
-                Self {
-                    statements: (method.default.as_ref())
-                        .map_or_default(|default| default.body.clone()),
-                    defaults: defaults(&method.params),
-                    symbol: method.symbol.clone(),
-                    // A default is its trait's method, enclosed by the
-                    // trait's `_Self` binder, as a struct's method is by its
-                    // struct's parameters.
-                    scope: outside
-                        .with(ctx, &TraitDeclaration::self_list(ctx, &declaration.name))
-                        .with(ctx, &method.signature.param_list(ctx)),
-                }
-            }
-            LoweringUnit::Wrapper { wrapper, index, .. } => Self {
-                statements: tables.wrapper_roots(index).to_vec(),
-                defaults: Vec::new(),
-                symbol: wrapper.lowered_name.clone(),
-                scope: in_struct(&wrapper.module, &wrapper.declaration)
-                    .with(ctx, &wrapper.signature.param_list(ctx)),
-            },
-            LoweringUnit::Constant { root } => Self {
-                statements: vec![root],
-                defaults: Vec::new(),
-                symbol: mojito_symbol::symbol::MODULE_INITIALIZER.to_string(),
-                scope: outside,
-            },
-            LoweringUnit::Destructor { .. }
-            | LoweringUnit::FieldwiseConstructor { .. }
-            | LoweringUnit::CopyConstructor { .. }
-            | LoweringUnit::MoveConstructor { .. } => return None,
-        })
-    }
-
-    /// Every node the walk reaches from it.
-    fn nodes(&self, tables: &CheckedTables) -> BodyNodes {
-        let mut nodes = BodyNodes {
+        statements: &[CheckedStmtId],
+        expressions: &[CheckedNodeId],
+    ) -> Self {
+        let mut nodes = Self {
             expressions: Vec::new(),
             statements: Vec::new(),
         };
@@ -659,11 +725,126 @@ impl Body {
             }
             WalkResult::Advance
         };
-        tables.walk(&self.statements, &mut visit);
-        for (_, default) in &self.defaults {
-            tables.walk_expression(*default, &mut visit);
+        tables.walk(statements, &mut visit);
+        for expression in expressions {
+            tables.walk_expression(*expression, &mut visit);
         }
         nodes
+    }
+}
+
+/// What the lift of one body knows between two of its statements.
+#[derive(Debug)]
+pub struct BodyLift {
+    /// The symbol it lowers to, which its nested declarations are named under.
+    symbol: String,
+    /// The binders in scope at its root: a function's own, a method's or
+    /// default wrapper's struct's and then its own, a trait default's trait's
+    /// and then its own, none at module scope.
+    scope: BinderScope,
+    /// The index of each `comptime for` entered, outermost first.
+    loops: Vec<Option<LoopIndex>>,
+    /// The storage type of each closure it declared.
+    registry: HashMap<OwnerId, AstType>,
+    /// The lifted reference to each capture-free nested body, by its
+    /// check-time symbol ([`mojito_symbol::symbol::nested_check_name`]).
+    references: HashMap<String, FunctionReference>,
+    /// Each storage struct, by the check-time name of it.
+    storages: HashMap<String, LiftedStorage>,
+    /// The checked type of each binding its statements made, before the lift
+    /// rewrote it.
+    bindings: HashMap<OwnerId, AstType>,
+}
+
+impl BodyLift {
+    /// The lift of the module initializer.
+    pub fn initializer(ctx: &Context) -> Self {
+        Self::new(
+            mojito_symbol::symbol::MODULE_INITIALIZER.to_string(),
+            BinderScope::new(ctx),
+        )
+    }
+
+    fn new(symbol: String, scope: BinderScope) -> Self {
+        Self {
+            symbol,
+            scope,
+            loops: Vec::new(),
+            registry: HashMap::new(),
+            references: HashMap::new(),
+            storages: HashMap::new(),
+            bindings: HashMap::new(),
+        }
+    }
+
+    /// The lift of the body of `unit`, and its parameters' defaults by name;
+    /// `None` for a member the struct synthesizes, or a unit naming no
+    /// declaration of `tables`.
+    fn of(
+        ctx: &Context,
+        tables: &CheckedTables,
+        sites: &SiteTypes<'_>,
+        unit: LoweringUnit<'_>,
+    ) -> Option<(Self, Vec<(String, CheckedNodeId)>)> {
+        let outside = BinderScope::new(ctx);
+        let in_struct = |module: &Option<String>, declaration: &str| {
+            let list = sites.generic_parameters.get(&GenericSite::Struct {
+                module: module.clone(),
+                declaration: declaration.to_string(),
+            });
+            outside.with(ctx, &TableParams::of_recorded(ctx, list.copied()).list(ctx))
+        };
+        let (symbol, scope, defaults) = match unit {
+            LoweringUnit::Function { root } => {
+                let def = tables.def(root)?;
+                (
+                    def.symbol.clone(),
+                    outside.with(ctx, &def.signature.param_list(ctx)),
+                    defaults(&def.params),
+                )
+            }
+            LoweringUnit::Method { root, member, .. } => {
+                let node = tables.statement(root)?;
+                let CheckedStmtOp::Struct(declaration) = &node.op else {
+                    return None;
+                };
+                let method = declaration.methods.get(member)?;
+                (
+                    method.symbol.clone(),
+                    in_struct(&node.module, &declaration.name)
+                        .with(ctx, &method.signature.param_list(ctx)),
+                    defaults(&method.params),
+                )
+            }
+            LoweringUnit::TraitMember { root, member, .. } => {
+                let CheckedStmtOp::Trait(declaration) = &tables.statement(root)?.op else {
+                    return None;
+                };
+                let method = declaration.methods.get(member)?;
+                (
+                    method.symbol.clone(),
+                    // A default is its trait's method, enclosed by the
+                    // trait's `_Self` binder, as a struct's method is by its
+                    // struct's parameters.
+                    outside
+                        .with(ctx, &TraitDeclaration::self_list(ctx, &declaration.name))
+                        .with(ctx, &method.signature.param_list(ctx)),
+                    defaults(&method.params),
+                )
+            }
+            LoweringUnit::Wrapper { wrapper, .. } => (
+                wrapper.lowered_name.clone(),
+                in_struct(&wrapper.module, &wrapper.declaration)
+                    .with(ctx, &wrapper.signature.param_list(ctx)),
+                Vec::new(),
+            ),
+            LoweringUnit::Constant { .. } => return Some((Self::initializer(ctx), Vec::new())),
+            LoweringUnit::Destructor { .. }
+            | LoweringUnit::FieldwiseConstructor { .. }
+            | LoweringUnit::CopyConstructor { .. }
+            | LoweringUnit::MoveConstructor { .. } => return None,
+        };
+        Some((Self::new(symbol, scope), defaults))
     }
 }
 
@@ -697,7 +878,7 @@ impl ParameterReplacer for CheckTimeNames {
 
 /// The binders in scope at a declaration: the enclosing struct's and
 /// functions', then its own.
-#[derive(Clone)]
+#[derive(Debug, Clone)]
 struct BinderScope {
     /// The binders, in scope order.
     declarations: ParamList,
@@ -784,8 +965,8 @@ pub fn value_names(ctx: &Context, types: &[AstType]) -> HashSet<String> {
     names.0.into_inner()
 }
 
-/// What the lift of one body ([`ClosureLift`]) collects, by the statement
-/// node of each nested declaration.
+/// What the lift of one part of a body ([`ClosureLift`]) collects, by the
+/// statement node of each nested declaration.
 struct Collector<'t> {
     ctx: &'t Context,
     tables: &'t CheckedTables,
@@ -814,78 +995,54 @@ struct Lifted {
 }
 
 impl Collector<'_> {
-    /// Collect the uses of the closures of a declaration lowered as
-    /// `symbol`, whose body is `body` and whose parameter defaults are
-    /// `defaults` (by parameter name), declared where `scope` is in scope,
-    /// with `registry` the storage type of each closure registered around
+    /// Collect the uses of the closures of a nested declaration lowered as
+    /// `symbol` and of path `path`, whose body is `body` and whose parameter
+    /// defaults are `defaults` (by parameter name), declared where `scope` is in
+    /// scope, with `registry` the storage type of each closure registered around
     /// it.
     fn declaration(
         &mut self,
         body: &[CheckedStmtId],
         defaults: &[(String, CheckedNodeId)],
-        symbol: &str,
-        scope: &BinderScope,
-        registry: &HashMap<OwnerId, AstType>,
-    ) -> Result<(), String> {
-        self.body(body, symbol, scope, registry)?;
-        // A default's lambdas are a scope of their own, the function its
-        // default is lifted to, which registers none of the body's
-        // closures.
-        for (parameter, default) in defaults {
-            let sites = self
-                .tables
-                .lifted_lambda_defs(self.ctx, *default)
-                .into_iter()
-                .map(|node| NestedDefSite {
-                    node,
-                    loops: Vec::new(),
-                })
-                .collect();
-            self.scope(
-                sites,
-                &mojito_symbol::symbol::lifted_default_name(symbol, parameter),
-                scope,
-                &HashMap::new(),
-            )?;
-        }
-        Ok(())
-    }
-
-    /// Collect the uses of the declarations of the lexical scope whose
-    /// statement nodes are `ids`, in the body lowered as `parent`
-    /// ([`Self::scope`]). The lambdas of an expression the check lifted are
-    /// a scope of their own, the function it is lifted to, which registers
-    /// none of the body's closures and sees the binders in scope where the
-    /// expression is spelled.
-    fn body(
-        &mut self,
-        ids: &[CheckedStmtId],
-        parent: &str,
+        (symbol, path): (&str, &str),
         scope: &BinderScope,
         registry: &HashMap<OwnerId, AstType>,
     ) -> Result<(), String> {
         let mut sites = Vec::new();
         let mut lifted = Vec::new();
-        let ctx = self.ctx;
         self.tables
-            .find_nested_defs(ctx, ids, &mut Vec::new(), &mut sites, &mut lifted);
-        self.scope(sites, parent, scope, registry)?;
+            .find_nested_defs(self.ctx, body, &mut Vec::new(), &mut sites, &mut lifted);
+        self.scope(sites, path, scope, &mut registry.clone())?;
+        self.lifted(lifted, scope)?;
+        // A default's lambdas are a scope of their own, the function its
+        // default is lifted to, which registers none of the body's
+        // closures.
+        for (parameter, default) in defaults {
+            let defs = self.tables.lifted_lambda_defs(self.ctx, *default);
+            self.scope(
+                NestedDefSite::list(defs, &[]),
+                &mojito_symbol::symbol::lifted_default_name(symbol, parameter),
+                scope,
+                &mut HashMap::new(),
+            )?;
+        }
+        Ok(())
+    }
+
+    /// Collect the uses of the lambdas of each expression of `lifted`, one the
+    /// check lifted from a body: a scope of their own, the function it is
+    /// lifted to, which registers none of the body's closures and sees the
+    /// binders in `scope`, where the expression is spelled.
+    fn lifted(&mut self, lifted: Vec<LiftedSite>, scope: &BinderScope) -> Result<(), String> {
+        let ctx = self.ctx;
         for site in lifted {
-            let sites = self
-                .tables
-                .lifted_lambda_defs(ctx, site.node)
-                .into_iter()
-                .map(|node| NestedDefSite {
-                    node,
-                    loops: site.loops.clone(),
-                })
-                .collect();
+            let defs = self.tables.lifted_lambda_defs(ctx, site.node);
             let applied = self.lifted_parameters(site.node, scope);
             self.scope(
-                sites,
+                NestedDefSite::list(defs, &site.loops),
                 &site.function,
                 &scope.applying(ctx, &applied),
-                &HashMap::new(),
+                &mut HashMap::new(),
             )?;
         }
         Ok(())
@@ -912,22 +1069,20 @@ impl Collector<'_> {
         lifted
     }
 
-    /// Collect the uses of the declarations `sites` one lexical scope of
-    /// the body lowered as `parent` makes, where `scope` is in scope and
-    /// `inherited` registers the enclosing scopes' closures, then those
-    /// nested in each: every declaration of the scope is registered before
-    /// any body is entered, and a closure's storage refers only to those
-    /// registered before it. Each is named under `parent`, a spelling the
-    /// scope declares more than once by its ordinal among them.
+    /// Collect the uses of the declarations `sites` of one lexical scope of
+    /// the body of path `parent`, where `scope` is in scope and `registry`
+    /// holds the closures declared before them, its own and the enclosing
+    /// scopes', then those nested in each: every one of `sites` is registered
+    /// before any body is entered, and a closure's storage refers only to those
+    /// registered before it. Each is named under `parent`.
     fn scope(
         &mut self,
         sites: Vec<NestedDefSite>,
         parent: &str,
         scope: &BinderScope,
-        inherited: &HashMap<OwnerId, AstType>,
+        registry: &mut HashMap<OwnerId, AstType>,
     ) -> Result<(), String> {
         let tables = self.tables;
-        let mut registry = inherited.clone();
         let sites: Vec<(&CheckedDef, Vec<LoopIndex>, CheckedStmtId)> = sites
             .into_iter()
             .filter_map(|site| {
@@ -935,20 +1090,14 @@ impl Collector<'_> {
                 Some((def, site.loop_indices(self.ctx, tables), site.node))
             })
             .collect();
-        let mut spellings = HashMap::<&str, usize>::new();
-        for (def, _, _) in &sites {
-            *spellings.entry(def.name.as_str()).or_default() += 1;
-        }
-        let mut ordinals = HashMap::<&str, usize>::new();
         let mut bodies = Vec::with_capacity(sites.len());
         for (def, loops, node) in &sites {
             let name = def.name.as_str();
-            let symbol = if spellings[name] > 1 {
-                let ordinal = ordinals.entry(name).or_default();
-                *ordinal += 1;
-                mojito_symbol::symbol::nested_lifted_declaration_name(parent, name, *ordinal - 1)
-            } else {
+            let path = mojito_symbol::symbol::nested_lifted_name(parent, &def.symbol);
+            let symbol = if def.storage.is_some() {
                 mojito_symbol::symbol::nested_lifted_name(parent, name)
+            } else {
+                path.clone()
             };
             let in_scope = scope.with(self.ctx, &LoopIndex::list(self.ctx, loops));
             if let Some(statement) = tables.statement(*node) {
@@ -964,7 +1113,7 @@ impl Collector<'_> {
                     storage,
                     &mojito_symbol::symbol::closure_storage_name(&symbol),
                     &in_scope,
-                    &registry,
+                    registry,
                 )
             })?;
             if let Some(uses) = &uses
@@ -977,8 +1126,8 @@ impl Collector<'_> {
                 let own = own_arguments(ctx, uses.binders);
                 registry.insert(binding, AstType(application(ctx, &name, own)));
             }
-            // A body that is its storage's method declares what is nested
-            // in it under the method's symbol, as an ordinary method does.
+            // A body with storage is its storage's method, whose defaults are
+            // lifted under the method's symbol.
             let body = if uses.is_some() {
                 mojito_symbol::symbol::closure_method_name(&symbol, name)
             } else {
@@ -990,10 +1139,10 @@ impl Collector<'_> {
                 (uses.binders.and_then(|list| list.dyn_cast(self.ctx)))
                     .map_or_else(|| ParamList::new(self.ctx), |list| ParamList::of(&list))
             });
-            bodies.push((body, applied));
+            bodies.push((body, path, applied));
             self.found.push((*node, Lifted { symbol, uses }));
         }
-        for ((def, loops, _), (body, applied)) in sites.into_iter().zip(bodies) {
+        for ((def, loops, _), (body, path, applied)) in sites.into_iter().zip(bodies) {
             let enclosing = scope.with_loops(self.ctx, &loops);
             let enclosing = match applied {
                 Some(applied) => enclosing.applying(self.ctx, &applied),
@@ -1002,9 +1151,9 @@ impl Collector<'_> {
             self.declaration(
                 &def.body,
                 &defaults(&def.params),
-                &body,
+                (&body, &path),
                 &enclosing.with(self.ctx, &def.signature.param_list(self.ctx)),
-                &registry,
+                registry,
             )?;
         }
         Ok(())
@@ -1328,6 +1477,7 @@ fn nested_storage(ctx: &Context, ty: AstType) -> Option<String> {
 }
 
 /// A lifted storage struct, applied to the binders its closure names.
+#[derive(Debug)]
 struct LiftedStorage {
     name: String,
     arguments: Vec<PayloadTyArg>,
@@ -1383,9 +1533,9 @@ impl ParameterReplacer for ClosureStorageTypes<'_> {
 /// check-time symbol becomes the lifted reference, applied next to the
 /// arguments a bracket bound to the body's own binders (`inner[5]`), which
 /// follow the enclosing ones.
-struct NestedReferences(HashMap<String, FunctionReference>);
+struct NestedReferences<'a>(&'a HashMap<String, FunctionReference>);
 
-impl ParameterReplacer for NestedReferences {
+impl ParameterReplacer for NestedReferences<'_> {
     fn try_replace_symbol(
         &self,
         _walk: &mut Replacing<'_, Self>,
@@ -1430,11 +1580,11 @@ mod tests {
             parameters: None,
         };
         assert_eq!(
-            closure_and_reader(ctx, &name, Some(uses)).unlifted_names(ctx),
+            closure_and_reader(ctx, &name, Some(uses)).unlifted_names(ctx, &HashMap::new()),
             [name.clone()]
         );
         assert!(
-            (closure_and_reader(ctx, &name, None).unlifted_names(ctx)).is_empty(),
+            (closure_and_reader(ctx, &name, None).unlifted_names(ctx, &HashMap::new())).is_empty(),
             "a closure that was not lifted keeps its name"
         );
     }

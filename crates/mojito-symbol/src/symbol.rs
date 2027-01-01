@@ -912,18 +912,14 @@ pub fn applicable_owner(listed: &str, ordinal: usize) -> String {
     format!("{listed}@applicable{ordinal}")
 }
 
-/// The lifted name of a nested `def` (`inner` declared inside `outer`).
+/// The symbol of a nested `def` whose own is `inner`, declared in the body of
+/// path `outer`, as upstream's `getNestedSymbolPath` joins the two.
+///
+/// `inner` is signature-qualified (`outer$choose$ov$Int`), which keeps the
+/// declarations of one name in one body apart, and is a closure's source name
+/// where it names its storage, which spells no signature.
 pub fn nested_lifted_name(outer: &str, inner: &str) -> String {
     format!("{outer}${inner}")
-}
-
-/// A same-spelled nested declaration's lifted name.
-///
-/// `ordinal` counts the declarations of the same spelling its enclosing
-/// body makes before it, which the check knows; block shadowing and
-/// synthesized syntax follow the one scheme.
-pub fn nested_lifted_declaration_name(outer: &str, inner: &str, ordinal: usize) -> String {
-    format!("{outer}${inner}$decl{ordinal}")
 }
 
 /// The storage struct of the capture-list closure lifted as `lifted`, one

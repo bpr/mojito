@@ -1387,7 +1387,7 @@ package's checked syntax.
 | W9.7c | R3879 (landed 2026-12-31) | A raise is converted to its handler's type before its `try` is known. Landed for every raise inside a `try`, with R3652, whose `finally` keeps an error's type. What was found is below. | No handler's type is read before the `try` body is built. | W9.7b |
 | W9.7d | R3880 (landed 2027-01-01) | A case's body is checked before the next case's pattern. Landed for a `match`, a `comptime match`, a `comptime if`, and the `case` condition of an `if`, a `while`, and a `guard`. What was found is below. | No plan is recorded after a body it governs is checked. | W9.7b |
 | W9.7e | R3881 (landed 2027-01-01) | A body's closures and lifted functions are found before its first op. | Emitting a statement reads nothing of a later one. | W9.7b |
-| W9.7f | R3882 | A body is sealed, lifted, and declared after its last statement. | The three work on a prefix of a body. | W9.7e |
+| W9.7f | R3882 (landed 2027-01-01) | A body is sealed, lifted, and declared after its last statement. Landed with the three taking a statement, or a part of a compound one, before the next, and with upstream's names for nested functions. What was found is below. | The three work on a prefix of a body. | W9.7e |
 | W9.7g | R3883 | The emitter holds its place in a body only while it walks it. | The state survives being suspended after every statement. | W9.7c, W9.7d |
 | W9.7h | R3884 | A body is emitted after its last statement is checked. | A statement's ops exist before the next statement is checked. | W9.7f, W9.7g |
 | W9.8 | R3603 (landed 2026-12-31) | The region tree has no reader left. Landed with W9.7. | The crate is gone from the workspace. | W9.7 |
@@ -3774,9 +3774,9 @@ package's checked syntax.
     | `ClosureScope::of_unit` | every closure of the body | W9.7e, landed |
     | `NestedInfo::slotted` | whether a later sibling captures this closure | W9.7e, landed |
     | `ComptimeThunks::of` | every `comptime` binding and lifted request | W9.7e, landed |
-    | `Signatures::declare_unit`, `declare_initializer`, `declare_constant` | the functions the body nests | W9.7f |
-    | `Sealing::body` | the body's nodes | W9.7f |
-    | `ClosureLift` | how often the scope spells each nested name | W9.7f |
+    | `Signatures::declare_unit`, `declare_initializer`, `declare_constant` | the functions the body nests | W9.7f, landed |
+    | `Sealing::body` | the body's nodes | W9.7f, landed |
+    | `ClosureLift` | how often the scope spells each nested name | W9.7f, landed |
     | `settle_lifted_applications` | each statement's own, since this slice | none left |
     | `Emitter<'a>` | tables nothing changes meanwhile | W9.7g |
 
@@ -3858,6 +3858,29 @@ package's checked syntax.
   - Two gaps are left. A closure cannot use a sibling function that reads the
     enclosing function's parameters (R1431), and a closure after a `return` is not
     checked for ownership (R3890).
+- What R3882 (W9.7f) found, on 2027-01-01:
+  - A lifted name depended on later siblings because a repeated spelling took an
+    ordinal. Upstream's `getNestedSymbolPath` joins each enclosing symbol, its
+    signature included, so a nested `def` now takes its overload symbol
+    (`outer$choose$ov$Int`) and no name is counted.
+  - A storage takes the source name alone (`outer$f$__storage`), and the pin makes
+    one per name in a function. A second capturing `def` of that name is refused,
+    as at the pin, and no corpus program has one.
+  - What a closure nests is named under the closure, not under its storage's method.
+    The elaborator found such a body's enclosing arguments by the method's name, and
+    now asks whether the owner is a storage (`native/mono/specializer.rs`).
+  - A compound statement is a list of parts (`mojito_checked::steps`): its own
+    expressions and its suites' statements, in the order its nodes are built. The
+    seal, the lift, and the declarations read the same list.
+  - Its own node is sealed last, but a `comptime for` enters its loop before its
+    suite. So the open statement keeps its shaped node (`OpenStmt`), which the lift
+    rewrites once past the iterable and once at the close.
+  - The module initializer's state lives across the function bodies between its
+    statements. Its ops are still built after the last one.
+  - Of 4,108 programs, 154 changed their emitted text, all by a nested function's
+    name. None changed its output. Taking a statement at a time changed no text.
+  - Two gaps are filed: a function-typed argument inside a closure of a generic `def`
+    (R1431), and two nested `def`s of one name in one block (R3891).
 - Not yet known of W6 to W10, and the entry that asks:
   - how many of the 184 `record_at` calls write to a node whose check has
     ended (W9.9).

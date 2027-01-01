@@ -10,4 +10,5 @@ pub mod closure_uses;
 pub mod emitted;
 pub mod fact_store;
 pub mod package;
+pub mod steps;
 pub mod unit;

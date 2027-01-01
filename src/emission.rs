@@ -44,13 +44,18 @@ pub fn emit_declared_program(
         units.partition(|unit| matches!(unit, LoweringUnit::Constant { .. }));
     for (position, constant) in constants.into_iter().enumerate() {
         if let LoweringUnit::Constant { root } = constant {
-            emitter.constant(ctx, position, checked.body(), root);
+            let mut body = ProgramEmitter::open_constant(ctx, position);
+            emitter.declare_statements(ctx, checked.body(), &mut body, &[root]);
+            emitter.emit(ctx, checked.body(), &body, constant);
         }
     }
     for unit in units {
         emitter.body(ctx, checked.body(), unit);
     }
-    emitter.initializer(ctx, checked.body(), &checked.module_initializer());
+    let statements = checked.module_initializer();
+    let mut body = ProgramEmitter::open_initializer(ctx);
+    emitter.declare_statements(ctx, checked.body(), &mut body, &statements);
+    emitter.emit_initializer(ctx, checked.body(), &body, &statements);
     emitter.finish(ctx)
 }
 

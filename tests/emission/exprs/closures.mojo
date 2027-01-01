@@ -215,7 +215,7 @@ def siblings():
 # CHECK-LABEL: kgen.generator {{.*}}mojito_symbol: builtin.string "forwarded_sibling$middle$__storage.middle"
 # CHECK: [[HELPER:[a-z0-9_]+]] = lit.var_decl () [] [mojito_var: mojito.var <"helper", true>]: <() -> (lit.ref <lit.ref <lit.struct <"forwarded_sibling$helper$__storage"
 # CHECK: [[REFERENCE:[a-z0-9_]+]] = mojito.ref_make ([[HELPER]])
-# CHECK-NEXT: {{.*}} = kgen.call ([[REFERENCE]]) [] [callee: kgen.func_symbol <"forwarded_sibling$middle$__storage.middle$inner$__storage.__init__"
+# CHECK-NEXT: {{.*}} = kgen.call ([[REFERENCE]]) [] [callee: kgen.func_symbol <"forwarded_sibling$middle$ov$$inner$__storage.__init__"
 def forwarded_sibling() -> Int:
     var base = 40
 
@@ -263,7 +263,7 @@ def frame[n: Int](v: Int) -> Int:
 
 # The body of a closure within a closure keeps the signature it is declared
 # with, after the storage it is a method of.
-# CHECK-LABEL: kgen.generator {{.*}}mojito_symbol: builtin.string "nested_signature$middle$__storage.middle$inner$__storage.inner"
+# CHECK-LABEL: kgen.generator {{.*}}mojito_symbol: builtin.string "nested_signature$middle$ov$$inner$__storage.inner"
 # CHECK-SAME: -> (lit.struct <"SIMD" {{.*}}, <[Unspelled, Unspelled, Unspelled, Unspelled, ByrefError], <true, false>
 # CHECK-SAME: <[<"self", Pos, NotVararg, Absent>, <"head", Pos, NotVararg, Absent>, <"tail", PosOrKw, NotVararg, Argument(Int("0"))>, <"bump", Kw, NotVararg, Argument(Int("0"))>, <"__error__", Implicit, NotVararg, Absent>] {}>
 def nested_signature() raises -> Int:
@@ -281,7 +281,7 @@ def nested_signature() raises -> Int:
 
 
 # So does one returning a reference, a function since it captures nothing.
-# CHECK-LABEL: kgen.generator {{.*}}mojito_symbol: builtin.string "nested_reference$middle$inner"
+# CHECK-LABEL: kgen.generator {{.*}}mojito_symbol: builtin.string "nested_reference$middle$ov$Int$inner$ov$Int"
 # CHECK-SAME: -> (lit.ref <lit.struct <"SIMD" {{.*}}, <[Ref], <false, true>
 # CHECK-SAME: <[<"inner_item", PosOrKw, NotVararg, Absent>] {}>
 def nested_reference():
@@ -300,8 +300,8 @@ def nested_reference():
 # Nested `def`s of one name in different blocks are one overload set of their
 # function, each with a body of its own.
 # CHECK-LABEL: kgen.generator {{.*}}mojito_symbol: builtin.string "overloads"
-# CHECK: kgen.call () [] [callee: kgen.func_symbol <"overloads$choose$decl0"
-# CHECK: kgen.call ({{[a-z0-9_]+}}) [] [callee: kgen.func_symbol <"overloads$choose$decl1"
+# CHECK: kgen.call () [] [callee: kgen.func_symbol <"overloads$choose$ov$"
+# CHECK: kgen.call ({{[a-z0-9_]+}}) [] [callee: kgen.func_symbol <"overloads$choose$ov$Int"
 def overloads():
     if True:
 
@@ -326,13 +326,13 @@ def apply(f: def(Int) thin -> Int) -> Int:
 # read, and a call by name beside that is direct.
 # CHECK-LABEL: kgen.generator {{.*}}mojito_symbol: builtin.string "function_value"
 # CHECK-NOT: lit.var_decl
-# CHECK: [[F:[a-z0-9_]+]] = mojito.closure_make () [] [callee: kgen.func_symbol <"function_value$ign"
+# CHECK: [[F:[a-z0-9_]+]] = mojito.closure_make () [] [callee: kgen.func_symbol <"function_value$ign$ov$Int"
 # CHECK-NOT: mojito.closure_make
 # CHECK: kgen.call ([[F]]) [] [callee: kgen.func_symbol <"apply"
 # CHECK-NOT: mojito.closure_make
-# CHECK: kgen.call ({{[a-z0-9_]+}}) [] [callee: kgen.func_symbol <"function_value$ign"
+# CHECK: kgen.call ({{[a-z0-9_]+}}) [] [callee: kgen.func_symbol <"function_value$ign$ov$Int"
 # CHECK-NOT: mojito.closure_make
-# CHECK-LABEL: kgen.generator {{.*}}mojito_symbol: builtin.string "function_value$ign"
+# CHECK-LABEL: kgen.generator {{.*}}mojito_symbol: builtin.string "function_value$ign$ov$Int"
 def function_value(k: Int) -> Int:
     def ign(x: Int) -> Int:
         return 3
@@ -344,13 +344,13 @@ def function_value(k: Int) -> Int:
 # instance, which its arguments name.
 # CHECK-LABEL: kgen.generator {{.*}}mojito_symbol: builtin.string "specialized"
 # CHECK: [[F:[a-z0-9_]+]] = lit.var_decl () [] [mojito_var: mojito.var <"f"
-# CHECK: [[VALUE:[a-z0-9_]+]] = mojito.closure_make () [] [callee: kgen.func_symbol <"specialized$inner", [Val(kgen.simd <1 : {{.*}}>)]
+# CHECK: [[VALUE:[a-z0-9_]+]] = mojito.closure_make () [] [callee: kgen.func_symbol <"specialized$inner$ov$Int", [Val(kgen.simd <1 : {{.*}}>)]
 # CHECK-NEXT: lit.ref_store ([[VALUE]], [[F]])
 # CHECK-NOT: mojito.closure_make
 # CHECK: [[CALLEE:[a-z0-9_]+]] = lit.ref_load ([[F]])
 # CHECK: kgen.call_indirect ([[CALLEE]], {{[a-z0-9_]+}})
 # CHECK-NOT: mojito.closure_make
-# CHECK-LABEL: kgen.generator {{.*}}mojito_symbol: builtin.string "specialized$inner"
+# CHECK-LABEL: kgen.generator {{.*}}mojito_symbol: builtin.string "specialized$inner$ov$Int"
 def specialized(x: Int) -> Int:
     def inner[m: Int](y: Int) -> Int:
         return y + m

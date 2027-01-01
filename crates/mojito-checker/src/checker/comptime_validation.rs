@@ -537,10 +537,9 @@ pub(in crate::checker) struct DeclaredDefaults {
 /// parameters.
 pub(in crate::checker) struct NestedScope {
     /// The symbol the body lowers to, which names each `def` nested in it
-    /// a compile-time call applies (`outer$mk`); `None` for a body none of
-    /// whose nested `def`s such a call names: a lambda's, one its scope
-    /// spells more than once, one with a capture list, or one whose binders
-    /// are unknown ([`Self::applicable`]).
+    /// a compile-time call applies (`outer$mk$ov$`); `None` for a body none
+    /// of whose nested `def`s such a call names: a lambda's, or one whose
+    /// binders are unknown ([`Self::applicable`]).
     symbol: Option<String>,
     /// Whether the binders in scope are known, so that a body nested here
     /// is its generator applied to them: a type or value pack to its list,
@@ -554,12 +553,14 @@ pub(in crate::checker) struct NestedScope {
     /// The origin `mut=` binders among [`Self::binders`], which a nested
     /// body's function value is not keyed on.
     mutability: HashSet<mojito_dialect::kgen::param::binder::ParamId>,
-    /// How many times the body spells each nested `def`'s name.
-    spellings: HashMap<String, usize>,
     /// The signatures of the nested `def`s bound so far in any block of
     /// the body, by name: a nested `def`'s identity is scoped to its
     /// enclosing function, though its name is looked up in its block.
     signatures: HashMap<String, Vec<AstType>>,
+    /// The names of the closures with storage bound so far in any block of
+    /// the body. A storage struct is named by its closure's source name
+    /// under the enclosing path, with no signature.
+    storages: HashSet<String>,
     /// The index binders of the body's own `comptime for` loops around
     /// the statement being checked, outermost first.
     loops: ParamList,
@@ -568,14 +569,13 @@ pub(in crate::checker) struct NestedScope {
 }
 
 impl Checker<'_> {
-    /// Open the body `body` lowering to `symbol`, whose binders in scope are
+    /// Open the body lowering to `symbol`, whose binders in scope are
     /// `binders` ([`NestedScope`]), before its function scope opens; `None`
     /// for a body declared where no open body names its binders.
     pub(super) fn enter_nested_scope(
         &mut self,
         symbol: Option<String>,
         binders: Option<ParamList>,
-        body: &[Stmt],
     ) {
         let applicable = binders.is_some();
         let declared = binders.unwrap_or_else(|| ParamList::new(self.ctx));
@@ -602,8 +602,8 @@ impl Checker<'_> {
             applicable,
             binders,
             mutability,
-            spellings: nested_def_spellings(body),
             signatures: HashMap::new(),
+            storages: HashSet::new(),
             loops: ParamList::new(self.ctx),
             depth: self.function_bases.len() + 1,
         });
@@ -613,11 +613,14 @@ impl Checker<'_> {
     /// body being checked, rejecting one an earlier `def` of that name in
     /// any block of the same body already declares, as the pin's
     /// "redefinition of function with identical signature" does: the
-    /// nested functions of one body share its function scope.
+    /// nested functions of one body share its function scope. A second one
+    /// with `storage` is rejected whatever its signature, as the pin's
+    /// "invalid redefinition" of the closure's `__storage` does.
     pub(super) fn declare_nested_signature(
         &mut self,
         name: &str,
         ty: AstType,
+        storage: bool,
     ) -> Result<(), TypeError> {
         let depth = self.function_bases.len();
         let Some(scope) = self
@@ -631,6 +634,7 @@ impl Checker<'_> {
         if declared
             .iter()
             .any(|earlier| same_callable_signature(self.ctx, *earlier, ty))
+            || (storage && !scope.storages.insert(name.to_string()))
         {
             return Err(TypeError::Redeclaration(name.to_string()));
         }
@@ -741,16 +745,15 @@ impl Checker<'_> {
             .retain(|declared| declared.depth.is_none_or(|depth| depth <= open));
     }
 
-    /// The symbol and binders of the body of the nested `def` `name`, whose
-    /// own binders are `params`, declared in the body being checked: under
-    /// that body's symbol, as the check names it once its uses are
-    /// collected (`nested_lifted_name`), for the compile-time calls of the
-    /// `def`s nested in it. `None` where no body being checked declares it.
+    /// The symbol and binders of the body of the nested `def` or lambda of
+    /// own symbol `own` and own binders `params`, declared in the body being
+    /// checked: under that body's symbol (`nested_lifted_name`), for the
+    /// compile-time calls of the `def`s nested in it. `None` where no body
+    /// being checked declares it.
     pub(super) fn nested_body_scope(
         &self,
-        name: &str,
+        own: &str,
         lambda: bool,
-        capture_list: bool,
         params: &TableParams,
     ) -> Option<(Option<String>, ParamList)> {
         let parent = self
@@ -760,8 +763,8 @@ impl Checker<'_> {
         let symbol = parent
             .symbol
             .as_deref()
-            .filter(|_| !lambda && !capture_list && parent.spellings.get(name) == Some(&1))
-            .map(|parent| mojito_symbol::symbol::nested_lifted_name(parent, name));
+            .filter(|_| !lambda)
+            .map(|parent| mojito_symbol::symbol::nested_lifted_name(parent, own));
         let mut binders = parent.binders.clone();
         binders.extend(parent.loops.generator());
         binders.extend(&params.generator(self.ctx));
@@ -872,20 +875,19 @@ impl Checker<'_> {
         result
     }
 
-    /// List the nested `def` `stmt`, just bound in the body being checked, as
-    /// a callable a compile-time call applies by name: the generator the
-    /// elaborator runs under the symbol the emitter gives it, applied to the
-    /// binders in scope where it is declared before its own arguments
+    /// List the nested `def` `stmt` of own symbol `symbol`, just bound in the
+    /// body being checked, as a callable a compile-time call applies by name:
+    /// the generator the elaborator runs under the symbol the emitter gives it,
+    /// applied to the binders in scope where it is declared before its own
+    /// arguments
     /// ([`ApplicableFunction::enclosing`]). Whether a call captures nothing is
     /// the call's question ([`Self::compile_time_callee`]).
-    pub(super) fn list_nested_application(&mut self, stmt: &Stmt) {
-        let StmtKind::Def { name, captures, .. } = &stmt.kind else {
+    pub(super) fn list_nested_application(&mut self, stmt: &Stmt, symbol: &str) {
+        let StmtKind::Def { name, .. } = &stmt.kind else {
             return;
         };
         let own = TableParams::empty(self.ctx);
-        let Some((Some(symbol), enclosing)) =
-            self.nested_body_scope(name, false, captures.is_some(), &own)
-        else {
+        let Some((Some(symbol), enclosing)) = self.nested_body_scope(symbol, false, &own) else {
             return;
         };
         let enclosing = (enclosing.params(self.ctx).params().iter())
@@ -7743,33 +7745,6 @@ struct RunTimeTyping {
     contract: Option<mojito_checked::checked::CheckedCallContract>,
     /// The operator's call is its reflected dunder on the right operand.
     reflected: bool,
-}
-
-/// How many times the function body `body` spells each nested `def`'s
-/// name, in its blocks but not inside another declaration, as the check
-/// counts a scope's spellings when it names them.
-fn nested_def_spellings(body: &[Stmt]) -> HashMap<String, usize> {
-    struct Spellings {
-        counts: HashMap<String, usize>,
-        declaration: bool,
-    }
-    impl mojito_ast::visit::Visitor for Spellings {
-        fn visit_stmt(&mut self, statement: &Stmt) {
-            if let StmtKind::Def { name, .. } = &statement.kind {
-                *self.counts.entry(name.clone()).or_default() += 1;
-                self.declaration = true;
-            }
-        }
-        fn enter_scope(&mut self, _names: &[&str]) -> bool {
-            !std::mem::take(&mut self.declaration)
-        }
-    }
-    let mut spellings = Spellings {
-        counts: HashMap::new(),
-        declaration: false,
-    };
-    mojito_ast::visit::walk_block(&mut spellings, body);
-    spellings.counts
 }
 
 /// The parameters a compile-time application of `conversion`'s constructor

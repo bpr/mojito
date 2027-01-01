@@ -6,10 +6,13 @@
 
 mod module_ops;
 
+use mojito::checked::{CheckedStmtId, CheckedStmtOp};
+use mojito::checked_unit::LoweringUnit;
 use mojito::declarations::Declarations;
 use mojito::dialect::kgen::param_list::ParamList;
 use mojito::dialect::pliron::context::Context;
 use mojito::dialect::registered_context;
+use mojito::emit::{ProgramEmitter, declare_signatures};
 use std::collections::HashSet;
 
 use mojito::parse;
@@ -319,7 +322,7 @@ fn deeply_nested_defs_use_the_full_lexical_symbol_path() {
     );
     assert!(names.contains("outer$middle$__storage.middle"), "{names:?}");
     assert!(
-        names.contains("outer$middle$__storage.middle$inner$__storage.inner"),
+        names.contains("outer$middle$ov$$inner$__storage.inner"),
         "{names:?}"
     );
 }
@@ -337,16 +340,69 @@ fn same_named_nested_defs_in_distinct_blocks_receive_distinct_lifted_symbols() {
          \x20           return value + step\n\
          \x20       return choose(1, 1)\n",
     );
-    assert!(names.contains("outer$choose$decl0"), "{names:?}");
-    assert!(names.contains("outer$choose$decl1"), "{names:?}");
+    assert!(names.contains("outer$choose$ov$Int"), "{names:?}");
+    assert!(names.contains("outer$choose$ov$Int$Int"), "{names:?}");
 }
 
+/// What a body nests is declared with the statement that nests it: a body cut
+/// after any of its statements declares the first of the functions the whole
+/// body does.
 #[test]
-fn nested_declaration_symbols_count_same_spelled_declarations() {
-    assert_eq!(
-        mojito::symbol::nested_lifted_declaration_name("outer", "choose", 1),
-        "outer$choose$decl1"
-    );
+fn a_statement_declares_what_it_nests_whatever_follows_it() {
+    let mut ctx = registered_context();
+    let source = "def outer[n: Int](flag: Bool, k: Int) -> Int:\n\
+         \x20   def plain(x: Int = 3) -> Int:\n\
+         \x20       return n\n\
+         \x20   comptime c = plain(4)\n\
+         \x20   if flag:\n\
+         \x20       def plain(x: Int, y: Int) -> Int:\n\
+         \x20           return y\n\
+         \x20       return plain(1, 2)\n\
+         \x20   else:\n\
+         \x20       def cap(x: Int) {var k} -> Int:\n\
+         \x20           def inner() {k} -> Int:\n\
+         \x20               return k\n\
+         \x20           return inner()\n\
+         \x20       _ = cap(1)\n\
+         \x20   var add = lambda (x: Int) {k} -> Int: k\n\
+         \x20   _ = add(2)\n\
+         \x20   _ = plain()\n\
+         \x20   return c\n";
+    let program = parse(source).expect("parses");
+    let checked = mojito::check_program(&mut ctx, &program).expect("type error");
+    let unit = checked.lowering_units(&ctx)[0];
+    let LoweringUnit::Function { root } = unit else {
+        unreachable!("the program is one function")
+    };
+    let Some(CheckedStmtOp::Def(def)) = checked.tables().statement(root).map(|node| &node.op)
+    else {
+        unreachable!("the function is its statement")
+    };
+    let mut declared_by = |statements: &[CheckedStmtId]| -> Vec<String> {
+        let signatures = declare_signatures(&mut ctx, checked.declarations(), None)
+            .expect("the signatures are declared");
+        let mut emitter =
+            ProgramEmitter::new(&mut ctx, signatures, &|_| None).expect("they import");
+        let mut body = (emitter.open(&ctx, checked.body(), unit)).expect("the unit is a body");
+        emitter.declare_statements(&mut ctx, checked.body(), &mut body, statements);
+        let emitted = emitter
+            .finish(&mut ctx)
+            .unwrap_or_else(|errors| panic!("{errors:?}"));
+        let declared = emitted.declarations.functions.into_iter();
+        declared
+            .map(|function| function.declaration.lowered_name)
+            .filter(|name| name != "outer")
+            .collect()
+    };
+    let whole = declared_by(&def.body);
+    let counts: Vec<usize> = (0..=def.body.len())
+        .map(|cut| {
+            let prefix = declared_by(&def.body[..cut]);
+            assert_eq!(prefix[..], whole[..prefix.len()], "cut after {cut}");
+            prefix.len()
+        })
+        .collect();
+    assert_eq!(counts, [0, 1, 1, 8, 11, 11, 11, 11], "{whole:?}");
 }
 
 /// The drift regression: every callee the checker records for an overloaded

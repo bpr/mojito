@@ -176,7 +176,7 @@ impl Emitter<'_> {
         if self.lifted_for_expression() {
             return Ok(());
         }
-        self.thunks.take_expression(ctx, self.tables, id);
+        self.thunks.take_expression(ctx, self.tables, id, None);
         self.emit_requests(ctx);
         let defs = self.tables.expression_lambda_defs(ctx, id);
         self.register_closures(ctx, &defs)

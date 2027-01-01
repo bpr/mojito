@@ -2319,7 +2319,7 @@ impl Checker<'_> {
         };
         binders.extend(&self.self_params.generator(self.ctx));
         binders.extend(&declared.generator(self.ctx));
-        self.enter_nested_scope(Some(symbol), Some(binders), &m.body);
+        self.enter_nested_scope(Some(symbol), Some(binders));
         let result = self.bind_and_check_method(self_ty, m, owner, ret_ty, signature);
         self.leave_nested_scope();
         self.lifting_owner = enclosing;

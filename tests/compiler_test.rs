@@ -4212,17 +4212,17 @@ fn nested_generic_own_parameters_leave_the_instance_key() {
     assert_instance_counts(
         &counts,
         &[
-            ("ignores$inner", 1),
-            ("reads$inner", 2),
+            ("ignores$inner$ov$Int", 1),
+            ("reads$inner$ov$Int", 2),
             ("forwards", 1),
-            ("forwards$inner", 1),
-            ("reads_outer$inner", 2),
-            ("through_leaf$inner", 1),
-            ("through_keeper$inner", 2),
-            ("deeper$inner", 2),
-            ("typed$inner$REMOVED$ARG", 1),
-            ("defaulted$inner", 1),
-            ("keyword$inner", 1),
+            ("forwards$inner$ov$Int", 1),
+            ("reads_outer$inner$ov$Int", 2),
+            ("through_leaf$inner$ov$Int", 1),
+            ("through_keeper$inner$ov$Int", 2),
+            ("deeper$inner$ov$Int", 2),
+            ("typed$inner$ov$T$Copyable$Writable$REMOVED$ARG", 1),
+            ("defaulted$inner$ov$Int", 1),
+            ("keyword$inner$ov$Int", 1),
         ],
     );
 }
@@ -4234,18 +4234,18 @@ fn comptime_for_nested_unread_binders_leave_the_instance_key() {
         &counts,
         &[
             ("ignores", 1),
-            ("ignores$inner", 1),
-            ("reads_index$inner", 2),
+            ("ignores$inner$ov$Int", 1),
+            ("reads_index$inner$ov$Int", 2),
             ("reads_outer", 2),
-            ("reads_outer$inner", 2),
-            ("generic_ignores$inner", 1),
-            ("generic_reads_own$inner", 2),
-            ("two_loops$inner", 2),
-            ("valued$inner", 1),
-            ("outer_loop$middle", 1),
-            ("outer_loop$middle$leaf", 1),
+            ("reads_outer$inner$ov$Int", 2),
+            ("generic_ignores$inner$ov$Int", 1),
+            ("generic_reads_own$inner$ov$Int", 2),
+            ("two_loops$inner$ov$Int", 2),
+            ("valued$inner$ov$Int", 1),
+            ("outer_loop$middle$ov$Int", 1),
+            ("outer_loop$middle$ov$Int$leaf$ov$Int", 1),
             ("Counter.get", 1),
-            ("Counter.get$bump", 1),
+            ("Counter.get$bump$ov$Int", 1),
         ],
     );
 }
@@ -4268,20 +4268,26 @@ fn comptime_for_nested_unused_arguments_leave(fixture: &str) {
         &counts,
         &[
             ("looped", 1),
-            ("looped$inner$REMOVED$ARG", 1),
-            ("indexed$inner$REMOVED$ARG", 1),
-            ("generic$inner$REMOVED$ARG", 1),
+            ("looped$inner$ov$Arr$n$Int$Int$REMOVED$ARG", 1),
+            (
+                "indexed$inner$ov$Arr$V$$module$std$builtin$$stubs$paramfor$next$value$$$module$std$range$$ZeroStartingRange$DType$int$$$$iter$$$$1$Int$REMOVED$ARG",
+                1,
+            ),
+            ("generic$inner$ov$Arr$m$Int$Int$REMOVED$ARG", 1),
             ("keyword", 1),
-            ("keyword$inner$REMOVED$ARG", 1),
-            ("reads_index$inner$REMOVED$ARG", 2),
+            ("keyword$inner$ov$Int$Arr$n$Int$REMOVED$ARG", 1),
+            (
+                "reads_index$inner$ov$Arr$V$$module$std$builtin$$stubs$paramfor$next$value$$$module$std$range$$ZeroStartingRange$DType$int$$$$iter$$$$1$Int$REMOVED$ARG",
+                2,
+            ),
         ],
     );
     assert_instances_named(
         &names,
         &[
-            "looped$inner$REMOVED$ARG$mono",
-            "keyword$inner$REMOVED$ARG$mono",
-            "valued$inner$REMOVED$ARG$mono",
+            "looped$inner$ov$Arr$n$Int$Int$REMOVED$ARG$mono",
+            "keyword$inner$ov$Int$Arr$n$Int$REMOVED$ARG$mono",
+            "valued$inner$ov$Arr$n$Int$Int$REMOVED$ARG$mono",
         ],
     );
 }
@@ -4349,7 +4355,7 @@ fn fieldwise_constructions_leave_the_instance_key() {
         &[
             ("mkf", 1),
             ("plain_nested", 1),
-            ("plain_nested$inner$REMOVED$ARG", 1),
+            ("plain_nested$inner$ov$Arr$n$Int$Int$REMOVED$ARG", 1),
         ],
     );
 }
@@ -4361,11 +4367,11 @@ fn generic_struct_slots_leave_the_instance_key() {
         &counts,
         &[
             ("plain_nested", 1),
-            ("plain_nested$inner$REMOVED$ARG", 1),
+            ("plain_nested$inner$ov$Arr$n$Int$Int$REMOVED$ARG", 1),
             ("outer_nested", 1),
-            ("outer_nested$inner$REMOVED$ARG", 1),
+            ("outer_nested$inner$ov$Outer$n$Int$Int$REMOVED$ARG", 1),
             ("copied_nested", 1),
-            ("copied_nested$inner$REMOVED$ARG", 1),
+            ("copied_nested$inner$ov$Held$n$Int$Int$REMOVED$ARG", 1),
             ("lanes_sum", 2),
         ],
     );
@@ -4378,28 +4384,28 @@ fn nested_method_unread_owner_parameters_leave_the_instance_key() {
         &counts,
         &[
             ("Counter.get", 1),
-            ("Counter.get$bump", 1),
+            ("Counter.get$bump$ov$Int", 1),
             ("Counter.st", 1),
-            ("Counter.st$bump", 2),
+            ("Counter.st$bump$ov$Int", 2),
             ("Counter.loop_get", 1),
-            ("Counter.loop_get$bump", 1),
+            ("Counter.loop_get$bump$ov$Int", 1),
             ("Counter.nested_reads", 2),
-            ("Counter.nested_reads$bump", 2),
+            ("Counter.nested_reads$bump$ov$Int", 2),
             ("Counter.method_reads", 2),
-            ("Counter.method_reads$bump", 1),
+            ("Counter.method_reads$bump$ov$Int", 1),
             ("Counter.valued", 1),
-            ("Counter.valued$bump", 1),
+            ("Counter.valued$bump$ov$Int", 1),
         ],
     );
     assert_instances_named(
         &names,
         &[
             "Counter.get$mono",
-            "Counter.get$bump$mono",
+            "Counter.get$bump$ov$Int$mono",
             "Counter.st$mono",
-            "Counter.st$bump$mono$V1",
-            "Counter$mono$V1.nested_reads$bump",
-            "Counter.method_reads$bump$mono",
+            "Counter.st$bump$ov$Int$mono$V1",
+            "Counter$mono$V1.nested_reads$bump$ov$Int",
+            "Counter.method_reads$bump$ov$Int$mono",
         ],
     );
 }

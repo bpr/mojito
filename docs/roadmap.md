@@ -30,7 +30,7 @@ landing, filing, or moving an entry edits that entry alone. The **Model:**
 bullet is an estimate, not a sort key. An entry marked *(standing)* is
 guidance kept in view, never scheduled.
 
-Next free ID: **R3891**.
+Next free ID: **R3892**.
 
 ## Ordered Work
 
@@ -1526,22 +1526,8 @@ and emits it where the body's check ends (`checker/emission.rs`).
   upstream's order, as R3869 moved a loop's `else`.
 - A body finds each closure and lifted function at the statement that holds it
   since R3881 (2027-01-01).
-
-- [ ] **R3882 A body is sealed, lifted, and declared after its last statement**
-
-  Slice W9.7f of `docs/pliron-backend-pivot-plan.md`.
-  - Seal a statement when its check ends: a compound one's header before its
-    first suite, and its own node when it closes (`emitted/seal.rs`).
-  - Lift the closures of a statement at a time (`closure_uses.rs`). A lifted name
-    counts how often the whole scope spells it today, so it depends on a later
-    sibling. Read upstream's `getNestedSymbolPath` (`ClosureEmitter.cpp`) first
-    and follow its names.
-  - Declare the functions a statement nests with it (`declare.rs`,
-    `declare/nested.rs`).
-  - Done when the three work on a prefix of a body and give what the whole body
-    gives.
-  - Depends on R3881 (W9.7e).
-  - Model: Opus, Planned.
+- A statement is sealed, its closures lifted, and the functions it nests declared
+  before the next one since R3882 (2027-01-01), still where the body's check ends.
 
 - [ ] **R3883 The emitter holds its place in a body only while it walks it**
 
@@ -1586,7 +1572,7 @@ and emits it where the body's check ends (`checker/emission.rs`).
   - An error erases the half-built generator.
   - Done when a statement's ops exist before the next statement is checked, and a
     test on the check's side pins it.
-  - Depends on R3882 (W9.7f), R3883 (W9.7g).
+  - Depends on R3883 (W9.7g).
   - Model: Opus, Planned.
 
 ### The Check Emits: An Expression Is Final When Its Check Ends
@@ -6950,17 +6936,7 @@ Within the track, an entry Mojito runs to a wrong result, or accepts where the p
   which it can only do where that symbol is decidable while the body is
   checked; elsewhere `first[mk()]()` denotes `$comptime$f$c<k>`, where the
   pin applies the nested function's generator.
-  - Cause: `ClosureLift` names a repeated spelling by its ordinal
-    among the scope's *live* declarations (`nested_lifted_declaration_name`
-    over `live_statements`), and a capture-list body's children under its
-    storage method (`closure_method_name`); the check sees neither.
-  - Lever: have the check record the nested symbol it applies per
-    declaration, and let `ClosureLift` take that name (or reject a
-    mismatch), so the two cannot drift.
-  - Probe: `def dup()` declared in both arms of an `if`, each called in a
-    `comptime` initializer, emits `$comptime$generic$c1`/`c2` applications.
-  - Probe: a `def` nested in a capture-list `def` (`def outerc() {x}:`) or
-    in a lambda applies a lifted thunk.
+  - Probe: a closure nested in a lambda applies a lifted thunk.
   - Probe: a `def` nested in a function over a pack or callable binder
     (`count[*Ts: AnyType]`) applies a lifted thunk: an application
     argument holds no such binder (`NestedScope::symbol`).
@@ -9324,6 +9300,30 @@ Track: `divergences`.
   `elif` call. Its unimplemented changes are R1817–R1830, and its one
   upstream regression is a probe
   (`var_case_rvalue_tuple_literal_sibling.mojo`), not an entry here.
+
+- [ ] **R3891 Two nested `def`s of one name in one block are refused**
+
+  Mojito reports "overloaded nested def". The pin makes them one overload set,
+  as it does two module `def`s, and prints `3 5`.
+  - Probe:
+
+    ```mojo
+    def outer():
+        def choose(y: Int) -> Int:
+            return y * 3
+        def choose(y: Float64) -> Int:
+            return 5
+        print(choose(1), choose(1.5))
+
+    def main():
+        outer()
+    ```
+  - The refusal is in `Checker::declare_with_mutability` (`checker/scopes.rs`).
+    Each `def` has a symbol of its own by its signature since R3882.
+  - Two capturing ones of a name stay refused, as at the pin.
+  - Found while landing R3882 (2027-01-01).
+  - Depends on nothing.
+  - Model: Opus, Not Planned.
 
 - [ ] **R3885 A function that ends in a loop whose `else` returns is refused**
 
@@ -15333,6 +15333,13 @@ deliberately not on this list; they are in [`docs/non-goals.md`](non-goals.md).
     parameter `k`", where the pin prints `10` for `sib(1)`. The storage declares
     only the binders `sib` spells itself (`binder_uses`), not the ones `inner`
     reads (found while landing R3881, 2027-01-01).
+  - Probe: in `def outer[T: Copyable](t: T, n: Int) -> Int`, a `def cap(x: Int)
+    {var n} -> Int` that returns `apply(inner, x) + n`, over `def apply[F: def(Int)
+    -> Int](f: F, x: Int) -> Int` and its own `def inner(y: Int) -> Int: return y +
+    1`, fails with "unresolved type parameter `T`". The pin prints `7` for
+    `outer(1, 2)` calling `cap(4)`. A lambda in place of `inner` fails too. With `[k:
+    Int]` in place of `[T: Copyable]` both run, so the cause may be another one
+    (found while landing R3882, 2027-01-01).
   - Both elaborators name a nested body's instance and generator by the
     same per-site code (`Specializer::name_nested_value`,
     `region_reference`, `bind_nested_bound_call`, through
