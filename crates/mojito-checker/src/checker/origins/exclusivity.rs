@@ -755,8 +755,8 @@ impl Checker<'_> {
     /// carries origins through: a pack element binds to its argument's own
     /// checked type, a homogeneous element to the type `resolve` gives it.
     /// A checked argument is read, not retyped: a display argument typed
-    /// at its element (`[1, 2]` at `List[Int]`) would otherwise respell
-    /// its natural construction.
+    /// at its element (`[1, 2]` at `List[Int]`) would otherwise be made its
+    /// default construction too.
     fn gathered_elements<'a>(
         &self,
         element: Option<AstType>,

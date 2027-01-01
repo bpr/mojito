@@ -4108,6 +4108,28 @@ fn accepts_augmented_assignment_forms() {
 }
 
 #[test]
+fn an_operators_display_operand_takes_the_dunders_parameter_type() {
+    // `[1, 2.5]` has no type of its own, so `List[Float64]` takes it from
+    // either side; a parameter no list literal constructs still takes none.
+    let program = |element: &str| {
+        format!(
+            "struct A:\n    var n: Int\n\n    def __init__(out self):\n        self.n = 1\n\n    def __add__(self, o: {element}) -> Int:\n        return self.n\n\n    def __contains__(self, o: {element}) -> Bool:\n        return True\n\n    def __getitem__(self, o: {element}) -> Int:\n        return self.n\n\n"
+        )
+    };
+    let uses = ["a + [1, 2.5]", "[1, 2.5] in a", "a[[1, 2.5]]"];
+    let over = |element: &str, read: &str| {
+        format!(
+            "{}def main():\n    var a = A()\n    print({read})\n",
+            program(element)
+        )
+    };
+    for read in uses {
+        ok_std(&over("List[Float64]", read));
+        err_std(&over("String", read));
+    }
+}
+
+#[test]
 fn rejects_augmented_assignment_with_no_matching_inplace_dunder() {
     // `Int.__iadd__` takes an `Int`, which a `StringLiteral` does not become.
     // (A `FloatLiteral` does, through `SIMD`'s `@implicit` initializer whose

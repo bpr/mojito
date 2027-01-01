@@ -258,9 +258,9 @@ annotation site—must be returned as diagnostics, never encoded with `expect`,
   `destructure_into_subscript`, which selects `__setitem__` over a synthetic
   element-typed value as a plain subscript store does — and attaching the
   extraction plan — a tree of `CheckedTupleUnpackElement`s built by
-  `tuple_unpack_plan` per level — to the value node
-  (`NodeFacts::tuple_unpack_plan`), which the seal makes the statement's own
-  field (`CheckedStmtOp::Destructure::elements`); the emitter's `destructure`
+  `tuple_unpack_plan` per level — to the statement
+  (`NodeFacts::tuple_unpack_plan`), whose own field the seal makes it
+  (`CheckedStmtOp::Destructure::elements`); the emitter's `destructure`
   (`mojito-emit/src/stmts.rs`) consumes it, lowering a setter leaf's receiver
   and indices before the value (`subscript_store`, shared with `setter_store`)
   and its `MultiSet` after (`set_element`), and writing a name leaf that binds
@@ -685,9 +685,7 @@ annotation site—must be returned as diagnostics, never encoded with `expect`,
   display at a `List` or an `Array`, contextual or not (`infer`'s `ListLit`
   arm, after the element merge), as `List[T](a, b, __list_literal__=None)` or
   `Array[T, n](a, b, __list_literal__=None)` bound to the instance
-  (`instance_construction`; a spelled construction drops any
-  `spelled_instances` entry an earlier typing of the sugar left at its span,
-  `initializer_list_construction`), and one at any other type whose struct
+  (`instance_construction`), and one at any other type whose struct
   declares a `__list_literal__` initializer
   (`inference.rs:list_literal_constructs`) as `T(a, b, __list_literal__=None)`,
   and a set display, contextual or not (`infer`'s `BraceLit` arm), at a type
@@ -699,13 +697,17 @@ annotation site—must be returned as diagnostics, never encoded with `expect`,
   element is checked against its element type) as `Tuple(a, b)` bound to the
   contextual tuple (`instance_construction`, `pub(super)` for it), a natural
   one (`infer`'s `TupleLit` arm) as the bare `Tuple(a, b)`, typed by ordinary
-  overload resolution; `forget_respelled` clears what an earlier spelling under
-  the sugar's identity left; `infer_initializer_list` checks it, marks a
-  display's construction `NodeFacts::display_construction`
-  (`CheckedCallee::display`, the emitter's `Node::display_construction`), a
-  parameter argument resolves it in the display's place (`resolve_param_arg`),
-  and it records `NodeFacts::spelled_construction`, naming the construction's
-  node (`record_spelled_construction`, shared with t-strings and with
+  overload resolution; `derived_construction` gives each distinct spelling of a
+  sugar identities of its own (`Checker::spellings`), the first's derived from
+  the sugar's; `infer_initializer_list` checks it and records it as what the
+  sugar's consumer makes of it (`make_construction`,
+  `ValueUse::construction`), as the tuple arm and `converted_receiver` do; the
+  seal hands over its node in the sugar's place and marks a display's
+  (`Seal::mark_display`, `CheckedCallee::display`, which the emitter's
+  `setup_display` reads); a
+  parameter argument resolves it in the display's place (`resolve_param_arg`);
+  a sugar spelled in its own check records `NodeFacts::spelled_construction`
+  instead (`record_spelled_construction`, shared by t-strings and by
   `infer_initializer_call`, which spells an explicit `T[ps].__init__[ks](…)`
   over a type-spelling receiver as the construction `T[ps](…)`, its bracket the
   type's, and keeps `[ks]` in the checker-only `spelled_initializer_args` by
@@ -1234,13 +1236,11 @@ annotation site—must be returned as diagnostics, never encoded with `expect`,
   each expression of a statement's subtree the first time the check enters
   it, `enter_expression` a synthesized match test's or condition's
   (`checker/patterns.rs`), and `enter_construction` a spelled
-  construction's (`Checker::record_spelled_construction`), keeping its
-  syntax in `constructions` by node for the check's own reads
-  (`construction`, behind `Checker::spelled_construction`); a respelling
-  under the same identity (overload ranking spells a display at each
-  candidate's parameter) re-emits the construction's ops, journaled so a
-  probe's roll-back restores them, and `respelled` tells
-  `Checker::infer_initializer_list` to clear the stale record; each returns
+  construction's (`Checker::{make_construction, record_spelled_construction}`),
+  keeping its syntax in `constructions` by node for the check's own reads
+  (`construction`, behind `Checker::spelled_construction`, through
+  `construction_node`, the one its consumer makes or else its own check's); a
+  node never holds two spellings; each returns
   the root's node, which the fact naming it holds, each node given its op once its subtree is allocated
   (the `Operations` walk over `checker/emit/ops.rs`'s `Ops`, which maps
   syntax to `CheckedOp`/`CheckedStmtOp`, the fields the check decides
@@ -1281,7 +1281,7 @@ annotation site—must be returned as diagnostics, never encoded with `expect`,
   `infer`, a recording `infer_with_expected`, `infer_toward`, `infer_discarded`,
   `check_comprehension`, and `check_lambda`; `note_written` and `assert_final` stop a
   debug build on a later write of any fact outside `WRITTEN_LATE`, and count the rest
-  (`emit.late.…`); `reopen` is a respelled construction's. It also writes a value's
+  (`emit.late.…`); `reopen` is `close_evaluation`'s. It also writes a value's
   use (`use_value` and `use_mut`, behind `Checker::{use_at, use_mut}`, which record a
   conversion, a copy, or a borrow; `read_as`, behind `Checker::record_read_as`; and
   `load`), journaled with the records, which `Checker::value_use` reads, and erases it
@@ -1499,10 +1499,9 @@ annotation site—must be returned as diagnostics, never encoded with `expect`,
   each expression once per compile-time, lifting, and literal-probe
   position (`memoized_infer`), as upstream emits each argument once. A
   probe forgets the entries typed under it (`roll_back_argument_memo`),
-  since it undid their facts. A construction spelled for a sugar (a call
-  under a derived identity) is keyed by the callee it names too, since
-  each candidate spells it at its own parameter, and a respelling forgets
-  the span's entries (`forget_memoized`).
+  since it undid their facts. Each candidate's construction of a sugar has an
+  identity of its own (`Checker::derived_construction`), and so an entry of its
+  own.
 - `checker/member_object_memo.rs` owns `Checker::with_member_object`:
   while `constraints.rs`'s `build_ct` builds a member read, the first
   silent build of its object, per compile-time, lifting, literal-probe,

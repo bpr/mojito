@@ -1317,7 +1317,7 @@ impl Checker<'_> {
         match &value.kind {
             ExprKind::BraceLit(_) | ExprKind::InitializerList { .. } => {
                 let construction = self.display_construction(value, result)?.ok()?;
-                self.infer_initializer_list(value, construction.clone(), result, true)
+                self.infer_initializer_list(value, &construction, result, true)
                     .ok()?;
                 self.applied_call(&construction)
                     .filter(|value| self.is_folded_value_of(*value, result))

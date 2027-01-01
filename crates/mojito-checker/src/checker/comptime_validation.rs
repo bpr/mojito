@@ -1506,7 +1506,7 @@ impl Checker<'_> {
             let written = spelled.as_ref().unwrap_or(message);
             let ty = self.infer(written)?;
             if let Some(construction) = &spelled {
-                self.record_spelled_construction(message, construction.clone())?;
+                self.record_spelled_construction(message, construction)?;
             }
             let (ctx, given) = (&*self.ctx, ty);
             let stringish = given.is_string_literal(ctx)
@@ -4862,12 +4862,7 @@ impl Checker<'_> {
         // A display takes its annotation as its contextual type, as a `var`
         // initializer does.
         let expected = annotation
-            .filter(|_| {
-                matches!(
-                    value.kind,
-                    ExprKind::ListLit(_) | ExprKind::BraceLit(_) | ExprKind::InitializerList { .. }
-                )
-            })
+            .filter(|_| value.is_display())
             .map(|annotation| {
                 self.resolve_storage_annotation(annotation, super::StorageStrictness::AllowBare)
             })
@@ -5124,12 +5119,14 @@ impl Checker<'_> {
             return None;
         }
         let ty = self.infer(value).ok()?;
-        self.has_fact(&value.source_span(), |facts| {
-            facts.has_operation_record()
-                || facts.construction.is_some()
-                || facts.spelled_construction.is_some()
-        })
-        .then_some((element, ty))
+        let at = value.source_span();
+        let made = self.value_use(&at).construction.is_some()
+            || self.has_fact(&at, |facts| {
+                facts.has_operation_record()
+                    || facts.construction.is_some()
+                    || facts.spelled_construction.is_some()
+            });
+        made.then_some((element, ty))
     }
 
     /// Record the display the declared local `comptime` binding `name` of
@@ -5784,7 +5781,7 @@ impl Checker<'_> {
             call.span,
         );
         Some(self.infer(&invocation).and_then(|ty| {
-            self.record_spelled_construction(call, invocation)?;
+            self.record_spelled_construction(call, &invocation)?;
             Ok(ty)
         }))
     }
@@ -5829,7 +5826,7 @@ impl Checker<'_> {
             &mut spelled,
         );
         Some(self.infer(&spelled).and_then(|ty| {
-            self.record_spelled_construction(expression, spelled)?;
+            self.record_spelled_construction(expression, &spelled)?;
             Ok(ty)
         }))
     }

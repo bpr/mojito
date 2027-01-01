@@ -1397,7 +1397,7 @@ package's checked syntax.
 | W9.12 | R3607 (landed 2027-01-01) | A call's operands take facts from the call. Landed with an in-place dunder and an accessor pair's setter checked as calls of their own. What was found is below. | None of them is written late. | W9.11 |
 | W9.13 | R3608 (landed 2027-01-01) | A method call's receiver takes facts from the call. Landed with the copy made the call's use of its receiver. What was found is below. | None of them is written late. | W9.12 |
 | W9.14 | R3609 (landed 2027-01-01) | An operator, a subscript, or a condition is completed after its check. Landed with a store through a subscript and a condition's test made the consumer's use. What was found is below. | None of them is written late. | W9.13 |
-| W9.15 | R3610 | A construction or a display is completed by the type it is consumed at. | None of them is written late. | W9.13 |
+| W9.15 | R3610 (landed 2027-01-01) | A construction or a display is completed by the type it is consumed at. Landed with the construction made the consumer's use of the display, and each distinct one a node of its own. What was found is below. | None of them is written late. | W9.13 |
 | W9.16 | R3611 | A closure's captures are completed after its body. | No fact in the program is written late, and `WRITTEN_LATE` is gone. | W9.14, W9.15 |
 | W9.17 | R3612 | The emitter reads an expression's operands from the checked nodes. | Only one walk in `mojito-emit` reads a checked node. | W9.7h, W9.8, W9.16 |
 | W9.18 | R3613 | An expression typed only to be evaluated leaves records to erase. | `probe.rs` and the emitter's undo log are deleted. | W9.17, R3290 (packages hold ops) |
@@ -1431,9 +1431,9 @@ package's checked syntax.
   - `hello.mojo`, warm, takes 0.306 s, 4 ms of it in the front end. The
     emitter's copying of types costs almost nothing, so these stages are for
     structure, not speed.
-  - `NodeFacts` has 56 facts, since R3604 deleted two, R3605 and R3607 each moved
-    eight to `ValueUse`, R3608 one, and R3609 five. 3 of them are written late, all
-    R3610's. The list under R3604 (W9.9), below, has their counts.
+  - `NodeFacts` has 55 facts, since R3604 deleted two, R3605 and R3607 each moved
+    eight to `ValueUse`, R3608 one, and R3609 five, and R3610 deleted one. None of
+    them is written late.
   - Outside the tests, 49 files call `export_type`, `mojito-dialect` names `Ty`
     386 times, and `mojito-native` 277. The checker names `TyKind` 1,096
     times.
@@ -3925,11 +3925,11 @@ package's checked syntax.
       question, and ends nothing.
     - An operand with no check of its own ends with the expression that holds it: a
       callee's name, a static receiver, a type operand.
-    - A construction spelled again is a new construction (R3610 removes respelling).
+    - A construction spelled again is a new construction (until R3610, which made each its own node).
     - Only a write that is kept counts, and only one that changes a fact.
-  - A debug build stops on a late write of any fact the table below does not list, and
-    counts the rest (`emit.late.…`, under `--timings`). Each later entry deletes its row
-    of `WRITTEN_LATE`, and R3611 deletes the table.
+  - A debug build stops on a late write of any fact `WRITTEN_LATE` does not list, and
+    counts the rest (`emit.late.…`, under `--timings`). R3605 to R3610 each deleted
+    their row of it, and R3611 deletes the table.
   - The facts of literals, names, and constants were late at 2,391 places:
     - `lifted_application` (1,839) and `compile_time_load` (62) were no facts of the value.
       They say what its consumer makes of it, so they are its `ValueUse` now, held beside
@@ -3953,15 +3953,7 @@ package's checked syntax.
   - A debug build of the standard library takes 66.1 s with the check, and 65.5 s without.
   - The modules of 4,572 programs are unchanged, but for the numbers of some owners, and
     a build with debug assertions checks 7,669 with no stop.
-  - The facts still written late, less those R3605 to R3609 ended. A place is an expression that ends with the fact changed,
-    over the check of 7,669 programs, and then over the build of `std`:
-
-    | Fact | Entry | Places | Programs | In `std` | Written mostly by |
-    |---|---|---|---|---|---|
-    | `display_construction` | R3610 | 1,963 | 819 | 91 | `infer_initializer_list` |
-    | `spelled_construction` | R3610 | 283 | 104 | 35 | `record_spelled_construction` |
-    | `tuple_unpack_plan` | R3610 | 194 | 67 | 14 | `check_destructure` |
-
+  - R3605 to R3610 ended every fact it found written late.
   - Late writes that leave the fact as it was do not count. `parameter_attributes` is set
     and replaced (116 places).
   - Never late: `bound_instantiation`, `raise_conversion`,
@@ -3986,7 +3978,8 @@ package's checked syntax.
   - A constant folded from an operation (`c - 3` of `c - 3 and f.n`) keeps the conversion
     made of the operation. A constant recorded over another constant drops the one it had.
   - A use is erased wherever its value's record is erased whole: `Emitter::remove`,
-    `Checker::forget_respelled`, the end of an evaluation, and `discard_unheld`. The
+    the end of an evaluation, and `discard_unheld` (and a respelled construction's,
+    until R3610). The
     handoff asserts that no use is left on syntax no node holds.
   - A local `comptime q: SIMD[dt, w] = K`, where `K` is a literal constant, was bound as
     the literal and did not elaborate. It binds the converted vector now, as at the pin.
@@ -4098,6 +4091,36 @@ package's checked syntax.
     `and` and `or` is a call in it. The output of R3606's 495 generated programs is
     unchanged, and so is that of 324 that test a value, 27 kinds of value by 12 places a
     condition stands.
+- What R3610 (W9.15) found, on 2027-01-01:
+  - Upstream's `InitializerUValue` keeps a list, dictionary, set, or slice literal's
+    elements with no type. `emitAsCValue` emits a constructor call at the consumer's
+    type, or at a default type. Two consumers make two calls, and nothing is written back
+    to the literal.
+  - The three facts had three causes:
+    - The construction of a display, a slice literal, a tuple, or a converted receiver is
+      its consumer's use of it (`ValueUse::construction`). Another sugar's (a t-string, a
+      call through an alias, a scalar `range`) is spelled in its own check, and stays
+      `spelled_construction`.
+    - `display_construction` was no fact. The seal marks the call from the sugar's op.
+    - `tuple_unpack_plan` is the destructuring statement's, beside its declared leaves, as
+      `emitDestructuringPValue` belongs to the target.
+  - A tuple is no `UValue` upstream: `TupleNode::emitLCVIR` emits its elements and calls
+    `Tuple`'s constructor. It has the same use here since the generic solver types a nested
+    tuple before its element type is known.
+  - Each candidate spelled the sugar over one node, whose record, use, memo entries, and
+    ops the next one cleared. Each distinct spelling has identities and a node of its own
+    now (`Checker::derived_construction`), and all of that clearing is gone.
+    `Emitter::reopen` is left to the end of an evaluation (R3613).
+  - A display holds no type of its own, and answers with its construction's. Recording one
+    was a late write where a getter and a setter take different index types.
+  - An operator's right operand, the left of `in`, and a subscript's index were typed
+    before the dunder was selected, so `a + [1, 2.5]` at a `List[Float64]` was rejected.
+    Each is constructed at the dunder's parameter now.
+  - The check of 7,669 programs writes no fact late, and their verdicts and diagnostics are
+    unchanged. The modules of 4,572 are unchanged but for an identity in the local names of
+    one. Of 388 generated programs, each kind of display at each kind of consumer, 11 stop
+    being rejected by the check. The pin runs 9 of them. It rejects one at elaboration, as
+    Mojito now does, and the last is a wrong acceptance R2958 owns.
 - The slice sizes of W2 to W5 are estimates from line counts. The first entry
   of each stage corrects the stage's other entries against the tree it finds.
   In W6 to W10 the first entry of each part does.

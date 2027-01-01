@@ -281,7 +281,7 @@ impl Checker<'_> {
             },
             span.span,
         );
-        let construction = super::initializer_list::derived_construction(
+        let construction = self.derived_construction(
             &sugar,
             ExprKind::Call {
                 name: linked,
@@ -291,7 +291,7 @@ impl Checker<'_> {
             },
         );
         let ty = self.infer(&construction)?;
-        self.record_spelled_construction(&sugar, construction)?;
+        self.record_spelled_construction(&sugar, &construction)?;
         Ok(Some(ty))
     }
 }

@@ -498,7 +498,8 @@ impl Checker<'_> {
 
     /// Check the shared index operands of the getter-setter subscript
     /// `place` — its positional and keyword index expressions other than
-    /// slice literals — and snapshot their facts. Upstream evaluates the
+    /// slice literals and displays, which each accessor constructs at its own
+    /// parameter — and snapshot their facts. Upstream evaluates the
     /// index once and passes the one value to both accessors, so restoring
     /// this snapshot after each accessor's selection keeps what the
     /// operand's own check recorded (a construction, a decided operation)
@@ -510,7 +511,7 @@ impl Checker<'_> {
     ) -> Result<Vec<ValueAdjustmentSnapshot>, TypeError> {
         let operands = subscript_indices(place)
             .into_iter()
-            .filter(|index| !index.is_slice_literal())
+            .filter(|index| !index.is_slice_literal() && !index.is_display())
             .collect::<Vec<_>>();
         for operand in &operands {
             // A read of the same subscript checked earlier left the index
@@ -711,7 +712,6 @@ impl Checker<'_> {
             ExprKind::Index { object, index } => {
                 let object_ty = self.infer(object)?;
                 self.prepare_index_argument(object_ty, index)?;
-                self.infer(index)?;
                 (object.as_ref(), vec![index.as_ref().clone()], Vec::new())
             }
             ExprKind::MultiIndex {
@@ -1030,7 +1030,8 @@ impl Checker<'_> {
 
     /// The positional and keyword call arguments a multi-argument
     /// subscript's `arguments` pass to an accessor of a receiver of type
-    /// `object_type`, each typed. A positional index other than a
+    /// `object_type`, each typed but a display, which the accessor's parameter
+    /// types. A positional index other than a
     /// slice literal is prepared for index normalization; a keyword one
     /// binds a keyword-only accessor parameter through ordinary structural
     /// call binding, as does a keyword slice (`s[byte=a:b]`).
@@ -1047,11 +1048,15 @@ impl Checker<'_> {
                     if !value.is_slice_literal() {
                         self.prepare_index_argument(object_type, value)?;
                     }
-                    self.infer(value)?;
+                    if !value.is_display() {
+                        self.infer(value)?;
+                    }
                     positional.push(value.clone());
                 }
                 SubscriptArg::Keyword { name, value } => {
-                    self.infer(value)?;
+                    if !value.is_display() {
+                        self.infer(value)?;
+                    }
                     keyword.push(mojito_ast::ast::KwArg {
                         name: name.clone(),
                         value: value.clone(),
@@ -1412,12 +1417,16 @@ impl Checker<'_> {
     /// Prepare a subscript argument for checked lowering: primitive pointer
     /// and homogeneous private-pack indexing has a fixed Int contract and
     /// therefore records the checked normalization of an `Indexer`. A struct
-    /// receiver records none.
+    /// receiver records none, and neither does a display, which the accessor's
+    /// parameter types.
     pub(super) fn prepare_index_argument(
         &self,
         receiver: AstType,
         expression: &Expr,
     ) -> Result<(), TypeError> {
+        if expression.is_display() {
+            return Ok(());
+        }
         let actual = self.infer(expression)?;
         if self.converts_to_int(actual) {
             return Ok(());
@@ -2207,7 +2216,7 @@ impl Checker<'_> {
                     ))
                 })?;
             let construction = self.slice_literal_construction(literal, target)?;
-            self.infer_initializer_list(literal, construction, target, true)?;
+            self.infer_initializer_list(literal, &construction, target, true)?;
         }
         Ok(())
     }

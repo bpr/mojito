@@ -30,7 +30,7 @@ landing, filing, or moving an entry edits that entry alone. The **Model:**
 bullet is an estimate, not a sort key. An entry marked *(standing)* is
 guidance kept in view, never scheduled.
 
-Next free ID: **R3893**.
+Next free ID: **R3896**.
 
 ## Ordered Work
 
@@ -1544,41 +1544,23 @@ op cannot be built until the statement is done. Upstream's value is final, and
 its consumer converts it.
 
 - The rule is that a node whose check has ended takes no fact. A debug build stops
-  on a late write since R3604 (2027-01-01), but for the 3 facts of `WRITTEN_LATE`
-  (`checker/emit/checks.rs`).
-- Each entry owns a row of that table and deletes it. The pivot plan lists every
-  fact with its count and its writer, under what R3604 (W9.9) found. `check
-  --timings` of a debug build counts them for one program (`emit.late.…`).
+  on a late write since R3604 (2027-01-01), and no fact is exempt since R3610
+  (2027-01-01): `WRITTEN_LATE` (`checker/emit/checks.rs`) is empty.
 - What a consumer makes of a value is held beside its node, as a `ValueUse`
   (`mojito-checked/src/emitted.rs`), since R3604: its conversion, a copy, a borrow,
   and a temporary's slot since R3605 (2027-01-01), the interiors a write to the
   place ends since R3606 (2027-01-01), how a call takes it since R3607
-  (2027-01-01), a consumed receiver's copy since R3608 (2027-01-01), and a store
-  through its subscript and a condition's test of it since R3609 (2027-01-01). A use
-  is erased where its value's record is, and is final when its consumer's statement
-  ends.
-
-- [ ] **R3610 A construction or a display is completed by the type it is
-  consumed at**
-
-  Slice W9.15 of `docs/pliron-backend-pivot-plan.md`.
-  - A display keeps its elements until its consumer names a type, as
-    upstream's `UValue` does.
-  - Facts: `spelled_construction`, `display_construction`, and
-    `tuple_unpack_plan`.
-  - A construction is spelled again over the same node, which its check lets
-    open again (`Emitter::reopen`), and a slice literal takes its construction
-    from its consumer.
-  - Done when none of them is written late.
-  - Depends on R3608 (W9.13).
-  - Model: Opus, Planned.
+  (2027-01-01), a consumed receiver's copy since R3608 (2027-01-01), a store
+  through its subscript and a condition's test of it since R3609 (2027-01-01), and
+  the construction made of a display since R3610 (2027-01-01). A use is erased where
+  its value's record is, and is final when its consumer's statement ends.
 
 - [ ] **R3611 A closure's captures are completed after its body**
 
   Slice W9.16 of `docs/pliron-backend-pivot-plan.md`.
   - Sites: `closure_uses.rs`, whose `ClosureLift` lifts one body, and the
     emitter's `closure_analysis.rs`. No fact of a closure is written late.
-  - Delete `WRITTEN_LATE` (`checker/emit/checks.rs`), which is empty by then.
+  - Delete `WRITTEN_LATE` (`checker/emit/checks.rs`), which is empty.
   - Emit the statements of a nested `def` as each is checked, and build its
     storage after them, as upstream's `constructClosure` does. Until then they
     are emitted when the `def` ends.
@@ -1618,6 +1600,8 @@ today.
     upstream's `emitExpressionWithoutEvaluatingIt` does.
   - Sites: the 50 calls of an evaluation or a probe, most in `constraints.rs`,
     `statements.rs`, and `comptime_validation.rs`.
+  - `Emitter::reopen` lets a checked expression be checked again. Its one caller is
+    the end of an evaluation (`close_evaluation`), so it goes too.
   - Done when `probe.rs` and the emitter's undo log are deleted.
   - Depends on R3612 (W9.17), R3290 (packages hold ops).
   - Model: Opus, Planned.
@@ -4026,6 +4010,11 @@ Within the track, an entry Mojito runs to a wrong result, or accepts where the p
     SIMD list literal, found 2". Mojito's runtime `assert` is off by
     default and the initializer copies only `elems[0]`
     (`target/probes/ovl/a.mojo`, found writing the internals book).
+  - Probe (wrong result): over a struct `P` with `__add__(self, o: List[Int])`,
+    `p + [[1, 2], [3]]` builds each inner display as an `Int` and runs. The pin
+    rejects it with "expected 1 elements in the SIMD list literal, found 2". A call
+    `f([[1, 2], [3]])` at a `List[Int]` does the same. The operator was rejected
+    before R3610 (2027-01-01), for its default type.
   - The pin prints the binding as a keyword of the initializer
     (`Array[__literal_size__=Int(2)](…)`), so it is a callee parameter
     the call binds, not a type argument.
@@ -4353,6 +4342,26 @@ Within the track, an entry Mojito runs to a wrong result, or accepts where the p
     `strkey`, `destr` (`/home/bpr/claude/probes/r3458/x`) and `destr_same`
     (`z`).
   - Found while landing R1503 (2026-10-29).
+  - Depends on nothing.
+  - Model: Opus, Not Planned.
+
+- [ ] **R3893 An accessor pair whose index parameters differ refuses a display
+  index**
+
+  `g[[1, 2, 3]] += 1`, where `__getitem__` takes a `List[Int]` and `__setitem__` a
+  `Span[Int, _]`, stops with "invalid checked program: `main`: aug.held_index is not
+  emitted yet". The pin prints `11`.
+  - At the pin the operand keeps its elements, evaluated once, and each accessor's
+    call constructs its own argument from them (`InitializerUValue`).
+  - Cause: the emitter holds one index for both calls, built at the getter's
+    parameter, and adapts it to the setter's. The check already records a construction
+    for each accessor.
+  - Sites: the two refusals of `held_index` (`crates/mojito-emit/src/stores.rs`).
+  - Probe: the program above, with `self.n = v * 2 + len(k)` in the setter and
+    `self.n + len(k)` in the getter.
+  - Probe: `grow(g[[1, 2, 3]])` over the same pair, with `grow(mut x: Int)` adding
+    100, prints `209` at the pin.
+  - Found while landing R3610 (2027-01-01).
   - Depends on nothing.
   - Model: Opus, Not Planned.
 
@@ -5837,6 +5846,24 @@ Within the track, an entry Mojito runs to a wrong result, or accepts where the p
   - Depends on nothing.
   - Model: Opus, Planned.
 
+- [ ] **R3894 A display of mixed numbers is refused at a `Span` parameter**
+
+  `s1([1, 2.5])` over `def s1(o: Span[Float64, _]) -> Int` is refused with "ambiguous
+  merge: left value has type 'IntLiteral[1]'". The pin prints `2`.
+  - Cause: the check gives the display its default type and then converts that to the
+    `Span`. Upstream's `emitAsCValue` constructs the `Span` from the elements through
+    its own list literal initializer. `[1, 2]` at a `Span[Int, _]` runs only since its
+    default type holds the same element.
+  - Probe: `s2([1, 2.5], 3)` over that function and an overload taking `(o:
+    Span[Float64, _], y: Int)` prints the second argument at the pin. Mojito reports "no
+    overload matches the supplied arguments".
+  - Probe: the same argument of a method, a static method, and a constructor.
+  - Probe: `a + [1, 2.5]`, `a += [1, 2.5]`, `a == [1, 2.5]`, `[1, 2.5] in a`, and
+    `a[[1, 2.5]]`, each over a dunder taking a `Span[Float64, _]`.
+  - Found while landing R3610 (2027-01-01).
+  - Depends on nothing.
+  - Model: Opus, Not Planned.
+
 - [ ] **R102 A method's `*Ts` pack does not take a `Span` argument**
 
   Problem: `S().show(Span(xs), 1)` over `def show[*Ts: Copyable](self,
@@ -6347,6 +6374,10 @@ Within the track, an entry Mojito runs to a wrong result, or accepts where the p
     takes.
   - Probe: the member above over a struct `D` conforming to the trait,
     read with `comptime if case .Some(v) = D.f["SCRATCH"]: print(v)`.
+  - Probe: `var x: List[Int] = [1, 2, 3] if c else [4, 5]` runs at the pin, which
+    builds each arm as a `List[Int]`. Mojito gives each display its default type
+    first, and stops with "value of type 'Array[Int, 3]' is not compatible with
+    value of type 'Array[Int, 2]'" (found while landing R3610, 2027-01-01).
   - Found while landing R2408 (2026-11-21).
   - Depends on R2454.
   - Model: Opus, Not Planned.
@@ -6413,6 +6444,23 @@ Within the track, an entry Mojito runs to a wrong result, or accepts where the p
 Track: `comptime`.
 
 Within the track, an entry Mojito runs to a wrong result, or accepts where the pin rejects, comes first; then one it rejects where the pin runs it; then a verdict that is right with the wrong words.
+
+- [ ] **R3895 A dictionary display bound by an annotated `comptime` ignores the
+  annotation's value type**
+
+  `comptime c: Dict[Int, Float64] = {1: 2, 3: 4.5}` in a body stops with "the SIMD type
+  must be floating point". The pin runs it, and `len(materialize[c]())` is `2`.
+  - The same display passed to a `Dict[Int, Float64]` parameter of a compile-time call
+    runs, and so does a `var` of that type.
+  - A list display is constructed at its annotation (`comptime c: List[Float64] = [1,
+    2.5]` runs). `evaluated_display_binding` (`checker/comptime_validation.rs`) leaves a
+    `Dict` annotation out of that path, and types the entries without it.
+  - Probe (wrong result): `comptime c: Dict[Int, Float64] = {1: 2, 3: 4}`, then
+    `print(materialize[c]()[1])`, prints `2` in Mojito and `2.0` at the pin.
+  - Probe: the line above.
+  - Found while landing R3610 (2027-01-01).
+  - Depends on nothing.
+  - Model: Opus, Not Planned.
 
 - [ ] **R3653 A conditional type does not refine under a short-circuit
   condition**

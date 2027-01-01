@@ -563,7 +563,11 @@ impl Checker<'_> {
                 self.record_literal_materializations(expr, literal_ty, found)?;
             }
             self.record_folded_builtin_call(expr);
-            self.record_type(&expr.source_span(), found);
+            // A display has no type of its own: it answers with its
+            // construction's ([`Self::type_at`]).
+            if !expr.is_display() {
+                self.record_type(&expr.source_span(), found);
+            }
             self.materialize_parameter_read(expr, found);
             let place_ty = match &expr.kind {
                 ExprKind::Identifier(_) | ExprKind::Member { .. } => self.place_storage_ty(expr),
@@ -762,7 +766,7 @@ impl Checker<'_> {
             } if param_args.is_empty()
                 && let Some((name, param_args)) = self.bracket_callable(callee) =>
             {
-                let spelled = super::initializer_list::derived_construction(
+                let spelled = self.derived_construction(
                     expr,
                     ExprKind::Call {
                         name,
@@ -771,7 +775,7 @@ impl Checker<'_> {
                         kwargs: kwargs.clone(),
                     },
                 );
-                self.infer_spelled(expr, spelled)
+                self.infer_spelled(expr, &spelled)
             }
             ExprKind::Invoke {
                 callee,
@@ -949,7 +953,7 @@ impl Checker<'_> {
                                 self.spelled_type(instance)
                             ))
                         })?;
-                    return self.infer_initializer_list(expr, construction?, instance, true);
+                    return self.infer_initializer_list(expr, &construction?, instance, true);
                 }
                 let keys = entries
                     .iter()
@@ -969,7 +973,7 @@ impl Checker<'_> {
                         self.spelled_type(instance)
                     ))
                 })?;
-                self.infer_initializer_list(expr, construction?, instance, true)
+                self.infer_initializer_list(expr, &construction?, instance, true)
             }
             ExprKind::Comprehension { .. } => self
                 .type_at(&expr.source_span())
@@ -1106,7 +1110,7 @@ impl Checker<'_> {
                     Err(_)
                         if let Some(spelled) = self.getattr_param_spelling(expr, object, field) =>
                     {
-                        return self.infer_spelled(expr, spelled);
+                        return self.infer_spelled(expr, &spelled);
                     }
                     member => member?,
                 };
@@ -1290,13 +1294,13 @@ impl Checker<'_> {
                         instance.display(self.printer())
                     ))
                 })?;
-                self.infer_initializer_list(expr, construction?, instance, true)
+                self.infer_initializer_list(expr, &construction?, instance, true)
             }
             // A tuple display is the call of `Tuple`'s collector, `Tuple(a,
             // b)`, deducing `Ts` from its elements through ordinary overload
             // resolution, as upstream's parser emits it.
             ExprKind::TupleLit(elems) => {
-                let construction = super::initializer_list::derived_construction(
+                let construction = self.derived_construction(
                     expr,
                     ExprKind::Call {
                         name: LangItem::Tuple.linked().to_string(),
@@ -1305,12 +1309,8 @@ impl Checker<'_> {
                         kwargs: Vec::new(),
                     },
                 );
-                self.spelled_instances
-                    .borrow_mut()
-                    .remove(&construction.source_span());
-                self.forget_respelled(&construction);
                 let ty = self.infer(&construction)?;
-                self.record_spelled_construction(expr, construction)?;
+                self.make_construction(expr, &construction)?;
                 Ok(ty)
             }
             // A walrus types as the destination or the store
@@ -1696,7 +1696,7 @@ impl Checker<'_> {
             let rewritten = with_contextual_root(expression, &root);
             let ty = self.infer_with_expected(&rewritten, expected, record)?;
             if record {
-                self.record_spelled_construction(expression, rewritten)?;
+                self.record_spelled_construction(expression, &rewritten)?;
             }
             return Ok(ty);
         }
@@ -1740,7 +1740,7 @@ impl Checker<'_> {
         if matches!(expression.kind, ExprKind::InitializerList { .. })
             && let Some(construction) = self.display_construction(expression, expected)
         {
-            return self.infer_initializer_list(expression, construction?, expected, record);
+            return self.infer_initializer_list(expression, &construction?, expected, record);
         }
         // A tuple display a storage site emits under a tuple type
         // ([`Self::infer_in_context`]) checks each element contextually, so
@@ -1790,7 +1790,7 @@ impl Checker<'_> {
                         expected = expected.display(self.printer())
                     ))
                 })?;
-            return self.infer_initializer_list(expression, construction, expected, record);
+            return self.infer_initializer_list(expression, &construction, expected, record);
         }
 
         // A list display at any other type whose struct declares a list
@@ -1802,7 +1802,7 @@ impl Checker<'_> {
         // construction of that type through ordinary overload resolution,
         // which solves any hole in the contextual type.
         if let Some(construction) = self.display_construction(expression, expected) {
-            return self.infer_initializer_list(expression, construction?, expected, record);
+            return self.infer_initializer_list(expression, &construction?, expected, record);
         }
         self.infer(expression)
     }

@@ -423,6 +423,10 @@ impl Checker<'_> {
         }
     }
 
+    /// What each operand at `sources`'s own check recorded, for
+    /// [`Self::restore_value_adjustments`]. What a call constructs of an operand
+    /// is that call's, and is no part of it: each accessor of a pair constructs a
+    /// display at its own parameter.
     pub(in crate::checker) fn snapshot_value_adjustments(
         &self,
         sources: &[SourceSpan],

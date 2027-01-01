@@ -6,18 +6,20 @@
 //!   ([`Checker::checking`]). A question about its type is no check of it.
 //! - An operand that has no check of its own (a callee's name, a static
 //!   receiver, a type operand) ends with the expression it is an operand of.
-//! - A construction spelled again is a new construction, whose check opens
-//!   again ([`Emitter::reopen`]).
+//! - A sugar its consumer constructs at another type is another construction,
+//!   at a node of its own ([`Checker::derived_construction`]).
 //! - Only a write that is kept counts, and only one that changes a fact.
 //!
-//! The facts of [`WRITTEN_LATE`] are still written by the expression's
-//! consumer, and are counted instead (`emit.late.…`, under `--timings`).
+//! A fact of [`WRITTEN_LATE`] may still be written by the expression's
+//! consumer, and is counted instead (`emit.late.…`, under `--timings`). It
+//! names none.
 //!
 //! What a consumer makes of a value, its conversion, its copy, or a borrow of
 //! it, is no fact of it ([`ValueUse`]). Its consumer's statement records it, and
 //! it is final when that statement ends.
 //!
 //! [`Checker::checking`]: crate::checker::Checker::checking
+//! [`Checker::derived_construction`]: crate::checker::Checker::derived_construction
 
 use super::Emitter;
 use mojito_checked::ast_type::TableParam;
@@ -87,7 +89,8 @@ impl Emitter {
         }
     }
 
-    /// Hold the construction at `at` as one not checked yet: it is spelled again.
+    /// Hold the expression at `at` as one not checked yet: an evaluation's
+    /// record of it is erased.
     pub(in crate::checker) fn reopen(&mut self, at: &SourceSpan) {
         self.checks.ended.remove(at);
         self.checks.late.remove(at);
@@ -218,13 +221,5 @@ fn is_written_late(fact: &str) -> bool {
     WRITTEN_LATE.iter().any(|facts| facts.contains(&fact))
 }
 
-/// The facts an expression's consumer still writes to it, a row per entry of
-/// the roadmap's `waist-w9b` track that ends them.
-const WRITTEN_LATE: [&[&str]; 1] = [
-    // R3610: a construction or a display is completed by its consumer.
-    &[
-        "display_construction",
-        "spelled_construction",
-        "tuple_unpack_plan",
-    ],
-];
+/// The facts an expression's consumer still writes to it: none.
+const WRITTEN_LATE: [&[&str]; 0] = [];

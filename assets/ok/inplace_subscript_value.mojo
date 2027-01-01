@@ -63,6 +63,25 @@ struct Logs:
     def __setitem__(mut self, i: Int, log: Log):
         self.log = log.copy()
 
+# Each accessor builds a display index at its own parameter.
+struct Keyed:
+    var n: Int
+
+    def __init__(out self):
+        self.n = 0
+
+    def __getitem__(self, k: List[Int]) -> Int:
+        return self.n + len(k)
+
+    def __setitem__(mut self, k: List[Int], v: Int):
+        self.n = v * 2 + len(k)
+
+    def __getitem__(self, k: List[Float64], i: Int) -> Int:
+        return self.n + len(k) * i
+
+    def __setitem__(mut self, k: List[Float64], i: Int, v: Int):
+        self.n = v + len(k) * i
+
 def main():
     var r = Row(Counter(1), Counter(2))
     r[0] += 40
@@ -75,3 +94,14 @@ def main():
     var logs = Logs()
     logs[0] += Log(7)
     print(logs.log.last, len(logs.log.seen))
+    var keyed = Keyed()
+    keyed[[1, 2, 3]] = 5
+    print(keyed.n)
+    keyed[[1, 2, 3]] += 1
+    print(keyed.n)
+    grow(keyed[[1, 2, 3]])
+    print(keyed.n, keyed[[]])
+    keyed[[1, 2.5], 3] = 4
+    keyed[[1, 2.5], 3] += 1
+    grow(keyed[[1, 2.5], 3])
+    print(keyed.n, keyed[[1, 2.5], 3])

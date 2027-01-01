@@ -103,6 +103,12 @@ occurrence_record! {
         /// identifies them by structure. The seal makes it the outermost
         /// [`CheckedOp::ParamConstant`] over the occurrence.
         constant: TableParam,
+        /// The construction the consumer makes of a display, an initializer list,
+        /// a slice literal, a tuple, or a receiver it converts, at the type it takes
+        /// the value at, as upstream's `InitializerUValue::emitAsCValue` emits the
+        /// constructor call over the operands it kept. The seal hands its node over
+        /// in the value's place.
+        construction: CheckedNodeId,
         /// What the compile-time application of a direct call, a construction, or
         /// a static call applies, as upstream's `emitCallInParamContext` wraps the
         /// call its `CallEmitter` bound in `#pop.apply`. The check alone reads it:

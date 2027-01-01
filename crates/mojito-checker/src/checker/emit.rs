@@ -89,9 +89,6 @@ pub struct Emitter {
     probes: u32,
     /// The syntax of each spelled construction, by its root's node.
     constructions: BTreeMap<CheckedNodeId, Expr>,
-    /// Each probed respelling's construction node and the spelling it
-    /// displaced, oldest first.
-    respellings: Vec<(CheckedNodeId, Expr)>,
     /// The evaluations open.
     evaluations: u32,
     /// Each occurrence an open evaluation created a pending record or a use at,
@@ -109,15 +106,13 @@ impl Emitter {
         }
     }
 
-    /// The type of the value at `at`: a spelled sugar's is its construction's,
-    /// which its consumer may spell after the sugar was typed.
+    /// The type of the value at `at`: a sugar's is its construction's.
     pub(super) fn type_at(&self, at: &SourceSpan) -> Option<AstType> {
-        let facts = self.get(at)?;
-        match facts.spelled_construction {
-            Some(CheckedNodeId(construction)) if !facts.has_operation_record() => {
+        match self.construction_node(at) {
+            Some(CheckedNodeId(construction)) => {
                 self.type_at(&self.nodes.expressions[construction as usize].at)
             }
-            _ => facts.ty,
+            None => self.get(at)?.ty,
         }
     }
 
@@ -241,49 +236,24 @@ impl Emitter {
     }
 
     /// Emit the construction the check spelled for a sugar, keeping its
-    /// syntax beside its node: the node the sugar's record names. Overload
-    /// ranking spells a sugar at each candidate's parameter under one
-    /// identity (`Int(…)` under `*ts: Int`, `List[Int](…)` under `elements:
-    /// List[Int]`) before the selected candidate binds it, so a respelling
-    /// re-emits the construction's ops and the latest spelling is kept; a
-    /// probe's roll-back restores the spelling it displaced.
-    pub(super) fn enter_construction(&mut self, construction: Expr) -> Option<CheckedNodeId> {
-        let id = self.enter_expression(&construction)?;
-        if self
-            .constructions
-            .get(&id)
-            .is_some_and(|spelled| *spelled != construction)
-        {
-            self.emit_spelling(&construction);
-            if let Some(displaced) = self.constructions.insert(id, construction)
-                && self.probes > 0
-            {
-                self.respellings.push((id, displaced));
-            }
-        } else {
-            self.constructions.entry(id).or_insert(construction);
-        }
+    /// syntax beside its node: the node the sugar's record or its consumer's
+    /// use names. Each distinct spelling has a node of its own
+    /// ([`Checker::derived_construction`](super::Checker::derived_construction)),
+    /// so a node never holds two.
+    pub(super) fn enter_construction(&mut self, construction: &Expr) -> Option<CheckedNodeId> {
+        let id = self.enter_expression(construction)?;
+        let held = (self.constructions.entry(id)).or_insert_with(|| construction.clone());
+        debug_assert!(
+            *held == *construction,
+            "a construction's node holds another spelling: {held:?}, {construction:?}"
+        );
         Some(id)
-    }
-
-    /// Whether the node at `construction`'s occurrence holds another
-    /// spelling than `construction`: overload ranking spelled the sugar at
-    /// another candidate's parameter there.
-    pub(super) fn respelled(&self, construction: &Expr) -> bool {
-        matches!(
-            self.nodes.index.get(&construction.source_span()),
-            Some(EmittedSlot::Expression(id))
-                if self.constructions.get(id).is_some_and(|spelled| spelled != construction)
-        )
     }
 
     /// The syntax of the construction the check spelled for the sugar at
     /// `sugar`, when it spelled one.
     pub(super) fn construction(&self, sugar: &SourceSpan) -> Option<&Expr> {
-        let facts = self.get(sugar)?;
-        (!facts.has_operation_record())
-            .then_some(facts.spelled_construction?)
-            .and_then(|construction| self.constructions.get(&construction))
+        self.constructions.get(&self.construction_node(sugar)?)
     }
 
     /// The record at `at`, created if absent: the write path.
@@ -386,7 +356,6 @@ impl Emitter {
             statements: self.nodes.statements.len(),
             expressions: self.nodes.expressions.len(),
             undo: self.undo.len(),
-            respellings: self.respellings.len(),
             checks: self.checks.open_probe(),
             uses: self.nodes.uses.open_probe(),
             pending: self.pending.open_probe(),
@@ -416,19 +385,6 @@ impl Emitter {
         }
         self.constructions
             .split_off(&CheckedNodeId(slot_position(mark.expressions)));
-        // A construction allocated before the probe and respelled inside it
-        // takes back its spelling and that spelling's ops.
-        for (id, displaced) in self
-            .respellings
-            .split_off(mark.respellings)
-            .into_iter()
-            .rev()
-        {
-            if (id.0 as usize) < mark.expressions {
-                self.emit_spelling(&displaced);
-                self.constructions.insert(id, displaced);
-            }
-        }
         self.checks.roll_back(mark.checks);
         self.nodes.uses.roll_back(mark.uses);
         self.pending.roll_back(mark.pending);
@@ -449,7 +405,6 @@ impl Emitter {
                     self.late.push((slot, previous));
                 }
             }
-            self.respellings.clear();
         }
     }
 
@@ -550,18 +505,13 @@ impl Emitter {
         }
     }
 
-    /// Allocate what `construction` names that no node holds, and set the
-    /// ops of every node it names from its syntax, over the ops an earlier
-    /// spelling under the same identities set.
-    fn emit_spelling(&mut self, construction: &Expr) {
-        visit::walk_expr(&mut Allocation(self), construction);
-        visit::walk_expr(
-            &mut Operations {
-                emitter: self,
-                start: Allocated::default(),
-            },
-            construction,
-        );
+    /// The node of the construction the value at `at` stands for: the one its
+    /// consumer makes of it, or else the one its own check spelled.
+    fn construction_node(&self, at: &SourceSpan) -> Option<CheckedNodeId> {
+        self.nodes.value_use(at).construction.or_else(|| {
+            let facts = self.get(at)?;
+            (!facts.has_operation_record()).then_some(facts.spelled_construction?)
+        })
     }
 
     /// Allocate a node for `at` unless one holds it, moving its pending
@@ -630,7 +580,6 @@ pub(super) struct EmitProbe {
     statements: usize,
     expressions: usize,
     undo: usize,
-    respellings: usize,
     checks: ChecksProbe,
     uses: ProbeMark,
     pending: ProbeMark,
@@ -1072,14 +1021,12 @@ mod tests {
     }
 
     #[test]
-    fn an_ended_expression_takes_what_it_holds_and_what_its_consumer_writes() {
+    fn an_ended_expression_takes_what_it_holds_and_what_a_probe_drops() {
         let entered = statement();
         let at = value(&entered).source_span();
         let mut emitter = checked(&entered);
         emitter.remove(&at);
-        let record = emitter.record(at.clone());
-        record.comptime_conditional = true;
-        record.display_construction = true;
+        emitter.record(at.clone()).comptime_conditional = true;
         let probe = emitter.open_probe();
         emitter.record(at).failing_assertion = true;
         emitter.roll_back(probe);
@@ -1118,7 +1065,7 @@ mod tests {
     }
 
     #[test]
-    fn a_construction_spelled_again_is_checked_again() {
+    fn a_reopened_expression_takes_a_fact() {
         let entered = statement();
         let at = value(&entered).source_span();
         let mut emitter = checked(&entered);
@@ -1239,7 +1186,7 @@ mod tests {
         emitter.enter_statement(&entered);
         let probe = emitter.open_probe();
         let slot = emitter
-            .enter_construction(construction.clone())
+            .enter_construction(&construction)
             .expect("a construction is an expression");
         spell(&mut emitter, &sugar, slot);
         assert_eq!(

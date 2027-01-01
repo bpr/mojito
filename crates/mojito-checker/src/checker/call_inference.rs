@@ -689,7 +689,7 @@ impl Checker<'_> {
             },
             call.span,
         );
-        Some(self.infer_spelled(call, spelled))
+        Some(self.infer_spelled(call, &spelled))
     }
 
     /// Type the call `base[i, …](args)` of a subscripted struct value as
@@ -805,7 +805,7 @@ impl Checker<'_> {
             call.span,
         );
         Some(self.infer(&spelled).and_then(|ty| {
-            self.record_spelled_construction(call, spelled)?;
+            self.record_spelled_construction(call, &spelled)?;
             Ok(ty)
         }))
     }
@@ -880,7 +880,7 @@ impl Checker<'_> {
                 None
             }
             result => Some(result.and_then(|ty| {
-                self.record_spelled_construction(call, spelled)?;
+                self.record_spelled_construction(call, &spelled)?;
                 Ok(ty)
             })),
         }
@@ -1412,7 +1412,7 @@ impl Checker<'_> {
             call.span,
         );
         let ty = self.infer(&spelled)?;
-        self.record_spelled_construction(call, spelled)?;
+        self.record_spelled_construction(call, &spelled)?;
         Ok(ty)
     }
 

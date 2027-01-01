@@ -10,21 +10,18 @@
 //! too ([`Checker::infer`]), so the operand each of their consumers asks
 //! for is typed once.
 //!
-//! The construction the checker spells for a display or initializer list
-//! takes an identity derived from the sugar's whatever type it constructs,
-//! and each candidate spells it at its own parameter, as upstream converts
-//! a literal at each candidate's parameter type: its entry is keyed by the
-//! callee it names as well, so one candidate's construction (`Int(5, 6,
+//! Each candidate constructs a display or initializer list at its own
+//! parameter, as upstream converts a literal at each candidate's parameter
+//! type. Each distinct construction has an identity of its own
+//! ([`Checker::derived_construction`]), so one candidate's (`Int(5, 6,
 //! __list_literal__=None)` under `*ts: Int`) is never another's (`Count(…)`
-//! under `elements: Count`), and a respelling forgets the entries the
-//! previous spelling left ([`Checker::forget_memoized`]).
+//! under `elements: Count`).
 
 use super::Checker;
-use mojito_ast::ast::{Expr, ExprKind};
+use mojito_ast::ast::Expr;
 use mojito_checked::ast_type::AstType;
 use mojito_common::error::TypeError;
 use mojito_common::token::SourceSpan;
-use pliron::r#type::TypeHandle;
 use std::collections::HashMap;
 
 /// The context-free types of the expressions typed while an overload set
@@ -35,9 +32,8 @@ pub(super) struct ArgumentMemo {
     depth: usize,
     entries: HashMap<MemoKey, Result<AstType, TypeError>>,
     /// The keys in the order they were typed, so a probe forgets the
-    /// entries typed under it along with the facts it undoes. A key
-    /// forgotten before then leaves its place, which a probe's mark counts.
-    log: Vec<Option<MemoKey>>,
+    /// entries typed under it along with the facts it undoes.
+    log: Vec<MemoKey>,
 }
 
 impl Checker<'_> {
@@ -72,21 +68,9 @@ impl Checker<'_> {
         let typed = infer();
         let mut memo = self.argument_memo.borrow_mut();
         if memo.depth > 0 && memo.entries.insert(key.clone(), typed.clone()).is_none() {
-            memo.log.push(Some(key));
+            memo.log.push(key);
         }
         typed
-    }
-
-    /// Forget every entry typed at `span`, whose record a respelling of the
-    /// construction there clears.
-    pub(super) fn forget_memoized(&self, span: &SourceSpan) {
-        let mut memo = self.argument_memo.borrow_mut();
-        memo.entries.retain(|key, _| key.span != *span);
-        for logged in &mut memo.log {
-            if logged.as_ref().is_some_and(|key| key.span == *span) {
-                *logged = None;
-            }
-        }
     }
 
     /// The memo's position when a probe opens.
@@ -98,27 +82,15 @@ impl Checker<'_> {
     pub(super) fn roll_back_argument_memo(&self, mark: usize) {
         let mut memo = self.argument_memo.borrow_mut();
         if mark < memo.log.len() {
-            for key in memo.log.split_off(mark).into_iter().flatten() {
+            for key in memo.log.split_off(mark) {
                 memo.entries.remove(&key);
             }
         }
     }
 
     fn memo_key(&self, expr: &Expr) -> MemoKey {
-        let span = expr.source_span();
-        let spelled = match &expr.kind {
-            ExprKind::Call { name, .. } if expr.syntax_id.derivation().is_some() => Some((
-                name.clone(),
-                self.spelled_instances
-                    .borrow()
-                    .get(&span)
-                    .map(|instance| instance.0),
-            )),
-            _ => None,
-        };
         MemoKey {
-            span,
-            spelled,
+            span: expr.source_span(),
             comptime_positions: self.comptime_positions.get(),
             lifting_positions: self.lifting_positions.get(),
             probing_literal: self.probing_literal.get(),
@@ -131,9 +103,6 @@ impl Checker<'_> {
 #[derive(Clone, PartialEq, Eq, Hash)]
 struct MemoKey {
     span: SourceSpan,
-    /// The callee a construction spelled for a sugar names, and the
-    /// instance it is bound to.
-    spelled: Option<(String, Option<TypeHandle>)>,
     comptime_positions: usize,
     lifting_positions: usize,
     probing_literal: bool,

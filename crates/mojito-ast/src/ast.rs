@@ -2462,6 +2462,16 @@ impl Expr {
         )
     }
 
+    /// Whether this is a list, dictionary, or set display or an initializer
+    /// list, which has no type until its consumer names one, as upstream's
+    /// `InitializerUValue`.
+    pub const fn is_display(&self) -> bool {
+        matches!(
+            self.kind,
+            ExprKind::ListLit(_) | ExprKind::BraceLit(_) | ExprKind::InitializerList { .. }
+        )
+    }
+
     /// Whether this is a slice literal ([`ExprKind::SliceLiteral`]).
     pub const fn is_slice_literal(&self) -> bool {
         matches!(self.kind, ExprKind::SliceLiteral { .. })

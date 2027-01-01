@@ -1180,10 +1180,8 @@ impl Checker<'_> {
                 self.infer_with_expected(expression, pattern, false)
             };
         }
-        let contextual = matches!(
-            expression.kind,
-            ExprKind::ListLit(_) | ExprKind::BraceLit(_) | ExprKind::InitializerList { .. }
-        ) || super::inference::contextual_root_span(expression).is_some();
+        let contextual =
+            expression.is_display() || super::inference::contextual_root_span(expression).is_some();
         if contextual && !names_own(pattern) {
             return self
                 .infer_with_expected(expression, pattern, false)

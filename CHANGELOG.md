@@ -14,6 +14,14 @@ to evolve under the `0.x` compatibility rules.
   (R3287). No behavior changes yet. The three slices R751 asked for are R3593
   to R3595.
 
+- What a display is constructed as is its consumer's (R3610), as upstream's
+  `InitializerUValue` is emitted at the type each consumer names. No fact is written after
+  its expression's check, from 3.
+  - An operator, `in`, and a subscript construct a display at their dunder's parameter.
+    `a + [1, 2.5]`, `a == []`, `[1, 2.5] in a`, and `g[[1, 2.5]] += 1` over a
+    `List[Float64]` parameter now run, where the display was given its default type first
+    and refused.
+
 - A store through a subscript and a condition's test of a value are recorded as the
   consumer's use of the value, and a loop's iteration protocol and an augmented
   assignment's in-place dunder on the statement (R3609), as upstream's `emitStore`,

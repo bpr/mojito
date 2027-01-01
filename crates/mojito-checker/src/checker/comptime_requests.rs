@@ -108,10 +108,7 @@ pub fn applies_callable(expression: &Expr, oracle: &impl CalleeOracle) -> bool {
 /// `Array[Int, Int(2)]`), never folds one as an attribute.
 pub fn lifts_comptime_value(expression: &Expr, oracle: &impl CalleeOracle) -> bool {
     applies_callable(expression, oracle)
-        || matches!(
-            expression.kind,
-            ExprKind::ListLit(_) | ExprKind::BraceLit(_) | ExprKind::InitializerList { .. }
-        )
+        || expression.is_display()
         || (matches!(expression.kind, ExprKind::Call { .. })
             && is_keyed_display(expression, oracle))
 }

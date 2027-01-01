@@ -144,6 +144,12 @@ impl Checker<'_> {
         if matches!(op, And | Or) {
             return self.infer_short_circuit(span, op, left, right);
         }
+        if matches!(op, In | NotIn)
+            && let Some(at) = &span
+            && let Some(ty) = self.infer_display_membership(at, left, right)?
+        {
+            return Ok(ty);
+        }
         // An element of an unbound pack takes its operators from its bounds.
         let lt = self.chain_operand_ty(left)?;
         // A leading-dot right operand has no type of its own, so only the
@@ -159,6 +165,17 @@ impl Checker<'_> {
                     op: op.symbol().to_string(),
                     operands: format!("{} and a leading-dot operand", lt.display(self.printer())),
                 });
+        }
+        // Nor has a display, which takes its default type only where no
+        // dunder of the left operand's takes it.
+        if let Some(at) = &span
+            && right.is_display()
+            && self.is_checked_struct(lt)
+            && !matches!(op, In | NotIn)
+            && let Ok(Some(ty)) =
+                self.attempt(|| self.infer_operator_call(at, op, left, right, lt, None))
+        {
+            return Ok(ty);
         }
         let rt = self.chain_operand_ty(right)?;
         let rt = self.simd_length_operand(right, lt, rt)?;
@@ -941,6 +958,36 @@ impl Checker<'_> {
                 rt.display(self.printer())
             ),
         })
+    }
+
+    /// Type a membership test of the display `left` by the struct `right`'s
+    /// `__contains__`, whose parameter types the display. `None` where `left` is
+    /// no display, or no candidate takes it: it is then tested at its default
+    /// type ([`Self::infer_membership`]).
+    fn infer_display_membership(
+        &self,
+        span: &SourceSpan,
+        left: &Expr,
+        right: &Expr,
+    ) -> Result<Option<AstType>, TypeError> {
+        if !left.is_display()
+            || right.is_display()
+            || !self.is_checked_struct(self.chain_operand_ty(right)?)
+        {
+            return Ok(None);
+        }
+        let tested = self.attempt(|| {
+            self.infer_method_call(
+                span,
+                right,
+                "__contains__",
+                MethodCallArguments::ordinary(std::slice::from_ref(left), &[]),
+            )
+        });
+        tested
+            .ok()
+            .map(|ret| self.require_dunder_ret(ret, AstType::bool(self.ctx), "__contains__"))
+            .transpose()
     }
 
     /// Record the value of `expr`, the operator `left op right` over a

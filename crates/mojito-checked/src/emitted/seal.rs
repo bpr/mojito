@@ -32,11 +32,10 @@ use crate::checked::{
     CheckedExcept, CheckedMatchCase, CheckedMethod, CheckedNodeId, CheckedOp, CheckedParamArg,
     CheckedParameter, CheckedPathRead, CheckedStmt, CheckedStmtId, CheckedStmtOp, CheckedStruct,
     CheckedStructComptime, CheckedTables, CheckedTarget, CheckedTargetKind, CheckedTrait,
-    CheckedTraitComptime, CheckedTraitDefault, CheckedTraitMethod, CheckedTupleUnpackElement,
-    DecidedOp, DeclaredLeaf, ImplicitOp, IterationProtocol, MatchPlan, NodeFacts, NodeMap,
-    Outermost, Signatures, TransferVerdict, expression_node, implicit_node, implicit_ops,
-    lifted_node, map_params, parameter_layout, spelled_construction, statement_node,
-    subscript_attribute,
+    CheckedTraitComptime, CheckedTraitDefault, CheckedTraitMethod, DecidedOp, DeclaredLeaf,
+    ImplicitOp, IterationProtocol, MatchPlan, NodeFacts, NodeMap, Outermost, Signatures,
+    TransferVerdict, expression_node, implicit_node, implicit_ops, lifted_node, map_params,
+    parameter_layout, spelled_construction, statement_node, subscript_attribute,
 };
 use crate::steps::StmtPart;
 use crate::unit::LoweringUnit;
@@ -418,13 +417,17 @@ impl NodeMap for Seal<'_> {
         };
         self.closed.push(EmittedSlot::Expression(slot));
         let facts = held(node.facts.as_deref());
-        if let Some(construction) = spelled_construction(facts) {
+        let made = emitted.value_use(&node.at).construction;
+        if let Some(construction) = made.or_else(|| spelled_construction(facts)) {
             // Only a substituted sugar hands its construction off: an
             // emitted slot never reaches the sealed tables as a record.
             if !substituted(op) {
                 return self.missing_expression(Some(&node.at));
             }
             let id = self.expression(construction);
+            if is_display(op) {
+                self.mark_display(id);
+            }
             return self.wrap(id, &node.at, facts);
         }
         let bracket_base = self.bracket_base(op);
@@ -672,6 +675,19 @@ impl<'a> Seal<'a> {
             same_type(self.ctx, types[0], types[1]) && !names_module_constant(self.ctx, value)
         });
         (!same).then_some(value)
+    }
+
+    /// Mark the call under node `id`'s implicit operations as a display's
+    /// construction
+    /// ([`CheckedCallee::display`](crate::checked::CheckedCallee::display)).
+    fn mark_display(&mut self, mut id: CheckedNodeId) {
+        while let CheckedOp::Implicit { operand, .. } = &self.tables.expressions[id.0 as usize].op {
+            id = *operand;
+        }
+        let call = &mut self.tables.expressions[id.0 as usize].op;
+        if let Some(callee) = call.callee_slot() {
+            callee.get_or_insert_default().display = true;
+        }
     }
 
     /// Node `id` under implicit operations `ops`, one node per operation,
@@ -1121,7 +1137,7 @@ impl<'a> Seal<'a> {
             CheckedStmtOp::Destructure { target, value, .. } => CheckedStmtOp::Destructure {
                 target: self.destructuring_target(target, facts, &node.at),
                 value: *value,
-                elements: self.unpacked_elements(*value),
+                elements: facts.tuple_unpack_plan.clone().unwrap_or_default(),
             },
             CheckedStmtOp::Assign { name, value, .. } => CheckedStmtOp::Assign {
                 name: name.clone(),
@@ -1295,15 +1311,6 @@ impl<'a> Seal<'a> {
             .expressions
             .get(slot.0 as usize)
             .map_or(&NodeFacts::EMPTY, |node| held(node.facts.as_deref()))
-    }
-
-    /// The per-element extraction the check selected for the destructured
-    /// value at `slot`.
-    fn unpacked_elements(&self, slot: CheckedNodeId) -> Vec<CheckedTupleUnpackElement> {
-        self.expression_facts(slot)
-            .tuple_unpack_plan
-            .clone()
-            .unwrap_or_default()
     }
 
     fn anchor(plan: Option<&MatchPlan>) -> Option<CheckedStmtId> {
@@ -1575,6 +1582,15 @@ fn names_module_constant(ctx: &Context, value: TableParam) -> bool {
     (value.key().application(ctx)).is_some_and(|(function, _)| {
         matches!(lifted_owner(function), Some(LiftedOwner::Constant(_)))
     })
+}
+
+/// Whether `op` is a display or an initializer list, which its consumer makes
+/// the construction of its type.
+const fn is_display(op: &CheckedOp) -> bool {
+    matches!(
+        op,
+        CheckedOp::ListLit(..) | CheckedOp::BraceLit(..) | CheckedOp::InitializerList { .. }
+    )
 }
 
 /// A node's facts, or none recorded.
@@ -2582,6 +2598,51 @@ mod tests {
             assert_eq!(parts(sealing, id), [true; 4]);
         })
         .expect("every node was emitted");
+    }
+
+    #[test]
+    fn a_display_seals_as_what_its_consumer_constructs_marked_as_a_displays() {
+        let ctx = &Context::new();
+        for (op, display) in [
+            (
+                CheckedOp::ListLit(Vec::new(), ResultConvention::default(), None),
+                true,
+            ),
+            (CheckedOp::Int(5u64.into()), false),
+        ] {
+            let mut syntax = Syntax::default();
+            let construction = syntax.expr(ExprKind::Identifier("x".to_string()));
+            let sugar = syntax.expr(ExprKind::ListLit(Vec::new()));
+            let statement = syntax.stmt(StmtKind::Expr(sugar.clone()));
+            let mut emitted = Emitted::default();
+            let sugar_slot = emitted.expr(&sugar, op, Vec::new());
+            let construction_slot = emitted.expr(
+                &construction,
+                CheckedOp::Identifier("x".to_string(), None),
+                Vec::new(),
+            );
+            emitted.stmt(&statement, CheckedStmtOp::Expr(sugar_slot));
+            emitted.used(
+                &sugar,
+                ValueUse {
+                    construction: Some(construction_slot),
+                    ..ValueUse::default()
+                },
+            );
+            emitted.used(
+                &construction,
+                ValueUse {
+                    implicit_conversion: Some(Box::new(ImplicitConstruct::named(ctx, "convert"))),
+                    ..ValueUse::default()
+                },
+            );
+            let sealed = sealed(ctx, &emitted.0, &[statement], &HashMap::new())
+                .expect("every node was emitted");
+            assert_eq!(sealed.expressions.len(), 2);
+            let made = &sealed.expressions[0].op;
+            assert!(matches!(made, CheckedOp::Identifier(name, _) if name == "x"));
+            assert_eq!(made.callee().is_some_and(|callee| callee.display), display);
+        }
     }
 
     #[test]

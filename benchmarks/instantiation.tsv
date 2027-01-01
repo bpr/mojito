@@ -706,7 +706,7 @@ assets/ok/inplace_subscript_multi.mojo	elaborated	12	695	6	9	423	662	53	47	50
 assets/ok/inplace_subscript_once.mojo	elaborated	14	902	6	10	423	747	71	47	55
 assets/ok/inplace_subscript_raises_try.mojo	elaborated	12	695	6	9	423	662	53	47	50
 assets/ok/inplace_subscript_ref.mojo	elaborated	12	695	6	9	423	662	53	47	50
-assets/ok/inplace_subscript_value.mojo	elaborated	12	719	6	9	423	669	53	47	50
+assets/ok/inplace_subscript_value.mojo	elaborated	40	3631	15	28	685	1485	329	90	121
 assets/ok/inplace_var.mojo	elaborated	12	695	6	9	423	662	53	47	50
 assets/ok/input.mojo	elaborated	39	3344	20	28	1047	1428	386	136	125
 assets/ok/instance_constructor_symbols.mojo	elaborated	27	2549	11	23	648	1796	211	73	155
@@ -1725,7 +1725,7 @@ assets/ok/struct_method_comptime_template_served.mojo	elaborated	39	3166	17	32	1
 assets/ok/struct_method_instance_clone_unreached.mojo	elaborated	13	753	7	10	455	721	54	52	51
 assets/ok/struct_mutability_instances.mojo	elaborated	15	1103	7	12	443	792	58	50	55
 assets/ok/struct_not_conformance.mojo	elaborated	14	967	6	10	423	755	71	47	55
-assets/ok/struct_operator_method_call.mojo	elaborated	45	3667	18	34	775	1871	336	98	146
+assets/ok/struct_operator_method_call.mojo	elaborated	48	4796	19	37	825	2048	416	105	154
 assets/ok/struct_operator_operand_owner_drop.mojo	elaborated	18	2013	8	14	607	1023	165	71	77
 assets/ok/struct_operator_subscript_operand_in_place.mojo	elaborated	43	5021	16	32	705	1773	501	93	139
 assets/ok/struct_operator_temporary_operand_drop.mojo	elaborated	18	3437	7	13	443	904	281	50	64
@@ -2207,4 +2207,4 @@ benchmarks/compile/stdlib_heavy.mojo	elaborated	59	6608	28	51	1456	4830	657	173	
 benchmarks/compile/trait_defaults.mojo	elaborated	54	11625	17	47	1593	9590	1533	219	1280
 benchmarks/compile/tstring.mojo	elaborated	14	1018	8	11	448	918	87	57	84
 benchmarks/compile/tuple.mojo	elaborated	17	1343	8	14	454	983	104	55	85
-total	2208	53657	5014299	22872	42239	1513742	3189053	459511	191566	271343
+total	2208	53688	5018340	22882	42261	1514054	3190046	459867	191616	271422

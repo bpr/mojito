@@ -128,8 +128,9 @@ impl Checker<'_> {
                 element.temporary = Some(owner);
             }
         }
-        self.record_at(value.source_span()).tuple_unpack_plan = Some(plan);
-        self.record_at(stmt.source_span()).declared_leaves = Some(leaves);
+        let mut record = self.record_at(stmt.source_span());
+        record.tuple_unpack_plan = Some(plan);
+        record.declared_leaves = Some(leaves);
         Ok(())
     }
 

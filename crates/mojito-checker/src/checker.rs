@@ -895,6 +895,9 @@ pub struct Checker<'c> {
     /// when no source spelling names it (`It[T]`, `Scalar[dt]`, a raw list's
     /// `TypeList`): the call binds the struct's parameters against it.
     spelled_instances: RefCell<FactMap<SourceSpan, AstType>>,
+    /// Each distinct construction spelled for a sugar, by the sugar, in the order
+    /// made ([`Self::derived_construction`]).
+    spellings: RefCell<HashMap<SourceSpan, Vec<Spelling>>>,
     /// The initializer's own parameter list of each explicit
     /// `T.__init__[ks](…)` the checker spelled as the construction `T(…)`,
     /// by the spelled call: the construction binds it to the selected
@@ -1081,6 +1084,7 @@ impl<'c> Checker<'c> {
             discarded_transfers: RefCell::new(Vec::new()),
             ranking_overloads: std::cell::Cell::new(false),
             spelled_instances: RefCell::new(FactMap::default()),
+            spellings: RefCell::new(HashMap::new()),
             spelled_initializer_args: RefCell::new(FactMap::default()),
             consumed_parameter_reads: RefCell::new(FactSet::default()),
             return_ref_contracts: Vec::new(),
@@ -4617,6 +4621,10 @@ struct ResultOriginSlot {
     path: Vec<usize>,
     slot: ParamRef,
 }
+
+/// A construction spelled for a sugar, and the instance it constructs when no
+/// source spelling names it ([`Checker::spelled_instances`]).
+type Spelling = (Expr, Option<TypeHandle>);
 
 /// One resolved origin slot of a view-returning call's result: the slot, the
 /// concrete origin it binds at this call, and the callee's capability over

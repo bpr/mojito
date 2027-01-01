@@ -1983,7 +1983,8 @@ pub enum CheckedOp {
     /// upstream's `SliceLiteralNode`. It is sugar: the check spells it as
     /// the construction of its bound parameter's type `T` it emits,
     /// `T(lower, upper, stride, __slice_literal__=None)`, and the seal hands
-    /// that call's node over in its place ([`NodeFacts::spelled_construction`]).
+    /// that call's node over in its place
+    /// ([`ValueUse::construction`](crate::emitted::ValueUse::construction)).
     SliceLiteral {
         lower: Option<CheckedNodeId>,
         upper: Option<CheckedNodeId>,
@@ -7146,7 +7147,8 @@ fn node_callee(facts: &NodeFacts) -> Option<Box<CheckedCallee>> {
         borrowed_arguments: facts.borrowed_arguments.clone(),
         view_result: facts.view_result.clone(),
         receiver_value_result: facts.receiver_value_result,
-        display: facts.display_construction,
+        // The seal marks it, from the sugar the call is the construction of.
+        display: false,
         interior_reference: facts.interior_reference,
         construction: facts.construction.clone(),
     };
@@ -7296,12 +7298,13 @@ occurrence_record! {
         /// it stands beside, recording either replaces the other.
         construction: Box<CheckedConstruction>,
         /// The emitted node of the construction the check spelled for a
-        /// sugar: an initializer list `{}` / `{a, b}` at the type its
-        /// context expects (upstream's set-initializer literal, emitted as
-        /// the construction `T(a, b)` of that type), a template string
-        /// `t"…"` (emitted as the call of the bundled `__make_tstring` over
-        /// its segments and interpolations), or another spelling the check
-        /// rewrote to the call it stands for. The checker spells and checks
+        /// sugar in the sugar's own check: a template string `t"…"` (emitted
+        /// as the call of the bundled `__make_tstring` over its segments and
+        /// interpolations), a call through a type alias, or another spelling
+        /// the check rewrote to the call it stands for. What a display is made
+        /// into is its consumer's
+        /// ([`ValueUse::construction`](crate::emitted::ValueUse::construction)).
+        /// The checker spells and checks
         /// the construction under an identity derived from the sugar's, so
         /// the sugar keeps the type its context sees and the construction
         /// its own facts; the seal hands the construction's node over in
@@ -7318,7 +7321,7 @@ occurrence_record! {
         /// The reference a call returns by its `ref` result convention,
         /// which its value reads through ([`ImplicitOp::ReadReference`]).
         reference_result: RefType,
-        /// See [`CheckedStmtOp::Destructure`]'s `elements`.
+        /// A destructuring statement's `elements` ([`CheckedStmtOp::Destructure`]).
         tuple_unpack_plan: Vec<CheckedTupleUnpackElement>,
         /// A destructuring statement's declared leaves, in its target's
         /// pre-order.
@@ -7379,9 +7382,6 @@ occurrence_record! {
     flags {
         /// See [`CheckedCallee::receiver_value_result`].
         receiver_value_result,
-        /// The construction a display sugar was spelled as
-        /// ([`CheckedCallee::display`]).
-        display_construction,
         /// A conditional expression's or `and`/`or`'s result proven
         /// register-passable ([`ResultConvention::Direct`]).
         register_passable_result,

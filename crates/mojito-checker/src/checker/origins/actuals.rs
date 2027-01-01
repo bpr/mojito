@@ -461,7 +461,7 @@ impl Checker<'_> {
         let constructed = self.has_fact(&expr.source_span(), |facts| {
             facts.param_constant().is_none()
                 && (facts.construction.is_some() || facts.spelled_construction.is_some())
-        });
+        }) || self.value_use(&expr.source_span()).construction.is_some();
         if !constructed && let Some(mut made) = self.use_mut(&expr.source_span()) {
             made.materialized_temporary = None;
         }
@@ -477,6 +477,7 @@ impl Checker<'_> {
         let constant = self.has_fact(&span, |facts| facts.param_constant().is_some());
         if let Some(mut made) = self.use_mut(&span) {
             made.materialized_temporary = None;
+            made.construction = None;
             if constant {
                 made.clear_literal_materialization();
             }
@@ -732,7 +733,9 @@ impl Checker<'_> {
             _ if record.param_constant().is_some() => Some(false),
             Some(CheckedConstruction::Collection(_)) => Some(true),
             Some(CheckedConstruction::Initializer(_)) => return Err(non_place_reference()),
-            None if record.spelled_construction.is_some() => return Err(non_place_reference()),
+            None if record.spelled_construction.is_some() || made.construction.is_some() => {
+                return Err(non_place_reference());
+            }
             None => (made.literal_materialization().is_some()
                 || record.call_capture_accesses.is_some())
             .then_some(true),

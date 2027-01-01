@@ -802,7 +802,7 @@ numbering (below). As built:
   where it did, as C2j's callee: `For::protocol` and a comprehension
   clause's `protocol` from the iterable's `iteration_protocol`,
   `Destructure::elements` and `CheckedComprehensionUnpack::elements` from
-  the value's `tuple_unpack_plan`, and `AugAssign::inplace` from the
+  the value's `tuple_unpack_plan` (the statement's since R3610), and `AugAssign::inplace` from the
   place's `augmented_in_place` (a spelled place's construction's,
   `Seal::constructed_facts`).
 - The getter and setter pair belongs to the lvalue, not the statement:

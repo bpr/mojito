@@ -59,7 +59,7 @@ impl Checker<'_> {
             .ok_or_else(|| {
                 TypeError::InvariantViolation("a comptime for iterator names no function".into())
             })?;
-        self.record_spelled_construction(source, call)?;
+        self.record_spelled_construction(source, &call)?;
         let iteration = mojito_checked::checked::ComptimeIteration {
             binder: reference.clone(),
             initial: initial.into(),

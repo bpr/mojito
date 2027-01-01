@@ -8,6 +8,7 @@ use super::*;
 use mojito_ast::ast::KwArg;
 use mojito_ast::call::CompileTimeParam;
 use mojito_ast::lang_items::LangItem;
+use mojito_checked::checked::CheckedNodeId;
 use mojito_dialect::kgen::param::order::same;
 use mojito_dialect::kgen::param::type_value::as_type;
 use mojito_dialect::kgen::pog::DeclExtra;
@@ -19,13 +20,8 @@ impl Checker<'_> {
     /// [`Self::display_construction`] spelled for it under an identity
     /// derived from the display's, checked as any construction is, so the
     /// display keeps the type its context sees while the construction keeps
-    /// its own facts. The construction is recorded for the checked arena,
-    /// which hands the emitter the construction in the display's place. A display's
-    /// construction is marked as one
-    /// ([`mojito_checked::checked::CheckedCallee::display`]), which a slice
-    /// literal's is not. Overload ranking spells the sugar at each
-    /// candidate's parameter under one identity, so a respelling starts
-    /// from an empty record.
+    /// its own facts. The construction is what the display's consumer makes of it
+    /// ([`Self::make_construction`]).
     ///
     /// A dictionary display whose `Dict` stores a callable key or value is
     /// rejected here: `Dict`'s literal constructor copies each entry, and
@@ -34,12 +30,11 @@ impl Checker<'_> {
     pub(super) fn infer_initializer_list(
         &self,
         expression: &Expr,
-        construction: Expr,
+        construction: &Expr,
         expected: AstType,
         record: bool,
     ) -> Result<AstType, TypeError> {
-        self.forget_respelled(&construction);
-        let ty = self.infer_with_expected(&construction, expected, record)?;
+        let ty = self.infer_with_expected(construction, expected, record)?;
         if let (ExprKind::BraceLit(entries), Some(components)) =
             (&expression.kind, ty.dict_elements(self.ctx))
             && entries.iter().any(|(_, value)| value.is_some())
@@ -52,30 +47,22 @@ impl Checker<'_> {
                 )?;
             }
         }
-        if matches!(
-            expression.kind,
-            ExprKind::ListLit(_) | ExprKind::BraceLit(_) | ExprKind::InitializerList { .. }
-        ) {
-            self.record_at(construction.source_span())
-                .display_construction = true;
-        }
-        self.record_spelled_construction(expression, construction)?;
+        self.make_construction(expression, construction)?;
         Ok(ty)
     }
 
-    /// Clear what an earlier spelling of `construction` under its identity
-    /// left: a construction spelled at another candidate's parameter, or in
-    /// another context, left that typing's facts, which this one does not
-    /// all overwrite.
-    pub(super) fn forget_respelled(&self, construction: &Expr) {
-        if self.emitter.borrow().respelled(construction) {
-            *self.record_at(construction.source_span()) =
-                mojito_checked::checked::NodeFacts::default();
-            self.forget_memoized(&construction.source_span());
-            let mut emitter = self.emitter.borrow_mut();
-            emitter.forget_use(&construction.source_span());
-            emitter.reopen(&construction.source_span());
-        }
+    /// `kind` as the construction spelled for the sugar `expression` (an
+    /// initializer list, a scalar `range` call): its location, with every
+    /// synthesized node (the call and its spelled parameter arguments, positional
+    /// or by keyword, never the entries) numbered from the sugar's identity.
+    ///
+    /// Each distinct spelling has identities of its own, since a sugar's
+    /// consumers and each candidate an overload set ranks construct it at their
+    /// own types, as upstream's `InitializerUValue::emitAsCValue` emits a
+    /// constructor call for each. One spelled again is the same construction, at
+    /// the node that holds it.
+    pub(super) fn derived_construction(&self, expression: &Expr, kind: ExprKind) -> Expr {
+        self.distinct_construction(expression, kind, None)
     }
 
     /// The construction of `expected` upstream's parser emits for the
@@ -320,11 +307,7 @@ impl Checker<'_> {
                 }
             },
         };
-        let construction = derived_construction(expression, kind);
-        self.spelled_instances
-            .borrow_mut()
-            .remove(&construction.source_span());
-        Ok(construction)
+        Ok(self.derived_construction(expression, kind))
     }
 
     /// Bind the local `comptime name = value` as a type alias of `ty`: the
@@ -377,7 +360,7 @@ impl Checker<'_> {
                 let self_ty = self.self_type()?;
                 let construction =
                     self.instance_construction(expression, self_ty, args.clone(), kwargs.clone())?;
-                Some(self.infer_spelled(expression, construction))
+                Some(self.infer_spelled(expression, &construction))
             }
             // `Self` is bound already: a bracket on it is the pin's
             // "unexpected parameter".
@@ -403,7 +386,7 @@ impl Checker<'_> {
                 && let Some((callee, param_args)) =
                     self.unbound_alias_application(name, param_args) =>
             {
-                let construction = derived_construction(
+                let construction = self.derived_construction(
                     expression,
                     ExprKind::Call {
                         name: callee,
@@ -412,7 +395,7 @@ impl Checker<'_> {
                         kwargs: kwargs.clone(),
                     },
                 );
-                Some(self.infer_spelled(expression, construction))
+                Some(self.infer_spelled(expression, &construction))
             }
             ExprKind::Call {
                 name,
@@ -421,7 +404,7 @@ impl Checker<'_> {
                 kwargs,
             } if param_args.is_empty() => self.type_alias_read(name).map(|(ty, value)| {
                 self.alias_construction(expression, ty, value, args, kwargs)
-                    .and_then(|construction| self.infer_spelled(expression, construction))
+                    .and_then(|construction| self.infer_spelled(expression, &construction))
             }),
             // A generic alias's application is the type it names
             // (`W[Int](8)` over `comptime W[T: AnyType] = Pt[T]` is
@@ -438,7 +421,7 @@ impl Checker<'_> {
                         let applied =
                             mojito_ast::ast::named_subscript(name, param_args, expression.span);
                         self.type_construction(expression, applied.as_ref(), ty, args, kwargs)
-                            .and_then(|construction| self.infer_spelled(expression, construction))
+                            .and_then(|construction| self.infer_spelled(expression, &construction))
                     }),
             ),
             // A compile-time value's application that is a type constructs
@@ -452,7 +435,7 @@ impl Checker<'_> {
             } if let Some(ty) = self.value_application_type(name, param_args) => {
                 Some(ty.and_then(|ty| {
                     self.type_construction(expression, None, ty, args, kwargs)
-                        .and_then(|construction| self.infer_spelled(expression, construction))
+                        .and_then(|construction| self.infer_spelled(expression, &construction))
                 }))
             }
             // A call of a struct's type member constructs the type it names
@@ -464,7 +447,7 @@ impl Checker<'_> {
                 kwargs,
             } if let Some((ty, value)) = self.type_member_callee(object, method) => Some(
                 self.alias_construction(expression, ty, &value, args, kwargs)
-                    .and_then(|construction| self.infer_spelled(expression, construction)),
+                    .and_then(|construction| self.infer_spelled(expression, &construction)),
             ),
             _ if let Some(head) = receiver_of(expression)
                 && let Some(receiver) = self.alias_application_spelling(head) =>
@@ -477,7 +460,7 @@ impl Checker<'_> {
                     .ok_or_else(|| {
                         TypeError::InvariantViolation("an alias receiver lost its read".to_string())
                     })
-                    .and_then(|spelled| self.infer_spelled(expression, spelled))
+                    .and_then(|spelled| self.infer_spelled(expression, &spelled))
                 }))
             }
             _ => {
@@ -490,7 +473,7 @@ impl Checker<'_> {
                         .map(|spelling| derived_receiver(expression, &spelling)),
                     _ => None,
                 })?;
-                Some(self.infer_spelled(expression, spelled))
+                Some(self.infer_spelled(expression, &spelled))
             }
         }
     }
@@ -519,7 +502,7 @@ impl Checker<'_> {
             return Some(
                 self.denoted_type(callee, "a construction through 'type_of'")
                     .and_then(|ty| self.alias_construction(expression, ty, callee, args, kwargs))
-                    .and_then(|construction| self.infer_spelled(expression, construction)),
+                    .and_then(|construction| self.infer_spelled(expression, &construction)),
             );
         }
         let head = receiver_of(expression)?;
@@ -538,7 +521,7 @@ impl Checker<'_> {
             .ok_or_else(|| {
                 TypeError::InvariantViolation("a 'type_of' receiver lost its read".to_string())
             })
-            .and_then(|spelled| self.infer_spelled(expression, spelled)),
+            .and_then(|spelled| self.infer_spelled(expression, &spelled)),
         )
     }
 
@@ -608,15 +591,9 @@ impl Checker<'_> {
     pub(super) fn record_spelled_construction(
         &self,
         expression: &Expr,
-        construction: Expr,
+        construction: &Expr,
     ) -> Result<(), TypeError> {
-        let node = self
-            .emitter
-            .borrow_mut()
-            .enter_construction(construction)
-            .ok_or_else(|| {
-                TypeError::InvariantViolation("a spelled construction has no node".into())
-            })?;
+        let node = self.enter_construction(construction)?;
         // The construction is the sugar's one operation record.
         let mut record = self.record_at(expression.source_span());
         record.clear_operation_record();
@@ -627,9 +604,26 @@ impl Checker<'_> {
         Ok(())
     }
 
-    /// The construction the checker spelled for the sugar `expression`, when
-    /// it spelled one: the expression is that construction for places and
-    /// borrows as for lowering.
+    /// Record `construction` as what the consumer of `expression` makes of it,
+    /// at the type it takes the value at
+    /// ([`ValueUse::construction`](mojito_checked::emitted::ValueUse::construction)):
+    /// the value's type is the construction's ([`Self::type_at`]), and nothing is
+    /// written back to `expression`.
+    pub(super) fn make_construction(
+        &self,
+        expression: &Expr,
+        construction: &Expr,
+    ) -> Result<(), TypeError> {
+        let node = self.enter_construction(construction)?;
+        let at = expression.source_span();
+        self.use_at(at.clone()).construction = Some(node);
+        self.settle_use(&at);
+        Ok(())
+    }
+
+    /// The construction the checker spelled for the sugar `expression`, in the
+    /// sugar's own check or as its consumer's, when it spelled one: the
+    /// expression is that construction for places and borrows as for lowering.
     pub(super) fn spelled_construction(&self, expression: &Expr) -> Option<Expr> {
         self.emitter
             .borrow()
@@ -683,7 +677,8 @@ impl Checker<'_> {
         let operand = *derived_receiver(receiver, receiver);
         let construction =
             self.initializer_list_construction(receiver, vec![operand], Vec::new(), expected)?;
-        self.infer_spelled(receiver, construction.clone())?;
+        self.infer(&construction)?;
+        self.make_construction(receiver, &construction)?;
         Ok(Some(construction))
     }
 
@@ -916,7 +911,7 @@ impl Checker<'_> {
         if let Some((name, param_args)) =
             applied.and_then(|applied| self.raw_list_spelling(applied, ty))
         {
-            return Ok(derived_construction(
+            return Ok(self.derived_construction(
                 expression,
                 ExprKind::Call {
                     name,
@@ -1069,7 +1064,7 @@ impl Checker<'_> {
             &mut applied,
         );
         if let Some((name, param_args)) = self.raw_list_spelling(&applied, ty) {
-            return Ok(derived_construction(
+            return Ok(self.derived_construction(
                 expression,
                 ExprKind::Call {
                     name,
@@ -1087,7 +1082,7 @@ impl Checker<'_> {
                 ty,
             );
         };
-        Ok(derived_construction(
+        Ok(self.derived_construction(
             expression,
             ExprKind::Call {
                 name: callee,
@@ -1148,7 +1143,7 @@ impl Checker<'_> {
         let construction = self
             .member_type(object, field, param_args)
             .and_then(|ty| self.type_construction(expression, applied.as_ref(), ty, args, kwargs));
-        Some(construction.and_then(|construction| self.infer_spelled(expression, construction)))
+        Some(construction.and_then(|construction| self.infer_spelled(expression, &construction)))
     }
 
     /// Type `Self.<alias>(args)`, a construction through a type alias the
@@ -1175,7 +1170,7 @@ impl Checker<'_> {
                 .filter(|(name, _)| *name != "__mlir_attr")
                 .map(|(name, args)| (name.to_string(), args.into_owned()))?,
         };
-        let construction = derived_construction(
+        let construction = self.derived_construction(
             expression,
             ExprKind::Call {
                 name,
@@ -1184,7 +1179,7 @@ impl Checker<'_> {
                 kwargs: kwargs.to_vec(),
             },
         );
-        Some(self.infer_spelled(expression, construction))
+        Some(self.infer_spelled(expression, &construction))
     }
 
     /// Type `T[ps].__init__[ks](args)`, an explicit call of a type's
@@ -1231,7 +1226,7 @@ impl Checker<'_> {
                 self.structs.get(self.ctx, name)?;
             }
         }
-        let construction = derived_construction(
+        let construction = self.derived_construction(
             expression,
             ExprKind::Call {
                 name: name.to_string(),
@@ -1241,13 +1236,13 @@ impl Checker<'_> {
             },
         );
         if param_args.is_empty() {
-            return Some(self.infer_spelled(expression, construction));
+            return Some(self.infer_spelled(expression, &construction));
         }
         let span = construction.source_span();
         self.spelled_initializer_args
             .borrow_mut()
             .insert(span.clone(), (param_args.to_vec(), std::rc::Rc::default()));
-        let constructed = self.infer_spelled(expression, construction);
+        let constructed = self.infer_spelled(expression, &construction);
         let bound = self
             .spelled_initializer_args
             .borrow()
@@ -1320,7 +1315,7 @@ impl Checker<'_> {
     pub(super) fn infer_spelled(
         &self,
         expression: &Expr,
-        spelled: Expr,
+        spelled: &Expr,
     ) -> Result<AstType, TypeError> {
         let initializer_args = self
             .spelled_initializer_args
@@ -1332,7 +1327,7 @@ impl Checker<'_> {
                 .borrow_mut()
                 .insert(spelled.source_span(), initializer_args);
         }
-        let ty = self.infer(&spelled)?;
+        let ty = self.infer(spelled)?;
         self.record_spelled_construction(expression, spelled)?;
         Ok(ty)
     }
@@ -1405,19 +1400,13 @@ impl Checker<'_> {
         } else {
             return None;
         };
-        let construction = derived_construction(
-            expression,
-            ExprKind::Call {
-                name,
-                param_args: Vec::new(),
-                args,
-                kwargs,
-            },
-        );
-        self.spelled_instances
-            .borrow_mut()
-            .insert(construction.source_span(), instance);
-        Some(construction)
+        let kind = ExprKind::Call {
+            name,
+            param_args: Vec::new(),
+            args,
+            kwargs,
+        };
+        Some(self.distinct_construction(expression, kind, Some(instance)))
     }
 
     /// The source spelling of a pack element's index that is still a parameter
@@ -1451,6 +1440,51 @@ impl Checker<'_> {
             })
             .map(|name| Expr::new(ExprKind::Identifier(name.clone()), span))
     }
+
+    /// [`Self::derived_construction`], of `instance` where no source spelling
+    /// names the type ([`Self::spelled_instances`]). A probe keeps the
+    /// spellings made in it, so that each one's identity is the same after.
+    fn distinct_construction(
+        &self,
+        expression: &Expr,
+        kind: ExprKind,
+        instance: Option<AstType>,
+    ) -> Expr {
+        let construction = spelled_node(expression, 0, kind, expression.span);
+        let spelling = (construction, instance.map(|instance| instance.0));
+        let position = {
+            let mut spellings = self.spellings.borrow_mut();
+            let made = spellings.entry(expression.source_span()).or_default();
+            let held = made.iter().position(|held| *held == spelling);
+            held.unwrap_or_else(|| {
+                made.push(spelling.clone());
+                made.len() - 1
+            })
+        };
+        // The first spelling's identities are the sugar's own.
+        let parent = match u32::try_from(position).expect("a sugar has few spellings") {
+            0 => expression.syntax_id,
+            position => SyntaxId::derived(
+                SyntaxId::derived(expression.syntax_id, SPELLING_ORDINAL),
+                position,
+            ),
+        };
+        let construction = numbered(spelling.0, parent);
+        if let Some(instance) = instance {
+            self.spelled_instances
+                .borrow_mut()
+                .insert(construction.source_span(), instance);
+        }
+        construction
+    }
+
+    /// The node `construction` is emitted at.
+    fn enter_construction(&self, construction: &Expr) -> Result<CheckedNodeId, TypeError> {
+        let node = self.emitter.borrow_mut().enter_construction(construction);
+        node.ok_or_else(|| {
+            TypeError::InvariantViolation("a spelled construction has no node".into())
+        })
+    }
 }
 
 /// A node the checker synthesizes for the sugar `expression`'s construction:
@@ -1470,17 +1504,12 @@ pub(super) fn spelled_node(
     }
 }
 
-/// `kind` as the construction spelled for the sugar `expression` (an
-/// initializer list, a scalar `range` call): its location, with every
-/// synthesized node (the call and its spelled parameter arguments, positional
-/// or by keyword, never the entries) numbered from the sugar's identity, so
-/// every check of the sugar spells the one construction its node holds.
-pub(super) fn derived_construction(expression: &Expr, kind: ExprKind) -> Expr {
-    let mut identities = mojito_ast::visit::DerivedIdentities {
-        parent: expression.syntax_id,
-        next: 1,
-    };
-    let mut construction = spelled_node(expression, 0, kind, expression.span);
+/// `construction` with its synthesized nodes numbered from the identity `parent`:
+/// the call, then its spelled parameter arguments.
+fn numbered(mut construction: Expr, parent: SyntaxId) -> Expr {
+    construction.syntax_id = SyntaxId::derived(parent, 0);
+    let source = construction.source.clone();
+    let mut identities = mojito_ast::visit::DerivedIdentities { parent, next: 1 };
     let synthesized: Vec<&mut Expr> = match &mut construction.kind {
         ExprKind::Call { param_args, .. } | ExprKind::Invoke { param_args, .. } => {
             param_args.iter_mut().map(spelled_argument_value).collect()
@@ -1488,7 +1517,7 @@ pub(super) fn derived_construction(expression: &Expr, kind: ExprKind) -> Expr {
         _ => Vec::new(),
     };
     for value in synthesized {
-        value.source.clone_from(&expression.source);
+        value.source.clone_from(&source);
         mojito_ast::visit::walk_expr_mut(&mut identities, value);
     }
     construction
@@ -1502,6 +1531,10 @@ fn spelled_argument_value(argument: &mut mojito_ast::ast::ParamArg) -> &mut Expr
         mojito_ast::ast::ParamArg::Named { value, .. } => spelled_argument_value(value),
     }
 }
+
+/// The ordinal of the identity a sugar's spellings past its first derive theirs
+/// from, each by its position ([`Checker::derived_construction`]).
+const SPELLING_ORDINAL: u32 = u32::MAX - 79;
 
 /// The ordinal of a pack element's construction callee (`Self.Ts`) among
 /// the occurrences derived from the initializer list it is spelled for,
@@ -1750,5 +1783,77 @@ mod type_spelling_tests {
                 "{spelling:?}"
             );
         }
+    }
+}
+
+#[cfg(test)]
+mod construction_tests {
+    use super::super::expr_builders::int;
+    use super::*;
+
+    fn sugar() -> Expr {
+        Expr::new(
+            ExprKind::ListLit(vec![int(1)]),
+            mojito_common::token::DUMMY_SPAN,
+        )
+    }
+
+    fn construction_of(name: &str) -> ExprKind {
+        ExprKind::Call {
+            name: name.to_string(),
+            param_args: Vec::new(),
+            args: vec![int(1)],
+            kwargs: Vec::new(),
+        }
+    }
+
+    #[test]
+    fn each_distinct_construction_of_a_sugar_has_a_node_of_its_own() {
+        let mut ctx = Context::new();
+        let checker = Checker::new(&mut ctx);
+        let sugar = sugar();
+        let node = |name| {
+            let construction = checker.derived_construction(&sugar, construction_of(name));
+            checker.make_construction(&sugar, &construction).unwrap();
+            assert_eq!(checker.spelled_construction(&sugar), Some(construction));
+            checker.value_use(&sugar.source_span()).construction
+        };
+        let (list, array) = (node("List"), node("Array"));
+        assert!(list.is_some() && array.is_some());
+        assert_ne!(list, array);
+        assert_eq!(node("List"), list);
+    }
+
+    #[test]
+    fn a_probe_keeps_the_identity_of_each_construction_made_in_it() {
+        let mut ctx = Context::new();
+        let checker = Checker::new(&mut ctx);
+        let sugar = sugar();
+        let spelled = |name| {
+            checker
+                .derived_construction(&sugar, construction_of(name))
+                .source_span()
+        };
+        let (list, array) = checker.query(|| (spelled("List"), spelled("Array")));
+        assert_ne!(list, array);
+        assert_eq!(spelled("Array"), array);
+        assert_eq!(spelled("List"), list);
+    }
+
+    #[test]
+    fn constructions_of_two_instances_are_distinct() {
+        let mut ctx = Context::new();
+        let checker = Checker::new(&mut ctx);
+        let sugar = sugar();
+        let of = |instance| {
+            checker
+                .distinct_construction(&sugar, construction_of("It"), instance)
+                .source_span()
+        };
+        let int = Some(AstType::int(checker.ctx));
+        let (bound, unbound) = (of(int), of(None));
+        assert_ne!(bound, unbound);
+        let instances = checker.spelled_instances.borrow();
+        assert!(instances.contains_key(&bound) && !instances.contains_key(&unbound));
     }
 }

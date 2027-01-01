@@ -3695,16 +3695,17 @@ The checker sets each fact on its occurrence's emitted node (`Checker::record_at
 already made: the `Emitter` (`checker/emit.rs`) allocates a statement's node
 and its expression nodes when the check enters the statement
 (`Checker::check_stmt`), a spelled construction's when the check records it
-(`Checker::record_spelled_construction`, through `Emitter::enter_construction`,
-which keeps the construction's syntax beside its node for the check's own reads
+(`Checker::make_construction` for one a sugar's consumer makes,
+`Checker::record_spelled_construction` for one its own check spells, both through
+`Emitter::enter_construction`, which keeps the construction's syntax beside its node for the check's own reads
 and never hands it off), and a match test's or `comptime match` condition's
 when the check plans it (`checker/patterns.rs`), and an index finds an
 occurrence's node. A fact naming another operation names its node, as an
-upstream op names its operands' values: a spelled sugar's
-`spelled_construction` fact names its construction's node, and a `MatchPlan`'s
+upstream op names its operands' values: a display's use
+(`ValueUse::construction`) and another sugar's `spelled_construction` fact name
+the construction's node, and a `MatchPlan`'s
 anchor, commands (`CheckedCommand`), path reads (`CheckedPathRead`), and
-conditions name the nodes the check entered for them; `Emitter::copy_window`
-relocates those nodes with the records it carries (`NodeFacts::map_operands`).
+conditions name the nodes the check entered for them.
 Each node holds its op from the moment it is allocated, as upstream's emitter
 creates an op when it emits it: the op is its syntax's operation with each
 operand the node allocated for it (`checker/emit/ops.rs`), and it never
@@ -3852,11 +3853,14 @@ error. While a construction or a method call ranks its overloads, an expression 
 upstream emits each argument before ranking, so a nest of constructions checks
 in time linear in its depth; a probe forgets the types it typed along with
 their facts, so the arguments whose type no parameter decides are typed before
-the probes open (`Checker::type_shared_arguments`). The construction spelled for a display or initializer list is
-typed per spelling: each candidate spells it at its own parameter under one
-identity, as upstream converts a literal at each candidate's parameter type, so
-its entry is keyed by the callee it names, and a respelling replaces the
-previous spelling's ops, record, and entries (`Emitter::respelled`). The
+the probes open (`Checker::type_shared_arguments`). A display or an initializer
+list has no type until its consumer names one, as upstream's `InitializerUValue`:
+each candidate, and each accessor of a pair, constructs it at its own parameter.
+Each distinct construction is a node of its own (`Checker::derived_construction`),
+and the consumer's use of the display names it (`ValueUse::construction`), so
+nothing is written back to the display. An operator, `in`, and a subscript try the
+display at their dunder's parameter first, and type it by default only where no
+candidate takes it. The
 compile-time builder likewise builds a member read's object once for all the
 read's readers (`checker/member_object_memo.rs`), so a field chain `a.x.x…x`
 builds in time linear in its length. Every fact store the checker writes during
