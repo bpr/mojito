@@ -50,6 +50,12 @@ impl<K, V> FactMap<K, V> {
     pub fn into_inner(self) -> HashMap<K, V> {
         self.map
     }
+
+    /// The map itself, outside any probe.
+    pub fn settled_mut(&mut self) -> &mut HashMap<K, V> {
+        debug_assert_eq!(self.probes, 0, "a probe is open");
+        &mut self.map
+    }
 }
 
 impl<K: Eq + Hash + Clone, V: Clone> FactMap<K, V> {

@@ -9,16 +9,16 @@
 //! decides after allocation (a declaration's symbol and signature, a call's
 //! parameter grouping, a match's plan, a destructuring's leaf bindings) is
 //! left empty in the op and stands as a fact on the node, as an attribute
-//! on an op: every fact the handoff carries sits on a node. The seal ([`seal`]),
-//! which the check runs at its end, composes each op with its node's facts
-//! into the checked tables, and rejects an occurrence the check emitted no
-//! node for ([`Unsealed`]). The module's root statements and each default
-//! wrapper's body are the nodes the check entered for them, as upstream's
-//! module op holds its body ops and a wrapper's function op its body.
+//! on an op: every fact the handoff carries sits on a node. The seal
+//! ([`Sealing`]), which the check runs over every declaration before the first
+//! body and then over each body where its check ends, composes each op with its
+//! node's facts into the checked tables, and rejects an occurrence the check
+//! emitted no node for ([`Unsealed`]). Each default wrapper's body is the
+//! nodes the check entered for it, as a wrapper's function op holds its body.
 
 mod seal;
 
-pub use seal::seal;
+pub use seal::{SealSource, Sealing};
 
 use crate::checked::{CheckedNodeId, CheckedOp, CheckedStmtId, NodeFacts};
 use mojito_common::token::SourceSpan;
@@ -30,10 +30,6 @@ pub struct EmittedNodes {
     pub expressions: Vec<EmittedExpr>,
     pub statements: Vec<EmittedStmt>,
     pub index: HashMap<SourceSpan, EmittedSlot>,
-    /// The module's root statements' nodes, in source order: what the
-    /// module op holds. A root no statement node holds is
-    /// [`EmittedNodes::MISSING`].
-    pub roots: Vec<CheckedStmtId>,
     /// Each default wrapper's body's nodes, by the wrapper's position among
     /// the check's wrappers: what its function op holds. A wrapper the
     /// check never entered has none.
@@ -126,7 +122,7 @@ pub struct EmittedDesugar {
 }
 
 /// A node's arena and position in it.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum EmittedSlot {
     Statement(CheckedStmtId),
     Expression(CheckedNodeId),

@@ -135,10 +135,7 @@ pub fn check_program_in(
     installed: Option<&InstalledInterfaces>,
     context: &mut CheckContext,
 ) -> Result<mojito_checked::checked::CheckedProgram, TypeError> {
-    let handoff = check_to_handoff(ctx, stmts, installed, context)?;
-    let _arena = timing::span("arena");
-    timing::count("arena_builds", 1);
-    handoff.into_program(ctx)
+    check_to_program(ctx, stmts, installed, context)
 }
 
 /// The per-compilation state one check runs in.
@@ -189,13 +186,13 @@ impl Default for CheckContext {
     }
 }
 
-/// [`check_program_in`], returning the checked handoff.
-fn check_to_handoff(
+/// [`check_program_in`]'s check.
+fn check_to_program(
     ctx: &mut Context,
     stmts: &[Stmt],
     installed: Option<&InstalledInterfaces>,
     context: &mut CheckContext,
-) -> Result<HandoffStores, TypeError> {
+) -> Result<mojito_checked::checked::CheckedProgram, TypeError> {
     let mut expanded = stmts.to_vec();
     // Source locations survive elaboration clones and therefore cannot identify
     // semantic occurrences. Re-key the final checked tree after the last
@@ -218,8 +215,9 @@ fn check_to_handoff(
         let _export = timing::span("export_interfaces");
         context.interfaces = Some(checker.export_interfaces(&expanded));
     }
-    let _carry = timing::span("carry");
-    Ok(checker.into_handoff())
+    let _arena = timing::span("arena");
+    timing::count("arena_builds", 1);
+    checker.into_program()
 }
 
 mod argument_memo;
@@ -240,7 +238,6 @@ mod node_facts;
 pub use interface::{DeclarationInterfaces, InstalledInterfaces, InterfaceExport};
 mod overload_support;
 mod probe;
-use handoff::HandoffStores;
 pub use overload_support::is_bundled_module_source;
 mod trait_defaults;
 mod traits_support;
@@ -842,8 +839,9 @@ pub struct Checker<'c> {
     >,
     /// Each desugared statement's replacement (a `with` statement or a
     /// sequence destructuring assignment, keyed by the statement), spliced
-    /// into the checked tree when the check ends.
+    /// into the checked tree where its body is sealed.
     statement_desugars: RefCell<FactMap<SourceSpan, desugar::StatementDesugar>>,
+    sealed: handoff::SealedBodies,
     /// Conditional expressions and tuple displays emitted under a
     /// contextual type, as upstream's storage sites emit them
     /// ([`Self::infer_in_context`]): a conditional's arms convert to it
@@ -1039,6 +1037,7 @@ impl<'c> Checker<'c> {
             generic_parameters: RefCell::new(FactMap::default()),
             declaration_effects: RefCell::new(FactMap::default()),
             statement_desugars: RefCell::new(FactMap::default()),
+            sealed: handoff::SealedBodies::default(),
             storage_contexts: RefCell::new(FactMap::default()),
             discarded_transfers: RefCell::new(Vec::new()),
             ranking_overloads: std::cell::Cell::new(false),

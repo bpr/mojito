@@ -23,10 +23,10 @@
 
 use crate::ast_type::{AstType, TableParams};
 use crate::checked::{
-    AnnotationSite, CheckedClosureStorage, CheckedClosureUses, CheckedDef, CheckedDefaultWrapper,
-    CheckedNodeId, CheckedOp, CheckedParamArg, CheckedProgram, CheckedStmt, CheckedStmtId,
-    CheckedStmtOp, CheckedTables, ComptimeIteration, DeclarationSites, FunctionReference,
-    GenericSite, Rewrite, RewriteTypes, WalkResult, Walked,
+    AnnotationSite, CheckedClosureStorage, CheckedClosureUses, CheckedDef, CheckedNodeId,
+    CheckedOp, CheckedParamArg, CheckedProgram, CheckedStmt, CheckedStmtId, CheckedStmtOp,
+    CheckedTables, ComptimeIteration, FunctionReference, GenericSite, Rewrite, RewriteTypes,
+    SiteTypes, WalkResult, Walked,
 };
 use crate::unit::LoweringUnit;
 use mojito_ast::call::CompileTimeParam;
@@ -298,37 +298,35 @@ impl CheckedTables {
 pub struct ClosureLift<'a> {
     ctx: &'a Context,
     tables: &'a mut CheckedTables,
-    sites: &'a mut DeclarationSites,
+    sites: SiteTypes<'a>,
 }
 
 impl<'a> ClosureLift<'a> {
     pub const fn new(
         ctx: &'a Context,
         tables: &'a mut CheckedTables,
-        sites: &'a mut DeclarationSites,
+        sites: SiteTypes<'a>,
     ) -> Self {
         Self { ctx, tables, sites }
     }
 
-    /// Lift the closures of every body of the tables, those of `wrappers`
-    /// and the module initializer's among them.
+    /// Lift the closures of `unit`'s body, which is sealed.
     ///
     /// # Errors
     ///
     /// A closure whose uses cannot be collected, which names it.
-    pub fn program(&mut self, wrappers: &[CheckedDefaultWrapper]) -> Result<(), String> {
-        for unit in self.tables.bodies(wrappers) {
-            if let Some(body) = Body::of(self.ctx, self.tables, self.sites, unit) {
-                self.body(&body)?;
-            }
-        }
-        let initializer = Body {
-            statements: self.tables.module_initializer(),
+    pub fn unit(&mut self, unit: LoweringUnit<'_>) -> Result<(), String> {
+        Body::of(self.ctx, self.tables, &self.sites, unit).map_or(Ok(()), |body| self.body(&body))
+    }
+
+    /// Lift the closures of the module initializer's `statements`.
+    pub fn initializer(&mut self, statements: Vec<CheckedStmtId>) -> Result<(), String> {
+        self.body(&Body {
+            statements,
             defaults: Vec::new(),
             symbol: mojito_symbol::symbol::MODULE_INITIALIZER.to_string(),
             scope: BinderScope::new(self.ctx),
-        };
-        self.body(&initializer)
+        })
     }
 
     /// Lift the closures `body` declares.
@@ -554,7 +552,7 @@ impl Body {
     fn of(
         ctx: &Context,
         tables: &CheckedTables,
-        sites: &DeclarationSites,
+        sites: &SiteTypes<'_>,
         unit: LoweringUnit<'_>,
     ) -> Option<Self> {
         let outside = BinderScope::new(ctx);
@@ -1402,7 +1400,9 @@ const fn lifted_application(expression: &crate::checked::CheckedExpr) -> Option<
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::checked::{CheckedExpr, EffectFacts, StoragePassability, ValueCategory};
+    use crate::checked::{
+        CheckedExpr, DeclarationSites, EffectFacts, StoragePassability, ValueCategory,
+    };
     use mojito_common::token::SyntaxId;
 
     #[test]

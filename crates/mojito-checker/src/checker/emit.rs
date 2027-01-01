@@ -31,6 +31,11 @@
 //! The emitter journals as the fact stores do (`fact_store`): a probe's
 //! writes and allocations are undone when it rolls back.
 //!
+//! The seal reads a declaration's nodes before the first body and a body's
+//! where its check ends ([`Emitter::close`]). A node it has read takes no fact
+//! from then on, which a debug build asserts, as upstream's ops are final when
+//! their body's emission ends. A probe may still set one and roll it back.
+//!
 //! The syntax of each construction the check spelled stays here, beside
 //! its node, for the check's own reads of it, as upstream's parser keeps
 //! its tree while the ops name values: it never crosses the handoff.
@@ -40,20 +45,22 @@ mod ops;
 use mojito_ast::ast::{Expr, Stmt};
 use mojito_ast::visit::{self, Visitor};
 use mojito_checked::checked::{CheckedNodeId, CheckedStmtId, NodeFacts};
-use mojito_checked::emitted::{EmittedExpr, EmittedNodes, EmittedSlot, EmittedStmt};
+use mojito_checked::emitted::{
+    EmittedDesugar, EmittedExpr, EmittedNodes, EmittedSlot, EmittedStmt,
+};
 use mojito_checked::fact_store::{FactMap, ProbeMark};
 use mojito_common::timing;
 use mojito_common::token::SourceSpan;
 use std::collections::hash_map::Entry;
-use std::collections::{BTreeMap, HashMap};
+use std::collections::{BTreeMap, HashMap, HashSet};
 
 /// The statement and expression nodes the check has allocated, the index
 /// from occurrence to node, and the pending records.
 #[derive(Debug, Default)]
 pub struct Emitter {
-    statements: Vec<EmittedStmt>,
-    expressions: Vec<EmittedExpr>,
-    index: HashMap<SourceSpan, EmittedSlot>,
+    nodes: EmittedNodes,
+    /// The nodes sealed: their body's check has ended.
+    sealed: HashSet<EmittedSlot>,
     pending: FactMap<SourceSpan, NodeFacts>,
     /// Each probed node write's slot and the record it displaced, oldest
     /// first.
@@ -64,10 +71,6 @@ pub struct Emitter {
     /// Each probed respelling's construction node and the spelling it
     /// displaced, oldest first.
     respellings: Vec<(CheckedNodeId, Expr)>,
-    /// The module's root statements' nodes, in source order.
-    roots: Vec<CheckedStmtId>,
-    /// Each default wrapper's body's nodes, by the wrapper's position.
-    wrapper_bodies: BTreeMap<usize, Vec<CheckedStmtId>>,
     /// The evaluations open.
     evaluations: u32,
     /// Each pending record an open evaluation created, oldest first.
@@ -78,7 +81,7 @@ impl Emitter {
     /// The record at `at`: its node's when one holds the occurrence, its
     /// pending record otherwise.
     pub fn get(&self, at: &SourceSpan) -> Option<&NodeFacts> {
-        match self.index.get(at) {
+        match self.nodes.index.get(at) {
             Some(slot) => self.facts(*slot),
             None => self.pending.get(at),
         }
@@ -89,7 +92,7 @@ impl Emitter {
     /// none only when an expression holds its occurrence.
     pub(super) fn enter_statement(&mut self, statement: &Stmt) -> Option<CheckedStmtId> {
         let at = statement.source_span();
-        if !self.index.contains_key(&at) {
+        if !self.nodes.index.contains_key(&at) {
             let start = self.allocated();
             visit::walk_stmt(&mut Allocation(self), statement);
             visit::walk_stmt(
@@ -100,22 +103,40 @@ impl Emitter {
                 statement,
             );
         }
-        match self.index.get(&at)? {
+        match self.nodes.index.get(&at)? {
             EmittedSlot::Statement(id) => Some(*id),
             EmittedSlot::Expression(_) => None,
         }
     }
 
-    /// Emit the module's root statement `statement` as [`Self::enter_statement`]
-    /// does, and hold its node as the module's next root.
-    pub(super) fn enter_root(&mut self, statement: &Stmt) {
-        let slot = self.enter_statement(statement);
-        self.roots.push(slot.unwrap_or(EmittedNodes::MISSING));
+    /// The nodes, as the seal reads them.
+    pub(super) const fn nodes(&self) -> &EmittedNodes {
+        &self.nodes
     }
 
-    /// Emit the body statements of default wrapper `wrapper`, the
-    /// wrapper's position among the check's, and hold their nodes as its
-    /// body.
+    /// Hold `desugars` by their statements' nodes. A statement no node holds
+    /// keeps [`EmittedNodes::MISSING`], which the seal rejects.
+    pub(super) fn hold_desugars(
+        &mut self,
+        desugars: HashMap<SourceSpan, super::desugar::StatementDesugar>,
+    ) {
+        for (at, desugar) in desugars {
+            let statements = (desugar.statements.iter())
+                .map(
+                    |statement| match self.nodes.index.get(&statement.source_span()) {
+                        Some(EmittedSlot::Statement(id)) => *id,
+                        _ => EmittedNodes::MISSING,
+                    },
+                )
+                .collect();
+            let binder = desugar.binder;
+            let desugar = EmittedDesugar { statements, binder };
+            self.nodes.desugars.insert(at, desugar);
+        }
+    }
+
+    /// Emit the body statements of default wrapper `wrapper`, the wrapper's
+    /// position among the check's, and hold their nodes as its body.
     pub(super) fn enter_wrapper_body(&mut self, wrapper: usize, body: &[Stmt]) {
         let slots = body
             .iter()
@@ -124,7 +145,12 @@ impl Emitter {
                     .unwrap_or(EmittedNodes::MISSING)
             })
             .collect();
-        self.wrapper_bodies.insert(wrapper, slots);
+        self.nodes.wrapper_bodies.insert(wrapper, slots);
+    }
+
+    /// Hold the nodes `sealed` as read: their body's check has ended.
+    pub(super) fn close(&mut self, sealed: impl IntoIterator<Item = EmittedSlot>) {
+        self.sealed.extend(sealed);
     }
 
     /// Emit `expression` and every statement and expression under it that
@@ -133,7 +159,7 @@ impl Emitter {
     /// statement holds its occurrence.
     pub(super) fn enter_expression(&mut self, expression: &Expr) -> Option<CheckedNodeId> {
         let at = expression.source_span();
-        if !self.index.contains_key(&at) {
+        if !self.nodes.index.contains_key(&at) {
             let start = self.allocated();
             visit::walk_expr(&mut Allocation(self), expression);
             visit::walk_expr(
@@ -144,7 +170,7 @@ impl Emitter {
                 expression,
             );
         }
-        match self.index.get(&at)? {
+        match self.nodes.index.get(&at)? {
             EmittedSlot::Expression(id) => Some(*id),
             EmittedSlot::Statement(_) => None,
         }
@@ -181,7 +207,7 @@ impl Emitter {
     /// another candidate's parameter there.
     pub(super) fn respelled(&self, construction: &Expr) -> bool {
         matches!(
-            self.index.get(&construction.source_span()),
+            self.nodes.index.get(&construction.source_span()),
             Some(EmittedSlot::Expression(id))
                 if self.constructions.get(id).is_some_and(|spelled| spelled != construction)
         )
@@ -198,7 +224,7 @@ impl Emitter {
 
     /// The record at `at`, created if absent: the write path.
     pub(super) fn record(&mut self, at: SourceSpan) -> &mut NodeFacts {
-        if let Some(slot) = self.index.get(&at).copied() {
+        if let Some(slot) = self.nodes.index.get(&at).copied() {
             return self.write(slot).get_or_insert_default();
         }
         self.note_evaluated(&at);
@@ -208,7 +234,7 @@ impl Emitter {
     /// The record at `at` handed out for mutation; only an existing one
     /// counts as written.
     pub(super) fn get_mut(&mut self, at: &SourceSpan) -> Option<&mut NodeFacts> {
-        match self.index.get(at).copied() {
+        match self.nodes.index.get(at).copied() {
             Some(slot) if self.facts(slot).is_some() => self.write(slot).as_deref_mut(),
             Some(_) => None,
             None => self.pending.get_mut(at),
@@ -217,9 +243,12 @@ impl Emitter {
 
     /// Take the record at `at` out; a removal is journaled.
     pub(super) fn remove(&mut self, at: &SourceSpan) -> Option<NodeFacts> {
-        let Some(slot) = self.index.get(at).copied() else {
+        let Some(slot) = self.nodes.index.get(at).copied() else {
             return self.pending.remove(at);
         };
+        if self.probes == 0 {
+            self.assert_open(slot);
+        }
         let removed = self.facts_mut(slot).take();
         if self.probes > 0 && removed.is_some() {
             self.undo.push((slot, removed.clone()));
@@ -229,7 +258,7 @@ impl Emitter {
 
     /// Whether a node holds the occurrence at `at`.
     pub(super) fn holds(&self, at: &SourceSpan) -> bool {
-        self.index.contains_key(at)
+        self.nodes.index.contains_key(at)
     }
 
     /// Start an evaluation: a pending record created from here until
@@ -245,7 +274,7 @@ impl Emitter {
     /// around the evaluation restores it when it rolls back.
     pub(super) fn close_evaluation(&mut self, mark: EvaluationMark) {
         for at in self.evaluated.split_off(mark.0) {
-            if !self.index.contains_key(&at) {
+            if !self.nodes.index.contains_key(&at) {
                 self.pending.remove(&at);
             }
         }
@@ -271,8 +300,8 @@ impl Emitter {
     pub(super) const fn open_probe(&mut self) -> EmitProbe {
         self.probes += 1;
         EmitProbe {
-            statements: self.statements.len(),
-            expressions: self.expressions.len(),
+            statements: self.nodes.statements.len(),
+            expressions: self.nodes.expressions.len(),
             undo: self.undo.len(),
             respellings: self.respellings.len(),
             pending: self.pending.open_probe(),
@@ -287,16 +316,18 @@ impl Emitter {
             *self.facts_mut(slot) = previous;
         }
         for at in self
+            .nodes
             .statements
             .drain(mark.statements..)
             .map(|node| node.at)
             .chain(
-                self.expressions
+                self.nodes
+                    .expressions
                     .drain(mark.expressions..)
                     .map(|node| node.at),
             )
         {
-            self.index.remove(&at);
+            self.nodes.index.remove(&at);
         }
         self.constructions
             .split_off(&CheckedNodeId(slot_position(mark.expressions)));
@@ -323,6 +354,9 @@ impl Emitter {
         self.pending.keep_probed();
         self.probes -= 1;
         if self.probes == 0 {
+            for (slot, _) in &self.undo {
+                self.assert_open(*slot);
+            }
             self.undo.clear();
             self.respellings.clear();
         }
@@ -333,7 +367,7 @@ impl Emitter {
     /// types its evaluation-only syntax inside an evaluation, which erases
     /// what it created, so every record is on a node. The constructions'
     /// syntax does not cross the handoff.
-    pub(super) fn into_nodes(self) -> EmittedNodes {
+    pub(super) fn into_nodes(mut self) -> EmittedNodes {
         let (mut on_nodes, mut opless) = (0u64, 0u64);
         let mut seal = |op: bool, facts: &mut Option<Box<NodeFacts>>| {
             opless += u64::from(!op);
@@ -342,12 +376,10 @@ impl Emitter {
             }
             on_nodes += u64::from(facts.is_some());
         };
-        let mut statements = self.statements;
-        for node in &mut statements {
+        for node in &mut self.nodes.statements {
             seal(node.op.is_some(), &mut node.facts);
         }
-        let mut expressions = self.expressions;
-        for node in &mut expressions {
+        for node in &mut self.nodes.expressions {
             seal(node.op.is_some(), &mut node.facts);
         }
         debug_assert!(
@@ -356,27 +388,32 @@ impl Emitter {
         );
         timing::count("emit.node_records", on_nodes);
         timing::count("emit.opless_nodes", opless);
-        EmittedNodes {
-            expressions,
-            statements,
-            index: self.index,
-            roots: self.roots,
-            wrapper_bodies: self.wrapper_bodies,
-            desugars: HashMap::new(),
-        }
+        self.nodes
+    }
+
+    /// Assert that no fact is kept on a sealed node: the seal has read it.
+    fn assert_open(&self, slot: EmittedSlot) {
+        debug_assert!(
+            !self.sealed.contains(&slot),
+            "a fact was set on a sealed node: {:?}",
+            match slot {
+                EmittedSlot::Statement(id) => &self.nodes.statements[id.0 as usize].at,
+                EmittedSlot::Expression(id) => &self.nodes.expressions[id.0 as usize].at,
+            }
+        );
     }
 
     fn facts(&self, slot: EmittedSlot) -> Option<&NodeFacts> {
         match slot {
-            EmittedSlot::Statement(id) => self.statements[id.0 as usize].facts.as_deref(),
-            EmittedSlot::Expression(id) => self.expressions[id.0 as usize].facts.as_deref(),
+            EmittedSlot::Statement(id) => self.nodes.statements[id.0 as usize].facts.as_deref(),
+            EmittedSlot::Expression(id) => self.nodes.expressions[id.0 as usize].facts.as_deref(),
         }
     }
 
     fn facts_mut(&mut self, slot: EmittedSlot) -> &mut Option<Box<NodeFacts>> {
         match slot {
-            EmittedSlot::Statement(id) => &mut self.statements[id.0 as usize].facts,
-            EmittedSlot::Expression(id) => &mut self.expressions[id.0 as usize].facts,
+            EmittedSlot::Statement(id) => &mut self.nodes.statements[id.0 as usize].facts,
+            EmittedSlot::Expression(id) => &mut self.nodes.expressions[id.0 as usize].facts,
         }
     }
 
@@ -398,15 +435,15 @@ impl Emitter {
 
     const fn allocated(&self) -> Allocated {
         Allocated {
-            statements: self.statements.len(),
-            expressions: self.expressions.len(),
+            statements: self.nodes.statements.len(),
+            expressions: self.nodes.expressions.len(),
         }
     }
 
     /// Allocate a node for `at` unless one holds it, moving its pending
     /// record onto it; the node's slot either way.
     fn allocate(&mut self, at: SourceSpan, kind: ArenaKind) -> EmittedSlot {
-        let vacant = match self.index.entry(at) {
+        let vacant = match self.nodes.index.entry(at) {
             Entry::Occupied(occupied) => return *occupied.get(),
             Entry::Vacant(vacant) => vacant,
         };
@@ -414,8 +451,8 @@ impl Emitter {
         let at = vacant.key().clone();
         let slot = match kind {
             ArenaKind::Statement => {
-                let id = CheckedStmtId(slot_position(self.statements.len()));
-                self.statements.push(EmittedStmt {
+                let id = CheckedStmtId(slot_position(self.nodes.statements.len()));
+                self.nodes.statements.push(EmittedStmt {
                     at,
                     op: None,
                     applications: Vec::new(),
@@ -425,8 +462,8 @@ impl Emitter {
                 EmittedSlot::Statement(id)
             }
             ArenaKind::Expression => {
-                let id = CheckedNodeId(slot_position(self.expressions.len()));
-                self.expressions.push(EmittedExpr {
+                let id = CheckedNodeId(slot_position(self.nodes.expressions.len()));
+                self.nodes.expressions.push(EmittedExpr {
                     at,
                     op: None,
                     applications: Vec::new(),
@@ -448,6 +485,9 @@ impl Emitter {
 
     /// A node's record slot handed out for a write: journaled under a probe.
     fn write(&mut self, slot: EmittedSlot) -> &mut Option<Box<NodeFacts>> {
+        if self.probes == 0 {
+            self.assert_open(slot);
+        }
         if self.probes > 0 {
             let previous = self.facts(slot).cloned().map(Box::new);
             self.undo.push((slot, previous));
@@ -525,7 +565,8 @@ struct Operations<'a> {
 
 impl Visitor for Operations<'_> {
     fn visit_stmt(&mut self, statement: &Stmt) {
-        let Some(&EmittedSlot::Statement(id)) = self.emitter.index.get(&statement.source_span())
+        let Some(&EmittedSlot::Statement(id)) =
+            self.emitter.nodes.index.get(&statement.source_span())
         else {
             return;
         };
@@ -534,10 +575,10 @@ impl Visitor for Operations<'_> {
             return;
         }
         let ops = ops::Ops {
-            index: &self.emitter.index,
+            index: &self.emitter.nodes.index,
         };
         if let Ok(op) = ops.statement(statement) {
-            let node = &mut self.emitter.statements[position];
+            let node = &mut self.emitter.nodes.statements[position];
             node.op = Some(op.op);
             node.applications = op.applications;
             node.loop_target = op.loop_target;
@@ -545,7 +586,8 @@ impl Visitor for Operations<'_> {
     }
 
     fn visit_expr(&mut self, expression: &Expr) {
-        let Some(&EmittedSlot::Expression(id)) = self.emitter.index.get(&expression.source_span())
+        let Some(&EmittedSlot::Expression(id)) =
+            self.emitter.nodes.index.get(&expression.source_span())
         else {
             return;
         };
@@ -554,10 +596,10 @@ impl Visitor for Operations<'_> {
             return;
         }
         let ops = ops::Ops {
-            index: &self.emitter.index,
+            index: &self.emitter.nodes.index,
         };
         if let Ok(op) = ops.expression(expression) {
-            let node = &mut self.emitter.expressions[position];
+            let node = &mut self.emitter.nodes.expressions[position];
             node.op = Some(op.op);
             node.applications = op.applications;
             node.loop_targets = op.loop_targets;
@@ -603,10 +645,12 @@ mod tests {
     /// Every record the check can read, pending ones included.
     fn records(emitter: &Emitter) -> HashMap<SourceSpan, bool> {
         let statements = emitter
+            .nodes
             .statements
             .iter()
             .map(|node| (&node.at, &node.facts));
         let expressions = emitter
+            .nodes
             .expressions
             .iter()
             .map(|node| (&node.at, &node.facts));
@@ -646,12 +690,13 @@ mod tests {
         emitter
             .record(value(&synthesized).source_span())
             .truthiness_condition = true;
-        assert!(emitter.index.contains_key(&synthesized.source_span()));
+        assert!(emitter.nodes.index.contains_key(&synthesized.source_span()));
         emitter.roll_back(probe);
 
-        assert!(!emitter.index.contains_key(&synthesized.source_span()));
+        assert!(!emitter.nodes.index.contains_key(&synthesized.source_span()));
         assert!(
             !emitter
+                .nodes
                 .index
                 .contains_key(&value(&synthesized).source_span())
         );
@@ -712,7 +757,7 @@ mod tests {
             .truthiness_condition = true;
         let slot = emitter.enter_expression(&construction);
         assert!(matches!(
-            emitter.index.get(&construction.source_span()),
+            emitter.nodes.index.get(&construction.source_span()),
             Some(EmittedSlot::Expression(id)) if Some(*id) == slot
         ));
         let nodes = emitter.into_nodes();
@@ -737,6 +782,51 @@ mod tests {
         emitter.enter_statement(&entered);
         emitter.record(evaluated.source_span()).truthiness_condition = true;
         emitter.into_nodes();
+    }
+
+    #[test]
+    #[cfg(debug_assertions)]
+    #[should_panic(expected = "a fact was set on a sealed node")]
+    fn a_sealed_node_takes_no_fact() {
+        let entered = statement();
+        let mut emitter = Emitter::default();
+        emitter.enter_statement(&entered);
+        let sealed = emitter.nodes.index[&value(&entered).source_span()];
+        emitter.close([sealed]);
+        emitter
+            .record(value(&entered).source_span())
+            .truthiness_condition = true;
+    }
+
+    #[test]
+    #[cfg(debug_assertions)]
+    #[should_panic(expected = "a fact was set on a sealed node")]
+    fn a_sealed_node_takes_no_fact_a_probe_keeps() {
+        let entered = statement();
+        let mut emitter = Emitter::default();
+        emitter.enter_statement(&entered);
+        let sealed = emitter.nodes.index[&value(&entered).source_span()];
+        emitter.close([sealed]);
+        emitter.open_probe();
+        emitter
+            .record(value(&entered).source_span())
+            .truthiness_condition = true;
+        emitter.keep_probed();
+    }
+
+    #[test]
+    fn a_probe_that_rolls_back_may_write_a_sealed_node() {
+        let entered = statement();
+        let mut emitter = Emitter::default();
+        emitter.enter_statement(&entered);
+        let sealed = emitter.nodes.index[&value(&entered).source_span()];
+        emitter.close([sealed]);
+        let probe = emitter.open_probe();
+        emitter
+            .record(value(&entered).source_span())
+            .truthiness_condition = true;
+        emitter.roll_back(probe);
+        assert!(records(&emitter).is_empty());
     }
 
     #[test]
@@ -895,9 +985,19 @@ mod tests {
         let mut emitter = Emitter::default();
         let probe = emitter.open_probe();
         emitter.enter_expression(&construction);
-        assert!(emitter.index.contains_key(&construction.source_span()));
+        assert!(
+            emitter
+                .nodes
+                .index
+                .contains_key(&construction.source_span())
+        );
         emitter.roll_back(probe);
-        assert!(!emitter.index.contains_key(&construction.source_span()));
+        assert!(
+            !emitter
+                .nodes
+                .index
+                .contains_key(&construction.source_span())
+        );
         assert!(emitter.into_nodes().expressions.is_empty());
     }
 }

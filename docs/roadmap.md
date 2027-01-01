@@ -30,7 +30,7 @@ landing, filing, or moving an entry edits that entry alone. The **Model:**
 bullet is an estimate, not a sort key. An entry marked *(standing)* is
 guidance kept in view, never scheduled.
 
-Next free ID: **R3872**.
+Next free ID: **R3873**.
 
 ## Ordered Work
 
@@ -1501,40 +1501,21 @@ Track: `waist-w9-bodies`.
 Stage W9 of `docs/pliron-backend-pivot-plan.md`, before its first part. Since
 R3596 (W9.1) the emitter takes a program a body at a time, each as a
 `CheckedBody`, in any order. The check still hands it none until the whole
-program is checked. These entries make a body final when its own check ends,
-and the last one hands it over there.
+program is checked. Since R3867 (W9.1e) a body is final when its own check
+ends, and the last entry hands it over there.
 
 - A slice leaves the emitted module's text unchanged.
-
-- [ ] **R3867 Every body is sealed after the last body's check**
-
-  Slice W9.1e of `docs/pliron-backend-pivot-plan.md`. `emitted/seal.rs` turns
-  what the check recorded into the checked nodes, for the whole program at once.
-  - Keep one `Seal` for the check, and seal a function when its root ends and
-    each method, trait member, and wrapper when its own check ends. A struct's
-    statement is sealed first, holding no method, and each is added to it.
-  - `HandoffStores::into_program` then only assembles.
-  - Node numbers change with the order. Compare a package built before and
-    after.
-  - A fact written to a sealed node is an error in debug builds. One the corpus
-    shows belongs to this entry.
-  - A caller's emission reads its callee's defaults. Every default outside a
-    body is checked before the first body (R3864), but its nodes are allocated
-    when its statement's root is entered. Seal the defaults before the first
-    body.
-  - Done when a body's nodes can be read before the next body is checked.
-  - Lift a body's closures where its seal ends: `ClosureLift`
-    (`crates/mojito-checked/src/closure_uses.rs`) takes one body already, over
-    the tables and the declaration sites, which are still the checker's then.
-    `ClosureLift::program` goes.
-  - Depends on nothing.
-  - Model: Opus, Planned.
 
 - [ ] **R3868 The check hands no body to the emitter**
 
   Slice W9.1f of `docs/pliron-backend-pivot-plan.md`. `mojito-checker` gains an
   edge to `mojito-emit`, as upstream's parser uses its `IREmitter`. The owner
   approved the edge on 2026-12-25.
+  - `check_module_block` seals every declaration, its bodies empty, before the
+    first body (`Checker::seal_declarations`), so `declare_signatures` has all it
+    reads there. Each body's nodes are sealed and its closures lifted by the
+    `seal_` call where its check ends (`checker/handoff.rs`), which is where the
+    emitter takes it.
   - `check_module` makes the `ProgramEmitter` once `settle_conformances` has run,
     and calls `ProgramEmitter::body` where a body's check ends:
     `check_module_block`, `check_method`, `check_trait_members`, and
@@ -1684,7 +1665,8 @@ its consumer converts it.
   Slice W9.9 of `docs/pliron-backend-pivot-plan.md`.
   - Close a node in `Emitter` when its expression's check returns, and have
     `record_at` (184 call sites) report a write to a closed one. R3867 (W9.1e)
-    closes it at its body's end already.
+    closes it at its body's end already (`Emitter::close`), and a debug build
+    asserts it.
   - List the writes by fact over the corpus, and correct this track's other
     entries by the list.
   - Then fix the literals, names, and constants: `ty`, `binding`,
@@ -6610,6 +6592,24 @@ Within the track, an entry Mojito runs to a wrong result, or accepts where the p
     then `print(once())`. The pin prints 12. Mojito refuses it as unsupported
     (`reject_default_lambdas`), for the same lack of a scope.
   - Found while landing R3596 (2026-12-31).
+  - Depends on nothing.
+  - Model: Opus, Not Planned.
+
+- [ ] **R3872 A module constant's call that omits a defaulted argument is applied
+  to too few**
+
+  `comptime A = later()` over `def later(x: Int = 4) -> Int` is refused in the
+  elaborator: "unsupported compile-time application of `later` binds 0 of its 1
+  parameters". The pin prints 4.
+  - The constant's value applies `later` to no argument. A body's
+    `comptime A = later()` applies it to the default and runs, as
+    `comptime A = later(4)` does at module scope.
+  - Probe: that constant, then `print(A)` in `main`.
+  - Probe: `comptime A = later() + 1`.
+  - Probe: that constant as a default, `def q(w: Int = A)` and a struct's
+    `def __init__(out self, w: Int = A)`.
+  - Add an `assets/ok` fixture.
+  - Found while landing R3867 (2026-12-31).
   - Depends on nothing.
   - Model: Opus, Not Planned.
 

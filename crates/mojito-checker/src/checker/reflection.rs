@@ -37,10 +37,9 @@ impl Checker<'_> {
     /// binding is kept for inlining at its compile-time uses.
     pub(super) fn infer_reflection(&self, expr: &Expr) -> Result<Option<AstType>, TypeError> {
         match &expr.kind {
-            ExprKind::Identifier(name) => match self.local_comptime_value(name) {
-                Some(bound) => self.infer_reflection(bound),
-                None => Ok(None),
-            },
+            ExprKind::Identifier(name) => self
+                .read_comptime_value(name, |bound| self.infer_reflection(bound))
+                .unwrap_or(Ok(None)),
             ExprKind::Invoke {
                 callee,
                 param_args,
@@ -109,9 +108,9 @@ impl Checker<'_> {
             } if args.is_empty()
                 && kwargs.is_empty()
                 && let [ParamArg::Value(index)] = param_args.as_slice()
-                && let Some(bound) = self.local_comptime_value(name)
-                && let Some((ReflectionQuery::FieldTypes, list)) =
-                    self.reflection_list(bound)? =>
+                && let Some(bound) =
+                    self.read_comptime_value(name, |bound| self.reflection_list(bound))
+                && let Some((ReflectionQuery::FieldTypes, list)) = bound? =>
             {
                 let element = self.reflection_list_element(list, index)?;
                 self.construct_dependent(expr.source_span(), element)
@@ -214,10 +213,9 @@ impl Checker<'_> {
     /// `r.field["x"].T`, or a bound name of one.
     pub(super) fn reflected_type_operand(&self, expr: &Expr) -> Result<Option<AstType>, TypeError> {
         match &expr.kind {
-            ExprKind::Identifier(name) => match self.local_comptime_value(name) {
-                Some(bound) => self.reflected_type_operand(bound),
-                None => Ok(None),
-            },
+            ExprKind::Identifier(name) => self
+                .read_comptime_value(name, |bound| self.reflected_type_operand(bound))
+                .unwrap_or(Ok(None)),
             ExprKind::Member { object, field } if field == "T" => self.reflection_handle(object),
             ExprKind::Index { object, index } => match self.reflection_list(object)? {
                 Some((ReflectionQuery::FieldTypes, list)) => {
@@ -411,6 +409,23 @@ impl Checker<'_> {
             .or_else(|| self.installed_comptime_value(name))
     }
 
+    /// What `read` reads of the syntax bound to the `comptime` name `name`. A
+    /// module constant's syntax is its own statement's, whose nodes hold the
+    /// facts its check sets, so reading it from another leaves none there.
+    pub(super) fn read_comptime_value<R>(
+        &self,
+        name: &str,
+        read: impl FnOnce(&Expr) -> R,
+    ) -> Option<R> {
+        let bound = self.local_comptime_value(name)?;
+        let own = (self.local_comptime_values.iter().skip(1)).any(|scope| scope.contains_key(name));
+        Some(if own {
+            read(bound)
+        } else {
+            self.query(|| read(bound))
+        })
+    }
+
     /// `FT()` over a reflected field type, the construction at `span`: the
     /// type must be proved `Defaultable`, as the pin requires. The
     /// construction is recorded for the emitter, which constructs the type the
@@ -526,10 +541,9 @@ impl Checker<'_> {
         expr: &Expr,
     ) -> Result<Option<(AstType, ReflectionQuery)>, TypeError> {
         match &expr.kind {
-            ExprKind::Identifier(name) => match self.local_comptime_value(name) {
-                Some(bound) => self.reflection_query_of(bound),
-                None => Ok(None),
-            },
+            ExprKind::Identifier(name) => self
+                .read_comptime_value(name, |bound| self.reflection_query_of(bound))
+                .unwrap_or(Ok(None)),
             ExprKind::Call {
                 name,
                 param_args,
@@ -642,10 +656,9 @@ impl Checker<'_> {
             } if name == "reflect" && args.is_empty() && kwargs.is_empty() => {
                 self.reflection_subject(expr, param_args).map(Some)
             }
-            ExprKind::Identifier(name) => match self.local_comptime_value(name) {
-                Some(bound) => self.reflection_handle(bound),
-                None => Ok(None),
-            },
+            ExprKind::Identifier(name) => self
+                .read_comptime_value(name, |bound| self.reflection_handle(bound))
+                .unwrap_or(Ok(None)),
             ExprKind::Index { object, index } => {
                 let ExprKind::Member {
                     object: inner,

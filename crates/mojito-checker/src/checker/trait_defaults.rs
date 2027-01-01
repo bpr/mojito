@@ -552,6 +552,7 @@ impl Checker<'_> {
                 };
                 let symbol = self.trait_member_symbol((name, index), method)?;
                 self.check_trait_member(stmt.module.as_ref(), name, &member, &symbol)?;
+                self.seal_member(stmt.module.as_ref(), name, index);
             }
         }
         Ok(())
@@ -612,6 +613,7 @@ impl Checker<'_> {
                     .enter_wrapper_body(*position, &wrapper.body);
                 self.check_default_wrapper(self_ty, wrapper, index)?;
                 self.settle_lifted_applications();
+                self.seal_wrapper(*position);
                 Ok(())
             });
             self.exit_struct_scope(saved);

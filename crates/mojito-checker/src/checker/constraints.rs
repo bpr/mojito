@@ -3154,12 +3154,14 @@ impl Checker<'_> {
         // A local `comptime` binding of a string literal's KGEN string
         // (`comptime v = "None".value`), of an untyped attribute, or of a
         // closed raw list is inlined.
-        if let Some(bound) = self.local_comptime_value(name)
-            && (self.reads_literal_value(bound)
+        let inlined = self.read_comptime_value(name, |bound| {
+            (self.reads_literal_value(bound)
                 || self.builds_attribute(bound)
                 || self.reads_raw_list(bound))
-        {
-            return self.build_ct(bound, recording);
+            .then(|| self.build_ct(bound, recording))
+        });
+        if let Some(Some(built)) = inlined {
+            return built;
         }
         // A type parameter in scope shadows a same-named module constant.
         if let Some(ty) = self
@@ -3956,8 +3958,10 @@ impl Checker<'_> {
     /// other expression.
     fn compile_time_struct_value(&self, expr: &Expr) -> Option<Result<AstType, TypeError>> {
         match &expr.kind {
-            ExprKind::Identifier(name) => match self.local_comptime_value(name) {
-                Some(bound) => self.compile_time_struct_value(bound),
+            ExprKind::Identifier(name) => match self
+                .read_comptime_value(name, |bound| self.compile_time_struct_value(bound))
+            {
+                Some(read) => read,
                 None => self
                     .build_ct_name(name, Recording::Silent)
                     .ok()
@@ -4809,9 +4813,12 @@ impl Checker<'_> {
                 return Some(ty);
             }
             return self
-                .local_comptime_value(name)
-                .filter(|bound| self.reads_raw_list(bound))
-                .and_then(|bound| self.member_value_type(bound));
+                .read_comptime_value(name, |bound| {
+                    self.reads_raw_list(bound)
+                        .then(|| self.member_value_type(bound))
+                        .flatten()
+                })
+                .flatten();
         }
         let ExprKind::Member { object, field } = &expr.kind else {
             return None;
@@ -5620,12 +5627,9 @@ impl Checker<'_> {
             (TypeListReceiver::Pack(binder), element)
         };
         match &expr.kind {
-            ExprKind::Identifier(name) if !is_enclosing_pack(name) => {
-                match self.local_comptime_value(name) {
-                    Some(bound) => self.typed_typelist_receiver(bound),
-                    None => Ok(None),
-                }
-            }
+            ExprKind::Identifier(name) if !is_enclosing_pack(name) => self
+                .read_comptime_value(name, |bound| self.typed_typelist_receiver(bound))
+                .unwrap_or(Ok(None)),
             // A value pack's list is a `ParameterList`, never a `TypeList`.
             ExprKind::Identifier(name) if self.value_pack_in_scope(name).is_some() => Ok(None),
             ExprKind::Identifier(name) => Ok(Some(pack(

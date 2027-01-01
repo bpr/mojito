@@ -5396,23 +5396,25 @@ impl CheckedTables {
                     .collect(),
             ]
         };
-        Self::new(copy.expressions, copy.statements, vec![root], wrapper_roots)
-    }
-
-    /// The tables of `expressions` and `statements` under `roots` and each
-    /// default wrapper's `wrapper_roots`.
-    pub(crate) const fn new(
-        expressions: Vec<CheckedExpr>,
-        statements: Vec<CheckedStmt>,
-        roots: Vec<CheckedStmtId>,
-        wrapper_roots: Vec<Vec<CheckedStmtId>>,
-    ) -> Self {
         Self {
-            expressions,
-            statements,
-            roots,
+            expressions: copy.expressions,
+            statements: copy.statements,
+            roots: vec![root],
             wrapper_roots,
         }
+    }
+
+    /// Hold `roots` as the module's root statements, in source order.
+    pub(crate) fn set_roots(&mut self, roots: Vec<CheckedStmtId>) {
+        self.roots = roots;
+    }
+
+    /// Hold `body` as the statements of default wrapper `index`.
+    pub(crate) fn set_wrapper_root(&mut self, index: usize, body: Vec<CheckedStmtId>) {
+        if self.wrapper_roots.len() <= index {
+            self.wrapper_roots.resize_with(index + 1, Vec::new);
+        }
+        self.wrapper_roots[index] = body;
     }
 
     /// The tables with each node's identity its position.
@@ -6274,7 +6276,7 @@ pub struct DeclarationSites {
     pub declaration_symbols: HashMap<GenericSite, String>,
 }
 
-impl DeclarationSites {
+impl SiteTypes<'_> {
     /// Rebuild through `rewrite` every type the sites of the `def` whose
     /// statement node is `statement` hold.
     pub(crate) fn rewrite_function(&mut self, statement: &CheckedStmt, rewrite: &mut dyn Rewrite) {
@@ -6356,12 +6358,19 @@ pub trait NodeMap {
 /// from: the check's declaration sites, and the symbol it spelled each
 /// overloaded declaration.
 #[derive(Clone, Copy)]
-pub(crate) struct Signatures<'a> {
-    pub(crate) checked_types: &'a HashMap<AnnotationSite, AstType>,
-    pub(crate) generic_parameters: &'a HashMap<GenericSite, AstType>,
-    pub(crate) declaration_effects: &'a HashMap<AnnotationSite, DeclarationEffect>,
-    pub(crate) fieldwise_conventions: &'a HashMap<String, Vec<Option<ArgConvention>>>,
-    pub(crate) declaration_symbols: &'a HashMap<GenericSite, String>,
+pub struct Signatures<'a> {
+    pub checked_types: &'a HashMap<AnnotationSite, AstType>,
+    pub generic_parameters: &'a HashMap<GenericSite, AstType>,
+    pub declaration_effects: &'a HashMap<AnnotationSite, DeclarationEffect>,
+    pub fieldwise_conventions: &'a HashMap<String, Vec<Option<ArgConvention>>>,
+    pub declaration_symbols: &'a HashMap<GenericSite, String>,
+}
+
+/// The types of the declaration sites, as a lift rewrites them.
+pub struct SiteTypes<'a> {
+    pub checked_types: &'a mut HashMap<AnnotationSite, AstType>,
+    pub generic_parameters: &'a mut HashMap<GenericSite, AstType>,
+    pub declaration_effects: &'a mut HashMap<AnnotationSite, DeclarationEffect>,
 }
 
 impl Signatures<'_> {
@@ -6420,7 +6429,7 @@ impl Signatures<'_> {
 
     /// The checked signature of the member `method` of struct
     /// `declaration`, of `arity` declared parameters.
-    pub(crate) fn method(
+    pub fn method(
         &self,
         module: Option<&String>,
         declaration: &str,

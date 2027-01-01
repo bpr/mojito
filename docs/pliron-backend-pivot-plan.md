@@ -1374,7 +1374,7 @@ package's checked syntax.
 | W9.1b | R3864 (landed 2026-12-31) | A method's or a requirement's parameter defaults are checked with its body. Landed with every default outside a body checked where its signature registers. What was found is below. | No body's check checks a parameter default. | W9.1 |
 | W9.1c | R3865 (landed 2026-12-31) | The checker borrows its context as `&Context`. Landed, with every lookup of an installed table taking the context. What was found is below. | `Checker` holds `&mut Context` and no table holds a context. | W9.1 |
 | W9.1d | R3866 (landed 2026-12-31) | The closures of every body are typed after the last body's check. Landed as a lift of one body at a time, over the sealed tables. What was found is below. | `CheckedProgram::new` rewrites nothing. | W9.1 |
-| W9.1e | R3867 | Every body is sealed after the last body's check. | A body's nodes can be read before the next body is checked. | W9.1b, W9.1d |
+| W9.1e | R3867 (landed 2026-12-31) | Every body is sealed after the last body's check. Landed with every declaration sealed before the first body, and each body sealed and lifted where its check ends. What was found is below. | A body's nodes can be read before the next body is checked. | W9.1b, W9.1d |
 | W9.1f | R3868 | The check hands no body to the emitter. | Compiling a source program emits each body before the next is checked. | W9.1c, W9.1e |
 | W9.2 | R3597 | A straight-line statement goes through a region tree before it is emitted. | `mojito-hir` lowers none of them. | W9.1f |
 | W9.3 | R3598 | A loop or an `if` is emitted from a region tree. | `mojito-hir` lowers no loop and no `if`. | W9.2, R1227 |
@@ -3629,6 +3629,18 @@ package's checked syntax.
     declaration sites. W9.1e lifts while those are still the checker's.
   - Of 7,473 programs, the 420 that nest a `def` or spell a lambda emit the same
     module text. Neither build rewrites anything in the others.
+- What R3867 (W9.1e) found, on 2026-12-31:
+  - Sealing the defaults first is not enough for W9.1f. `declare_signatures`
+    reads each declaration's whole node, so every `def`, struct, and trait is
+    sealed before the first body, its methods' heads included.
+  - Node numbers do not reach a package, whose units number their nodes again.
+  - Seven programs of 7,669 set a fact on a sealed node, all in one way: a body
+    typed the syntax of another declaration again, a module constant's value or
+    an omitted argument's default. Each is now read inside `Checker::query`.
+  - A probe's write to a sealed node that it rolls back is common and harmless.
+    W9.9 must judge the writes that are kept, as the assertion does.
+  - The module initializer spans several roots and ends after the last one.
+  - The 7,669 programs emit the same module text.
 - Not yet known of W6 to W10, and the entry that asks:
   - how many of the 184 `record_at` calls write to a node whose check has
     ended (W9.9).

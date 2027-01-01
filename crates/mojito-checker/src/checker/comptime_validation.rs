@@ -671,9 +671,9 @@ impl Checker<'_> {
             values: listed.map(|listed| listed.defaults.clone()),
             depth: nested.map(|_| self.nested_scopes.len()),
         };
-        let shared = self
-            .declared_defaults
-            .borrow()
+        // Comparing two defaults types them, which opens a probe over the log.
+        let declared = self.declared_defaults.borrow().to_vec();
+        let shared = declared
             .iter()
             .find(|earlier| {
                 earlier.function.is_same(self.ctx, &read.function)
@@ -727,7 +727,7 @@ impl Checker<'_> {
         match default {
             ListedDefault::Declared(value) => Some(*value),
             ListedDefault::Spelled(default) => spells_constant(default)
-                .then(|| self.compile_dependent_ct_expr(default).ok())
+                .then(|| self.query(|| self.compile_dependent_ct_expr(default).ok()))
                 .flatten()
                 .filter(|value| value.is_constant(self.ctx)),
         }
@@ -3937,7 +3937,7 @@ impl Checker<'_> {
                     && self.binding_scope(name).is_none_or(|scope| scope == 0)
                     && self.value_parameter_in_scope(name).is_none()
             })
-            .then(|| self.applied_argument(default, ty))
+            .then(|| self.query(|| self.applied_argument(default, ty)))
             .flatten()
     }
 
@@ -4191,8 +4191,8 @@ impl Checker<'_> {
                 // A local reflection handle (`comptime r = reflect[T]`)
                 // reads the binders its subject names.
                 None if let Some(subject) = self
-                    .local_comptime_value(name)
-                    .and_then(|bound| self.reflection_handle(bound).ok().flatten()) =>
+                    .read_comptime_value(name, |bound| self.reflection_handle(bound).ok().flatten())
+                    .flatten() =>
                 {
                     if !self.read_type_binder(subject, &mut read) {
                         return None;
@@ -5848,7 +5848,10 @@ impl Checker<'_> {
         name: &str,
     ) -> Option<Result<AstType, TypeError>> {
         let bound = self.local_comptime_value(name)?;
-        if !matches!(self.type_list_operand(bound), Ok(Some(_))) {
+        if !matches!(
+            self.read_comptime_value(name, |bound| self.type_list_operand(bound)),
+            Some(Ok(Some(_)))
+        ) {
             return None;
         }
         let computed = match &bound.kind {

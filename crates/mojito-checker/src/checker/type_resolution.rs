@@ -5000,8 +5000,10 @@ impl Checker<'_> {
         let ExprKind::Identifier(name) = &expr.kind else {
             return None;
         };
-        if let Some(bound) = self.local_comptime_value(name) {
-            return self.compile_time_value_type(bound).ok();
+        if let Some(ty) =
+            self.read_comptime_value(name, |bound| self.compile_time_value_type(bound).ok())
+        {
+            return ty;
         }
         self.member_subject(expr)
     }

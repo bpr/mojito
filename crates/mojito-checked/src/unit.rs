@@ -225,16 +225,6 @@ impl<'a> MemberOwner<'a> {
 }
 
 impl CheckedTables {
-    /// The unit of every body the check checked, `wrappers`' among them.
-    pub(crate) fn bodies<'w>(
-        &self,
-        wrappers: &'w [CheckedDefaultWrapper],
-    ) -> Vec<LoweringUnit<'w>> {
-        (self.roots().iter())
-            .flat_map(|root| self.statement_bodies(*root, wrappers))
-            .collect()
-    }
-
     /// The units of the bodies the module's statement `root` declares: a
     /// `def`'s, a constant's, each of a struct's methods and then its
     /// `wrappers`, and each trait method's that has a body or a default.
@@ -284,7 +274,16 @@ impl CheckedTables {
     /// The statement nodes of the module initializer: the top-level
     /// statements but the declarations.
     pub fn module_initializer(&self) -> Vec<CheckedStmtId> {
-        (self.roots().iter().copied())
+        self.initializer_among(self.roots().iter().copied())
+    }
+
+    /// The statement nodes among `roots` that belong to the module
+    /// initializer.
+    pub(crate) fn initializer_among(
+        &self,
+        roots: impl Iterator<Item = CheckedStmtId>,
+    ) -> Vec<CheckedStmtId> {
+        roots
             .filter(|root| {
                 self.statement(*root).is_some_and(|statement| {
                     !matches!(

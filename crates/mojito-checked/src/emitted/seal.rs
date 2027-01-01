@@ -13,98 +13,209 @@
 //! the order [`CheckedOp::map_operands`] visits them, and a node reached twice
 //! is sealed twice: the HIR, the ops, and the package read the ids in that
 //! order.
+//!
+//! [`Sealing`] adds to one set of tables through the check, in upstream's
+//! order: every declaration first, its bodies empty, and then each body into
+//! the declaration that holds it, where its check ends.
 
-use super::{EmittedDesugar, EmittedExpr, EmittedNodes, EmittedStmt, Unsealed, substituted};
+use super::{
+    EmittedDesugar, EmittedExpr, EmittedNodes, EmittedSlot, EmittedStmt, Unsealed, substituted,
+};
 use crate::ast_type::TableParam;
 use crate::checked::{
     CheckedCommand, CheckedComprehensionClause, CheckedComprehensionUnpack, CheckedCondition,
-    CheckedDef, CheckedDefaultWrapper, CheckedExcept, CheckedMatchCase, CheckedMethod,
-    CheckedNodeId, CheckedOp, CheckedParamArg, CheckedParameter, CheckedPathRead, CheckedStmtId,
-    CheckedStmtOp, CheckedStruct, CheckedStructComptime, CheckedTables, CheckedTarget,
-    CheckedTargetKind, CheckedTrait, CheckedTraitComptime, CheckedTraitDefault, CheckedTraitMethod,
-    CheckedTupleUnpackElement, ConformanceFacts, DecidedOp, DeclarationSites, DeclaredLeaf,
-    ImplicitOp, MatchPlan, NodeFacts, NodeMap, Outermost, Signatures, TransferVerdict,
-    apply_spelled, expression_node, implicit_node, implicit_ops, lifted, lifted_node, map_params,
-    parameter_layout, spelled_construction, statement_node, subscript_attribute,
+    CheckedDef, CheckedExcept, CheckedMatchCase, CheckedMethod, CheckedNodeId, CheckedOp,
+    CheckedParamArg, CheckedParameter, CheckedPathRead, CheckedStmtId, CheckedStmtOp,
+    CheckedStruct, CheckedStructComptime, CheckedTables, CheckedTarget, CheckedTargetKind,
+    CheckedTrait, CheckedTraitComptime, CheckedTraitDefault, CheckedTraitMethod,
+    CheckedTupleUnpackElement, DecidedOp, DeclaredLeaf, ImplicitOp, MatchPlan, NodeFacts, NodeMap,
+    Outermost, Signatures, TransferVerdict, apply_spelled, expression_node, implicit_node,
+    implicit_ops, lifted, lifted_node, map_params, parameter_layout, spelled_construction,
+    statement_node, subscript_attribute,
 };
+use crate::unit::LoweringUnit;
 use mojito_ast::ast::BindingMode;
 use mojito_common::token::{SourceSpan, Span, SyntaxId};
 use mojito_dialect::types::PayloadTyArg;
 use pliron::context::Context;
 use std::cell::RefCell;
 
-/// The checked tables of `emitted`'s roots and of `wrappers`' bodies, the
-/// nodes the check entered for each, sealed from `emitted`.
-///
-/// Each node's op is composed with its facts, a declaration's symbol and
-/// signature read from `sites` and a fieldwise constructor's from
-/// `conformances`. Each wrapper's signature is set. An occurrence the check
-/// emitted no node or op for, or a wrapper whose body it never entered,
-/// leaves the tables [`Unsealed`].
-pub fn seal(
-    ctx: &Context,
-    emitted: &EmittedNodes,
-    wrappers: &mut [CheckedDefaultWrapper],
-    sites: &DeclarationSites,
-    conformances: &ConformanceFacts,
-) -> Result<CheckedTables, Unsealed> {
-    let expressions_span = mojito_common::timing::span("expressions");
-    let signatures = Signatures {
-        checked_types: &sites.checked_types,
-        generic_parameters: &sites.generic_parameters,
-        declaration_effects: &sites.declaration_effects,
-        fieldwise_conventions: &conformances.fieldwise_conventions,
-        declaration_symbols: &sites.declaration_symbols,
-    };
-    for wrapper in wrappers.iter_mut() {
-        wrapper.signature = signatures.method(
-            wrapper.module.as_ref(),
-            &wrapper.declaration,
-            wrapper.method_index,
-            wrapper.params.len(),
-        );
-    }
-    let mut seal = Seal {
-        ctx,
-        emitted,
-        signatures,
-        nodes: Vec::new(),
-        statements: Vec::new(),
-        functions: 0,
-        unsealed: RefCell::new(Unsealed::default()),
-        synthesized: RefCell::new(Vec::new()),
-    };
-    let roots = seal.block(&emitted.roots);
-    let wrapper_roots = (0..wrappers.len())
-        .map(|index| {
-            let Some(body) = emitted.wrapper_bodies.get(&index) else {
-                seal.unsealed.get_mut().miss(None);
-                return Vec::new();
-            };
-            seal.block(body)
-        })
-        .collect();
-    let unsealed = seal.unsealed.into_inner();
-    if unsealed.count > 0 {
-        return Err(unsealed);
-    }
-    drop(expressions_span);
-    Ok(CheckedTables::new(
-        seal.nodes,
-        seal.statements,
-        roots,
-        wrapper_roots,
-    ))
+/// The checked tables as the check fills them: every declaration first, then
+/// each body where its check ends.
+#[derive(Debug, Default)]
+pub struct Sealing {
+    tables: CheckedTables,
+    /// The sealed statements of each root, by the root's position.
+    roots: std::collections::BTreeMap<usize, Vec<CheckedStmtId>>,
+    /// Each declaration's emitted statement, by its sealed node.
+    declared: std::collections::HashMap<CheckedStmtId, CheckedStmtId>,
+    /// The sealed node of each struct and trait, by module and name.
+    owners: std::collections::HashMap<(Option<String>, String), CheckedStmtId>,
+    unsealed: Unsealed,
+    /// The slots sealed since they were last taken.
+    closed: Vec<EmittedSlot>,
 }
 
-/// The tables being sealed. A [`NodeMap`] from emitted slots to the sealed
-/// ids it assigns.
+impl Sealing {
+    pub const fn tables(&self) -> &CheckedTables {
+        &self.tables
+    }
+
+    pub const fn tables_mut(&mut self) -> &mut CheckedTables {
+        &mut self.tables
+    }
+
+    /// The node of the declaration that is root `position`.
+    pub fn root(&self, position: usize) -> Option<CheckedStmtId> {
+        self.roots.get(&position)?.first().copied()
+    }
+
+    /// The node of the struct or trait `name` of `module`.
+    pub fn owner(&self, module: Option<&String>, name: &str) -> Option<CheckedStmtId> {
+        self.owners
+            .get(&(module.cloned(), name.to_string()))
+            .copied()
+    }
+
+    /// Seal the declaration emitted at `slot`, root `position`, each of its
+    /// bodies empty.
+    pub fn declare(&mut self, source: SealSource<'_>, position: usize, slot: CheckedStmtId) {
+        let id = self.seal(source, |seal| seal.declaration(slot));
+        if let Some(statement) = self.tables.statement(id) {
+            let name = match &statement.op {
+                CheckedStmtOp::Struct(declaration) => Some(&declaration.name),
+                CheckedStmtOp::Trait(declaration) => Some(&declaration.name),
+                _ => None,
+            };
+            if let Some(name) = name {
+                self.owners
+                    .insert((statement.module.clone(), name.clone()), id);
+            }
+        }
+        self.declared.insert(id, slot);
+        self.roots.insert(position, vec![id]);
+    }
+
+    /// Seal the statement emitted at `slot`, root `position`, which declares
+    /// no body of its own.
+    pub fn statement(&mut self, source: SealSource<'_>, position: usize, slot: CheckedStmtId) {
+        let ids = self.seal(source, |seal| seal.block(&[slot]));
+        self.roots.insert(position, ids);
+    }
+
+    /// Seal the body `unit` names into the declaration that holds it.
+    pub fn body(&mut self, source: SealSource<'_>, unit: LoweringUnit<'_>) {
+        let (root, member) = match unit {
+            LoweringUnit::Function { root } => (root, None),
+            LoweringUnit::Method { root, member, .. }
+            | LoweringUnit::TraitMember { root, member, .. } => (root, Some(member)),
+            LoweringUnit::Wrapper { index, .. } => {
+                let sealed = if let Some(body) = source.emitted.wrapper_bodies.get(&index) {
+                    self.seal(source, |seal| seal.block(body))
+                } else {
+                    self.unsealed.miss(None);
+                    Vec::new()
+                };
+                self.tables.set_wrapper_root(index, sealed);
+                return;
+            }
+            _ => return,
+        };
+        let emitted = self
+            .declared
+            .get(&root)
+            .and_then(|slot| source.emitted.statements.get(slot.0 as usize))
+            .and_then(|node| node.op.as_ref());
+        let body = match (emitted, member) {
+            (Some(CheckedStmtOp::Def(def)), None) => Some(&def.body),
+            (Some(CheckedStmtOp::Struct(declaration)), Some(member)) => {
+                declaration.methods.get(member).map(|method| &method.body)
+            }
+            (Some(CheckedStmtOp::Trait(declaration)), Some(member)) => declaration
+                .methods
+                .get(member)
+                .and_then(|method| method.default.as_ref())
+                .map(|default| &default.body),
+            _ => None,
+        };
+        let Some(body) = body else {
+            self.unsealed.miss(None);
+            return;
+        };
+        let sealed = self.seal(source, |seal| seal.function_body(body));
+        let held = self
+            .tables
+            .statements
+            .get_mut(root.0 as usize)
+            .map(|node| &mut node.op);
+        match (held, member) {
+            (Some(CheckedStmtOp::Def(def)), None) => def.body = sealed,
+            (Some(CheckedStmtOp::Struct(declaration)), Some(member)) => {
+                declaration.methods[member].body = sealed;
+            }
+            (Some(CheckedStmtOp::Trait(declaration)), Some(member)) => {
+                if let Some(default) = &mut declaration.methods[member].default {
+                    default.body = sealed;
+                }
+            }
+            _ => {}
+        }
+    }
+
+    /// The emitted nodes sealed since this was last asked.
+    pub fn take_closed(&mut self) -> Vec<EmittedSlot> {
+        std::mem::take(&mut self.closed)
+    }
+
+    /// The tables, once every body is sealed.
+    pub fn finish(mut self) -> Result<CheckedTables, Unsealed> {
+        if self.unsealed.count > 0 {
+            return Err(self.unsealed);
+        }
+        self.tables
+            .set_roots(self.roots.into_values().flatten().collect());
+        Ok(self.tables)
+    }
+
+    /// The module initializer's statements among the roots sealed.
+    pub fn module_initializer(&self) -> Vec<CheckedStmtId> {
+        self.tables
+            .initializer_among(self.roots.values().flatten().copied())
+    }
+
+    fn seal<R>(&mut self, source: SealSource<'_>, seal: impl FnOnce(&mut Seal<'_>) -> R) -> R {
+        let mut walk = Seal {
+            ctx: source.ctx,
+            emitted: source.emitted,
+            signatures: source.signatures,
+            tables: &mut self.tables,
+            closed: &mut self.closed,
+            functions: 0,
+            unsealed: RefCell::new(std::mem::take(&mut self.unsealed)),
+            synthesized: RefCell::new(Vec::new()),
+        };
+        let sealed = seal(&mut walk);
+        self.unsealed = walk.unsealed.into_inner();
+        sealed
+    }
+}
+
+/// What a seal reads: the check's nodes and declaration sites.
+#[derive(Clone, Copy)]
+pub struct SealSource<'a> {
+    pub ctx: &'a Context,
+    pub emitted: &'a EmittedNodes,
+    pub signatures: Signatures<'a>,
+}
+
+/// The walk of one body, adding to the tables. A [`NodeMap`] from emitted
+/// slots to the sealed ids it assigns.
 struct Seal<'a> {
     ctx: &'a Context,
     emitted: &'a EmittedNodes,
     signatures: Signatures<'a>,
-    nodes: Vec<crate::checked::CheckedExpr>,
-    statements: Vec<crate::checked::CheckedStmt>,
+    tables: &'a mut CheckedTables,
+    closed: &'a mut Vec<EmittedSlot>,
     /// How many function bodies enclose the statement being sealed: a
     /// `def` inside one is named by its own name.
     functions: usize,
@@ -143,6 +254,7 @@ impl NodeMap for Seal<'_> {
         let (Some(op), Some(syntax)) = (&node.op, node.at.syntax) else {
             return self.missing_expression(Some(&node.at));
         };
+        self.closed.push(EmittedSlot::Expression(slot));
         let facts = held(node.facts.as_deref());
         if let Some(construction) = spelled_construction(facts) {
             // Only a substituted sugar hands its construction off: an
@@ -152,13 +264,13 @@ impl NodeMap for Seal<'_> {
             }
             let id = self.expression(construction);
             let core = self.core(id);
-            apply_spelled(&mut self.nodes[core.0 as usize], facts);
+            apply_spelled(&mut self.tables.expressions[core.0 as usize], facts);
             // The construction's own implicit operations (its conversion)
             // leave the value the sugar's binding is initialized with.
-            let binding_ty = self.nodes[core.0 as usize].binding_ty;
+            let binding_ty = self.tables.expressions[core.0 as usize].binding_ty;
             let mut wrapper = id;
             while wrapper != core {
-                let node = &mut self.nodes[wrapper.0 as usize];
+                let node = &mut self.tables.expressions[wrapper.0 as usize];
                 if node.binding_ty.is_none() {
                     node.binding_ty.clone_from(&binding_ty);
                 }
@@ -171,8 +283,8 @@ impl NodeMap for Seal<'_> {
         }
         let bracket_base = self.bracket_base(op);
         let op = self.shape_expression(node, op, facts).map_operands(self);
-        let id = CheckedNodeId(self.nodes.len() as u32);
-        self.nodes.push(expression_node(
+        let id = CheckedNodeId(self.tables.expressions.len() as u32);
+        self.tables.expressions.push(expression_node(
             self.ctx,
             id,
             op,
@@ -184,6 +296,18 @@ impl NodeMap for Seal<'_> {
     }
 
     fn statement(&mut self, slot: CheckedStmtId) -> CheckedStmtId {
+        self.sealed_statement(slot, true)
+    }
+}
+
+impl<'a> Seal<'a> {
+    /// The statement emitted at `slot`, a declaration whose bodies stay
+    /// empty.
+    fn declaration(&mut self, slot: CheckedStmtId) -> CheckedStmtId {
+        self.sealed_statement(slot, false)
+    }
+
+    fn sealed_statement(&mut self, slot: CheckedStmtId, bodies: bool) -> CheckedStmtId {
         let emitted = self.emitted;
         let Some(node) = emitted.statements.get(slot.0 as usize) else {
             return self.missing_statement(None);
@@ -191,21 +315,22 @@ impl NodeMap for Seal<'_> {
         let (Some(op), Some(syntax)) = (&node.op, node.at.syntax) else {
             return self.missing_statement(Some(&node.at));
         };
+        self.closed.push(EmittedSlot::Statement(slot));
         let facts = held(node.facts.as_deref());
         let op = match op {
             CheckedStmtOp::Def(def) => {
-                CheckedStmtOp::Def(Box::new(self.def(&node.at, syntax, def, facts)))
+                CheckedStmtOp::Def(Box::new(self.def(&node.at, syntax, def, facts, bodies)))
             }
             CheckedStmtOp::Struct(declaration) => {
-                CheckedStmtOp::Struct(Box::new(self.structure(&node.at, declaration)))
+                CheckedStmtOp::Struct(Box::new(self.structure(&node.at, declaration, bodies)))
             }
-            CheckedStmtOp::Trait(declaration) => {
-                CheckedStmtOp::Trait(Box::new(self.trait_declaration(&node.at, declaration)))
-            }
+            CheckedStmtOp::Trait(declaration) => CheckedStmtOp::Trait(Box::new(
+                self.trait_declaration(&node.at, declaration, bodies),
+            )),
             op => self.shape_statement(node, op, facts).map_operands(self),
         };
-        let id = CheckedStmtId(self.statements.len() as u32);
-        self.statements.push(statement_node(
+        let id = CheckedStmtId(self.tables.statements.len() as u32);
+        self.tables.statements.push(statement_node(
             id,
             op,
             (node.at.span, node.at.source.clone(), syntax),
@@ -213,9 +338,7 @@ impl NodeMap for Seal<'_> {
         ));
         id
     }
-}
 
-impl<'a> Seal<'a> {
     /// The placeholder slot naming `member`, which the seal allocates where
     /// an op's operand names it, after its object.
     fn synthesize(&self, member: SynthesizedMember) -> CheckedNodeId {
@@ -234,8 +357,8 @@ impl<'a> Seal<'a> {
             return self.missing_expression(Some(&member.at));
         };
         let object = self.expression(member.object);
-        let id = CheckedNodeId(self.nodes.len() as u32);
-        self.nodes.push(expression_node(
+        let id = CheckedNodeId(self.tables.expressions.len() as u32);
+        self.tables.expressions.push(expression_node(
             self.ctx,
             id,
             CheckedOp::Member {
@@ -350,7 +473,7 @@ impl<'a> Seal<'a> {
 
     /// The node `id` names under the implicit operations wrapping it.
     fn core(&self, mut id: CheckedNodeId) -> CheckedNodeId {
-        while let CheckedOp::Implicit { operand, .. } = self.nodes[id.0 as usize].op {
+        while let CheckedOp::Implicit { operand, .. } = self.tables.expressions[id.0 as usize].op {
             id = operand;
         }
         id
@@ -375,9 +498,13 @@ impl<'a> Seal<'a> {
         });
         let mut outer = self.implicit(id, ops);
         if let Some((application, uses)) = uses {
-            let constant = CheckedNodeId(self.nodes.len() as u32);
-            let node = lifted_node(constant, application, &self.nodes[outer.0 as usize]);
-            self.nodes.push(node);
+            let constant = CheckedNodeId(self.tables.expressions.len() as u32);
+            let node = lifted_node(
+                constant,
+                application,
+                &self.tables.expressions[outer.0 as usize],
+            );
+            self.tables.expressions.push(node);
             outer = self.implicit(constant, uses);
         }
         outer
@@ -387,9 +514,14 @@ impl<'a> Seal<'a> {
     /// innermost first: the outermost.
     fn implicit(&mut self, id: CheckedNodeId, ops: Vec<ImplicitOp>) -> CheckedNodeId {
         ops.into_iter().fold(id, |operand, op| {
-            let wrapper = CheckedNodeId(self.nodes.len() as u32);
-            let node = implicit_node(self.ctx, wrapper, op, &self.nodes[operand.0 as usize]);
-            self.nodes.push(node);
+            let wrapper = CheckedNodeId(self.tables.expressions.len() as u32);
+            let node = implicit_node(
+                self.ctx,
+                wrapper,
+                op,
+                &self.tables.expressions[operand.0 as usize],
+            );
+            self.tables.expressions.push(node);
             wrapper
         })
     }
@@ -496,6 +628,14 @@ impl<'a> Seal<'a> {
         let body = self.block(body);
         self.functions -= 1;
         body
+    }
+
+    fn member_body(&mut self, body: &[CheckedStmtId], sealed: bool) -> Vec<CheckedStmtId> {
+        if sealed {
+            self.function_body(body)
+        } else {
+            Vec::new()
+        }
     }
 
     /// The target of the destructuring statement at `at`, whose facts are
@@ -1143,6 +1283,7 @@ impl<'a> Seal<'a> {
         syntax: SyntaxId,
         def: &CheckedDef,
         facts: &NodeFacts,
+        bodies: bool,
     ) -> CheckedDef {
         let symbol = self.signatures.function_symbol(
             self.functions,
@@ -1156,7 +1297,7 @@ impl<'a> Seal<'a> {
                 .function(at.source.as_ref(), at.span, syntax, def.params.len());
         let params = map_params(self, &def.params);
         let where_clauses = self.expressions(&def.where_clauses);
-        let body = self.function_body(&def.body);
+        let body = self.member_body(&def.body, bodies);
         CheckedDef {
             symbol,
             signature,
@@ -1175,7 +1316,12 @@ impl<'a> Seal<'a> {
 
     /// A struct declared at `at`: its methods' symbols and signatures and
     /// its fields' types and conventions from its sites.
-    fn structure(&mut self, at: &SourceSpan, declaration: &CheckedStruct) -> CheckedStruct {
+    fn structure(
+        &mut self,
+        at: &SourceSpan,
+        declaration: &CheckedStruct,
+        bodies: bool,
+    ) -> CheckedStruct {
         let name = &declaration.name;
         let conformance_conditions = declaration
             .conformance_conditions
@@ -1205,7 +1351,7 @@ impl<'a> Seal<'a> {
                     .method(at.source.as_ref(), name, position, method.params.len());
             let params = map_params(self, &method.params);
             let where_clauses = self.expressions(&method.where_clauses);
-            let body = self.function_body(&method.body);
+            let body = self.member_body(&method.body, bodies);
             methods.push(CheckedMethod {
                 symbol,
                 signature,
@@ -1232,7 +1378,12 @@ impl<'a> Seal<'a> {
 
     /// A trait declared at `at`: its methods' symbols and signatures from
     /// its sites.
-    fn trait_declaration(&mut self, at: &SourceSpan, declaration: &CheckedTrait) -> CheckedTrait {
+    fn trait_declaration(
+        &mut self,
+        at: &SourceSpan,
+        declaration: &CheckedTrait,
+        bodies: bool,
+    ) -> CheckedTrait {
         let name = &declaration.name;
         let mut methods = Vec::with_capacity(declaration.methods.len());
         for (index, method) in declaration.methods.iter().enumerate() {
@@ -1245,7 +1396,7 @@ impl<'a> Seal<'a> {
             let params = map_params(self, &method.params);
             let where_clauses = self.expressions(&method.where_clauses);
             let default = method.default.as_ref().map(|default| CheckedTraitDefault {
-                body: self.function_body(&default.body),
+                body: self.member_body(&default.body, bodies),
                 inline: default.inline,
             });
             methods.push(CheckedTraitMethod {
@@ -1277,8 +1428,8 @@ impl<'a> Seal<'a> {
     /// are rejected.
     fn missing_expression(&mut self, at: Option<&SourceSpan>) -> CheckedNodeId {
         self.unsealed.get_mut().miss(at);
-        let id = CheckedNodeId(self.nodes.len() as u32);
-        self.nodes.push(expression_node(
+        let id = CheckedNodeId(self.tables.expressions.len() as u32);
+        self.tables.expressions.push(expression_node(
             self.ctx,
             id,
             CheckedOp::None,
@@ -1292,8 +1443,8 @@ impl<'a> Seal<'a> {
     /// As [`Self::missing_expression`], for a statement.
     fn missing_statement(&mut self, at: Option<&SourceSpan>) -> CheckedStmtId {
         self.unsealed.get_mut().miss(at);
-        let id = CheckedStmtId(self.statements.len() as u32);
-        self.statements.push(statement_node(
+        let id = CheckedStmtId(self.tables.statements.len() as u32);
+        self.tables.statements.push(statement_node(
             id,
             CheckedStmtOp::Pass,
             (Span::default(), None, SyntaxId(0)),
@@ -1310,20 +1461,22 @@ fn held(facts: Option<&NodeFacts>) -> &NodeFacts {
 
 #[cfg(test)]
 mod tests {
-    use super::seal;
+    use super::{SealSource, Sealing};
     use crate::ast_type::AstType;
     use crate::checked::{
-        BracketBinding, BracketBound, CheckedCommand, CheckedDefaultWrapper, CheckedMatchCase,
-        CheckedNodeId, CheckedOp, CheckedParamArg, CheckedParameter, CheckedPathRead,
-        CheckedPattern, CheckedPatternKind, CheckedStmtOp, CheckedTables, ConformanceFacts,
+        BracketBinding, BracketBound, CheckedCommand, CheckedDef, CheckedDefaultWrapper,
+        CheckedMatchCase, CheckedMethod, CheckedNodeId, CheckedOp, CheckedParamArg,
+        CheckedParameter, CheckedPathRead, CheckedPattern, CheckedPatternKind, CheckedSignature,
+        CheckedStmtId, CheckedStmtOp, CheckedStruct, CheckedTables, ConformanceFacts,
         DeclarationSites, ImplicitConstruct, ImplicitOp, MatchEmission, MatchPlan, NodeFacts,
-        TransferVerdict,
+        Signatures, TransferVerdict,
     };
     use crate::emitted::Unsealed;
     use crate::emitted::{EmittedDesugar, EmittedExpr, EmittedNodes, EmittedSlot, EmittedStmt};
-    use mojito_ast::ast::{Expr, ExprKind, ParamArg, Stmt, StmtKind};
+    use crate::unit::LoweringUnit;
+    use mojito_ast::ast::{Expr, ExprKind, MethodProvenance, ParamArg, Stmt, StmtKind};
     use mojito_common::token::{SourceSpan, Span, SyntaxId};
-    use mojito_dialect::declaration::ResultConvention;
+    use mojito_dialect::declaration::{InlineLevel, ResultConvention};
     use mojito_dialect::named_types::int_literal;
     use mojito_dialect::types::PayloadTyArg;
     use pliron::context::Context;
@@ -1390,6 +1543,29 @@ mod tests {
         }
     }
 
+    /// What `seal` leaves of `emitted`, over no declaration site.
+    fn sealing(
+        ctx: &Context,
+        emitted: &EmittedNodes,
+        seal: impl FnOnce(&mut Sealing, SealSource<'_>),
+    ) -> Result<CheckedTables, Unsealed> {
+        let (sites, conformances) = (DeclarationSites::default(), ConformanceFacts::default());
+        let source = SealSource {
+            ctx,
+            emitted,
+            signatures: Signatures {
+                checked_types: &sites.checked_types,
+                generic_parameters: &sites.generic_parameters,
+                declaration_effects: &sites.declaration_effects,
+                fieldwise_conventions: &conformances.fieldwise_conventions,
+                declaration_symbols: &sites.declaration_symbols,
+            },
+        };
+        let mut sealing = Sealing::default();
+        seal(&mut sealing, source);
+        sealing.finish()
+    }
+
     /// The tables sealed from `emitted` with the roots the nodes of
     /// `statements`, each of `facts` on the node its occurrence's index
     /// names.
@@ -1408,22 +1584,15 @@ mod tests {
             };
             *held = Some(Box::new(record.clone()));
         }
-        emitted.roots = statements
-            .iter()
-            .map(
-                |statement| match emitted.index.get(&statement.source_span()) {
+        sealing(ctx, &emitted, |sealing, source| {
+            for (position, statement) in statements.iter().enumerate() {
+                let slot = match emitted.index.get(&statement.source_span()) {
                     Some(EmittedSlot::Statement(id)) => *id,
                     _ => EmittedNodes::MISSING,
-                },
-            )
-            .collect();
-        seal(
-            ctx,
-            &emitted,
-            &mut [],
-            &DeclarationSites::default(),
-            &ConformanceFacts::default(),
-        )
+                };
+                sealing.statement(source, position, slot);
+            }
+        })
     }
 
     fn written(slot: crate::checked::CheckedNodeId) -> CheckedParameter {
@@ -1891,26 +2060,117 @@ mod tests {
     #[test]
     fn a_root_with_no_emitted_node_is_unsealed() {
         let ctx = &Context::new();
-        let emitted = EmittedNodes {
-            roots: vec![EmittedNodes::MISSING],
-            ..EmittedNodes::default()
-        };
-        let Err(unsealed) = seal(
-            ctx,
-            &emitted,
-            &mut [],
-            &DeclarationSites::default(),
-            &ConformanceFacts::default(),
-        ) else {
+        let Err(unsealed) = sealing(ctx, &EmittedNodes::default(), |sealing, source| {
+            sealing.statement(source, 0, EmittedNodes::MISSING);
+        }) else {
             unreachable!("a root with no node cannot seal")
         };
         assert_eq!(unsealed.count, 1);
     }
 
     #[test]
+    fn a_declared_function_holds_its_statements_once_its_body_is_sealed() {
+        let ctx = &Context::new();
+        let (mut syntax, mut emitted) = (Syntax::default(), Emitted::default());
+        let body = emitted.stmt(&syntax.stmt(StmtKind::Pass), CheckedStmtOp::Pass);
+        let def = CheckedStmtOp::Def(Box::new(CheckedDef {
+            name: "f".to_string(),
+            symbol: String::new(),
+            signature: CheckedSignature::default(),
+            params: Vec::new(),
+            positional_only: None,
+            keyword_only: None,
+            raises: false,
+            where_clauses: Vec::new(),
+            body: vec![body],
+            captures: Vec::new(),
+            capture_list: false,
+            storage: None,
+            inline: InlineLevel::Automatic,
+            unavailable: false,
+        }));
+        let slot = emitted.stmt(&syntax.stmt(StmtKind::Pass), def);
+        let held = |tables: &CheckedTables, root| match &tables.statement(root)?.op {
+            CheckedStmtOp::Def(def) => Some(def.body.len()),
+            _ => None,
+        };
+        let tables = sealing(ctx, &emitted.0, |sealing, source| {
+            sealing.declare(source, 0, slot);
+            let root = sealing.root(0).expect("the function is declared");
+            assert_eq!(held(sealing.tables(), root), Some(0));
+            assert_eq!(sealing.take_closed(), [EmittedSlot::Statement(slot)]);
+            sealing.body(source, LoweringUnit::Function { root });
+            assert_eq!(held(sealing.tables(), root), Some(1));
+            assert_eq!(sealing.take_closed(), [EmittedSlot::Statement(body)]);
+        })
+        .expect("every node was emitted");
+        assert_eq!(held(&tables, tables.roots()[0]), Some(1));
+    }
+
+    #[test]
+    fn a_structs_methods_are_sealed_one_at_a_time() {
+        let ctx = &Context::new();
+        let (mut syntax, mut emitted) = (Syntax::default(), Emitted::default());
+        let methods = ["f", "g"].map(|name| {
+            let body = emitted.stmt(&syntax.stmt(StmtKind::Pass), CheckedStmtOp::Pass);
+            CheckedMethod {
+                name: name.to_string(),
+                registered: name.to_string(),
+                symbol: String::new(),
+                signature: CheckedSignature::default(),
+                has_self: true,
+                self_convention: None,
+                params: Vec::new(),
+                positional_only: None,
+                keyword_only: None,
+                raises: false,
+                where_clauses: Vec::new(),
+                body: vec![body],
+                provenance: MethodProvenance::Source,
+                inline: InlineLevel::Automatic,
+            }
+        });
+        let declaration = CheckedStmtOp::Struct(Box::new(CheckedStruct {
+            name: "S".to_string(),
+            conforms: Vec::new(),
+            conformance_conditions: Vec::new(),
+            where_clauses: Vec::new(),
+            fields: Vec::new(),
+            associated: Vec::new(),
+            methods: methods.to_vec(),
+            fieldwise_init: false,
+            transparent_wrapper: false,
+        }));
+        let slot = emitted.stmt(&syntax.stmt(StmtKind::Pass), declaration);
+        sealing(ctx, &emitted.0, |sealing, source| {
+            sealing.declare(source, 0, slot);
+            let root = sealing.owner(None, "S").expect("the struct is declared");
+            sealing.body(
+                source,
+                LoweringUnit::Method {
+                    index: 1,
+                    root,
+                    member: 1,
+                },
+            );
+            let node = sealing.tables().statement(root).expect("it is a node");
+            let CheckedStmtOp::Struct(declaration) = &node.op else {
+                unreachable!("a struct seals as one")
+            };
+            assert_eq!(
+                (declaration.methods.iter())
+                    .map(|method| method.body.len())
+                    .collect::<Vec<_>>(),
+                [0, 1]
+            );
+        })
+        .expect("every node was emitted");
+    }
+
+    #[test]
     fn a_wrapper_whose_body_the_check_never_entered_is_unsealed() {
         let ctx = &Context::new();
-        let mut wrapper = CheckedDefaultWrapper {
+        let wrapper = CheckedDefaultWrapper {
             module: None,
             declaration: "S".to_string(),
             method: "f".to_string(),
@@ -1926,21 +2186,24 @@ mod tests {
         let mut emitted = Emitted::default();
         let statement = Syntax::default().stmt(StmtKind::Pass);
         let slot = emitted.stmt(&statement, CheckedStmtOp::Pass);
-        let sealed = |emitted: &EmittedNodes, wrapper: &mut CheckedDefaultWrapper| {
-            seal(
-                ctx,
-                emitted,
-                std::slice::from_mut(wrapper),
-                &DeclarationSites::default(),
-                &ConformanceFacts::default(),
-            )
+        let sealed = |emitted: &EmittedNodes| {
+            sealing(ctx, emitted, |sealing, source| {
+                sealing.body(
+                    source,
+                    LoweringUnit::Wrapper {
+                        root: CheckedStmtId(0),
+                        wrapper: &wrapper,
+                        index: 0,
+                    },
+                );
+            })
         };
-        let Err(unsealed) = sealed(&emitted.0, &mut wrapper) else {
+        let Err(unsealed) = sealed(&emitted.0) else {
             unreachable!("a wrapper with no body cannot seal")
         };
         assert_eq!(unsealed.count, 1);
         emitted.0.wrapper_bodies.insert(0, vec![slot]);
-        let tables = sealed(&emitted.0, &mut wrapper).expect("the body was entered");
+        let tables = sealed(&emitted.0).expect("the body was entered");
         assert_eq!(tables.wrapper_roots(0), &[crate::checked::CheckedStmtId(0)]);
     }
 

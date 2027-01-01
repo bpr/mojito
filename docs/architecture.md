@@ -3611,14 +3611,25 @@ caller lends to the check and keeps for the emitter. `check` returns no program 
 whole-handoff entry phase tests and direct clients use, in a default
 `CheckContext`. The compiler driver calls `check_program_in` with the
 compilation's context (the interfaces a package build exports), which checks
-each body once and then seals its own module, as
-upstream's parser finishes the module it emitted: the check's
-`HandoffStores` (`Checker::into_handoff`) seals the emitted nodes,
-each holding its facts as one `NodeFacts` record, as an op holds its
-attributes, into the checked tables and declares them
-(`HandoffStores::into_program`, calling `emitted::seal`), then lifts the
-closures of each body in turn (`closure_uses::ClosureLift`).
-`CheckedProgram::new` then takes the sealed tables beside the
+each body once and seals it where its check ends, as upstream's parser resolves
+every declaration and then emits one body at a time. Before the first body
+`Checker::seal_declarations` seals each `def`, struct, and trait with its bodies
+empty: its signature, its parameter defaults, its constraints, its fields, and
+its methods' heads. Each body then seals into the declaration that holds it
+(`emitted::Sealing`, over the emitted nodes, each holding its facts as one
+`NodeFacts` record, as an op holds its attributes) and its closures are lifted
+(`closure_uses::ClosureLift`): a function's and a module constant's where its
+root statement ends, a method's, a trait member's, and a default wrapper's
+where its own check ends, and the module initializer's after the last root. So
+a body's nodes can be read before the next body is checked. A node the seal has
+read takes no fact from then on, which a debug build asserts
+(`Emitter::close`). Syntax of another declaration that a body types again, a
+module constant's value or an omitted argument's default, is therefore typed
+inside `Checker::query`, which leaves nothing (`Checker::read_comptime_value`,
+`Checker::applied_default`). A closure no lift can type and an occurrence with
+no node are reported once the whole program is checked, so neither hides a
+later body's error. `Checker::into_program` then only assembles:
+`CheckedProgram::new` takes the sealed tables beside the
 `DeclarationSites` they were sealed with (annotation types, generic
 parameters, declaration effects, declaration symbols), an
 `OccurrenceIndex` (the warnings; every other per-occurrence fact is its
@@ -3683,12 +3694,12 @@ holds, and the check reads the callee off the record before then
 (`synthetic_store_value`), which names a register rather than an op, is erased
 once its setter is selected (`release_synthetic_store_value`). So nothing is
 pending when the check ends, which the handoff asserts, and every fact handed
-off sits on a node. The handoff moves the nodes out, each with its facts, less
-any record a cleared fact left empty (`Emitter::into_nodes`, from
-`handoff.rs`'s `HandoffStores::into_program`), with the check's desugars by
-node, each `for` statement and comprehension clause holding its written
-target's occurrence, and seals them into the checked tables (`emitted::seal`),
-as upstream's emitter leaves each op final: the seal composes each node's op
+off sits on a node. Where a body's check ends, `handoff.rs`'s
+`Checker::seal_with` moves the check's desugars onto their nodes
+(`Emitter::hold_desugars`), each `for` statement and comprehension clause
+holding its written target's occurrence, and seals the body's nodes into the
+checked tables (`emitted::Sealing`), as upstream's emitter leaves each op
+final: the seal composes each node's op
 with its facts and its declaration's sites (a call's parameters as its binder
 laid them out, a subscript's key, a type value's type, a symbol and signature,
 a match's and a `case`'s plan), puts each spelled sugar's construction in its
@@ -3771,13 +3782,12 @@ of the slot's node is its operand's carrying the slot (`Node::new`,
 `Node::materialized`). An occurrence the check emitted no node or op for is an
 `InvariantViolation` naming the first one, never a placeholder in the tables; a
 spelled-construction record on a sugar the seal does not replace is one too, so
-no emitted node reaches the tables as a record. The seal reads no syntax: the
-module's roots and each default wrapper's body are the nodes the check entered
-for them (`EmittedNodes::roots`, recorded as `check_module_block` enters each
-root statement, and `EmittedNodes::wrapper_bodies`, by the wrapper's position),
-as upstream's module op holds its body ops, and the seal splices each root's
-desugar as it does every body's. Nothing walks the program between its last
-body's check and the seal. An overload candidate — of a free call, a method
+no emitted node reaches the tables as a record. The seal reads no syntax: a
+root statement is the node the check entered for it, and a default wrapper's
+body the nodes entered for that (`EmittedNodes::wrapper_bodies`, by the
+wrapper's position), as upstream's module op holds its body ops, and the seal
+splices each root's desugar as it does every body's. Nothing walks the program
+after its last body's check. An overload candidate — of a free call, a method
 call, a construction, a slice literal, or an overloaded function value — is
 checked inside `Checker::probe`
 (`checker/probe.rs`): every store journals what a write displaces while a probe
@@ -11179,7 +11189,7 @@ The `with` statement is a checker desugar (`checker/with_stmt.rs`, spliced by
 `checker/desugar.rs`), not a lowering construct: the manager's declared
 `__enter__`/`__exit__` methods select one of a few ordinary statement shapes
 (`VarDecl`, `Try`, `If`, `Raise`, `Expr`), the checker checks that desugar in a
-block scope, and when the check ends it splices the desugar into the
+block scope, and the seal of the body splices the desugar into the
 checked tree in the statement's place. HIR, the emitter, the ownership
 analysis, and the backends therefore never see a `With` node. Each synthesized
 node's identity is derived from the statement's (`SyntaxId::derived`), so every

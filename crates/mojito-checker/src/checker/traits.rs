@@ -2107,7 +2107,9 @@ impl Checker<'_> {
                     declaration.name,
                     method_index,
                     overload_index,
-                )
+                )?;
+                self.seal_member(declaration.module.as_ref(), declaration.name, method_index);
+                Ok(())
             });
         self.exit_struct_scope(saved);
         result

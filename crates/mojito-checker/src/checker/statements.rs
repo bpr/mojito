@@ -390,14 +390,15 @@ impl Checker<'_> {
         conformances
     }
 
-    /// Check the module's statements in source order, each the module's
-    /// next root node. A constant whose
+    /// Check the module's statements in source order, over its sealed
+    /// declarations, sealing each body where its check ends. A constant whose
     /// initializer the check lifts (`comptime D = {"a": f(1)}`) is declared
     /// ahead of the first declaration after which its initializer types, so
     /// a body declared before the constant reads it, as at the pin. Every
     /// trait member is checked after the walk, and then every conformer's
     /// wrapper that calls one.
     fn check_module_block(&mut self, stmts: &[Stmt]) -> Result<(), TypeError> {
+        self.seal_declarations(stmts);
         let mut lifted = HashSet::new();
         let mut pending: Vec<usize> = (0..stmts.len())
             .filter(|&index| {
@@ -436,10 +437,11 @@ impl Checker<'_> {
             // `ret = None` marks "not inside a function", so a top-level
             // `return` is rejected; `in_loop = false` likewise rejects a
             // top-level `break`.
-            self.emitter.get_mut().enter_root(stmt);
             self.check_block(std::slice::from_ref(stmt), None, false)?;
             self.settle_lifted_applications();
+            self.seal_root(index, stmt);
         }
+        self.seal_initializer();
         self.check_trait_members(stmts)?;
         self.check_default_wrappers(stmts)
     }

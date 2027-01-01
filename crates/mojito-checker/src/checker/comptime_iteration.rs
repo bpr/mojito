@@ -108,8 +108,7 @@ impl Checker<'_> {
         source: &Expr,
         iter: &Expr,
     ) -> Result<(Expr, AstType, AstType), TypeError> {
-        let ty = self.infer(iter)?;
-        let iterable = ty;
+        let iterable = self.query(|| self.infer(iter))?;
         // A homogeneous variadic is upstream's `VariadicList`, which
         // iterates; read at run time, it is dynamic.
         let has_iter = iterable.isa::<VariadicPackType>(self.ctx)
@@ -169,7 +168,7 @@ impl Checker<'_> {
         if !self.binds(entry.linked()) {
             return Err(TypeError::Unsupported(format!(
                 "a 'comptime for' over '{}' needs the bundled '{}' module",
-                ty.display(self.printer()),
+                iterable.display(self.printer()),
                 entry.module()
             )));
         }

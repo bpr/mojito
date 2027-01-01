@@ -26,6 +26,12 @@ to evolve under the `0.x` compatibility rules.
   - A program with an error in a body and one in a later signature or default reports the
     later one, where the pin reports both.
 
+- The check seals every declaration before the first body, and each body where its own
+  check ends (R3867), as upstream's parser resolves the declarations and then emits one
+  body at a time, where it sealed the whole program after the last body. A debug build
+  asserts that a sealed node takes no further fact. `emitted::Sealing` replaces
+  `emitted::seal`. No program's output changes.
+
 - The closures of a program are lifted one body at a time (R3866), as upstream lifts a
   closure where its declaration resolves, where the lift rewrote the whole checked
   program. `closure_uses::ClosureLift` does it before `CheckedProgram::new`, which
