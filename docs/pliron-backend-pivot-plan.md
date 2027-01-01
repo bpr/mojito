@@ -1380,7 +1380,7 @@ package's checked syntax.
 | W9.3 | R3598 (landed 2026-12-31) | A loop or an `if` is emitted from a region tree. Landed for `if`, `while`, `for`, `guard`, `break`, `continue`, and a comprehension's clauses, each op and its regions built from the checked statement. HIR keeps their slots, and the commands of a `case` condition until W9.5. What was found is below. | `mojito-hir` lowers no loop and no `if`. | W9.2, R1227 |
 | W9.4 | R3599 (landed 2026-12-31) | A `try` or a `with` is emitted from a region tree. Landed for both, a `with` being the `try` its desugar holds, whose one `finally` calls either `__exit__`. HIR keeps the slots of the named handlers. What was found is below. | `mojito-hir` lowers neither. | W9.3 |
 | W9.5 | R3600 (landed 2026-12-31) | A `match` is emitted from a planned list of commands. Landed for a `match` and for the `case` condition of an `if`, a `while`, or a `guard`, each built from its `CheckedCommand`s. HIR keeps the slots of the patterns' declarations, and a `comptime match` until W9.6. What was found is below. | `mojito-hir` lowers no `match`. | W9.3, R2042 (a pattern's value is one node) |
-| W9.6 | R3601 | Compile-time control flow is emitted from a region tree. | `mojito-hir` lowers no compile-time statement. | W9.4, W9.5 |
+| W9.6 | R3601 (landed 2026-12-31) | Compile-time control flow is emitted from a region tree. Landed for `comptime if`, `for`, `match`, and `assert`, each op and its regions built from the checked statement. HIR holds a body's slots alone. What was found is below. | `mojito-hir` lowers no compile-time statement. | W9.4, W9.5 |
 | W9.7 | R3602 | Nested functions and thunks are built from a region tree. | `mojito-emit` calls nothing in `mojito-hir`. | W9.6 |
 | W9.7a | R3874 | A body's slots are declared before its first op. | A slot is numbered, typed, and declared at its statement. | W9.7 |
 | W9.7b | R3869 | A body is emitted after its last statement is checked. | A statement's ops exist before the next statement is checked. | W9.7, W9.7a |
@@ -3719,6 +3719,17 @@ package's checked syntax.
   - A covered case's region was sealed unreachable, and a value the earlier cases
     miss does reach it. Upstream ends it in `hlcf.match.next`, and so does Mojito
     now. No program of the corpus spelled the shape.
+  - Of the 7,671 programs, none changed its module text.
+- What R3601 (W9.6) found, on 2026-12-31:
+  - The four facts the entry named are on the checked ops already.
+    `comptime_conditional` and `instance_assertions` are an expression's, which
+    the emitter reads from its node.
+  - Which arms of a `comptime if` an instance can take, and which cases of a
+    `comptime match` are arms, are each asked twice, by HIR for the slots and by
+    the emitter for the regions. W9.7a ends the first.
+  - Upstream gives a covered case, and the test of a concluding one, an arm that
+    Mojito leaves out (R3878).
+  - No region tree is left, so `Cfg` is the slots of a body (R892).
   - Of the 7,671 programs, none changed its module text.
 - Not yet known of W6 to W10, and the entry that asks:
   - how many of the 184 `record_at` calls write to a node whose check has

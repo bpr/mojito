@@ -14,6 +14,13 @@ to evolve under the `0.x` compatibility rules.
   (R3287). No behavior changes yet. The three slices R751 asked for are R3593
   to R3595.
 
+- The emitter builds a `comptime if`, `comptime for`, `comptime match`, and `comptime
+  assert` from their checked nodes (R3601), as upstream's `parseIf`, `parseComptimeFor`,
+  and `emitComptimeCases` do, where HIR lowered a region tree for each first. No
+  program's emitted ops change. HIR holds a body's slots alone: `HirInstr`, `HirRegion`,
+  `BasicBlock`, `BlockId`, `Terminator`, `Cfg::g`, and `HirStmt::lowered` are gone, and the
+  `petgraph` dependency with them (R892).
+
 - The emitter builds a `match` from the commands the check compiled its patterns to
   (R3600), as upstream's `emitCases`, `emitCaseCluster`, and `PatternEmitState` do, and so
   the `case` condition of an `if`, a `while`, or a `guard`, where HIR planned a region tree

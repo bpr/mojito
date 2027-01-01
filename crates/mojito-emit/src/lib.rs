@@ -5,8 +5,7 @@
 //!
 //! It walks a body's checked statements and builds the `kgen.generator` of
 //! it: each slot a `lit.var.decl` or an entry argument, numbered by
-//! [`mojito_hir::hir::Cfg`], and each value named `r<N>`, its register. A
-//! compile-time statement comes from the region tree HIR holds of it.
+//! [`mojito_hir::hir::Cfg`], and each value named `r<N>`, its register.
 //! [`ProgramEmitter`] takes a program's bodies one at a time, each from the
 //! check where its own ends, and builds its module.
 //!
@@ -27,7 +26,8 @@
 //! expressions ([`thunks`]), each returning one checked expression.
 //!
 //! It builds the loops and the conditionals ([`control_flow`]), a `try`
-//! ([`try_stmt`]), a `match` and the commands of a `case` ([`patterns`]), and the
+//! ([`try_stmt`]), a `match` and the commands of a `case` ([`patterns`]), the
+//! compile-time `if`, `for`, `match`, and `assert` ([`comptime_flow`]), and the
 //! other statements ([`stmts`]): bindings, `ref` declarations over a place, stores into a
 //! field place, raises, `comptime` bindings, a value
 //! stored to its slot and a display built where it crosses to run time, a
@@ -112,6 +112,7 @@ mod closures;
 mod collector_rules;
 mod collectors;
 mod comprehensions;
+mod comptime_flow;
 mod comptime_thunks;
 mod control_flow;
 mod conversions;

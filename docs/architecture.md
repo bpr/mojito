@@ -373,7 +373,7 @@ Vec<Stmt>
        their signatures (mojito_emit::declare_signatures)
   -> each body in turn: its check, then its emission
        (mojito_emit::ProgramEmitter::body): what it declares, then its
-       HIR region tree
+       HIR slots
   -> kgen.generator ops (mojito-emit), one module to the end
   -> lower-semantic-cf (each `finally` copied, dead code erased)
   -> check-lifetimes (ownership, borrow, and liveness, then drop elaboration)
@@ -453,8 +453,8 @@ import (every compilation that links the bundled library):
     -> lower-semantic-cf + check-lifetimes (own functions)
     -> lower-lit + the pre-elaboration pipeline (own functions)
     -> the elaborator (native::elaborate), which, when it first reaches a
-       package body, lowers the body's unit (checked arena -> HIR region
-       tree -> MIR), inserts its drops, runs lower-lit, and runs the
+       package body, lowers the body's unit (checked arena -> HIR slots
+       -> MIR), inserts its drops, runs lower-lit, and runs the
        pipeline then, before importing it as a kgen.generator
     -> the rest of the post-elaboration pipeline over the kgen.func ops
        (finish_concrete) -> VM
@@ -903,7 +903,7 @@ comptime elaborator
 semantic checker
    |
    v
-HIR region tree
+HIR slots
    |
    v
 MIR  <---- stable pre-elaboration waist
@@ -1563,7 +1563,7 @@ keeps a `comptime if`, the checker types every arm with the binders symbolic
 and records each condition's `Bool` parameter value, which the seal installs as
 the op's attribute (`CheckedStmtOp::ComptimeIf::values`,
 `CheckedMatchCase::condition`, `CheckedStmtOp::ComptimeAssert::value`,
-`CheckedOp::IfExpr::comptime`), HIR and the emitter lower it as the
+`CheckedOp::IfExpr::comptime`), the emitter lowers it as the
 `hlcf.comptime_if` region op (`hlcf.comptime.if`), every value first, then one
 region per arm, each value the `i1` attribute upstream's op takes — a `Bool`
 constant or a parameter expression over the function's binders (or, once
@@ -1593,8 +1593,8 @@ the VM ([`docs/notes/ctfe-request-path.md`](notes/ctfe-request-path.md)). A
 `comptime assert cond[, message]` (`StmtKind::ComptimeAssert`, parsed in a
 function body only) crosses the same way, as upstream's `kgen.param.assert`:
 the checker types its condition as a `comptime if` condition and never judges
-it (`Checker::check_comptime_assert`), it rides the checked handoff and HIR as
-`CheckedStmtOp::ComptimeAssert` and `HirInstr::ComptimeAssert`, the emitter
+it (`Checker::check_comptime_assert`), it rides the checked handoff as
+`CheckedStmtOp::ComptimeAssert`, the emitter
 carries it as the straight-line `kgen.param_assert` (`kgen.param_assert`),
 imported as a `kgen.param_assert`, and the elaborator decides it with the
 instance's `comptime if`s — so an unrolled `comptime for` copy decides it at
@@ -1641,9 +1641,10 @@ its tests conjoined with its guard into one compile-time condition that
 `check_comptime_condition` records, its bindings `comptime name = path`
 declarations — and records the plan (`MatchPlan::conditions`), the checked
 handoff carries `CheckedStmtOp::ComptimeMatch` with each case's
-`CheckedMatchCase::condition`, and HIR lowers it to `HirInstr::ComptimeIf`
-(`hir::Lower::comptime_match`), so the emitter and below see only the existing
-op. The template keeps every `comptime for` in a generic body, as upstream
+`CheckedMatchCase::condition`, and the emitter builds an `hlcf.comptime_if`
+from them (`Emitter::comptime_match`, over `CheckedMatchCase::comptime_arms`),
+so everything below sees only the existing op. The template keeps every
+`comptime for` in a generic body, as upstream
 keeps its parameter `for` (`comptime/elab.rs::elaborated_stmt`): the checker
 types the body once and records how the loop iterates, the loop op's attributes
 (`CheckedStmtOp::ComptimeFor::iteration`). Every iterable — a collection
@@ -1920,9 +1921,9 @@ alone (`mojito_ast::visit::display_bindings`, `served_display_bindings`).
 Evaluating such a binding again per reader is roadmap R378, where upstream
 evaluates a `comptime` alias. A thunk reads a local `comptime` value bound
 before it (`comptime k = n + 1`) as the parameter expression it denotes
-(`EnclosingBinders::comptime_bindings`). HIR lowers the loop as an
-`HirInstr::ComptimeFor` region op, the emitter as the `hlcf.comptime_for`
-region op — the binder, the slot the body reads it through, and the sequence,
+(`EnclosingBinders::comptime_bindings`). The emitter builds the loop as the
+`hlcf.comptime_for` region op — the binder, the slot the body reads it through,
+and the sequence,
 as upstream's `hlcf.comptime.for` iterates a compile-time sequence — the
 ownership analysis and drop elaboration decide it as the loop of the same shape
 with its trip count unknown, and the elaborator unrolls it under the instance's
@@ -2776,7 +2777,7 @@ argument anchors stay live through its store. A call assigned over the place
 its argument borrows (`head = f(head[byte=1:4])`) builds its result in a
 temporary, unless the result cannot be moved. An argument anchored inside
 an expression region (an `or`/`and` operand, a ternary arm, a comparison chain
-link, a comprehension body) ends in that region (`Emitter::region`), as
+link, a comprehension body) ends in that region (`Emitter::in_region`), as
 upstream's temporary dies in the region that makes it. A tuple unpack gives
 every loan-carrying element (`CheckedTupleUnpackElement::carries_loans`) the
 unpacked value's loans, as binding the whole value would. A discarded reference
@@ -5274,8 +5275,10 @@ a declaration, an assignment or another store, a `comptime` binding, a nested
 `def`, a `return`, or a `raise`) by `Emitter::statement`, and an `if`, a
 `while`, a `for`, a `guard`, a `break`, and a `continue` by
 `Emitter::control_flow`, which walks the suites each nests, a `try` by
-`Emitter::try_statement`, and a `match` by `Emitter::match_statement`. What HIR
-keeps of a statement is an `HirStmt`, in `Cfg::statements`:
+`Emitter::try_statement`, a `match` by `Emitter::match_statement`, and a
+`comptime if`, `for`, `match`, or `assert` by `Emitter::comptime_statement`
+(`comptime_flow.rs`). What HIR keeps of a statement is an `HirStmt`, in
+`Cfg::statements`:
 
 - the slots it declares or writes. HIR numbers every slot of the body in one
   walk, since a loop's and a `match`'s are counted between the statements' own.
@@ -5286,10 +5289,6 @@ keeps of a statement is an `HirStmt`, in `Cfg::statements`:
   `if`, a `while`, or a `guard`, make (`HirStmt::patterns`), each with its slot,
   in the order the emitter builds them. One built in two regions, as a path read
   two `|` alternatives make, is there twice, with a slot of its own each time.
-- the region tree of a compile-time statement
-  (`HirStmt::lowered`), which `Emitter::region` builds. It holds basic blocks,
-  nodes of one `petgraph::StableGraph`, and each statement it nests is that
-  statement's checked node again.
 
 A control-flow op's condition or iterable is a checked node, whose type,
 category, effects, and adjustments are its own attributes. A `HirExpr` is such
@@ -5316,15 +5315,19 @@ body and then a break naming the loop; a `for`'s opens with the `try` around
 loop. The `else` body is built outside its loop, so its own `break`/`continue`
 name the enclosing loop (`lowerLITLoop`): the emitter keeps the loops around a
 statement (`LoopTarget`), whether an `hlcf.loop` or a `comptime for`. A
-`comptime for` is an `HirInstr::ComptimeFor` (`hlcf.comptime.for`), left with
-`ComptimeBreak` and iterated with `ComptimeContinue`; its `orelse` is the stop
-arm, ended by `ComptimeBreak`, which the emitter puts in the else arm of the
-`hlcf.comptime_if` on `has_next` the op's body opens with, as `LowerSemanticCF`
-leaves upstream's body. The elaborator unrolls the body N+1 times, the exhausted
+`comptime for` is an `hlcf.comptime_for` (`Emitter::comptime_for`), left with
+`hlcf.comptime_for_break` and iterated with `hlcf.comptime_for_continue`. Its
+body opens with an `hlcf.comptime_if` on `has_next`, whose else arm leaves the
+loop, as `LowerSemanticCF` leaves upstream's body. The elaborator unrolls the
+body N+1 times, the exhausted
 iterator's copy keeping only the stop arm. A `comptime if` is an
-`HirInstr::ComptimeIf` (`hlcf.comptime.if`): its conditions, computed first as
+`hlcf.comptime_if` (`Emitter::comptime_if`): its conditions, computed first as
 upstream's parser does, then one arm region per condition and an else region,
-each arm that completes ended by `Terminator::ComptimeYield`. A `match` is
+each arm that completes ended by `hlcf.comptime_yield`. An arm a closed
+condition rules out (`CheckedTables::comptime_arms_taken`) is a bare
+`hlcf.unreachable`, so it declares no slot and the ownership checks never see
+its body. A `comptime match` is the same op, an arm per tested case and the
+concluding case its else arm. A `match` is
 emitted as upstream's `emitCases` emits it, from the `MatchEmission` the check
 records beside each case's command list (the decision needs coverage, so the
 checker plans it, as upstream's `PatternMatchBuilder` owns the residual
@@ -5366,8 +5369,9 @@ stay in the enclosing one for the rest of the block, as upstream's
 `installBindings` puts them; HIR slots are frame-wide, so the case region's
 declarations are the slots the continuation reads. A `comptime guard` reaches no
 phase past the parser, which nests the rest of its block as its `comptime if`
-arm. No HIR terminator jumps between blocks, so `Cfg::g` holds no edge. HIR
-lowers only a body's live statements (`CheckedTables::live_statements`): the
+arm. HIR
+numbers the slots of only a body's live statements
+(`CheckedTables::live_statements`): the
 statements after a `return`, `break`, `continue`, `raise`, a `comptime assert`
 that folds to `False`, an expression statement whose value is `Never` (a call
 that never returns, `CheckedTables::never_returns`, after which the emitter ends
@@ -5381,28 +5385,10 @@ later pass reads the region ops; only Pliron lowers them to blocks
 (`kgen_to_llvm/lower_control_flow.rs`), as upstream's `LowerControlFlow` lowers
 `hlcf` on its way to LLVM.
 
-Each HIR block has:
-
-```rust
-pub struct BasicBlock {
-    pub instrs: Vec<HirInstr>,
-    pub term: Option<Terminator>,
-}
-```
-
 A block takes a terminator, unless its last statement ends it (a `return`, a
-`raise`, a `break`, a `continue`, or a call whose result is `Never`), as an
-emitted block that already has one takes no other (`Emitter::block_ended`):
-
-```rust
-pub enum Terminator {
-    Yield,
-    ComptimeYield,
-    ComptimeBreak,
-    ComptimeContinue,
-    Unreachable,
-}
-```
+`raise`, a `break`, a `continue`, a `comptime assert` that folds to `False`, or
+a call whose result is `Never`), as one that already has a terminator takes no
+other (`Emitter::{block_ended, end_block}`).
 
 A function lifted for one expression returns `Cfg::returned`. The emitter lowers
 a `raise` to a store of the error into the nearest error slot followed by a
@@ -8216,7 +8202,7 @@ says the replaced value is initialized on every path
 walk, rejects a refill of a field only some paths moved out
 (`module_scope_maybe_moved_refill`; upstream rejects every file-scope
 statement). A temporary an expression region's argument makes dies in that
-region: `Emitter::region` ends its anchors' `lit.ownership_use`s inside the
+region: `Emitter::in_region` ends its anchors' `lit.ownership_use`s inside the
 region (`mojito-emit/src/operators.rs`), so an `or`'s operand temporary is not
 kept live past the join where only one arm defined it. A storage destroy, a
 variant store (one `destructors` entry per alternative, the `__deinit__` the
@@ -11360,7 +11346,7 @@ The architecture is reflected in test layout:
 
 - parser tests check AST shape
 - checker tests check type and semantic acceptance/rejection
-- HIR tests check CFG shape
+- HIR tests check which slots a body declares
 - emission tests check what the emitter builds
 - ownership tests check move analysis
 - drops tests check ASAP destruction
@@ -11400,9 +11386,9 @@ expressions, types, and calls.
 
 ### HIR vs Ops
 
-HIR owns the number of each slot, and the regions of a compile-time statement.
+HIR owns the number of each slot.
 
-The emitter owns every other statement, expression flattening, places, and
+The emitter owns every statement, expression flattening, places, and
 which op does what. A feature that needs a loop's or an `if`'s shape, or the
 order of subexpression evaluation, belongs there or later.
 

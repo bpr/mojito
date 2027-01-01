@@ -45,7 +45,7 @@ use std::sync::Arc;
 /// each body where its check ends.
 #[derive(Debug, Default)]
 pub struct Sealing {
-    /// Shared with the region tree of a body while it is emitted.
+    /// Shared with the slots of a body while it is emitted.
     tables: Arc<CheckedTables>,
     /// The sealed statements of each root, by the root's position.
     roots: std::collections::BTreeMap<usize, Vec<CheckedStmtId>>,
@@ -213,8 +213,8 @@ impl Sealing {
     }
 }
 
-/// The tables of `tables`, which a debug build asserts no body's region tree
-/// still holds: a shared one would be copied whole.
+/// The tables of `tables`, which a debug build asserts no body's slots
+/// still hold: a shared one would be copied whole.
 fn unshared(tables: &mut Arc<CheckedTables>) -> &mut CheckedTables {
     debug_assert_eq!(Arc::strong_count(tables), 1, "a body holds the tables");
     Arc::make_mut(tables)

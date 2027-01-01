@@ -1,13 +1,11 @@
-//! Statements and the regions HIR lowers, the counterpart of upstream's
-//! `ParserStmts.cpp`: each statement built from its checked node
-//! ([`Emitter::statement`]), a loop or a conditional by
+//! Statements, the counterpart of upstream's `ParserStmts.cpp`: each built from
+//! its checked node ([`Emitter::statement`]), a loop or a conditional by
 //! [`crate::control_flow`], a `try` by [`crate::try_stmt`], a `match` by
-//! [`crate::patterns`], and a compile-time statement from the region tree HIR
-//! holds of it: each instruction its op, each region its block, and each
-//! terminator its op. A `ref` declaration over a
-//! place stores the place's reference in its slot and establishes its loan, and
-//! a store into a place writes it after its steps, and answers what it wrote
-//! through, which a walrus yields ([`Stored`]).
+//! [`crate::patterns`], and a compile-time statement by
+//! [`crate::comptime_flow`]. A `ref` declaration over a place stores the place's
+//! reference in its slot and establishes its loan, and a store into a place
+//! writes it after its steps, and answers what it wrote through, which a walrus
+//! yields ([`Stored`]).
 //!
 //! A statement's ops take the location of the expression it evaluates, else its
 //! own, and a `return`'s and a `raise`'s the location of the construct it
@@ -18,8 +16,8 @@
 //! end, before its store, after its condition, and after a terminator's
 //! operand.
 
-use mojito_checked::ast_type::{AstType, TableParam};
-use mojito_dialect::kgen::types::{DeferredType, ParamListType, StringType};
+use mojito_checked::ast_type::AstType;
+use mojito_dialect::kgen::types::{DeferredType, ParamListType};
 use mojito_dialect::lit::origin::place_parts;
 use pliron::context::{Context, Ptr};
 use pliron::op::Op;
@@ -30,21 +28,14 @@ use pliron::value::Value;
 use mojito_ast::ast::InfixOp;
 use mojito_checked::checked::{
     AddressOp, CheckedExpr, CheckedNodeId, CheckedOp, CheckedStmt, CheckedStmtId, CheckedStmtOp,
-    ComptimeIteration, Discard, ImplicitOp, InteriorInvalidation, MaterializedTemporary,
+    Discard, ImplicitOp, InteriorInvalidation, MaterializedTemporary,
 };
-use mojito_checked::closure_uses::LoopIndex;
 use mojito_common::owner::OwnerId;
 use mojito_common::slot::VarId;
 use mojito_common::token::{DUMMY_SPAN, SourceSpan};
-use mojito_dialect::hlcf::ops::{
-    ComptimeForBreakOp, ComptimeForContinueOp, ComptimeForOp, ComptimeForSequence, ComptimeIfOp,
-    ComptimeYieldOp, ReturnOp, UnreachableOp, new_op,
-};
+use mojito_dialect::hlcf::ops::{ReturnOp, UnreachableOp, new_op};
 use mojito_dialect::instantiation::default_literal;
-use mojito_dialect::kgen::comptime::ParamAssertOp;
-use mojito_dialect::kgen::constant::{Constant, condition};
 use mojito_dialect::kgen::param::domain::is_function;
-use mojito_dialect::kgen::param::{ParamDeclAttr, ParamKey};
 use mojito_dialect::kgen::pog::OptionalType;
 use mojito_dialect::library_names::MLIR_VALUE_FIELD;
 use mojito_dialect::lifecycle_rules::use_constructor_member;
@@ -61,11 +52,9 @@ use mojito_dialect::place::{Place, PlaceLoan, UseMode, place_handle_ty};
 use mojito_dialect::pop::memory::pointer_struct;
 use mojito_dialect::type_facts::owns_droppable_storage;
 use mojito_dialect::types::isa;
-use mojito_dialect::value::Const;
 use mojito_dialect::variadic_list::element_lit_ref_type;
-use mojito_hir::hir::{DISCARD_SLOT, HirExpr, HirInstr, HirRegion, HirStmt, Terminator};
+use mojito_hir::hir::{DISCARD_SLOT, HirExpr, HirStmt};
 
-use crate::control_flow::LoopTarget;
 use crate::emitter::{EmitError, Emitter};
 use crate::exprs::Uses;
 use crate::origin_loans::{interior_path, reference_binding_loans};
@@ -98,23 +87,6 @@ impl Emitter<'_> {
             Some(held) => self.held_statement(ctx, held),
             None => self.refuse("stmt.unlowered"),
         }
-    }
-
-    /// The ops of `region`'s block into the block being built: each
-    /// instruction, then its terminator, when it has one and no statement ended
-    /// the block.
-    pub fn region(&mut self, ctx: &mut Context, region: &HirRegion) -> Result<(), EmitError> {
-        let block = &self.cfg.g[region.block];
-        for instruction in &block.instrs {
-            if self.block_ended(ctx) {
-                break;
-            }
-            self.instruction(ctx, instruction)?;
-        }
-        if let Some(terminator) = block.term {
-            self.terminator(ctx, terminator);
-        }
-        Ok(())
     }
 
     /// The `lit.ownership.use` of each argument anchor pending, in the order
@@ -439,19 +411,6 @@ impl Emitter<'_> {
         Ok(op.deref(ctx).get_result(0))
     }
 
-    /// A compile-time test's value, as its op's `i1` attribute takes it
-    /// ([`crate::binders::EnclosingBinders::comptime_test_value`]).
-    pub fn comptime_test(
-        &self,
-        ctx: &Context,
-        value: Option<TableParam>,
-    ) -> Result<ParamKey, EmitError> {
-        match value.and_then(|value| self.binders.comptime_test_value(ctx, value.key())) {
-            Some(value) => Ok(value),
-            None => self.refuse("comptime.unrecorded"),
-        }
-    }
-
     /// The ops of the statement HIR holds `held` of, from its checked node.
     pub fn held_statement(&mut self, ctx: &mut Context, held: &HirStmt) -> Result<(), EmitError> {
         let Some(node) = self.tables.statement(held.node) else {
@@ -470,9 +429,6 @@ impl Emitter<'_> {
         node: &CheckedStmt,
         held: &HirStmt,
     ) -> Result<(), EmitError> {
-        if let Some(lowered) = &held.lowered {
-            return self.region(ctx, lowered);
-        }
         match &node.op {
             CheckedStmtOp::Return(value) => self.return_statement(ctx, *value),
             CheckedStmtOp::Raise { value, raised } => self.raise_statement(ctx, *value, *raised),
@@ -489,6 +445,10 @@ impl Emitter<'_> {
                 this.try_statement(ctx, node, &held.slots)
             }),
             CheckedStmtOp::Match { .. } => self.match_statement(ctx, node, held),
+            CheckedStmtOp::ComptimeIf { .. }
+            | CheckedStmtOp::ComptimeFor { .. }
+            | CheckedStmtOp::ComptimeMatch { .. }
+            | CheckedStmtOp::ComptimeAssert { .. } => self.comptime_statement(ctx, node),
             _ => self.straight_line(ctx, node, &held.slots),
         }
     }
@@ -720,128 +680,6 @@ impl Emitter<'_> {
         self.flush_anchors(ctx)?;
         let exit = self.raise_exit(ctx, value, raised.map(TypeHandle::from))?;
         self.terminate(ctx, exit);
-        Ok(())
-    }
-
-    /// The ops of `instruction`, at the location of the expression it iterates,
-    /// else at its statement's.
-    fn instruction(&mut self, ctx: &mut Context, instruction: &HirInstr) -> Result<(), EmitError> {
-        match instruction {
-            HirInstr::Stmt(statement) => self.held_statement(ctx, statement),
-            HirInstr::ComptimeFor { iter, .. } => {
-                let location = self.location_of(*iter);
-                self.located(ctx, Some(location), |this, ctx| {
-                    this.dispatch(ctx, instruction)
-                })
-            }
-            _ => {
-                let location = self.statement.clone();
-                self.located(ctx, location, |this, ctx| this.dispatch(ctx, instruction))
-            }
-        }
-    }
-
-    /// The ops of a compile-time `instruction`.
-    fn dispatch(&mut self, ctx: &mut Context, instruction: &HirInstr) -> Result<(), EmitError> {
-        match instruction {
-            HirInstr::ComptimeIf {
-                values,
-                arms,
-                orelse,
-            } => {
-                let conds = values
-                    .iter()
-                    .map(|value| self.comptime_test(ctx, *value))
-                    .collect::<Result<Vec<_>, _>>()?;
-                let op = ComptimeIfOp::new(ctx, Vec::new(), &conds).get_operation();
-                for (index, arm) in arms.iter().enumerate() {
-                    self.in_region(ctx, (op, index), |this, ctx| this.region(ctx, arm))?;
-                }
-                self.in_region(ctx, (op, arms.len()), |this, ctx| this.region(ctx, orelse))?;
-                self.define(ctx, op, &[]);
-                Ok(())
-            }
-            HirInstr::ComptimeAssert { value, message } => {
-                let cond = self.comptime_test(ctx, *value)?;
-                let message = message.map(|message| assertion_message(ctx, message));
-                let op = ParamAssertOp::new(ctx, cond, message, false).get_operation();
-                self.define(ctx, op, &[]);
-                Ok(())
-            }
-            HirInstr::ComptimeFor {
-                iteration: Some(iteration),
-                binding,
-                body,
-                orelse,
-                ..
-            } => self.comptime_for(ctx, iteration, *binding, (body, orelse)),
-            HirInstr::ComptimeFor {
-                iteration: None, ..
-            } => self.refuse("hir.comptime_for_unsequenced"),
-            HirInstr::Stmt(_) => self.instruction(ctx, instruction),
-        }
-    }
-
-    /// End the block being built with `terminator`'s op, unless a statement
-    /// ended it.
-    fn terminator(&self, ctx: &mut Context, terminator: Terminator) {
-        match terminator {
-            Terminator::ComptimeYield => self.end_block::<ComptimeYieldOp>(ctx),
-            Terminator::ComptimeBreak => self.end_block::<ComptimeForBreakOp>(ctx),
-            Terminator::ComptimeContinue => self.end_block::<ComptimeForContinueOp>(ctx),
-            Terminator::Unreachable => self.end_block::<UnreachableOp>(ctx),
-        }
-    }
-
-    /// A `comptime for` over the sequence the check recorded as
-    /// `hlcf.comptime.for`, as `LowerSemanticCF` leaves it: its body one
-    /// `hlcf.comptime.if` on `has_next`, whose arm is the suite and whose
-    /// `else` the stop region, both under the loop's index, and an empty
-    /// `else`. The test takes the loop's location.
-    fn comptime_for(
-        &mut self,
-        ctx: &mut Context,
-        iteration: &ComptimeIteration,
-        binding: Option<OwnerId>,
-        (body, orelse): (&HirRegion, &HirRegion),
-    ) -> Result<(), EmitError> {
-        let [initial, has_next, get_next_iter, next_value] = [
-            iteration.initial,
-            iteration.has_next,
-            iteration.next_iter,
-            iteration.next_value,
-        ]
-        .map(TableParam::key);
-        let sequence = ComptimeForSequence {
-            param_decl: ParamDeclAttr::new(&iteration.binder, initial.ty(ctx)),
-            initial,
-            has_next,
-            get_next_iter,
-            next_value,
-        };
-        let test = condition(ctx, iteration.has_next.key());
-        let op = ComptimeForOp::new(ctx, Vec::new(), Vec::new(), sequence).get_operation();
-        let index = LoopIndex::of(ctx, iteration, binding);
-        self.in_region(ctx, (op, 0), |this, ctx| {
-            let test = ComptimeIfOp::new(ctx, Vec::new(), &[test]).get_operation();
-            let outer = this.binders.clone();
-            this.binders = outer.with_loops(ctx, std::slice::from_ref(&index));
-            let arms = this
-                .in_region(ctx, (test, 0), |this, ctx| {
-                    this.within_loop(LoopTarget::ComptimeFor, |this| this.region(ctx, body))
-                })
-                .and_then(|()| {
-                    this.in_region(ctx, (test, 1), |this, ctx| this.region(ctx, orelse))
-                });
-            this.binders = outer;
-            arms?;
-            this.define(ctx, test, &[]);
-            let unreachable = terminator_op::<UnreachableOp>(ctx);
-            this.terminate(ctx, unreachable);
-            Ok(())
-        })?;
-        self.terminated_region::<UnreachableOp>(ctx, (op, 1));
-        self.define(ctx, op, &[]);
         Ok(())
     }
 
@@ -1459,13 +1297,4 @@ impl Emitter<'_> {
 /// A terminator of `T` with no operands.
 pub fn terminator_op<T: Op>(ctx: &mut Context) -> Ptr<Operation> {
     new_op::<T>(ctx, Vec::new(), Vec::new(), 0).get_operation()
-}
-
-/// A compile-time assertion's message, a string when the check closed it.
-fn assertion_message(ctx: &Context, message: TableParam) -> Constant {
-    let ty = StringType::get(ctx).into();
-    match message.key().as_string(ctx) {
-        Some(text) => Constant::of(ctx, &Const::Str(text.to_string()), ty),
-        _ => Constant::of(ctx, &Const::Param(message.key()), ty),
-    }
 }

@@ -1,11 +1,9 @@
-//! HIR tests: the slots a body's statements declare, and the **shape** of the
-//! region tree of each statement the emitter does not build from its node, its
-//! region ops, their regions' blocks, and terminators. The shape of a loop, an
-//! `if`, a `guard`, a `try`, or a `match` is a case of `tests/emission/statements/`.
+//! HIR tests: the slots a body's statements declare, and which statements are
+//! held. The shape of a statement's ops is a case of `tests/emission/statements/`.
 
 use mojito::checked::{CheckedExpr, CheckedOp, CheckedStmt, CheckedStmtOp};
 use mojito::dialect::registered_context;
-use mojito::hir::{Cfg, HirExpr, HirInstr, HirRegion, Terminator};
+use mojito::hir::{Cfg, HirExpr};
 use mojito::slot::{SHADOW_SLOT_TAG, VarId};
 use mojito::{check_program, parse};
 
@@ -70,84 +68,6 @@ fn statements(cfg: &Cfg) -> impl Iterator<Item = (&CheckedStmt, &[VarId])> {
         let node = cfg.checked.statement(held.node).expect("a statement");
         (node, held.slots.as_slice())
     })
-}
-
-/// The instructions of the one statement of `cfg` that is lowered to a region
-/// tree.
-fn lowered(cfg: &Cfg) -> &[HirInstr] {
-    let mut lowered = (cfg.statements.values()).filter_map(|held| held.lowered.as_ref());
-    let region = lowered.next().expect("a lowered statement");
-    assert!(lowered.next().is_none(), "one lowered statement");
-    assert!(cfg.g[region.block].term.is_none(), "the block goes on");
-    instrs(cfg, region)
-}
-
-/// The instructions of `region`'s block.
-fn instrs<'c>(cfg: &'c Cfg, region: &HirRegion) -> &'c [HirInstr] {
-    &cfg.g[region.block].instrs
-}
-
-/// The terminator of `region`'s block.
-fn last_term(cfg: &Cfg, region: &HirRegion) -> Terminator {
-    cfg.g[region.block].term.expect("sealed")
-}
-
-#[test]
-fn a_comptime_if_is_one_comptime_if_op() {
-    let c = checked_function_cfg(
-        "def f[n: Int]() -> Int:\n    var r = 0\n    comptime if n > 0:\n        r = 1\n    elif n < 0:\n        r = 2\n    else:\n        r = 3\n    return r\n",
-        "f",
-    );
-    let [
-        HirInstr::ComptimeIf {
-            values,
-            arms,
-            orelse,
-        },
-    ] = lowered(&c)
-    else {
-        panic!("expected one `comptime if` op");
-    };
-    assert_eq!(values.len(), 2);
-    assert!(values.iter().all(Option::is_some));
-    assert_eq!(arms.len(), 2);
-    for region in arms.iter().chain([orelse]) {
-        assert!(matches!(last_term(&c, region), Terminator::ComptimeYield));
-    }
-}
-
-#[test]
-fn a_failing_comptime_assert_ends_its_arm_unreachable() {
-    let c = checked_function_cfg(
-        "def f[n: Int](out result: Int):\n    comptime if n > 0:\n        comptime assert n < 9, \"big\"\n        result = 1\n    else:\n        comptime assert False, \"x\"\n",
-        "f",
-    );
-    let [HirInstr::ComptimeIf { arms, orelse, .. }] = lowered(&c) else {
-        panic!("expected one `comptime if` op");
-    };
-    assert!(matches!(last_term(&c, &arms[0]), Terminator::ComptimeYield));
-    let [HirInstr::Stmt(assertion)] = instrs(&c, orelse) else {
-        panic!("the `else` arm holds the assertion");
-    };
-    let assertion = assertion.lowered.as_ref().expect("a lowered assertion");
-    assert!(matches!(
-        instrs(&c, assertion),
-        [HirInstr::ComptimeAssert { .. }]
-    ));
-    assert!(matches!(last_term(&c, assertion), Terminator::Unreachable));
-}
-
-#[test]
-fn a_comptime_for_stop_arm_is_a_comptime_break() {
-    let c = linked_function_cfg(
-        "def main():\n    comptime for i in range(3):\n        print(i)\n",
-        "main",
-    );
-    let [HirInstr::ComptimeFor { orelse, .. }] = lowered(&c) else {
-        panic!("expected one `comptime for` op");
-    };
-    assert!(instrs(&c, orelse).is_empty());
-    assert!(matches!(last_term(&c, orelse), Terminator::ComptimeBreak));
 }
 
 #[test]

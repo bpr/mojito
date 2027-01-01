@@ -30,7 +30,7 @@ landing, filing, or moving an entry edits that entry alone. The **Model:**
 bullet is an estimate, not a sort key. An entry marked *(standing)* is
 guidance kept in view, never scheduled.
 
-Next free ID: **R3878**.
+Next free ID: **R3879**.
 
 ## Ordered Work
 
@@ -1505,30 +1505,17 @@ ends (`checker/emission.rs`).
 
 - The unit handed to the emitter shrinks: a body (since R3868), then a
   statement, then an expression.
-- Until R3601 (W9.6) lands, a statement inside a loop, a `try`, or a `match` has
-  no op to be emitted into while it is checked. So each kind of statement is
-  first emitted from its checked nodes, without the region tree, at the body's
-  end. R3869 (W9.7b) then moves them all to where their check ends.
+- Every kind of statement is emitted from its checked nodes, at the body's end.
+  R3869 (W9.7b) moves them all to where their check ends.
 - A package's bodies come from their checked nodes through the same entry
   points until packages hold ops (W5).
 - A straight-line statement is built from its checked node since R3597
   (2026-12-31), an `if`, a loop, a `guard`, and a comprehension's clauses
-  since R3598 (2026-12-31), a `try` and a `with` since R3599 (2026-12-31), and a
-  `match` and every `case` condition since R3600 (2026-12-31).
+  since R3598 (2026-12-31), a `try` and a `with` since R3599 (2026-12-31), a
+  `match` and every `case` condition since R3600 (2026-12-31), and a `comptime
+  if`, `for`, `match`, and `assert` since R3601 (2026-12-31).
 - A slice leaves the emitted module's text unchanged. R3874 alone renumbers a
   body's slots.
-
-- [ ] **R3601 Compile-time control flow is emitted from a region tree**
-
-  Slice W9.6 of `docs/pliron-backend-pivot-plan.md`.
-  - Emit the op and its regions from the checked statement, as
-    `control_flow.rs` in `mojito-emit` does an `if`, for `comptime if`,
-    `comptime for`, `comptime match`, and `comptime assert`.
-  - Facts: `comptime_iteration`, `comptime_conditional`, `comptime_condition`,
-    and `instance_assertions`.
-  - Done when `mojito-hir` lowers no compile-time statement.
-  - Depends on R3599 (W9.4), R3600 (W9.5).
-  - Model: Opus, Not Planned.
 
 - [ ] **R3602 Nested functions and thunks are built from a region tree**
 
@@ -1577,8 +1564,8 @@ ends (`checker/emission.rs`).
 - [ ] **R3603 The region tree has no reader left**
 
   Slice W9.8 of `docs/pliron-backend-pivot-plan.md`.
-  - Delete `mojito-hir`, `tests/hir_test.rs`, and R892 with them. `mojito-vm`
-    and `mojito-native` name the crate in Cargo and nowhere else.
+  - Delete `mojito-hir` and `tests/hir_test.rs` with it. `mojito-vm` and
+    `mojito-native` name the crate in Cargo and nowhere else.
   - Update `AGENTS.md`, `docs/architecture.md`, and `docs/symbol-map.md`.
   - Done when the crate is gone from the workspace.
   - Depends on R3602 (W9.7).
@@ -12596,6 +12583,22 @@ deliberately not on this list; they are in [`docs/non-goals.md`](non-goals.md).
   - Depends on nothing.
   - Model: Opus, Not Planned.
 
+- [ ] **R3878 A covered or concluding case of a `comptime match` is no tested arm of
+  its `hlcf.comptime_if`**
+
+  Upstream's `emitComptimeCases` (`ParserStmts.cpp`) gives every case with a test
+  an arm. Mojito leaves some out (`CheckedMatchCase::comptime_arms`).
+  - Probe: the second `case 1` of `case 1`, `case 1`, `case _` is an arm on
+    `false` holding an `hlcf.unreachable` upstream, and absent here. So is a case
+    after the one that always matches.
+  - Probe: the last case of `case .left`, `case .right` keeps its condition
+    upstream, and the `else` is an `hlcf.unreachable`. Here its condition is
+    dropped (`Checker::check_comptime_cases`) and it is the `else`.
+  - No program's output should change, since one arm is taken either way.
+  - Found while landing R3601 (2026-12-31).
+  - Depends on nothing.
+  - Model: Opus, Not Planned.
+
 - [ ] **R3853 A position an op holds is an `i64` attribute, where upstream's is
   an `index`**
 
@@ -15533,18 +15536,6 @@ follow-ups the landed producer stages filed come last.
   - Port the walk to the dialects' pass.
   - Probe: `tests/dialect_passes/sccp/elif_argument_constant.mlir` and
     `match_next_argument_constant.mlir` fold where the pin keeps.
-  - Depends on nothing.
-  - Model: Opus, Not Planned.
-
-- [ ] **R892 HIR's block arena is a `petgraph` `StableGraph` that holds no
-  edge**
-
-  Since R873 no HIR terminator jumps between blocks, so `Cfg::g` is only a
-  block store.
-  - Lever: a `Vec<BasicBlock>` in `Lower` and `Cfg`, with `BlockId` an
-    index, and `mojito-hir`'s `petgraph` dependency dropped.
-  - Upstream has no HIR, so this only removes a shape upstream lacks.
-  - Found while landing R873 (2026-10-14).
   - Depends on nothing.
   - Model: Opus, Not Planned.
 

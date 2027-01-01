@@ -46,7 +46,7 @@ source
   -> module link
   -> comptime elaboration
   -> check
-  -> HIR region tree
+  -> HIR (slot numbers)
   -> kgen.generator ops (Pliron dialects)
   -> ownership / borrow / liveness analysis
   -> drop elaboration

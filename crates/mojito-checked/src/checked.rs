@@ -4309,6 +4309,31 @@ impl CheckedMatchCase {
             .collect()
     }
 
+    /// What an arm of a `comptime match` runs: the case's bindings, then its
+    /// body.
+    pub fn suites(&self) -> Vec<&[CheckedStmtId]> {
+        let mut suites = self.statements();
+        suites.push(&self.body);
+        suites
+    }
+
+    /// The arms of `comptime match` `cases`: each case a value reaches and
+    /// whose condition is tested, then the one concluding the match, whose
+    /// condition the coverage proof dropped, which is the else arm. A case
+    /// earlier ones cover is no arm, nor is any after the else arm.
+    pub fn comptime_arms(cases: &[Self]) -> (Vec<&Self>, Option<&Self>) {
+        let mut reached = cases.iter().filter(|case| !case.unreachable);
+        let mut tested = Vec::new();
+        let orelse = reached.find(|case| {
+            let concludes = case.condition.is_none();
+            if !concludes {
+                tested.push(*case);
+            }
+            concludes
+        });
+        (tested, orelse)
+    }
+
     /// The case with each node it names replaced by `map`'s, in the order
     /// the case's nodes are built: the reads', the commands', the guard,
     /// the condition, then the body.
