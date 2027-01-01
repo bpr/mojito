@@ -2370,7 +2370,7 @@ impl Checker<'_> {
                     self.declare_loop_binder(var, &binding_plan)?;
                     self.record_statement_binding(stmt, var);
                     if unpack {
-                        self.check_loop_target(target, var, ret, false)?;
+                        self.check_loop_target(target, var, ret)?;
                     }
                     self.check_block(body, ret, true)
                 })();

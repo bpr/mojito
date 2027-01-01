@@ -432,24 +432,11 @@ pub fn walk_expr<V: Visitor>(visitor: &mut V, expression: &Expr) {
         } => {
             for clause in clauses {
                 match clause {
-                    ComprehensionClause::For {
-                        target,
-                        iter,
-                        unpack,
-                    } => {
+                    ComprehensionClause::For { target, iter } => {
                         walk_expr(visitor, iter);
                         walk_target(visitor, target);
-                        let mut names = target.declared_names();
-                        if let Some(unpack) = unpack
-                            && let StmtKind::Destructure { target, .. } = &unpack.kind
-                        {
-                            names.extend(target.declared_names());
-                        }
-                        if !visitor.enter_scope(&names) {
+                        if !visitor.enter_scope(&target.declared_names()) {
                             return;
-                        }
-                        if let Some(unpack) = unpack {
-                            walk_stmt(visitor, unpack);
                         }
                     }
                     ComprehensionClause::If(condition) => walk_expr(visitor, condition),
@@ -1254,16 +1241,9 @@ pub fn walk_expr_mut<V: MutVisitor>(visitor: &mut V, expr: &mut Expr) {
             walk_expr_mut(visitor, value);
             for clause in clauses {
                 match clause {
-                    ComprehensionClause::For {
-                        target,
-                        iter,
-                        unpack,
-                    } => {
+                    ComprehensionClause::For { target, iter } => {
                         walk_expr_mut(visitor, iter);
                         walk_target_mut(visitor, target);
-                        if let Some(unpack) = unpack {
-                            walk_stmt_mut(visitor, unpack);
-                        }
                     }
                     ComprehensionClause::If(condition) => walk_expr_mut(visitor, condition),
                 }

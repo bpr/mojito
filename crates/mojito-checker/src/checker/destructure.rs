@@ -37,9 +37,7 @@
 //! destructures it first thing in each iteration, through the statement
 //! `target = $for<id>` (`p.x = $for<id>` for a place). A bare name in the
 //! target is an immutable leaf: a reference to its piece when the piece is
-//! read through one, else an immutable owned binding. A comprehension clause
-//! is emitted as an expression, so it takes only a tuple target, whose
-//! extraction plan the emitter lowers itself.
+//! read through one, else an immutable owned binding.
 
 use super::desugar::{StatementDesugar, Synth};
 use super::indexing::SubscriptLValue;
@@ -172,36 +170,26 @@ impl Checker<'_> {
         placed.then(|| AstType::tuple_of(self.ctx, elements))
     }
 
-    /// Check the destructuring loop target `target` of a `for` statement or
-    /// (`comprehension`) a comprehension clause, whose loop has declared
-    /// the hidden `binder` in the current scope, and record its desugar:
-    /// the statements that store the binder into the target.
+    /// Check the destructuring loop target `target` of a `for` statement or a
+    /// comprehension clause, whose loop has declared the hidden `binder` in
+    /// the current scope, and record its desugar: the statements that store
+    /// the binder into the target.
     pub(super) fn check_loop_target(
         &mut self,
         target: &DestructureTarget,
         binder: &str,
         ret: Option<AstType>,
-        comprehension: bool,
     ) -> Result<(), TypeError> {
         let synth = Synth::for_target(target, target.source.clone());
         let value = synth.identifier(binder);
         let statement = match &target.kind {
             DestructureTargetKind::Discard => None,
-            DestructureTargetKind::Tuple(_) => Some(StmtKind::Destructure {
-                target: target.clone(),
-                value,
-            }),
-            DestructureTargetKind::Sequence(_) | DestructureTargetKind::Place(_)
-                if comprehension =>
-            {
-                return Err(TypeError::Unsupported(
-                    "a sequence or place target in a comprehension clause".into(),
-                ));
+            DestructureTargetKind::Tuple(_) | DestructureTargetKind::Sequence(_) => {
+                Some(StmtKind::Destructure {
+                    target: target.clone(),
+                    value,
+                })
             }
-            DestructureTargetKind::Sequence(_) => Some(StmtKind::Destructure {
-                target: target.clone(),
-                value,
-            }),
             DestructureTargetKind::Place(place) => Some(StmtKind::SetPlace {
                 place: place.clone(),
                 value,
@@ -215,8 +203,7 @@ impl Checker<'_> {
         let statements = statement
             .map(|kind| {
                 let statement = synth.stmt(kind);
-                self.check_stmt(&statement, ret, !comprehension)
-                    .map(|()| statement)
+                self.check_stmt(&statement, ret, true).map(|()| statement)
             })
             .transpose()?
             .into_iter()

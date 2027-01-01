@@ -87,19 +87,26 @@ impl Emitter<'_> {
     /// instruction, then its terminator, a region without one ending in
     /// `lit.try.yield`.
     pub fn region(&mut self, ctx: &mut Context, region: &HirRegion) -> Result<(), EmitError> {
+        self.instructions(ctx, region)?;
+        let terminator = match &self.cfg.g[region.block].term {
+            Some(terminator) => self.terminator(ctx, terminator)?,
+            None => Some(self.try_yield(ctx)?),
+        };
+        if let Some(terminator) = terminator {
+            self.terminate(ctx, terminator);
+        }
+        Ok(())
+    }
+
+    /// The ops of the instructions of `region`'s block into the block being
+    /// built.
+    pub fn instructions(&mut self, ctx: &mut Context, region: &HirRegion) -> Result<(), EmitError> {
         let block = &self.cfg.g[region.block];
         for (instruction, statement) in block.instrs.iter().zip(&block.statements) {
             match instruction {
                 HirInstr::Stmt(statement) => self.statement(ctx, statement)?,
                 _ => self.instruction(ctx, instruction, *statement)?,
             }
-        }
-        let terminator = match &block.term {
-            Some(terminator) => self.terminator(ctx, terminator)?,
-            None => Some(self.try_yield(ctx)?),
-        };
-        if let Some(terminator) = terminator {
-            self.terminate(ctx, terminator);
         }
         Ok(())
     }
@@ -527,7 +534,8 @@ impl Emitter<'_> {
 
     /// What `build` builds at `location`, a statement's or an instruction's:
     /// its written-back subscripts are stored and its argument anchors flushed
-    /// at its end.
+    /// at its end. One inside a comprehension leaves those of the statement
+    /// evaluating it pending.
     fn located(
         &mut self,
         ctx: &mut Context,
@@ -535,12 +543,13 @@ impl Emitter<'_> {
         build: impl FnOnce(&mut Self, &mut Context) -> Result<(), EmitError>,
     ) -> Result<(), EmitError> {
         let anchors = std::mem::take(&mut self.pending_anchors);
+        let walruses = std::mem::take(&mut self.walrus_destinations);
         let built = self.at(location, |this| {
             this.with_write_backs(ctx, build)?;
             this.flush_anchors(ctx)
         });
         self.pending_anchors = anchors;
-        self.walrus_destinations.clear();
+        self.walrus_destinations = walruses;
         built
     }
 
@@ -729,6 +738,7 @@ impl Emitter<'_> {
         let (HirInstr::HoldIterable { expr, .. }
         | HirInstr::BorrowIter { expr, .. }
         | HirInstr::If { cond: expr, .. }
+        | HirInstr::InsertElement { value: expr, .. }
         | HirInstr::ComptimeFor { iter: expr, .. }) = instruction
         else {
             return None;
@@ -746,6 +756,12 @@ impl Emitter<'_> {
                 Ok(())
             }
             HirInstr::Stmt(statement) => self.statement(ctx, statement),
+            HirInstr::InsertElement {
+                comprehension,
+                collection,
+                key,
+                value,
+            } => self.insert_element(ctx, (*comprehension, *collection), (key.as_ref(), value)),
             HirInstr::If {
                 cond,
                 then,

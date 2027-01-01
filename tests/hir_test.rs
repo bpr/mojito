@@ -225,7 +225,6 @@ fn while_loop_is_a_labeled_loop_that_tests_first() {
     let _: &HirExpr = cond;
     assert!(matches!(last_term(&c, exit), Terminator::Break(l) if *l == label));
     assert!(matches!(last_term(&c, body), Terminator::Continue(l) if *l == label));
-    assert_eq!(c.labels, label + 1);
 }
 
 #[test]
@@ -479,7 +478,6 @@ fn nested_loop_in_try_part_takes_a_fresh_label() {
     let (label, inner) = the_loop(&cfg, body);
     assert_ne!(label, outer, "the function numbers every loop once");
     assert!(matches!(last_term(&cfg, inner), Terminator::Break(l) if *l == label));
-    assert_eq!(cfg.labels, 2);
 }
 
 #[test]

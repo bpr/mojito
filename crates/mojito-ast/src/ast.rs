@@ -2807,12 +2807,9 @@ pub enum CollectionKind {
 #[derive(Debug, Clone, PartialEq, serde::Serialize, serde::Deserialize)]
 pub enum ComprehensionClause {
     /// `for target in iter`, with `target` as in [`StmtKind::For`].
-    /// `unpack` is the checker's desugar of a destructuring target, a
-    /// `Destructure` of the hidden binder; the parser leaves it `None`.
     For {
         target: Box<DestructureTarget>,
         iter: Box<Expr>,
-        unpack: Option<Box<Stmt>>,
     },
     If(Box<Expr>),
 }
@@ -3235,7 +3232,7 @@ pub fn lambdas_in_expr<'a>(expr: &'a Expr, out: &mut Vec<&'a Expr>) {
         } => {
             for clause in clauses {
                 match clause {
-                    ComprehensionClause::For { target, iter, .. } => {
+                    ComprehensionClause::For { target, iter } => {
                         for place in target.places() {
                             lambdas_in_expr(place, out);
                         }
@@ -3588,16 +3585,9 @@ pub fn rekey_syntax(statements: &mut [Stmt]) {
                     self.expr(value);
                     for clause in clauses {
                         match clause {
-                            ComprehensionClause::For {
-                                target,
-                                iter,
-                                unpack,
-                            } => {
+                            ComprehensionClause::For { target, iter } => {
                                 self.target(target);
                                 self.expr(iter);
-                                if let Some(unpack) = unpack {
-                                    self.block(std::slice::from_mut(unpack));
-                                }
                             }
                             ComprehensionClause::If(condition) => self.expr(condition),
                         }

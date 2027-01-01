@@ -56,7 +56,7 @@ use mojito_dialect::mojito::slot::{
 use mojito_dialect::mojito::{
     ATTR_KEY_MOJITO_BODY, ATTR_KEY_MOJITO_FN_DECL, BodyAttr, FnDeclAttr, PayloadErrorSlot,
 };
-use mojito_dialect::place::{LoopLabel, PlaceLoan, TryLabel};
+use mojito_dialect::place::{PlaceLoan, TryLabel};
 use mojito_dialect::slots::{BINDING_SLOT_TAG, CALL_RESULT_SLOT};
 use mojito_dialect::type_facts::replace_abstract_self;
 use mojito_dialect::types::isa;
@@ -334,8 +334,6 @@ pub struct Emitter<'a> {
     pub error_slot: Option<VarId>,
     /// The next `try`'s number.
     pub next_try: u32,
-    /// The label of the next loop the walk adds, after HIR's.
-    next_label: u32,
     /// The `try` whose body is being built, which a raise enters.
     pub raise_target: Option<TryTarget>,
     /// How many `try`s a part being built is inside, where a block's end is
@@ -635,12 +633,6 @@ impl Emitter<'_> {
         }
         self.ref_bindings.insert(var);
         Ok(())
-    }
-
-    /// A fresh label for a loop the walk adds, unique beside HIR's.
-    pub const fn loop_label(&mut self) -> LoopLabel {
-        self.next_label += 1;
-        LoopLabel(self.next_label - 1)
     }
 
     /// The block ops are appended to.
@@ -1185,7 +1177,6 @@ impl Frame {
                 first_stores: HashMap::new(),
                 error_slot,
                 next_try: 0,
-                next_label: cfg.labels,
                 raise_target: None,
                 try_depth: 0,
                 receiver_result: named_result

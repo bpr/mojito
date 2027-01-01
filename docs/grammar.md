@@ -1357,9 +1357,8 @@ Notes:
 - **Collection displays and comprehensions** are homogeneous. Set/dictionary
   elements must be Hashable, dictionary keys evaluate before values, and
   generator/filter clauses evaluate left to right with normal nested-loop scope.
-  A `for` clause takes a loop target as the `for` statement does; the checker
-  accepts a tuple target (nested, with `var`/`ref` leaves) and rejects a
-  sequence or place target in a clause.
+  A `for` clause takes a loop target as the `for` statement does: a tuple,
+  sequence, or place target, with `var`/`ref` leaves.
 
 ## Types
 

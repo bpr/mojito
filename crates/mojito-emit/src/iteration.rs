@@ -23,27 +23,21 @@ use mojito_checked::checked::{
 use mojito_common::owner::OwnerId;
 use mojito_common::slot::VarId;
 use mojito_common::token::{DUMMY_SPAN, SourceSpan};
-use mojito_dialect::hlcf::ops::{BreakOp, UnreachableOp, loop_label_name, set_label};
 use mojito_dialect::kgen::param::ParamKey;
 use mojito_dialect::kgen::pog::OptionalType;
-use mojito_dialect::lit::ops::{
-    ELSE_REGION, FINALLY_REGION, FIRST_HANDLER_REGION, TRY_REGION, TryOp, TryYieldOp,
-};
 use mojito_dialect::lit::origin::{
     PayloadSeg, cast_to, mut_cast, place_owner, place_parts, places, root_and_path, step, union,
 };
 use mojito_dialect::lit::types::{OriginMutSlot, RefType};
 use mojito_dialect::lit::var::{Access, RefLoadOp, RefStoreOp};
 use mojito_dialect::mojito::slot::VarStoreAttr;
-use mojito_dialect::mojito::{PayloadErrorSlot, TryErrorSlotsAttr};
-use mojito_dialect::place::{LoopLabel, Place, PlaceLoan, TryLabel};
+use mojito_dialect::place::{Place, PlaceLoan};
 use mojito_dialect::types::{PayloadAddressSpace, dyn_cast};
 use mojito_hir::hir::HirExpr;
 
-use crate::emitter::{EmitError, Emitter, TryTarget};
+use crate::emitter::{EmitError, Emitter};
 use crate::methods::lent;
 use crate::origin_loans::{lends_interior, view_type_interior_loans};
-use crate::stmts::terminator_op;
 
 impl Emitter<'_> {
     /// `BorrowIter`: bind the borrowed iteration source `expression` into its
@@ -281,49 +275,6 @@ impl Emitter<'_> {
         self.tables
             .expression(self.tables.held(node))
             .map_or_else(|| SourceSpan::new(None, DUMMY_SPAN), CheckedExpr::location)
-    }
-
-    /// A loop's step over a raising iterator, in the block of loop `label`:
-    /// [`Self::call_next`] of `call` on `(iter, raw, raw_ty)` in a `try`
-    /// whose handler, entered when the iterator raises `error`, spent, breaks
-    /// out of the loop. HIR spells a `for` statement's as its own `Try`.
-    pub fn next_or_break(
-        &mut self,
-        ctx: &mut Context,
-        next: (VarId, VarId, TypeHandle),
-        (call, error, iterable): (&CheckedIteratorCall, TypeHandle, &SourceSpan),
-        label: LoopLabel,
-    ) -> Result<(), EmitError> {
-        let try_label = TryLabel(self.next_try);
-        self.next_try += 1;
-        let slot = self.try_error_slot(ctx, try_label, None, 0)?;
-        let slots = TryErrorSlotsAttr(vec![PayloadErrorSlot::Var(slot)]);
-        let step = TryOp::new(ctx, try_label, Vec::new(), slots);
-        step.mark_loop_step(ctx);
-        let op = step.get_operation();
-        let enclosing = self.raise_target.replace(TryTarget {
-            label: try_label,
-            slots: vec![slot],
-            routes: Vec::new(),
-        });
-        let called = self.in_region(ctx, (op, TRY_REGION), |this, ctx| {
-            this.call_next(ctx, next, call, error, iterable)?;
-            let done = terminator_op::<TryYieldOp>(ctx);
-            this.terminate(ctx, done);
-            Ok(())
-        });
-        self.raise_target = enclosing;
-        called?;
-        self.slot_tys.entry(slot).or_insert_with(|| error);
-        self.in_region(ctx, (op, FIRST_HANDLER_REGION), |this, ctx| {
-            let leave = terminator_op::<BreakOp>(ctx);
-            set_label(ctx, leave, Some(loop_label_name(label)));
-            this.terminate(ctx, leave);
-        });
-        self.terminated_region::<TryYieldOp>(ctx, (op, ELSE_REGION));
-        self.terminated_region::<UnreachableOp>(ctx, (op, FINALLY_REGION));
-        self.define(ctx, op, &[]);
-        Ok(())
     }
 
     /// `BindIteration`: bind the loop target `binding`'s slot `dest` to the

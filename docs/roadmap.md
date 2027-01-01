@@ -30,7 +30,7 @@ landing, filing, or moving an entry edits that entry alone. The **Model:**
 bullet is an estimate, not a sort key. An entry marked *(standing)* is
 guidance kept in view, never scheduled.
 
-Next free ID: **R3877**.
+Next free ID: **R3878**.
 
 ## Ordered Work
 
@@ -1521,8 +1521,9 @@ ends (`checker/emission.rs`).
   Slice W9.3 of `docs/pliron-backend-pivot-plan.md`.
   - Emit the op and its regions from the checked statement, `else` and `break`
     and `continue` included.
-  - Fact: `iteration_protocol`. A comprehension's clause becomes a `for`
-    (R1227).
+  - Fact: `iteration_protocol`.
+  - A comprehension's clauses are HIR's `for` loops and conditionals too
+    (`Lower::clauses`), so they move with them.
   - Done when `mojito-hir` lowers no loop and no `if`.
   - Depends on R3597 (W9.2), R1227.
   - Model: Opus, Not Planned.
@@ -5764,21 +5765,6 @@ Within the track, an entry Mojito runs to a wrong result, or accepts where the p
   - Depends on R3474 (a function type holding a collector lowers).
   - Model: Opus, Not Planned.
 
-- [ ] **R56 A method called on a borrowed comprehension binder loses its
-  receiver**
-
-  Problem: `[item.get() for item in ps]` over a `List[P]` local passes the
-  checker and then stops with "call passed 0 args to 1-parameter function
-  'P.get'", where the pin prints the results.
-  - The same call in a runtime `for` over the list runs.
-  - `w.byte_length()` over a `List[String]` local runs, and over a
-    `List[String]` parameter fails the same way.
-  - The binder is a reference into the list, so the lever is how lowering
-    passes a comprehension binder's handle as a method receiver.
-  - Pinned by `conformance/probes/comprehension_binder_method_call.mojo`.
-  - Depends on nothing.
-  - Model: Opus, Not Planned.
-
 - [ ] **R2033 A `read` function does not convert to a function type
   taking `var`**
 
@@ -6584,6 +6570,25 @@ Within the track, an entry Mojito runs to a wrong result, or accepts where the p
     then `print(once())`. The pin prints 12. Mojito refuses it as unsupported
     (`reject_default_lambdas`), for the same lack of a scope.
   - Found while landing R3596 (2026-12-31).
+  - Depends on nothing.
+  - Model: Opus, Not Planned.
+
+- [ ] **R3877 A comprehension in a compile-time expression is refused by an
+  internal error**
+
+  The pin refuses one with "list comprehension must execute in runtime contexts;
+  remove 'comptime' and move this into a function body" (`emitComprehension`,
+  which needs a builder). Mojito refuses it too, but no check says so.
+  - Probe: `comptime n = len([i for i in range(3)])` in a body. The lifted
+    function stops in the emitter: "invalid checked program: ...
+    comprehension.unplanned is not emitted yet".
+  - Probe: a parameter default `def f(x: List[Int] = [i for i in range(3)])`
+    stops with "compiler invariant violated: comprehension reached inference
+    before scoped checking".
+  - Lever: refuse a comprehension where the check has no frame for it: in a
+    parameter-domain expression and in a default (`Checker::check_comprehension`
+    and `infer_impl`'s arm in `checker/inference.rs`).
+  - Found while landing R1227 (2026-12-31).
   - Depends on nothing.
   - Model: Opus, Not Planned.
 
@@ -15599,37 +15604,6 @@ follow-ups the landed producer stages filed come last.
   - Depends on nothing.
   - Model: Opus, Not Planned.
 
-- [ ] **R1227 A comprehension lowers in MIR as an expression, so its
-  clause cannot run a sequence or place target**
-
-  Problem: `[f for [f, *_] in rows]` and `[q[0] for q[0] in xs]` are
-  rejected ("a sequence or place target in a comprehension clause"),
-  where the pin prints `2 1 4` and `2 7 8 8`.
-  - Upstream's `emitComprehensionsAnd` (`ParserStmts.cpp:5466`) emits
-    each clause as `emitForStmt`, the rest of the clauses as its body, so
-    a clause target is a `for` target.
-  - Mojito lowers the comprehension whole in MIR
-    (`comprehension_clauses` in `mojito-emit/src/operators.rs`), so a clause runs
-    only a tuple target's extraction plan (`CheckedComprehensionUnpack`),
-    never the statements R1136/R1137's sequence desugar and a place store
-    are.
-  - Lever: lower a comprehension as a nest of `for` statements through
-    HIR, so a clause target is the `for` statement's desugar.
-  - The emitter's comprehension
-    (`crates/mojito-emit/src/comprehensions.rs`) would then be the `for`
-    statement's.
-  - Probe: `conformance/probes/comprehension_sequence_target.mojo`.
-  - Probe: `[k + 1 for k in d.keys()]` over a `var d: Dict[Int, Int]`
-    with no later use of `d` stops with "invalid reference projection
-    Field("_len") on <moved>", where the same `for` statement runs: the
-    comprehension's temporary view does not keep `d` alive.
-  - Probe: `var z = [x for x in iter(s)]` over a `var s: List[String]` with
-    no later use of `s` stops with "use after Pointer deallocation" for the
-    same reason, as do `reversed(s)`, `s.__iter__()`, and `Span(s)`.
-  - Found while landing R1138 (2026-10-20).
-  - Depends on nothing.
-  - Model: Opus, Not Planned.
-
 - [ ] **R892 HIR's block arena is a `petgraph` `StableGraph` that holds no
   edge**
 
@@ -16367,9 +16341,8 @@ follow-ups the landed producer stages filed come last.
   - Probe: 533 loops, 561 `break`s, and 543 `continue`s carry a numbered
     label, and none selects a loop other than the nearest
     (`dialect_census --regions`).
-  - Lever: `HirInstr::Loop`'s and `mojito-emit/src/operators.rs::loop_label`'s
-    labels become `None`, after checking that a comprehension `try`'s
-    handler `break` still names its loop.
+  - Lever: `HirInstr::Loop`'s labels become `None`, after checking that the
+    handler `break` of a `for` loop's `try` still names its loop.
   - Depends on nothing.
   - Model: Opus, Not Planned.
 

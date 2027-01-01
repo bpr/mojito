@@ -6,8 +6,8 @@
 //! desugared statement's place, so the HIR, the ops, and the backends see only
 //! the ordinary statements. A loop target's desugar names the hidden binder
 //! the loop binds instead: a `for` statement starts its body with the
-//! target's statements, and a comprehension clause keeps its one tuple
-//! `Destructure` as the clause's `unpack`, which the emitter lowers. [`Synth`]
+//! target's statements, and a comprehension clause holds them as its
+//! `target`, which HIR lowers at the start of the clause's loop. [`Synth`]
 //! builds the synthesized nodes, for these desugars and for `match`'s
 //! commands.
 

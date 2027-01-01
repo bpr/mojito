@@ -16,15 +16,18 @@
 //! [`HirInstr::ComptimeFor`] (`hlcf.comptime.for`), and a `try` an
 //! [`HirInstr::Try`] (`lit.try`), each holding its own regions;
 //! `break`/`continue` are region terminators naming their loop, no
-//! terminator jumps between blocks, and every region is one block. Each
+//! terminator jumps between blocks, and every region is one block. A
+//! comprehension's clauses lower to the same loops and conditionals, a nest of
+//! its own beside the statement that evaluates it ([`HirComprehension`]). Each
 //! declaration's slot is numbered here and recorded by its checked binding in
 //! [`Cfg::bindings`], by which the emitter resolves a name.
 
 use mojito_checked::ast_type::{AstType, TableParam};
 use mojito_checked::checked::{
-    CaseCluster, CheckedCommand, CheckedComprehensionClause, CheckedCondition, CheckedExpr,
-    CheckedMatchCase, CheckedNodeId, CheckedOp, CheckedPathRead, CheckedStmt, CheckedStmtId,
-    CheckedStmtOp, CheckedTables, Discard, EmittedArm, GepIndex, MatchEmission, ResidualCase,
+    CaseCluster, CheckedCommand, CheckedComprehensionBinding, CheckedComprehensionClause,
+    CheckedCondition, CheckedExpr, CheckedMatchCase, CheckedNodeId, CheckedOp, CheckedPathRead,
+    CheckedStmtId, CheckedStmtOp, CheckedTables, Discard, EmittedArm, GepIndex, IterationProtocol,
+    MatchEmission, ResidualCase,
 };
 use mojito_common::owner::OwnerId;
 use mojito_common::slot::{SHADOW_SLOT_TAG, VarId};
@@ -203,6 +206,15 @@ pub enum HirInstr {
     },
     /// A straight-line statement.
     Stmt(HirStmt),
+    /// The innermost step of comprehension `comprehension`'s clauses: insert
+    /// the element `value`, under `key` in a dictionary, into the slot
+    /// `collection`, by the insertion method the check selected.
+    InsertElement {
+        comprehension: CheckedNodeId,
+        collection: VarId,
+        key: Option<HirExpr>,
+        value: HirExpr,
+    },
     /// `binding`, whose declaration a `match`'s emission does not run, names
     /// `slot`, which holds its value: another case's read of the same path, or
     /// a cluster's discriminant.
@@ -363,6 +375,19 @@ pub struct HirExcept {
     pub body: HirRegion,
 }
 
+/// A comprehension, as upstream's `emitComprehension` emits it.
+///
+/// The slot `collection` holds the collection it builds, and `clauses` is the
+/// nest of `for` loops and `hlcf.if`s around the element's insertion
+/// ([`HirInstr::InsertElement`]). Their block has no terminator: its
+/// instructions run where the expression is evaluated, between the
+/// collection's construction and its move out of its slot.
+#[derive(Debug, Clone)]
+pub struct HirComprehension {
+    pub collection: VarId,
+    pub clauses: HirRegion,
+}
+
 /// The loop a `break`/`continue` leaves: a labeled [`HirInstr::Loop`] or
 /// the innermost [`HirInstr::ComptimeFor`].
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -452,11 +477,10 @@ pub struct Cfg {
     /// The slot of each checked binding this CFG declared or was seeded
     /// with, a comprehension clause's included.
     pub bindings: HashMap<OwnerId, VarId>,
+    /// Each comprehension this CFG's expressions evaluate, by its node.
+    pub comprehensions: HashMap<CheckedNodeId, HirComprehension>,
     /// The statement nodes of the body this CFG lowers.
     pub body: Vec<CheckedStmtId>,
-    /// The next loop label free after this CFG's loops, from which the emitter
-    /// numbers the loops it adds.
-    pub labels: u32,
 }
 
 impl Cfg {
@@ -557,6 +581,7 @@ impl Cfg {
             captures: shadow_captures,
             checked,
             bindings: HashMap::new(),
+            comprehensions: HashMap::new(),
             statement: None,
         };
         let checked = Arc::clone(&lower.checked);
@@ -647,6 +672,24 @@ struct PatternState {
     paths: HashMap<u32, VarId>,
 }
 
+/// What a `for` loop binds and iterates: a `for` statement's, or a
+/// comprehension's `for` clause's.
+struct ForHeader<'a> {
+    var: &'a str,
+    binding: OwnerId,
+    iter: CheckedNodeId,
+    protocol: Option<&'a IterationProtocol>,
+}
+
+/// The comprehension whose clauses are lowered, and the element its innermost
+/// clause inserts.
+struct ClauseNest {
+    comprehension: CheckedNodeId,
+    collection: VarId,
+    key: Option<CheckedNodeId>,
+    value: CheckedNodeId,
+}
+
 /// Lowering cursor: appends to the "current" block of the region being
 /// built. Invariant: `cur` is the current insertion point; a block gets its
 /// terminator exactly once, via [`Lower::seal`].
@@ -666,6 +709,8 @@ struct Lower<'c> {
     checked: Arc<CheckedTables>,
     /// The slot of each checked binding declared so far.
     bindings: HashMap<OwnerId, VarId>,
+    /// The comprehensions lowered so far.
+    comprehensions: HashMap<CheckedNodeId, HirComprehension>,
     /// The statement being lowered, which each instruction pushed lowers.
     statement: Option<CheckedStmtId>,
 }
@@ -729,8 +774,8 @@ impl Lower<'_> {
             n_params,
             checked: self.checked,
             bindings: self.bindings,
+            comprehensions: self.comprehensions,
             body,
-            labels: self.next_label,
         }
     }
 
@@ -779,18 +824,16 @@ impl Lower<'_> {
         slot
     }
 
-    /// Expression `id` evaluated in this frame, its comprehensions' targets
-    /// declared.
+    /// Expression `id` evaluated in this frame, its comprehensions lowered.
     fn expr(&mut self, id: CheckedNodeId) -> HirExpr {
-        self.declare_clauses(id);
+        self.lower_comprehensions(id);
         HirExpr::of(&self.checked, id)
     }
 
-    /// Declare the targets of the comprehensions under `id`, as upstream's
-    /// `emitComprehensionsAnd` nests its clauses. Compile-time parameter
-    /// arguments, t-string parts, and a lambda's `def` are of no slot of this
-    /// frame, so the walk skips them.
-    fn declare_clauses(&mut self, id: CheckedNodeId) {
+    /// Lower the comprehensions under `id`. Compile-time parameter arguments,
+    /// t-string parts, and a lambda's `def` are of no slot of this frame, so
+    /// the walk skips them.
+    fn lower_comprehensions(&mut self, id: CheckedNodeId) {
         let checked = Arc::clone(&self.checked);
         let Some(node) = checked.expression(id) else {
             return;
@@ -803,33 +846,88 @@ impl Lower<'_> {
         } = &node.op
         else {
             for operand in named_operands(&node.op) {
-                self.declare_clauses(operand);
+                self.lower_comprehensions(operand);
             }
             return;
         };
-        let mut binders = node.comprehension_bindings.iter();
-        for clause in clauses {
-            match clause {
-                CheckedComprehensionClause::For {
-                    var, iter, unpack, ..
-                } => {
-                    self.declare_clauses(*iter);
-                    self.declare_binding(var, binders.next().map(|binder| binder.owner));
-                    if let Some(unpack) = unpack {
-                        for operand in unpack.target.expressions() {
-                            self.declare_clauses(operand);
-                        }
-                        self.declare_clauses(unpack.value);
-                        for (name, binding) in unpack.target.declared_bindings() {
-                            self.declare_binding(name, binding);
-                        }
-                    }
-                }
-                CheckedComprehensionClause::If(condition) => self.declare_clauses(*condition),
+        let collection = self.var(&format!("$comprehension{}", self.vars.len()));
+        let block = self.g.add_node(BasicBlock::default());
+        let enclosing = std::mem::replace(&mut self.cur, block);
+        let nest = ClauseNest {
+            comprehension: id,
+            collection,
+            key: *key,
+            value: *value,
+        };
+        self.clauses(&nest, clauses, &node.comprehension_bindings);
+        self.cur = enclosing;
+        let clauses = HirRegion { block };
+        self.comprehensions.insert(
+            id,
+            HirComprehension {
+                collection,
+                clauses,
+            },
+        );
+    }
+
+    /// Clauses `clauses` in source order, each a `for` loop or an `hlcf.if`
+    /// whose body is the rest of them, as upstream's `emitComprehensionsAnd`
+    /// nests them, around the element's insertion. `bindings` holds the binder
+    /// of each `for` clause left.
+    fn clauses(
+        &mut self,
+        nest: &ClauseNest,
+        clauses: &[CheckedComprehensionClause],
+        bindings: &[CheckedComprehensionBinding],
+    ) {
+        let Some((clause, clauses)) = clauses.split_first() else {
+            let key = nest.key.map(|key| self.expr(key));
+            let value = self.expr(nest.value);
+            self.push(HirInstr::InsertElement {
+                comprehension: nest.comprehension,
+                collection: nest.collection,
+                key,
+                value,
+            });
+            return;
+        };
+        match clause {
+            CheckedComprehensionClause::For {
+                var,
+                iter,
+                target,
+                protocol,
+                ..
+            } => {
+                let (binding, bindings) = bindings
+                    .split_first()
+                    .expect("checked comprehension clause has a binding");
+                let header = ForHeader {
+                    var,
+                    binding: binding.owner,
+                    iter: *iter,
+                    protocol: protocol.as_deref(),
+                };
+                self.for_loop(&header, None, |this| {
+                    this.block(target);
+                    this.clauses(nest, clauses, bindings);
+                });
             }
-        }
-        for operand in key.iter().copied().chain([*value]) {
-            self.declare_clauses(operand);
+            CheckedComprehensionClause::If(condition) => {
+                let cond = self.expr(*condition);
+                let then = self.region(|this| {
+                    this.clauses(nest, clauses, bindings);
+                    Terminator::Yield
+                });
+                let orelse = self.arm(None);
+                self.push(HirInstr::If {
+                    cond,
+                    then,
+                    elifs: Vec::new(),
+                    orelse,
+                });
+            }
         }
     }
 
@@ -841,14 +939,14 @@ impl Lower<'_> {
     }
 
     /// The slots statement `id` declares or writes ([`HirStmt::slots`]), after
-    /// those its expressions' comprehensions declare.
+    /// those of its expressions' comprehensions, which it lowers.
     fn statement_slots(&mut self, id: CheckedStmtId) -> Vec<VarId> {
         let checked = Arc::clone(&self.checked);
         let Some(statement) = checked.statement(id) else {
             return Vec::new();
         };
         for root in checked_statement_roots(&statement.op) {
-            self.declare_clauses(root);
+            self.lower_comprehensions(root);
         }
         match &statement.op {
             CheckedStmtOp::VarDecl { name, .. } | CheckedStmtOp::RefDecl { name, .. } => {
@@ -957,7 +1055,31 @@ impl Lower<'_> {
             CheckedStmtOp::ComptimeMatch { anchor, cases } => {
                 self.comptime_match(*anchor, cases);
             }
-            CheckedStmtOp::For { .. } => self.for_loop(s),
+            CheckedStmtOp::For {
+                var,
+                binding,
+                iter,
+                body,
+                orelse,
+                protocol,
+            } => {
+                debug_assert!(
+                    (protocol.as_deref())
+                        .and_then(|protocol| protocol.binding.as_deref())
+                        .is_some_and(|plan| plan.mode == *binding
+                            && s.binding_ty
+                                .is_some_and(|ty| ty.is_equal_canon(self.ctx, plan.binding_ty)))
+                );
+                let header = ForHeader {
+                    var,
+                    binding: s
+                        .binding
+                        .expect("checked for-loop binding has a stable owner"),
+                    iter: *iter,
+                    protocol: protocol.as_deref(),
+                };
+                self.for_loop(&header, orelse.as_deref(), |this| this.block(body));
+            }
             CheckedStmtOp::Break => self.leave(id, true),
             CheckedStmtOp::Continue => self.leave(id, false),
             CheckedStmtOp::Return(_) | CheckedStmtOp::Raise { .. } => {
@@ -1765,29 +1887,24 @@ impl Lower<'_> {
     /// iterator protocol: the iterable is evaluated once into an iterator
     /// slot before the loop. The loop body calls the iterator's raising
     /// `__next__` in a `try` whose handler runs `orelse` and breaks, then
-    /// binds the loop variable.
-    fn for_loop(&mut self, s: &CheckedStmt) {
-        let CheckedStmtOp::For {
-            var,
-            binding: binding_mode,
-            iter,
-            body,
-            orelse,
-            protocol,
-        } = &s.op
-        else {
-            return;
-        };
-        let checked_iter = self.expr(*iter);
-        let protocol = (**protocol
-            .as_ref()
-            .expect("checked for-loop has an iteration protocol"))
-        .clone();
+    /// binds the loop variable and runs what `body` lowers: a `for`
+    /// statement's suite, or the clauses a comprehension's `for` clause is
+    /// followed by.
+    fn for_loop(
+        &mut self,
+        header: &ForHeader<'_>,
+        orelse: Option<&[CheckedStmtId]>,
+        body: impl FnOnce(&mut Self),
+    ) {
+        let checked_iter = self.expr(header.iter);
+        let protocol = header
+            .protocol
+            .expect("checked for-loop has an iteration protocol")
+            .clone();
         let binding_plan = *protocol
             .binding
             .clone()
             .expect("checked for-loop protocol has a binding plan");
-        debug_assert_eq!(binding_plan.mode, *binding_mode);
         // Evaluate the iterable once into a fresh iterator variable. `$`
         // names can't be produced by the parser, so they never collide with
         // user variables; a monotone `vars.len()` suffix keeps them unique.
@@ -1829,14 +1946,7 @@ impl Lower<'_> {
             protocol: protocol.clone(),
         });
 
-        let binding = s
-            .binding
-            .expect("checked for-loop binding has a stable owner");
-        let v = self.declare_binding(var, Some(binding));
-        debug_assert!(
-            s.binding_ty
-                .is_some_and(|ty| ty.is_equal_canon(self.ctx, binding_plan.binding_ty))
-        );
+        let v = self.declare_binding(header.var, Some(header.binding));
         let raw_var = self.var(&format!("$yield{}", self.vars.len()));
         let label = self.label();
         let mut cleanup = vec![v, iter_var];
@@ -1854,7 +1964,7 @@ impl Lower<'_> {
                     call: (*protocol.next).clone(),
                     error: protocol.exhaustion,
                     element_ty: binding_plan.yielded_ty,
-                    iterable: *iter,
+                    iterable: header.iter,
                 });
                 Terminator::TryYield
             });
@@ -1862,7 +1972,7 @@ impl Lower<'_> {
                 binding: None,
                 slot: None,
                 error_ty: None,
-                body: this.loop_exit(label, orelse.as_deref()),
+                body: this.loop_exit(label, orelse),
             };
             this.push(HirInstr::Try {
                 body: advance,
@@ -1878,11 +1988,11 @@ impl Lower<'_> {
                 dest: v,
                 iter: iter_var,
                 plan: binding_plan,
-                binding,
+                binding: header.binding,
                 cleanup,
             });
             this.loops.push(LoopTarget::Loop(label));
-            this.block(body);
+            body(this);
             this.loops.pop();
             Terminator::Continue(label)
         });

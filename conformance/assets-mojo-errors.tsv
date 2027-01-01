@@ -33,7 +33,7 @@
 #
 # Lifting a mask moves a row to another family rather than closing it: the pin
 # reports one complaint at a time.
-# swept-count	1675
+# swept-count	1676
 assets/type_error/address_space_unknown_leading_dot.mojo	compile-reject	agree	error: function instantiation failed
 assets/type_error/address_space_unknown_name.mojo	compile-reject	agree	error: function instantiation failed
 assets/type_error/array_literal_constructor_length_mismatch.mojo	compile-reject	agree	error: no matching function in initialization
@@ -648,6 +648,7 @@ assets/type_error/closure_storage_parameter_argument.mojo	compile-reject	agree	e
 assets/type_error/closure_storage_reference_parameter_argument.mojo	compile-reject	agree	error: invalid call to 'apply': cannot use a dynamic value in a parameter list
 assets/type_error/collection_display_default_element_mismatch.mojo	compile-reject	agree	error: cannot implicitly convert 'StringLiteral["a"]' value to 'Int'
 assets/type_error/compilation_target_riscv_extension_case.mojo	compile-reject	agree	error: function instantiation failed
+assets/type_error/comprehension_place_target_immutable.mojo	compile-reject	agree	error: expression must be mutable in 'for' iterator expression
 assets/type_error/comptime_alias_constraint_message.mojo	compile-reject	agree	error: violated constraint
 assets/type_error/comptime_alias_struct_value_opaque.mojo	compile-reject	agree	error: invalid call to 'g': value passed to 'x' cannot be converted from 'B[L]' to 'B[W(k)]', it depends on an unresolved parameter 'k'
 assets/type_error/comptime_alias_value_where_violated.mojo	compile-reject	agree	error: violated constraint

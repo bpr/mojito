@@ -61,7 +61,6 @@ impl<I: Iterator<Item = Result<(Token, Span), LexError>>> Parser<I> {
                     clauses.push(ComprehensionClause::For {
                         target: Box::new(target),
                         iter: Box::new(iter),
-                        unpack: None,
                     });
                 }
                 Some(Token::If) => {

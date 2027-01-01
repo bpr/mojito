@@ -822,13 +822,13 @@ impl Ops<'_> {
         clause: &ComprehensionClause,
     ) -> Result<CheckedComprehensionClause, Missing> {
         Ok(match clause {
-            ComprehensionClause::For { target, iter, .. } => {
+            ComprehensionClause::For { target, iter } => {
                 let (var, binding) = loop_binding(target);
                 CheckedComprehensionClause::For {
                     var,
                     binding,
                     iter: self.expr(iter)?,
-                    unpack: None,
+                    target: Vec::new(),
                     protocol: None,
                 }
             }

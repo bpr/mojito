@@ -26,6 +26,23 @@ to evolve under the `0.x` compatibility rules.
   - A program with an error in a body and one in a later signature or default reports the
     later one, where the pin reports both.
 
+- A comprehension's clauses lower as a nest of `for` statements and conditionals
+  (R1227), as upstream's `emitComprehensionsAnd` calls `emitForStmt`, where the emitter
+  built a loop of its own for each. Two kinds of program that were refused or failed now
+  run, each as at the pin:
+  - A clause takes a sequence or a place target (`[f for [f, *_] in rows]`,
+    `[q[0] for q[0] in xs]`), which was "a sequence or place target in a comprehension
+    clause". The 2026-12-25 pin itself crashes on a sequence target over a `List`, in a
+    `for` statement too.
+  - A clause over a temporary view keeps the collection it views alive
+    (`[k + 1 for k in d.keys()]` with no later use of `d`), which stopped with "use after
+    Pointer deallocation".
+
+  A clause holds its target's statements (`CheckedComprehensionClause::For::target`), where
+  `CheckedComprehensionUnpack` held a tuple target's plan, and HIR holds each comprehension
+  as an `HirComprehension`. `ast::ComprehensionClause::For` loses `unpack` and `hir::Cfg`
+  loses `labels`. An imported name inside a clause's place target is now linked.
+
 - The emitter builds a straight-line statement from its checked node (R3597), as
   upstream's `StmtParser` does: a declaration, an assignment or another store, a
   discard, an expression statement, a `return`, a `raise`, and the rest. HIR lists each

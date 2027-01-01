@@ -23,15 +23,14 @@ use super::{
 };
 use crate::ast_type::TableParam;
 use crate::checked::{
-    CheckedCommand, CheckedComprehensionClause, CheckedComprehensionUnpack, CheckedCondition,
-    CheckedDef, CheckedExcept, CheckedMatchCase, CheckedMethod, CheckedNodeId, CheckedOp,
-    CheckedParamArg, CheckedParameter, CheckedPathRead, CheckedStmtId, CheckedStmtOp,
-    CheckedStruct, CheckedStructComptime, CheckedTables, CheckedTarget, CheckedTargetKind,
-    CheckedTrait, CheckedTraitComptime, CheckedTraitDefault, CheckedTraitMethod,
-    CheckedTupleUnpackElement, DecidedOp, DeclaredLeaf, ImplicitOp, MatchPlan, NodeFacts, NodeMap,
-    Outermost, Signatures, TransferVerdict, apply_spelled, expression_node, implicit_node,
-    implicit_ops, lifted, lifted_node, map_params, parameter_layout, spelled_construction,
-    statement_node, subscript_attribute,
+    CheckedCommand, CheckedComprehensionClause, CheckedCondition, CheckedDef, CheckedExcept,
+    CheckedMatchCase, CheckedMethod, CheckedNodeId, CheckedOp, CheckedParamArg, CheckedParameter,
+    CheckedPathRead, CheckedStmtId, CheckedStmtOp, CheckedStruct, CheckedStructComptime,
+    CheckedTables, CheckedTarget, CheckedTargetKind, CheckedTrait, CheckedTraitComptime,
+    CheckedTraitDefault, CheckedTraitMethod, CheckedTupleUnpackElement, DecidedOp, DeclaredLeaf,
+    ImplicitOp, MatchPlan, NodeFacts, NodeMap, Outermost, Signatures, TransferVerdict,
+    apply_spelled, expression_node, implicit_node, implicit_ops, lifted, lifted_node, map_params,
+    parameter_layout, spelled_construction, statement_node, subscript_attribute,
 };
 use crate::unit::LoweringUnit;
 use mojito_ast::ast::BindingMode;
@@ -969,19 +968,15 @@ impl<'a> Seal<'a> {
 
     /// A comprehension clause with the iteration protocol the check
     /// resolved for its iterable. One whose written target `target` the
-    /// check desugared binds the desugar's binder, its first statement the
-    /// clause's unpacking.
+    /// check desugared binds the desugar's binder, and holds the desugar's
+    /// statements, spliced as a body's are.
     fn clause(
         &self,
         clause: &CheckedComprehensionClause,
         target: Option<&SourceSpan>,
     ) -> CheckedComprehensionClause {
         let CheckedComprehensionClause::For {
-            var,
-            binding,
-            iter,
-            unpack,
-            ..
+            var, binding, iter, ..
         } = clause
         else {
             return clause.clone();
@@ -992,32 +987,16 @@ impl<'a> Seal<'a> {
                 var: binder.to_string(),
                 binding: BindingMode::Immutable,
                 iter: *iter,
-                unpack: statements
-                    .first()
-                    .and_then(|statement| self.unpack(*statement)),
+                target: self.spliced(statements),
                 protocol,
             },
             None => CheckedComprehensionClause::For {
                 var: var.clone(),
                 binding: *binding,
                 iter: *iter,
-                unpack: unpack.clone(),
+                target: Vec::new(),
                 protocol,
             },
-        }
-    }
-
-    /// The unpacking a destructuring `statement` is, its target's leaves
-    /// bound.
-    fn unpack(&self, statement: CheckedStmtId) -> Option<CheckedComprehensionUnpack> {
-        let node: &EmittedStmt = self.emitted.statements.get(statement.0 as usize)?;
-        match node.op.as_ref()? {
-            CheckedStmtOp::Destructure { target, value, .. } => Some(CheckedComprehensionUnpack {
-                target: self.destructuring_target(target, held(node.facts.as_deref()), &node.at),
-                value: *value,
-                elements: self.unpacked_elements(*value),
-            }),
-            _ => None,
         }
     }
 

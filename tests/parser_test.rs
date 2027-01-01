@@ -836,7 +836,7 @@ fn parses_destructuring_loop_targets() {
     };
     assert!(matches!(
         &clauses[0],
-        ComprehensionClause::For { target, iter, unpack: None }
+        ComprehensionClause::For { target, iter }
             if **target == tuple(vec![bind("a"), bind("b")])
                 && iter.kind == ExprKind::Identifier("xs".into())
     ));

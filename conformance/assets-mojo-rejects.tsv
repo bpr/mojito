@@ -128,7 +128,7 @@
 # interior origin (R3641) cleared its 34 `ledgered` rows:
 # `span_of_list_survives_clear` moved to `assets/ownership_error`, and the
 # rest name the interior.
-# swept-count	2275
+# swept-count	2278
 fixture	family	first-error
 assets/ok/alias_partial_construction_infers_type.mojo	ledgered	error: no matching function in initialization
 assets/ok/allocation_tracked_unsafe_ptr.mojo	ledgered	error: use of unknown declaration 'alloc'; did you mean 'dealloc'?
@@ -138,6 +138,7 @@ assets/ok/bare_string_literal_argument.mojo	ledgered	error: unable to infer resu
 assets/ok/bool_alias_predicate_where.mojo	ledgered	error: package 'traits' does not contain 'IsTriviallyCopyable'
 assets/ok/bound_member_list_generic_conformer.mojo	ledgered	error: 'TypeList[_]' value has no attribute 'of'
 assets/ok/bundled_def_loan_carrying_argument.mojo	ledgered	error: use of unknown declaration 'alloc'; did you mean 'dealloc'?
+assets/ok/comprehension_sequence_target.mojo	upstream-regression	error: the compiler crashed (signal) without a diagnostic
 assets/ok/comptime_assert_static_string_message.mojo	ledgered	error: no matching function in initialization
 assets/ok/comptime_local_value_member_annotation.mojo	ledgered	error: 'TypeList[_]' value has no attribute 'of'
 assets/ok/comptime_value_subscript_annotation.mojo	ledgered	error: 'TypeList[_]' value has no attribute 'of'

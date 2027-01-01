@@ -17,13 +17,13 @@ use super::{
     AddressOp, CheckedCallArgument, CheckedCallArgumentBoundary, CheckedCallBoundary,
     CheckedCallContract, CheckedCallValueAdjustment, CheckedCallee, CheckedCapture,
     CheckedClosureStorage, CheckedClosureUses, CheckedCompareLink, CheckedComprehensionBinding,
-    CheckedComprehensionClause, CheckedComprehensionUnpack, CheckedConstruction, CheckedDef,
-    CheckedDefaultWrapper, CheckedExpr, CheckedField, CheckedIterationBinding, CheckedIteratorCall,
-    CheckedMethod, CheckedOp, CheckedParamArg, CheckedParameter, CheckedSequenceTarget,
-    CheckedSignature, CheckedStmt, CheckedStmtOp, CheckedStorageField, CheckedStruct,
-    CheckedSubscriptLValue, CheckedSubscriptStore, CheckedSubscriptWriteBack, CheckedTarget,
-    CheckedTargetKind, CheckedTruthinessCall, CheckedTupleUnpackElement, ComptimeIteration,
-    ConformanceFacts, ConversionMaterialization, DeclarationEffect, EffectFacts, FunctionReference,
+    CheckedComprehensionClause, CheckedConstruction, CheckedDef, CheckedDefaultWrapper,
+    CheckedExpr, CheckedField, CheckedIterationBinding, CheckedIteratorCall, CheckedMethod,
+    CheckedOp, CheckedParamArg, CheckedParameter, CheckedSequenceTarget, CheckedSignature,
+    CheckedStmt, CheckedStmtOp, CheckedStorageField, CheckedStruct, CheckedSubscriptLValue,
+    CheckedSubscriptStore, CheckedSubscriptWriteBack, CheckedTarget, CheckedTargetKind,
+    CheckedTruthinessCall, CheckedTupleUnpackElement, ComptimeIteration, ConformanceFacts,
+    ConversionMaterialization, DeclarationEffect, EffectFacts, FunctionReference,
     ImplicitConstruct, ImplicitOp, IterationProtocol, MlirOpKind, ReflectedFieldStep, VariantOp,
 };
 use crate::ast_type::{AstType, TableParam};
@@ -893,26 +893,11 @@ impl RewriteTypes for CheckedComprehensionClause {
                 var: _,
                 binding: _,
                 iter: _,
-                unpack,
+                target: _,
                 protocol,
-            } => {
-                unpack.rewrite_types(rewrite);
-                protocol.rewrite_types(rewrite);
-            }
+            } => protocol.rewrite_types(rewrite),
             Self::If(_) => {}
         }
-    }
-}
-
-impl RewriteTypes for CheckedComprehensionUnpack {
-    fn rewrite_types(&mut self, rewrite: &mut dyn Rewrite) {
-        let Self {
-            target,
-            value: _,
-            elements,
-        } = self;
-        target.rewrite_types(rewrite);
-        elements.rewrite_types(rewrite);
     }
 }
 

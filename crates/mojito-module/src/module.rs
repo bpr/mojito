@@ -549,7 +549,10 @@ fn rewrite_expr(
         } => {
             for clause in clauses {
                 match clause {
-                    ComprehensionClause::For { iter, .. } => {
+                    ComprehensionClause::For { target, iter } => {
+                        for place in target.places_mut() {
+                            rewrite_expr(place, names, namespaces);
+                        }
                         rewrite_expr(iter, names, namespaces);
                     }
                     ComprehensionClause::If(condition) => {

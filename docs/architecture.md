@@ -3921,8 +3921,8 @@ brace, and tuple displays and comprehensions dispatch the same way
 from the node's construction adjustment (a list or set display reaches lowering
 as the construction the check spelled for it, so none carries a literal marker)
 (an empty `{}` whose literal constructor's `where` clause fails calls the empty
-`__init__`, upstream's initializer-list fallback), each comprehension clause's
-kind, binder, and iterable come from the op, and a display without a checked
+`__init__`, upstream's initializer-list fallback), a comprehension's clauses are the loops and conditionals HIR lowered them to
+(`HirComprehension`), and a display without a checked
 construction is an explicit `Unsupported` boundary, never a collection guessed
 from its delimiters. Operators, comparison chains, ternaries, transfers,
 spreads, and lambdas dispatch the same way (`Emitter::core`): the operator
@@ -5998,7 +5998,7 @@ no catch: the VM keeps the error in the slot until `lit.error_return` moves it
 out into the caller's raise edge, and Pliron's `lit.error_return` copies the
 slot into the function's outcome under the error tag (`convert_error_return`,
 `kgen_to_llvm/lower_kgen_to_llvm.rs`). The emitter labels each `try` with the
-function's next `try` number (`Emitter::next_or_break`, upstream's
+function's next `try` number (`Emitter::try_region`, upstream's
 `tryCounter`) and lowers a raise in its body naming it and its slot
 (`Emitter::raise_exit`, a `TryTarget`), and one in its handler, `else`, or
 `finally` naming the enclosing `try`, or none. The ownership walks treat a
@@ -6245,7 +6245,7 @@ A loop or comprehension whose iterable has an `__iter__` step, borrowed or
 owned, splits its source from its iterator, as upstream's iterator is a value
 of its own type: it calls `__iter__` as an ordinary method call, as upstream's
 `emitForStmt` does, and stores its result into the iterator slot
-(`$iterobj<N>`, `$compiterobj<N>`), and an owned `__iter__(var self)` takes the
+(`$iterobj<N>`), and an owned `__iter__(var self)` takes the
 source slot moved into its receiver, which no drop names again. The slot is
 typed with `IterationProtocol::iterator_ty`: the checked `__iter__` result,
 instantiated as an explicit `xs.__iter__()` is — the receiver instance's whole
@@ -11256,19 +11256,21 @@ store (`target = $for<id>`, `place = $for<id>`) is checked as the first
 statement of the body, its bare names declaring immutable leaves. The desugar
 is recorded by the target and names its binder; the splice rewrites the target
 to that one leaf and prepends the store to the body, whose own sequence desugar
-is then spliced in turn. A comprehension clause binds the same hidden binder,
-but lowers in the ops as an expression, so the splice keeps its tuple target's
-`Destructure` as the clause's `unpack` (`CheckedComprehensionUnpack`) and the
-emitter's `comprehension_clauses` lowers it right after the binder, through
-`destructure`. The splice is a `MutVisitor` that reaches every block before the
+is then spliced in turn. A comprehension clause binds the same hidden binder and holds the
+same statements (`CheckedComprehensionClause::For::target`), spliced alike, which
+HIR lowers at the start of the clause's loop. The splice is a `MutVisitor` that reaches every block before the
 walk descends into it, lambda bodies included. HIR declares the leaves of a
 destructuring statement, in source order and after its value
 (`HirStmt::slots`), so a leaf that shadows a parameter has a slot of its
-own. It declares a comprehension clause's binder and leaves the same way
-(`Lower::declare_clauses`), each `for` clause's after its own iterable's and
-before those of the later clauses and the element, as upstream's
-`emitComprehensionsAnd` nests them. The emitter reads their slots from
-`Cfg::bindings`. A binding HIR gives no slot (a nested `def`'s, a local
+own. HIR lowers a comprehension when it lowers the statement that evaluates it
+(`Lower::lower_comprehensions`): a `HirComprehension`, held by the node in
+`Cfg::comprehensions`, is the slot of its collection and a block holding the
+nest of its clauses, each `for` clause built by the `for` statement's own
+`Lower::for_loop` with the rest of the clauses as its body, as upstream's
+`emitComprehensionsAnd` calls `emitForStmt`, each filter an `HirInstr::If`, and
+the innermost step an `HirInstr::InsertElement`. The emitter splices that block
+where the expression is evaluated (`Emitter::comprehension`), between the
+construction of the empty collection and its move out of its slot. A binding HIR gives no slot (a nested `def`'s, a local
 `comptime`'s) is resolved by the emitter, as every name is, by its binding.
 
 A call through a trait bound that leaves out a requirement's default runs the

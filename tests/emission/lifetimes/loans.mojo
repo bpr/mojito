@@ -120,8 +120,8 @@ def reference_iteration():
 # A comprehension's clause holds and borrows its source as the statement does.
 # CHECK-LABEL: kgen.generator {{.*}}mojito_symbol: builtin.string "reference_comprehension"
 # CHECK: [[NUMS:[a-z0-9_]+]] = lit.var_decl () [] [mojito_var: mojito.var <"nums"
-# CHECK: [[SOURCE:[a-z0-9_]+]] = lit.var_decl () [] [mojito_var: mojito.var <"$compiter{{[0-9]+}}", true>]: <() -> (lit.ref <lit.ref <lit.struct <"Numbers"
-# CHECK: [[ITERATOR:[a-z0-9_]+]] = lit.var_decl () [] [mojito_var: mojito.var <"$compiterobj
+# CHECK: [[SOURCE:[a-z0-9_]+]] = lit.var_decl () [] [mojito_var: mojito.var <"$iter{{[0-9]+}}", true>]: <() -> (lit.ref <lit.ref <lit.struct <"Numbers"
+# CHECK: [[ITERATOR:[a-z0-9_]+]] = lit.var_decl () [] [mojito_var: mojito.var <"$iterobj
 # CHECK: [[REFERENCE:[a-z0-9_]+]] = mojito.ref_make ([[NUMS]])
 # CHECK-NEXT: lit.ref_store ([[REFERENCE]], [[SOURCE]])
 # CHECK-NEXT: {{.*}} = mojito.loans_establish ([[SOURCE]], [[NUMS]], [[NUMS]]) {{.*}}mojito.loans <[<false, {{.*}}, Absent, Some[Interior(Known("element"))]>]>]
@@ -137,8 +137,8 @@ def reference_comprehension():
 # So over a `List`, whose iterator is the library's.
 # CHECK-LABEL: kgen.generator {{.*}}mojito_symbol: builtin.string "list_comprehension"
 # CHECK: [[VALUES:[a-z0-9_]+]] = lit.var_decl () [] [mojito_var: mojito.var <"values"
-# CHECK: [[SOURCE:[a-z0-9_]+]] = lit.var_decl () [] [mojito_var: mojito.var <"$compiter{{[0-9]+}}", true>]: <() -> (lit.ref <lit.ref <lit.struct <"List"
-# CHECK: [[ITERATOR:[a-z0-9_]+]] = lit.var_decl () [] [mojito_var: mojito.var <"$compiterobj
+# CHECK: [[SOURCE:[a-z0-9_]+]] = lit.var_decl () [] [mojito_var: mojito.var <"$iter{{[0-9]+}}", true>]: <() -> (lit.ref <lit.ref <lit.struct <"List"
+# CHECK: [[ITERATOR:[a-z0-9_]+]] = lit.var_decl () [] [mojito_var: mojito.var <"$iterobj
 # CHECK: [[REFERENCE:[a-z0-9_]+]] = mojito.ref_make ([[VALUES]])
 # CHECK-NEXT: lit.ref_store ([[REFERENCE]], [[SOURCE]])
 # CHECK-NEXT: {{.*}} = mojito.loans_establish ([[SOURCE]], [[VALUES]], [[VALUES]]) {{.*}}mojito.loans <[<false, {{.*}}, Absent, Some[Interior(Known("element"))]>]>]

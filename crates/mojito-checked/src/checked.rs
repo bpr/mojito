@@ -2263,7 +2263,8 @@ impl CheckedOp {
     }
 
     /// The operand nodes, in evaluation order: a comprehension's clauses
-    /// before its key and value, a call's callee before its compile-time
+    /// before its key and value, its clauses' target statements holding
+    /// their own, a call's callee before its compile-time
     /// value arguments, its arguments, and its keyword arguments.
     pub fn operands(&self) -> Vec<CheckedNodeId> {
         let mut operands = Vec::new();
@@ -2372,14 +2373,8 @@ impl CheckedOp {
             } => {
                 for clause in clauses {
                     match clause {
-                        CheckedComprehensionClause::For { iter, unpack, .. } => {
-                            operands.push(*iter);
-                            if let Some(unpack) = unpack {
-                                operands.extend(unpack.target.expressions());
-                                operands.push(unpack.value);
-                            }
-                        }
-                        CheckedComprehensionClause::If(condition) => operands.push(*condition),
+                        CheckedComprehensionClause::For { iter: operand, .. }
+                        | CheckedComprehensionClause::If(operand) => operands.push(*operand),
                     }
                 }
                 operands.extend(key);
@@ -2967,15 +2962,16 @@ impl CheckedSubscriptArg {
 
 #[derive(Debug, Clone, serde::Serialize, serde::Deserialize)]
 pub enum CheckedComprehensionClause {
-    /// `for var in iter`; a destructuring target binds the hidden `var`
-    /// and `unpack` distributes it to the target's leaves. `protocol` is
-    /// the iteration protocol the check resolved for `iter`, as a `for`
-    /// statement's ([`CheckedStmtOp::For`]).
+    /// `for var in iter`; a destructuring target binds the hidden `var`,
+    /// and `target` is its desugar, the statements a `for` statement's body
+    /// starts with, which each element runs before the rest of the clauses.
+    /// `protocol` is the iteration protocol the check resolved for `iter`,
+    /// as a `for` statement's ([`CheckedStmtOp::For`]).
     For {
         var: String,
         binding: BindingMode,
         iter: CheckedNodeId,
-        unpack: Option<CheckedComprehensionUnpack>,
+        target: Vec<CheckedStmtId>,
         protocol: Option<Box<IterationProtocol>>,
     },
     If(CheckedNodeId),
@@ -2990,32 +2986,21 @@ impl CheckedComprehensionClause {
                 var,
                 binding,
                 iter,
-                unpack,
+                target,
                 protocol,
             } => Self::For {
                 var: var.clone(),
                 binding: *binding,
                 iter: map.expression(*iter),
-                unpack: unpack.as_ref().map(|unpack| CheckedComprehensionUnpack {
-                    target: unpack.target.map_operands(map),
-                    value: map.expression(unpack.value),
-                    elements: unpack.elements.clone(),
-                }),
+                target: target
+                    .iter()
+                    .map(|statement| map.statement(*statement))
+                    .collect(),
                 protocol: protocol.clone(),
             },
             Self::If(condition) => Self::If(map.expression(*condition)),
         }
     }
-}
-
-/// A comprehension clause's destructuring of its hidden binder: the
-/// `Destructure` the checker synthesized for the clause's target.
-#[derive(Debug, Clone, serde::Serialize, serde::Deserialize)]
-pub struct CheckedComprehensionUnpack {
-    pub target: CheckedTarget,
-    pub value: CheckedNodeId,
-    /// As [`CheckedStmtOp::Destructure`]'s `elements`.
-    pub elements: Vec<CheckedTupleUnpackElement>,
 }
 
 #[derive(Debug, Clone, serde::Serialize, serde::Deserialize)]
@@ -5290,7 +5275,8 @@ impl CheckedTables {
     /// source preorder: a statement, then its annotations' lifted
     /// applications and its expressions (an `if` condition before its own
     /// branch), then its bodies; an expression, then its operands, a type
-    /// argument's lifted applications where the argument is written; a
+    /// argument's lifted applications where the argument is written, and a
+    /// comprehension clause's target statements after its iterable; a
     /// lambda's hidden `def` as a statement.
     pub fn walk(
         &self,
@@ -5318,6 +5304,29 @@ impl CheckedTables {
         if let CheckedOp::Lambda { def } = &node.op {
             if result == WalkResult::Advance {
                 self.walk_statement(*def, visit);
+            }
+            return;
+        }
+        if let CheckedOp::Comprehension {
+            clauses,
+            key,
+            value,
+            ..
+        } = &node.op
+        {
+            for clause in clauses {
+                match clause {
+                    CheckedComprehensionClause::For { iter, target, .. } => {
+                        self.walk_expression(*iter, visit);
+                        self.walk(target, visit);
+                    }
+                    CheckedComprehensionClause::If(condition) => {
+                        self.walk_expression(*condition, visit);
+                    }
+                }
+            }
+            for element in key.iter().chain([value]) {
+                self.walk_expression(*element, visit);
             }
             return;
         }

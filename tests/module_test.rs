@@ -964,6 +964,17 @@ fn aliases_qualified_imports_and_same_named_declarations_do_not_collide() {
 }
 
 #[test]
+fn an_alias_in_a_comprehension_clause_target_resolves() {
+    let d = TempDir::new();
+    d.write("places.mojo", "def first() -> Int:\n    return 0\n");
+    let main = d.write(
+        "main.mojo",
+        "from places import first as at\n\ndef main():\n    var q = [0, 0]\n    var out = [q[0] for q[at()] in [2, 3]]\n    print(out[0], out[1], q[0])\n",
+    );
+    assert_eq!(run(&main).unwrap(), "2 3 3\n");
+}
+
+#[test]
 fn unaliased_dotted_import_uses_the_full_qualified_path() {
     let d = TempDir::new();
     d.write("pkg/__init__.mojo", "");

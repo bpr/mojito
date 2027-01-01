@@ -18,7 +18,7 @@ def list_iterator(xs: List[Int]) -> Int:
 
 # A comprehension's iterator has a slot too.
 # CHECK-LABEL: kgen.generator {{.*}}mojito_symbol: builtin.string "comprehension_iterator"
-# CHECK: lit.var_decl () [] [mojito_var: mojito.var <"$compiterobj{{[0-9]+}}", false>{{.*}}-> (lit.ref <lit.struct <"__module$std$collections$list$_ListIter"
+# CHECK: lit.var_decl () [] [mojito_var: mojito.var <"$iterobj{{[0-9]+}}", false>{{.*}}-> (lit.ref <lit.struct <"__module$std$collections$list$_ListIter"
 def comprehension_iterator(l: List[Int]):
     var c = [x * 2 for x in l]
     print(c[1])
@@ -45,6 +45,35 @@ def comprehension_targets():
     var x = 100
     var result = [x for x in range(2) for x in range(x + 1)]
     print(x, result)
+
+
+# A clause's sequence target runs its statements first in each round, as a
+# `for` statement's body does: the length check, then each element's read, then
+# the rest of the clauses.
+# CHECK-LABEL: kgen.generator {{.*}}mojito_symbol: builtin.string "clause_sequence_target"
+# CHECK: [[RESULT:[a-z0-9_]+]] = lit.var_decl () [] [mojito_var: mojito.var <"$comprehension{{[0-9]+}}", false>{{.*}}-> (lit.ref <lit.struct <"List"
+# CHECK: kgen.call () [] [callee: kgen.func_symbol <"List.__init__
+# CHECK: hlcf.loop
+# CHECK: kgen.call {{.*}}$check_list_length"
+# CHECK: kgen.call {{.*}}"List.__getitem__
+# CHECK: kgen.call {{.*}}"List.append
+# CHECK: hlcf.continue
+# CHECK: lit.load_consume ([[RESULT]])
+def clause_sequence_target(rows: List[List[Int]]) raises -> List[Int]:
+    return [first for [first, *_] in rows]
+
+
+# A clause's temporary view holds the loans of what it views, so the source is
+# live until the loop ends.
+# CHECK-LABEL: kgen.generator {{.*}}mojito_symbol: builtin.string "clause_temporary_view"
+# CHECK: [[VALUES:[a-z0-9_]+]] = lit.var_decl () [] [mojito_var: mojito.var <"values"
+# CHECK: [[VIEW:[a-z0-9_]+]] = lit.var_decl () [] [mojito_var: mojito.var <"$iter{{[0-9]+}}", false>
+# CHECK: mojito.loans_establish ([[VIEW]], [[VALUES]]
+# CHECK: hlcf.loop
+def clause_temporary_view():
+    var values: List[Int] = [1, 2]
+    var copied = [x for x in Span(values)]
+    print(len(copied))
 
 
 # `for x in l^` holds the source in a slot of its own, and `__iter__` moves it

@@ -69,7 +69,7 @@ impl Checker<'_> {
         let result = (|| {
             for clause in clauses {
                 match clause {
-                    mojito_ast::ast::ComprehensionClause::For { target, iter, .. } => {
+                    mojito_ast::ast::ComprehensionClause::For { target, iter } => {
                         let hidden = format!("$for{}", target.syntax_id.0);
                         let (var, binding, unpack) = match target.loop_binding() {
                             Some((name, mode)) => (name, mode, false),
@@ -127,7 +127,7 @@ impl Checker<'_> {
                             deinitable,
                         });
                         if unpack {
-                            self.check_loop_target(target, var, None, true)?;
+                            self.check_loop_target(target, var, None)?;
                         }
                     }
                     mojito_ast::ast::ComprehensionClause::If(condition) => {

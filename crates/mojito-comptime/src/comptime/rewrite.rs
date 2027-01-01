@@ -650,7 +650,7 @@ fn retype_expr(e: &mut Expr, subs: TypeSubs) {
             retype_expr(value, subs);
             for clause in clauses {
                 match clause {
-                    mojito_ast::ast::ComprehensionClause::For { target, iter, .. } => {
+                    mojito_ast::ast::ComprehensionClause::For { target, iter } => {
                         retype_target(target, subs);
                         retype_expr(iter, subs);
                     }
