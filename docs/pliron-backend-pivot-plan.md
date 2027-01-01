@@ -1379,7 +1379,7 @@ package's checked syntax.
 | W9.2 | R3597 (landed 2026-12-31) | A straight-line statement goes through a region tree before it is emitted. Landed for every straight-line kind, fourteen of them, built from the checked node. The region tree only lists each with the slots it declares or writes. What was found is below. | `mojito-hir` lowers none of them. | W9.1f |
 | W9.3 | R3598 (landed 2026-12-31) | A loop or an `if` is emitted from a region tree. Landed for `if`, `while`, `for`, `guard`, `break`, `continue`, and a comprehension's clauses, each op and its regions built from the checked statement. HIR keeps their slots, and the commands of a `case` condition until W9.5. What was found is below. | `mojito-hir` lowers no loop and no `if`. | W9.2, R1227 |
 | W9.4 | R3599 (landed 2026-12-31) | A `try` or a `with` is emitted from a region tree. Landed for both, a `with` being the `try` its desugar holds, whose one `finally` calls either `__exit__`. HIR keeps the slots of the named handlers. What was found is below. | `mojito-hir` lowers neither. | W9.3 |
-| W9.5 | R3600 | A `match` is emitted from a planned list of commands. | `mojito-hir` lowers no `match`. | W9.3, R2042 (a pattern's value is one node) |
+| W9.5 | R3600 (landed 2026-12-31) | A `match` is emitted from a planned list of commands. Landed for a `match` and for the `case` condition of an `if`, a `while`, or a `guard`, each built from its `CheckedCommand`s. HIR keeps the slots of the patterns' declarations, and a `comptime match` until W9.6. What was found is below. | `mojito-hir` lowers no `match`. | W9.3, R2042 (a pattern's value is one node) |
 | W9.6 | R3601 | Compile-time control flow is emitted from a region tree. | `mojito-hir` lowers no compile-time statement. | W9.4, W9.5 |
 | W9.7 | R3602 | Nested functions and thunks are built from a region tree. | `mojito-emit` calls nothing in `mojito-hir`. | W9.6 |
 | W9.7a | R3874 | A body's slots are declared before its first op. | A slot is numbered, typed, and declared at its statement. | W9.7 |
@@ -3710,6 +3710,16 @@ package's checked syntax.
     now, and its parameter's type is the type of the slot that holds the error.
   - Of the 7,671 programs, three changed their module text, each a `with` over
     an error-taking `__exit__`, and none its output.
+- What R3600 (W9.5) found, on 2026-12-31:
+  - `match_plan` needed no change. The check records it once, at the statement or
+    the condition's value, and the seal spreads it over the cases.
+  - The slots stay HIR's until W9.7a. Which declarations a `match` makes, and how
+    often, follows the emission (a cluster reads a path once, each `|` alternative
+    again), so HIR lists them in that order and the emitter takes the next.
+  - A covered case's region was sealed unreachable, and a value the earlier cases
+    miss does reach it. Upstream ends it in `hlcf.match.next`, and so does Mojito
+    now. No program of the corpus spelled the shape.
+  - Of the 7,671 programs, none changed its module text.
 - Not yet known of W6 to W10, and the entry that asks:
   - how many of the 184 `record_at` calls write to a node whose check has
     ended (W9.9).

@@ -51,7 +51,7 @@ an origin with them, and the tables of the `__mlir_op` operations, LLVM
 intrinsics, and libc functions the library calls (`mlir`, `llvm_intrinsic`,
 `ffi`). It needs `pliron` but never LLVM, so the default build holds it
 ([`docs/notes/hlcf-dialect.md`](notes/hlcf-dialect.md)). It never reaches the
-HIR region tree: a slot's number and the tag of a shadowing slot's name
+HIR: a slot's number and the tag of a shadowing slot's name
 (`mojito_common::slot`) are below both. A program's declarations
 (`mojito_dialect::declarations::Declarations`), a package's records of its own
 (`package_declarations`), the values an op holds (registers, constants, a call's
@@ -5273,17 +5273,20 @@ emits one while it parses: a straight-line statement (an expression statement,
 a declaration, an assignment or another store, a `comptime` binding, a nested
 `def`, a `return`, or a `raise`) by `Emitter::statement`, and an `if`, a
 `while`, a `for`, a `guard`, a `break`, and a `continue` by
-`Emitter::control_flow`, which walks the suites each nests. What HIR keeps of a
-statement is an `HirStmt`, in `Cfg::statements`:
+`Emitter::control_flow`, which walks the suites each nests, a `try` by
+`Emitter::try_statement`, and a `match` by `Emitter::match_statement`. What HIR
+keeps of a statement is an `HirStmt`, in `Cfg::statements`:
 
 - the slots it declares or writes. HIR numbers every slot of the body in one
   walk, since a loop's and a `match`'s are counted between the statements' own.
   What a discard `_ = e` does with its value is one answer both read
   (`CheckedTables::discard`, a `Discard`): only a value no place or reference
   holds takes a slot.
-- the commands of each `case` condition of an `if`, a `while`, or a `guard`
-  (`HirStmt::conditions`), a region like a `match` case's.
-- the region tree of a `match` or a compile-time statement
+- the declarations the patterns of a `match`, or of the `case` conditions of an
+  `if`, a `while`, or a `guard`, make (`HirStmt::patterns`), each with its slot,
+  in the order the emitter builds them. One built in two regions, as a path read
+  two `|` alternatives make, is there twice, with a slot of its own each time.
+- the region tree of a compile-time statement
   (`HirStmt::lowered`), which `Emitter::region` builds. It holds basic blocks,
   nodes of one `petgraph::StableGraph`, and each statement it nests is that
   statement's checked node again.
@@ -5325,29 +5328,30 @@ each arm that completes ended by `Terminator::ComptimeYield`. A `match` is
 emitted as upstream's `emitCases` emits it, from the `MatchEmission` the check
 records beside each case's command list (the decision needs coverage, so the
 checker plans it, as upstream's `PatternMatchBuilder` owns the residual
-coverage, and HIR, whose region ops are `hlcf`, plans its regions). The cases'
+coverage, and the emitter's `patterns.rs` builds the ops). The cases'
 runs are cut by `findClusterSize`: a run of neighboring cases whose first
 command tests a spelled literal or an enum case on one path is a cluster, an
-`HirInstr::If` that reads the leading value once (an `EnumTag` command declares
+`hlcf.if` that reads the leading value once (an `EnumTag` command declares
 the discriminant `$tag<id>` so a cluster reads it once), then tests it against
 each distinct key in key order, each arm running its members' residuals — the
 remaining tests, then the bindings — as a nested list of its own, the else arm
 the trailing complement. A list holding one case whose commands all bind is
-emitted inline. Any other list is an `HirInstr::Match` (`hlcf.match`): one
-region per run, holding a case's tests as nested `If` ops whose failing arms end
-in `Terminator::MatchNext` (a sequence pattern's `ListLength` test, the call to
+emitted inline. Any other list is an `hlcf.match`: one
+region per run, holding a case's tests as `hlcf.if` ops whose failing arms end
+in `hlcf.match.next` (a sequence pattern's `ListLength` test, the call to
 `std.builtin._stubs.list_length_matches`, among them), its bindings, its guard,
-and its body, ended by `Terminator::MatchComplete`, then an else region ended by
-`Yield` for the fall-through, or by `Terminator::Unreachable` when a case
+and its body, ended by `hlcf.match.complete`, then an else region ended by
+`hlcf.yield` for the fall-through, or by `hlcf.unreachable` when a case
 concludes the list. Inside an enclosing case a nested list's else region
-advances that case and `match.complete` follows it, where the pin falls through
-(`docs/non-goals.md`). A case earlier ones cover is a region sealed
-`Unreachable`. A command names the chain of path reads its path needs — the
+advances that case and `match.complete` follows it. A case earlier ones cover
+runs nothing: its region in a match is a bare `match.next`, since a value the
+earlier ones miss still reaches it, and elsewhere, as a cluster's arm, a bare
+`unreachable`. A command names the chain of path reads its path needs — the
 hidden `$elem<id>` declarations of sequence elements, slices, and union payloads
 (`parent._unsafe_get_union_payload[case]()`) — and the emission makes each when
 the first command it emits needs it, through a per-region `PatternState`,
 upstream's `getPathValue` memo: a cluster's members name the shared read
-(`HirInstr::Alias`, which each case region that reads it binds again), and a `|`
+(`Emitter::name_declaration`, which binds it again in `owner_slots`), and a `|`
 alternative starts from a copy of the state, so it re-reads what the commands
 before it did not. A starred sequence pattern adds no command kind: its from-end
 elements and its slice are reads of ordinary subscripts
@@ -5396,8 +5400,6 @@ pub enum Terminator {
     ComptimeYield,
     ComptimeBreak,
     ComptimeContinue,
-    MatchNext,
-    MatchComplete,
     Unreachable,
 }
 ```
@@ -11398,8 +11400,7 @@ expressions, types, and calls.
 
 ### HIR vs Ops
 
-HIR owns the number of each slot, and the regions of a `try`, a `match`, and a
-compile-time statement.
+HIR owns the number of each slot, and the regions of a compile-time statement.
 
 The emitter owns every other statement, expression flattening, places, and
 which op does what. A feature that needs a loop's or an `if`'s shape, or the

@@ -849,6 +849,7 @@ assets/ok/match_case_layouts.mojo	main	exe-differential	sanitized
 assets/ok/match_cluster_lifecycle.mojo	main	exe-differential	sanitized
 assets/ok/match_coverage_enums_and_products.mojo	main	exe-differential	sanitized
 assets/ok/match_coverage_warnings.mojo	main	exe-differential	sanitized
+assets/ok/match_covered_case_passes_on.mojo	main	exe-differential	sanitized
 assets/ok/match_enum_cases_optional.mojo	main	exe-differential	sanitized
 assets/ok/match_equality_effects.mojo	main	exe-differential	sanitized
 assets/ok/match_equality_effects_and_bindings.mojo	main	exe-differential	sanitized

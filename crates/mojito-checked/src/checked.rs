@@ -4571,6 +4571,22 @@ pub struct ResidualCase {
     pub commands: Vec<usize>,
 }
 
+impl ResidualCase {
+    /// The entry's case among `cases`, and the commands it still runs, in
+    /// order.
+    pub fn of<'c>(
+        &self,
+        cases: &'c [CheckedMatchCase],
+    ) -> (&'c CheckedMatchCase, Vec<&'c CheckedCommand>) {
+        let case = &cases[self.case];
+        let commands = self.commands.iter();
+        (
+            case,
+            commands.map(|&command| &case.commands[command]).collect(),
+        )
+    }
+}
+
 /// Neighboring cases whose first command tests one path for a literal or
 /// an enum case, upstream's `emitCaseCluster`.
 ///
@@ -4606,6 +4622,17 @@ pub struct ClusterGroup {
 pub struct CommandRef {
     pub case: usize,
     pub command: usize,
+}
+
+impl CommandRef {
+    /// The case among `cases`, and the command.
+    pub fn of<'c>(
+        &self,
+        cases: &'c [CheckedMatchCase],
+    ) -> (&'c CheckedMatchCase, &'c CheckedCommand) {
+        let case = &cases[self.case];
+        (case, &case.commands[self.command])
+    }
 }
 
 /// The check's plan for one `match`, recorded at the statement.

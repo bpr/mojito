@@ -848,6 +848,7 @@ assets/ok/match_case_layouts.mojo	-	ineligible	no-scalar-entry-shape
 assets/ok/match_cluster_lifecycle.mojo	-	ineligible	no-scalar-entry-shape
 assets/ok/match_coverage_enums_and_products.mojo	-	ineligible	no-scalar-entry-shape
 assets/ok/match_coverage_warnings.mojo	-	ineligible	no-scalar-entry-shape
+assets/ok/match_covered_case_passes_on.mojo	-	ineligible	no-scalar-entry-shape
 assets/ok/match_enum_cases_optional.mojo	-	ineligible	no-scalar-entry-shape
 assets/ok/match_equality_effects.mojo	-	ineligible	no-scalar-entry-shape
 assets/ok/match_equality_effects_and_bindings.mojo	-	ineligible	no-scalar-entry-shape

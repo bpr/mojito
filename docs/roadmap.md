@@ -1513,22 +1513,10 @@ ends (`checker/emission.rs`).
   points until packages hold ops (W5).
 - A straight-line statement is built from its checked node since R3597
   (2026-12-31), an `if`, a loop, a `guard`, and a comprehension's clauses
-  since R3598 (2026-12-31), and a `try` and a `with` since R3599 (2026-12-31).
+  since R3598 (2026-12-31), a `try` and a `with` since R3599 (2026-12-31), and a
+  `match` and every `case` condition since R3600 (2026-12-31).
 - A slice leaves the emitted module's text unchanged. R3874 alone renumbers a
   body's slots.
-
-- [ ] **R3600 A `match` is emitted from a planned list of commands**
-
-  Slice W9.5 of `docs/pliron-backend-pivot-plan.md`.
-  - Emit each `case`'s tests and bindings from its `CheckedCommand`s, as
-    `ExprPatterns.cpp` does from its `PatternCommand`s. The checked program
-    holds no pattern since R2042 (2026-12-31).
-  - Fact: `match_plan`.
-  - The commands of an `if`, `while`, or `guard` with a `case` condition are
-    still HIR's too (`HirStmt::conditions`), and move with them.
-  - Done when `mojito-hir` lowers no `match`.
-  - Depends on R2042 (a pattern's value is one node).
-  - Model: Opus, Not Planned.
 
 - [ ] **R3601 Compile-time control flow is emitted from a region tree**
 

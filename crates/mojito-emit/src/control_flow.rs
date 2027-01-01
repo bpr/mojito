@@ -10,8 +10,8 @@
 //! loop's `else` runs there, outside the loop, so a `break` of its own leaves
 //! the enclosing one. A `break` or a `continue` ends its block naming the
 //! innermost loop. A `guard` is an `hlcf.match` whose bindings stay in the
-//! enclosing scope. The commands of a `case` condition are HIR's
-//! ([`mojito_hir::hir::HirStmt::conditions`]).
+//! enclosing scope. The commands of a `case` condition are built by
+//! [`crate::patterns`].
 //!
 //! An `if`'s arm, each `elif`'s test and arm, and its `else` are built in that
 //! order, which numbers their values, and placed by the op's region order.
@@ -31,9 +31,10 @@ use mojito_dialect::hlcf::ops::{
     set_label,
 };
 use mojito_dialect::place::LoopLabel;
-use mojito_hir::hir::{HirExpr, HirRegion, HirStmt, LoopSlots};
+use mojito_hir::hir::{HirExpr, HirStmt, LoopSlots};
 
 use crate::emitter::{EmitError, Emitter};
+use crate::patterns::PatternDeclarations;
 use crate::stmts::terminator_op;
 
 /// The loop a `break` or a `continue` leaves: the `hlcf.loop` labeled so, or
@@ -81,18 +82,19 @@ impl Emitter<'_> {
         node: &CheckedStmt,
         held: &HirStmt,
     ) -> Result<(), EmitError> {
+        let declarations = &mut held.patterns.iter();
         match &node.op {
             CheckedStmtOp::If { branches, orelse } => {
                 let orelse = orelse.as_deref().unwrap_or_default();
                 if branches.iter().any(|(cond, _)| cond.boolean().is_none()) {
-                    self.conditional_chain(ctx, (branches, orelse), &held.conditions)
+                    self.conditional_chain(ctx, (branches, orelse), declarations)
                 } else {
                     self.if_statement(ctx, branches, orelse)
                 }
             }
             CheckedStmtOp::While { cond, body, orelse } => {
                 let orelse = orelse.as_deref().unwrap_or_default();
-                self.while_loop(ctx, (cond, held.conditions.first()), body, orelse)
+                self.while_loop(ctx, (cond, declarations), body, orelse)
             }
             CheckedStmtOp::For {
                 binding,
@@ -124,9 +126,7 @@ impl Emitter<'_> {
                 let orelse = orelse.as_deref().unwrap_or_default();
                 self.for_loop(ctx, &header, orelse, |this, ctx| this.suite(ctx, body))
             }
-            CheckedStmtOp::Guard { cond, orelse } => {
-                self.guard(ctx, (cond, held.conditions.first()), orelse)
-            }
+            CheckedStmtOp::Guard { cond, orelse } => self.guard(ctx, (cond, declarations), orelse),
             CheckedStmtOp::Break | CheckedStmtOp::Continue => self.leave(ctx, node),
             other => self.refuse(&format!("stmt.{}", other.kind_name())),
         }
@@ -318,22 +318,22 @@ impl Emitter<'_> {
     /// the chain, and a `case pattern = value` branch anchors the value, only
     /// when the branch is reached, and matches it as a one-case `hlcf.match`
     /// whose body is the branch's and whose `else` holds the rest, so the
-    /// bindings exist in the body alone. `commands` holds each branch's.
+    /// bindings exist in the body alone. `declarations` are those of every
+    /// branch's pattern.
     fn conditional_chain(
         &mut self,
         ctx: &mut Context,
         (branches, orelse): (&Branches, &[CheckedStmtId]),
-        commands: &[Option<HirRegion>],
+        declarations: &mut PatternDeclarations<'_>,
     ) -> Result<(), EmitError> {
         let Some(((cond, body), rest)) = branches.split_first() else {
             return self.suite(ctx, orelse);
         };
         let rest = (rest, orelse);
-        let later = commands.get(1..).unwrap_or_default();
         match cond {
             CheckedCondition::Expr(test) => {
                 self.if_op(ctx, *test, &[], |this, ctx, arm| match arm {
-                    Arm::Else => this.conditional_chain(ctx, rest, later),
+                    Arm::Else => this.conditional_chain(ctx, rest, declarations),
                     Arm::Then | Arm::Elif(_) => this.suite(ctx, body),
                 })
             }
@@ -341,13 +341,13 @@ impl Emitter<'_> {
                 self.condition_anchor(ctx, cond)?;
                 self.match_op(ctx, 1, |this, ctx, part| match part {
                     MatchPart::Case(_) => {
-                        this.condition_commands(ctx, commands.first())?;
+                        this.condition_commands(ctx, cond, declarations)?;
                         this.suite(ctx, body)?;
                         this.end_block::<MatchCompleteOp>(ctx);
                         Ok(())
                     }
                     MatchPart::Else => {
-                        this.conditional_chain(ctx, rest, later)?;
+                        this.conditional_chain(ctx, rest, declarations)?;
                         this.end_block::<YieldOp>(ctx);
                         Ok(())
                     }
@@ -363,7 +363,7 @@ impl Emitter<'_> {
     fn while_loop(
         &mut self,
         ctx: &mut Context,
-        (cond, commands): (&CheckedCondition, Option<&Option<HirRegion>>),
+        (cond, declarations): (&CheckedCondition, &mut PatternDeclarations<'_>),
         body: &[CheckedStmtId],
         orelse: &[CheckedStmtId],
     ) -> Result<(), EmitError> {
@@ -381,7 +381,7 @@ impl Emitter<'_> {
                     this.condition_anchor(ctx, cond)?;
                     this.match_op(ctx, 1, |this, ctx, part| match part {
                         MatchPart::Case(_) => {
-                            this.condition_commands(ctx, commands)?;
+                            this.condition_commands(ctx, cond, declarations)?;
                             this.within_loop(target, |this| this.suite(ctx, body))?;
                             this.end_block::<MatchCompleteOp>(ctx);
                             Ok(())
@@ -403,7 +403,7 @@ impl Emitter<'_> {
     fn guard(
         &mut self,
         ctx: &mut Context,
-        (cond, commands): (&CheckedCondition, Option<&Option<HirRegion>>),
+        (cond, declarations): (&CheckedCondition, &mut PatternDeclarations<'_>),
         orelse: &[CheckedStmtId],
     ) -> Result<(), EmitError> {
         self.condition_anchor(ctx, cond)?;
@@ -418,7 +418,9 @@ impl Emitter<'_> {
                             Ok(())
                         })?;
                     }
-                    CheckedCondition::Case { .. } => this.condition_commands(ctx, commands)?,
+                    CheckedCondition::Case { .. } => {
+                        this.condition_commands(ctx, cond, declarations)?;
+                    }
                 }
                 this.end_block::<MatchCompleteOp>(ctx);
                 Ok(())
@@ -501,18 +503,6 @@ impl Emitter<'_> {
                 ..
             } => self.statement(ctx, *anchor),
             _ => Ok(()),
-        }
-    }
-
-    /// The `commands` HIR planned for a `case` condition.
-    fn condition_commands(
-        &mut self,
-        ctx: &mut Context,
-        commands: Option<&Option<HirRegion>>,
-    ) -> Result<(), EmitError> {
-        match commands {
-            Some(Some(commands)) => self.region(ctx, commands),
-            _ => self.refuse("stmt.unlowered"),
         }
     }
 

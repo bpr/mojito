@@ -1,29 +1,25 @@
 //! Stage 4: what a body's emission reads beside its checked statements.
 //!
 //! The emitter builds a statement from its checked node, as upstream's
-//! `StmtParser` does: a straight-line one, an `if`, a `while`, a `for`, a
-//! `guard`, a `break` or `continue`, and a `try`. A [`Cfg`] holds the slot of every
-//! declaration of the body, numbered in one walk of its statements
-//! ([`HirStmt::slots`], [`HirComprehension`]), and the **region tree** of each
-//! statement the emitter does not build from its node yet
+//! `StmtParser` does: every one but a compile-time `if`, `for`, `match`, and
+//! `assert`. A [`Cfg`] holds the slot of every declaration of the body, numbered
+//! in one walk of its statements ([`HirStmt::slots`], [`HirStmt::patterns`],
+//! [`HirComprehension`]), and the **region tree** of each of those four
 //! ([`HirStmt::lowered`]).
 //!
 //! A region tree holds basic blocks, as upstream's parser and `LowerSemanticCF`
-//! build `hlcf` ops: a `comptime if` is an [`HirInstr::ComptimeIf`]
-//! (`hlcf.comptime.if`), a `comptime for` an [`HirInstr::ComptimeFor`]
-//! (`hlcf.comptime.for`), and a
-//! `match` an [`HirInstr::Match`] (`hlcf.match`) whose tests are
-//! [`HirInstr::If`]s, each holding its own regions. Every region is one block,
+//! build `hlcf` ops: a `comptime if` and a `comptime match` are each an
+//! [`HirInstr::ComptimeIf`] (`hlcf.comptime.if`), and a `comptime for` an
+//! [`HirInstr::ComptimeFor`] (`hlcf.comptime.for`). Every region is one block,
 //! no terminator jumps between blocks, and a nested statement is its checked
 //! node ([`HirInstr::Stmt`]). Each declaration's slot is recorded by its checked
 //! binding in [`Cfg::bindings`], by which the emitter resolves a name.
 
 use mojito_checked::ast_type::{AstType, TableParam};
 use mojito_checked::checked::{
-    CaseCluster, CheckedCommand, CheckedComprehensionBinding, CheckedComprehensionClause,
-    CheckedCondition, CheckedExpr, CheckedMatchCase, CheckedNodeId, CheckedOp, CheckedPathRead,
-    CheckedStmt, CheckedStmtId, CheckedStmtOp, CheckedTables, Discard, EmittedArm, GepIndex,
-    MatchEmission, ResidualCase,
+    CheckedCommand, CheckedComprehensionBinding, CheckedComprehensionClause, CheckedCondition,
+    CheckedExpr, CheckedMatchCase, CheckedNodeId, CheckedOp, CheckedPathRead, CheckedStmt,
+    CheckedStmtId, CheckedStmtOp, CheckedTables, Discard, EmittedArm, GepIndex, MatchEmission,
 };
 use mojito_common::owner::OwnerId;
 use mojito_common::slot::{SHADOW_SLOT_TAG, VarId};
@@ -183,13 +179,13 @@ pub struct HirStmt {
     /// target declares, in source order, a `for` loop's ([`LoopSlots`]), or
     /// those of a `try`'s named handlers, in source order.
     pub slots: Vec<VarId>,
-    /// The commands of each condition of an `if`, a `while`, or a `guard`, in
-    /// order: for a `case` condition, a block that runs inside its case region,
-    /// past the value's anchor and ahead of the branch's body.
-    pub conditions: Vec<Option<HirRegion>>,
-    /// The instructions of a `match` or a compile-time statement, run
-    /// in the block the statement stands in, which the block's terminator ends
-    /// when it has one.
+    /// The declarations the patterns of a `match`, or of the `case` conditions
+    /// of an `if`, a `while`, or a `guard`, make, in the order the emitter builds
+    /// them: a path read, an enum's discriminant, and a binding. One built several
+    /// times is here as often, with a slot of its own each time.
+    pub patterns: Vec<Self>,
+    /// The instructions of a compile-time statement, run in the block the
+    /// statement stands in, which the block's terminator ends when it has one.
     pub lowered: Option<HirRegion>,
 }
 
@@ -199,22 +195,8 @@ pub type BlockId = NodeIndex;
 /// block's [`Terminator`], never here.
 #[derive(Debug, Clone)]
 pub enum HirInstr {
-    /// A statement the emitter builds from its node. A pattern's read may be
-    /// here several times, each with a slot of its own.
+    /// A statement the emitter builds from its node.
     Stmt(HirStmt),
-    /// `binding`, whose declaration a `match`'s emission does not run, names
-    /// `slot`, which holds its value: another case's read of the same path, or
-    /// a cluster's discriminant.
-    Alias { binding: OwnerId, slot: VarId },
-    /// `hlcf.if`, a `match` case's or cluster's test: `then` when the checked
-    /// condition `cond` holds, else each of `elifs` in order, else `orelse`.
-    /// Every arm that completes ends in [`Terminator::Yield`].
-    If {
-        cond: CheckedNodeId,
-        then: HirRegion,
-        elifs: Vec<HirElif>,
-        orelse: HirRegion,
-    },
     /// `hlcf.comptime.if`: one arm per condition in `values`, then
     /// `orelse`. Each condition is the `Bool` parameter value the check
     /// recorded, the op's `i1` attribute (`None` where it recorded none);
@@ -252,30 +234,12 @@ pub enum HirInstr {
         body: HirRegion,
         orelse: HirRegion,
     },
-    /// `hlcf.match`: `cases` tried in order, each a region that tests its
-    /// pattern and runs its body — a failed test or guard ends in
-    /// [`Terminator::MatchNext`], a body that completes in
-    /// [`Terminator::MatchComplete`] — then `orelse` when none matched,
-    /// ended by [`Terminator::Yield`], or by [`Terminator::Unreachable`]
-    /// when a case concludes the match. A `break`/`continue` in a case
-    /// names the enclosing loop.
-    Match {
-        cases: Vec<HirRegion>,
-        orelse: HirRegion,
-    },
 }
 
 /// A region of a region op: its one block, a node of its [`Cfg::g`].
 #[derive(Debug, Clone, Default)]
 pub struct HirRegion {
     pub block: BlockId,
-}
-
-/// One `elif` arm: its checked condition, and the arm itself.
-#[derive(Debug, Clone)]
-pub struct HirElif {
-    pub cond: CheckedNodeId,
-    pub then: HirRegion,
 }
 
 /// The slots of a comprehension, whose clauses the emitter builds from its
@@ -291,8 +255,6 @@ pub struct HirComprehension {
 /// ended it.
 #[derive(Debug, Clone, Copy)]
 pub enum Terminator {
-    /// `hlcf.yield`: an [`HirInstr::If`] arm completed.
-    Yield,
     /// `hlcf.comptime.yield`: an [`HirInstr::ComptimeIf`] arm completed.
     ComptimeYield,
     /// `hlcf.comptime.for.break`: leave the innermost
@@ -301,16 +263,9 @@ pub enum Terminator {
     /// `hlcf.comptime.for.continue`: end this iteration of the innermost
     /// [`HirInstr::ComptimeFor`].
     ComptimeContinue,
-    /// `hlcf.match.next`: the innermost [`HirInstr::Match`] case did not
-    /// match; try the next.
-    MatchNext,
-    /// `hlcf.match.complete`: the innermost [`HirInstr::Match`] case ran;
-    /// leave the op.
-    MatchComplete,
-    /// `hlcf.unreachable`: no execution reaches the region's end — a case
-    /// earlier ones cover, the fall-through of a `match` whose cases cover
-    /// its subject, or the rest of a block after a `comptime assert` whose
-    /// condition folds to `False`.
+    /// `hlcf.unreachable`: no execution reaches the region's end, a `comptime
+    /// if` arm no instance takes or the rest of a block after a `comptime assert`
+    /// whose condition folds to `False`.
     Unreachable,
 }
 
@@ -421,7 +376,8 @@ impl Cfg {
             .map_or(written, String::as_str)
     }
 
-    /// Every statement held, wherever it stands.
+    /// Every statement held, wherever it stands, a pattern's declarations
+    /// included.
     pub fn held(&self) -> impl Iterator<Item = &HirStmt> {
         let nested = self.g.node_weights().flat_map(|block| &block.instrs);
         self.statements
@@ -430,6 +386,7 @@ impl Cfg {
                 HirInstr::Stmt(statement) => Some(statement),
                 _ => None,
             }))
+            .flat_map(|held| std::iter::once(held).chain(&held.patterns))
     }
 
     fn build_fn_with_context(
@@ -537,15 +494,10 @@ fn collect_function_implicit_names(
     }
 }
 
-/// What a pattern's emission has read, upstream's
-/// `PatternEmitState::pathValues`: per match-wide path id, the slot holding
-/// the path's value. A case region, a cluster's arm,
-/// and a `|` alternative each start from a copy, so a read one makes is
-/// not seen by its siblings.
-#[derive(Clone, Default)]
-struct PatternState {
-    paths: HashMap<u32, VarId>,
-}
+/// The slot of each path a pattern's commands have read, by its match-wide id,
+/// as the emitter keeps it while it builds them: a case region, a cluster's arm,
+/// and a `|` alternative each start from a copy.
+type PathSlots = HashMap<u32, VarId>;
 
 /// Lowering cursor: numbers the slots of each statement in order, and appends
 /// to the "current" block of the region being built, of which a block gets its
@@ -817,14 +769,14 @@ impl Lower<'_> {
         let mut held = HirStmt {
             node: id,
             slots: Vec::new(),
-            conditions: Vec::new(),
+            patterns: Vec::new(),
             lowered: None,
         };
         match &statement.op {
             CheckedStmtOp::If { branches, orelse } => {
                 for (cond, body) in branches {
                     self.condition_subject(cond);
-                    held.conditions.push(self.condition_commands(cond));
+                    self.condition_slots(cond, &mut held.patterns);
                     self.suite(body);
                 }
                 self.suite(orelse.as_deref().unwrap_or_default());
@@ -832,7 +784,7 @@ impl Lower<'_> {
             CheckedStmtOp::While { cond, body, orelse } => {
                 self.condition_subject(cond);
                 self.suite(orelse.as_deref().unwrap_or_default());
-                held.conditions.push(self.condition_commands(cond));
+                self.condition_slots(cond, &mut held.patterns);
                 self.suite(body);
             }
             CheckedStmtOp::For {
@@ -849,7 +801,7 @@ impl Lower<'_> {
             }
             CheckedStmtOp::Guard { cond, orelse } => {
                 self.condition_subject(cond);
-                held.conditions.push(self.condition_commands(cond));
+                self.condition_slots(cond, &mut held.patterns);
                 self.suite(orelse);
             }
             CheckedStmtOp::Try {
@@ -868,6 +820,14 @@ impl Lower<'_> {
                 }
                 self.suite(orelse.as_deref().unwrap_or_default());
                 self.suite(finalbody.as_deref().unwrap_or_default());
+            }
+            CheckedStmtOp::Match {
+                anchor: Some(anchor),
+                cases,
+                emission,
+            } => {
+                self.hold(*anchor);
+                self.case_slots(cases, emission, &PathSlots::new(), &mut held.patterns);
             }
             CheckedStmtOp::Scope(body) => self.suite(body),
             _ if lowers(&statement.op) => {
@@ -891,18 +851,16 @@ impl Lower<'_> {
         }
     }
 
-    /// The commands of condition `cond`, when it is a `case` one
-    /// ([`HirStmt::conditions`]).
-    fn condition_commands(&mut self, cond: &CheckedCondition) -> Option<HirRegion> {
-        let CheckedCondition::Case {
+    /// Number the slots of the commands of condition `cond`, when it is a `case`
+    /// one, into `patterns`.
+    fn condition_slots(&mut self, cond: &CheckedCondition, patterns: &mut Vec<HirStmt>) {
+        if let CheckedCondition::Case {
             commands, reads, ..
         } = cond
-        else {
-            return None;
-        };
-        Some(self.instructions(|this| {
-            this.case_commands(reads, commands, &mut PatternState::default());
-        }))
+        {
+            let commands: Vec<_> = commands.iter().collect();
+            self.command_slots(reads, &commands, &mut PathSlots::new(), patterns);
+        }
     }
 
     /// Lower `statement`, one that [`lowers`], into the current block.
@@ -933,314 +891,130 @@ impl Lower<'_> {
                 body,
                 iteration,
             } => self.comptime_for(var, (*iter, iteration.clone()), statement.binding, body),
-            CheckedStmtOp::Match {
-                anchor: Some(anchor),
-                cases,
-                emission,
-            } => self.match_statement(*anchor, cases, emission),
             CheckedStmtOp::ComptimeMatch { anchor, cases } => self.comptime_match(*anchor, cases),
             _ => {}
         }
     }
 
-    /// `match` as upstream's `emitCases` emits it: the anchor declares the
-    /// subject's slot in the enclosing scope, then the cases are emitted as
-    /// `emission` plans them, from a state that has read nothing yet.
-    fn match_statement(
-        &mut self,
-        anchor: CheckedStmtId,
-        cases: &[CheckedMatchCase],
-        emission: &MatchEmission,
-    ) {
-        self.stmt(anchor);
-        self.emit_cases(cases, emission, &PatternState::default(), false);
-    }
-
-    /// One list of case entries, upstream's `emitCases`: one case whose
-    /// commands all bind inline, one cluster as its `hlcf.if`, any other
-    /// list as an `hlcf.match` with one case region per arm, each from its
-    /// own copy of `state`, whose else region yields the fall-through, or
-    /// is unreachable when an entry concludes the list. Inside a case
-    /// region (`in_case`) the list's failure advances the enclosing case
-    /// and its success completes it: a nested match's else region is
-    /// `match.next`, and `match.complete` follows the op.
-    fn emit_cases(
+    /// Number the slots of the case entries `emission` lists, and of their bodies,
+    /// in the order the emitter builds them: a case's commands, its guard, and its
+    /// body, or a cluster's shared read and discriminant, then each group's test
+    /// and residuals, and the complement. Each starts from its own copy of
+    /// `paths`. The patterns' declarations go to `patterns`.
+    fn case_slots(
         &mut self,
         cases: &[CheckedMatchCase],
         emission: &MatchEmission,
-        state: &PatternState,
-        in_case: bool,
+        paths: &PathSlots,
+        patterns: &mut Vec<HirStmt>,
     ) {
-        match emission.arms.as_slice() {
-            [EmittedArm::Case(entry)]
-                if entry
-                    .commands
-                    .iter()
-                    .all(|&command| cases[entry.case].commands[command].is_bind()) =>
-            {
-                self.emit_case(cases, entry, &mut state.clone(), in_case);
-            }
-            [EmittedArm::Cluster(cluster)] => {
-                self.emit_case_cluster(cases, cluster, state, in_case);
-            }
-            arms => {
-                let regions = arms
-                    .iter()
-                    .map(|arm| {
-                        self.region(|this| {
-                            match arm {
-                                EmittedArm::Case(entry) => {
-                                    this.emit_case(cases, entry, &mut state.clone(), true);
-                                }
-                                EmittedArm::Cluster(cluster) => {
-                                    this.emit_case_cluster(cases, cluster, state, true);
-                                }
-                            }
-                            Terminator::MatchComplete
-                        })
-                    })
-                    .collect();
-                let orelse = self.region(|_| match (emission.concluding, in_case) {
-                    (true, _) => Terminator::Unreachable,
-                    (false, true) => Terminator::MatchNext,
-                    (false, false) => Terminator::Yield,
-                });
-                self.push(HirInstr::Match {
-                    cases: regions,
-                    orelse,
-                });
-                if in_case {
-                    self.seal(Terminator::MatchComplete);
+        for arm in &emission.arms {
+            let mut paths = paths.clone();
+            match arm {
+                EmittedArm::Case(entry) => {
+                    let (case, commands) = entry.of(cases);
+                    if case.unreachable {
+                        continue;
+                    }
+                    self.command_slots(&case.reads, &commands, &mut paths, patterns);
+                    if let Some(guard) = case.guard {
+                        self.lower_comprehensions(guard);
+                    }
+                    self.suite(&case.body);
+                }
+                EmittedArm::Cluster(cluster) => {
+                    let (case, tested) = cluster.tested.of(cases);
+                    self.read_slots(&case.reads, tested.reads(), &mut paths, patterns);
+                    let tag = match tested {
+                        CheckedCommand::EnumTag { tag, .. } => {
+                            patterns.push(self.statement(*tag));
+                            self.declared_slot(*tag)
+                        }
+                        _ => None,
+                    };
+                    let mut tests = Vec::new();
+                    for group in &cluster.groups {
+                        let (case, command) = group.test.of(cases);
+                        self.read_slots(&case.reads, command.reads(), &mut paths, patterns);
+                        if let (CheckedCommand::EnumTag { tag: own, .. }, Some(slot)) =
+                            (command, tag)
+                        {
+                            self.name_declaration(*own, slot);
+                        }
+                        tests.push((command.test(), &group.residuals));
+                    }
+                    for (test, residuals) in tests {
+                        if let Some(test) = test {
+                            self.lower_comprehensions(test);
+                        }
+                        self.case_slots(cases, residuals, &paths, patterns);
+                    }
+                    if let Some(complement) = &cluster.complement {
+                        self.case_slots(cases, complement, &paths, patterns);
+                    }
                 }
             }
         }
     }
 
-    /// A cluster of cases sharing a leading test, upstream's
-    /// `emitCaseCluster`: the tested path's value read once (its
-    /// discriminant too, for an enum case), then an `hlcf.if` whose arms
-    /// test it against each group's key in order — every later group's
-    /// test in an elif condition region — and run the group's residuals
-    /// from a copy of the state; the else arm runs the complement, or
-    /// yields, or is unreachable when a member concludes the cluster. A
-    /// member's read of a path the state holds names the state's slot.
-    /// Inside a case region the `hlcf.if` is followed by `match.next`, or
-    /// by `hlcf.unreachable` when the cluster concludes.
-    fn emit_case_cluster(
-        &mut self,
-        cases: &[CheckedMatchCase],
-        cluster: &CaseCluster,
-        state: &PatternState,
-        in_case: bool,
-    ) {
-        let mut state = state.clone();
-        let tested_case = &cases[cluster.tested.case];
-        let tested = &tested_case.commands[cluster.tested.command];
-        self.path_reads(&tested_case.reads, tested.reads(), &mut state);
-        let tag = match tested {
-            CheckedCommand::EnumTag { tag, .. } => {
-                self.stmt(*tag);
-                self.declared_slot(*tag)
-            }
-            _ => None,
-        };
-        // Each group's test is its first member's, naming the state's
-        // value and the cluster's discriminant.
-        let mut groups = Vec::new();
-        for group in &cluster.groups {
-            let case = &cases[group.test.case];
-            let command = &case.commands[group.test.command];
-            self.path_reads(&case.reads, command.reads(), &mut state);
-            if let (CheckedCommand::EnumTag { tag: own, .. }, Some(slot)) = (command, tag) {
-                self.alias_declaration(*own, slot);
-            }
-            if let Some(test) = command.test() {
-                groups.push((test, group));
-            }
-        }
-        let Some(((test, first), rest)) = groups.split_first() else {
-            return;
-        };
-        let cond = self.tested(*test);
-        let then = self.cluster_arm(cases, &first.residuals, &state, in_case);
-        let elifs = rest
-            .iter()
-            .map(|(test, group)| HirElif {
-                cond: self.tested(*test),
-                then: self.cluster_arm(cases, &group.residuals, &state, in_case),
-            })
-            .collect();
-        let orelse = match &cluster.complement {
-            Some(complement) => self.cluster_arm(cases, complement, &state, in_case),
-            None if cluster.concluding => self.region(|_| Terminator::Unreachable),
-            None => self.region(|_| Terminator::Yield),
-        };
-        self.push(HirInstr::If {
-            cond,
-            then,
-            elifs,
-            orelse,
-        });
-        if in_case {
-            self.seal(if cluster.concluding {
-                Terminator::Unreachable
-            } else {
-                Terminator::MatchNext
-            });
-        }
-    }
-
-    /// A cluster's arm: the list `residuals` in a scope of its own, from a
-    /// copy of `state`, then `yield`.
-    fn cluster_arm(
-        &mut self,
-        cases: &[CheckedMatchCase],
-        residuals: &MatchEmission,
-        state: &PatternState,
-        in_case: bool,
-    ) -> HirRegion {
-        self.region(|this| {
-            this.emit_cases(cases, residuals, state, in_case);
-            Terminator::Yield
-        })
-    }
-
-    /// One case entry: its commands as [`Self::case_commands`] emits them,
-    /// then its guard and body. A case earlier ones cover runs nothing: its
-    /// region is sealed unreachable, as upstream seals it. Inside a case
-    /// region a failed guard advances and the body completes the case; at
-    /// the top level the body runs under the guard's `hlcf.if` and falls
-    /// through.
-    fn emit_case(
-        &mut self,
-        cases: &[CheckedMatchCase],
-        entry: &ResidualCase,
-        state: &mut PatternState,
-        in_case: bool,
-    ) {
-        let case = &cases[entry.case];
-        if case.unreachable {
-            self.seal(Terminator::Unreachable);
-            return;
-        }
-        let commands: Vec<&CheckedCommand> = entry
-            .commands
-            .iter()
-            .map(|&command| &case.commands[command])
-            .collect();
-        self.case_commands(&case.reads, commands, state);
-        match (case.guard, in_case) {
-            (Some(guard), true) => {
-                self.case_test(guard);
-                self.block(&case.body);
-                self.seal(Terminator::MatchComplete);
-            }
-            (Some(guard), false) => {
-                let cond = self.tested(guard);
-                let then = self.region(|this| {
-                    this.block(&case.body);
-                    Terminator::Yield
-                });
-                let orelse = self.region(|_| Terminator::Yield);
-                self.push(HirInstr::If {
-                    cond,
-                    then,
-                    elifs: Vec::new(),
-                    orelse,
-                });
-            }
-            (None, true) => {
-                self.block(&case.body);
-                self.seal(Terminator::MatchComplete);
-            }
-            (None, false) => self.block(&case.body),
-        }
-    }
-
-    /// A command list, upstream's `emitCommands` then
-    /// `materializeBindings`: each test, after the path reads it needs, a
-    /// branch whose failure advances (an enum case's after its
-    /// discriminant), each binding's path read, and each `|` as an inner
-    /// `hlcf.match` in the case's own scope — each alternative a case region
-    /// from its own copy of `state` whose failed test advances to the next
-    /// alternative and whose success completes to the commands after the
-    /// `|`, and whose else region advances the enclosing case — then every
-    /// binding's declaration, in order, once every test has passed. A
-    /// binding the first alternative declares is the slot the later ones
-    /// assign. A consuming case takes its subject apart before its
-    /// bindings, which then read the taken elements afresh, so a binding
-    /// after the `Consume` makes its path reads with its declaration.
-    fn case_commands<'c>(
+    /// Number the slots of a command list in the order the emitter builds it: each
+    /// test after the path reads it needs, each binding's path read, and each `|`
+    /// alternative from its own copy of `paths`, then every binding's declaration.
+    /// A binding the first alternative declares is the slot the later ones assign.
+    /// One after a `Consume` makes its path reads with its declaration.
+    fn command_slots(
         &mut self,
         reads: &[CheckedPathRead],
-        commands: impl IntoIterator<Item = &'c CheckedCommand> + Clone,
-        state: &mut PatternState,
+        commands: &[&CheckedCommand],
+        paths: &mut PathSlots,
+        patterns: &mut Vec<HirStmt>,
     ) {
         let mut consumed = false;
-        for command in commands.clone() {
+        for command in commands {
             consumed |= matches!(command, CheckedCommand::Consume { .. });
             if !(consumed && command.is_bind()) {
-                self.path_reads(reads, command.reads(), state);
+                self.read_slots(reads, command.reads(), paths, patterns);
             }
-            match command {
-                CheckedCommand::Equal { test, .. } | CheckedCommand::ListLength { test, .. } => {
-                    self.case_test(*test);
-                }
-                CheckedCommand::EnumTag { tag, test, .. } => {
-                    self.stmt(*tag);
-                    self.case_test(*test);
-                }
-                CheckedCommand::Bind { .. } | CheckedCommand::Consume { .. } => {}
-                CheckedCommand::Alternatives(alternatives) => {
-                    let cases = alternatives
-                        .iter()
-                        .map(|commands| {
-                            self.region(|this| {
-                                this.case_commands(reads, commands, &mut state.clone());
-                                Terminator::MatchComplete
-                            })
-                        })
-                        .collect();
-                    let orelse = self.region(|_| Terminator::MatchNext);
-                    self.push(HirInstr::Match { cases, orelse });
+            if let CheckedCommand::EnumTag { tag, .. } = command {
+                patterns.push(self.statement(*tag));
+            }
+            if let Some(test) = command.test() {
+                self.lower_comprehensions(test);
+            }
+            if let CheckedCommand::Alternatives(alternatives) = command {
+                for commands in alternatives {
+                    let commands: Vec<_> = commands.iter().collect();
+                    self.command_slots(reads, &commands, &mut paths.clone(), patterns);
                 }
             }
         }
-        let mut consumed = false;
         for command in commands {
-            match command {
-                CheckedCommand::Consume { declaration } => {
-                    consumed = true;
-                    self.stmt(*declaration);
-                }
-                CheckedCommand::Bind {
-                    declaration,
-                    reads: chain,
-                } => {
-                    if consumed {
-                        self.path_reads(reads, chain, state);
-                    }
-                    self.stmt(*declaration);
-                }
-                _ => {}
+            if let CheckedCommand::Bind { declaration, .. }
+            | CheckedCommand::Consume { declaration } = command
+            {
+                self.read_slots(reads, command.reads(), paths, patterns);
+                patterns.push(self.statement(*declaration));
             }
         }
     }
 
-    /// Make the path reads `chain` (indices into `reads`) of a command, as
-    /// upstream's `getPathValue`: a path `state` holds is named by the
-    /// read's declaration, and any other is read by it and noted.
-    fn path_reads(&mut self, reads: &[CheckedPathRead], chain: &[u32], state: &mut PatternState) {
-        for &index in chain {
-            let Some(read) = reads.get(index as usize) else {
-                continue;
-            };
-            if let Some(&slot) = state.paths.get(&read.path) {
-                self.alias_declaration(read.declaration, slot);
+    /// Number the slots of the path reads `chain` (indices into `reads`) of a
+    /// command: a path `paths` holds is named by the read's declaration, and any
+    /// other is read by it and noted.
+    fn read_slots(
+        &mut self,
+        reads: &[CheckedPathRead],
+        chain: &[u32],
+        paths: &mut PathSlots,
+        patterns: &mut Vec<HirStmt>,
+    ) {
+        for read in chain.iter().filter_map(|index| reads.get(*index as usize)) {
+            if let Some(&slot) = paths.get(&read.path) {
+                self.name_declaration(read.declaration, slot);
             } else {
-                self.stmt(read.declaration);
+                patterns.push(self.statement(read.declaration));
                 if let Some(declared) = self.declared_slot(read.declaration) {
-                    state.paths.insert(read.path, declared);
+                    paths.insert(read.path, declared);
                 }
             }
         }
@@ -1254,38 +1028,14 @@ impl Lower<'_> {
             .and_then(|binding| self.bindings.get(&binding).copied())
     }
 
-    /// Make the declaration `declaration`'s binding name `slot` without running
-    /// it: another case's read of the same path, or a cluster's discriminant,
-    /// holds its value.
-    fn alias_declaration(&mut self, declaration: CheckedStmtId, slot: VarId) {
-        if let Some(binding) = self
-            .checked
-            .statement(declaration)
-            .and_then(|statement| statement.binding)
-        {
+    /// Make the binding of declaration `declaration`, which is not built, name
+    /// `slot`, which holds its value: another command's read of the path, or a
+    /// cluster's discriminant.
+    fn name_declaration(&mut self, declaration: CheckedStmtId, slot: VarId) {
+        let statement = self.checked.statement(declaration);
+        if let Some(binding) = statement.and_then(|statement| statement.binding) {
             self.bindings.insert(binding, slot);
-            self.push(HirInstr::Alias { binding, slot });
         }
-    }
-
-    /// Test `test`, the comprehensions under it lowered.
-    fn tested(&mut self, test: CheckedNodeId) -> CheckedNodeId {
-        self.lower_comprehensions(test);
-        test
-    }
-
-    /// One test of a case: `hlcf.if` over `test`, whose else arm advances to
-    /// the next case.
-    fn case_test(&mut self, test: CheckedNodeId) {
-        let cond = self.tested(test);
-        let then = self.region(|_| Terminator::Yield);
-        let orelse = self.region(|_| Terminator::MatchNext);
-        self.push(HirInstr::If {
-            cond,
-            then,
-            elifs: Vec::new(),
-            orelse,
-        });
     }
 
     /// `comptime if`/`elif`/`else` as `hlcf.comptime.if`: every condition
@@ -1406,7 +1156,7 @@ impl Lower<'_> {
         binding: Option<OwnerId>,
         body: &[CheckedStmtId],
     ) {
-        let iter = self.tested(iter);
+        self.lower_comprehensions(iter);
         let body = self.region(|this| {
             this.block(body);
             Terminator::ComptimeContinue
@@ -1500,7 +1250,6 @@ fn lowers(op: &CheckedStmtOp) -> bool {
         CheckedStmtOp::ComptimeIf { branches, .. } => {
             branches.iter().all(|(cond, _)| cond.boolean().is_some())
         }
-        CheckedStmtOp::Match { anchor, .. } => anchor.is_some(),
         CheckedStmtOp::ComptimeAssert { .. }
         | CheckedStmtOp::ComptimeFor { .. }
         | CheckedStmtOp::ComptimeMatch { .. } => true,

@@ -1,9 +1,10 @@
 //! Statements and the regions HIR lowers, the counterpart of upstream's
 //! `ParserStmts.cpp`: each statement built from its checked node
 //! ([`Emitter::statement`]), a loop or a conditional by
-//! [`crate::control_flow`], a `try` by [`crate::try_stmt`], and a `match` or a
-//! compile-time statement from the region tree HIR holds of it: each instruction its op,
-//! each region its block, and each terminator its op. A `ref` declaration over a
+//! [`crate::control_flow`], a `try` by [`crate::try_stmt`], a `match` by
+//! [`crate::patterns`], and a compile-time statement from the region tree HIR
+//! holds of it: each instruction its op, each region its block, and each
+//! terminator its op. A `ref` declaration over a
 //! place stores the place's reference in its slot and establishes its loan, and
 //! a store into a place writes it after its steps, and answers what it wrote
 //! through, which a walrus yields ([`Stored`]).
@@ -37,7 +38,7 @@ use mojito_common::slot::VarId;
 use mojito_common::token::{DUMMY_SPAN, SourceSpan};
 use mojito_dialect::hlcf::ops::{
     ComptimeForBreakOp, ComptimeForContinueOp, ComptimeForOp, ComptimeForSequence, ComptimeIfOp,
-    ComptimeYieldOp, MatchCompleteOp, MatchNextOp, ReturnOp, UnreachableOp, YieldOp, new_op,
+    ComptimeYieldOp, ReturnOp, UnreachableOp, new_op,
 };
 use mojito_dialect::instantiation::default_literal;
 use mojito_dialect::kgen::comptime::ParamAssertOp;
@@ -64,7 +65,7 @@ use mojito_dialect::value::Const;
 use mojito_dialect::variadic_list::element_lit_ref_type;
 use mojito_hir::hir::{DISCARD_SLOT, HirExpr, HirInstr, HirRegion, HirStmt, Terminator};
 
-use crate::control_flow::{Arm, LoopTarget, MatchPart};
+use crate::control_flow::LoopTarget;
 use crate::emitter::{EmitError, Emitter};
 use crate::exprs::Uses;
 use crate::origin_loans::{interior_path, reference_binding_loans};
@@ -452,7 +453,7 @@ impl Emitter<'_> {
     }
 
     /// The ops of the statement HIR holds `held` of, from its checked node.
-    fn held_statement(&mut self, ctx: &mut Context, held: &HirStmt) -> Result<(), EmitError> {
+    pub fn held_statement(&mut self, ctx: &mut Context, held: &HirStmt) -> Result<(), EmitError> {
         let Some(node) = self.tables.statement(held.node) else {
             return self.refuse("stmt.unchecked");
         };
@@ -487,6 +488,7 @@ impl Emitter<'_> {
             CheckedStmtOp::Try { .. } => self.located(ctx, Some(node.location()), |this, ctx| {
                 this.try_statement(ctx, node, &held.slots)
             }),
+            CheckedStmtOp::Match { .. } => self.match_statement(ctx, node, held),
             _ => self.straight_line(ctx, node, &held.slots),
         }
     }
@@ -721,44 +723,11 @@ impl Emitter<'_> {
         Ok(())
     }
 
-    /// The ops of `instruction`, at the location of the expression it tests or
-    /// iterates, else at its statement's.
+    /// The ops of `instruction`, at the location of the expression it iterates,
+    /// else at its statement's.
     fn instruction(&mut self, ctx: &mut Context, instruction: &HirInstr) -> Result<(), EmitError> {
         match instruction {
             HirInstr::Stmt(statement) => self.held_statement(ctx, statement),
-            HirInstr::Alias { binding, slot } => {
-                self.owner_slots.insert(*binding, *slot);
-                Ok(())
-            }
-            HirInstr::If {
-                cond,
-                then,
-                elifs,
-                orelse,
-            } => {
-                let conditions: Vec<_> = elifs.iter().map(|elif| elif.cond).collect();
-                self.if_op(ctx, *cond, &conditions, |this, ctx, arm| {
-                    this.region(
-                        ctx,
-                        match arm {
-                            Arm::Then => then,
-                            Arm::Elif(index) => &elifs[index].then,
-                            Arm::Else => orelse,
-                        },
-                    )
-                })
-            }
-            HirInstr::Match { cases, orelse } => {
-                self.match_op(ctx, cases.len(), |this, ctx, part| {
-                    this.region(
-                        ctx,
-                        match part {
-                            MatchPart::Case(index) => &cases[index],
-                            MatchPart::Else => orelse,
-                        },
-                    )
-                })
-            }
             HirInstr::ComptimeFor { iter, .. } => {
                 let location = self.location_of(*iter);
                 self.located(ctx, Some(location), |this, ctx| {
@@ -809,10 +778,7 @@ impl Emitter<'_> {
             HirInstr::ComptimeFor {
                 iteration: None, ..
             } => self.refuse("hir.comptime_for_unsequenced"),
-            HirInstr::Stmt(_)
-            | HirInstr::Alias { .. }
-            | HirInstr::If { .. }
-            | HirInstr::Match { .. } => self.instruction(ctx, instruction),
+            HirInstr::Stmt(_) => self.instruction(ctx, instruction),
         }
     }
 
@@ -820,12 +786,9 @@ impl Emitter<'_> {
     /// ended it.
     fn terminator(&self, ctx: &mut Context, terminator: Terminator) {
         match terminator {
-            Terminator::Yield => self.end_block::<YieldOp>(ctx),
             Terminator::ComptimeYield => self.end_block::<ComptimeYieldOp>(ctx),
             Terminator::ComptimeBreak => self.end_block::<ComptimeForBreakOp>(ctx),
             Terminator::ComptimeContinue => self.end_block::<ComptimeForContinueOp>(ctx),
-            Terminator::MatchNext => self.end_block::<MatchNextOp>(ctx),
-            Terminator::MatchComplete => self.end_block::<MatchCompleteOp>(ctx),
             Terminator::Unreachable => self.end_block::<UnreachableOp>(ctx),
         }
     }

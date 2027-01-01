@@ -14,6 +14,15 @@ to evolve under the `0.x` compatibility rules.
   (R3287). No behavior changes yet. The three slices R751 asked for are R3593
   to R3595.
 
+- The emitter builds a `match` from the commands the check compiled its patterns to
+  (R3600), as upstream's `emitCases`, `emitCaseCluster`, and `PatternEmitState` do, and so
+  the `case` condition of an `if`, a `while`, or a `guard`, where HIR planned a region tree
+  for each. One result changes, to the pin's: a case that earlier ones cover passes the
+  values they miss on to the next case, where a program such as `case 1 | 2`, `case 1`,
+  `case 3 | 4` over 3 stopped with "control reached `hlcf.unreachable`".
+  `hir::HirStmt::patterns` replaces `conditions`, and `HirElif`, `HirInstr::{If, Match,
+  Alias}`, and `Terminator::{Yield, MatchNext, MatchComplete}` are gone.
+
 - One source occurrence builds one checked node (R2042). A `case` pattern's value is the
   operand of the test it compiles to, as in upstream's `PatternCommand`s, where the
   checked program held the pattern too, with a second node for each value. The value of

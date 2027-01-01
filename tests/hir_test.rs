@@ -1,7 +1,7 @@
 //! HIR tests: the slots a body's statements declare, and the **shape** of the
 //! region tree of each statement the emitter does not build from its node, its
 //! region ops, their regions' blocks, and terminators. The shape of a loop, an
-//! `if`, a `guard`, or a `try` is a case of `tests/emission/statements/`.
+//! `if`, a `guard`, a `try`, or a `match` is a case of `tests/emission/statements/`.
 
 use mojito::checked::{CheckedExpr, CheckedOp, CheckedStmt, CheckedStmtOp};
 use mojito::dialect::registered_context;
