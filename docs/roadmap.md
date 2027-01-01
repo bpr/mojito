@@ -30,7 +30,7 @@ landing, filing, or moving an entry edits that entry alone. The **Model:**
 bullet is an estimate, not a sort key. An entry marked *(standing)* is
 guidance kept in view, never scheduled.
 
-Next free ID: **R3890**.
+Next free ID: **R3891**.
 
 ## Ordered Work
 
@@ -1524,23 +1524,8 @@ and emits it where the body's check ends (`checker/emission.rs`).
   (2026-12-31). The order is the one the values are destroyed in, so a slice
   leaves the emitted module's text unchanged, unless it moves a construct to
   upstream's order, as R3869 moved a loop's `else`.
-
-- [ ] **R3881 A body's closures and lifted functions are found before its first
-  op**
-
-  Slice W9.7e of `docs/pliron-backend-pivot-plan.md`.
-  - `ClosureScope::of_unit` (`closures.rs`) registers every closure of a body
-    first. Register each at its `def`.
-  - `NestedInfo::slotted` (`closure_analysis.rs`) asks whether a later sibling
-    captures a closure with no storage. Give it a slot where a sibling first
-    captures it.
-  - `ComptimeThunks::of` (`comptime_thunks.rs`) collects every `comptime` binding
-    and lifted request. Take each binding at its statement, and lift each request
-    where its expression is emitted. The functions still come ahead of the body.
-  - Done when emitting a statement reads nothing of a later one, and both `of`
-    functions are gone.
-  - Depends on nothing.
-  - Model: Opus, Planned.
+- A body finds each closure and lifted function at the statement that holds it
+  since R3881 (2027-01-01).
 
 - [ ] **R3882 A body is sealed, lifted, and declared after its last statement**
 
@@ -5960,26 +5945,6 @@ Within the track, an entry Mojito runs to a wrong result, or accepts where the p
   - Depends on nothing.
   - Model: Opus, Planned.
 
-- [ ] **R2155 A nested `def` reading a capture-free sibling `def` as a
-  value takes it for a captured local**
-
-  Problem: inside `outer`, `def sib(y: Int) -> Int: var g = inner; return
-  g(y)` beside a capture-free sibling `def inner(y: Int) -> Int` is
-  rejected with "Could not infer capture convention of the captured value
-  inner", where the pin prints `9` for `outer(2)` over `return y + 7`.
-  - The identifier-read capture check in `checker/scopes.rs` takes every
-    enclosing binding a nested body reads as a captured value needing a
-    convention; only a call by name is exempt
-    (`Checker::record_permitted_call_capture`).
-  - Upstream's reference to a capture-free nested function is a symbol
-    reference, which captures nothing.
-  - Probe: the same `sib` reading a generic sibling's bracket (`var g =
-    inner[7]` over `def inner[m: Int](y: Int) -> Int`) fails the same
-    way, where the pin prints `9`; the call `inner[7](y)` already runs.
-  - Found while landing R71 (2026-11-12).
-  - Depends on nothing.
-  - Model: Opus, Not Planned.
-
 - [ ] **R102 A method's `*Ts` pack does not take a `Span` argument**
 
   Problem: `S().show(Span(xs), 1)` over `def show[*Ts: Copyable](self,
@@ -10028,25 +9993,6 @@ Track: `divergences`.
     parenthesized target), and `un4` (a `String`, and a call's tuple) in
     `/home/bpr/claude/probes/r3464/fx`.
   - Found while landing R3464 (2026-12-23).
-  - Depends on nothing.
-  - Model: Opus, Not Planned.
-
-- [ ] **R3480 A capture list may name a capture-free sibling `def`, which
-  the pin rejects**
-
-  `def lent(x: Int) {twice} -> Int: return twice(x) + 1`, beside `def
-  twice(x: Int) -> Int: return x * 2`, prints `5` for `lent(2)`, where the
-  pin reports "'twice' does not name a capturable value" at the capture. So
-  does `{var twice}`.
-  - The rule belongs beside the capture checks in
-    `crates/mojito-checker/src/checker/scopes.rs`. A sibling with a capture
-    list stays capturable.
-  - It leaves a closure's slot without storage unreachable:
-    `NestedInfo::slotted`, `emit_closure`, and the emitter's
-    arm of `closure_declaration` go with it, as does
-    `emits_captured_closures_without_storage` (`tests/emit_test.rs`).
-  - R2155 lets a body name such a sibling without capturing it.
-  - Found while landing R3448 (2026-12-23).
   - Depends on nothing.
   - Model: Opus, Not Planned.
 
@@ -15381,6 +15327,12 @@ deliberately not on this list; they are in [`docs/non-goals.md`](non-goals.md).
     `Optional.__init__$ov$None` on `Tuple.__init__()`'s `init_with`
     lambda. MIR's direct call of a nested body binds its enclosing
     binders from the caller's instance, so only the elaborator folds it.
+  - Probe: `outer[7](2)` over `def outer[k: Int](n: Int) -> Int`, whose `def
+    sib(y: Int) {imm n} -> Int: return inner(y) + n` calls `def inner(y: Int) ->
+    Int: return y + k`, fails to compile with "nested body reading unresolved
+    parameter `k`", where the pin prints `10` for `sib(1)`. The storage declares
+    only the binders `sib` spells itself (`binder_uses`), not the ones `inner`
+    reads (found while landing R3881, 2027-01-01).
   - Both elaborators name a nested body's instance and generator by the
     same per-site code (`Specializer::name_nested_value`,
     `region_reference`, `bind_nested_bound_call`, through
@@ -15492,6 +15444,24 @@ deliberately not on this list; they are in [`docs/non-goals.md`](non-goals.md).
     there, as at the pin, which prints `4` for it.
   - Probe: the program above, and the same `m` passed as a value
     (`var mm = m`).
+  - Depends on nothing.
+  - Model: Opus, Not Planned.
+
+- [ ] **R3890 A closure declared after its block has ended is not checked for
+  ownership**
+
+  In `def outer(m: Int) -> Int`, a nested `def bad(s: String) -> Int: var t = s;
+  take(t^); return t.byte_length()` written after `return m` compiles and runs,
+  where the pin reports "use of uninitialized value 't'".
+  - Upstream emits a closure as its own function where it is parsed, so
+    `CheckLifetimes` reads it whether or not a path reaches its declaration.
+  - Three readers stop where a block ends: the declaration pass
+    (`declare/nested.rs`), the lift that names each closure (`ClosureLift`,
+    `closure_uses.rs`), and `Emitter::suite` (`control_flow.rs`).
+  - `Emitter::take_dead_suite` (`closures.rs`) already emits the closures of an
+    untaken `comptime if` arm, and serves here once the other two go on.
+  - Probe: the same `def` after a `raise`, and after a loop's `break`.
+  - Found while landing R3881 (2027-01-01).
   - Depends on nothing.
   - Model: Opus, Not Planned.
 

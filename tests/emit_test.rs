@@ -6766,37 +6766,6 @@ def main():
 }
 
 #[test]
-fn emits_captured_closures_without_storage() {
-    let source = r"
-def slotted(k: Int) -> Int:
-    def twice(x: Int) -> Int:
-        return x * 2
-
-    def both(x: Int) {var twice, var k} -> Int:
-        return twice(x) + k
-
-    def lent(x: Int) {twice} -> Int:
-        var h = twice
-        return h(x) + 1
-
-    var g = twice
-    return both(3) + twice(1) + g(4) + lent(2)
-
-def main():
-    pass
-";
-    emits(
-        source,
-        &[
-            "slotted",
-            "slotted$twice",
-            "slotted$both$__storage.both",
-            "slotted$lent$__storage.lent",
-        ],
-    );
-}
-
-#[test]
 fn emits_closure_storage_methods() {
     emits(
         include_str!("../assets/ok/closure_storage_values.mojo"),

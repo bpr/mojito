@@ -5,9 +5,13 @@
 //! ([`Emitter::emit_closure`]), a capturing one's storage built in the slot
 //! its declaration makes ([`crate::closure_storage`]), and a closure called
 //! by name ([`Emitter::nested_call`]) or read as a value
-//! ([`Emitter::closure_value`]). A closure the walk never evaluates, a lambda
-//! in a compile-time argument, is emitted once the walk ends
-//! ([`Emitter::emit_unreached_closures`]).
+//! ([`Emitter::closure_value`]). A body learns of a closure where its walk
+//! reaches the statement or the expression that declares it
+//! ([`Emitter::take_statement`], [`Emitter::take_expression`]). One it never
+//! evaluates, a lambda in a compile-time argument, is emitted once the
+//! statement is built ([`Emitter::emit_unreached_closures`]), and those of a
+//! suite nothing builds where the suite stands
+//! ([`Emitter::take_dead_suite`]).
 //!
 //! The body of a capturing closure is its storage's method
 //! ([`crate::closure_storage::StorageReceiver`]). Where that storage
@@ -31,7 +35,7 @@ use pliron::r#type::TypeHandle;
 use pliron::value::Value;
 
 use mojito_checked::checked::{
-    CheckedExpr, CheckedNodeId, CheckedOp, CheckedStmtId, CheckedStmtOp,
+    CheckedExpr, CheckedNodeId, CheckedOp, CheckedStmt, CheckedStmtId, CheckedStmtOp,
 };
 use mojito_checked::unit::CheckedBody;
 use mojito_common::owner::OwnerId;
@@ -43,102 +47,93 @@ use mojito_dialect::mojito::aggregate::ClosureMakeOp;
 use crate::binders::EnclosingBinders;
 use crate::calls::{FunctionCall, unnamed_param_args};
 use crate::closure_analysis::{
-    ClosureStorage, NestedInfo, NestedNode, analyze_root_children, def_of, scope_registry,
+    ClosureStorage, NestedInfo, NestedNode, analyze_node, def_of, inherited_registry, register,
 };
 use crate::closure_storage::StorageReceiver;
 use crate::declare::DefaultSite;
-use crate::declare::nested::nested_binders;
-use crate::emitter::{EmitError, EmitInput, Emitted, Emitter, emit_closure_body, failed, refused};
+use crate::emitter::{EmitError, Emitted, Emitter, emit_closure_body, failed, refused};
 use crate::expr_tree::ExprTree;
 use crate::origin_loans::anchors_call_arguments;
 use crate::storage_binders::StorageReplacement;
-use crate::thunks::emit_defaults;
+use crate::thunks::{emit_defaults, emit_thunks};
 
 /// The closures a body sees: the binders its declaration begins with,
 /// which a closure it declares extends, the closures in scope by the
-/// binding each declares, and the body's own declarations not emitted yet.
+/// binding each declares, as far as its walk has reached, and the body's own
+/// declarations not emitted yet.
 pub struct ClosureScope {
     pub binders: EnclosingBinders,
     /// The body's own closures, then those of the declarations enclosing
-    /// it ([`scope_registry`]).
+    /// it ([`register`], [`inherited_registry`]).
     pub registry: HashMap<OwnerId, NestedInfo>,
-    /// Each of the body's own closure declarations the walk has not
-    /// reached yet, in declaration order, with its place among them all.
-    children: Vec<(usize, NestedNode)>,
+    /// The body's own closures registered and not emitted yet, each with its
+    /// place among them all, in that order.
+    pending: Vec<(usize, NestedNode)>,
+    /// How many closures of its own the body registered.
+    registered: usize,
 }
 
 impl ClosureScope {
+    /// The scope of a body over `binders`, before its first statement, in the
+    /// scope registering `enclosing`.
+    pub fn new(binders: EnclosingBinders, enclosing: &HashMap<OwnerId, NestedInfo>) -> Self {
+        Self {
+            binders,
+            registry: inherited_registry(enclosing),
+            pending: Vec::new(),
+            registered: 0,
+        }
+    }
+
     /// The scope of a body the compiler synthesizes, which declares no
     /// closure and reads no binder by name.
     pub fn synthesized(ctx: &Context) -> Self {
-        Self {
-            binders: EnclosingBinders::new(ctx),
-            registry: HashMap::new(),
-            children: Vec::new(),
-        }
+        Self::new(EnclosingBinders::new(ctx), &HashMap::new())
     }
 
-    /// The scope of a lowering unit's body, whose statements are
-    /// `statements` and whose declaration binds `binders`.
+    /// The scope of a function lifted for the expression of node `node`, over
+    /// `binders`: it calls the nested `def`s `callables` registers, and
+    /// declares the lambdas of that expression. Those of its prologue are its
+    /// owner's.
     ///
     /// # Errors
     ///
-    /// A closure whose storage the check recorded no uses for
-    /// ([`scope_registry`]).
-    pub fn of_unit(
-        ctx: &Context,
-        checked: CheckedBody<'_>,
-        statements: &[CheckedStmtId],
-        binders: EnclosingBinders,
-    ) -> Result<Self, String> {
-        Self::declared(
-            ctx,
-            analyze_root_children(ctx, checked, statements, None),
-            binders,
-            &HashMap::new(),
-        )
-    }
-
-    /// The scope of a function lifted for the expression of node `node`,
-    /// after its `prologue`, over `binders`: it calls the nested `def`s
-    /// `callables` registers.
-    ///
-    /// # Errors
-    ///
-    /// As [`Self::of_unit`].
+    /// As [`Self::register`].
     pub fn of_expression(
         ctx: &Context,
         checked: CheckedBody<'_>,
-        (prologue, node): (&[CheckedStmtId], CheckedNodeId),
+        node: CheckedNodeId,
         binders: EnclosingBinders,
         callables: &HashMap<OwnerId, NestedInfo>,
     ) -> Result<Self, String> {
-        Self::declared(
-            ctx,
-            analyze_root_children(ctx, checked, prologue, Some(node)),
-            binders,
-            callables,
-        )
+        let mut scope = Self::new(binders, callables);
+        for def in checked.tables().lifted_lambda_defs(ctx, node) {
+            scope.register(ctx, checked, def)?;
+        }
+        Ok(scope)
     }
 
-    /// The scope of a body declaring `children`, binding `binders`, in a
-    /// scope registering `inherited`.
-    fn declared(
+    /// Register the closure statement `declaration` declares, which the walk
+    /// reached. One registered already, by the pattern of an earlier
+    /// alternative, stays as it is.
+    ///
+    /// # Errors
+    ///
+    /// A closure whose storage the check recorded no uses for ([`register`]).
+    fn register(
+        &mut self,
         ctx: &Context,
-        children: Vec<NestedNode>,
-        binders: EnclosingBinders,
-        inherited: &HashMap<OwnerId, NestedInfo>,
-    ) -> Result<Self, String> {
-        let mut errors = Vec::new();
-        let registry = scope_registry(ctx, &children, inherited, &mut errors);
-        if let Some(error) = errors.into_iter().next() {
-            return Err(error);
+        checked: CheckedBody<'_>,
+        declaration: CheckedStmtId,
+    ) -> Result<(), String> {
+        let child = analyze_node(ctx, checked, declaration);
+        if (self.registry.get(&child.binding)).is_some_and(|info| info.materialized_here) {
+            return Ok(());
         }
-        Ok(Self {
-            binders,
-            registry,
-            children: children.into_iter().enumerate().collect(),
-        })
+        let registered = register(ctx, &mut self.registry, &child);
+        self.pending.push((self.registered, child));
+        self.registered += 1;
+        registered
     }
 }
 
@@ -151,46 +146,123 @@ impl Emitter<'_> {
     /// Emit the closure statement `declaration` declares, where the walk
     /// reaches it, as upstream's `ClosureEmitter::emitClosure` emits it:
     /// its lifted body's generator, framed in the scope its declaration
-    /// sees (its enclosing body's binders, then its region's `comptime
-    /// for` indices and its own, and the closures registered there), after
-    /// the functions lifted for its parameters' defaults, then those of the
-    /// closures it declares. A body with storage is the storage's method,
-    /// whose synthesized members come first and its `__call__` witness right
-    /// before it ([`crate::storage_members`]). Each of these moves its
-    /// references to the enclosing binders the storage declares as its own
-    /// ([`Self::own_storage_binders`]). A declaration the walk reached
-    /// already, or one another scope declares, emits nothing.
+    /// sees (the binders in scope there, then its own, and the closures
+    /// registered so far), after the functions lifted for its parameters'
+    /// defaults, then those of the closures it declares. A body with storage is
+    /// the storage's method, whose synthesized members come first and its
+    /// `__call__` witness right before it ([`crate::storage_members`]). Each of
+    /// these moves its references to the enclosing binders the storage declares
+    /// as its own ([`Self::own_storage_binders`]). A declaration the walk
+    /// reached already, or one another scope declares, emits nothing.
     pub fn emit_closure(&mut self, ctx: &mut Context, declaration: CheckedStmtId) {
-        let Some(position) = self
-            .scope
-            .children
-            .iter()
-            .position(|(_, child)| child.node == declaration)
-        else {
-            return;
-        };
-        let declared = self.scope.children.remove(position);
-        self.emit_declared(ctx, declared);
+        let pending = &mut self.scope.pending;
+        if let Some(position) = pending.iter().position(|(_, it)| it.node == declaration) {
+            let declared = pending.remove(position);
+            self.emit_declared(ctx, declared);
+        }
     }
 
-    /// Emit each closure of the body the walk did not reach, in
-    /// declaration order, once the walk ends: a lambda in a compile-time
-    /// argument, whose expression the walk never evaluates, and each
-    /// closure past a construct the walk refused.
-    pub fn emit_unreached_closures(&mut self, ctx: &mut Context) {
-        for declared in std::mem::take(&mut self.scope.children) {
+    /// Take what the expression of node `id` declares, one a statement
+    /// evaluates, before it is built: the function of each application it makes
+    /// ([`crate::comptime_thunks`]), then each of its lambdas, as upstream's
+    /// parser meets both where it parses the expression. A function lifted for
+    /// one expression takes nothing: every other application it makes, and each
+    /// lambda of its prologue, is its owner's.
+    pub fn take_expression(
+        &mut self,
+        ctx: &mut Context,
+        id: CheckedNodeId,
+    ) -> Result<(), EmitError> {
+        if self.lifted_for_expression() {
+            return Ok(());
+        }
+        self.thunks.take_expression(ctx, self.tables, id);
+        self.emit_requests(ctx);
+        let defs = self.tables.expression_lambda_defs(ctx, id);
+        self.register_closures(ctx, &defs)
+    }
+
+    /// Take what statement `node` declares before it is built: a nested `def`,
+    /// or what it binds at compile time and what each expression it evaluates
+    /// at once declares ([`Self::take_expression`]). The condition of an `if`,
+    /// a `while`, a `guard`, or a case, and the iterable of a `for`, are taken
+    /// where they are evaluated, which an earlier suite may precede.
+    pub fn take_statement(
+        &mut self,
+        ctx: &mut Context,
+        node: &CheckedStmt,
+    ) -> Result<(), EmitError> {
+        if self.lifted_for_expression() {
+            return Ok(());
+        }
+        match &node.op {
+            CheckedStmtOp::If { .. }
+            | CheckedStmtOp::While { .. }
+            | CheckedStmtOp::For { .. }
+            | CheckedStmtOp::Guard { .. }
+            | CheckedStmtOp::Match { .. }
+            | CheckedStmtOp::Struct(_)
+            | CheckedStmtOp::Trait(_) => Ok(()),
+            CheckedStmtOp::Def(_) => self.register_closures(ctx, &[node.id]),
+            _ => {
+                self.thunks
+                    .take_statement(ctx, (self.tables, true), node, &self.binders)
+                    .map_err(|message| self.failure(message))?;
+                self.emit_requests(ctx);
+                let defs = self.tables.statement_lambda_defs(ctx, node);
+                self.register_closures(ctx, &defs)
+            }
+        }
+    }
+
+    /// Emit the closures of `body`, a suite nothing builds: an arm of a
+    /// `comptime if` no instance takes, or the suite of a case earlier ones
+    /// cover. Upstream emits such a region before it marks it dead, so an error
+    /// in a closure of one is reported.
+    pub fn take_dead_suite(
+        &mut self,
+        ctx: &mut Context,
+        body: &[CheckedStmtId],
+    ) -> Result<(), EmitError> {
+        let mark = self.closure_mark();
+        for site in self.tables.nested_defs(ctx, body) {
+            let loops = site.loop_indices(ctx, self.tables);
+            let inner = self.binders.with_loops(ctx, &loops);
+            let outer = std::mem::replace(&mut self.binders, inner);
+            let registered = self.register_closures(ctx, &[site.node]);
+            self.emit_unreached_closures(ctx, mark);
+            self.binders = outer;
+            registered?;
+        }
+        Ok(())
+    }
+
+    /// Where the closures registered from here on begin
+    /// ([`Self::emit_unreached_closures`]).
+    pub const fn closure_mark(&self) -> usize {
+        self.scope.registered
+    }
+
+    /// Emit each closure registered since `mark` that the walk did not reach,
+    /// in declaration order, once what declares it is built: a lambda in a
+    /// compile-time argument, whose expression the walk never evaluates, and
+    /// one past a construct the walk refused.
+    pub fn emit_unreached_closures(&mut self, ctx: &mut Context, mark: usize) {
+        let pending = &mut self.scope.pending;
+        let first = pending.partition_point(|(place, _)| *place < mark);
+        for declared in pending.split_off(first) {
             self.emit_declared(ctx, declared);
         }
     }
 
     /// The declaration statement `declaration` of the closure `binding`
     /// declares, where the walk reaches it: its body emitted beside the
-    /// enclosing one ([`Self::emit_closure`]), then its closure value stored
-    /// in the declaration's slot: its storage ([`Emitter::closure_storage`]),
-    /// or, for one without storage a sibling captures, its
-    /// `mojito.closure_make`. Any other closure without storage makes its
-    /// value at each use, so its declaration builds nothing. One no scope
-    /// declares here is refused as `closure.unregistered`.
+    /// enclosing one ([`Self::emit_closure`]), then its storage
+    /// ([`Emitter::closure_storage`]) in the declaration's slot. One without
+    /// storage is a function, as upstream's `constructClosure` promotes it: no
+    /// sibling captures it, it makes its value at each use, and its declaration
+    /// builds nothing more. One no scope declares here is refused as
+    /// `closure.unregistered`.
     pub fn closure_declaration(
         &mut self,
         ctx: &mut Context,
@@ -213,23 +285,13 @@ impl Emitter<'_> {
         }) else {
             return self.refuse("closure.unregistered");
         };
-        let (value, ty) = match &info.storage {
-            Some(storage) => (
-                self.closure_storage(ctx, &info, storage, &at)?,
-                storage.instance_ty,
-            ),
-            None if info.slotted => {
-                let Some(ty) = info.callable_ty else {
-                    return self.refuse("expr.untyped");
-                };
-                let value = self.made_closure(ctx, &info, (Vec::new(), ty.0), &at)?;
-                (value, ty)
-            }
-            None => return Ok(()),
+        let Some(storage) = &info.storage else {
+            return Ok(());
         };
+        let value = self.closure_storage(ctx, &info, storage, &at)?;
         let slot = self.declare_binding_slot(ctx, info.binding, &name)?;
-        self.type_slot(ctx, slot, ty.0);
-        self.store_binding(ctx, slot, value, ty.0)
+        self.type_slot(ctx, slot, storage.instance_ty.0);
+        self.store_binding(ctx, slot, value, storage.instance_ty.0)
     }
 
     /// The closure a bracket `node` over the name `object` reads as a value
@@ -385,6 +447,27 @@ impl Emitter<'_> {
         Ok(value)
     }
 
+    /// Register the closure each of `declarations` declares.
+    fn register_closures(
+        &mut self,
+        ctx: &Context,
+        declarations: &[CheckedStmtId],
+    ) -> Result<(), EmitError> {
+        for declaration in declarations {
+            (self.scope.register(ctx, self.checked, *declaration))
+                .map_err(|message| self.failure(message))?;
+        }
+        Ok(())
+    }
+
+    /// Emit the functions the walk requested since it last did, which join the
+    /// body's own ahead of it.
+    fn emit_requests(&mut self, ctx: &mut Context) {
+        let requests = self.thunks.take_requests();
+        let functions = emit_thunks(ctx, &self.input(), &requests, &self.scope.registry);
+        self.lifted.extend(functions);
+    }
+
     /// Emit the closure `node` declares, the body's closure at `place`
     /// ([`Self::emit_closure`]).
     fn emit_declared(&mut self, ctx: &mut Context, (place, node): (usize, NestedNode)) {
@@ -392,13 +475,8 @@ impl Emitter<'_> {
             return;
         };
         let def = def_of(self.checked, node.node);
-        let binders = nested_binders(ctx, &self.scope.binders, &node, &def.signature);
-        let input = EmitInput {
-            checked: self.checked,
-            declarations: self.declarations,
-            types: self.types,
-            locate: self.locate,
-        };
+        let binders = self.binders.with(ctx, &def.signature.param_list(ctx));
+        let input = self.input();
         let sites = def
             .params
             .iter()
@@ -435,16 +513,14 @@ impl Emitter<'_> {
         if let Some(storage) = &storage {
             functions.extend(storage.emit_call_witness(ctx, &input, def));
         }
-        match ClosureScope::declared(ctx, node.children, binders, &self.scope.registry) {
-            Ok(scope) => functions.extend(emit_closure_body(
-                ctx,
-                &input,
-                (&info.mangled, def),
-                storage,
-                scope,
-            )),
-            Err(message) => functions.push(failed(&info.mangled, message)),
-        }
+        let scope = ClosureScope::new(binders, &self.scope.registry);
+        functions.extend(emit_closure_body(
+            ctx,
+            &input,
+            (&info.mangled, def),
+            storage,
+            scope,
+        ));
         if let Some(storage) = info.storage.as_ref().filter(|it| it.moves_binders()) {
             Self::own_storage_binders(ctx, storage, &mut functions);
         }

@@ -3331,6 +3331,13 @@ impl Checker<'_> {
             let mut checked_captures = Vec::new();
             if let Some(captures) = captures {
                 for capture in &captures.entries {
+                    if self.names_stateless_closure(&capture.name) {
+                        self.pop_param_scope();
+                        return Err(TypeError::Unsupported(format!(
+                            "'{}' does not name a capturable value",
+                            capture.name
+                        )));
+                    }
                     if let Err(error) = self.check_capture_access(&capture.name, false) {
                         self.pop_param_scope();
                         return Err(error);
@@ -3646,6 +3653,7 @@ impl Checker<'_> {
             && (captures.as_ref().is_some_and(|list| list.default.is_some())
                 || !type_params.is_empty());
         let captures_list = captures.is_some();
+        let captures_default = captures.as_ref().is_some_and(|list| list.default.is_some());
         if result.is_ok() {
             let captures = self
                 .fact(&stmt.source_span(), |facts| facts.captures.as_ref())
@@ -3656,7 +3664,8 @@ impl Checker<'_> {
             // A capture-list closure or capturing lambda that captures is
             // its storage struct, as upstream's `emitClosure` returns the
             // storage.
-            let storage_backed = (lambda || captures_list) && !captures.is_empty();
+            let storage_backed =
+                (lambda || captures_list) && (!captures.is_empty() || captures_default);
             let finalized = if storage_backed {
                 let collector = def_shape(params).variadic_idx.map(|index| {
                     mojito_checked::checked::CheckedCollector {
@@ -4345,7 +4354,13 @@ impl Checker<'_> {
         lambda: bool,
         signature: &DefSignature,
     ) -> Result<(), TypeError> {
-        let StmtKind::Def { name, params, .. } = &stmt.kind else {
+        let StmtKind::Def {
+            name,
+            params,
+            captures,
+            ..
+        } = &stmt.kind
+        else {
             return Err(TypeError::InvariantViolation(
                 "check_def requires a function declaration".to_string(),
             ));
@@ -4360,6 +4375,12 @@ impl Checker<'_> {
             && let Some(owner) = self.lookup_owner(name)
         {
             self.nested_function_owners.insert(owner);
+            if captures
+                .as_ref()
+                .is_none_or(mojito_ast::ast::CaptureList::is_empty)
+            {
+                self.stateless_closures.insert(owner);
+            }
         }
         self.record_positional_collector(
             name,

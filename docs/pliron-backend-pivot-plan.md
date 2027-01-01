@@ -1386,7 +1386,7 @@ package's checked syntax.
 | W9.7b | R3869 (landed 2026-12-31) | A statement takes facts after its check has ended. Landed with every statement final when its check ends, but for the facts W9.7c and W9.7d move, and with a loop's `else` built after its body. W9.7c to W9.7h are the rest of the entry. What was found is below. | A debug build refuses a later change of a finished statement's facts. | W9.7, W9.7a |
 | W9.7c | R3879 (landed 2026-12-31) | A raise is converted to its handler's type before its `try` is known. Landed for every raise inside a `try`, with R3652, whose `finally` keeps an error's type. What was found is below. | No handler's type is read before the `try` body is built. | W9.7b |
 | W9.7d | R3880 (landed 2027-01-01) | A case's body is checked before the next case's pattern. Landed for a `match`, a `comptime match`, a `comptime if`, and the `case` condition of an `if`, a `while`, and a `guard`. What was found is below. | No plan is recorded after a body it governs is checked. | W9.7b |
-| W9.7e | R3881 | A body's closures and lifted functions are found before its first op. | Emitting a statement reads nothing of a later one. | W9.7b |
+| W9.7e | R3881 (landed 2027-01-01) | A body's closures and lifted functions are found before its first op. | Emitting a statement reads nothing of a later one. | W9.7b |
 | W9.7f | R3882 | A body is sealed, lifted, and declared after its last statement. | The three work on a prefix of a body. | W9.7e |
 | W9.7g | R3883 | The emitter holds its place in a body only while it walks it. | The state survives being suspended after every statement. | W9.7c, W9.7d |
 | W9.7h | R3884 | A body is emitted after its last statement is checked. | A statement's ops exist before the next statement is checked. | W9.7f, W9.7g |
@@ -3771,9 +3771,9 @@ package's checked syntax.
 
     | Reader | Needs | Slice |
     |---|---|---|
-    | `ClosureScope::of_unit` | every closure of the body | W9.7e |
-    | `NestedInfo::slotted` | whether a later sibling captures this closure | W9.7e |
-    | `ComptimeThunks::of` | every `comptime` binding and lifted request | W9.7e |
+    | `ClosureScope::of_unit` | every closure of the body | W9.7e, landed |
+    | `NestedInfo::slotted` | whether a later sibling captures this closure | W9.7e, landed |
+    | `ComptimeThunks::of` | every `comptime` binding and lifted request | W9.7e, landed |
     | `Signatures::declare_unit`, `declare_initializer`, `declare_constant` | the functions the body nests | W9.7f |
     | `Sealing::body` | the body's nodes | W9.7f |
     | `ClosureLift` | how often the scope spells each nested name | W9.7f |
@@ -3835,6 +3835,29 @@ package's checked syntax.
     (R1822), which is fixed with it. Two gaps are left: a `comptime if case` chain
     and a `comptime guard` are nested statements (R3888), and an open `match`
     with no `_` case does not warn (R3889).
+- What R3881 (W9.7e) found, on 2027-01-01:
+  - The entry asked for a slot for a closure without storage where a sibling first
+    captures it. Upstream has no such capture. Its `promoteClosure` makes a `def`
+    with no capture list a function, which a capture list cannot name. So the slot
+    is gone, and the check rejects the capture (R3480) and lets a body name the
+    function (R2155).
+  - A statement cannot take all its expressions before its first op. An `elif`'s
+    or a `case`'s condition is built inside the statement, after earlier bodies,
+    so each is taken where it is built.
+  - There was a ninth reader. `Emitter::suite` took the live prefix of a suite
+    (`live_statements`) before building it. It now stops after the statement that
+    ends the block (`ends_block`).
+  - A suite nothing builds still has closures the pin checks for ownership, so they
+    are emitted where it stands (`Emitter::take_dead_suite`).
+  - The elaborator resolved a nested name by a prefix of its caller's, which missed
+    a sibling beside a closure's storage. It now asks what is declared around the
+    body (`declared_around`, `native/mono/specializer.rs`).
+  - Of 4,108 programs, eight changed their emitted text. Five list a lifted function
+    after the ones their statements reach first, two changed only an error's
+    wording, and one is now refused.
+  - Two gaps are left. A closure cannot use a sibling function that reads the
+    enclosing function's parameters (R1431), and a closure after a `return` is not
+    checked for ownership (R3890).
 - Not yet known of W6 to W10, and the entry that asks:
   - how many of the 184 `record_at` calls write to a node whose check has
     ended (W9.9).

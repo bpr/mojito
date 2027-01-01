@@ -5298,6 +5298,72 @@ impl CheckedTables {
             .map_or(body, |last| &body[..=last])
     }
 
+    /// Whether statement `id` ends its block, so that what follows it is dead,
+    /// per [`Self::live_statements`]. It reads nothing past the statement.
+    pub fn ends_block(&self, ctx: &Context, id: CheckedStmtId) -> bool {
+        self.statement(id)
+            .is_some_and(|statement| match &statement.op {
+                CheckedStmtOp::Return(_)
+                | CheckedStmtOp::Break
+                | CheckedStmtOp::Continue
+                | CheckedStmtOp::Raise { .. } => true,
+                CheckedStmtOp::ComptimeAssert { fails, .. } => *fails,
+                CheckedStmtOp::Expr(_) => self.never_returns(ctx, id),
+                CheckedStmtOp::Scope(body) | CheckedStmtOp::With { body, .. } => {
+                    self.body_ends_block(ctx, body)
+                }
+                CheckedStmtOp::While {
+                    cond: CheckedCondition::Expr(cond),
+                    body,
+                    ..
+                } => {
+                    self.expression(*cond)
+                        .is_some_and(|node| matches!(node.op, CheckedOp::Bool(true)))
+                        && !self.body_breaks_loop(ctx, body)
+                }
+                CheckedStmtOp::Try {
+                    body,
+                    handlers,
+                    orelse,
+                    finalbody,
+                    ..
+                } => {
+                    finalbody
+                        .as_deref()
+                        .is_some_and(|finalbody| self.body_ends_block(ctx, finalbody))
+                        || ((self.body_ends_block(ctx, body)
+                            || orelse
+                                .as_deref()
+                                .is_some_and(|orelse| self.body_ends_block(ctx, orelse)))
+                            && handlers
+                                .iter()
+                                .all(|handler| self.body_ends_block(ctx, &handler.body)))
+                }
+                CheckedStmtOp::If { branches, orelse } => orelse.as_deref().is_some_and(|orelse| {
+                    self.body_ends_block(ctx, orelse)
+                        && branches
+                            .iter()
+                            .all(|(_, body)| self.body_ends_block(ctx, body))
+                }),
+                CheckedStmtOp::ComptimeIf {
+                    branches,
+                    values,
+                    orelse,
+                } => {
+                    let (taken, orelse_taken) = Self::comptime_arms_taken(ctx, values);
+                    branches
+                        .iter()
+                        .zip(taken)
+                        .all(|((_, body), taken)| !taken || self.body_ends_block(ctx, body))
+                        && (!orelse_taken
+                            || orelse
+                                .as_deref()
+                                .is_some_and(|orelse| self.body_ends_block(ctx, orelse)))
+                }
+                _ => false,
+            })
+    }
+
     /// Which arms of a `comptime if` whose branch conditions have the
     /// parameter `values` some instance can take, each branch's in order
     /// and then the else arm's. A condition the check closed decides its
@@ -5528,71 +5594,6 @@ impl CheckedTables {
             CheckedOp::Identifier(..) | CheckedOp::Member { .. } | CheckedOp::Named { .. } => true,
             _ => false,
         }
-    }
-
-    /// Whether statement `id` ends its block, per [`Self::live_statements`].
-    fn ends_block(&self, ctx: &Context, id: CheckedStmtId) -> bool {
-        self.statement(id)
-            .is_some_and(|statement| match &statement.op {
-                CheckedStmtOp::Return(_)
-                | CheckedStmtOp::Break
-                | CheckedStmtOp::Continue
-                | CheckedStmtOp::Raise { .. } => true,
-                CheckedStmtOp::ComptimeAssert { fails, .. } => *fails,
-                CheckedStmtOp::Expr(_) => self.never_returns(ctx, id),
-                CheckedStmtOp::Scope(body) | CheckedStmtOp::With { body, .. } => {
-                    self.body_ends_block(ctx, body)
-                }
-                CheckedStmtOp::While {
-                    cond: CheckedCondition::Expr(cond),
-                    body,
-                    ..
-                } => {
-                    self.expression(*cond)
-                        .is_some_and(|node| matches!(node.op, CheckedOp::Bool(true)))
-                        && !self.body_breaks_loop(ctx, body)
-                }
-                CheckedStmtOp::Try {
-                    body,
-                    handlers,
-                    orelse,
-                    finalbody,
-                    ..
-                } => {
-                    finalbody
-                        .as_deref()
-                        .is_some_and(|finalbody| self.body_ends_block(ctx, finalbody))
-                        || ((self.body_ends_block(ctx, body)
-                            || orelse
-                                .as_deref()
-                                .is_some_and(|orelse| self.body_ends_block(ctx, orelse)))
-                            && handlers
-                                .iter()
-                                .all(|handler| self.body_ends_block(ctx, &handler.body)))
-                }
-                CheckedStmtOp::If { branches, orelse } => orelse.as_deref().is_some_and(|orelse| {
-                    self.body_ends_block(ctx, orelse)
-                        && branches
-                            .iter()
-                            .all(|(_, body)| self.body_ends_block(ctx, body))
-                }),
-                CheckedStmtOp::ComptimeIf {
-                    branches,
-                    values,
-                    orelse,
-                } => {
-                    let (taken, orelse_taken) = Self::comptime_arms_taken(ctx, values);
-                    branches
-                        .iter()
-                        .zip(taken)
-                        .all(|((_, body), taken)| !taken || self.body_ends_block(ctx, body))
-                        && (!orelse_taken
-                            || orelse
-                                .as_deref()
-                                .is_some_and(|orelse| self.body_ends_block(ctx, orelse)))
-                }
-                _ => false,
-            })
     }
 
     /// Whether the live statements of `body` end it.

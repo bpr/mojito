@@ -800,6 +800,13 @@ impl Checker<'_> {
         Ok(())
     }
 
+    /// Whether `name` is a nested `def` that captures nothing, which upstream
+    /// promotes to a function: a symbol, never a value a closure captures.
+    pub(super) fn names_stateless_closure(&self, name: &str) -> bool {
+        self.lookup_owner(name)
+            .is_some_and(|owner| self.stateless_closures.contains(&owner))
+    }
+
     pub(super) fn check_capture_access(&self, name: &str, writing: bool) -> Result<(), TypeError> {
         self.reject_nested_self_reference(name)?;
         let contexts = self.capture_contexts.borrow();
@@ -820,6 +827,7 @@ impl Checker<'_> {
             || self.is_compile_time_binding(name)
             || self.is_value_parameter(name)
             || self.local_comptime_application(name).is_some()
+            || self.names_stateless_closure(name)
         {
             return Ok(());
         }
@@ -889,6 +897,7 @@ impl Checker<'_> {
             || self.is_compile_time_binding(name)
             || self.is_value_parameter(name)
             || self.local_comptime_application(name).is_some()
+            || self.names_stateless_closure(name)
         {
             return None;
         }
@@ -907,7 +916,7 @@ impl Checker<'_> {
         let Some(scope) = self.binding_scope(name) else {
             return;
         };
-        if scope == 0 || self.is_value_parameter(name) {
+        if scope == 0 || self.is_value_parameter(name) || self.names_stateless_closure(name) {
             return;
         }
         let Some(binding) = self.lookup_owner(name) else {

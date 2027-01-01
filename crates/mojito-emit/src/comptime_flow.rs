@@ -58,6 +58,15 @@ impl Emitter<'_> {
                     .zip(taken)
                     .map(|(body, taken)| taken.then(|| vec![body]))
                     .collect();
+                for (body, _) in (branches.iter().map(|(_, body)| body.as_slice()))
+                    .zip(&arms)
+                    .filter(|(_, arm)| arm.is_none())
+                {
+                    self.take_dead_suite(ctx, body)?;
+                }
+                if !orelse_taken {
+                    self.take_dead_suite(ctx, orelse.as_deref().unwrap_or_default())?;
+                }
                 let orelse = orelse_taken.then(|| orelse.as_deref().into_iter().collect());
                 self.comptime_if(ctx, values, (&arms, &orelse))
             }
@@ -153,6 +162,12 @@ impl Emitter<'_> {
             self.statement(ctx, anchor)?;
         }
         let (tested, orelse) = CheckedMatchCase::comptime_arms(cases);
+        for case in cases {
+            let built = (tested.iter().copied().chain(orelse)).any(|arm| std::ptr::eq(arm, case));
+            if !built {
+                self.take_dead_suite(ctx, &case.body)?;
+            }
+        }
         let orelse = orelse.map_or_default(CheckedMatchCase::suites);
         if tested.is_empty() {
             return self.suites(ctx, &orelse);
@@ -197,12 +212,15 @@ impl Emitter<'_> {
             let test = ComptimeIfOp::new(ctx, Vec::new(), &[test]).get_operation();
             let outer = this.binders.clone();
             this.binders = outer.with_loops(ctx, std::slice::from_ref(&index));
+            let inner = this.binders.clone();
+            this.thunks.enter_loop((binding, iteration), &inner);
             let suite = this.in_region(ctx, (test, 0), |this, ctx| {
                 this.within_loop(LoopTarget::ComptimeFor, |this| this.suite(ctx, body))?;
                 this.end_block::<ComptimeForContinueOp>(ctx);
                 Ok(())
             });
             this.binders = outer;
+            this.thunks.leave_loop();
             suite?;
             this.terminated_region::<ComptimeForBreakOp>(ctx, (test, 1));
             this.define(ctx, test, &[]);

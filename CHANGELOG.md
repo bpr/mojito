@@ -14,6 +14,19 @@ to evolve under the `0.x` compatibility rules.
   (R3287). No behavior changes yet. The three slices R751 asked for are R3593
   to R3595.
 
+- The emitter finds each closure and lifted function of a body at the statement that
+  holds it (R3881), as upstream's `ClosureEmitter` does, where it found them all before
+  the body's first op. Emitting a statement reads nothing of a later one.
+  - A nested `def` may read a sibling with no capture list as a value (R2155), its
+    brackets included: `var g = inner[7]`. It was rejected.
+  - A capture list that names such a sibling is rejected, as at the pin (R3480).
+  - A nested `def` with a default convention (`{imm}`) is a closure even where it
+    captures nothing.
+  - The closures of an untaken `comptime if` arm and of a covered `comptime match` case
+    are checked for ownership.
+  - A module lists a body's lifted functions in the order its statements reach them.
+  - `ClosureScope::of_unit`, `ComptimeThunks::of`, and `NestedInfo::slotted` are gone.
+
 - A `match` reads every case's pattern before it checks a case, and then checks the
   cases in the order they are emitted (R3880), as upstream's `parseMatchStmt` and
   `emitCases` do, where it checked a case at a time in source order.

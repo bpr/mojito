@@ -5,25 +5,26 @@
 //! (`lit.alias.decl`), and a call inside a parameter expression the
 //! generator it applies. Here the check names each expression it lifts
 //! (`$comptime$<owner>$c<k>`), and the emitter builds the function that name
-//! applies beside its owner's. It reads the rule once per body, before it
-//! builds an op of it ([`ComptimeThunks::of`]), and the declaration pass
-//! before any body ([`ComptimeThunks::declared`]).
+//! applies beside its owner's. The body's walk takes each binding and each
+//! function where it reaches the statement or the expression that holds it
+//! ([`ComptimeThunks::take_statement`], [`ComptimeThunks::take_expression`]),
+//! and the declaration pass takes a whole body's before any body is emitted
+//! ([`ComptimeThunks::declared`]).
 
 use mojito_checked::ast_type::{AstType, TableParam};
 use mojito_dialect::kgen::param::domain::holds_value;
 use mojito_dialect::kgen::param::operator::{self, infix};
 use mojito_dialect::kgen::param::{ParamKey, list};
 use mojito_dialect::kgen::param_list::ParamList;
-use mojito_dialect::kgen::pog::DeclExtra;
 use mojito_dialect::kgen::types::SimdWidthSlot;
 use pliron::context::Context;
 use pliron::printable::Printable;
-use std::collections::{HashMap, HashSet};
+use std::collections::HashSet;
 
 use mojito_ast::ast::{InfixOp, PrefixOp};
 use mojito_checked::checked::{
     CheckedExpr, CheckedNodeId, CheckedOp, CheckedStmt, CheckedStmtId, CheckedStmtOp,
-    CheckedTables, ImplicitOp, WalkResult, Walked,
+    CheckedTables, ComptimeIteration, ImplicitOp, WalkResult, Walked,
 };
 use mojito_checked::closure_uses::LoopIndex;
 use mojito_common::owner::OwnerId;
@@ -34,7 +35,7 @@ use crate::declare::LiftedThunk;
 
 /// What one body's compile-time expressions denote, and the functions the
 /// body lifts for them, each under the name the check gave it and over the
-/// binders its application names.
+/// binders its application names, as far as its walk has reached.
 ///
 /// A body lifts:
 ///
@@ -55,9 +56,11 @@ pub struct ComptimeThunks {
     /// The function the body is of, whose own application a node in it
     /// never denotes ([`Self::application`]).
     owner: String,
-    /// The functions the body lifts, in the order they are lowered: the
-    /// displays', then the applications' where the walk reaches them.
+    /// The functions the body lifts that are not emitted yet, in the order
+    /// the walk reaches them ([`Self::take_requests`]).
     requests: Vec<ThunkRequest>,
+    /// The name of every function requested, each once.
+    requested: HashSet<String>,
     /// The body's local display bindings, in declaration order.
     displays: Vec<DisplayBinding>,
     /// The body's local bindings that denote no parameter expression, the
@@ -67,9 +70,8 @@ pub struct ComptimeThunks {
     /// The body's local bindings of a parameter expression, and its
     /// `comptime for` variables ([`Self::bound_value`]).
     bound_values: Vec<(OwnerId, ParamKey)>,
-    /// The binders in scope at each block of the body, one entry per
-    /// distinct set: the owner's, and those under each nest of `comptime
-    /// for` loops.
+    /// The binders in scope where the walk stands: the owner's, then those
+    /// in each `comptime for` loop entered, innermost last.
     scopes: Vec<EnclosingBinders>,
 }
 
@@ -104,31 +106,93 @@ struct EvaluatedBinding {
 }
 
 impl ComptimeThunks {
-    /// The bindings and lifted functions of the body `body`, statements of
-    /// `tables`, of the function `owner`, whose declaration binds `binders`.
+    /// The state of the body of the function `owner`, whose declaration binds
+    /// `binders`, before its first statement.
+    pub fn new(owner: &str, binders: &EnclosingBinders) -> Self {
+        Self {
+            scopes: vec![binders.clone()],
+            ..Self::of_expression(owner)
+        }
+    }
+
+    /// Take what `statement`, a live one where `binders` are in scope, binds
+    /// and lifts, its suites' statements apart: a `comptime` binding, with what
+    /// it denotes when `resolved`, then the function of each application its
+    /// expressions make.
+    ///
+    /// A closure a lifted function declares binds each `comptime` of its own as
+    /// that function does, as an ordinary value ([`EnclosingBinders::lifted`]).
     ///
     /// # Errors
     ///
     /// A display whose sequence is no application over the binders in scope,
     /// which the check never records.
-    pub fn of(
+    pub fn take_statement(
+        &mut self,
         ctx: &Context,
-        (tables, body): (&CheckedTables, &[CheckedStmtId]),
-        owner: &str,
+        (tables, resolved): (&CheckedTables, bool),
+        statement: &CheckedStmt,
         binders: &EnclosingBinders,
-    ) -> Result<Self, String> {
-        Self::over(ctx, (tables, true), body, owner, binders)
+    ) -> Result<(), String> {
+        if matches!(statement.op, CheckedStmtOp::Comptime { .. }) && !binders.lifted {
+            self.bind_comptime(ctx, (tables, resolved), statement, binders)?;
+        }
+        // A `comptime for`'s iterator starts with its iteration's initial
+        // application, reached at the construction spelled for the iterable.
+        let initial = match &statement.op {
+            CheckedStmtOp::ComptimeFor {
+                iter,
+                iteration: Some(iteration),
+                ..
+            } => Some((tables.core(*iter), iteration.initial.key())),
+            _ => None,
+        };
+        let found = lifted_applications(initial, |visit| {
+            tables.walk(std::slice::from_ref(&statement.id), visit);
+        });
+        self.request_applications(ctx, tables, found);
+        Ok(())
+    }
+
+    /// Take the function of each application the expression of node `node`,
+    /// one a statement evaluates, makes.
+    pub fn take_expression(&mut self, ctx: &Context, tables: &CheckedTables, node: CheckedNodeId) {
+        let found = lifted_applications(None, |visit| tables.walk_expression(node, visit));
+        self.request_applications(ctx, tables, found);
+    }
+
+    /// Enter the body of the `comptime for` of `variable` over `iteration`,
+    /// which sees `inner`: the variable is an alias of the element over the
+    /// iterator, which the body's parameter arguments and the functions lifted
+    /// in it read.
+    pub fn enter_loop(
+        &mut self,
+        (variable, iteration): (Option<OwnerId>, &ComptimeIteration),
+        inner: &EnclosingBinders,
+    ) {
+        self.bound_values
+            .extend(variable.map(|owner| (owner, iteration.next_value.key())));
+        self.scopes.push(inner.clone());
+    }
+
+    /// Leave the `comptime for` body entered last.
+    pub fn leave_loop(&mut self) {
+        self.scopes.pop();
+    }
+
+    /// The functions requested since the last call, in order.
+    pub fn take_requests(&mut self) -> Vec<ThunkRequest> {
+        std::mem::take(&mut self.requests)
     }
 
     /// The functions the body of the function `owner`, whose statements are
-    /// `body` and whose declaration binds `binders`, lifts, in the order of
-    /// [`Self::requests`]: what a declaration made before any body is
-    /// lowered takes of each. What a local binding denotes, no declaration
-    /// reads.
+    /// `body` and whose declaration binds `binders`, lifts, in the order its
+    /// walk takes them: what a declaration made before any body is lowered
+    /// takes of each. What a local binding denotes, no declaration reads.
     ///
     /// # Errors
     ///
-    /// As [`Self::of`].
+    /// As [`Self::take_statement`].
     pub fn declared(
         ctx: &Context,
         tables: &CheckedTables,
@@ -136,7 +200,8 @@ impl ComptimeThunks {
         owner: &str,
         binders: &EnclosingBinders,
     ) -> Result<Vec<LiftedThunk>, String> {
-        let thunks = Self::over(ctx, (tables, false), body, owner, binders)?;
+        let mut thunks = Self::new(owner, binders);
+        thunks.declare_suite(ctx, tables, body, binders)?;
         Ok(thunks
             .requests
             .into_iter()
@@ -157,10 +222,6 @@ impl ComptimeThunks {
             owner: owner.to_string(),
             ..Self::default()
         }
-    }
-
-    pub fn requests(&self) -> &[ThunkRequest] {
-        &self.requests
     }
 
     /// The expression the local `comptime` binding or `comptime for`
@@ -237,67 +298,36 @@ impl ComptimeThunks {
         self.operation(ctx, tables, node, Some(value.key()), binders)
     }
 
-    /// The bindings and lifted functions of the body `body` of `tables`
-    /// ([`Self::of`]), with what each binding denotes only when `resolved`.
-    fn over(
-        ctx: &Context,
-        (tables, resolved): (&CheckedTables, bool),
-        body: &[CheckedStmtId],
-        owner: &str,
-        binders: &EnclosingBinders,
-    ) -> Result<Self, String> {
-        let mut thunks = Self::of_expression(owner);
-        thunks.enter_scope(binders);
-        let mut live = HashSet::new();
-        thunks.bind(ctx, (tables, resolved), body, binders, &mut live)?;
-        thunks.request_applications(ctx, tables, body, &live);
-        Ok(thunks)
-    }
-
-    /// Record what each `comptime` binding of the live `statements` is, in
-    /// the order they are lowered, the binders each nested loop's body
-    /// sees, and in `live` every statement lowered.
-    ///
-    /// A closure a lifted function declares binds each as that function
-    /// does, as an ordinary value ([`EnclosingBinders::lifted`]).
-    fn bind(
+    /// Take what each live statement of `statements` lifts where `binders` are
+    /// in scope ([`Self::take_statement`]), and those of the suites it builds.
+    fn declare_suite(
         &mut self,
         ctx: &Context,
-        (tables, resolved): (&CheckedTables, bool),
+        tables: &CheckedTables,
         statements: &[CheckedStmtId],
         binders: &EnclosingBinders,
-        live: &mut HashSet<CheckedStmtId>,
     ) -> Result<(), String> {
-        for id in tables.live_statements(ctx, statements) {
-            live.insert(*id);
-            let Some(statement) = tables.statement(*id) else {
-                continue;
-            };
+        for statement in
+            (tables.live_statements(ctx, statements).iter()).filter_map(|id| tables.statement(*id))
+        {
             match &statement.op {
                 CheckedStmtOp::Def(_) | CheckedStmtOp::Struct(_) | CheckedStmtOp::Trait(_) => {}
-                CheckedStmtOp::Comptime { .. } if binders.lifted => {}
-                CheckedStmtOp::Comptime { .. } => {
-                    self.bind_comptime(ctx, (tables, resolved), statement, binders)?;
-                }
                 CheckedStmtOp::ComptimeFor {
                     iteration: Some(iteration),
                     body,
                     ..
                 } => {
-                    // The variable is an alias of the element over the
-                    // iterator, which the body's parameter arguments and the
-                    // functions lifted in it read.
-                    if let Some(owner) = statement.binding {
-                        self.bound_values.push((owner, iteration.next_value.key()));
-                    }
+                    self.take_statement(ctx, (tables, false), statement, binders)?;
                     let index = LoopIndex::of(ctx, iteration, statement.binding);
                     let inner = binders.with_loops(ctx, &[index]);
-                    self.enter_scope(&inner);
-                    self.bind(ctx, (tables, resolved), body, &inner, live)?;
+                    self.enter_loop((statement.binding, iteration), &inner);
+                    self.declare_suite(ctx, tables, body, &inner)?;
+                    self.leave_loop();
                 }
                 op => {
+                    self.take_statement(ctx, (tables, false), statement, binders)?;
                     for body in op.lowered_bodies(ctx) {
-                        self.bind(ctx, (tables, resolved), body, binders, live)?;
+                        self.declare_suite(ctx, tables, body, binders)?;
                     }
                 }
             }
@@ -347,7 +377,7 @@ impl ComptimeThunks {
             };
             let request =
                 self.display_request(ctx, name, (value, ty), (sequence.key(), binders))?;
-            self.requests.push(request);
+            self.push_request(request);
             self.evaluated.push(evaluated);
             self.displays.push(DisplayBinding {
                 owner,
@@ -456,39 +486,28 @@ impl ComptimeThunks {
         }
     }
 
-    fn enter_scope(&mut self, binders: &EnclosingBinders) {
-        let entered = binders.declarations.generator();
-        let known = |scope: &EnclosingBinders| {
-            let scope = scope.declarations.generator();
-            scope
-                .decls
-                .iter()
-                .map(DeclExtra::id)
-                .eq(entered.decls.iter().map(DeclExtra::id))
-        };
-        if !self.scopes.iter().any(known) {
-            self.scopes.push(binders.clone());
-        }
+    fn push_request(&mut self, request: ThunkRequest) {
+        self.requested.insert(request.name.clone());
+        self.requests.push(request);
     }
 
-    /// Request the function of each expression of `body` the check lifted
+    /// Request the function of each expression among `found` the check lifted
     /// by name, the operand of a parameter constant
     /// ([`CheckedOp::ParamConstant`]'s `lifted`): a type or a parameter
     /// argument, or a local `comptime` value, that computes an `Int` or a
     /// `Bool` some way the parameter domain does not express. The function's
     /// parameters are the binders the application names, in its argument
     /// order, out of the narrowest scope that declares them all; it reads
-    /// every local `comptime` binding of the body. An application inside a
+    /// every local `comptime` binding made so far. An application inside a
     /// nested `def` or closure is that declaration's, which reads the
     /// bindings of its own body.
     fn request_applications(
         &mut self,
         ctx: &Context,
         tables: &CheckedTables,
-        body: &[CheckedStmtId],
-        live: &HashSet<CheckedStmtId>,
+        found: Vec<(CheckedNodeId, ParamKey)>,
     ) {
-        for (node, application) in lifted_applications(tables, body, live) {
+        for (node, application) in found {
             let Some(node) = tables.expression(node) else {
                 continue;
             };
@@ -499,12 +518,7 @@ impl ComptimeThunks {
             // nothing.
             let lifted = lifted_owner(function)
                 .is_some_and(|owner| !matches!(owner, LiftedOwner::Default { .. }));
-            if !lifted
-                || self
-                    .requests
-                    .iter()
-                    .any(|request| request.name == *function)
-            {
+            if !lifted || self.requested.contains(function) {
                 continue;
             }
             // A display constant's function returns the display at its own
@@ -528,7 +542,7 @@ impl ComptimeThunks {
                 continue;
             };
             let request = self.request(function, node.id, ty, (declarations, scope));
-            self.requests.push(request);
+            self.push_request(request);
         }
     }
 
@@ -683,55 +697,32 @@ fn bindings_read(tables: &CheckedTables, node: CheckedNodeId) -> HashSet<OwnerId
     owners
 }
 
-/// The expressions of `body`, nested declarations apart, the check lifted,
-/// each with the application it denotes, in the order the walk reaches
-/// them. A statement not `live` lifts nothing: it reads bindings nothing
-/// lowers.
+/// The expressions `walk` reaches that the check lifted, nested declarations
+/// apart, each with the application it denotes, in order, with the
+/// application of `initial` at its node.
 ///
 /// A lifted function returns the value of its constant's operand: the
 /// expression under its implicit operations, but for its consumer's uses
-/// over the constant. A `comptime for`'s iterator starts with its
-/// iteration's initial application, reached at the construction spelled for
-/// the iterable.
+/// over the constant.
 fn lifted_applications(
-    tables: &CheckedTables,
-    body: &[CheckedStmtId],
-    live: &HashSet<CheckedStmtId>,
+    initial: Option<(CheckedNodeId, ParamKey)>,
+    walk: impl FnOnce(&mut dyn FnMut(Walked<'_>) -> WalkResult),
 ) -> Vec<(CheckedNodeId, ParamKey)> {
     let mut found = Vec::new();
-    let mut iterations = HashMap::new();
-    tables.walk(body, &mut |reached| match reached {
-        Walked::Statement(statement) => match &statement.op {
-            CheckedStmtOp::Def(_) | CheckedStmtOp::Struct(_) | CheckedStmtOp::Trait(_) => {
-                WalkResult::SkipBodies
-            }
-            _ if !live.contains(&statement.id) => WalkResult::Skip,
-            CheckedStmtOp::ComptimeFor {
-                iter,
-                iteration: Some(iteration),
-                ..
-            } => {
-                iterations.insert(tables.core(*iter), iteration.initial.key());
-                WalkResult::Advance
-            }
-            _ => WalkResult::Advance,
-        },
-        Walked::Expression(node) => {
-            if let CheckedOp::ParamConstant {
-                value,
-                lifted: Some(operand),
-                ..
-            } = &node.op
-            {
-                found.push((*operand, value.key()));
-            }
-            found.extend(
-                iterations
-                    .remove(&node.id)
-                    .map(|initial| (node.id, initial)),
-            );
-            WalkResult::Advance
+    walk(&mut |reached| {
+        let Walked::Expression(node) = reached else {
+            return WalkResult::SkipBodies;
+        };
+        if let CheckedOp::ParamConstant {
+            value,
+            lifted: Some(operand),
+            ..
+        } = &node.op
+        {
+            found.push((*operand, value.key()));
         }
+        found.extend(initial.filter(|(at, _)| *at == node.id));
+        WalkResult::Advance
     });
     found
 }

@@ -124,14 +124,17 @@ impl Emitter<'_> {
         }
     }
 
-    /// The ops of the live statements of `body` into the block being built.
+    /// The ops of the live statements of `body` into the block being built: up
+    /// to the first that ends its block ([`CheckedTables::ends_block`]).
     pub fn suite(&mut self, ctx: &mut Context, body: &[CheckedStmtId]) -> Result<(), EmitError> {
-        let tables = self.tables;
-        for id in tables.live_statements(ctx, body) {
+        for id in body {
             if self.block_ended(ctx) {
                 break;
             }
             self.statement(ctx, *id)?;
+            if self.tables.ends_block(ctx, *id) {
+                break;
+            }
         }
         Ok(())
     }
@@ -526,6 +529,7 @@ impl Emitter<'_> {
         ctx: &mut Context,
         cond: CheckedNodeId,
     ) -> Result<pliron::value::Value, EmitError> {
+        self.take_expression(ctx, cond)?;
         let tested = self.condition(ctx, &ExprTree::of(self.tables, cond))?;
         self.flush_anchors(ctx)?;
         Ok(tested)

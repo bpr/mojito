@@ -83,13 +83,18 @@ impl<'a> Emitter<'a> {
         Ok(())
     }
 
-    /// The ops of checked statement `id`, one of a suite.
+    /// The ops of checked statement `id`, one of a suite, after what it
+    /// declares ([`Self::take_statement`]).
     pub fn statement(&mut self, ctx: &mut Context, id: CheckedStmtId) -> Result<(), EmitError> {
         let Some(node) = self.tables.statement(id) else {
             return self.refuse("stmt.unchecked");
         };
         let enclosing = self.statement.replace(node.location());
-        let built = self.statement_op(ctx, node);
+        let mark = self.closure_mark();
+        let built = self
+            .take_statement(ctx, node)
+            .and_then(|()| self.statement_op(ctx, node));
+        self.emit_unreached_closures(ctx, mark);
         self.statement = enclosing;
         built
     }

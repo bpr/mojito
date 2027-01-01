@@ -192,15 +192,23 @@ through the closures it reaches, each an operand of the op (`CallTail`,
 `CapturedAccesses`), which `check-lifetimes` reads as uses of them. A function
 passed where a `def(...)` bound is wanted is the empty `kgen.struct_create` of
 its inflated type (`Emitter::inflated_value`), a temporary the call's operand
-rules then place. A closure the walk never evaluates, a lambda in a compile-time
-argument, is emitted once the walk ends, and a body's closures are returned in
-declaration order wherever the walk reached each, so a unit's functions are
-listed in one order. A unit's emission is every function it lowers to
+rules then place. A body learns of its closures and of its lifted functions
+where the walk reaches the statement or the expression that holds them
+(`Emitter::{take_statement, take_expression}`): a statement takes its own, and a
+construct that builds its parts at several points, an `elif` or a `case`
+condition or a loop's iterable, takes each part where it builds it. Nothing is
+read ahead of the statement being built, as in upstream's parser. A closure the
+walk never evaluates, a lambda in a compile-time argument, is emitted once its
+statement is built (`Emitter::emit_unreached_closures`), and those of a suite
+nothing builds, an untaken `comptime if` arm or a covered case, where the suite
+stands (`Emitter::take_dead_suite`), since `check-lifetimes` reads them. A
+body's closures are returned in declaration order wherever the walk reached
+each, and its lifted functions in the order the walk took them. A unit's emission is every function it lowers to
 (`emit_unit`): its body, or the fieldwise constructor and lifecycle members the
 compiler synthesizes for a struct, built field by field, with the functions
 lifted for its parameters' evaluated defaults and for its compile-time
 expressions, which the declaration pass and the emitter find by one rule
-(`mojito_emit::comptime_thunks::ComptimeThunks::of`). A local `comptime` binding
+(`mojito_emit::comptime_thunks::ComptimeThunks`). A local `comptime` binding
 of a parameter expression has no slot and no op: each read is the expression, as
 upstream's alias is its value attribute, and a display is built where it crosses
 to run time. It refuses every other construct by a stable label, which fails the
@@ -1334,8 +1342,8 @@ name_nested_callee}`). A bracket binding its own parameters read as a value
   parameter, as an owned argument binds it, so the capture moves once, into the
   field. The path that passes a storage-less body its captures as leading
   reference parameters (`Emitter::nested_call`) served only the removed
-  `@parameter` closure and awaits deletion (R1889); one without storage a
-  sibling captures keeps its closure in a slot (`NestedInfo::slotted`).
+  `@parameter` closure and awaits deletion (R1889). A closure without storage
+  has no slot: nothing captures it, and each use names its function.
 - `machine/mod.rs` drives execution over byte-addressed memory at the
   native layout; `machine/load.rs` decodes each function once into ops,
   `machine/memory.rs` owns allocations and their init masks, and the
@@ -1758,13 +1766,14 @@ application of a function by its own name leaves its origins out
 (`DeclaredParams::applied_view`, R3821); two occurrences
 of one expression over the same bindings share it, as the pin identifies them
 by structure, and arithmetic over applications stays arithmetic. What a body
-lifts is found once, before any op of it is built
-(`mojito_emit::comptime_thunks::ComptimeThunks::of`, which walks the body's
-checked nodes with `CheckedTables::walk` and skips a nested declaration's body
-and every statement no path reaches: an untaken `comptime if` arm, the
-statements after a `return`), over the narrowest scope that declares its
-binders. The declaration pass declares those functions by the same walk before
-any body is emitted (`ComptimeThunks::declared`). The emitter builds those
+lifts is found a statement at a time
+(`mojito_emit::comptime_thunks::ComptimeThunks::{take_statement,
+take_expression}`, which walk the checked nodes with `CheckedTables::walk` and
+skip a nested declaration's body), over the narrowest scope that declares its
+binders. The walk takes no statement that no path reaches: an untaken `comptime
+if` arm, the statements after a `return`. The declaration pass declares those
+functions by the same rule before any body is emitted
+(`ComptimeThunks::declared`). The emitter builds those
 functions, and reads the expression as that application wherever it denotes one
 (`ComptimeThunks::application`). Every other position reads the constant as its
 value too, lowered as any parameter constant is, as the pin reads its
@@ -2881,7 +2890,7 @@ local `comptime` binding, a `comptime if` condition, a `comptime for` bound or
 sequence, a `comptime(e)` or `materialize[...]()` operand, a module constant's
 initializer — is bound by the check as a parameter expression (an `Apply` of
 the callee, or of a function the check names for a general expression, which
-the emitter lifts, `mojito_emit::comptime_thunks::ComptimeThunks::of`), and
+the emitter lifts, `mojito_emit::comptime_thunks::ComptimeThunks`), and
 served by the elaborator, which runs the instance's reference closure as
 `kgen.func` ops on the VM (`Specializer::demand_application`,
 `Backend::load_fragment`, `VmBackend::evaluate`). A closed value is the check's
@@ -2893,7 +2902,7 @@ through a struct's type member (`S.Of[Int]()`, `ParameterList.of[4, 5]()`) the
 construction of the type the member names
 (`Checker::infer_type_member_construction`, a spelled construction). An invoked
 lambda in a lifted initializer is the lifted thunk's nested declaration
-(`analyze_root_children` over the returned expression).
+(`ClosureScope::of_expression`).
 
 The program the elaborator runs is the one the backends run: a body learns it
 is interpreted only through upstream's `__is_run_in_comptime_interpreter`,
@@ -6937,9 +6946,13 @@ Capture discovery builds a lexical tree and lifts descendants recursively at
 arbitrary depth. Each lifted symbol encodes its complete lexical path; the
 nearest declaration wins under shadowing, and each intermediate environment
 forwards only captures permitted by its own explicit/default policy. Capturing a
-sibling captures the already materialized sibling slot, its storage struct or
-closure, not a rebuilt or flattened copy of its transitive environment, so
-declaration-time snapshots and moved state remain stable. `lit.ownership_use` retains exact existing callable/reference
+sibling captures the already materialized sibling slot, its storage struct, not a
+rebuilt or flattened copy of its transitive environment, so declaration-time
+snapshots and moved state remain stable. A sibling `def` with no capture list, or
+an empty one, is a function, as upstream's `promoteClosure` makes it: a body
+names it without capturing it, and a capture list that names it is rejected
+(`Checker::names_stateless_closure`). One with a default convention (`{imm}`) is
+a closure with a storage even where it captures nothing. `lit.ownership_use` retains exact existing callable/reference
 slots and never fabricates a slot for a transitive capture; it extends a live
 range for the lifetime check and is erased by `lower-lit` after drop
 elaboration. Lifted

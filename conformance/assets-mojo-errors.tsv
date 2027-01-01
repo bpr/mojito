@@ -33,7 +33,7 @@
 #
 # Lifting a mask moves a row to another family rather than closing it: the pin
 # reports one complaint at a time.
-# swept-count	1680
+# swept-count	1683
 assets/type_error/address_space_unknown_leading_dot.mojo	compile-reject	agree	error: function instantiation failed
 assets/type_error/address_space_unknown_name.mojo	compile-reject	agree	error: function instantiation failed
 assets/type_error/array_literal_constructor_length_mismatch.mojo	compile-reject	agree	error: no matching function in initialization
@@ -62,6 +62,7 @@ assets/type_error/call_view_conversion_origins_conflict.mojo	compile-reject	agre
 assets/type_error/callable_contract_renamed_binder.mojo	compile-reject	agree	error: cannot implicitly convert 'OptionalReg[def[d: DType, w: SIMDLength, //](SIMD[d, w]) thin -> SIMD[d, w]]' value to 'OptionalReg[def[e: DType, v: SIMDLength, //](SIMD[e, v]) thin -> SIMD[e, v]]'
 assets/type_error/callable_contract_where_clause_location.mojo	compile-reject	agree	error: cannot implicitly convert 'Tag[def[w: Int](Int) thin -> None where (w > Int(0))]' value to 'Tag[def[w: Int](Int) thin -> None where (w > Int(0))]': no implicit constructor found
 assets/type_error/capture_move_of_read_value.mojo	compile-reject	agree	error: Cannot captures by move because the value is read only
+assets/type_error/capture_of_capture_free_def.mojo	compile-reject	agree	error: 'inner' does not name a capturable value
 assets/type_error/codepoint_literal_two_characters.mojo	compile-reject	agree	error: function instantiation failed
 assets/type_error/comprehension_target_aliases_mut_source.mojo	compile-reject	agree	error: aliasing values passed mutably to 'd' argument and passed immutably to 'key' argument in 'grow' call
 assets/type_error/comptime_guard_else_falls_through.mojo	compile-reject	agree	error: guard 'else' block must not fall through
@@ -258,6 +259,8 @@ assets/ownership_error/carrier_method_stales_interior.mojo	compile-reject	agree	
 assets/ownership_error/carrier_truth_test_stales_interior.mojo	compile-reject	agree	error: use of invalidated interior reference 'xs["element"]'
 assets/ownership_error/chained_comparison_middle_not_deinitable.mojo	compile-reject	agree	error: '(expression temporary)' abandoned without being explicitly destroyed: unhandled explicitly destroyed type 'Comparable'
 assets/ownership_error/closure_called_after_captured_move.mojo	compile-reject	agree	error: use of uninitialized value 's'
+assets/ownership_error/closure_in_covered_comptime_case.mojo	compile-reject	agree	error: use of uninitialized value 't'
+assets/ownership_error/closure_in_untaken_comptime_if_arm.mojo	compile-reject	agree	error: use of uninitialized value 't'
 assets/ownership_error/codepoint_iteration_source_append.mojo	compile-reject	agree	error: use of invalidated interior reference 's["bytes"]'
 assets/ownership_error/comprehension_interior_invalidation.mojo	compile-reject	agree	error: use of invalidated interior reference 'values["element"]'
 assets/ownership_error/comprehension_shadowing_binder_use_after_move.mojo	compile-reject	agree	error: use of uninitialized value 's'

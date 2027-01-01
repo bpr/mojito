@@ -989,6 +989,7 @@ assets/ok/nested_callable_symbol_scopes.mojo	-	ineligible	no-scalar-entry-shape
 assets/ok/nested_comprehensions.mojo	-	ineligible	no-scalar-entry-shape
 assets/ok/nested_copy_lifecycle.mojo	-	ineligible	no-scalar-entry-shape
 assets/ok/nested_def_bracket_origin.mojo	-	ineligible	no-scalar-entry-shape
+assets/ok/nested_def_calls_capture_free_sibling.mojo	-	ineligible	no-scalar-entry-shape
 assets/ok/nested_def_capture_storage.mojo	-	ineligible	no-scalar-entry-shape
 assets/ok/nested_def_comptime_call.mojo	-	ineligible	no-scalar-entry-shape
 assets/ok/nested_def_comptime_reads_enclosing_parameter.mojo	-	ineligible	no-scalar-entry-shape

@@ -145,6 +145,10 @@ impl Emitter<'_> {
     ) -> Result<(), EmitError> {
         let (case, commands) = entry.of(cases);
         if case.unreachable {
+            for node in case.expressions() {
+                self.take_expression(ctx, node)?;
+            }
+            self.take_dead_suite(ctx, &case.body)?;
             // A value the earlier cases miss still reaches the region of a
             // covered one in a match, and goes on to the next case.
             if in_case {

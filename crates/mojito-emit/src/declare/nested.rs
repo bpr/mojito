@@ -21,7 +21,7 @@ use mojito_ast::ast::{ArgConvention, DeclaredParam, ParamKind};
 use mojito_ast::call::{effective_keyword_only_index, regular_marker_index};
 use mojito_ast::lang_items::LangItem;
 use mojito_checked::ast_type::AstType;
-use mojito_checked::checked::{CheckedDef, CheckedSignature, CheckedStmtId};
+use mojito_checked::checked::{CheckedDef, CheckedStmtId};
 use mojito_checked::closure_uses::LoopIndex;
 use mojito_checked::unit::CheckedBody;
 use mojito_common::owner::OwnerId;
@@ -50,50 +50,11 @@ use super::{
 };
 use crate::binders::EnclosingBinders;
 use crate::closure_analysis::{
-    ClosureStorage, NestedCapture, NestedInfo, NestedNode, analyze_root_children,
-    capture_parameters, def_of, scope_registry, thunk_callables,
+    ClosureStorage, NestedCapture, NestedInfo, NestedNode, analyze_node, capture_parameters,
+    def_of, inherited_registry, register, thunk_callables,
 };
 use crate::comptime_thunks::ComptimeThunks;
 use crate::storage_binders::StorageReplacement;
-
-/// The binders in scope of the nested declaration `node`, declared where
-/// `enclosing` are: those, the indices of the `comptime for` loops around
-/// it, and its own.
-pub fn nested_binders(
-    ctx: &Context,
-    enclosing: &EnclosingBinders,
-    node: &NestedNode,
-    signature: &CheckedSignature,
-) -> EnclosingBinders {
-    enclosing
-        .with_loops(ctx, &node.loop_indices)
-        .with(ctx, &signature.param_list(ctx))
-}
-
-/// The default of each regular parameter of the nested declaration `node`,
-/// lifted as `symbol` over `binders` ([`nested_binders`]), `None` for one
-/// without.
-pub fn nested_defaults(
-    ctx: &Context,
-    checked: CheckedBody<'_>,
-    (symbol, node): (&str, &NestedNode),
-    binders: &EnclosingBinders,
-) -> Vec<Option<ParameterDefault>> {
-    let def = def_of(checked, node.node);
-    regular_parameters(def)
-        .map(|(index, parameter)| {
-            let site = DefaultSite {
-                checked,
-                owner: symbol,
-                parameter: &parameter.name,
-                default: node.default(index),
-                binders,
-                ty: def.signature.param(index).copied(),
-            };
-            ParameterDefault::of(ctx, site)
-        })
-        .collect()
-}
 
 /// Declare what the body of the function `name` nests, its statements
 /// `statements`, over the `binders` in scope there: the function each of
@@ -105,8 +66,8 @@ pub(super) fn declare_body(
     declarations: &mut Declarations,
     invariant_errors: &mut Vec<String>,
 ) {
-    let children = analyze_root_children(ctx, checked, statements, None);
-    let registry = scope_registry(ctx, &children, &HashMap::new(), &mut Vec::new());
+    let children = scope_closures(ctx, checked, statements);
+    let registry = scope_registry(ctx, &children, &HashMap::new());
     let scope = Scope {
         name,
         binders,
@@ -157,8 +118,15 @@ pub(super) fn declare_thunk(
     invariant_errors: &mut Vec<String>,
 ) {
     declarations.functions.push(thunk.declaration(ctx));
-    let children = analyze_root_children(ctx, checked, &[], Some(thunk.node));
-    let registry = scope_registry(ctx, &children, callables, &mut Vec::new());
+    let children: Vec<Nested> = (checked.tables())
+        .lifted_lambda_defs(ctx, thunk.node)
+        .into_iter()
+        .map(|def| Nested {
+            node: analyze_node(ctx, checked, def),
+            loops: Vec::new(),
+        })
+        .collect();
+    let registry = scope_registry(ctx, &children, callables);
     let scope = Scope {
         name: &thunk.name,
         binders: &thunk.binders,
@@ -176,6 +144,66 @@ struct Scope<'a> {
     name: &'a str,
     binders: &'a EnclosingBinders,
     registry: &'a HashMap<OwnerId, NestedInfo>,
+}
+
+/// A closure one scope declares, and the indices of the `comptime for` loops of
+/// that scope around it, outermost first.
+struct Nested {
+    node: NestedNode,
+    loops: Vec<LoopIndex>,
+}
+
+/// The closures the scope of `statements` declares.
+fn scope_closures(
+    ctx: &Context,
+    checked: CheckedBody<'_>,
+    statements: &[CheckedStmtId],
+) -> Vec<Nested> {
+    (checked.tables().nested_defs(ctx, statements).into_iter())
+        .map(|site| Nested {
+            node: analyze_node(ctx, checked, site.node),
+            loops: site.loop_indices(ctx, checked.tables()),
+        })
+        .collect()
+}
+
+/// The closures in scope in a body declaring `children`, in the scope
+/// registering `inherited`. The body's emission reports one it cannot register.
+fn scope_registry(
+    ctx: &Context,
+    children: &[Nested],
+    inherited: &HashMap<OwnerId, NestedInfo>,
+) -> HashMap<OwnerId, NestedInfo> {
+    let mut registry = inherited_registry(inherited);
+    for child in children {
+        drop(register(ctx, &mut registry, &child.node));
+    }
+    registry
+}
+
+/// The default of each regular parameter of the nested declaration `node`,
+/// lifted as `symbol` over `binders`, those in scope in it, `None` for one
+/// without.
+fn nested_defaults(
+    ctx: &Context,
+    checked: CheckedBody<'_>,
+    (symbol, node): (&str, &NestedNode),
+    binders: &EnclosingBinders,
+) -> Vec<Option<ParameterDefault>> {
+    let def = def_of(checked, node.node);
+    regular_parameters(def)
+        .map(|(index, parameter)| {
+            let site = DefaultSite {
+                checked,
+                owner: symbol,
+                parameter: &parameter.name,
+                default: node.default(index),
+                binders,
+                ty: def.signature.param(index).copied(),
+            };
+            ParameterDefault::of(ctx, site)
+        })
+        .collect()
 }
 
 /// Each parameter of `def` a call binds by position or name, with its
@@ -221,23 +249,25 @@ fn declare_thunks(
     }
 }
 
-/// Declare the closure `node`, nested in the body of `scope`: its storage
+/// Declare the closure `nested` in the body of `scope`: its storage
 /// and the storage's members when it has one ([`declare_storage`]), the
 /// function each evaluated default lifts, its lifted body, which is the
 /// storage's method, the storage's `__call__` ([`declare_call_witness`]),
 /// and what the body nests.
 fn declare_nested(
     ctx: &Context,
-    (checked, node): (CheckedBody<'_>, &NestedNode),
+    (checked, nested): (CheckedBody<'_>, &Nested),
     scope: Scope<'_>,
     declarations: &mut Declarations,
     invariant_errors: &mut Vec<String>,
 ) {
+    let node = &nested.node;
     let def = def_of(checked, node.node);
     let info = scope.registry.get(&node.binding);
     let storage = info.and_then(|info| info.storage.as_ref());
     let symbol = info.map_or(&node.mangled, |info| &info.mangled);
-    let binders = nested_binders(ctx, scope.binders, node, &def.signature);
+    let binders =
+        (scope.binders.with_loops(ctx, &nested.loops)).with(ctx, &def.signature.param_list(ctx));
     let from = Declared::at(declarations);
     if let Some(storage) = storage {
         declare_storage(ctx, storage, &node.captures, declarations);
@@ -257,7 +287,7 @@ fn declare_nested(
     let declaration = nested_declaration(
         ctx,
         (symbol, def),
-        (node, defaults),
+        (nested, defaults),
         scope,
         invariant_errors,
     );
@@ -265,7 +295,8 @@ fn declare_nested(
     if let Some(storage) = storage {
         declare_call_witness(ctx, storage, declarations);
     }
-    let registry = scope_registry(ctx, &node.children, scope.registry, &mut Vec::new());
+    let children = scope_closures(ctx, checked, &def.body);
+    let registry = scope_registry(ctx, &children, scope.registry);
     let inner = Scope {
         name: symbol,
         binders: &binders,
@@ -278,7 +309,7 @@ fn declare_nested(
         declarations,
         invariant_errors,
     );
-    for child in &node.children {
+    for child in &children {
         declare_nested(ctx, (checked, child), inner, declarations, invariant_errors);
     }
     if let Some(storage) = storage.filter(|storage| storage.moves_binders()) {
@@ -288,8 +319,8 @@ fn declare_nested(
     }
 }
 
-/// The declaration of the lifted body `symbol` of the closure `node`,
-/// whose `def` is `def`, nested in the body of `scope`.
+/// The declaration of the lifted body `symbol` of the closure `nested`,
+/// whose `def` is `def`, in the body of `scope`.
 ///
 /// A storage's method lists only its own parameters, its receiver apart,
 /// over its storage's binders. Any other body is nested in its enclosing
@@ -299,10 +330,11 @@ fn declare_nested(
 fn nested_declaration(
     ctx: &Context,
     (symbol, def): (&str, &CheckedDef),
-    (node, defaults): (&NestedNode, Vec<Option<ParameterDefault>>),
+    (nested, defaults): (&Nested, Vec<Option<ParameterDefault>>),
     scope: Scope<'_>,
     invariant_errors: &mut Vec<String>,
 ) -> DeclaredFunction {
+    let Nested { node, loops } = nested;
     let CheckedDef {
         name,
         signature,
@@ -403,7 +435,7 @@ fn nested_declaration(
             region_binders: if method {
                 ParamList::new(ctx)
             } else {
-                LoopIndex::list(ctx, &node.loop_indices)
+                LoopIndex::list(ctx, loops)
             }
             .finish(ctx),
             parameters: capture_arguments.chain(argument_types).collect(),

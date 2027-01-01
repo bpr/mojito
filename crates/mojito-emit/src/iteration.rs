@@ -59,6 +59,7 @@ impl Emitter<'_> {
         plan: &CheckedIterationBinding,
     ) -> Result<VarId, EmitError> {
         let location = self.location_of(iter);
+        self.take_expression(ctx, iter)?;
         let source = ExprTree::of(self.tables, iter);
         self.located(ctx, Some(location), |this, ctx| {
             let Some(origin) = protocol.borrowed_origin else {

@@ -662,6 +662,8 @@ pub struct Checker<'c> {
     /// binders in scope where it is declared, by the binding it declares
     /// ([`Self::record_nested_symbol`]).
     nested_symbols: HashMap<OwnerId, FunctionSymbol>,
+    /// The nested `def`s with no capture list or an empty one.
+    stateless_closures: HashSet<OwnerId>,
     /// The functions read as values so far whose defaults their types name
     /// ([`Self::shared_defaults`]).
     declared_defaults: RefCell<FactLog<comptime_validation::DeclaredDefaults>>,
@@ -1026,6 +1028,7 @@ impl<'c> Checker<'c> {
             nested_scopes: Vec::new(),
             nested_applications: HashMap::new(),
             nested_symbols: HashMap::new(),
+            stateless_closures: HashSet::new(),
             declared_defaults: RefCell::new(FactLog::default()),
             reference_binders: HashSet::new(),
             owned_value_binders: HashSet::new(),

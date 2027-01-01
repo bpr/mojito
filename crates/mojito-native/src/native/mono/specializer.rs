@@ -1898,7 +1898,7 @@ impl<'a> Specializer<'a> {
         if arguments.is_empty() {
             return self.name_nested_body(ctx, owner, target);
         }
-        if self.nested_in(ctx, owner, target)? {
+        if self.declared_around(ctx, owner, target)? {
             *target = SymbolRef::new(self.nested_value_instance(ctx, owner, target, arguments)?);
             arguments.clear();
         }
@@ -1906,15 +1906,16 @@ impl<'a> Specializer<'a> {
     }
 
     /// Name the instance `target` names under `owner`'s instance when it is
-    /// a body nested in `owner`: a generic one's generator applied to the
-    /// enclosing binders, a concrete one's instance.
+    /// a nested body in scope in `owner` ([`Self::declared_around`]): a generic
+    /// one's generator applied to the enclosing binders, a concrete one's
+    /// instance.
     pub(super) fn name_nested_body(
         &mut self,
         ctx: &Context,
         owner: &str,
         target: &mut SymbolRef,
     ) -> Result<(), MonoError> {
-        if !self.nested_in(ctx, owner, target)? {
+        if !self.declared_around(ctx, owner, target)? {
             return Ok(());
         }
         let (bindings, arguments) = self.nested_bindings(ctx, target, &self.enclosing, false)?;
@@ -1926,11 +1927,22 @@ impl<'a> Specializer<'a> {
         Ok(())
     }
 
-    /// Whether `target` is a body nested in `owner`. A clone without unused
-    /// arguments declares its generator's nested bodies.
-    fn nested_in(&self, ctx: &Context, owner: &str, target: &str) -> Result<bool, MonoError> {
-        let generator = mojito_symbol::symbol::removed_argument_generator(owner);
-        Ok(self.enclosing_declaration(ctx, target)? == Some(generator))
+    /// Whether `target` is a nested body in scope in `owner`: one declared in
+    /// it, in a declaration around it, or beside the closure storage it is a
+    /// method of, or nested in one. A clone without unused arguments declares
+    /// its generator's nested bodies.
+    fn declared_around(&self, ctx: &Context, owner: &str, target: &str) -> Result<bool, MonoError> {
+        let Some(declaring) = self.enclosing_declaration(ctx, target)? else {
+            return Ok(false);
+        };
+        let mut scope = mojito_symbol::symbol::removed_argument_generator(owner);
+        while scope != declaring {
+            let Some(outer) = self.enclosing_declaration(ctx, scope)? else {
+                return Ok(closure_storage_of(scope).is_some());
+            };
+            scope = outer;
+        }
+        Ok(true)
     }
 
     /// The declaration the body `target` is nested in, a clone without unused
@@ -2157,6 +2169,18 @@ impl<'a> Specializer<'a> {
             reduced,
             ..bindings.clone()
         };
+        // A closure's storage method calls a body declared beside the storage,
+        // which no member of the storage encloses.
+        if let Some((owner, _)) = &bindings.self_instance
+            && mojito_symbol::symbol::is_closure_storage_name(owner)
+        {
+            let root = (self.struct_catalog.module())
+                .outermost(ctx, target)
+                .map_err(|error| unread(ctx, &error))?;
+            if closure_storage_of(root) != Some(owner) {
+                bindings.self_instance = None;
+            }
+        }
         if bindings.self_instance.is_none() {
             bindings.self_instance = self.nested_owner_instance(ctx, target, &bindings)?;
         }
@@ -3014,6 +3038,13 @@ fn bind_enclosing_type(
     } else {
         bindings.types.insert(binder, ty);
     }
+}
+
+/// The closure storage the body `symbol` is a method of, if it is one.
+fn closure_storage_of(symbol: &str) -> Option<&str> {
+    mojito_symbol::symbol::split_method_symbol(symbol)
+        .map(|(owner, _)| owner)
+        .filter(|owner| mojito_symbol::symbol::is_closure_storage_name(owner))
 }
 
 /// The name of the struct `ty` applies other than `SIMD`.

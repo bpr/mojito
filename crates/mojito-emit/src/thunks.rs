@@ -37,7 +37,7 @@ use crate::binders::EnclosingBinders;
 use crate::calls::child;
 use crate::closure_analysis::{CaptureSlots, NestedInfo, thunk_callables};
 use crate::closures::ClosureScope;
-use crate::comptime_thunks::{ComptimeThunks, DisplayBinding};
+use crate::comptime_thunks::{DisplayBinding, ThunkRequest};
 use crate::declare::{DefaultSite, ParameterDefault};
 use crate::emitter::{BodySource, EmitError, EmitInput, Emitted, Emitter, Frame, failed};
 use crate::expr_tree::ExprTree;
@@ -70,17 +70,16 @@ pub fn emit_defaults<'s>(
         .collect()
 }
 
-/// The function of each expression a body's `thunks` request, which calls
+/// The function each of `requests` asks for, lifted from one body, which calls
 /// the capture-free nested `def`s of the body's `registry` directly.
 pub fn emit_thunks(
     ctx: &mut Context,
     input: &EmitInput<'_>,
-    thunks: &ComptimeThunks,
+    requests: &[ThunkRequest],
     registry: &HashMap<OwnerId, NestedInfo>,
 ) -> Vec<Emitted> {
     let callables = thunk_callables(registry);
-    thunks
-        .requests()
+    requests
         .iter()
         .flat_map(|request| {
             let expression = LiftedExpression {
@@ -174,12 +173,13 @@ impl Emitter<'_> {
             .tables
             .expression(operand.node)
             .filter(|node| matches!(node.op, CheckedOp::Identifier(..)))
-            .and_then(|node| self.thunks.display(node.binding?));
+            .and_then(|node| self.thunks.display(node.binding?))
+            .cloned();
         if let Some(display) = named {
             for read in self.thunks.displays_read(self.tables, display.value) {
                 self.build_display(ctx, &read)?;
             }
-            let value = self.display_value(display)?;
+            let value = self.display_value(&display)?;
             return self.value(ctx, &value);
         }
         match self.display_read(ctx, operand)? {
@@ -290,9 +290,8 @@ impl LiftedExpression<'_> {
         input: &EmitInput<'_>,
         callables: &HashMap<OwnerId, NestedInfo>,
     ) -> Vec<Emitted> {
-        let expression = (self.prologue, self.node);
         let binders = self.binders.clone();
-        match ClosureScope::of_expression(ctx, input.checked, expression, binders, callables) {
+        match ClosureScope::of_expression(ctx, input.checked, self.node, binders, callables) {
             Ok(scope) => Frame {
                 name: self.name.to_string(),
                 names: Vec::new(),

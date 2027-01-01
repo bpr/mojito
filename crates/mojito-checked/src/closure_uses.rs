@@ -59,6 +59,16 @@ pub struct NestedDefSite {
     pub loops: Vec<CheckedStmtId>,
 }
 
+impl NestedDefSite {
+    /// The index of each `comptime for` loop around the declaration, outermost
+    /// first: the binders of the regions it is declared in.
+    pub fn loop_indices(&self, ctx: &Context, tables: &CheckedTables) -> Vec<LoopIndex> {
+        (self.loops.iter())
+            .filter_map(|id| tables.comptime_loop_index(ctx, *id))
+            .collect()
+    }
+}
+
 /// A `comptime for` index in scope: the binder the check recorded on the
 /// loop's iterable, of its iterator's type, and the loop variable's checked
 /// binding.
@@ -101,6 +111,19 @@ impl CheckedTables {
         let mut sites = Vec::new();
         self.find_nested_defs(ctx, ids, &mut Vec::new(), &mut sites, &mut Vec::new());
         sites
+    }
+
+    /// The hidden `def` of each lambda among the expressions statement
+    /// `statement` evaluates itself, which its scope declares
+    /// ([`Self::expression_lambda_defs`]).
+    pub fn statement_lambda_defs(
+        &self,
+        ctx: &Context,
+        statement: &CheckedStmt,
+    ) -> Vec<CheckedStmtId> {
+        (statement_lambda_operands(&statement.op).into_iter())
+            .flat_map(|expression| self.expression_lambda_defs(ctx, expression))
+            .collect()
     }
 
     /// The hidden `def` of each lambda in `expression` its scope declares:
@@ -173,7 +196,7 @@ impl CheckedTables {
     /// The index the `comptime for` statement `id` binds, as its body sees
     /// it; `None` for any other statement, or one the check recorded no
     /// iteration on.
-    pub fn comptime_loop_index(&self, ctx: &Context, id: CheckedStmtId) -> Option<LoopIndex> {
+    fn comptime_loop_index(&self, ctx: &Context, id: CheckedStmtId) -> Option<LoopIndex> {
         let node = self.statement(id)?;
         let CheckedStmtOp::ComptimeFor {
             iteration: Some(iteration),
@@ -221,15 +244,13 @@ impl CheckedTables {
             // (conditions, iterables, values, arguments) declare hidden nested
             // definitions in this scope, but for those in an expression the
             // check lifted, which its function declares.
+            out.extend(
+                (self.statement_lambda_defs(ctx, node).into_iter()).map(|node| NestedDefSite {
+                    node,
+                    loops: loops.clone(),
+                }),
+            );
             for expression in statement_lambda_operands(&node.op) {
-                out.extend(
-                    self.expression_lambda_defs(ctx, expression)
-                        .into_iter()
-                        .map(|node| NestedDefSite {
-                            node,
-                            loops: loops.clone(),
-                        }),
-                );
                 self.walk_expression(expression, &mut |walked| match walked {
                     Walked::Expression(expression) => {
                         match self.lifted_function(ctx, expression.id) {
@@ -911,12 +932,7 @@ impl Collector<'_> {
             .into_iter()
             .filter_map(|site| {
                 let def = tables.def(site.node)?;
-                let loops = site
-                    .loops
-                    .iter()
-                    .filter_map(|id| tables.comptime_loop_index(self.ctx, *id))
-                    .collect();
-                Some((def, loops, site.node))
+                Some((def, site.loop_indices(self.ctx, tables), site.node))
             })
             .collect();
         let mut spellings = HashMap::<&str, usize>::new();

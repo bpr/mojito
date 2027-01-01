@@ -9392,7 +9392,7 @@ fn lambda_with_explicit_capture_all_is_a_closure_even_without_captures() {
         "def main():\n    var f: def(x: Int) thin -> Int = lambda (x: Int) {imm} -> Int: x + 1\n    var r: Int = f(1)\n",
     );
     assert!(
-        matches!(&error, TypeError::TypeMismatch { found, .. } if found.contains("capturing")),
+        matches!(&error, TypeError::TypeMismatch { found, .. } if found == "def(x: Int) -> Int"),
         "unexpected error: {error:?}"
     );
 }

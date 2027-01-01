@@ -990,6 +990,7 @@ assets/ok/nested_callable_symbol_scopes.mojo	main	exe-differential	sanitized
 assets/ok/nested_comprehensions.mojo	main	exe-differential	sanitized
 assets/ok/nested_copy_lifecycle.mojo	main	exe-differential	sanitized
 assets/ok/nested_def_bracket_origin.mojo	main	exe-differential	sanitized
+assets/ok/nested_def_calls_capture_free_sibling.mojo	main	exe-differential	sanitized
 assets/ok/nested_def_capture_storage.mojo	main	exe-differential	sanitized
 assets/ok/nested_def_comptime_call.mojo	main	exe-differential	sanitized
 assets/ok/nested_def_comptime_reads_enclosing_parameter.mojo	main	exe-differential	sanitized

@@ -182,12 +182,7 @@ pub fn emit_module_initializer(
     statements: &[CheckedStmtId],
 ) -> Vec<Emitted> {
     let binders = EnclosingBinders::new(ctx);
-    let scope = match ClosureScope::of_unit(ctx, input.checked, statements, binders) {
-        Ok(scope) => scope,
-        Err(message) => {
-            return vec![failed(MODULE_INITIALIZER, message)];
-        }
-    };
+    let scope = ClosureScope::new(binders, &HashMap::new());
     let frame = Frame {
         name: MODULE_INITIALIZER.to_string(),
         names: Vec::new(),
@@ -305,8 +300,12 @@ pub struct Emitter<'a> {
     /// The body's `ref` bindings ([`Self::mark_ref_binding`]).
     pub ref_bindings: HashSet<VarId>,
     /// What the body's local `comptime` bindings denote, and the functions
-    /// it lifts.
-    pub thunks: &'a ComptimeThunks,
+    /// it lifts, as far as the walk has reached.
+    pub thunks: ComptimeThunks,
+    /// The functions lifted for the body's compile-time expressions, each
+    /// emitted where the walk reached its expression, which come before the
+    /// body's own.
+    pub lifted: Vec<Emitted>,
     /// The type a function lifted for one expression returns it at, which
     /// its value converts to as it returns; `None` for any other body.
     pub thunk_result: Option<TypeHandle>,
@@ -416,18 +415,41 @@ pub struct Emitter<'a> {
     block: Ptr<BasicBlock>,
 }
 
+impl<'a> Emitter<'a> {
+    /// What the functions lifted from this body are emitted from, as it is.
+    pub const fn input(&self) -> EmitInput<'a> {
+        EmitInput {
+            checked: self.checked,
+            declarations: self.declarations,
+            types: self.types,
+            locate: self.locate,
+        }
+    }
+}
+
 impl Emitter<'_> {
     /// A refusal of `construct` in this body.
     pub fn refuse<T>(&self, construct: &str) -> Result<T, EmitError> {
         Err(refused(self.name, construct))
     }
 
-    /// A builder's failure in this body.
-    pub fn failed(&self, error: &pliron::result::Error) -> EmitError {
+    /// The failure `message` in this body.
+    pub fn failure(&self, message: String) -> EmitError {
         EmitError::Failed {
             body: self.name.to_string(),
-            message: error.err.to_string(),
+            message,
         }
+    }
+
+    /// Whether the body is a function lifted for one expression, which lifts
+    /// none of its own and declares only that expression's lambdas.
+    pub const fn lifted_for_expression(&self) -> bool {
+        self.thunk_result.is_some()
+    }
+
+    /// A builder's failure in this body.
+    pub fn failed(&self, error: &pliron::result::Error) -> EmitError {
+        self.failure(error.err.to_string())
     }
 
     /// The reference slot `var` is.
@@ -910,33 +932,22 @@ impl Frame {
     /// generator, then those of the closures it declares.
     pub fn emit(self, ctx: &mut Context, input: &EmitInput<'_>) -> Vec<Emitted> {
         let name = self.name.clone();
-        let thunks = match &self.source {
-            BodySource::Expression(..) => Ok(ComptimeThunks::of_expression(&name)),
-            BodySource::Statements | BodySource::Synthesized(_) | BodySource::StorageCall(_) => {
-                let body = (input.checked.tables().as_ref(), &*self.statements);
-                ComptimeThunks::of(ctx, body, &name, &self.scope.binders)
-            }
-        };
-        let thunks = match thunks {
-            Ok(thunks) => thunks,
-            Err(message) => return vec![failed(&name, message)],
-        };
-        let mut functions = emit_thunks(ctx, input, &thunks, &self.scope.registry);
+        let mut functions = Vec::new();
         let mut closures = Vec::new();
-        let body = self.build(ctx, input, &thunks, &mut closures);
+        let body = self.build(ctx, input, (&mut functions, &mut closures));
         functions.push((name, body));
         functions.append(&mut closures);
         functions
     }
 
-    /// The body's generator ([`Self::emit`]), each closure its walk
-    /// reached pushed onto `closures`.
+    /// The body's generator ([`Self::emit`]), each function its walk lifted for
+    /// an expression pushed onto `lifted`, and each closure it reached onto
+    /// `closures`.
     fn build(
         self,
         ctx: &mut Context,
         input: &EmitInput<'_>,
-        thunks: &ComptimeThunks,
-        closures: &mut Vec<Emitted>,
+        (lifted, closures): (&mut Vec<Emitted>, &mut Vec<Emitted>),
     ) -> Result<Ptr<Operation>, EmitError> {
         let Self {
             name,
@@ -981,6 +992,12 @@ impl Frame {
             BodySource::Expression(_, ty) => Some(ty.0),
             BodySource::Statements | BodySource::Synthesized(_) | BodySource::StorageCall(_) => {
                 None
+            }
+        };
+        let thunks = match &source {
+            BodySource::Expression(..) => ComptimeThunks::of_expression(&name),
+            BodySource::Statements | BodySource::Synthesized(_) | BodySource::StorageCall(_) => {
+                ComptimeThunks::new(&name, &scope.binders)
             }
         };
         let declaring = input.types.module();
@@ -1058,6 +1075,7 @@ impl Frame {
                 returns_reference,
                 returns_value: !yields_nothing(ctx, result),
                 thunks,
+                lifted: Vec::new(),
                 thunk_result,
                 owner_slots: captures.owners.iter().copied().collect(),
                 loop_cleanups: Vec::new(),
@@ -1112,7 +1130,8 @@ impl Frame {
                 BodySource::Statements => emitter.body(ctx, &statements, None),
                 BodySource::Expression(value, _) => emitter.body(ctx, &statements, Some(*value)),
             });
-            emitter.emit_unreached_closures(ctx);
+            emitter.emit_unreached_closures(ctx, 0);
+            lifted.append(&mut emitter.lifted);
             emitter.closures.sort_by_key(|(place, _)| *place);
             closures.extend(emitter.closures.drain(..).flat_map(|(_, emitted)| emitted));
             walked?;
@@ -1360,7 +1379,7 @@ impl<P: DeclaredParam> Callable<'_, P> {
                 |list| EnclosingBinders::of(ctx, &list),
             );
             let binders = enclosing.with(ctx, &signature.param_list(ctx));
-            ClosureScope::of_unit(ctx, input.checked, statements, binders).map_err(failed)?
+            ClosureScope::new(binders, &HashMap::new())
         };
         Ok(Frame {
             name: symbol.to_string(),
@@ -1457,9 +1476,14 @@ fn unit_functions(
             frame.emit(ctx, input)
         }
         UnitFrame::Constant(root) => {
-            let body = (checked.tables().as_ref(), &[root][..]);
-            match ComptimeThunks::of(ctx, body, MODULE_INITIALIZER, &EnclosingBinders::new(ctx)) {
-                Ok(thunks) => emit_thunks(ctx, input, &thunks, &HashMap::new()),
+            let binders = EnclosingBinders::new(ctx);
+            let mut thunks = ComptimeThunks::new(MODULE_INITIALIZER, &binders);
+            let tables = (checked.tables().as_ref(), true);
+            let taken = (checked.tables().statement(root)).map_or(Ok(()), |statement| {
+                thunks.take_statement(ctx, tables, statement, &binders)
+            });
+            match taken {
+                Ok(()) => emit_thunks(ctx, input, &thunks.take_requests(), &HashMap::new()),
                 Err(message) => vec![failed(MODULE_INITIALIZER, message)],
             }
         }
