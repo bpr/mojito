@@ -24,7 +24,7 @@ use mojito_dialect::kgen::param_list::ParamList;
 use mojito_dialect::kgen::parameter_replacer::{
     ParameterReplacer, Replaced, Replacing, ScopedBinder,
 };
-use mojito_dialect::kgen::pog::{BodyConstraint, ConstraintKey, ConstraintOwner};
+use mojito_dialect::kgen::pog::{ArgDefaultKey, BodyConstraint, ConstraintKey, ConstraintOwner};
 use mojito_dialect::kgen::types::{GeneratorType, ParamType, ParamTypeBody, TypeType};
 use mojito_dialect::lit::origin::{binder_origin, named_parameter, naming};
 use mojito_dialect::lit::types::{OriginMutSlot, OriginType};
@@ -117,6 +117,12 @@ impl StorageReplacement {
     /// close.
     pub fn constraint(&self, ctx: &Context, clause: ConstraintKey) -> ConstraintKey {
         self.walk(ctx).constraint(clause).unwrap_or(clause)
+    }
+
+    /// The parameter default `default` of one, moved; itself when it does not
+    /// close.
+    pub fn argument_default(&self, ctx: &Context, default: ArgDefaultKey) -> ArgDefaultKey {
+        (self.walk(ctx).argument_default(default)).unwrap_or(default)
     }
 
     fn walk<'a>(&'a self, ctx: &'a Context) -> Replacing<'a, Self> {

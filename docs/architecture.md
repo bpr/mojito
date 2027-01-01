@@ -1259,7 +1259,8 @@ name_nested_callee}`). A bracket binding its own parameters read as a value
   body, nested declarations included, which the same lift collects over
   the checked tables, as upstream's `usesFromAbove` runs once the body is
   emitted (`ClosureLift` in `mojito-checked`'s `closure_uses.rs`, one statement at
-  a time, before the `CheckedProgram` holds the tables; recorded as
+  a time, before the `CheckedProgram` holds the tables, a nested `def`'s uses as the
+  `def` closes; recorded as
   `CheckedClosureStorage::uses`, a
   `CheckedClosureUses` of the binders, in scope order, and whether the body is
   the storage's method, which it is not when it names an enclosing callable
@@ -1271,8 +1272,9 @@ name_nested_callee}`). A bracket binding its own parameters read as a value
   (`CheckedClosureUses::parameters`, followed
   by the origin binder each reference field refers through,
   `CheckedClosureStorage::origin_parameters`). The declaration pass declares
-  the storage, its members, its method, and everything nested in it over the
-  struct's binders at once (`declare::nested::own_storage_binders`), and once
+  everything nested in the closure as its statements are taken, and the storage, its
+  members, and its method as the closure closes, when it moves all of them to the
+  struct's binders (`declare::nested::own_storage_binders`), and once
   the closure is emitted, `Emitter::own_storage_binders`, by the policy both
   share (`mojito_emit::storage_binders::StorageReplacement`), moves every reference
   in those bodies to them, and with them each capture's origin, a provisional
@@ -5342,9 +5344,27 @@ checked:
   from then on, where each operand not sealed yet is `MISSING` (`Sealing::publish`).
 - A `with` and a sequence destructuring are desugared, and their statements are taken
   in their place. A pattern's declarations, a comprehension clause's target, and the
-  statements of a nested `def` or a lambda are taken with the statement that holds them.
+  statements of a lambda are taken with the statement that holds them.
+- A nested `def` is opened as a compound statement is, with its body for its one suite.
+  Its statements are sealed, lifted, and declared where each one's check ends, among
+  the `def`'s own closures and declarations, and its storage as it closes (below). The
+  module is told what was declared, and the ops are built, once no `def` is open.
 - Nothing is built in a probe or an evaluation, and an error erases what is built
   of the open bodies (`OpenUnit::erase`).
+
+The lift and the declarations hold a frame for each open `def` (`BodyLift`,
+`OpenDeclaration`). Whether a `def` is a closure with storage is known as it opens, from
+its capture list (`CheckedDef::capture_list`). Which enclosing parameters the storage
+declares is known only as it closes, since any statement of its body may name one. So:
+
+- A reference to a capture-free `def` nested in an open closure keeps its check-time
+  symbol and lists every enclosing parameter.
+- The close selects, by position, the arguments for the parameters the storage declares,
+  and gives the reference its lifted name, in the closure's nodes and in everything
+  declared while it was open (`LiftedReferences`). Upstream replaces the uses of a
+  nested function's symbol at the same point (`replaceDecl`).
+- A storage's closure trait is spelled in a string, which no replacement reaches. It is
+  spelled once no `def` is open (`declare::nested::spell_closure_traits`).
 
 `body_steps` lists the steps of a body whose nodes are all sealed, a nested `def`'s or a
 package's, and `OpenUnit` takes them one at a time or all at once

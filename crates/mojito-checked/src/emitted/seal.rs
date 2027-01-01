@@ -470,8 +470,10 @@ impl<'a> Seal<'a> {
         let facts = held(node.facts.as_deref());
         let reserved = op.is_compound().then(|| self.tables.reserve_statement());
         let op = match op {
-            CheckedStmtOp::Def(def) => {
-                CheckedStmtOp::Def(Box::new(self.def(&node.at, syntax, def, facts, bodies)))
+            CheckedStmtOp::Def(def) if !bodies => {
+                let mut def = self.shape_def(&node.at, def, facts);
+                def.body.clear();
+                CheckedStmtOp::Def(Box::new(def)).map_operands(self)
             }
             CheckedStmtOp::Struct(declaration) => {
                 CheckedStmtOp::Struct(Box::new(self.structure(&node.at, declaration, bodies)))
@@ -1118,7 +1120,7 @@ impl<'a> Seal<'a> {
         }
     }
 
-    /// A statement op other than a declaration as its node holds it once
+    /// A statement op other than a struct or a trait as its node holds it once
     /// sealed, its operands still emitted slots and its bodies spliced.
     fn shape_statement(
         &self,
@@ -1129,6 +1131,9 @@ impl<'a> Seal<'a> {
         let optional =
             |body: &Option<Vec<CheckedStmtId>>| body.as_ref().map(|body| self.spliced(body));
         match op {
+            CheckedStmtOp::Def(def) => {
+                CheckedStmtOp::Def(Box::new(self.shape_def(&node.at, def, facts)))
+            }
             CheckedStmtOp::VarDecl { name, value, .. } => CheckedStmtOp::VarDecl {
                 name: name.clone(),
                 applications: self.outermost(Some(&node.applications)),
@@ -1374,31 +1379,20 @@ impl<'a> Seal<'a> {
             .collect()
     }
 
-    /// A `def` declared at `at` with identity `syntax`: its symbol and
-    /// signature from its sites, its captures and storage from its `facts`.
-    fn def(
-        &mut self,
-        at: &SourceSpan,
-        syntax: SyntaxId,
-        def: &CheckedDef,
-        facts: &NodeFacts,
-        bodies: bool,
-    ) -> CheckedDef {
+    /// A `def` declared at `at` as its node holds it: its symbol and signature
+    /// from its sites, its captures and storage from its `facts`.
+    fn shape_def(&self, at: &SourceSpan, def: &CheckedDef, facts: &NodeFacts) -> CheckedDef {
+        let syntax = at.syntax.unwrap_or(SyntaxId(0));
         let symbol =
             self.signatures
                 .function_symbol(at.source.as_ref(), at.span, syntax, &def.name);
         let signature =
             self.signatures
                 .function(at.source.as_ref(), at.span, syntax, def.params.len());
-        let params = map_params(self, &def.params);
-        let where_clauses = self.expressions(&def.where_clauses);
-        let body = self.member_body(&def.body, bodies);
         CheckedDef {
             symbol,
             signature,
-            params,
-            where_clauses,
-            body,
+            body: self.spliced(&def.body),
             captures: facts.captures.clone().unwrap_or_default(),
             storage: facts.closure_storage.as_deref().cloned(),
             ..def.clone()
@@ -1603,13 +1597,14 @@ mod tests {
     use super::{SealSource, Sealing, spliced};
     use crate::ast_type::AstType;
     use crate::checked::{
-        BracketBinding, BracketBound, CheckedCallBoundary, CheckedCallContract, CheckedCommand,
-        CheckedCondition, CheckedDef, CheckedDefaultWrapper, CheckedExcept, CheckedMatchCase,
-        CheckedMethod, CheckedNodeId, CheckedOp, CheckedParamArg, CheckedParameter,
-        CheckedPathRead, CheckedSignature, CheckedStmtId, CheckedStmtOp, CheckedStruct,
-        CheckedSubscriptStore, CheckedSubscriptWriteBack, CheckedTables, CheckedWithItem,
-        ConformanceFacts, DecidedOp, DeclarationSites, ImplicitConstruct, ImplicitOp,
-        InteriorInvalidation, MatchEmission, MatchPlan, NodeFacts, Signatures, TransferVerdict,
+        BracketBinding, BracketBound, CheckedCallBoundary, CheckedCallContract, CheckedCapture,
+        CheckedCommand, CheckedCondition, CheckedDef, CheckedDefaultWrapper, CheckedExcept,
+        CheckedFnParam, CheckedMatchCase, CheckedMethod, CheckedNodeId, CheckedOp, CheckedParamArg,
+        CheckedParameter, CheckedPathRead, CheckedSignature, CheckedStmtId, CheckedStmtOp,
+        CheckedStruct, CheckedSubscriptStore, CheckedSubscriptWriteBack, CheckedTables,
+        CheckedWithItem, ConformanceFacts, DecidedOp, DeclarationSites, ImplicitConstruct,
+        ImplicitOp, InteriorInvalidation, MatchEmission, MatchPlan, NodeFacts, Signatures,
+        TransferVerdict,
     };
     use crate::emitted::Unsealed;
     use crate::emitted::{
@@ -1617,7 +1612,9 @@ mod tests {
     };
     use crate::steps::StmtPart;
     use crate::unit::LoweringUnit;
-    use mojito_ast::ast::{Expr, ExprKind, MethodProvenance, ParamArg, Stmt, StmtKind};
+    use mojito_ast::ast::{
+        CaptureKind, Expr, ExprKind, MethodProvenance, ParamArg, ParamKind, Stmt, StmtKind,
+    };
     use mojito_common::owner::OwnerId;
     use mojito_common::token::{SourceSpan, SyntaxId};
     use mojito_dialect::declaration::{InlineLevel, ResultConvention};
@@ -1772,7 +1769,12 @@ mod tests {
 
     /// The function `f` of `body`.
     fn def_of(body: Vec<CheckedStmtId>) -> CheckedStmtOp {
-        CheckedStmtOp::Def(Box::new(CheckedDef {
+        CheckedStmtOp::Def(Box::new(declared(body)))
+    }
+
+    /// The declaration of the function `f` of `body`.
+    fn declared(body: Vec<CheckedStmtId>) -> CheckedDef {
+        CheckedDef {
             name: "f".to_string(),
             symbol: String::new(),
             signature: CheckedSignature::default(),
@@ -1787,7 +1789,7 @@ mod tests {
             storage: None,
             inline: InlineLevel::Automatic,
             unavailable: false,
-        }))
+        }
     }
 
     /// The tables sealed from `emitted` with the roots the nodes of
@@ -2714,7 +2716,18 @@ mod tests {
             cases: vec![nodes.case(), nodes.case()],
             emission: MatchEmission::default(),
         };
-        let nested = vec![nodes.leaf()];
+        let innermost = nodes.leaf();
+        let within = vec![nodes.leaf(), nodes.stmt(def_of(vec![innermost]))];
+        let nested = CheckedStmtOp::Def(Box::new(CheckedDef {
+            params: vec![CheckedFnParam {
+                name: "x".to_string(),
+                default: Some(nodes.value()),
+                kind: ParamKind::Regular,
+                convention: None,
+            }],
+            where_clauses: vec![nodes.value()],
+            ..declared(within)
+        }));
         let handled = CheckedStmtOp::Try {
             body: vec![nodes.stmt(branches), nodes.leaf()],
             handlers: vec![CheckedExcept {
@@ -2724,7 +2737,7 @@ mod tests {
                 raises: Vec::new(),
                 body: vec![nodes.stmt(cases)],
             }],
-            orelse: Some(vec![nodes.stmt(def_of(nested))]),
+            orelse: Some(vec![nodes.stmt(nested)]),
             finalbody: Some(vec![nodes.leaf()]),
             forwards: Vec::new(),
         };
@@ -2765,6 +2778,55 @@ mod tests {
             emitted.expressions.len() + emitted.statements.len()
         );
         assert_eq!(seal(stepped), whole);
+    }
+
+    /// A statement of a nested `def`'s body captures a name the `def`'s list does
+    /// not hold, which the `def`'s own node has once it is read again.
+    #[test]
+    fn a_nested_def_holds_what_its_body_captured_while_it_was_open() {
+        let ctx = &Context::new();
+        let (mut syntax, mut emitted) = (Syntax::default(), Emitted::default());
+        let pass = emitted.stmt(&syntax.stmt(StmtKind::Pass), CheckedStmtOp::Pass);
+        let root = emitted.stmt(&syntax.stmt(StmtKind::Pass), def_of(vec![pass]));
+        let opened = emitted.0;
+        let mut captured = opened.clone();
+        captured.statements[root.0 as usize].facts = Some(Box::new(NodeFacts {
+            captures: Some(vec![CheckedCapture {
+                name: "k".to_string(),
+                binding: OwnerId(3),
+                ty: AstType::int(ctx),
+                kind: CaptureKind::Imm,
+                origins: Vec::new(),
+                binds_reference: false,
+                listed: false,
+            }]),
+            ..NodeFacts::default()
+        }));
+        let sealed = |step: &dyn Fn(&mut Sealing, SealSource<'_>) -> CheckedStmtId| {
+            let tables = sealing(ctx, &captured, |sealing, source| {
+                let id = step(sealing, source);
+                sealing.place_root(0, vec![id]);
+            })
+            .expect("every node was emitted");
+            format!("{:?}", tables.statements)
+        };
+        let by_parts = sealed(&|sealing, source| {
+            let before = SealSource {
+                emitted: &opened,
+                ..source
+            };
+            let mut open = sealing.open(before, root).expect("a `def` has a suite");
+            sealing.publish(&open);
+            let statement = sealing.statement(before, pass);
+            open.hold(pass, statement);
+            sealing.reshape(source, &mut open);
+            sealing.close(open)
+        });
+        assert!(by_parts.contains("listed: false"), "{by_parts}");
+        assert_eq!(
+            by_parts,
+            sealed(&|sealing, source| sealing.statement(source, root))
+        );
     }
 
     #[test]

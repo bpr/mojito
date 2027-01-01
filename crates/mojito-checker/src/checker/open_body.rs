@@ -12,13 +12,18 @@
 //! Not every statement the check runs is one of the suite being taken
 //! ([`Place`]). Those a `with` or a sequence destructuring desugars to are, in
 //! its stead ([`Checker::in_suite`]). A pattern's declarations, a comprehension
-//! clause's target, and the statements of a nested `def`, a lambda, or a local
-//! struct are parts of the one that holds them, and are taken with it. Nothing
-//! is taken in a probe or an evaluation.
+//! clause's target, and the statements of a lambda or a local struct are parts of
+//! the one that holds them, and are taken with it. Nothing is taken in a probe or
+//! an evaluation.
+//!
+//! A nested `def` is a compound statement whose one suite is the body of another
+//! function ([`Checker::enter_def`]). Its statements are sealed, lifted, and
+//! declared one at a time, each among its own closures and declarations. Its
+//! storage is known as it closes, and the outermost `def`'s ops are built then.
 
 use super::Checker;
-use mojito_checked::checked::CheckedStmtId;
-use mojito_checked::closure_uses::{BodyLift, ClosureLift};
+use mojito_checked::checked::{CheckedStmt, CheckedStmtId, CheckedStmtOp};
+use mojito_checked::closure_uses::{BodyLift, ClosureLift, LiftedReferences};
 use mojito_checked::emitted::OpenStmt;
 use mojito_checked::steps::{Reach, StmtPart, Suite, Suites};
 use mojito_emit::{BodyStep, DeclaredPart, OpenEmission, OpenUnit};
@@ -40,6 +45,8 @@ pub(super) struct OpenBody {
     reach: Reach,
     /// The statements under check, outermost first.
     statements: Vec<UnderCheck>,
+    /// How many nested `def`s are open.
+    nested: usize,
 }
 
 impl OpenBody {
@@ -58,6 +65,7 @@ impl OpenBody {
             place,
             reach: Reach::BODY,
             statements: Vec::new(),
+            nested: 0,
         }
     }
 
@@ -241,11 +249,14 @@ impl Checker<'_> {
     /// `None` for any other.
     fn open_statement(&mut self, body: &mut OpenBody, slot: CheckedStmtId) -> Option<OpenSuites> {
         let node = self.seal_with(|sealing, source| sealing.open(source, slot))?;
-        self.lift_part(body, |lift, lifting| {
-            lift.open(lifting, node.node());
-            Ok(())
-        });
+        let nests = matches!(node.node().op, CheckedStmtOp::Def(_));
         let reach = body.next_reach();
+        if !nests {
+            self.lift_part(body, |lift, lifting| {
+                lift.open(lifting, node.node());
+                Ok(())
+            });
+        }
         let mut open = OpenSuites {
             suites: Suites::of(self.ctx, &node.node().op, reach),
             node,
@@ -255,7 +266,11 @@ impl Checker<'_> {
         let header = open.node.node().op.header(None);
         self.take_parts(body, &mut open, header);
         self.publish(body, &mut open);
-        self.take_step(body, BodyStep::Open(open.node.node().id));
+        if nests {
+            self.enter_def(body, open.node.node());
+        } else {
+            self.take_step(body, BodyStep::Open(open.node.node().id));
+        }
         Some(open)
     }
 
@@ -264,6 +279,9 @@ impl Checker<'_> {
         self.seal_with(|sealing, source| sealing.reshape(source, &mut open.node));
         let parts = open.node.node().op.parts();
         self.take_parts(body, &mut open, parts);
+        if matches!(open.node.node().op, CheckedStmtOp::Def(_)) {
+            return self.close_def(body, open);
+        }
         self.lift_part(body, |lift, lifting| {
             lift.close(lifting, open.node.node_mut());
             Ok(())
@@ -273,6 +291,44 @@ impl Checker<'_> {
         }
         let id = self.seal_with(|sealing, _| sealing.close(open.node));
         self.take_step(body, BodyStep::Close(id));
+        id
+    }
+
+    /// Enter the body of the nested `def` `statement`, whose header is taken: what
+    /// follows is lifted and declared in it.
+    fn enter_def(&mut self, body: &mut OpenBody, statement: &CheckedStmt) {
+        let CheckedStmtOp::Def(def) = &statement.op else {
+            return;
+        };
+        body.nested += 1;
+        self.lift_part(body, |lift, lifting| {
+            lift.enter_def(lifting, def);
+            Ok(())
+        });
+        if let (Some(emission), Some(lift)) = (&mut body.emission, &body.lift) {
+            self.with_emitter(|emitter, ctx, _| {
+                emitter.enter_def(ctx, emission, (def, lift.lowered()));
+            });
+        }
+    }
+
+    /// Close the nested `def` `open`, whose body is checked: its storage is
+    /// lifted and declared, and the outermost one is built.
+    fn close_def(&mut self, body: &mut OpenBody, open: OpenSuites) -> CheckedStmtId {
+        let live = open.reach.live;
+        let id = self.seal_with(|sealing, _| sealing.close(open.node));
+        let mut references = LiftedReferences::default();
+        self.lift_part(body, |lift, lifting| {
+            references = lift.close_def(lifting, id, live)?;
+            Ok(())
+        });
+        if let Some(emission) = &mut body.emission {
+            self.with_emitter(|emitter, ctx, checked| {
+                emitter.close_def(ctx, checked, emission, (id, &references, live));
+            });
+        }
+        body.nested -= 1;
+        self.take_step(body, BodyStep::Statement(id));
         id
     }
 
@@ -312,8 +368,12 @@ impl Checker<'_> {
         self.sealed.sealing.publish(&open.node);
     }
 
-    /// Build `step` of `body`.
+    /// Build `step` of `body`. One in a nested `def` is built with the outermost
+    /// `def`, whose own step is its statement.
     fn take_step(&mut self, body: &mut OpenBody, step: BodyStep) {
+        if body.nested > 0 {
+            return;
+        }
         if let (Some(emission), Some(unit)) = (&body.emission, &mut body.unit) {
             self.with_emitter(|emitter, ctx, checked| {
                 emitter.take(ctx, checked, (emission, unit), step);

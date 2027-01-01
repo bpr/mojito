@@ -3579,7 +3579,13 @@ impl Checker<'_> {
             if module_level {
                 self.enter_body();
             }
-            result = self.check_block(body, Some(ret_ty), false);
+            // A nested `def` is a statement of the body around it, and its body
+            // a suite of that statement. A lambda is part of one.
+            result = if module_level || lambda {
+                self.check_block(body, Some(ret_ty), false)
+            } else {
+                self.check_suite(Suite::Body, body, Some(ret_ty), false)
+            };
             if result.is_ok()
                 && let Some(error) = self.builtin_call_rejection(decorators, body)
             {

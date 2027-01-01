@@ -2089,6 +2089,41 @@ def matches(s: Side, x: Int, t: Tuple[Int, Int]) -> Int:
                 n += 2
     return n
 
+struct Scaled[f: def(Int) thin -> Int](Copyable, Movable):
+    var n: Int
+
+    def __init__(out self, n: Int):
+        self.n = n
+
+    def get(self) -> Int:
+        return Self.f(self.n)
+
+def applied[f: def(Int) thin -> Int](n: Int) -> Int:
+    return f(n)
+
+def nests[unused: Int, n: Int](k: Int) -> Int:
+    def outer(x: Int, y: Int = 2) {imm} -> Int:
+        def helper(z: Int) -> Int:
+            return z * n
+
+        var held = Scaled[helper](x)
+        while k > y:
+            def inner(z: Int) {imm held, imm} -> Int:
+                def deep(w: Int) -> Int:
+                    return w + n
+
+                return held.get() + applied[deep](z) + k
+
+            return inner(y)
+
+        def uncalled(s: Scaled[helper]) {imm k} -> Int:
+            return k
+
+        return applied[helper](y)
+        print(y)
+
+    return outer(k)
+
 def compiled[n: Int](k: Int) -> Int:
     var total = 0
     comptime if n == 1:
@@ -2144,6 +2179,7 @@ def main():
     for k in range(4):
         print(loops(k * 4, (k, 4)), guards((k, 1), k + 1), forwards(k))
         print(matches(Side.right, k, (k, 2)), compiled[1](k), compiled[3](k))
+        print(nests[9, 2](k))
     print(Holder(2).total(4))
 ";
 
@@ -2288,6 +2324,52 @@ def main():
     assert_ne!(own, binder("outer"));
     assert_eq!(binder("$default$outer$cap$__storage.cap$x"), own);
     assert_eq!(binder("$default$outer$plain$ov$Int$x"), binder("outer"));
+}
+
+/// A closure is declared while the closure around it is open, and its
+/// conformance to its closure trait is spelled once neither is: both the trait
+/// and what it requires name the lifted function its parameter's type does.
+#[test]
+fn a_closure_trait_names_the_lifted_function() {
+    let compiled = compile(
+        r"
+struct Holder[f: def(Int) thin -> Int](Copyable, Movable):
+    var v: Int
+
+    def __init__(out self, v: Int):
+        self.v = v
+
+def run[n: Int]():
+    var k = 3
+
+    def outer(x: Int) {imm k}:
+        def helper(y: Int) -> Int:
+            return y * n
+
+        def inner(h: Holder[helper]) {imm k} -> Int:
+            return k
+
+        print(helper(x))
+
+    outer(4)
+
+def main():
+    run[2]()
+",
+    );
+    let storage = (compiled.declarations())
+        .structure("run$outer$ov$Int$inner$__storage")
+        .expect("the closure's storage is declared");
+    let [table] = storage.witness_tables.as_slice() else {
+        panic!("one conformance: {:?}", storage.witness_tables);
+    };
+    let helper = "run$outer$ov$Int$helper$ov$Int";
+    assert_eq!(table.trait_name, format!("def(Holder[{helper}[n]]) -> Int"));
+    assert!(
+        table.witnesses[0].requirement.contains(helper),
+        "{:?}",
+        table.witnesses
+    );
 }
 
 /// A struct's row, its initializer's struct prefix, and a function's list hold

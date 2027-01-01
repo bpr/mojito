@@ -4,11 +4,12 @@
 //! struct with its members, and the functions lifted for its compile-time
 //! expressions, with what each declares in turn.
 //!
-//! Upstream resolves a closure's signature and declares its storage struct
-//! before it emits the body, and once the body is emitted `liftClosure`
-//! moves what the storage holds to the storage's own parameters. Here the
-//! declarations take that form at once ([`own_storage_binders`]), and the
-//! bodies move to it once they are emitted.
+//! Upstream emits a closure's body, then declares its storage struct, and
+//! `liftClosure` moves what the storage holds to the storage's own parameters.
+//! Here what a body nests is declared as its statements are taken
+//! ([`BodyDeclaration::enter_def`]), and its storage as it closes, when what it
+//! holds is moved ([`own_storage_binders`]). The bodies move once they are
+//! emitted.
 //!
 //! A closure whose storage the check recorded no uses for, and a
 //! compile-time expression its application does not declare, are declared
@@ -24,7 +25,7 @@ use mojito_checked::ast_type::AstType;
 use mojito_checked::checked::{
     CheckedDef, CheckedNodeId, CheckedStmt, CheckedStmtId, CheckedStmtOp,
 };
-use mojito_checked::closure_uses::LoopIndex;
+use mojito_checked::closure_uses::{LiftedReferences, LoopIndex};
 use mojito_checked::steps::{Reach, StmtPart, Suites};
 use mojito_checked::unit::CheckedBody;
 use mojito_common::owner::OwnerId;
@@ -44,6 +45,7 @@ use mojito_dialect::kgen::types::{FuncType, NoneType};
 use mojito_dialect::lit::signature::{FnOriginMetadata, PayloadEnvironment};
 use mojito_dialect::lit::types::{OriginMutSlot, RefType};
 use mojito_dialect::mangling::contract_target;
+use mojito_symbol::symbol::closure_method_name;
 use pliron::r#type::TypeHandle;
 
 use super::{
@@ -74,6 +76,11 @@ pub struct BodyDeclaration {
     /// The closures in scope: the enclosing bodies', then those declared here.
     registry: HashMap<OwnerId, NestedInfo>,
     thunks: ComptimeThunks,
+    /// Where what it declares begins, for a nested `def`'s.
+    from: Declared,
+    /// The closure trait of each storage it declares, until no `def` is open
+    /// ([`Self::spell_closure_traits`]).
+    closure_traits: Vec<ClosureTrait>,
 }
 
 /// Where a body's declarations go, and the nodes they are read from.
@@ -82,6 +89,15 @@ pub struct Declaring<'a> {
     pub checked: CheckedBody<'a>,
     pub declarations: &'a mut Declarations,
     pub invariant_errors: &'a mut Vec<String>,
+}
+
+/// The closure trait the storage struct `storage` conforms to.
+///
+/// A conformance holds its trait spelled, and the close of a closure around the
+/// storage may still name what the type refers to ([`name_references`]).
+pub struct ClosureTrait {
+    storage: String,
+    ty: TypeHandle,
 }
 
 impl BodyDeclaration {
@@ -98,7 +114,78 @@ impl BodyDeclaration {
             binders,
             loops: Vec::new(),
             registry,
+            from: Declared::NONE,
+            closure_traits: Vec::new(),
         }
+    }
+
+    /// Enter the body of the nested `def` `def`, the next statement of this one,
+    /// which lowers to `symbol` and whose own declarations follow those of
+    /// `declarations`.
+    pub fn enter_def(
+        &self,
+        ctx: &Context,
+        (def, symbol): (&CheckedDef, &str),
+        declarations: &Declarations,
+    ) -> Self {
+        let binders =
+            (self.binders.with_loops(ctx, &self.loops)).with(ctx, &def.signature.param_list(ctx));
+        Self {
+            from: Declared::at(declarations),
+            ..Self::new(symbol, binders, inherited_registry(&self.registry))
+        }
+    }
+
+    /// Declare the nested `def` at statement `id`, whose node is closed and whose
+    /// body `inner` declared: its storage and itself ([`declare_nested`]), ahead
+    /// of what its body did. `references` are those its lift named as it closed.
+    /// What is answered is where the structs of it all begin.
+    pub fn close_def(
+        &mut self,
+        into: &mut Declaring<'_>,
+        (id, inner): (CheckedStmtId, Self),
+        references: &LiftedReferences,
+    ) -> usize {
+        let ctx = into.ctx;
+        let child = Nested {
+            node: analyze_node(ctx, into.checked, id),
+            loops: self.loops.clone(),
+        };
+        // The body's emission reports one it cannot register.
+        drop(register(ctx, &mut self.registry, &child.node));
+        let scope = Scope {
+            name: &self.name,
+            binders: &self.binders,
+            registry: &self.registry,
+        };
+        let from = inner.from;
+        let functions = into.declarations.functions.split_off(from.functions);
+        let structs = into.declarations.structs.split_off(from.structs);
+        let mut closure_traits = declare_nested(into, &child, scope);
+        closure_traits.extend(inner.closure_traits);
+        into.declarations.functions.extend(functions);
+        into.declarations.structs.extend(structs);
+        if !references.is_empty() {
+            name_references(ctx, references, from, into.declarations);
+            for closure in &mut closure_traits {
+                closure.ty = references.ty(ctx, closure.ty);
+            }
+        }
+        let info = self.registry.get(&child.node.binding);
+        let storage = info.and_then(|info| info.storage.as_ref());
+        if let Some(storage) = storage.filter(|storage| storage.moves_binders())
+            && let Err(error) = own_storage_binders(ctx, storage, from, into.declarations)
+        {
+            (into.invariant_errors).push(format!("the closure '{}': {error}", inner.name));
+        }
+        self.closure_traits.extend(closure_traits);
+        from.structs
+    }
+
+    /// Spell in `declarations` the closure trait of each storage declared since
+    /// this was last asked. No `def` is open around them.
+    pub fn spell_closure_traits(&mut self, ctx: &Context, declarations: &mut Declarations) {
+        spell_closure_traits(ctx, std::mem::take(&mut self.closure_traits), declarations);
     }
 
     /// Declare what statement `id`, whose node is closed, declares where it is
@@ -108,6 +195,22 @@ impl BodyDeclaration {
         let Some(node) = tables.statement(id).filter(|_| reach.live) else {
             return;
         };
+        if let CheckedStmtOp::Def(def) = &node.op {
+            let symbol = match &def.storage {
+                Some(storage) if storage.uses.is_some() => {
+                    closure_method_name(&def.symbol, &def.name)
+                }
+                _ => def.symbol.clone(),
+            };
+            let mut inner = self.enter_def(into.ctx, (def, &symbol), into.declarations);
+            let mut reach = Reach::BODY;
+            for id in &def.body {
+                inner.statement(into, *id, reach);
+                reach = reach.past(into.ctx, tables, *id);
+            }
+            self.close_def(into, (id, inner), &LiftedReferences::default());
+            return;
+        }
         if node.op.is_compound() {
             let mut suites = Suites::of(into.ctx, &node.op, reach);
             for part in node.op.parts() {
@@ -125,8 +228,7 @@ impl BodyDeclaration {
             return;
         }
         match &node.op {
-            CheckedStmtOp::Def(_) => self.closures(into, vec![id]),
-            CheckedStmtOp::Struct(_) | CheckedStmtOp::Trait(_) => {}
+            CheckedStmtOp::Def(_) | CheckedStmtOp::Struct(_) | CheckedStmtOp::Trait(_) => {}
             _ => {
                 if reach.lowered {
                     let binders = self.binders.with_loops(into.ctx, &self.loops);
@@ -141,7 +243,7 @@ impl BodyDeclaration {
 
     /// Declare what expression `id` of the open compound statement `statement`,
     /// reached as `reach`, declares. Past its iterable, a `comptime for` has
-    /// entered its loop.
+    /// entered its loop. A `def`'s header is declared as it closes.
     pub fn expression(
         &mut self,
         into: &mut Declaring<'_>,
@@ -149,6 +251,9 @@ impl BodyDeclaration {
         id: CheckedNodeId,
         reach: Reach,
     ) {
+        if matches!(statement.op, CheckedStmtOp::Def(_)) {
+            return;
+        }
         let (ctx, tables) = (into.ctx, into.checked.tables());
         let iteration = match &statement.op {
             CheckedStmtOp::ComptimeFor { iteration, .. } => iteration.as_deref(),
@@ -192,71 +297,59 @@ impl BodyDeclaration {
             let thunk = lifted_thunk(request);
             let declared = &into.declarations.functions;
             if !(declared.iter()).any(|held| held.declaration.lowered_name == thunk.name) {
-                declare_thunk(
-                    into.ctx,
-                    (into.checked, &thunk),
-                    &callables,
-                    into.declarations,
-                    into.invariant_errors,
-                );
+                let traits = declare_thunk(into, &thunk, &callables);
+                self.closure_traits.extend(traits);
             }
         }
     }
 
-    /// Declare the closures of the statements `defs`, which one part declares:
-    /// each is registered before any is declared.
+    /// Declare the lambdas of the statements `defs`, which one part declares.
     fn closures(&mut self, into: &mut Declaring<'_>, defs: Vec<CheckedStmtId>) {
-        let children = (defs.into_iter())
-            .map(|def| Nested {
-                node: analyze_node(into.ctx, into.checked, def),
-                loops: self.loops.clone(),
-            })
-            .collect::<Vec<_>>();
-        register_closures(into.ctx, &children, &mut self.registry);
-        for child in &children {
-            let scope = Scope {
-                name: &self.name,
-                binders: &self.binders,
-                registry: &self.registry,
-            };
-            declare_nested(
-                into.ctx,
-                (into.checked, child),
-                scope,
-                into.declarations,
-                into.invariant_errors,
-            );
+        for def in defs {
+            self.statement(into, def, Reach::BODY);
         }
     }
 }
 
 /// Declare the function `thunk` lifted for one expression, and the lambdas
-/// the expression declares, which may call the nested `def`s `callables`.
+/// the expression declares, which may call the nested `def`s `callables`. The
+/// closure traits of their storages are still to be spelled
+/// ([`spell_closure_traits`]).
 pub(super) fn declare_thunk(
-    ctx: &Context,
-    (checked, thunk): (CheckedBody<'_>, &LiftedThunk),
+    into: &mut Declaring<'_>,
+    thunk: &LiftedThunk,
     callables: &HashMap<OwnerId, NestedInfo>,
+) -> Vec<ClosureTrait> {
+    let (ctx, tables) = (into.ctx, into.checked.tables());
+    into.declarations.functions.push(thunk.declaration(ctx));
+    let registry = inherited_registry(callables);
+    let mut body = BodyDeclaration::new(&thunk.name, thunk.binders.clone(), registry);
+    body.closures(into, tables.lifted_lambda_defs(ctx, thunk.node));
+    body.closure_traits
+}
+
+/// Record each of `traits` as its storage's conformance: its one requirement,
+/// `__call__`, is answered by the storage's witness, as a declared `def(...)`
+/// conformance records it.
+pub(super) fn spell_closure_traits(
+    ctx: &Context,
+    traits: Vec<ClosureTrait>,
     declarations: &mut Declarations,
-    invariant_errors: &mut Vec<String>,
 ) {
-    declarations.functions.push(thunk.declaration(ctx));
-    let children: Vec<Nested> = (checked.tables())
-        .lifted_lambda_defs(ctx, thunk.node)
-        .into_iter()
-        .map(|def| Nested {
-            node: analyze_node(ctx, checked, def),
-            loops: Vec::new(),
-        })
-        .collect();
-    let mut registry = inherited_registry(callables);
-    register_closures(ctx, &children, &mut registry);
-    let scope = Scope {
-        name: &thunk.name,
-        binders: &thunk.binders,
-        registry: &registry,
-    };
-    for child in &children {
-        declare_nested(ctx, (checked, child), scope, declarations, invariant_errors);
+    for ClosureTrait { storage, ty } in traits {
+        // The storage was among the last structs declared.
+        let declared = (declarations.structs.iter_mut().rev())
+            .map(|structure| &mut structure.declaration)
+            .find(|structure| structure.name == storage);
+        if let (Some(structure), Some(requirement)) = (declared, contract_target(ctx, ty)) {
+            structure.witness_tables.push(WitnessTable {
+                trait_name: source(ctx, ty).to_string(),
+                witnesses: vec![Witness {
+                    requirement,
+                    member: format!("{storage}.__call__"),
+                }],
+            });
+        }
     }
 }
 
@@ -274,18 +367,6 @@ struct Scope<'a> {
 struct Nested {
     node: NestedNode,
     loops: Vec<LoopIndex>,
-}
-
-/// Register `children`, which one part of a body declares, among the closures in
-/// scope there. The body's emission reports one it cannot register.
-fn register_closures(
-    ctx: &Context,
-    children: &[Nested],
-    registry: &mut HashMap<OwnerId, NestedInfo>,
-) {
-    for child in children {
-        drop(register(ctx, registry, &child.node));
-    }
 }
 
 /// What the declaration of the function `request` asks for reads of it.
@@ -336,15 +417,16 @@ fn regular_parameters(
 /// Declare the closure `nested` in the body of `scope`: its storage
 /// and the storage's members when it has one ([`declare_storage`]), the
 /// function each evaluated default lifts, its lifted body, which is the
-/// storage's method, the storage's `__call__` ([`declare_call_witness`]),
-/// and what the body nests.
+/// storage's method, and the storage's `__call__` ([`declare_call_witness`]).
+/// The closure traits of the storages declared are still to be spelled
+/// ([`spell_closure_traits`]).
 fn declare_nested(
-    ctx: &Context,
-    (checked, nested): (CheckedBody<'_>, &Nested),
+    into: &mut Declaring<'_>,
+    nested: &Nested,
     scope: Scope<'_>,
-    declarations: &mut Declarations,
-    invariant_errors: &mut Vec<String>,
-) {
+) -> Vec<ClosureTrait> {
+    let (ctx, checked) = (into.ctx, into.checked);
+    let mut closure_traits = Vec::new();
     let node = &nested.node;
     let def = def_of(checked, node.node);
     let info = scope.registry.get(&node.binding);
@@ -352,20 +434,13 @@ fn declare_nested(
     let symbol = info.map_or(&node.mangled, |info| &info.mangled);
     let binders =
         (scope.binders.with_loops(ctx, &nested.loops)).with(ctx, &def.signature.param_list(ctx));
-    let from = Declared::at(declarations);
     if let Some(storage) = storage {
-        declare_storage(ctx, storage, &node.captures, declarations);
+        declare_storage(ctx, storage, &node.captures, into.declarations);
     }
     let defaults = nested_defaults(ctx, checked, (symbol, node), &binders);
     for default in defaults.iter().flatten() {
         if let ParameterDefault::Evaluated(thunk) = default {
-            declare_thunk(
-                ctx,
-                (checked, thunk),
-                &HashMap::new(),
-                declarations,
-                invariant_errors,
-            );
+            closure_traits.extend(declare_thunk(into, thunk, &HashMap::new()));
         }
     }
     let declaration = nested_declaration(
@@ -373,30 +448,12 @@ fn declare_nested(
         (symbol, def),
         (nested, defaults),
         scope,
-        invariant_errors,
+        into.invariant_errors,
     );
-    declarations.functions.push(declaration);
-    if let Some(storage) = storage {
-        declare_call_witness(ctx, storage, declarations);
-    }
-    let registry = inherited_registry(scope.registry);
-    let mut body = BodyDeclaration::new(symbol, binders, registry);
-    let into = &mut Declaring {
-        ctx,
-        checked,
-        declarations,
-        invariant_errors,
-    };
-    let mut reach = Reach::BODY;
-    for id in &def.body {
-        body.statement(into, *id, reach);
-        reach = reach.past(ctx, checked.tables(), *id);
-    }
-    if let Some(storage) = storage.filter(|storage| storage.moves_binders()) {
-        own_storage_binders(ctx, storage, from, declarations).unwrap_or_else(|error| {
-            invariant_errors.push(format!("the closure '{symbol}': {error}"));
-        });
-    }
+    into.declarations.functions.push(declaration);
+    closure_traits
+        .extend(storage.and_then(|storage| declare_call_witness(ctx, storage, into.declarations)));
+    closure_traits
 }
 
 /// The declaration of the lifted body `symbol` of the closure `nested`,
@@ -636,17 +693,19 @@ fn storage_declaration(ctx: &Context, storage: &ClosureStorage) -> DeclaredStruc
 /// Declare upstream's `__call__` witness of the closure storage `storage`
 /// (`emitStorageCallWitness`): an always-inline method of its method's
 /// signature, defaults included, so a `f.__call__(x)` leaving an argument
-/// out fills it as `f(x)` does, recorded in the struct's member table and
-/// as its conformance to its closure trait, so a call through a value of
-/// it devirtualizes to the witness.
-fn declare_call_witness(ctx: &Context, storage: &ClosureStorage, declarations: &mut Declarations) {
+/// out fills it as `f(x)` does, recorded in the struct's member table. What is
+/// answered is the closure trait the witness makes it conform to, by which a
+/// call through a value of it devirtualizes to the witness.
+fn declare_call_witness(
+    ctx: &Context,
+    storage: &ClosureStorage,
+    declarations: &mut Declarations,
+) -> Option<ClosureTrait> {
     let method = declarations
         .functions
         .iter()
         .find(|declared| declared.declaration.lowered_name == storage.method);
-    let Some(method) = method.cloned() else {
-        return;
-    };
+    let method = method.cloned()?;
     let symbol = format!("{}.__call__", storage.declared.name);
     if let Some(structure) = declarations
         .structs
@@ -655,10 +714,8 @@ fn declare_call_witness(ctx: &Context, storage: &ClosureStorage, declarations: &
         .find(|structure| structure.name == storage.declared.name)
     {
         structure.record_member("__call__", &symbol);
-        structure
-            .witness_tables
-            .extend(closure_trait_witness_table(ctx, &method, &symbol));
     }
+    let closure_trait = closure_trait(ctx, &method);
     declarations.functions.push(DeclaredFunction {
         declaration: FunctionDeclaration {
             lowered_name: symbol,
@@ -669,16 +726,14 @@ fn declare_call_witness(ctx: &Context, storage: &ClosureStorage, declarations: &
         },
         types: method.types,
     });
+    Some(ClosureTrait {
+        storage: storage.declared.name.clone(),
+        ty: closure_trait?,
+    })
 }
 
-/// The storage's conformance to its closure trait, the function type of
-/// the closure's `method`: its one requirement, `__call__`, answered by the
-/// witness `symbol`, as a declared `def(...)` conformance records it.
-fn closure_trait_witness_table(
-    ctx: &Context,
-    method: &DeclaredFunction,
-    symbol: &str,
-) -> Option<WitnessTable> {
+/// The closure trait of a storage, the function type of the closure's `method`.
+fn closure_trait(ctx: &Context, method: &DeclaredFunction) -> Option<TypeHandle> {
     let DeclaredFunction { declaration, types } = method;
     let arguments = (types.parameters.iter().zip(&declaration.param_names))
         .zip(&declaration.param_conventions)
@@ -712,14 +767,7 @@ fn closure_trait_witness_table(
         },
     };
     let func = signature.build(ctx).ok()?;
-    let closure_trait = FuncType::get(ctx, func.values, func.metadata, func.args).into();
-    Some(WitnessTable {
-        trait_name: source(ctx, closure_trait).to_string(),
-        witnesses: vec![Witness {
-            requirement: contract_target(ctx, closure_trait)?,
-            member: symbol.to_string(),
-        }],
-    })
+    Some(FuncType::get(ctx, func.values, func.metadata, func.args).into())
 }
 
 /// How many functions and structs a program had declared where a
@@ -731,6 +779,11 @@ struct Declared {
 }
 
 impl Declared {
+    const NONE: Self = Self {
+        functions: 0,
+        structs: 0,
+    };
+
     const fn at(declarations: &Declarations) -> Self {
         Self {
             functions: declarations.functions.len(),
@@ -781,6 +834,42 @@ fn own_storage_binders(
         for clause in &mut types.availability {
             *clause = replacement.constraint(ctx, *clause);
         }
+        for default in types.defaults.iter_mut().flatten() {
+            *default = replacement.argument_default(ctx, *default);
+        }
     }
     Ok(())
+}
+
+/// Name `references` in everything declared `from` on.
+fn name_references(
+    ctx: &Context,
+    references: &LiftedReferences,
+    from: Declared,
+    declarations: &mut Declarations,
+) {
+    let named = |ty: &mut TypeHandle| *ty = references.ty(ctx, *ty);
+    for DeclaredStruct { types, .. } in &mut declarations.structs[from.structs..] {
+        named(&mut types.param_list);
+        types.fields.iter_mut().for_each(|(_, ty)| named(ty));
+    }
+    for DeclaredFunction { types, .. } in &mut declarations.functions[from.functions..] {
+        (types.parameters.iter_mut())
+            .chain([
+                &mut types.result,
+                &mut types.param_list,
+                &mut types.region_binders,
+            ])
+            .chain(types.variadic.as_mut())
+            .chain(types.kw_variadic.as_mut())
+            .chain(types.error.as_mut())
+            .chain(types.receiver.as_mut())
+            .for_each(named);
+        for clause in &mut types.availability {
+            *clause = references.constraint(ctx, *clause);
+        }
+        for default in types.defaults.iter_mut().flatten() {
+            *default = references.argument_default(ctx, *default);
+        }
+    }
 }

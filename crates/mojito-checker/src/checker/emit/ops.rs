@@ -601,7 +601,7 @@ impl Ops<'_> {
                 where_clauses: self.values(where_clauses)?,
                 body: self.block(body)?,
                 captures: Vec::new(),
-                capture_list: captures.is_some(),
+                capture_list: captures.as_ref().is_some_and(|list| !list.is_empty()),
                 storage: None,
                 inline: InlineLevel::of(decorators).unwrap_or_default(),
                 unavailable: mojito_ast::ast::is_unavailable(decorators),

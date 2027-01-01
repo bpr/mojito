@@ -30,7 +30,7 @@ landing, filing, or moving an entry edits that entry alone. The **Model:**
 bullet is an estimate, not a sort key. An entry marked *(standing)* is
 guidance kept in view, never scheduled.
 
-Next free ID: **R3898**.
+Next free ID: **R3902**.
 
 ## Ordered Work
 
@@ -1531,8 +1531,9 @@ parser emits a statement's ops as it checks it, and so does Mojito since R3884
 - The emitter holds nothing of the checked program between two steps of a body since
   R3883 (2027-01-01). A compound statement opens its op, enters each suite, and closes
   (`crates/mojito-emit/src/suites.rs`).
-- A nested `def`'s body is still taken whole with the statement that declares it
-  (R3896, R3897), and a lambda's with the statement that holds it (R3613, R3614).
+- A nested `def`'s statements are sealed, lifted, and declared one at a time since
+  R3896 (2027-01-01), and still emitted together as the outermost `def` closes (R3897).
+  A lambda's body is taken whole with the statement that holds it (R3613, R3614).
 
 ### The Check Emits: An Expression Is Final When Its Check Ends
 
@@ -1558,39 +1559,6 @@ its consumer converts it.
   `constructClosure` builds it. A capture its list does not name is bound at the first
   statement that names it.
 
-- [ ] **R3896 A nested `def`'s body is sealed with the statement that declares
-  it**
-
-  Slice W9.16a of `docs/pliron-backend-pivot-plan.md`. A top-level body is
-  sealed, lifted, and declared a statement at a time since R3882. A nested
-  `def` is one statement of it, so nothing of its body is published until the
-  `def` ends.
-  - Seal: `steps::is_compound` holds for a `Def` inside a body, whose one suite is
-    `Suite::Body` and whose header is its defaults and `where` clauses.
-    `check_def_inner` checks the body with `check_suite`. A lambda's body and a
-    local struct's stay parts. The `def`'s own node is published again when a
-    statement of its body adds a capture.
-  - Lift: `BodyLift` (`closure_uses.rs`) holds one frame, and needs one per open
-    `def`: its path, scope, loops, and registry. Closing a `def` computes
-    `closure_uses` and registers it for its siblings.
-  - While a closure is open, a reference to a capture-free `def` nested in it
-    lists every enclosing parameter. The close cuts it to the ones the closure
-    names, by the count `NestedReference::enclosing` holds. `binder_uses` must
-    skip those arguments until then, or the storage declares binders it does not
-    name.
-  - Declare: `BodyDeclaration` (`declare/nested.rs`) gets a frame per open `def`,
-    whose close declares the storage, its members, and its witness in today's
-    order, and runs `own_storage_binders`. The module is still told when the
-    outermost `def` ends.
-  - Extend the seal test
-    `a_compound_statement_sealed_by_its_parts_is_the_one_sealed_whole` to a nested
-    `def`, one nested in it, and one with a capture its list does not name.
-  - Check: the emitted modules keep their text.
-  - Done when the check seals, lifts, and declares a nested `def` a statement at a
-    time.
-  - Depends on nothing.
-  - Model: Opus, Planned.
-
 - [ ] **R3897 A nested `def`'s statements are emitted when the `def` ends**
 
   Slice W9.16b of `docs/pliron-backend-pivot-plan.md`. The emitter opens a
@@ -1605,8 +1573,17 @@ its consumer converts it.
     `redeclare`, since `FunctionTable::callee` (`kgen/module.rs`) keeps its first
     reading in a `OnceLock`. No answer `TypeDeclInfo` keeps may outlast the
     storage's provisional declaration.
-  - The close rewrites the references R3896 leaves provisional in the ops too, in
-    the closure and everything nested in it (`StorageReplacement`).
+  - A reference to a capture-free `def` nested in an open closure keeps its
+    check-time symbol (`$nested$N`) until the closure closes. The close names it in
+    the nodes and the declarations since R3896 (`LiftedReferences`,
+    `closure_uses.rs`), and must name it in the ops too, in the closure and
+    everything nested in it.
+  - It selects the arguments to keep by position. Writing them anew undoes what a
+    closure nested in it has already moved to its own storage.
+  - An op or a declaration may hold the symbol inside a string, as the name of a
+    closure trait does. Search the `import-mojo` text for `$nested$`.
+  - Publish the `def`'s own node again when a statement of its body adds a capture:
+    `bind_named_captures` reads it, by steps, from here on.
   - An error in a nested body erases every open body, innermost first
     (`erase_open_bodies`).
   - A package's body and a lambda's are still emitted whole, by the same steps.
@@ -4864,6 +4841,24 @@ Within the track, an entry Mojito runs to a wrong result, or accepts where the p
     resolves.
   - Probe: `k9.mojo` in `/home/bpr/claude/probes/r1084/fx`.
   - Found while landing R1084 (2026-12-23).
+  - Depends on nothing.
+  - Model: Opus, Not Planned.
+
+- [ ] **R3899 A nested `def` cannot be the default of a callable parameter of
+  another one**
+
+  Problem: `def inner(z: Int, f: def(Int) thin -> Int = helper) -> Int`, beside a
+  nested `def helper(y: Int) -> Int`, stops with "expr.name is not emitted yet". The
+  pin runs it.
+  - The default is lifted to a function of its own, which registers none of the
+    closures around it (`declare_nested` passes `declare_thunk` no callables). A
+    reference to a capture-free `def` is a constant and needs no lifted function.
+  - Probe: `d1.mojo` in `/home/bpr/claude/probes/r3896`, that program. The pin prints
+    `8`.
+  - Probe: `d2.mojo` there, the same default of a compile-time parameter, `def
+    inner[f: def(Int) thin -> Int = helper](z: Int)`. It fails in the check, with
+    "'helper' has type def(Int) thin -> Int and is not callable". The pin prints `8`.
+  - Found while planning R3896 (2027-01-01).
   - Depends on nothing.
   - Model: Opus, Not Planned.
 
@@ -9078,6 +9073,22 @@ Within the track, an entry Mojito runs to a wrong result, or accepts where the p
     element_trait=Writable, False, *Ts]) -> Int: var c = pack.copy();
     return len(c)`, called through a `*args: *Ts` forward.
   - Found while landing R1832 (2026-11-07).
+  - Depends on nothing.
+  - Model: Opus, Not Planned.
+
+- [ ] **R3900 A nested `def` bound to a compile-time parameter makes a `comptime`
+  initializer dynamic**
+
+  Problem: `comptime a = apply[helper](7)` over a capture-free nested `def helper`
+  is refused: "cannot use a dynamic value in comptime initializer". The pin runs it,
+  and `comptime a = helper(7)` runs in Mojito too.
+  - The check takes the name in the bracket for a run-time value. It is a constant,
+    the function's symbol.
+  - Probe: `s1.mojo` in `/home/bpr/claude/probes/r3896`. The pin prints `14`.
+  - Probe: `s2.mojo` there, where `helper` reads the `[n: Int]` of the function around
+    it. The pin prints `14`.
+  - Probe: `s4.mojo` there, where `helper` is nested in a closure. The pin prints `17`.
+  - Found while planning R3896 (2027-01-01).
   - Depends on nothing.
   - Model: Opus, Not Planned.
 
@@ -15378,6 +15389,13 @@ deliberately not on this list; they are in [`docs/non-goals.md`](non-goals.md).
     `outer(1, 2)` calling `cap(4)`. A lambda in place of `inner` fails too. With `[k:
     Int]` in place of `[T: Copyable]` both run, so the cause may be another one
     (found while landing R3882, 2027-01-01).
+  - Probe: `f1.mojo` in `/home/bpr/claude/probes/r3896`. A closure passes its sibling
+    `helper`, which reads `n`, as `apply[helper](z)`, and names `n` nowhere itself. It
+    fails with "unresolved value parameter `n`", for `sib`'s reason. The pin prints
+    `11` (found while landing R3896, 2027-01-01).
+  - Probe: `m1.mojo` there, the same call as a default, `def inner(z: Int, d: Int =
+    apply[helper](5))`. The function the default lifts does not declare `n`. The pin
+    prints `14` (found while planning R3896, 2027-01-01).
   - Both elaborators name a nested body's instance and generator by the
     same per-site code (`Specializer::name_nested_value`,
     `region_reference`, `bind_nested_bound_call`, through
@@ -15489,6 +15507,40 @@ deliberately not on this list; they are in [`docs/non-goals.md`](non-goals.md).
     there, as at the pin, which prints `4` for it.
   - Probe: the program above, and the same `m` passed as a value
     (`var mm = m`).
+  - Depends on nothing.
+  - Model: Opus, Not Planned.
+
+- [ ] **R3898 A closure's parameter hides the enclosing one it shadows from what
+  the closure nests**
+
+  Problem: in `def run[n: Int]()`, a closure `def outer[n: Int](x: Int) {imm k}` that
+  nests `def inner(z: Int) {imm k} -> Int: return z * n + k` fails with "unresolved
+  value parameter `n`" in `outer`. The pin runs it.
+  - A closure's uses are collected by spelling (`binder_uses`, `closure_uses.rs`), so
+    `inner`'s storage declares both parameters spelled `n`. `outer`'s storage leaves the
+    enclosing one out, since its own hides it. Upstream's `usesFromAbove` collects the
+    parameters themselves.
+  - Done when `BinderUses` holds no name.
+  - Probe: `b1.mojo` in `/home/bpr/claude/probes/r3896`. The pin prints `43 2`.
+  - Found while planning R3896 (2027-01-01).
+  - Depends on nothing.
+  - Model: Opus, Not Planned.
+
+- [ ] **R3901 The verifier refuses a closure's call where its signature names a
+  nested `def` over an enclosing parameter**
+
+  Problem: `def inner(h: Holder[helper]) {imm k} -> Int`, called with a
+  `Holder[helper](4)`, where the nested `helper` reads the `[n: Int]` of the function
+  around it. A debug build refuses the module: the call "passes a
+  `Holder[run$helper$ov$Int[n]]`, declared `Holder[run$helper$ov$Int[n]]`". A release
+  build, which runs no verifier between passes, prints what the pin does.
+  - The two types print alike, and a `Holder[n]` over an `[n: Int]` passes. So the
+    parameter inside the function symbol is likely the one that differs, the enclosing
+    function's in one and the storage's own in the other. This was not confirmed.
+  - Probe: `min1.mojo` in `/home/bpr/claude/probes/r3896`. The pin prints `11`.
+  - Probe: `k_result_type.mojo` there, the same type as a result.
+  - Probe: `l_construct_default_generic.mojo` there, as a parameter a default fills.
+  - Found while planning R3896 (2027-01-01).
   - Depends on nothing.
   - Model: Opus, Not Planned.
 

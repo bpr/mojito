@@ -11,7 +11,8 @@ use pliron::builtin::ops::ModuleOp;
 use pliron::context::Context;
 use pliron::printable::Printable;
 
-use mojito_checked::checked::{CheckedStmt, CheckedStmtId};
+use mojito_checked::checked::{CheckedDef, CheckedStmt, CheckedStmtId};
+use mojito_checked::closure_uses::LiftedReferences;
 use mojito_checked::steps::Reach;
 use mojito_checked::unit::{CheckedBody, LoweringUnit};
 use mojito_dialect::declarations::Declarations;
@@ -46,6 +47,9 @@ pub struct OpenEmission {
     declaration: OpenDeclaration,
     /// Whether every part of it so far was declared.
     declared: bool,
+    /// What the outermost open nested `def` declares begins here, which the
+    /// module is told of once it ends.
+    untold: Option<Added>,
 }
 
 impl OpenEmission {
@@ -145,6 +149,7 @@ impl<'a> ProgramEmitter<'a> {
         Some(OpenEmission {
             declaration: Signatures::open_body(ctx, place, checked, unit),
             declared: true,
+            untold: None,
         })
     }
 
@@ -169,6 +174,37 @@ impl<'a> ProgramEmitter<'a> {
     ) {
         let declaration = &mut body.declaration;
         let added = (self.declared).declare(ctx, checked, declaration, (part, reach));
+        let added = match (added, body.untold) {
+            (Ok(_), Some(_)) => return,
+            (added, _) => added,
+        };
+        body.declared &= self.declares(ctx, added);
+    }
+
+    /// Open the nested `def` `def`, the next statement of `body`, whose lifted
+    /// body is `symbol`.
+    pub fn enter_def(&self, ctx: &Context, body: &mut OpenEmission, def: (&CheckedDef, &str)) {
+        body.untold.get_or_insert_with(|| self.declared.added());
+        self.declared.enter_def(ctx, &mut body.declaration, def);
+    }
+
+    /// Declare the nested `def` at statement `id`, the innermost open one of
+    /// `body`, whose node is closed. The module is told once none is open.
+    pub fn close_def(
+        &mut self,
+        ctx: &mut Context,
+        checked: CheckedBody<'_>,
+        body: &mut OpenEmission,
+        def: (CheckedStmtId, &LiftedReferences, bool),
+    ) {
+        let closed = (self.declared).close_def(ctx, checked, &mut body.declaration, def);
+        let ended = !body.declaration.is_nested();
+        let untold = if ended { body.untold.take() } else { None };
+        let added = match (closed, untold) {
+            (Err(errors), _) => Err(errors),
+            (Ok(()), Some(added)) => Ok(added),
+            (Ok(()), None) => return,
+        };
         body.declared &= self.declares(ctx, added);
     }
 
@@ -362,6 +398,7 @@ impl<'a> ProgramEmitter<'a> {
         OpenEmission {
             declaration: Signatures::open_module(ctx, place),
             declared: true,
+            untold: None,
         }
     }
 

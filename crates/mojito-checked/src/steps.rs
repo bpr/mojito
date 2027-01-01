@@ -25,7 +25,7 @@ use std::collections::HashMap;
 /// A suite of a compound statement.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum Suite {
-    /// The body of a loop, a `try`, or a scope.
+    /// The body of a loop, a `try`, a scope, or a nested `def`.
     Body,
     /// The body of the branch at this index of an `if` or a `comptime if`.
     Arm(usize),
@@ -64,10 +64,9 @@ impl StmtPart {
 
 impl CheckedStmtOp {
     /// Whether the statement holds suites of its own, which its parts are
-    /// taken through. A declaration is taken whole.
+    /// taken through. A struct or a trait is taken whole.
     pub fn is_compound(&self) -> bool {
-        !matches!(self, Self::Def(_) | Self::Struct(_) | Self::Trait(_))
-            && !self.bodies().is_empty()
+        !matches!(self, Self::Struct(_) | Self::Trait(_)) && !self.bodies().is_empty()
     }
 
     /// The parts of a compound statement, in the order its nodes are built
@@ -84,8 +83,8 @@ impl CheckedStmtOp {
 
     /// The parts a compound statement takes before it enters `suite`, those
     /// that govern it, or before it enters any (`None`): a `comptime if` and a
-    /// `comptime match` read every condition as they open, and a `comptime for`
-    /// its iterable. A case of a `match` may test what a cluster read for it by
+    /// `comptime match` read every condition as they open, a `comptime for` its
+    /// iterable, and a `def` its defaults and `where` clauses. A case of a `match` may test what a cluster read for it by
     /// another case's command, so its parts are every command the check has
     /// emitted so far.
     pub fn header(&self, suite: Option<Suite>) -> Vec<StmtPart> {
@@ -101,6 +100,10 @@ impl CheckedStmtOp {
             }
             (Self::ComptimeIf { branches, .. }, None) => (branches.iter())
                 .flat_map(|(condition, _)| condition_parts(condition, None))
+                .collect(),
+            (Self::Def(def), None) => (def.params.iter().filter_map(|param| param.default))
+                .chain(def.where_clauses.iter().copied())
+                .map(StmtPart::Expression)
                 .collect(),
             (Self::Match { anchor, .. }, None) => anchor_part(*anchor).collect(),
             (Self::ComptimeMatch { anchor, cases }, None) => anchor_part(*anchor)
@@ -135,6 +138,7 @@ impl CheckedStmtOp {
                     .collect()
             }
             Self::Guard { orelse, .. } => vec![(Suite::Else, orelse)],
+            Self::Def(def) => vec![(Suite::Body, &def.body)],
             Self::ComptimeFor { body, .. } | Self::Scope(body) | Self::With { body, .. } => {
                 vec![(Suite::Body, body)]
             }
@@ -271,11 +275,12 @@ pub struct Suites {
 }
 
 impl Suites {
-    /// Those of the compound statement `op`, reached as `at`.
+    /// Those of the compound statement `op`, reached as `at`. A nested `def` is
+    /// a function of its own, lowered whatever the suites around it.
     pub fn of(ctx: &Context, op: &CheckedStmtOp, at: Reach) -> Self {
         let lowered = op.body_suites().into_iter().zip(op.lowered_suites(ctx));
         let suites = lowered.filter_map(|(suite, lowered)| {
-            let lowered = at.lowered && lowered;
+            let lowered = matches!(op, CheckedStmtOp::Def(_)) || (at.lowered && lowered);
             Some((suite?, Reach { lowered, ..at }))
         });
         Self {

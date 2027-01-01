@@ -1399,7 +1399,7 @@ package's checked syntax.
 | W9.14 | R3609 (landed 2027-01-01) | An operator, a subscript, or a condition is completed after its check. Landed with a store through a subscript and a condition's test made the consumer's use. What was found is below. | None of them is written late. | W9.13 |
 | W9.15 | R3610 (landed 2027-01-01) | A construction or a display is completed by the type it is consumed at. Landed with the construction made the consumer's use of the display, and each distinct one a node of its own. What was found is below. | None of them is written late. | W9.13 |
 | W9.16 | R3611 (landed 2027-01-01) | A closure's captures are completed after its body. Landed with a closure's body emitted before its storage, and with `WRITTEN_LATE` gone. W9.16a and W9.16b are the rest of the entry. What was found is below. | No fact in the program is written late, and the emitter opens a closure's body without its storage. | W9.14, W9.15 |
-| W9.16a | R3896 | A nested `def`'s body is sealed with the statement that declares it. | The check seals, lifts, and declares a nested `def` a statement at a time. | W9.16 |
+| W9.16a | R3896 (landed 2027-01-01) | A nested `def`'s body is sealed with the statement that declares it. Landed with a frame per open `def` in the lift and the declarations. What was found is below. | The check seals, lifts, and declares a nested `def` a statement at a time. | W9.16 |
 | W9.16b | R3897 | A nested `def`'s statements are emitted when the `def` ends. | The emitter reads a nested `def`'s body through steps alone. | W9.16a |
 | W9.17 | R3612 | The emitter reads an expression's operands from the checked nodes. | Only one walk in `mojito-emit` reads a checked node. | W9.7h, W9.8, W9.16b |
 | W9.18 | R3613 | An expression typed only to be evaluated leaves records to erase. | `probe.rs` and the emitter's undo log are deleted. | W9.17, R3290 (packages hold ops) |
@@ -3915,8 +3915,9 @@ package's checked syntax.
     for a fact written late. It ends nothing now.
   - The module initializer is set aside while the functions between its statements are
     checked.
-  - A nested `def` and a lambda are still taken whole, with their statement
-    (W9.16a and W9.16b, W9.18, W9.19).
+  - A nested `def` and a lambda were still taken whole, with their statement. A nested
+    `def` is now sealed by steps (W9.16a) and emitted whole (W9.16b). A lambda is taken
+    whole (W9.18, W9.19).
   - The modules of 4,108 programs, and the verdicts of 7,669, are unchanged.
 - What R3604 (W9.9) found, on 2027-01-01:
   - Upstream's `emitExpr` returns a value, and its consumer makes a new value from it.
@@ -4143,6 +4144,25 @@ package's checked syntax.
   - The modules of 94 programs changed of 4,572, all of them closures': the order of a
     closure's locals, and the numbers of its values. The output of 510 and the verdicts of
     7,669 are unchanged.
+- What R3896 (W9.16a) found, on 2027-01-01:
+  - Upstream knows whether a closure has storage before it resolves the body, from the
+    capture list. `CheckedDef::capture_list` now says the same: a list that is not empty.
+  - What the storage declares is known only at the close, so a reference to a capture-free
+    `def` nested in the closure cannot be named before. It keeps the check's symbol, as
+    upstream's keeps the nested symbol until `replaceDecl`.
+  - The close must select the arguments it keeps by their position. It may not write them
+    anew: a closure nested in it has by then moved some to its own storage's parameters.
+  - It must name the reference in what was declared too: fields, parameter and result
+    types, `where` clauses, and defaults. A closure trait is held as a string, so it is
+    spelled only once no `def` is open.
+  - No corpus program reaches the last two points. Each was found by a probe, while the
+    text of every corpus module was already equal.
+  - Once a capture-free `def` is promoted to module scope (R1431), a reference to it is
+    final when it is declared, and the withholding goes away.
+  - The storage's own parameters must reach its method's defaults too. They had not, so a
+    default constructing a type over a nested `def` was refused.
+  - The module text of 543 programs, most of them nesting a `def`, and the verdicts of
+    7,669, are unchanged. The output of one probe changed, that default's.
 - The slice sizes of W2 to W5 are estimates from line counts. The first entry
   of each stage corrects the stage's other entries against the tree it finds.
   In W6 to W10 the first entry of each part does.

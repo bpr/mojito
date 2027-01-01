@@ -194,6 +194,7 @@ assets/ok/closure_storage_drop_order.mojo	-	ineligible	no-scalar-entry-shape
 assets/ok/closure_storage_method_binders.mojo	-	ineligible	no-scalar-entry-shape
 assets/ok/closure_storage_origin_arguments.mojo	-	ineligible	no-scalar-entry-shape
 assets/ok/closure_storage_values.mojo	-	ineligible	no-scalar-entry-shape
+assets/ok/closure_type_names_nested_def.mojo	-	ineligible	no-scalar-entry-shape
 assets/ok/closure_witness_forwards_owned_argument.mojo	-	ineligible	no-scalar-entry-shape
 assets/ok/closures.mojo	-	ineligible	no-scalar-entry-shape
 assets/ok/codepoint_from_string.mojo	-	ineligible	no-scalar-entry-shape

@@ -14,6 +14,13 @@ to evolve under the `0.x` compatibility rules.
   (R3287). No behavior changes yet. The three slices R751 asked for are R3593
   to R3595.
 
+- A nested `def`'s statements are sealed, lifted, and declared one at a time, each as its
+  check ends (R3896), where the whole `def` was one statement. Its storage is declared as
+  it closes, when the enclosing parameters it names are known. A closure's default that
+  constructs a type over a nested `def`, as `h: Holder[helper] = 4` does, now runs where
+  `helper` reads an enclosing parameter. It was refused. A debug build still refuses it
+  (R3901).
+
 - A closure's storage is built after its body (R3611), as upstream's `constructClosure`
   builds it. A capture its list does not name is bound at the first statement that names
   it. The table of facts exempt from the late-write check, empty since R3610, is gone.

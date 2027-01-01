@@ -60,9 +60,10 @@ use std::sync::Arc;
 
 pub mod nested;
 
-use nested::{BodyDeclaration, Declaring, declare_thunk};
+use nested::{BodyDeclaration, Declaring, declare_thunk, spell_closure_traits};
 
 use crate::binders::EnclosingBinders;
+use mojito_checked::closure_uses::LiftedReferences;
 
 /// A program's declarations as they are made: its signatures, then what each
 /// body declares, in the order the bodies are emitted in, each with its place
@@ -120,6 +121,7 @@ impl Signatures {
         OpenDeclaration {
             place,
             body: body.map(|(name, binders)| BodyDeclaration::new(name, binders, HashMap::new())),
+            nested: Vec::new(),
         }
     }
 
@@ -133,6 +135,57 @@ impl Signatures {
                 binders,
                 HashMap::new(),
             )),
+            nested: Vec::new(),
+        }
+    }
+
+    /// Open the nested `def` `def`, the next statement of `open`, whose lifted
+    /// body is `symbol`.
+    pub fn enter_def(&self, ctx: &Context, open: &mut OpenDeclaration, def: (&CheckedDef, &str)) {
+        if let Some(body) = open.body.as_mut() {
+            let around = open.nested.last().unwrap_or(body);
+            let inner = around.enter_def(ctx, def, &self.declarations);
+            open.nested.push(inner);
+        }
+    }
+
+    /// Declare the nested `def` at statement `id`, the innermost open one of
+    /// `open`, whose node is closed, unless it is dead (`live`): its storage's
+    /// structs before those its body declared, which `references` names.
+    ///
+    /// # Errors
+    ///
+    /// As [`Self::declare`].
+    pub fn close_def(
+        &mut self,
+        ctx: &Context,
+        checked: CheckedBody<'_>,
+        open: &mut OpenDeclaration,
+        (id, references, live): (CheckedStmtId, &LiftedReferences, bool),
+    ) -> Result<(), Vec<String>> {
+        let Some(inner) = open.nested.pop().filter(|_| live) else {
+            return Ok(());
+        };
+        let mut errors = Vec::new();
+        if let Some(around) = open.nested.last_mut().or(open.body.as_mut()) {
+            let held = self.declarations.structs.len();
+            let into = &mut Declaring {
+                ctx,
+                checked,
+                declarations: &mut self.declarations,
+                invariant_errors: &mut errors,
+            };
+            let at = around.close_def(into, (id, inner), references);
+            let added = self.declarations.structs.len() - held;
+            let places = std::iter::repeat_n(StructPlace::Storage(open.place), added);
+            self.structs.splice(at..at, places);
+        }
+        open.spell_closure_traits(ctx, &mut self.declarations);
+        self.place(open.place, Part::Body);
+        if errors.is_empty() {
+            Ok(())
+        } else {
+            Err(errors)
         }
     }
 
@@ -157,7 +210,7 @@ impl Signatures {
             DeclaredPart::Expression(_, id) => tables.walk_expression(id, visit),
         });
         let mut errors = Vec::new();
-        if let Some(body) = &mut open.body {
+        if let Some(body) = open.nested.last_mut().or(open.body.as_mut()) {
             let into = &mut Declaring {
                 ctx,
                 checked,
@@ -171,6 +224,7 @@ impl Signatures {
                 }
             }
         }
+        open.spell_closure_traits(ctx, &mut self.declarations);
         self.place(open.place, Part::Body);
         if errors.is_empty() {
             Ok(added)
@@ -254,18 +308,33 @@ pub struct OpenDeclaration {
     /// What its statements declare; `None` for a body the compiler
     /// synthesizes and for a bodiless requirement.
     body: Option<BodyDeclaration>,
+    /// Each open nested `def`'s, outermost first.
+    nested: Vec<BodyDeclaration>,
 }
 
 impl OpenDeclaration {
+    /// Whether a nested `def` is open.
+    pub const fn is_nested(&self) -> bool {
+        !self.nested.is_empty()
+    }
+
     /// Its place in the program's module.
     pub const fn place(&self) -> BodyPlace {
         self.place
     }
 
+    /// Spell the closure trait of each storage declared so far, unless a nested
+    /// `def` is open.
+    fn spell_closure_traits(&mut self, ctx: &Context, declarations: &mut Declarations) {
+        if let Some(body) = self.body.as_mut().filter(|_| self.nested.is_empty()) {
+            body.spell_closure_traits(ctx, declarations);
+        }
+    }
+
     /// Close the compound statement `statement`, each of whose parts is
     /// declared.
     pub fn close(&mut self, statement: &CheckedStmt) {
-        if let Some(body) = &mut self.body {
+        if let Some(body) = self.nested.last_mut().or(self.body.as_mut()) {
             body.close(statement);
         }
     }
@@ -1226,13 +1295,14 @@ fn declare_default(
 ) -> Option<ArgDefaultKey> {
     let default = ParameterDefault::of(ctx, site)?;
     if let ParameterDefault::Evaluated(thunk) = &default {
-        declare_thunk(
+        let into = &mut Declaring {
             ctx,
-            (site.checked, thunk),
-            &HashMap::new(),
+            checked: site.checked,
             declarations,
             invariant_errors,
-        );
+        };
+        let traits = declare_thunk(into, thunk, &HashMap::new());
+        spell_closure_traits(ctx, traits, into.declarations);
     }
     Some(default.constant(ctx))
 }

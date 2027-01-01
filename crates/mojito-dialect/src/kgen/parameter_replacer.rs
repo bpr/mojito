@@ -36,8 +36,8 @@ use super::param::value::nested_key;
 use super::param::{ParamKey, PayloadBinder, generator};
 use super::parameter_evaluation_context::Evaluation;
 use super::pog::{
-    CallableDefaultKey, CallableDefaultPayload, ConstraintKey, DeclExtra, OptionalBinder,
-    OptionalType, PayloadOperand, PogDefault, PogList, PogMetadata,
+    ArgDefaultKey, ArgDefaultPayload, CallableDefaultKey, CallableDefaultPayload, ConstraintKey,
+    DeclExtra, OptionalBinder, OptionalType, PayloadOperand, PogDefault, PogList, PogMetadata,
 };
 use super::types::{
     self as kgen, FuncType, GeneratorType, ParamListType, ParamType, ParamTypeBody, SimdDtypeSlot,
@@ -292,6 +292,47 @@ impl<'a, R: ParameterReplacer + ?Sized> Replacing<'a, R> {
     /// The `where` constraint `clause` with its operands replaced.
     pub fn constraint(&mut self, clause: ConstraintKey) -> Result<ConstraintKey, ParamError> {
         constraint::map_operands(self.ctx, clause, &mut |leaf| self.operand(leaf))
+    }
+
+    /// The argument default `default` of a declaration with its parts replaced:
+    /// the function it runs and what it runs it at.
+    pub fn argument_default(
+        &mut self,
+        default: ArgDefaultKey,
+    ) -> Result<ArgDefaultKey, ParamError> {
+        let ctx = self.ctx;
+        let replaced = match default.get(ctx) {
+            ArgDefaultPayload::Construct {
+                target,
+                arg,
+                parameter,
+                arguments,
+            } => {
+                let (target, arguments) = self.symbol(target, arguments)?;
+                ArgDefaultPayload::Construct {
+                    target,
+                    arg: self.argument_default(*arg)?,
+                    parameter: self.optional_type(parameter)?,
+                    arguments,
+                }
+            }
+            ArgDefaultPayload::Evaluate {
+                function,
+                arguments,
+            } => {
+                let (function, arguments) = self.symbol(function, arguments)?;
+                ArgDefaultPayload::Evaluate {
+                    function,
+                    arguments,
+                }
+            }
+            ArgDefaultPayload::Int(_)
+            | ArgDefaultPayload::Float(_)
+            | ArgDefaultPayload::Bool(_)
+            | ArgDefaultPayload::String(_)
+            | ArgDefaultPayload::None => return Ok(default),
+        };
+        Ok(ArgDefaultKey::new(ctx, replaced))
     }
 
     /// A type whose replacer answers nothing, rebuilt over its replaced parts.
@@ -600,10 +641,7 @@ impl<'a, R: ParameterReplacer + ?Sized> Replacing<'a, R> {
             owner: owner.clone(),
             slot: *slot,
             trait_param: trait_param.map_or(OptionalBinder::Absent, OptionalBinder::Some),
-            callable_bound: match callable_bound {
-                OptionalType::Some(bound) => OptionalType::Some(self.ty(*bound)?),
-                OptionalType::Absent => OptionalType::Absent,
-            },
+            callable_bound: self.optional_type(callable_bound)?,
         };
         Ok((TraitType::get(ctx, bounds).into(), decl))
     }
@@ -794,6 +832,13 @@ impl<'a, R: ParameterReplacer + ?Sized> Replacing<'a, R> {
     ) -> Result<(GeneratorType, ParamKey), ParamError> {
         self.within(&list.decls, |walk| {
             Ok((walk.signature(list)?, walk.param(body)?))
+        })
+    }
+
+    fn optional_type(&mut self, ty: &OptionalType) -> Result<OptionalType, ParamError> {
+        Ok(match ty {
+            OptionalType::Some(ty) => OptionalType::Some(self.ty(*ty)?),
+            OptionalType::Absent => OptionalType::Absent,
         })
     }
 

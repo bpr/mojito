@@ -3832,8 +3832,11 @@ pub struct CheckedDef {
     /// upstream's closure op holds its captured values; default captures
     /// are found from its body's checked bindings.
     pub captures: Vec<CheckedCapture>,
-    /// Whether it declares a capture list (`{...}`), for which upstream's
-    /// `constructClosure` builds a closure storage struct.
+    /// Whether it declares a capture list that is not empty: an entry, or a
+    /// default convention. A nested `def` is a closure with storage exactly when
+    /// it does, before its body is checked, as upstream's `constructClosure`
+    /// builds a storage struct for it and its `promoteClosure` makes any other a
+    /// function.
     pub capture_list: bool,
     /// The storage struct its closure is, for a capture-list `def` or a
     /// capturing lambda that captures, as upstream's `liftClosure`

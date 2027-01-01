@@ -291,7 +291,9 @@ enum Construct {
 
 fn push_steps(tables: &CheckedTables, statements: &[CheckedStmtId], steps: &mut Vec<BodyStep>) {
     for id in statements {
-        let compound = (tables.statement(*id)).filter(|node| node.op.is_compound());
+        // A nested `def` is built whole, as one statement of the body.
+        let compound = (tables.statement(*id))
+            .filter(|node| node.op.is_compound() && !matches!(node.op, CheckedStmtOp::Def(_)));
         let Some(node) = compound else {
             steps.push(BodyStep::Statement(*id));
             continue;

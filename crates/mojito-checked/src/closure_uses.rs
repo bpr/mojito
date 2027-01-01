@@ -25,8 +25,8 @@ use crate::ast_type::{AstType, TableParams};
 use crate::checked::{
     AnnotationSite, CheckedClosureStorage, CheckedClosureUses, CheckedDef, CheckedNodeId,
     CheckedOp, CheckedParamArg, CheckedProgram, CheckedStmt, CheckedStmtId, CheckedStmtOp,
-    CheckedTables, ComptimeIteration, FunctionReference, GenericSite, Rewrite, RewriteTypes,
-    SiteTypes, WalkResult, Walked,
+    CheckedTables, ComptimeIteration, GenericSite, Rewrite, RewriteTypes, SiteTypes, WalkResult,
+    Walked,
 };
 use crate::unit::LoweringUnit;
 use mojito_ast::call::CompileTimeParam;
@@ -41,11 +41,11 @@ use mojito_dialect::kgen::param_list::{ParamList, Parameter};
 use mojito_dialect::kgen::parameter_replacer::{
     ParameterReplacer, Replaced, Replacing, ScopedBinder,
 };
+use mojito_dialect::kgen::pog::{ArgDefaultKey, ConstraintKey};
 use mojito_dialect::kgen::types::GeneratorType;
 use mojito_dialect::lit::application::application;
 use mojito_dialect::lit::types::StructType;
 use mojito_dialect::types::{PayloadTyArg, dyn_cast};
-use mojito_symbol::symbol_ref::SymbolRef;
 use pliron::context::Context;
 use pliron::r#type::TypeHandle;
 use std::cell::RefCell;
@@ -382,8 +382,8 @@ impl<'a> ClosureLift<'a> {
         };
         for (parameter, default) in defaults {
             let sites = NestedDefSite::list(self.tables.lifted_lambda_defs(self.ctx, default), &[]);
-            let name = mojito_symbol::symbol::lifted_default_name(&body.symbol, &parameter);
-            let scope = body.scope.clone();
+            let name = mojito_symbol::symbol::lifted_default_name(&body.frame().path, &parameter);
+            let scope = body.frame().scope.clone();
             let found = self.collect(&mut body, |collector, _| {
                 collector.scope(sites, &name, &scope, &mut HashMap::new())
             })?;
@@ -414,6 +414,67 @@ impl<'a> ClosureLift<'a> {
         body.bindings.extend(self.binding(statement));
     }
 
+    /// Enter the body of the nested `def` `def`, whose header is lifted in the
+    /// body around it.
+    pub fn enter_def(&self, body: &mut BodyLift, def: &CheckedDef) {
+        body.enter(self.ctx, def);
+    }
+
+    /// Lift the nested `def` at statement `id`, the innermost open one, whose
+    /// node is closed: collect what it uses, register it in the body around it,
+    /// name the references its own body withheld ([`LiftFrame::withheld`]), and
+    /// lift the lambdas of its parameters' defaults. What is answered names those
+    /// references in what was declared while it was open.
+    ///
+    /// # Errors
+    ///
+    /// As [`Self::open_body`].
+    pub fn close_def(
+        &mut self,
+        body: &mut BodyLift,
+        id: CheckedStmtId,
+        live: bool,
+    ) -> Result<LiftedReferences, String> {
+        let inner = body.open.pop().ok_or("no nested `def` is open")?;
+        let Some(def) = self.tables.def(id).filter(|_| live) else {
+            self.part(body, &[id], &[], false)?;
+            return Ok(LiftedReferences::default());
+        };
+        let around = body.frame();
+        let (path, scope) = (around.path.clone(), around.scope.clone());
+        let site = (def, around.loop_indices(), id);
+        let defaults = defaults(&def.params);
+        let mut named = LiftedReferences::default();
+        let found = self.collect(body, |collector, registry| {
+            let declared = collector.declare(&site, &path, &scope, registry)?;
+            let enclosing = scope.with_loops(collector.ctx, &site.1);
+            let enclosing = enclosing.within(collector.ctx, &declared);
+            for WithheldReference {
+                name,
+                symbol,
+                scope,
+            } in inner.withheld
+            {
+                collector.refer(&name, &symbol, scope.closed_in(&enclosing));
+                if let Some(reference) = collector.references.get(&name) {
+                    named.0.insert(name, reference.clone());
+                }
+            }
+            let own = enclosing.with(collector.ctx, &def.signature.param_list(collector.ctx));
+            collector.defaults(&defaults, &declared.body, &own)
+        })?;
+        let nodes = if named.is_empty() {
+            let values: Vec<CheckedNodeId> = defaults.iter().map(|(_, value)| *value).collect();
+            let mut nodes = Nodes::under(self.tables, &[], &values);
+            nodes.statements.push(id);
+            nodes
+        } else {
+            Nodes::under(self.tables, &[id], &[])
+        };
+        self.settle(body, found, &nodes);
+        Ok(named)
+    }
+
     /// Lift the closures of expression `id` of the open statement `statement`,
     /// unless it is dead (`live`), and rewrite its nodes. Past its iterable, a
     /// `comptime for` has entered its loop, whose index its suite's closures may
@@ -429,10 +490,14 @@ impl<'a> ClosureLift<'a> {
         id: CheckedNodeId,
         live: bool,
     ) -> Result<(), String> {
-        let lifted = self.part(body, &[], &[id], live);
+        // The lambdas of a `def`'s defaults are lifted as it closes.
+        let lifts = live && !matches!(statement.op, CheckedStmtOp::Def(_));
+        let lifted = self.part(body, &[], &[id], lifts);
         if matches!(statement.op, CheckedStmtOp::ComptimeFor { .. }) {
             self.rewrite_statement(body, statement);
-            body.loops.push(LoopIndex::of_loop(self.ctx, statement));
+            body.frame_mut()
+                .loops
+                .push(LoopIndex::of_loop(self.ctx, statement));
         }
         lifted
     }
@@ -442,7 +507,7 @@ impl<'a> ClosureLift<'a> {
     pub fn close(&self, body: &mut BodyLift, statement: &mut CheckedStmt) {
         self.rewrite_statement(body, statement);
         if matches!(statement.op, CheckedStmtOp::ComptimeFor { .. }) {
-            body.loops.pop();
+            body.frame_mut().loops.pop();
         }
     }
 
@@ -460,7 +525,7 @@ impl<'a> ClosureLift<'a> {
         } else {
             Vec::new()
         };
-        if body.references.is_empty() {
+        if found.is_empty() && body.references.is_empty() && body.storages.is_empty() {
             return Ok(());
         }
         let nodes = Nodes::under(self.tables, statements, expressions);
@@ -487,9 +552,9 @@ impl<'a> ClosureLift<'a> {
         if sites.is_empty() && lifted.is_empty() {
             return Ok(Vec::new());
         }
-        let loops: Vec<LoopIndex> = body.loops.iter().flatten().cloned().collect();
-        let scope = body.scope.with_loops(ctx, &loops);
-        let symbol = body.symbol.clone();
+        let loops = body.frame().loop_indices();
+        let scope = body.frame().scope.with_loops(ctx, &loops);
+        let symbol = body.frame().path.clone();
         self.collect(body, |collector, registry| {
             collector.scope(sites, &symbol, &scope, registry)?;
             collector.lifted(lifted, &scope)
@@ -507,9 +572,14 @@ impl<'a> ClosureLift<'a> {
             tables: self.tables,
             found: Vec::new(),
             references: std::mem::take(&mut body.references),
+            withheld: Vec::new(),
         };
-        let taken = take(&mut collector, &mut body.registry);
+        let taken = take(&mut collector, &mut body.frame_mut().registry);
         body.references = collector.references;
+        let withheld = collector.withheld;
+        if let Some(closure) = body.open.iter_mut().rev().find(|frame| frame.storage) {
+            closure.withheld.extend(withheld);
+        }
         taken.map(|()| collector.found)
     }
 
@@ -645,6 +715,37 @@ impl<'a> ClosureLift<'a> {
     }
 }
 
+/// The references to what a closure nests that its close names
+/// ([`ClosureLift::close_def`]): each kept its check-time name in what was
+/// declared while the closure was open.
+#[derive(Debug, Default)]
+pub struct LiftedReferences(HashMap<String, NestedReference>);
+
+impl LiftedReferences {
+    pub fn is_empty(&self) -> bool {
+        self.0.is_empty()
+    }
+
+    /// `ty` with each of them named.
+    pub fn ty(&self, ctx: &Context, ty: TypeHandle) -> TypeHandle {
+        (Replacing::new(ctx, &self.rewrite()).ty(ty)).unwrap_or(ty)
+    }
+
+    /// The `where` clause `clause` with each of them named.
+    pub fn constraint(&self, ctx: &Context, clause: ConstraintKey) -> ConstraintKey {
+        (Replacing::new(ctx, &self.rewrite()).constraint(clause)).unwrap_or(clause)
+    }
+
+    /// The parameter default `default` with each of them named.
+    pub fn argument_default(&self, ctx: &Context, default: ArgDefaultKey) -> ArgDefaultKey {
+        (Replacing::new(ctx, &self.rewrite()).argument_default(default)).unwrap_or(default)
+    }
+
+    const fn rewrite(&self) -> NestedReferences<'_> {
+        NestedReferences(&self.0)
+    }
+}
+
 impl CheckedProgram {
     /// The names the check gave lifted closures before their lift
     /// ([`mojito_symbol::symbol::nested_closure_storage_name`],
@@ -737,16 +838,9 @@ impl Nodes {
 /// What the lift of one body knows between two of its statements.
 #[derive(Debug)]
 pub struct BodyLift {
-    /// The symbol it lowers to, which its nested declarations are named under.
-    symbol: String,
-    /// The binders in scope at its root: a function's own, a method's or
-    /// default wrapper's struct's and then its own, a trait default's trait's
-    /// and then its own, none at module scope.
-    scope: BinderScope,
-    /// The index of each `comptime for` entered, outermost first.
-    loops: Vec<Option<LoopIndex>>,
-    /// The storage type of each closure it declared.
-    registry: HashMap<OwnerId, AstType>,
+    own: LiftFrame,
+    /// Each open nested `def`'s, outermost first.
+    open: Vec<LiftFrame>,
     /// The lifted reference to each capture-free nested body, by its
     /// check-time symbol ([`mojito_symbol::symbol::nested_check_name`]).
     references: HashMap<String, NestedReference>,
@@ -766,12 +860,49 @@ impl BodyLift {
         )
     }
 
+    /// The symbol the body of the innermost open `def` lowers to.
+    pub fn lowered(&self) -> &str {
+        &self.frame().lowered
+    }
+
+    /// The frame of the innermost open `def`, or of the body itself.
+    fn frame(&self) -> &LiftFrame {
+        self.open.last().unwrap_or(&self.own)
+    }
+
+    fn frame_mut(&mut self) -> &mut LiftFrame {
+        self.open.last_mut().unwrap_or(&mut self.own)
+    }
+
+    /// Enter the body of the nested `def` `def`, the next statement of this one.
+    /// A closure's storage declares the binders the closure is found to name, so
+    /// until it closes they do not lead its scope.
+    fn enter(&mut self, ctx: &Context, def: &CheckedDef) {
+        let around = self.frame();
+        let path = mojito_symbol::symbol::nested_lifted_name(&around.path, &def.symbol);
+        let mut scope = around.scope.with_loops(ctx, &around.loop_indices());
+        let storage = def.capture_list;
+        let lowered = if storage {
+            scope = scope.applying(ctx, &ParamList::new(ctx));
+            scope.open = true;
+            let symbol = mojito_symbol::symbol::nested_lifted_name(&around.path, &def.name);
+            mojito_symbol::symbol::closure_method_name(&symbol, &def.name)
+        } else {
+            path.clone()
+        };
+        let registry = around.registry.clone();
+        let scope = scope.with(ctx, &def.signature.param_list(ctx));
+        self.open.push(LiftFrame {
+            storage,
+            registry,
+            ..LiftFrame::new(path, lowered, scope)
+        });
+    }
+
     fn new(symbol: String, scope: BinderScope) -> Self {
         Self {
-            symbol,
-            scope,
-            loops: Vec::new(),
-            registry: HashMap::new(),
+            own: LiftFrame::new(symbol.clone(), symbol, scope),
+            open: Vec::new(),
             references: HashMap::new(),
             storages: HashMap::new(),
             bindings: HashMap::new(),
@@ -849,6 +980,60 @@ impl BodyLift {
     }
 }
 
+/// What the lift knows of one body, a unit's or an open nested `def`'s.
+#[derive(Debug)]
+struct LiftFrame {
+    /// Its path, which its nested declarations are named under.
+    path: String,
+    /// The symbol it lowers to, its storage's method for a closure's.
+    lowered: String,
+    /// Whether it is a closure's, which has storage.
+    storage: bool,
+    /// The binders in scope at its root: a function's own, a method's or
+    /// default wrapper's struct's and then its own, a trait default's trait's
+    /// and then its own, those of the body around it and then its own for a
+    /// nested `def`'s, none at module scope.
+    scope: BinderScope,
+    /// The index of each `comptime for` entered, outermost first.
+    loops: Vec<Option<LoopIndex>>,
+    /// The storage type of each closure in scope: the enclosing bodies', then
+    /// those it declared.
+    registry: HashMap<OwnerId, AstType>,
+    /// The references to what this closure nests, in the order declared, that
+    /// its storage's parameters are to lead. Each keeps its check-time name until
+    /// the closure closes and its uses are known.
+    withheld: Vec<WithheldReference>,
+}
+
+impl LiftFrame {
+    fn new(path: String, lowered: String, scope: BinderScope) -> Self {
+        Self {
+            path,
+            lowered,
+            storage: false,
+            scope,
+            loops: Vec::new(),
+            registry: HashMap::new(),
+            withheld: Vec::new(),
+        }
+    }
+
+    fn loop_indices(&self) -> Vec<LoopIndex> {
+        self.loops.iter().flatten().cloned().collect()
+    }
+}
+
+/// A capture-free body nested in an open closure.
+#[derive(Debug)]
+struct WithheldReference {
+    /// Its check-time symbol.
+    name: String,
+    /// The lifted one.
+    symbol: String,
+    /// The scope it is declared in.
+    scope: BinderScope,
+}
+
 /// The names the check gave closures before their lift that a walk meets:
 /// nested storage structs' and nested bodies' symbols.
 #[derive(Default)]
@@ -892,6 +1077,9 @@ struct BinderScope {
     /// The enclosing `comptime for` loops' variables, each checked binding
     /// with the index binder it denotes.
     loop_bindings: Vec<(OwnerId, ParamRef)>,
+    /// Whether an open closure is around it, whose storage's parameters are to
+    /// lead `applied`.
+    open: bool,
 }
 
 impl BinderScope {
@@ -901,6 +1089,26 @@ impl BinderScope {
             declarations: ParamList::new(ctx),
             applied: ParamList::new(ctx),
             loop_bindings: Vec::new(),
+            open: false,
+        }
+    }
+
+    /// The scope in the body of `declared`, which is declared here, its own
+    /// parameters aside: a closure's storage's parameters stand for the binders.
+    fn within(&self, ctx: &Context, declared: &DeclaredSite) -> Self {
+        (declared.applied.as_ref())
+            .map_or_else(|| self.clone(), |applied| self.applying(ctx, applied))
+    }
+
+    /// This scope, recorded in a closure while it was open, now that `closure`
+    /// is the scope in its body.
+    fn closed_in(&self, closure: &Self) -> Self {
+        let mut applied = closure.applied.clone();
+        applied.extend(self.applied.generator());
+        Self {
+            applied,
+            open: closure.open,
+            ..self.clone()
         }
     }
 
@@ -917,6 +1125,7 @@ impl BinderScope {
     fn applying(&self, ctx: &Context, closed_over: &ParamList) -> Self {
         Self {
             applied: applied(ctx, closed_over),
+            open: false,
             ..self.clone()
         }
     }
@@ -925,21 +1134,27 @@ impl BinderScope {
     /// applied to the binders it closes over, origins erased and each
     /// once, as the elaborator binds a nested body's enclosing binders.
     fn reference(&self, ctx: &Context, symbol: &str) -> NestedReference {
-        let mut seen = HashSet::new();
-        let arguments = (self.applied.params(ctx).instance_params())
-            .filter(|param| seen.insert(param.param_id()))
-            .map(|param| param.own_argument(ctx))
+        let arguments = |list: &ParamList| -> Vec<ParamId> {
+            let mut seen = HashSet::new();
+            (list.params(ctx).arguments_params())
+                .map(DeclaredParam::param_id)
+                .filter(|id| seen.insert(id.clone()))
+                .collect()
+        };
+        let enclosing = arguments(&self.declarations);
+        let applied = arguments(&self.applied);
+        let kept: Vec<usize> = (applied.iter())
+            .filter_map(|id| enclosing.iter().position(|declared| declared == id))
             .collect();
-        let enclosing = (self.declarations.params(ctx).arguments_params())
-            .map(DeclaredParam::param_id)
-            .collect::<HashSet<_>>()
-            .len();
+        debug_assert_eq!(
+            kept.len(),
+            applied.len(),
+            "`{symbol}` closes over a binder no scope around it declares"
+        );
         NestedReference {
-            lifted: FunctionReference {
-                symbol: SymbolRef::new(symbol),
-                arguments,
-            },
-            enclosing,
+            symbol: symbol.to_string(),
+            kept,
+            enclosing: enclosing.len(),
         }
     }
 
@@ -958,14 +1173,19 @@ impl BinderScope {
 
 /// The reference a [`ClosureLift`] makes of each the check made to one
 /// capture-free nested body.
-#[derive(Debug)]
+///
+/// It selects among the arguments the check's reference has: a closure nested
+/// around the reference may have moved one to its own storage's parameter.
+#[derive(Debug, Clone)]
 struct NestedReference {
-    /// The lifted body, applied to the binders it closes over.
-    lifted: FunctionReference,
+    /// The lifted body.
+    symbol: String,
+    /// The position, among the leading arguments of the check's reference, of
+    /// each binder the lifted body closes over.
+    kept: Vec<usize>,
     /// How many leading arguments the check's reference has: every binder in
     /// scope where the body is declared, each once, its origins and their
-    /// `mut=` binders aside. Those its enclosing closure's storage does not
-    /// declare are no argument of `lifted`.
+    /// `mut=` binders aside.
     enclosing: usize,
 }
 
@@ -996,6 +1216,17 @@ struct Collector<'t> {
     /// The lifted reference to each capture-free nested body, by its
     /// check-time symbol ([`mojito_symbol::symbol::nested_check_name`]).
     references: HashMap<String, NestedReference>,
+    /// Those found in an open closure ([`LiftFrame::withheld`]).
+    withheld: Vec<WithheldReference>,
+}
+
+/// A nested declaration as its scope declares it ([`Collector::declare`]).
+struct DeclaredSite {
+    /// The symbol its body lowers to.
+    body: String,
+    path: String,
+    /// The binders its storage declares; `None` for one without storage.
+    applied: Option<ParamList>,
 }
 
 /// An expression of one lexical scope the check lifted to a function of
@@ -1036,9 +1267,18 @@ impl Collector<'_> {
             .find_nested_defs(self.ctx, body, &mut Vec::new(), &mut sites, &mut lifted);
         self.scope(sites, path, scope, &mut registry.clone())?;
         self.lifted(lifted, scope)?;
-        // A default's lambdas are a scope of their own, the function its
-        // default is lifted to, which registers none of the body's
-        // closures.
+        self.defaults(defaults, symbol, scope)
+    }
+
+    /// Collect the uses of the lambdas of `defaults`, each a scope of its own,
+    /// the function its default is lifted to, which registers none of the
+    /// closures of the body `symbol`.
+    fn defaults(
+        &mut self,
+        defaults: &[(String, CheckedNodeId)],
+        symbol: &str,
+        scope: &BinderScope,
+    ) -> Result<(), String> {
         for (parameter, default) in defaults {
             let defs = self.tables.lifted_lambda_defs(self.ctx, *default);
             self.scope(
@@ -1113,72 +1353,99 @@ impl Collector<'_> {
             })
             .collect();
         let mut bodies = Vec::with_capacity(sites.len());
-        for (def, loops, node) in &sites {
-            let name = def.name.as_str();
-            let path = mojito_symbol::symbol::nested_lifted_name(parent, &def.symbol);
-            let symbol = if def.storage.is_some() {
-                mojito_symbol::symbol::nested_lifted_name(parent, name)
-            } else {
-                path.clone()
-            };
-            let in_scope = scope.with(self.ctx, &LoopIndex::list(self.ctx, loops));
-            if let Some(statement) = tables.statement(*node) {
-                self.references.insert(
-                    mojito_symbol::symbol::nested_check_name(statement.syntax_id),
-                    in_scope.reference(self.ctx, &symbol),
-                );
-            }
-            let uses = (def.storage.as_ref()).map_or(Ok(None), |storage| {
-                closure_uses(
-                    (self.ctx, tables),
-                    def,
-                    storage,
-                    &mojito_symbol::symbol::closure_storage_name(&symbol),
-                    &in_scope,
-                    registry,
-                )
-            })?;
-            if let Some(uses) = &uses
-                && let Some(binding) = tables
-                    .statement(*node)
-                    .and_then(|statement| statement.binding)
-            {
-                let ctx = self.ctx;
-                let name = mojito_symbol::symbol::closure_storage_name(&symbol);
-                let own = own_arguments(ctx, uses.binders);
-                registry.insert(binding, AstType(application(ctx, &name, own)));
-            }
-            // A body with storage is its storage's method, whose defaults are
-            // lifted under the method's symbol.
-            let body = if uses.is_some() {
-                mojito_symbol::symbol::closure_method_name(&symbol, name)
-            } else {
-                symbol.clone()
-            };
-            // Its storage's parameters stand for the binders it names,
-            // which lead the scope of the method and of what is nested in it.
-            let applied = (uses.as_ref()).map(|uses| {
-                (uses.binders.and_then(|list| list.dyn_cast(self.ctx)))
-                    .map_or_else(|| ParamList::new(self.ctx), |list| ParamList::of(&list))
-            });
-            bodies.push((body, path, applied));
-            self.found.push((*node, Lifted { symbol, uses }));
+        for site in &sites {
+            bodies.push(self.declare(site, parent, scope, registry)?);
         }
-        for ((def, loops, _), (body, path, applied)) in sites.into_iter().zip(bodies) {
+        for ((def, loops, _), declared) in sites.into_iter().zip(bodies) {
             let enclosing = scope.with_loops(self.ctx, &loops);
-            let enclosing = match applied {
-                Some(applied) => enclosing.applying(self.ctx, &applied),
-                None => enclosing,
-            };
+            let enclosing = enclosing.within(self.ctx, &declared);
             self.declaration(
                 &def.body,
                 &defaults(&def.params),
-                (&body, &path),
+                (&declared.body, &declared.path),
                 &enclosing.with(self.ctx, &def.signature.param_list(self.ctx)),
                 registry,
             )?;
         }
         Ok(())
+    }
+
+    /// Make each reference to `name`, the check-time symbol of a body declared
+    /// in `scope`, one to the lifted `symbol`, or withhold it until the open
+    /// closure around it closes.
+    fn refer(&mut self, name: &str, symbol: &str, scope: BinderScope) {
+        if scope.open {
+            self.withheld.push(WithheldReference {
+                name: name.to_string(),
+                symbol: symbol.to_string(),
+                scope,
+            });
+        } else {
+            (self.references).insert(name.to_string(), scope.reference(self.ctx, symbol));
+        }
+    }
+
+    /// Collect the uses of the declaration at `node`, whose `def` is `def`, in
+    /// the body of path `parent`, and register its storage.
+    fn declare(
+        &mut self,
+        (def, loops, node): &(&CheckedDef, Vec<LoopIndex>, CheckedStmtId),
+        parent: &str,
+        scope: &BinderScope,
+        registry: &mut HashMap<OwnerId, AstType>,
+    ) -> Result<DeclaredSite, String> {
+        let tables = self.tables;
+        let name = def.name.as_str();
+        let path = mojito_symbol::symbol::nested_lifted_name(parent, &def.symbol);
+        let symbol = if def.storage.is_some() {
+            mojito_symbol::symbol::nested_lifted_name(parent, name)
+        } else {
+            path.clone()
+        };
+        let in_scope = scope.with(self.ctx, &LoopIndex::list(self.ctx, loops));
+        if let Some(statement) = tables.statement(*node) {
+            let name = mojito_symbol::symbol::nested_check_name(statement.syntax_id);
+            self.refer(&name, &symbol, in_scope.clone());
+        }
+        let uses = (def.storage.as_ref()).map_or(Ok(None), |storage| {
+            closure_uses(
+                (self.ctx, tables),
+                def,
+                storage,
+                &mojito_symbol::symbol::closure_storage_name(&symbol),
+                &in_scope,
+                registry,
+            )
+        })?;
+        if let Some(uses) = &uses
+            && let Some(binding) = tables
+                .statement(*node)
+                .and_then(|statement| statement.binding)
+        {
+            let ctx = self.ctx;
+            let name = mojito_symbol::symbol::closure_storage_name(&symbol);
+            let own = own_arguments(ctx, uses.binders);
+            registry.insert(binding, AstType(application(ctx, &name, own)));
+        }
+        // A body with storage is its storage's method, whose defaults are
+        // lifted under the method's symbol.
+        let body = if uses.is_some() {
+            mojito_symbol::symbol::closure_method_name(&symbol, name)
+        } else {
+            symbol.clone()
+        };
+        // Its storage's parameters stand for the binders it names,
+        // which lead the scope of the method and of what is nested in it.
+        let applied = (uses.as_ref()).map(|uses| {
+            (uses.binders.and_then(|list| list.dyn_cast(self.ctx)))
+                .map_or_else(|| ParamList::new(self.ctx), |list| ParamList::of(&list))
+        });
+        self.found.push((*node, Lifted { symbol, uses }));
+        Ok(DeclaredSite {
+            body,
+            path,
+            applied,
+        })
     }
 }
 
@@ -1560,14 +1827,12 @@ impl ParameterReplacer for NestedReferences<'_> {
         symbol: &str,
         arguments: &[PayloadTyArg],
     ) -> Replaced<(String, Vec<PayloadTyArg>)> {
-        Ok(self
-            .0
-            .get(symbol)
-            .map(|NestedReference { lifted, enclosing }| {
-                let own = arguments.iter().skip(*enclosing);
-                let arguments = lifted.arguments.iter().chain(own).cloned().collect();
-                (lifted.symbol.to_string(), arguments)
-            }))
+        Ok(self.0.get(symbol).map(|reference| {
+            let kept = reference.kept.iter().filter_map(|at| arguments.get(*at));
+            let own = arguments.iter().skip(reference.enclosing);
+            let arguments = kept.chain(own).cloned().collect();
+            (reference.symbol.clone(), arguments)
+        }))
     }
 }
 
@@ -1608,6 +1873,56 @@ mod tests {
             (closure_and_reader(ctx, &name, None).unlifted_names(ctx, &HashMap::new())).is_empty(),
             "a closure that was not lifted keeps its name"
         );
+    }
+
+    /// A reference to a body nested in an open closure keeps its check-time name.
+    /// The close selects, among the arguments the check gave it, those at the
+    /// binders the closure's storage declares, whatever a closure nested in it has
+    /// made of them.
+    #[test]
+    fn an_open_closure_withholds_the_references_to_what_it_nests() {
+        let ctx = &Context::new();
+        let list = |owner: &str, slots: &[(usize, &str)]| {
+            let mut list = ParamList::new(ctx);
+            for (slot, name) in slots {
+                let binder = ParamRef {
+                    id: ParamId::new(owner, *slot),
+                    name: (*name).into(),
+                };
+                list.declare(Parameter::of_value(&binder, AstType::int(ctx).0));
+            }
+            list
+        };
+        let declared = list("run", &[(0, "unused"), (1, "n")]);
+        let function = BinderScope::new(ctx).with(ctx, &declared);
+        let own = list("outer", &[(0, "m")]);
+        let mut open = function.applying(ctx, &ParamList::new(ctx));
+        open.open = true;
+        let mut collector = Collector {
+            ctx,
+            tables: &CheckedTables::default(),
+            found: Vec::new(),
+            references: HashMap::new(),
+            withheld: Vec::new(),
+        };
+        collector.refer("$nested$7", "helper", open.with(ctx, &own));
+        assert!(collector.references.is_empty());
+        let withheld = collector.withheld.pop().expect("it is withheld");
+
+        let named = list("run", &[(1, "n")]);
+        let closed = (withheld.scope).closed_in(&function.applying(ctx, &named));
+        collector.refer(&withheld.name, &withheld.symbol, closed);
+        assert!(collector.withheld.is_empty());
+        let reference = &collector.references["$nested$7"];
+        assert_eq!((&reference.kept, reference.enclosing), (&vec![1, 2], 3));
+
+        let values: Vec<PayloadTyArg> = ["Unused", "Moved", "M", "Own"]
+            .map(|name| PayloadTyArg::Ty(application(ctx, name, Vec::new())))
+            .to_vec();
+        let names = NestedReferences(&collector.references);
+        let renamed = Replacing::new(ctx, &names).symbol("$nested$7", &values);
+        let expected = ("helper".to_string(), values[1..].to_vec());
+        assert_eq!(renamed.expect("it closes"), expected);
     }
 
     /// A program of a nested `def` whose storage recorded `uses`, and of an
