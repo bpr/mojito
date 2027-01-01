@@ -886,6 +886,8 @@ impl Checker<'_> {
             })
     }
 
+    /// The type of the function value `source` reads at the bracket `arguments`,
+    /// the function recorded at `span` where `record` is set.
     pub(super) fn infer_specialized_callable_value(
         &self,
         span: &SourceSpan,
@@ -894,6 +896,47 @@ impl Checker<'_> {
         expected: Option<AstType>,
         record: bool,
     ) -> Result<Option<AstType>, TypeError> {
+        let selected = self.selected_callable_value(span, source, arguments, expected, record)?;
+        Ok(selected.map(|selected| self.callable_value_type(span, selected, record)))
+    }
+
+    /// The type of the function value `selected`, which is recorded at `span`
+    /// where `record` is set. A generic function's value names its instance at the
+    /// arguments the bracket bound, as upstream's symbol reference names a
+    /// specialization; the emitter carries them to the elaborator.
+    pub(super) fn callable_value_type(
+        &self,
+        span: &SourceSpan,
+        (ty, function): (AstType, FunctionSymbol),
+        record: bool,
+    ) -> AstType {
+        if record {
+            let mut facts = self.record_at(span.clone());
+            if !function.arguments.is_empty() {
+                facts.generic_instantiation = Some(mojito_checked::checked::GenericInstantiation {
+                    callee: function.symbol.clone(),
+                    arguments: function.arguments,
+                });
+            }
+            facts.overload_target = Some(function.symbol);
+            drop(facts);
+            self.record_type(span, ty);
+        }
+        ty
+    }
+
+    /// The function value `source` reads at the bracket `arguments`: its type, and
+    /// the function at the arguments the bracket bound. Nothing of the answer is
+    /// recorded at `span`, so a callable parameter's argument is asked for the
+    /// function it names here; `record` keeps what typing the bracket records.
+    pub(super) fn selected_callable_value(
+        &self,
+        span: &SourceSpan,
+        source: CallableValueSource<'_>,
+        arguments: &[mojito_ast::ast::ParamArg],
+        expected: Option<AstType>,
+        record: bool,
+    ) -> Result<Option<(AstType, FunctionSymbol)>, TypeError> {
         let Some((selected, instance_arguments, target)) =
             self.specialized_callable_value(span, source, arguments, expected, record)?
         else {
@@ -912,21 +955,11 @@ impl Checker<'_> {
                 selected,
             ),
         };
-        if record {
-            // A generic function's value names its instance at the arguments
-            // the bracket bound, as upstream's symbol reference names a
-            // specialization; the emitter carries them to the elaborator.
-            if !instance_arguments.is_empty() {
-                self.record_at(span.clone()).generic_instantiation =
-                    Some(mojito_checked::checked::GenericInstantiation {
-                        callee: target.clone(),
-                        arguments: instance_arguments,
-                    });
-            }
-            self.record_at(span.clone()).overload_target = Some(target);
-            self.record_type(span, selected);
-        }
-        Ok(Some(selected))
+        let function = FunctionSymbol {
+            symbol: target,
+            arguments: instance_arguments,
+        };
+        Ok(Some((selected, function)))
     }
 
     /// `ty`, the type of the function value the binding `name` reads,

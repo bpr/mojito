@@ -44,6 +44,18 @@ pub(in crate::checker) struct BoundCall<'a> {
     pub(in crate::checker) raises: Option<AstType>,
 }
 
+/// The occurrence of a call the check makes of `expression`'s value, which no node
+/// holds: its `ordinal` is past every one a desugar derives, so the call's facts
+/// never meet the expression's own. Whoever makes the call takes its contract off it
+/// ([`Checker::take_call`]).
+pub(in crate::checker) fn call_of_its_own(expression: &Expr, ordinal: u32) -> SourceSpan {
+    SourceSpan::syntax(
+        expression.source.clone(),
+        expression.span,
+        SyntaxId::derived(expression.syntax_id, ordinal),
+    )
+}
+
 impl Checker<'_> {
     /// The contract a direct call or a construction bound to `target`
     /// ([`BoundCall`]), held for its application in a compile-time
@@ -117,6 +129,7 @@ impl Checker<'_> {
             instantiated_args,
             boundary: mojito_checked::checked::CheckedCallBoundary::default(),
             refined_bound: None,
+            raise_conversion: None,
         }
     }
 
@@ -188,7 +201,31 @@ impl Checker<'_> {
                 .fact(span, |facts| facts.parameter_attributes.as_ref())
                 .unwrap_or_default(),
         );
-        self.record_at(span.clone()).selected_call = Some(Box::new(contract));
+        self.use_at(span.clone()).applied_call = Some(Box::new(contract));
+    }
+
+    /// Take the contract of the call checked at `call` ([`call_of_its_own`]) off its
+    /// record, and the interiors the call ends. The contract then holds the
+    /// conversion of its error too, which any other call's node holds.
+    pub(in crate::checker) fn take_call(
+        &self,
+        call: &SourceSpan,
+        what: &str,
+    ) -> Result<
+        (
+            mojito_checked::checked::CheckedCallContract,
+            Vec<mojito_checked::checked::InteriorInvalidation>,
+        ),
+        TypeError,
+    > {
+        let ended = self.emitter.borrow().invalidations(call);
+        let facts = self.emitter.borrow_mut().remove(call).unwrap_or_default();
+        self.remove_occurrence_facts(call);
+        let mut contract = *facts.selected_call.ok_or_else(|| {
+            TypeError::InvariantViolation(format!("{what} lost its selected call contract"))
+        })?;
+        contract.raise_conversion = facts.raise_conversion;
+        Ok((contract, ended))
     }
 
     /// Retain the complete selected-call payload independently of the
@@ -287,6 +324,7 @@ impl Checker<'_> {
                 instantiated_args: resolved.whole_instantiation().unwrap_or_default().to_vec(),
                 boundary,
                 refined_bound: resolved.refined_bound.clone(),
+                raise_conversion: None,
             }));
     }
 
@@ -328,7 +366,7 @@ impl Checker<'_> {
         let (result_ty, reference_result) =
             self.held_result(resolved.return_type, reference_result);
         let arguments = self.checked_call_arguments(resolved, &conventions, &by_address);
-        self.record_at(span.clone()).selected_call =
+        self.use_at(span.clone()).applied_call =
             Some(Box::new(mojito_checked::checked::CheckedCallContract {
                 target,
                 raises,
@@ -345,6 +383,7 @@ impl Checker<'_> {
                 instantiated_args: resolved.whole_instantiation().unwrap_or_default().to_vec(),
                 boundary: mojito_checked::checked::CheckedCallBoundary::default(),
                 refined_bound: None,
+                raise_conversion: None,
             }));
     }
 

@@ -70,8 +70,7 @@ impl Checker<'_> {
             .into_iter()
             .filter(occurs)
         {
-            self.record_at(span.clone()).borrowed_read_call_place = true;
-            self.settle_passing(&span);
+            self.take_as(&span, |made| made.borrowed_read_call_place = true);
         }
         let mut read = read_temporary_arguments(
             slots,
@@ -83,23 +82,21 @@ impl Checker<'_> {
         );
         read.extend(read_temporary_receiver(receiver, designates_place));
         for span in read.into_iter().filter(occurs) {
-            self.record_at(span.clone()).read_temporary_argument = true;
-            self.settle_passing(&span);
+            self.take_as(&span, |made| made.read_temporary_argument = true);
         }
         if let Some(span) = read_place_receiver(receiver, designates_place) {
-            self.record_at(span.clone()).read_place_receiver = true;
-            self.settle_passing(&span);
+            self.take_as(&span, |made| made.read_place_receiver = true);
         }
         // A `^` receiver is lowered as its operand, which takes the verdict
         // too.
         if let Some((receiver, _)) =
             receiver.filter(|(_, convention)| *convention == Some(ArgConvention::Deinit))
         {
-            self.record_at(receiver.source_span()).consumed_receiver = true;
-            self.settle_passing(&receiver.source_span());
+            self.take_as(&receiver.source_span(), |made| {
+                made.consumed_receiver = true;
+            });
             if let ExprKind::Transfer(operand) = &receiver.kind {
-                self.record_at(operand.source_span()).consumed_receiver = true;
-                self.settle_passing(&operand.source_span());
+                self.take_as(&operand.source_span(), |made| made.consumed_receiver = true);
             }
         }
     }
@@ -298,8 +295,9 @@ impl Checker<'_> {
     /// the call returns.
     pub(super) fn record_read_temporary_argument(&self, expr: &Expr) {
         if !self.designates_place(expr) && !matches!(expr.kind, ExprKind::Transfer(_)) {
-            self.record_at(expr.source_span()).read_temporary_argument = true;
-            self.settle_passing(&expr.source_span());
+            self.take_as(&expr.source_span(), |made| {
+                made.read_temporary_argument = true;
+            });
         }
     }
 

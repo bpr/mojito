@@ -37,7 +37,7 @@ use crate::expr_tree::ExprTree;
 use crate::operand_bindings::reads_receiver_by_value;
 use mojito_checked::checked::{
     CheckedCallArgumentSource, CheckedCallContract, CheckedExpr, CheckedNodeId, CheckedOp,
-    CheckedParamArg, CheckedSubscriptArg,
+    CheckedParamArg, CheckedSubscriptArg, ConversionMaterialization,
 };
 use mojito_common::token::SourceSpan;
 use mojito_dialect::call_contract::{CallShape, CalleeSignature};
@@ -74,7 +74,7 @@ pub struct AccessorCall<'c> {
     pub shape: AccessorShape,
     pub receiver: Value,
     pub written: Vec<Value>,
-    pub edge: AccessorEdge,
+    pub edge: AccessorEdge<'c>,
 }
 
 /// The callee an accessor call calls and where it passes the written
@@ -88,9 +88,9 @@ pub struct AccessorShape {
 }
 
 /// Where an accessor call's raise edge is made, which numbers its flag.
-pub enum AccessorEdge {
-    /// At the call, before its result.
-    AtCall,
+pub enum AccessorEdge<'c> {
+    /// At the call, before its result, its error converted so.
+    AtCall(Option<&'c ConversionMaterialization>),
     /// When a setter opened ([`Emitter::open_setter`]), before a
     /// destructured value: the edge, when the setter raises.
     Opened(Option<Box<RaiseEdge>>),
@@ -101,6 +101,8 @@ pub enum AccessorEdge {
 pub fn accessor_arguments(node: &CheckedExpr, contract: &CheckedCallContract) -> Vec<PayloadTyArg> {
     if contract.param_decls.is_none() {
         Vec::new()
+    } else if !contract.instantiated_args.is_empty() {
+        contract.instantiated_args.clone()
     } else {
         instantiated_args(node)
     }
@@ -234,12 +236,9 @@ impl Emitter<'_> {
         let location = node.location();
         let edge = match edge {
             AccessorEdge::Opened(edge) => edge.map(|edge| *edge),
-            AccessorEdge::AtCall => self.raise_edge(
+            AccessorEdge::AtCall(conversion) => self.raise_edge(
                 ctx,
-                (
-                    contract.raises.map(TypeHandle::from),
-                    raise_conversion(node),
-                ),
+                (contract.raises.map(TypeHandle::from), conversion),
                 &location,
             )?,
         };
@@ -472,7 +471,7 @@ impl Emitter<'_> {
             shape,
             receiver: receiver_value,
             written,
-            edge: AccessorEdge::AtCall,
+            edge: AccessorEdge::AtCall(raise_conversion(node)),
         };
         let invalidations = indexes
             .iter()

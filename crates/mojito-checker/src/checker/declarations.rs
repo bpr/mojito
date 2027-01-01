@@ -1940,36 +1940,13 @@ impl Checker<'_> {
         if self.is_local_binding(name) || self.value_parameter_in_scope(name).is_some() {
             return Ok(None);
         }
-        let Some(actual) = self.infer_specialized_callable_value(
+        self.selected_callable_value(
             &expression.source_span(),
             CallableValueSource::Binding(name),
             &arguments,
             Some(expected),
-            true,
-        )?
-        else {
-            return Ok(None);
-        };
-        let symbol = self
-            .fact(&expression.source_span(), |facts| {
-                facts.overload_target.as_ref()
-            })
-            .unwrap_or_else(|| name.to_string());
-        Ok(Some((actual, self.specialization_ref(expression, symbol))))
-    }
-
-    /// The function `symbol` at the arguments the bracket `expression`
-    /// bound, its recorded `GenericInstantiation`; none when it bound none.
-    fn specialization_ref(&self, expression: &Expr, symbol: String) -> FunctionSymbol {
-        let arguments = self
-            .fact(&expression.source_span(), |facts| {
-                facts
-                    .generic_instantiation
-                    .as_ref()
-                    .map(|instantiation| &instantiation.arguments)
-            })
-            .unwrap_or_default();
-        FunctionSymbol { symbol, arguments }
+            false,
+        )
     }
 
     /// The generic signature of the module function lowered as `symbol`,
@@ -2651,19 +2628,13 @@ impl Checker<'_> {
         if !matches!(self.static_method_owner(object, field), Some((_, false))) {
             return Ok(None);
         }
-        let span = expression.source_span();
-        let Some(actual) = self.infer_static_method_value(
-            &span,
+        self.static_callable_value(
+            &expression.source_span(),
             (object, field),
             arguments,
             Some(expected),
-            true,
-        )?
-        else {
-            return Ok(None);
-        };
-        let symbol = self.fact(&span, |facts| facts.overload_target.as_ref());
-        Ok(symbol.map(|symbol| (actual, self.specialization_ref(expression, symbol))))
+            false,
+        )
     }
 
     /// Declare method `m`'s receiver, if it has one: a refined
@@ -2850,7 +2821,7 @@ impl Checker<'_> {
                 raises: binding.raises.then(|| self.raised_type(binding.error)),
             },
         );
-        self.record_at(span.clone()).selected_call = Some(Box::new(contract));
+        self.use_at(span.clone()).applied_call = Some(Box::new(contract));
     }
 
     /// Record the conversion of a numeric-literal default (`= TWO`, `= K + 1`)

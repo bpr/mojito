@@ -851,6 +851,7 @@ impl Checker<'_> {
             .fact(site, |facts| facts.overload_target.as_ref())
             .or_else(|| {
                 self.fact(site, |facts| facts.selected_call.as_ref())
+                    .or_else(|| self.value_use(site).applied_call.clone())
                     .map(|call| call.target)
             });
         let method = target.as_deref().and_then(|target| {

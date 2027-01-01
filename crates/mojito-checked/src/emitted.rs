@@ -102,6 +102,11 @@ occurrence_record! {
         /// identifies them by structure. The seal makes it the outermost
         /// [`CheckedOp::ParamConstant`] over the occurrence.
         constant: TableParam,
+        /// What the compile-time application of a direct call, a construction, or
+        /// a static call applies, as upstream's `emitCallInParamContext` wraps the
+        /// call its `CallEmitter` bound in `#pop.apply`. The check alone reads it:
+        /// a run-time call is lowered from its node's own facts.
+        applied_call: Box<crate::checked::CheckedCallContract>,
         /// The `@implicit` constructor's conversion of the value
         /// ([`ImplicitOp::Construct`]). A value is converted or normalized to an
         /// index, never both: recording either replaces the other.
@@ -135,6 +140,36 @@ occurrence_record! {
         /// A `^` value an explicit destructor call ends
         /// ([`TransferVerdict::Destroy`](crate::checked::TransferVerdict::Destroy)).
         destroyed,
+        /// A `mut` or `ref` argument, kept at its caller place
+        /// ([`ImplicitOp::Retain`]).
+        call_place_use,
+        /// A `read` argument whose place the call reads where it lies, no
+        /// exclusive access to it overlapping within the call
+        /// ([`ImplicitOp::Read`]'s `in_place`).
+        borrowed_read_call_place,
+        /// An owned temporary (a call result, a construction, a converted
+        /// literal) bound to a read-convention parameter or receiver, which
+        /// the caller destroys once the call returns: the check's own
+        /// record, which decides [`ImplicitOp::Read`].
+        read_temporary_argument,
+        /// A temporary a read `*args` collector gathers whose pack origin
+        /// the call's result borrows: the pack refers to the temporary in
+        /// its owner's storage, as upstream's `!lit.ref.pack` does, so it
+        /// is never passed by value
+        /// ([`ImplicitOp::Read`]).
+        pack_borrowed_temporary,
+        /// A place receiver whose declared convention is a read, which a
+        /// register-passable type passes by value
+        /// ([`ImplicitOp::Read`]).
+        read_place_receiver,
+        /// A receiver whose declared convention is `deinit`, which a
+        /// register-passable type passes by value
+        /// ([`ImplicitOp::Consume`]).
+        consumed_receiver,
+        /// See [`ImplicitOp::Read`].
+        register_passable_read,
+        /// See [`ImplicitOp::Consume`].
+        register_passable_consume,
     }
 }
 

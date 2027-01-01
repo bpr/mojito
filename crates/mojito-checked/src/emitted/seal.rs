@@ -940,7 +940,7 @@ impl<'a> Seal<'a> {
             // its place and does not move it.
             CheckedOp::Transfer { value, .. } => CheckedOp::Transfer {
                 value: *value,
-                verdict: (!facts.borrowed_read_call_place).then(|| {
+                verdict: (!self.emitted.value_use(&node.at).borrowed_read_call_place).then(|| {
                     if self.emitted.value_use(&node.at).destroyed {
                         TransferVerdict::Destroy
                     } else {
@@ -1838,6 +1838,7 @@ mod tests {
                 invalidations,
             },
             refined_bound: None,
+            raise_conversion: None,
         }
     }
 
@@ -2969,16 +2970,22 @@ mod tests {
             CheckedOp::Identifier("x".to_string(), None),
             Vec::new(),
         );
+        emitted.used(
+            &name,
+            ValueUse {
+                call_place_use: true,
+                borrowed_read_call_place: true,
+                register_passable_read: true,
+                consumed_receiver: true,
+                ..ValueUse::default()
+            },
+        );
         emitted.stmt(&statement, CheckedStmtOp::Expr(slot));
         let facts = HashMap::from([(
             name.source_span(),
             NodeFacts {
                 ty: Some(AstType::int(ctx)),
                 place_ty: Some(AstType::int(ctx)),
-                call_place_use: true,
-                borrowed_read_call_place: true,
-                register_passable_read: true,
-                consumed_receiver: true,
                 ..NodeFacts::default()
             },
         )]);
@@ -3140,11 +3147,11 @@ mod tests {
         );
         assert_eq!(
             verdict(
-                NodeFacts {
+                NodeFacts::default(),
+                ValueUse {
                     borrowed_read_call_place: true,
-                    ..NodeFacts::default()
-                },
-                ValueUse::default()
+                    ..ValueUse::default()
+                }
             ),
             None
         );

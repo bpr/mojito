@@ -623,7 +623,7 @@ impl Checker<'_> {
         record.construction = None;
         record.spelled_construction = Some(node);
         drop(record);
-        self.settle_passing(&expression.source_span());
+        self.settle_use(&expression.source_span());
         Ok(())
     }
 

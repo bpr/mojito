@@ -30,7 +30,7 @@ landing, filing, or moving an entry edits that entry alone. The **Model:**
 bullet is an estimate, not a sort key. An entry marked *(standing)* is
 guidance kept in view, never scheduled.
 
-Next free ID: **R3892**.
+Next free ID: **R3893**.
 
 ## Ordered Work
 
@@ -1544,44 +1544,28 @@ op cannot be built until the statement is done. Upstream's value is final, and
 its consumer converts it.
 
 - The rule is that a node whose check has ended takes no fact. A debug build stops
-  on a late write since R3604 (2027-01-01), but for the 30 facts of `WRITTEN_LATE`
+  on a late write since R3604 (2027-01-01), but for the 13 facts of `WRITTEN_LATE`
   (`checker/emit/checks.rs`).
 - Each entry owns a row of that table and deletes it. The pivot plan lists every
   fact with its count and its writer, under what R3604 (W9.9) found. `check
   --timings` of a debug build counts them for one program (`emit.late.…`).
 - What a consumer makes of a value is held beside its node, as a `ValueUse`
   (`mojito-checked/src/emitted.rs`), since R3604: its conversion, a copy, a borrow,
-  and a temporary's slot since R3605 (2027-01-01), and the interiors a write to the
-  place ends since R3606 (2027-01-01). A use is erased where its value's
-  record is, and is final when its consumer's statement ends.
-
-- [ ] **R3607 A call's operands take facts from the call**
-
-  Slice W9.12 of `docs/pliron-backend-pivot-plan.md`.
-  - Facts of the call: `overload_target`, `generic_instantiation`,
-    `selected_call`, `declared_result`, and `effects`.
-  - Facts of its operands and result: `read_temporary_argument`,
-    `borrowed_read_call_place`, `call_place_use`, `pack_borrowed_temporary`,
-    `indirect_result`, `register_passable_read`, `register_passable_consume`,
-    `read_place_receiver`, and `consumed_receiver`. `record_argument_borrows`
-    writes most of them.
-  - The facts of an operand are uses of it (`ValueUse`), as a conversion is since
-    R3605: `argument_ops` wraps the value in them, and `judge_passing` has the use at
-    hand. What a `mut` argument's callee ends is one already (`ValueUse::written`,
-    recorded in `origins/solve.rs`).
-  - Done when none of them is written late.
-  - Depends on R3606 (W9.11).
-  - Model: Opus, Planned.
+  and a temporary's slot since R3605 (2027-01-01), the interiors a write to the
+  place ends since R3606 (2027-01-01), and how a call takes it since R3607
+  (2027-01-01). A use is erased where its value's record is, and is final when its
+  consumer's statement ends.
 
 - [ ] **R3608 A method call's receiver takes facts from the call**
 
   Slice W9.13 of `docs/pliron-backend-pivot-plan.md`.
-  - Facts: `method_instantiation`, `implicitly_copied_consuming_receiver`, and
-    `call_capture_accesses`.
-  - `implicitly_copied_consuming_receiver` seals as an `ImplicitOp::Copy`, as
-    `ValueUse::copied` does, and can become it if nothing tells the two apart.
-  - Done when none of them is written late.
-  - Depends on R3607 (W9.12).
+  - Fact: `implicitly_copied_consuming_receiver`, late at 100 places in 50 programs,
+    and written by `check_consumed_receiver`. The other two it had are late no more
+    since R3607.
+  - It seals as an `ImplicitOp::Copy`, as `ValueUse::copied` does, and can become
+    it if nothing tells the two apart.
+  - Done when it is not written late.
+  - Depends on nothing.
   - Model: Opus, Not Planned.
 
 - [ ] **R3609 An operator, a subscript, or a condition is completed after its
@@ -1590,14 +1574,15 @@ its consumer converts it.
   Slice W9.14 of `docs/pliron-backend-pivot-plan.md`.
   - Facts: `operation`, `truthiness_call`, `truthiness_condition`,
     `subscript_write_back`, `subscript_store`, `augmented_in_place`,
-    `setter_value_keyword`, `comptime_condition`, `instance_assertions`, and
-    `iteration_protocol`, which is the loop's and is recorded on its iterable.
+    `comptime_condition`, `instance_assertions`, and `iteration_protocol`, which is
+    the loop's and is recorded on its iterable.
   - `operation` is late at 8 places in 6 programs since R3606, and nowhere in
     `std`. One writer is `record_folded_literal`, which `and` and `or` call on their
     left operand (`assets/ok/constant_condition_kills_arm.mojo`). The others are not
     traced.
-  - `select_inplace_operator` tries each in-place operator on the place's own
-    record and clears it again.
+  - An in-place dunder and an accessor pair's setter are calls of their own since
+    R3607 (`call_of_its_own`), as a truthiness test's `__bool__` is. What is late is
+    the plan that holds their contracts, which the statement writes to the place.
   - The seal reads no value (`implicit_ops`) and leaves out what the getter ends
     (`own_invalidations`) where `subscript_store` or `subscript_write_back` is
     recorded, so moving those two moves the tests with them.
@@ -4023,6 +4008,8 @@ Within the track, an entry Mojito runs to a wrong result, or accepts where the p
   `((f(1.5) * 2.0) * 2.0)` stays at 9 ms.
   - The same holds over a local (`2 * (2 * n)`, 0.9 s at six levels) and
     for `+`.
+  - Probe: nested conversions (`Int(Float64(Int(...)))`) take about three times
+    longer per level, 4.5 s at five levels (2027-01-01).
   - It is as slow on 2026-12-11, so it is not what slowed
     `nested_overloaded_operator_folds.mojo` until 2026-12-24.
   - Lever: `infix_value` in
@@ -9265,6 +9252,35 @@ Track: `divergences`.
     Each `def` has a symbol of its own by its signature since R3882.
   - Two capturing ones of a name stay refused, as at the pin.
   - Found while landing R3882 (2027-01-01).
+  - Depends on nothing.
+  - Model: Opus, Not Planned.
+
+- [ ] **R3892 A field of the value a subscript returns is refused as an argument**
+
+  `len(w[0].v)`, where `__getitem__` returns a value, stops with "invalid checked
+  program: place.Index is not emitted yet". The pin prints the length.
+  - Cause: `Checker::designates_place` (`checker/places.rs`) asks whether the
+    argument itself is a value getter's subscript (`is_owned_subscript`), and not
+    whether the field's object is one. So the argument is borrowed as a place,
+    where a field of a call's result (`len(mk().v)`, which runs) is a temporary.
+  - Probe:
+
+    ```mojo
+    struct W:
+        var c: C  # a struct with a field `v: List[Int]` and a `copy`
+        def __getitem__(self, i: Int) -> C:
+            return self.c.copy()
+
+    def main():
+        var w = W()
+        print(len(w[0].v))
+    ```
+  - Probe: `show(w[0].v)` over `def show(xs: List[Int])` stops the same way, with a
+    `__setitem__` or without one.
+  - Runs: `w[0].v.__len__()` and `print(w[0].n)`, over an `Int` field.
+  - R3469 is the same subscript's field read by reference, and R3466 its field
+    written.
+  - Found while landing R3607 (2027-01-01).
   - Depends on nothing.
   - Model: Opus, Not Planned.
 

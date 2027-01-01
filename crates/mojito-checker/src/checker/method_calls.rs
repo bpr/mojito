@@ -23,8 +23,8 @@ mod selection;
 mod statics;
 mod type_receivers;
 
-pub(in crate::checker) use call_contract::BoundCall;
 use call_contract::SelectedMethodCall;
+pub(in crate::checker) use call_contract::{BoundCall, call_of_its_own};
 pub(super) use pop_ops::mlir_attribute;
 pub(in crate::checker) use selection::call_value_adjustments;
 

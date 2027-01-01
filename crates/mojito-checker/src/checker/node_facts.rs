@@ -207,6 +207,13 @@ impl Checker<'_> {
         RefMut::filter_map(self.emitter.borrow_mut(), |emitter| emitter.use_mut(span)).ok()
     }
 
+    /// Record how the consumer of the value at `span` takes it, as an argument, a
+    /// receiver, or an operand, then decide whether that passes it by value.
+    pub(super) fn take_as(&self, span: &SourceSpan, take: impl FnOnce(&mut ValueUse)) {
+        take(&mut self.use_at(span.clone()));
+        self.settle_use(span);
+    }
+
     /// One fact recorded at `span`, copied out.
     pub(super) fn fact<T: Clone>(
         &self,
@@ -234,18 +241,6 @@ impl Checker<'_> {
         take: impl FnOnce(&mut NodeFacts) -> Option<T>,
     ) -> Option<T> {
         self.emitter.borrow_mut().get_mut(span).and_then(take)
-    }
-
-    /// Clear one flag of the record at `span`, returning whether it was set.
-    pub(super) fn clear_flag(
-        &self,
-        span: &SourceSpan,
-        flag: impl FnOnce(&mut NodeFacts) -> &mut bool,
-    ) -> bool {
-        self.emitter
-            .borrow_mut()
-            .get_mut(span)
-            .is_some_and(|facts| std::mem::take(flag(facts)))
     }
 
     /// Record `construction` as what the construction at `span` builds

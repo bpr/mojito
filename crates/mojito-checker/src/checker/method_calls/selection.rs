@@ -346,6 +346,20 @@ impl Checker<'_> {
                 .entry(source.clone())
                 .or_insert_with(|| records.invalidations(&source));
         }
+        // A call typed again ends what its first typing recorded, which its
+        // contract still holds.
+        if let Some(typed) = records
+            .get(span)
+            .and_then(|facts| facts.selected_call.as_deref())
+        {
+            let arguments = (typed.boundary.arguments.iter())
+                .map(|argument| (&argument.value_source, &argument.invalidations));
+            for (source, own) in arguments.chain([(span, &typed.boundary.invalidations)]) {
+                if let Some(before) = before.get_mut(source) {
+                    before.retain(|fact| !own.contains(fact));
+                }
+            }
+        }
         CallBoundarySnapshot {
             invalidations: before,
         }
@@ -477,58 +491,35 @@ impl Checker<'_> {
         }
         drop(records);
         for snapshot in snapshots {
-            self.settle_passing(&snapshot.source);
+            self.settle_use(&snapshot.source);
         }
     }
 
-    /// Remove call-local invalidations from the compatibility source tables once
-    /// they have been frozen on a selected contract. Effects belonging to
-    /// evaluation of the argument expression were present in the pre-call
-    /// snapshot and therefore are not listed in `boundary` and remain untouched.
-    pub(in crate::checker) fn remove_call_boundary_invalidations(
+    /// Remove `ended` from what the consumer of the value at `source` ends, once
+    /// a contract holds it.
+    pub(in crate::checker) fn remove_written(
         &self,
-        site: &SourceSpan,
+        source: &SourceSpan,
+        ended: &[mojito_checked::checked::InteriorInvalidation],
+    ) {
+        if let Some(mut made) = self.use_mut(source)
+            && let Some(written) = made.written.as_mut()
+        {
+            written.retain(|fact| !ended.contains(fact));
+            if written.is_empty() {
+                made.written = None;
+            }
+        }
+    }
+
+    /// Remove what the arguments of `boundary`'s call end from their uses, once
+    /// its contract holds them.
+    pub(in crate::checker) fn remove_argument_invalidations(
+        &self,
         boundary: &mojito_checked::checked::CheckedCallBoundary,
     ) {
-        let mut records = self.emitter.borrow_mut();
-        let mut remove =
-            |source: &SourceSpan, facts: &[mojito_checked::checked::InteriorInvalidation]| {
-                if let Some(record) = records.get_mut(source)
-                    && let Some(current) = record.interior_invalidations.as_mut()
-                {
-                    current.retain(|fact| !facts.contains(fact));
-                    if current.is_empty() {
-                        record.interior_invalidations = None;
-                    }
-                }
-                if let Some(made) = records.use_mut(source)
-                    && let Some(written) = made.written.as_mut()
-                {
-                    written.retain(|fact| !facts.contains(fact));
-                    if written.is_empty() {
-                        made.written = None;
-                    }
-                }
-            };
         for argument in &boundary.arguments {
-            remove(&argument.value_source, &argument.invalidations);
-        }
-        remove(site, &boundary.invalidations);
-    }
-
-    /// Put what the `getter` of the accessor pair at `site` ends back on the
-    /// occurrence, its own op, once the pair's setter is selected: the setter's
-    /// selection counts as its own only what is not there before it.
-    pub(in crate::checker) fn return_getter_invalidations(
-        &self,
-        site: &SourceSpan,
-        getter: &mojito_checked::checked::CheckedCallContract,
-    ) {
-        if !getter.boundary.invalidations.is_empty() {
-            self.record_at(site.clone())
-                .interior_invalidations
-                .get_or_insert_default()
-                .extend(getter.boundary.invalidations.iter().cloned());
+            self.remove_written(&argument.value_source, &argument.invalidations);
         }
     }
 

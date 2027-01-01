@@ -298,7 +298,7 @@ impl<'a> Emitter<'a> {
             shape,
             receiver: lvalue.receiver,
             written,
-            edge: AccessorEdge::AtCall,
+            edge: AccessorEdge::AtCall(raise_conversion(node)),
         };
         let location = node.location();
         let current = self.accessor(
@@ -369,7 +369,7 @@ impl<'a> Emitter<'a> {
             shape,
             receiver,
             written,
-            edge: AccessorEdge::AtCall,
+            edge: AccessorEdge::AtCall(setter.raise_conversion.as_deref()),
         };
         self.accessor(
             ctx,
@@ -486,7 +486,7 @@ impl<'a> Emitter<'a> {
         stored: Option<CallInvalidation>,
     ) -> Result<(), EmitError> {
         let location = site.location();
-        let conversion = raise_conversion(site).cloned();
+        let conversion = contract.raise_conversion.as_deref().cloned();
         let target = self.method_callee(&contract.target)?;
         let ty = contract.result_ty;
         let call_target = self.method_call_target(
@@ -924,7 +924,7 @@ impl<'a> Emitter<'a> {
             shape,
             receiver,
             written,
-            edge: AccessorEdge::AtCall,
+            edge: AccessorEdge::AtCall(raise_conversion(node)),
         };
         let location = node.location();
         self.accessor(

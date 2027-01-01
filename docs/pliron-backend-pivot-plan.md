@@ -1394,7 +1394,7 @@ package's checked syntax.
 | W9.9 | R3604 (landed 2027-01-01) | A checked node takes facts after its check has ended. Landed with a debug build stopping on a late write of any fact but the 42 the entries below own, and with a value's use held beside its node. What was found, and the list, are below. | The list is in the pivot plan, and the facts of literals, names, and constants are never late. | W9.1e |
 | W9.10 | R3605 (landed 2027-01-01) | A conversion is recorded on the value it converts. Landed with the index normalization and a parameter constant's literal conversion too. What was found is below. | None of them is written late. | W9.9 |
 | W9.11 | R3606 (landed 2027-01-01) | A place learns from its consumer how it is read. Landed with each of the five facts moved for its own reason. What was found is below. | None of them is written late. | W9.10 |
-| W9.12 | R3607 | A call's operands take facts from the call. | None of them is written late. | W9.11 |
+| W9.12 | R3607 (landed 2027-01-01) | A call's operands take facts from the call. Landed with an in-place dunder and an accessor pair's setter checked as calls of their own. What was found is below. | None of them is written late. | W9.11 |
 | W9.13 | R3608 | A method call's receiver takes facts from the call. | None of them is written late. | W9.12 |
 | W9.14 | R3609 | An operator, a subscript, or a condition is completed after its check. | None of them is written late. | W9.13 |
 | W9.15 | R3610 | A construction or a display is completed by the type it is consumed at. | None of them is written late. | W9.13 |
@@ -1431,8 +1431,8 @@ package's checked syntax.
   - `hello.mojo`, warm, takes 0.306 s, 4 ms of it in the front end. The
     emitter's copying of types costs almost nothing, so these stages are for
     structure, not speed.
-  - `NodeFacts` has 70 facts, since R3604 deleted two and R3605 moved eight to
-    `ValueUse`. 30 of them are written late, since R3606. The list under R3604 (W9.9), below,
+  - `NodeFacts` has 62 facts, since R3604 deleted two, and R3605 and R3607 each moved
+    eight to `ValueUse`. 13 of them are written late, since R3607. The list under R3604 (W9.9), below,
     names the entry of each.
   - Outside the tests, 49 files call `export_type`, `mojito-dialect` names `Ty`
     386 times, and `mojito-native` 277. The checker names `TyKind` 1,096
@@ -3680,7 +3680,7 @@ package's checked syntax.
     had its binding, so the region tree's name scopes are gone.
   - An expression's tree and place, and what a discard does with its value, are
     read from the tables alone.
-  - `declared_result` is a call's fact, read by the checker alone (W9.12), and
+  - `declared_result` is a call's fact, read by the checker alone, and
     `statement_warnings` never reaches the emitter.
   - A `|` pattern runs one declaration twice, with a slot each time, so a
     statement carries its own slots.
@@ -3953,45 +3953,27 @@ package's checked syntax.
   - A debug build of the standard library takes 66.1 s with the check, and 65.5 s without.
   - The modules of 4,572 programs are unchanged, but for the numbers of some owners, and
     a build with debug assertions checks 7,669 with no stop.
-  - The facts still written late, less those R3605 and R3606 moved. A place is an expression that ends with the fact changed,
+  - The facts still written late, less those R3605 to R3607 moved. A place is an expression that ends with the fact changed,
     over the check of 7,669 programs, and then over the build of `std`:
 
     | Fact | Entry | Places | Programs | In `std` | Written mostly by |
     |---|---|---|---|---|---|
-    | `register_passable_read` | R3607 | 75,479 | 5,121 | 8,877 | `record_argument_borrows` |
-    | `read_temporary_argument` | R3607 | 66,680 | 4,967 | 5,655 | `record_argument_borrows` |
-    | `borrowed_read_call_place` | R3607 | 20,452 | 3,807 | 2,779 | `record_argument_borrows` |
-    | `read_place_receiver` | R3607 | 13,878 | 3,031 | 2,849 | `record_argument_borrows` |
-    | `call_place_use` | R3607 | 3,567 | 1,218 | 270 | `solve_call_origins` |
     | `augmented_in_place` | R3609 | 2,019 | 808 | 236 | `record_augmented_in_place` |
     | `display_construction` | R3610 | 1,963 | 819 | 91 | `infer_initializer_list` |
-    | `declared_result` | R3607 | 1,895 | 748 | 235 | `record_selected_method_call` |
     | `iteration_protocol` | R3609 | 839 | 473 | 57 | `check_stmt_kind`, `check_clauses` |
-    | `consumed_receiver` | R3607 | 556 | 158 | 67 | `record_argument_borrows` |
     | `subscript_store` | R3609 | 544 | 268 | 43 | `check_subscript_reference_assignment` |
-    | `indirect_result` | R3607 | 536 | 232 | 43 | `record_spelled_construction`, `record_selected_method_call` |
     | `comptime_condition` | R3609 | 527 | 317 | 290 | `compile_comptime_condition` |
-    | `overload_target` | R3607 | 341 | 132 | 5 | `select_inplace_operator` |
     | `spelled_construction` | R3610 | 283 | 104 | 35 | `record_spelled_construction` |
     | `truthiness_condition` | R3609 | 282 | 66 | 30 | `record_truthiness` |
     | `truthiness_call` | R3609 | 201 | 52 | 18 | `record_truthiness` |
     | `tuple_unpack_plan` | R3610 | 194 | 67 | 14 | `check_destructure` |
-    | `method_instantiation` | R3608 | 190 | 104 | 8 | `record_method_call_instantiation` |
-    | `selected_call` | R3607 | 183 | 97 | 32 | `select_inplace_operator` |
-    | `setter_value_keyword` | R3609 | 130 | 45 | 0 | `store_through_subscript` |
-    | `register_passable_consume` | R3607 | 114 | 47 | 26 | `record_argument_borrows` |
     | `implicitly_copied_consuming_receiver` | R3608 | 100 | 50 | 19 | `check_consumed_receiver` |
     | `subscript_write_back` | R3609 | 47 | 12 | 0 | `record_subscript_write_back` |
-    | `pack_borrowed_temporary` | R3607 | 32 | 5 | 0 | `bind_pack_origin` |
     | `operation` | R3609 | 8 | 6 | 0 | `record_folded_literal` |
-    | `effects` | R3607 | 6 | 2 | 0 | `record_call_effect` |
     | `instance_assertions` | R3609 | 4 | 4 | 0 | `record_instance_constraint` |
-    | `generic_instantiation` | R3607 | 1 | 1 | 0 | `record_construction_instantiation` |
-    | `call_capture_accesses` | R3608 | 1 | 1 | 0 | `record_capture_accesses` |
 
-  - Late writes that leave the fact as it was do not count. `select_inplace_operator` tries
-    each in-place operator on the place's own record and clears it again (2,038 places),
-    and `parameter_attributes` is set and replaced (116).
+  - Late writes that leave the fact as it was do not count. `parameter_attributes` is set
+    and replaced (116 places).
   - Never late: `bound_instantiation`, `raise_conversion`,
     `captures`, `closure_storage`, `comprehension_bindings`,
     `instantiated_callable_contract`, `construction`, `parameterized_method_call`,
@@ -4050,6 +4032,34 @@ package's checked syntax.
   - The 7,669 programs leave the other 30 facts late. The modules of 4,572 programs are
     unchanged, and so is the output of 495 generated programs, 11 kinds of place by 9 ways
     to write one by 5 references held across the write.
+- What R3607 (W9.12) found, on 2027-01-01:
+  - Upstream says how an argument is passed at the call, and never on the argument. So the
+    eight facts of an operand are its consumer's (`ValueUse`).
+  - `indirect_result` is none of them. It is the callee's convention, and was late only
+    because one function decided how a value is returned and how it is passed
+    (`Checker::settle_passing`). A consumer asks the second alone now
+    (`Checker::settle_use`).
+  - The five facts of the call were late because two calls shared one record:
+    - An augmented assignment's dunder was checked at its place's record, and taken off it
+      again. An accessor pair's setter was checked at its getter's. Upstream emits each as
+      a call (`SubscriptDLValue::emitLoad` and `emitStore`). Each has an occurrence of its
+      own now (`call_of_its_own`), and its contract is taken off it
+      (`Checker::take_call`) with the conversion of its error
+      (`CheckedCallContract::raise_conversion`).
+    - So the calls of one place may raise different types. In a `try`, the second had no
+      edge. In a `raises E` function, one conversion to `E` served both.
+  - Or because a question left a record:
+    - A function bound to a callable parameter was recorded, and its record read back. The
+      answer is returned now (`selected_callable_value`).
+    - A call applied in a compile-time position recorded a run-time call's contract. It is
+      the application's now (`ValueUse::applied_call`), as upstream's
+      `emitCallInParamContext` wraps the bound call in a parameter value.
+  - A method call typed twice counted what its first typing ended as there before the
+    second, whose contract then lost it (`call_boundary_snapshot`).
+  - `method_instantiation`, `call_capture_accesses`, and `setter_value_keyword`, of R3608
+    and R3609, are late no more either: they were the setter's.
+  - The 7,669 programs leave 13 facts late. The modules of 4,572 programs are unchanged,
+    and so is the output of R3606's 495 generated programs.
 - The slice sizes of W2 to W5 are estimates from line counts. The first entry
   of each stage corrects the stage's other entries against the tree it finds.
   In W6 to W10 the first entry of each part does.

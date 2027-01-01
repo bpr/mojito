@@ -331,7 +331,9 @@ impl RewriteTypes for CheckedCallContract {
             instantiated_args,
             boundary,
             refined_bound: _,
+            raise_conversion,
         } = self;
+        raise_conversion.rewrite_types(rewrite);
         raises.rewrite_types(rewrite);
         result_ty.rewrite_types(rewrite);
         arguments.rewrite_types(rewrite);

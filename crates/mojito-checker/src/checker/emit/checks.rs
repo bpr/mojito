@@ -220,30 +220,9 @@ fn is_written_late(fact: &str) -> bool {
 
 /// The facts an expression's consumer still writes to it, a row per entry of
 /// the roadmap's `waist-w9b` track that ends them.
-const WRITTEN_LATE: [&[&str]; 4] = [
-    // R3607: a call's operands take facts from the call.
-    &[
-        "borrowed_read_call_place",
-        "call_place_use",
-        "consumed_receiver",
-        "declared_result",
-        "effects",
-        "generic_instantiation",
-        "indirect_result",
-        "overload_target",
-        "pack_borrowed_temporary",
-        "read_place_receiver",
-        "read_temporary_argument",
-        "register_passable_consume",
-        "register_passable_read",
-        "selected_call",
-    ],
+const WRITTEN_LATE: [&[&str]; 3] = [
     // R3608: a method call's receiver takes facts from the call.
-    &[
-        "call_capture_accesses",
-        "implicitly_copied_consuming_receiver",
-        "method_instantiation",
-    ],
+    &["implicitly_copied_consuming_receiver"],
     // R3609: an operator, a subscript, or a condition is completed after its check.
     &[
         "augmented_in_place",
@@ -251,7 +230,6 @@ const WRITTEN_LATE: [&[&str]; 4] = [
         "instance_assertions",
         "iteration_protocol",
         "operation",
-        "setter_value_keyword",
         "subscript_store",
         "subscript_write_back",
         "truthiness_call",

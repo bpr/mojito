@@ -122,9 +122,9 @@ impl Checker<'_> {
     /// read through the retained handle, not copied out.
     pub(super) fn borrow_reference_result_argument(&self, argument: &Expr) {
         if self.infer_reference_value(argument).is_some() {
-            self.record_at(argument.source_span())
-                .borrowed_read_call_place = true;
-            self.settle_passing(&argument.source_span());
+            self.take_as(&argument.source_span(), |made| {
+                made.borrowed_read_call_place = true;
+            });
         }
     }
 
@@ -137,9 +137,9 @@ impl Checker<'_> {
             .non_pointer_struct(self.ctx)
             .is_some_and(|applied| self.structs.contains_key(applied.symbol.as_str()));
         if matches!(argument.kind, ExprKind::Identifier(_)) && nominal {
-            self.record_at(argument.source_span())
-                .borrowed_read_call_place = true;
-            self.settle_passing(&argument.source_span());
+            self.take_as(&argument.source_span(), |made| {
+                made.borrowed_read_call_place = true;
+            });
         }
     }
 
@@ -155,9 +155,9 @@ impl Checker<'_> {
             && self.infer_reference_value(argument).is_some();
         let open = ty.is_type_parameter(self.ctx) || ty.expression(self.ctx).is_some();
         if (named || element) && open {
-            self.record_at(argument.source_span())
-                .borrowed_read_call_place = true;
-            self.settle_passing(&argument.source_span());
+            self.take_as(&argument.source_span(), |made| {
+                made.borrowed_read_call_place = true;
+            });
         }
     }
 

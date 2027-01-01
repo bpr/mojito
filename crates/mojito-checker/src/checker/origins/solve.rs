@@ -255,7 +255,7 @@ impl Checker<'_> {
             if matches!(convention, Some(ArgConvention::Mut | ArgConvention::Ref))
                 && let Some(expression) = call.expression(slot)
             {
-                self.record_at(expression.source_span()).call_place_use = true;
+                self.use_at(expression.source_span()).call_place_use = true;
             }
         }
         let mut origins = CallOrigins {
@@ -656,9 +656,9 @@ impl Checker<'_> {
                     && self.infer_reference_value(expression).is_none()
                 {
                     let place = self.materialize_borrow_place(expression, false)?;
-                    self.record_at(expression.source_span())
-                        .pack_borrowed_temporary = true;
-                    self.settle_passing(&expression.source_span());
+                    self.take_as(&expression.source_span(), |made| {
+                        made.pack_borrowed_temporary = true;
+                    });
                     return Ok(Some(place));
                 }
                 Ok((self.reference_actual(expression).ok())

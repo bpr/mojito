@@ -1040,15 +1040,14 @@ impl Checker<'_> {
 
     /// Select the in-place dunder (`__iadd__`, …) for `receiver OP= value` on a
     /// user-defined `operand_ty`, or on a type parameter whose bound requires
-    /// it, returning its complete checked method-call
-    /// contract. The contract (and the call's effects/conversions) is keyed at
-    /// `span`. A missing in-place dunder is a hard error: Mojo dispatches
-    /// augmented assignment to the dedicated method and does not fall back to the
-    /// ordinary binary operator. `__iadd__` returns `None`; a value-returning
-    /// method is rejected.
+    /// it, returning its complete checked method-call contract. It is a call of its
+    /// own over the place's value, as upstream emits it, so nothing of it is
+    /// recorded at `receiver` but the interiors it ends. A missing in-place dunder
+    /// is a hard error: Mojo dispatches augmented assignment to the dedicated method
+    /// and does not fall back to the ordinary binary operator. `__iadd__` returns
+    /// `None`; a value-returning method is rejected.
     pub(super) fn select_inplace_operator(
         &self,
-        span: &SourceSpan,
         receiver: &Expr,
         op: InfixOp,
         value: &Expr,
@@ -1073,9 +1072,9 @@ impl Checker<'_> {
             return Err(missing());
         }
         let args = std::slice::from_ref(value);
-        let own = self.fact(span, |facts| facts.interior_invalidations.as_ref());
+        let call = call_of_its_own(receiver, IN_PLACE_CALL_ORDINAL);
         let ret = self.infer_method_call(
-            span,
+            &call,
             receiver,
             dunder,
             MethodCallArguments::ordinary(args, &[]),
@@ -1087,33 +1086,11 @@ impl Checker<'_> {
                 context: format!("in-place operator '{dunder}'"),
             });
         }
-        let contract = self
-            .fact(span, |facts| facts.selected_call.as_deref())
-            .ok_or_else(|| {
-                TypeError::InvariantViolation(
-                    "in-place operator lost its selected call contract".to_string(),
-                )
-            })?;
-        // The receiver is a place, not a computed call. Keep the selected
-        // contract solely in the statement's in-place call so lowering treats the
-        // receiver as a place (a `ref.make` of the storage the call writes)
-        // rather than as a reference-returning call result keyed at this span.
-        self.clear_fact(span, |facts| facts.selected_call.take().map(|fact| *fact));
-        self.clear_fact(span, |facts| facts.overload_target.take());
-        self.clear_fact(span, |facts| facts.generic_instantiation.take());
-        // What the dunder ends is the store's: the place's own evaluation ends
-        // what it did before the call.
-        let ended = self.fact(span, |facts| facts.interior_invalidations.as_ref());
-        if ended != own {
-            let mut made = self.use_at(span.clone());
-            let written = made.written.get_or_insert_default();
-            for fact in ended.iter().flatten() {
-                if !own.as_ref().is_some_and(|own| own.contains(fact)) && !written.contains(fact) {
-                    written.push(fact.clone());
-                }
-            }
-            drop(made);
-            self.record_at(span.clone()).interior_invalidations = own;
+        // What the dunder ends is its write to the place, which the place's own
+        // evaluation does not do.
+        let (contract, ended) = self.take_call(&call, "in-place operator")?;
+        for fact in ended {
+            self.record_invalidation(receiver.source_span(), fact, EndedBy::Consumer);
         }
         Ok(contract)
     }
@@ -1152,13 +1129,7 @@ impl Checker<'_> {
                 place.span,
             );
             receiver.source.clone_from(&place.source);
-            let mut contract = self.select_inplace_operator(
-                &receiver.source_span(),
-                &receiver,
-                op,
-                value,
-                operand_ty,
-            )?;
+            let mut contract = self.select_inplace_operator(&receiver, op, value, operand_ty)?;
             self.remove_occurrence_facts(&receiver.source_span());
             let rooted = |invalidation: &mojito_checked::checked::InteriorInvalidation| {
                 place_owner(self.ctx, invalidation.base) == Some(temporary)
@@ -1922,13 +1893,7 @@ impl Checker<'_> {
                     let contract = if call_place {
                         self.select_subscript_inplace_operator(place, *op, value, target)?
                     } else {
-                        self.select_inplace_operator(
-                            &place.source_span(),
-                            place,
-                            *op,
-                            value,
-                            target,
-                        )?
+                        self.select_inplace_operator(place, *op, value, target)?
                     };
                     self.record_augmented_in_place(place.source_span(), contract);
                     return Ok(());
@@ -1984,24 +1949,23 @@ impl Checker<'_> {
                     // return those source-keyed compatibility tables to their
                     // pre-getter state before selecting the setter.
                     self.restore_value_adjustments(&shared_adjustments);
-                    self.remove_call_boundary_invalidations(&site, &getter.boundary);
+                    self.remove_argument_invalidations(&getter.boundary);
 
                     let computed = self.synthetic_store_value(place, result);
-                    let mut setter = self.store_through_subscript(place, value_name, &computed)?;
+                    let mut setter = self.pair_setter(place, value_name, &computed)?;
                     self.release_synthetic_store_value(&site, &computed, &mut setter);
-                    let before_write = self.emitter.borrow().invalidations(&site);
+                    let before_write = self.value_use(&site).written.clone().unwrap_or_default();
                     self.record_place_write_invalidation(&site, place);
-                    for fact in self.emitter.borrow().invalidations(&site) {
-                        if !before_write.contains(&fact)
-                            && !setter.boundary.invalidations.contains(&fact)
+                    for fact in self.value_use(&site).written.iter().flatten() {
+                        if !before_write.contains(fact)
+                            && !setter.boundary.invalidations.contains(fact)
                         {
-                            setter.boundary.invalidations.push(fact);
+                            setter.boundary.invalidations.push(fact.clone());
                         }
                     }
                     self.restore_value_adjustments(&shared_adjustments);
-                    self.remove_call_boundary_invalidations(&site, &setter.boundary);
-                    self.return_getter_invalidations(&site, &getter);
-                    self.record_at(site.clone()).selected_call = Some(Box::new(setter.clone()));
+                    self.remove_argument_invalidations(&setter.boundary);
+                    self.remove_written(&site, &setter.boundary.invalidations);
                     self.record_type(&site, target);
                     // The occurrence is the accessor pair, whose getter's
                     // contract carries the reference it reads through.
@@ -5123,7 +5087,7 @@ impl Checker<'_> {
     /// Erase one occurrence's record and its entries in the checker's own
     /// occurrence-keyed tables: the augmented store drops what it recorded
     /// at a synthesized receiver.
-    fn remove_occurrence_facts(&self, span: &SourceSpan) {
+    pub(super) fn remove_occurrence_facts(&self, span: &SourceSpan) {
         self.emitter.borrow_mut().remove(span);
         self.call_result_origins.borrow_mut().remove(span);
         self.view_result_interiors.borrow_mut().remove(span);
@@ -5131,6 +5095,9 @@ impl Checker<'_> {
         self.nested_def_params.borrow_mut().remove(span);
     }
 }
+
+/// The ordinal of an in-place dunder's call ([`call_of_its_own`]) over its place.
+const IN_PLACE_CALL_ORDINAL: u32 = u32::MAX - 77;
 
 /// A function declaration's resolved signature: what binding its name and
 /// checking its body read.

@@ -621,7 +621,9 @@ annotation site—must be returned as diagnostics, never encoded with `expect`,
   `selected_application` applies that construction as the receiver's
   `__getitem__` argument; a store through `__setitem__` records
   `NodeFacts::setter_value_keyword`, the subscript op's
-  `CheckedSubscriptLValue::Set`), the getter a struct subscript reads through
+  `CheckedSubscriptLValue::Set`, where an accessor pair's setter, `pair_setter`, is a
+  call of its own, `call_of_its_own`, whose contract `Checker::take_call` takes off
+  its record, as an in-place dunder's is), the getter a struct subscript reads through
   (`Checker::subscript_getter`, a `SubscriptGetter`: `__getitem_param__[i]()`
   when the struct declares it, else `__getitem__(i)`), which `infer_index`
   types and `selected_application_at` applies at a compile-time position, one
@@ -1369,10 +1371,11 @@ annotation site—must be returned as diagnostics, never encoded with `expect`,
   folds onto its operand (`Node::uses`, read by `Node::{borrow_mutability,
   copies_place, loads_without_copy}`), and an argument's passing as
   `ImplicitOp::{Retain, Read { in_place, by_address }, Consume { by_address }}`
-  from `NodeFacts::{call_place_use, borrowed_read_call_place,
+  from `ValueUse::{call_place_use, borrowed_read_call_place,
   register_passable_read, consumed_receiver, register_passable_consume}`
-  (`argument_ops`; `Checker::settle_passing` decides by value or by address
-  after each write of a fact it reads), read by `Node::{retains_place, reads_in_place,
+  (`argument_ops`; `Checker::take_as` records how a consumer takes a value, and
+  `Checker::settle_use` decides by value or by address after each write of what it
+  reads), read by `Node::{retains_place, reads_in_place,
   reads_by_value, consumes_by_value}`, and a reference result's read,
   innermost, as `ImplicitOp::ReadReference { reference }` from
   `NodeFacts::reference_result` (`Checker::record_reference_result`), but for a
@@ -1468,7 +1471,7 @@ annotation site—must be returned as diagnostics, never encoded with `expect`,
 - `checker/node_facts.rs` owns the checker's access to its per-occurrence
   records through the emitter: `record_at` is the write path (the record,
   created if absent), `fact`/`has_fact` read one fact, and
-  `clear_fact`/`clear_flag` take one out without creating a record. A
+  `clear_fact` takes one out without creating a record. A
   guard on the emitter is never held across a call that writes a fact.
 - `checker/probe.rs` owns `Checker::probe`: it runs a speculative check and
   rolls back every store `define_marks!` lists, in three groups: the facts
@@ -2160,7 +2163,9 @@ annotation site—must be returned as diagnostics, never encoded with `expect`,
   as upstream binds a `SubscriptNode` over an overload set;
   `infer_with_expected` and `callable_value_symbol` leave a compile-time
   binder's bracket to `generator_application_of`) and its `Invoke` arm spells
-  as the `Call` it checks, all through `infer_specialized_callable_value`, over
+  as the `Call` it checks, all through `infer_specialized_callable_value`, which
+  records what `selected_callable_value` answers (a callable parameter's argument
+  asks that alone, `callable_value_symbol`), over
   a `CallableValueSource`: a binding, or a method read through its struct (an
   initializer's value returns its `out self` struct, a `@fieldwise_init`
   struct's is `fieldwise_initializer_sig`, and an instance method's takes its

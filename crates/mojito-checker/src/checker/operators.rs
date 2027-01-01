@@ -723,10 +723,10 @@ impl Checker<'_> {
             left = right;
         }
         for (_, middle) in rest.split_last().map_or(&[][..], |(_, middles)| middles) {
-            self.clear_flag(&middle.source_span(), |facts| {
-                &mut facts.read_temporary_argument
-            });
-            self.settle_passing(&middle.source_span());
+            if let Some(mut made) = self.use_mut(&middle.source_span()) {
+                made.read_temporary_argument = false;
+            }
+            self.settle_use(&middle.source_span());
         }
         if let [(_, middle), _, ..] = rest
             && (self.designates_place(middle) || self.reads_through_reference(middle))
@@ -1452,9 +1452,9 @@ impl Checker<'_> {
                 .is_some_and(|applied| self.structs.contains_key(applied.symbol.as_str()))
             && self.infer_reference_value(operand).is_some()
         {
-            self.record_at(operand.source_span())
-                .borrowed_read_call_place = true;
-            self.settle_passing(&operand.source_span());
+            self.take_as(&operand.source_span(), |made| {
+                made.borrowed_read_call_place = true;
+            });
         }
     }
 

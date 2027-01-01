@@ -14,6 +14,16 @@ to evolve under the `0.x` compatibility rules.
   (R3287). No behavior changes yet. The three slices R751 asked for are R3593
   to R3595.
 
+- How a call takes an argument or a receiver is recorded as the call's use of the value
+  (R3607), as upstream's consumer makes a new value from the one `emitExpr` returns. 13
+  facts are still written after their expression's check, from 30.
+  - An accessor pair's setter and an in-place dunder are checked as calls of their own, as
+    upstream's `SubscriptDLValue` emits them. `b[i] += x` and `grow(b[i])` now run where
+    the getter, the setter, and the dunder raise different types, in a `try` and in a
+    function whose error type converts from each. They were refused.
+  - A function bound to a callable parameter is answered, and no longer recorded on the
+    expression that names it. A compile-time application's contract is the application's.
+
 - A place no longer takes back how its consumer reads or writes it (R3606), as upstream's
   consumer asks an `LValue` for what it needs. 30 facts are still written after their
   expression's check, from 35.

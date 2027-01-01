@@ -3049,9 +3049,11 @@ impl Checker<'_> {
     ) -> Option<mojito_checked::checked::CheckedCallContract> {
         let mut spelled = Some(expr.clone());
         while let Some(expression) = spelled {
-            if let Some(contract) = self.fact(&expression.source_span(), |facts| {
-                facts.selected_call.as_deref()
-            }) {
+            let span = expression.source_span();
+            let applied = self.value_use(&span).applied_call.as_deref().cloned();
+            if let Some(contract) =
+                applied.or_else(|| self.fact(&span, |facts| facts.selected_call.as_deref()))
+            {
                 return Some(contract);
             }
             spelled = self.spelled_construction(&expression);

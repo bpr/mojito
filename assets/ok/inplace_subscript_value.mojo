@@ -22,8 +22,56 @@ struct Row:
         else:
             self.b = v
 
+# The setter alone has a compile-time parameter.
+struct Indexed:
+    var v: List[Int]
+
+    def __init__(out self):
+        self.v = [1, 2, 3]
+
+    def __getitem__(self, i: Int) -> Int:
+        return self.v[i]
+
+    def __setitem__[K: Indexer](mut self, i: K, v: Int):
+        self.v[index(i)] = v
+
+def grow(mut n: Int):
+    n += 10
+
+struct Log(Copyable, Movable):
+    var seen: List[Int]
+    var last: Int
+
+    def __init__(out self, n: Int):
+        self.seen = [n, n + 1]
+        self.last = n
+
+    def __iadd__(mut self, other: Self):
+        self.seen.append(other.last)
+        self.last += other.last
+
+# Both accessors take `mut self`, so the getter ends what the setter ends.
+struct Logs:
+    var log: Log
+
+    def __init__(out self):
+        self.log = Log(1)
+
+    def __getitem__(mut self, i: Int) -> Log:
+        return self.log.copy()
+
+    def __setitem__(mut self, i: Int, log: Log):
+        self.log = log.copy()
+
 def main():
     var r = Row(Counter(1), Counter(2))
     r[0] += 40
     r[1] += 5
     print(r[0].value, r[1].value)
+    var indexed = Indexed()
+    indexed[1] += 4
+    grow(indexed[2])
+    print(indexed.v[1], indexed.v[2])
+    var logs = Logs()
+    logs[0] += Log(7)
+    print(logs.log.last, len(logs.log.seen))

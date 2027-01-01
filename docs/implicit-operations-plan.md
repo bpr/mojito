@@ -452,7 +452,7 @@ Landed 2026-12-01. As built:
     and `binds_temporary` in `facts.rs`;
   - `call_results.rs`;
   - the checker's `borrowed_read_call_place` (11) and `call_place_use`
-    writes;
+    writes, which are of the consumer's `ValueUse` since R3607 (2027-01-01);
   - the `indirect_result` op filter in `node_adjustments`.
 - Fixtures: the ownership fixtures with `read`/`mut` arguments of
   memory-only types, and the raising-call fixtures.

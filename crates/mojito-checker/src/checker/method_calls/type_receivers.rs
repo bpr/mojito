@@ -164,11 +164,25 @@ impl Checker<'_> {
     pub(in crate::checker) fn infer_static_method_value(
         &self,
         span: &SourceSpan,
-        (object, method): (&Expr, &str),
+        member: (&Expr, &str),
         arguments: &[mojito_ast::ast::ParamArg],
         expected: Option<AstType>,
         record: bool,
     ) -> Result<Option<AstType>, TypeError> {
+        let selected = self.static_callable_value(span, member, arguments, expected, record)?;
+        Ok(selected.map(|selected| self.callable_value_type(span, selected, record)))
+    }
+
+    /// The function [`Self::infer_static_method_value`] selects, and the type its
+    /// value has. Nothing of the answer is recorded at `span`.
+    pub(in crate::checker) fn static_callable_value(
+        &self,
+        span: &SourceSpan,
+        (object, method): (&Expr, &str),
+        arguments: &[mojito_ast::ast::ParamArg],
+        expected: Option<AstType>,
+        record: bool,
+    ) -> Result<Option<(AstType, FunctionSymbol)>, TypeError> {
         let Some((owner, parametric)) = self.static_method_owner(object, method) else {
             return Ok(None);
         };
@@ -193,7 +207,7 @@ impl Checker<'_> {
                     .to_string(),
             });
         }
-        self.infer_specialized_callable_value(
+        self.selected_callable_value(
             span,
             CallableValueSource::Static {
                 owner: &owner,

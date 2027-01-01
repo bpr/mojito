@@ -3663,7 +3663,9 @@ for the facts a consumer still writes (`WRITTEN_LATE`), which the entries of
 its occurrence (`mojito_checked::emitted::ValueUse`): its conversion, index
 normalization, or `rebind`, the slot a borrow holds it in, a borrow, a copy, or a load
 with no copy, an explicit destructor's taking it, the interiors its write to the value's
-place ends, and the parameter value it is read as.
+place ends, how a call takes it (kept at its place, read, or consumed, and by value or by
+address), and the parameter value it is read as, or the contract a compile-time
+application applies it by.
 The seal wraps the node in each (`implicit_ops`), as upstream's
 `emitImplicitConversionToType`, `emitBValue`, and `emitCopyOfValue` return a new value
 over the one they take, and puts what a write ends after what the value's own evaluation
@@ -6595,7 +6597,11 @@ plus a final dynamic index, which is a heap allocation's element or a nominal
 
 Augmented nominal subscripts cross the checked boundary with call-local
 adaptation and invalidation snapshots. For a value result this includes both
-complete `CheckedCallContract`s plus the computed-result setter slot. The
+complete `CheckedCallContract`s plus the computed-result setter slot. The node is the
+getter's call. The setter's, and an in-place dunder's, is checked at an occurrence of
+its own, which no node holds (`call_of_its_own`), as upstream's `SubscriptDLValue`
+emits two calls, so each contract carries the conversion of its own error
+(`CheckedCallContract::raise_conversion`) and each call has its own raise edge. The
 emitter evaluates the receiver and raw subscript operands once, evaluates the
 RHS, applies getter-specific conversions and calls the getter, performs the
 operator, then independently reloads any getter-mutated caller place and
@@ -8655,7 +8661,7 @@ current Mojo:
   the parameter by address, so the ownership analysis classifies a shared read
   of that place and the VM binds the parameter to the caller's storage. The
   checker marks a read argument whose type is proven register-passable
-  `RegisterPassableRead` (`Checker::settle_passing`), which is
+  `RegisterPassableRead` (`Checker::settle_use`), which is
   passed by value and retains no place, as upstream passes a register-passable
   `read`: a result's loans come from the origin its type names. A
   register-passable `read` receiver is passed by value the same way, even when

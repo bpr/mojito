@@ -669,6 +669,41 @@ impl Checker<'_> {
         value_name: &str,
         value: &Expr,
     ) -> Result<mojito_checked::checked::CheckedCallContract, TypeError> {
+        let site = target.source_span();
+        self.select_setter(&site, target, value_name, value)?;
+        self.record_at(site.clone()).setter_value_keyword = Some(value_name.to_string());
+        self.fact(&site, |facts| facts.selected_call.as_deref())
+            .ok_or_else(|| {
+                TypeError::InvariantViolation(
+                    "nominal subscript assignment lost its selected call contract".to_string(),
+                )
+            })
+    }
+
+    /// The `__setitem__` the accessor pair at `target` stores through, selected at
+    /// an occurrence of its own, as upstream's `SubscriptDLValue` emits its getter
+    /// and its setter as two calls: the node keeps its getter's.
+    pub(super) fn pair_setter(
+        &self,
+        target: &Expr,
+        value_name: &str,
+        value: &Expr,
+    ) -> Result<mojito_checked::checked::CheckedCallContract, TypeError> {
+        let call = call_of_its_own(target, SETTER_CALL_ORDINAL);
+        self.select_setter(&call, target, value_name, value)?;
+        self.take_call(&call, "a subscript's setter")
+            .map(|(contract, _)| contract)
+    }
+
+    /// Select the `__setitem__` storing `value` through `target` as the call at
+    /// `site`.
+    fn select_setter(
+        &self,
+        site: &SourceSpan,
+        target: &Expr,
+        value_name: &str,
+        value: &Expr,
+    ) -> Result<(), TypeError> {
         let (object, arguments, mut kwargs) = match &target.kind {
             ExprKind::Index { object, index } if index.is_slice_literal() => {
                 self.infer(index)?;
@@ -714,17 +749,8 @@ impl Checker<'_> {
         } else {
             MethodCallArguments::ordinary(&arguments, &kwargs)
         };
-        self.infer_method_call(&target.source_span(), object, "__setitem__", call)?;
-        self.refuse_keyword_collecting_accessor(&target.source_span(), object_ty, "__setitem__")?;
-        let contract = self
-            .fact(&target.source_span(), |facts| {
-                facts.selected_call.as_deref()
-            })
-            .ok_or_else(|| {
-                TypeError::InvariantViolation(
-                    "nominal subscript assignment lost its selected call contract".to_string(),
-                )
-            })?;
+        self.infer_method_call(site, object, "__setitem__", call)?;
+        self.refuse_keyword_collecting_accessor(site, object_ty, "__setitem__")?;
         // The setter typed its value argument against its parameter: a
         // display it took (`d[k] = [5, 6]`) keeps that type, where inferring
         // it again without one would materialize it as an `Array`.
@@ -732,10 +758,9 @@ impl Checker<'_> {
             Some(ty) => ty,
             None => self.infer(value)?,
         };
-        self.bind_selected_slice_literals(&target.source_span(), target)?;
-        self.record_at(target.source_span()).setter_value_keyword = Some(value_name.to_string());
+        self.bind_selected_slice_literals(site, target)?;
         self.record_type(&target.source_span(), element);
-        Ok(contract)
+        Ok(())
     }
 
     /// A value of type `ty` standing for a store's computed value (an
@@ -775,10 +800,10 @@ impl Checker<'_> {
             made.implicit_conversion = None;
             made.index_normalization = None;
             made.clear_literal_materialization();
+            made.read_temporary_argument = false;
         }
         self.clear_fact(&value_source, |facts| facts.ty.take());
-        self.clear_flag(&value_source, |facts| &mut facts.read_temporary_argument);
-        self.settle_passing(&value_source);
+        self.settle_use(&value_source);
         for argument in &mut setter.boundary.arguments {
             if argument.value_source == value_source {
                 argument.value_source.clone_from(site);
@@ -850,14 +875,12 @@ impl Checker<'_> {
                 )
             })?;
         self.restore_value_adjustments(&shared);
-        self.remove_call_boundary_invalidations(&site, &getter.boundary);
+        self.remove_argument_invalidations(&getter.boundary);
         let value = self.synthetic_store_value(place, element);
-        let mut setter = self.store_through_subscript(place, value_name, &value)?;
+        let mut setter = self.pair_setter(place, value_name, &value)?;
         self.release_synthetic_store_value(&site, &value, &mut setter);
         self.restore_value_adjustments(&shared);
-        self.remove_call_boundary_invalidations(&site, &setter.boundary);
-        self.return_getter_invalidations(&site, &getter);
-        self.record_at(site.clone()).selected_call = Some(Box::new(getter.clone()));
+        self.remove_argument_invalidations(&setter.boundary);
         self.record_at(site).subscript_write_back = Some(Box::new(
             mojito_checked::checked::CheckedSubscriptWriteBack {
                 getter,
@@ -1423,7 +1446,7 @@ impl Checker<'_> {
             made.implicit_conversion = None;
             made.index_normalization = Some(method);
         }
-        self.settle_passing(&expression.source_span());
+        self.settle_use(&expression.source_span());
     }
 
     /// Type a field access `object.field`. On a generic struct value the field
@@ -2346,6 +2369,10 @@ const SLICE_OPERAND_ORDINALS: [u32; 3] = [u32::MAX - 69, u32::MAX - 70, u32::MAX
 /// The ordinal of the `__slice_literal__=None` marker a slice literal's
 /// spelled construction passes ([`SLICE_OPERAND_ORDINALS`]).
 const SLICE_LITERAL_MARKER_ORDINAL: u32 = u32::MAX - 72;
+
+/// The ordinal of an accessor pair's setter call ([`call_of_its_own`]) over its
+/// subscript.
+const SETTER_CALL_ORDINAL: u32 = u32::MAX - 78;
 
 /// The name of `setter`'s last argument, which upstream takes as every
 /// `__setitem__` overload's value name. `None` when it takes only `self`.

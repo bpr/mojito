@@ -129,8 +129,7 @@ impl Checker<'_> {
             && let ExprKind::Transfer(inner) = &object.kind
         {
             for span in [object.source_span(), inner.source_span()] {
-                self.record_at(span.clone()).borrowed_read_call_place = true;
-                self.settle_passing(&span);
+                self.take_as(&span, |made| made.borrowed_read_call_place = true);
             }
         }
         // A `deinit self` call always consumes its receiver. Mojo may satisfy

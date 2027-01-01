@@ -265,6 +265,11 @@ pub struct CheckedCallContract {
     /// later phases find the requirement the call names through it.
     #[serde(default)]
     pub refined_bound: Option<Vec<String>>,
+    /// The conversion its error takes, of a call that has no node of its own: an
+    /// in-place dunder's, or the setter's of an accessor pair. Any other's is on
+    /// its node ([`CheckedCallee::raise_conversion`]).
+    #[serde(default)]
+    pub raise_conversion: Option<Box<ConversionMaterialization>>,
 }
 
 /// The accessor pair a nominal subscript a store writes applies.
@@ -456,6 +461,7 @@ impl CheckedIteratorCall {
             instantiated_args: self.instantiated_args.clone(),
             boundary: CheckedCallBoundary::default(),
             refined_bound: self.refined_bound.clone(),
+            raise_conversion: None,
         }
     }
 }
@@ -573,6 +579,7 @@ impl IterationProtocol {
             instantiated_args: self.prepare_instantiated_args.clone(),
             boundary: CheckedCallBoundary::default(),
             refined_bound: self.prepare_refined_bound.clone(),
+            raise_conversion: None,
         }
     }
 }
@@ -6728,7 +6735,7 @@ pub(crate) fn implicit_ops(
             method: method.clone(),
         }))
         .chain(rebind)
-        .chain(argument_ops(facts))
+        .chain(argument_ops(facts, made))
         .chain(truthy)
         .collect()
 }
@@ -6739,19 +6746,19 @@ pub(crate) fn implicit_ops(
 /// ([`ImplicitOp::Retain`]), a `read` one by value or by address
 /// ([`ImplicitOp::Read`]), and a `deinit` receiver consumed
 /// ([`ImplicitOp::Consume`]).
-fn argument_ops(facts: &NodeFacts) -> impl Iterator<Item = ImplicitOp> {
-    let retain = facts.call_place_use.then_some(ImplicitOp::Retain);
-    let read = (facts.borrowed_read_call_place
-        || facts.read_temporary_argument
-        || facts.read_place_receiver
+fn argument_ops(facts: &NodeFacts, made: &ValueUse) -> impl Iterator<Item = ImplicitOp> + use<> {
+    let retain = made.call_place_use.then_some(ImplicitOp::Retain);
+    let read = (made.borrowed_read_call_place
+        || made.read_temporary_argument
+        || made.read_place_receiver
         || facts.truthiness_condition
-        || facts.register_passable_read)
+        || made.register_passable_read)
         .then_some(ImplicitOp::Read {
-            in_place: facts.borrowed_read_call_place,
-            by_address: !facts.register_passable_read,
+            in_place: made.borrowed_read_call_place,
+            by_address: !made.register_passable_read,
         });
-    let consume = facts.consumed_receiver.then_some(ImplicitOp::Consume {
-        by_address: !facts.register_passable_consume,
+    let consume = made.consumed_receiver.then_some(ImplicitOp::Consume {
+        by_address: !made.register_passable_consume,
     });
     retain.into_iter().chain(read).chain(consume)
 }
@@ -7381,32 +7388,6 @@ occurrence_record! {
         truthiness_call: Box<CheckedTruthinessCall>,
     }
     flags {
-        /// A `mut` or `ref` argument, kept at its caller place
-        /// ([`ImplicitOp::Retain`]).
-        call_place_use,
-        /// A `read` argument whose place the call reads where it lies, no
-        /// exclusive access to it overlapping within the call
-        /// ([`ImplicitOp::Read`]'s `in_place`).
-        borrowed_read_call_place,
-        /// An owned temporary (a call result, a construction, a converted
-        /// literal) bound to a read-convention parameter or receiver, which
-        /// the caller destroys once the call returns: the check's own
-        /// record, which decides [`ImplicitOp::Read`].
-        read_temporary_argument,
-        /// A temporary a read `*args` collector gathers whose pack origin
-        /// the call's result borrows: the pack refers to the temporary in
-        /// its owner's storage, as upstream's `!lit.ref.pack` does, so it
-        /// is never passed by value
-        /// ([`ImplicitOp::Read`]).
-        pack_borrowed_temporary,
-        /// A place receiver whose declared convention is a read, which a
-        /// register-passable type passes by value
-        /// ([`ImplicitOp::Read`]).
-        read_place_receiver,
-        /// A receiver whose declared convention is `deinit`, which a
-        /// register-passable type passes by value
-        /// ([`ImplicitOp::Consume`]).
-        consumed_receiver,
         /// A consuming receiver place the call copies, its type being
         /// `ImplicitlyCopyable`, rather than consuming the caller's place
         /// ([`ImplicitOp::Copy`]).
@@ -7420,10 +7401,6 @@ occurrence_record! {
         /// A conditional expression's or `and`/`or`'s result proven
         /// register-passable ([`ResultConvention::Direct`]).
         register_passable_result,
-        /// See [`ImplicitOp::Read`].
-        register_passable_read,
-        /// See [`ImplicitOp::Consume`].
-        register_passable_consume,
         /// See [`ResultConvention`].
         indirect_result,
         /// A conditional expression whose condition is a parameter value:

@@ -30,13 +30,13 @@ use declarations::*;
 use function_symbol::FunctionSymbol;
 #[allow(clippy::wildcard_imports, reason = "pages of this split module")]
 use generics::*;
+use method_calls::call_of_its_own;
 use mojito_ast::lang_items::LangItem;
 use mojito_checked::ast_type::{AstType, SignatureTypes, TableClauses, TableParam, TableParams};
 use mojito_checked::checked::{CheckedRaise, ConversionMaterialization};
 use mojito_checked::fact_store::{FactLog, FactMap, FactSet};
 use mojito_dialect::call_contract::inflated_callee;
 use mojito_dialect::conformance::COMPILER_TRAITS;
-use mojito_dialect::declaration::ResultConvention;
 use mojito_dialect::display::{PrinterContext, PrinterDeclarations};
 use mojito_dialect::kgen::constraint::Verdict;
 use mojito_dialect::kgen::declared_params::{DeclaredParam, DeclaredParams, is_open};
@@ -2857,7 +2857,7 @@ impl<'c> Checker<'c> {
             made.index_normalization = None;
             made.implicit_conversion = Some(Box::new(conversion));
         }
-        self.settle_passing(&span);
+        self.settle_use(&span);
         Ok(())
     }
 
@@ -3040,99 +3040,123 @@ impl<'c> Checker<'c> {
         self.settle_passing(span);
     }
 
-    /// Decide how the value at `span` is returned and passed, from what its
-    /// check has recorded so far. Every write of a fact
-    /// [`Self::judge_passing`] reads is followed by this, at the latest where
-    /// the value's `infer` records its type.
-    ///
-    /// A result is returned through memory, as upstream's signature decides
-    /// whether a callee returns through a synthesized `ByRefResult`
-    /// argument, when its declared type (the selected callee's, an
-    /// initializer's struct at its own parameters, else the node's own) is
-    /// memory-only
-    /// ([`mojito_dialect::declaration::ResultConvention::Slot`]),
-    /// as is any raising callee's non-`None` result, since a throwing
-    /// signature's ABI result is its error flag; so is an implicit
-    /// conversion's when its type is memory-only or its constructor raises.
-    /// A read argument, a borrowed place or a temporary, whose type is not
-    /// memory-only is passed by value
-    /// ([`mojito_checked::checked::ImplicitOp::Read`]),
-    /// and so is a `deinit` receiver whose type is not memory-only
-    /// ([`mojito_checked::checked::ImplicitOp::Consume`]).
+    /// Decide how the value at `span` is returned, from what its check has recorded
+    /// so far, then how it is passed ([`Self::settle_use`]). Every write of a fact
+    /// [`Self::returns_by_slot`] reads is followed by this, at the latest where the
+    /// value's `infer` records its type.
     pub(crate) fn settle_passing(&self, span: &SourceSpan) {
+        let indirect = {
+            let emitter = self.emitter.borrow();
+            emitter
+                .get(span)
+                .is_some_and(|facts| self.returns_by_slot(facts, emitter.type_at(span)))
+        };
+        if let Some(facts) = self.emitter.borrow_mut().get_mut(span) {
+            facts.indirect_result = indirect;
+        }
+        self.settle_use(span);
+    }
+
+    /// Decide how the value at `span` is converted and passed, from what its
+    /// consumer has made of it so far, and nothing of how its own callee returns
+    /// it. Every write of a use [`Self::judge_use`] reads is followed by this.
+    pub(crate) fn settle_use(&self, span: &SourceSpan) {
         let passing = {
             let emitter = self.emitter.borrow();
-            self.judge_passing(
+            self.judge_use(
                 (emitter.get(span)).unwrap_or(&mojito_checked::checked::NodeFacts::EMPTY),
                 emitter.nodes().value_use(span),
                 emitter.type_at(span),
             )
         };
-        if let Some(facts) = self.emitter.borrow_mut().get_mut(span) {
-            facts.indirect_result = passing.result == ResultConvention::Slot;
-            facts.register_passable_read = passing.read_by_value;
-            facts.register_passable_consume = passing.consumed_by_value;
+        // Only a change is a write: most values settled have no use.
+        let settled = {
+            let made = self.value_use(span);
+            made.register_passable_read == passing.read_by_value
+                && made.register_passable_consume == passing.consumed_by_value
+                && (made.implicit_conversion.as_deref()).is_none_or(|conversion| {
+                    conversion.indirect_result == passing.converted_indirectly
+                })
+        };
+        if settled {
+            return;
         }
-        // Only a change is a write: most values settled have no conversion.
-        let indirect = passing.conversion == ResultConvention::Slot;
-        let settled = (self.value_use(span).implicit_conversion.as_deref())
-            .is_none_or(|conversion| conversion.indirect_result == indirect);
-        if !settled
-            && let Some(mut made) = self.use_mut(span)
-            && let Some(conversion) = made.implicit_conversion.as_deref_mut()
-        {
-            conversion.indirect_result = indirect;
+        let mut made = self.use_at(span.clone());
+        made.register_passable_read = passing.read_by_value;
+        made.register_passable_consume = passing.consumed_by_value;
+        if let Some(conversion) = made.implicit_conversion.as_deref_mut() {
+            conversion.indirect_result = passing.converted_indirectly;
         }
     }
 
+    /// Whether the value of type `ty` whose check recorded `facts` is returned
+    /// through memory, as upstream's signature decides whether a callee returns
+    /// through a synthesized `ByRefResult` argument
+    /// ([`mojito_dialect::declaration::ResultConvention::Slot`]).
+    ///
+    /// It is where its declared type (the selected callee's, an initializer's
+    /// struct at its own parameters, else the node's own) is memory-only, and
+    /// where a raising callee returns anything but `None`, since a throwing
+    /// signature's ABI result is its error flag.
+    fn returns_by_slot(
+        &self,
+        facts: &mojito_checked::checked::NodeFacts,
+        ty: Option<AstType>,
+    ) -> bool {
+        let constructed = || self.constructed_by(facts.overload_target.as_deref()?);
+        let raises = (facts.effects.as_ref()).is_some_and(|effects| effects.raises.is_some());
+        facts
+            .declared_result
+            .or_else(constructed)
+            .or(ty)
+            .is_some_and(|ty| {
+                self.memory_only(ty) || (raises && !ty.is_none_type(self.ctx) && !self.is_never(ty))
+            })
+    }
+
     /// How the value of type `ty` whose check recorded `facts`, and of which its
-    /// consumer makes `made`, is returned and passed.
-    fn judge_passing(
+    /// consumer makes `made`, is converted and passed.
+    ///
+    /// - An implicit conversion's result is returned through memory where its type
+    ///   is memory-only or its constructor raises.
+    /// - A read argument, a borrowed place or a temporary, whose type is not
+    ///   memory-only is passed by value
+    ///   ([`mojito_checked::checked::ImplicitOp::Read`]), and so is a `deinit`
+    ///   receiver ([`mojito_checked::checked::ImplicitOp::Consume`]).
+    fn judge_use(
         &self,
         facts: &mojito_checked::checked::NodeFacts,
         made: &mojito_checked::emitted::ValueUse,
         ty: Option<AstType>,
     ) -> Passing {
-        // An initializer's declared result is its `out self`, the struct at
-        // its own parameters, so a conditional `RegisterPassable`
-        // conformance is not proven there.
-        let constructed = |target: &str| {
-            target
-                .split_once(".__init__")
-                .filter(|(_, rest)| rest.is_empty() || rest.starts_with('$'))
-                .and_then(|(name, _)| self.self_instance_ty(name))
-        };
         let conversion = made.implicit_conversion.as_deref();
         let converted = conversion.map(|conversion| {
-            constructed(conversion.constructor.as_str()).unwrap_or(conversion.ty)
+            self.constructed_by(conversion.constructor.as_str())
+                .unwrap_or(conversion.ty)
         });
         // A converted temporary is passed as the conversion's result.
-        let passed = converted.filter(|_| facts.read_temporary_argument).or(ty);
-        let read = (facts.borrowed_read_call_place
-            || facts.read_temporary_argument
-            || facts.read_place_receiver
+        let passed = converted.filter(|_| made.read_temporary_argument).or(ty);
+        let read = (made.borrowed_read_call_place
+            || made.read_temporary_argument
+            || made.read_place_receiver
             || facts.truthiness_condition)
-            && !facts.pack_borrowed_temporary;
-        let result = facts
-            .declared_result
-            .or_else(|| facts.overload_target.as_deref().and_then(constructed))
-            .or(ty);
-        let raises = facts
-            .effects
-            .as_ref()
-            .is_some_and(|effects| effects.raises.is_some());
+            && !made.pack_borrowed_temporary;
         Passing {
-            result: ResultConvention::slot_if(result.is_some_and(|ty| {
-                self.memory_only(ty) || (raises && !ty.is_none_type(self.ctx) && !self.is_never(ty))
-            })),
-            conversion: ResultConvention::slot_if(
-                converted.is_some_and(|ty| self.memory_only(ty))
-                    || conversion.is_some_and(|conversion| conversion.raises.is_some()),
-            ),
+            converted_indirectly: converted.is_some_and(|ty| self.memory_only(ty))
+                || conversion.is_some_and(|conversion| conversion.raises.is_some()),
             read_by_value: read && passed.is_some_and(|ty| !self.memory_only(ty)),
-            consumed_by_value: facts.consumed_receiver
-                && ty.is_some_and(|ty| !self.memory_only(ty)),
+            consumed_by_value: made.consumed_receiver && ty.is_some_and(|ty| !self.memory_only(ty)),
         }
+    }
+
+    /// The struct whose initializer `target` is, at its own parameters, which is
+    /// its declared `out self`: a conditional `RegisterPassable` conformance is not
+    /// proven there.
+    fn constructed_by(&self, target: &str) -> Option<AstType> {
+        target
+            .split_once(".__init__")
+            .filter(|(_, rest)| rest.is_empty() || rest.starts_with('$'))
+            .and_then(|(name, _)| self.self_instance_ty(name))
     }
 
     /// The type the positional collector `name` of `element`s binds in the
@@ -3222,16 +3246,12 @@ impl<'c> Checker<'c> {
     /// is read in its call-result slot, so nothing is copied.
     fn record_truthiness(&self, operand: &Expr, ty: AstType) -> Result<(), TypeError> {
         self.record_at(operand.source_span()).truthiness_condition = true;
-        self.settle_passing(&operand.source_span());
+        self.settle_use(&operand.source_span());
         if casts_to_scalar(self.ctx, ty.0) {
             return Ok(());
         }
         let receiver_ty = self.capable_type(ty);
-        let call_span = SourceSpan::syntax(
-            operand.source.clone(),
-            operand.span,
-            SyntaxId::derived(operand.syntax_id, TRUTHINESS_CALL_ORDINAL),
-        );
+        let call_span = call_of_its_own(operand, TRUTHINESS_CALL_ORDINAL);
         let result =
             self.infer_operator_method_call(&call_span, operand, receiver_ty, "__bool__", &[]);
         let facts = self.emitter.borrow_mut().remove(&call_span);
@@ -3256,9 +3276,9 @@ impl<'c> Checker<'c> {
             let element = matches!(operand.kind, ExprKind::Index { .. })
                 && self.infer_reference_value(operand).is_some();
             if element {
-                self.record_at(operand.source_span())
-                    .borrowed_read_call_place = true;
-                self.settle_passing(&operand.source_span());
+                self.take_as(&operand.source_span(), |made| {
+                    made.borrowed_read_call_place = true;
+                });
             }
             self.borrow_nominal_place_argument(operand, ty);
             self.borrow_parameter_place_argument(operand, ty);
@@ -3342,9 +3362,8 @@ impl PrinterDeclarations for Checker<'_> {
 const BOOL_MASK_CONVERSION_MESSAGE: &str =
     "must be a scalar; use the `fill` keyword instead for explicit splatting";
 
-/// The ordinal of a truthiness test's `__bool__` call among the
-/// occurrences derived from its operand, past every ordinal a desugar
-/// derives, so the call's facts never meet the operand's own.
+/// The ordinal of a truthiness test's `__bool__` call ([`call_of_its_own`]) over its
+/// operand.
 const TRUTHINESS_CALL_ORDINAL: u32 = u32::MAX - 64;
 
 /// The binders in scope, one level per enclosing declaration, innermost
@@ -5058,10 +5077,10 @@ mod statements;
 mod try_stmt;
 mod with_stmt;
 
-/// How a value is returned and passed ([`Checker::settle_passing`]).
+/// How a value is converted and passed ([`Checker::settle_use`]).
 struct Passing {
-    result: ResultConvention,
-    conversion: ResultConvention,
+    /// Whether its conversion's result is returned through memory.
+    converted_indirectly: bool,
     read_by_value: bool,
     consumed_by_value: bool,
 }

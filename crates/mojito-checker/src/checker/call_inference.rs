@@ -502,7 +502,7 @@ impl Checker<'_> {
             }
         }
         drop(made);
-        self.settle_passing(&at);
+        self.settle_use(&at);
         Ok(target)
     }
 

@@ -287,6 +287,7 @@ mod tests {
             instantiated_args: Vec::new(),
             boundary: CheckedCallBoundary::default(),
             refined_bound: None,
+            raise_conversion: None,
         }
     }
 
