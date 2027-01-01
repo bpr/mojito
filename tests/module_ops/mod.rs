@@ -70,7 +70,7 @@ pub fn declared(ctx: &mut Context, checked: &CheckedProgram) -> Declarations {
 }
 
 fn emitted(ctx: &mut Context, checked: &CheckedProgram) -> EmittedProgram {
-    declare_signatures(ctx, checked, None)
+    declare_signatures(ctx, checked.declarations(), None)
         .and_then(|signatures| emit_declared_program(ctx, checked, signatures, &|_| None))
         .unwrap_or_else(|errors| panic!("not emitted: {errors:?}"))
 }

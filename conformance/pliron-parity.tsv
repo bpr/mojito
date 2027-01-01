@@ -951,6 +951,7 @@ assets/ok/module_alias_above_its_struct.mojo	main	exe-differential	sanitized
 assets/ok/module_call_list_in_method_loop.mojo	main	exe-differential	sanitized
 assets/ok/module_constant_literal_bracket.mojo	main	exe-differential	sanitized
 assets/ok/module_constant_literal_uses.mojo	main	exe-differential	sanitized
+assets/ok/module_constants_read_above_their_statements.mojo	main	exe-differential	sanitized
 assets/ok/module_reference_result_reads.mojo	main	exe-differential	sanitized
 assets/ok/module_type_alias_reads.mojo	main	exe-differential	sanitized
 assets/ok/movable_where_false_explicit_destroy.mojo	main	exe-differential	sanitized

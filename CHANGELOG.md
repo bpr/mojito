@@ -26,6 +26,13 @@ to evolve under the `0.x` compatibility rules.
   - A program with an error in a body and one in a later signature or default reports the
     later one, where the pin reports both.
 
+- The check emits each body where that body's check ends (R3868), as upstream's parser
+  hands a body to its `IREmitter`, where the whole program was checked first. A program
+  that does not check still reports the check's error. `checker::check_and_emit` gives the
+  module beside the checked program, and `mojito check` still emits nothing.
+  `declare_signatures` takes a `checked_unit::ProgramDeclarations`. No program's output
+  changes.
+
 - The check seals every declaration before the first body, and each body where its own
   check ends (R3867), as upstream's parser resolves the declarations and then emits one
   body at a time, where it sealed the whole program after the last body. A debug build

@@ -30,7 +30,7 @@ landing, filing, or moving an entry edits that entry alone. The **Model:**
 bullet is an estimate, not a sort key. An entry marked *(standing)* is
 guidance kept in view, never scheduled.
 
-Next free ID: **R3873**.
+Next free ID: **R3874**.
 
 ## Ordered Work
 
@@ -1494,57 +1494,16 @@ value is an attribute of the class upstream has for its kind since R3795
 - An entry that adds or removes a class raises the artifact's and the package's
   version, since both spell each class by its name.
 
-### The Check Emits: A Body Is Ready When Its Check Ends
-
-Track: `waist-w9-bodies`.
-
-Stage W9 of `docs/pliron-backend-pivot-plan.md`, before its first part. Since
-R3596 (W9.1) the emitter takes a program a body at a time, each as a
-`CheckedBody`, in any order. The check still hands it none until the whole
-program is checked. Since R3867 (W9.1e) a body is final when its own check
-ends, and the last entry hands it over there.
-
-- A slice leaves the emitted module's text unchanged.
-
-- [ ] **R3868 The check hands no body to the emitter**
-
-  Slice W9.1f of `docs/pliron-backend-pivot-plan.md`. `mojito-checker` gains an
-  edge to `mojito-emit`, as upstream's parser uses its `IREmitter`. The owner
-  approved the edge on 2026-12-25.
-  - `check_module_block` seals every declaration, its bodies empty, before the
-    first body (`Checker::seal_declarations`), so `declare_signatures` has all it
-    reads there. Each body's nodes are sealed and its closures lifted by the
-    `seal_` call where its check ends (`checker/handoff.rs`), which is where the
-    emitter takes it.
-  - `check_module` makes the `ProgramEmitter` once `settle_conformances` has run,
-    and calls `ProgramEmitter::body` where a body's check ends:
-    `check_module_block`, `check_method`, `check_trait_members`, and
-    `check_default_wrappers`. A synthesized member follows its struct, and the
-    module initializer comes last.
-  - A body may read a module constant declared below it
-    (`predeclare_lifted_constant`), so declare what a constant lifts when the
-    constant is bound.
-  - Keep the order of verdicts: a package record that does not decode, then the
-    check's errors, then the emitter's.
-  - The emitter is optional. `mojito check`, `Compiler::check_source`, and a
-    package's build check without one, and the build emits from the assembled
-    program.
-  - Update invariant 3 and the crate list of `AGENTS.md`,
-    `docs/architecture.md`, and `docs/symbol-map.md`.
-  - Done when compiling a source program emits each body before the next is
-    checked.
-  - Depends on R3865 (W9.1c), R3867 (W9.1e).
-  - Model: Opus, Planned.
-
 ### The Check Emits: Bodies And Statements
 
 Track: `waist-w9a`.
 
 Stage W9 of `docs/pliron-backend-pivot-plan.md`, its first part. Upstream's
 parser emits a statement's ops as it checks it. Mojito checks a whole body,
-builds a region tree of its nodes, and emits from that.
+builds a region tree of its nodes, and emits from that where the body's check
+ends (`checker/emission.rs`).
 
-- The unit handed to the emitter shrinks: a body (`waist-w9-bodies`), then a
+- The unit handed to the emitter shrinks: a body (since R3868), then a
   statement, then an expression.
 - Until R3601 (W9.6) lands, a statement inside a loop, a `try`, or a `match` has
   no op to be emitted into while it is checked. So each kind of statement is
@@ -1807,7 +1766,8 @@ today.
   Slice W9.20 of `docs/pliron-backend-pivot-plan.md`.
   - The build's check emits its bodies into the `lit.package` it writes.
   - Delete `emitted/seal.rs` (2,310 lines), `unit.rs`, `closure_uses.rs`, and
-    the build's emission apart from its check, which R3868 (W9.1f) keeps.
+    the build's second emission (`library_bodies`, `src/package.rs`), which
+    reads the assembled program to compare the packaged bodies with.
     R561 and R611 go with the nodes that named a check's owners.
   - Done when a package holds no checked node.
   - Depends on R3614 (W9.19).
@@ -5521,6 +5481,26 @@ Within the track, an entry Mojito runs to a wrong result, or accepts where the p
     does ("no matching function in initialization"), which the generic
     construction's `callable_bound_argument` should already do.
   - Found while landing R1933 (2026-11-07).
+  - Depends on nothing.
+  - Model: Opus, Not Planned.
+
+- [ ] **R3873 A value of a function's own type is not called outside the code
+  that is generic over it**
+
+  Problem: for a struct `Two[F: (def(Int) -> Int) & ImplicitlyCopyable]` with a
+  field `var a: Self.F`, whose initializer stores its `var a` argument,
+  `h.a(1)` in `main` over `var h = Two(twice)` is refused with "type
+  'Two[$inflated$…[twice]]' has no method 'a'". The pin prints `2`.
+  - Outside the struct the field's type is the one struct `twice` inflates to.
+    The pin reads that struct as conforming to the `def(...)` trait, so a call of
+    such a value is a call of its `__call__`. Mojito calls a value through a
+    `def(...)` bound alone (`Checker::infer_call_method`,
+    `checker/call_inference.rs`).
+  - Inside the struct's own methods `self.a(1)` runs, since the field's type is
+    still the bounded parameter there.
+  - Probe: `var f = h.a; print(f(1))` checks, and the elaborator then refuses a
+    `kgen.call_indirect` whose callee is the inflated struct. The pin prints `2`.
+  - Found while landing R3868 (2026-12-31).
   - Depends on nothing.
   - Model: Opus, Not Planned.
 
@@ -18306,7 +18286,7 @@ residue found inside a task moves to the task that owns its fix.
     the synthesized `__init__` at declaration resolution as one overload
     beside the written ones (`findFieldwiseInit` tests the conflict).
   - The synthesized `S.__init__`
-    (`CheckedProgram::synthesizes_fieldwise_constructor`) is the overload
+    (`ProgramDeclarations::synthesizes_fieldwise_constructor`) is the overload
     to add; its symbol must then be overload-qualified.
   - Landing it also deletes the checker's last field-list binding:
     `fieldwise_arguments`, `mojito_ast::call::match_fieldwise_slots`,

@@ -4826,7 +4826,7 @@ impl Checker<'_> {
         self.record_declared_attributes(span.clone(), &attributes);
         self.record_variadic_construction(span, name, param_args, &tyargs);
         // The construction calls the synthesized fieldwise `__init__`
-        // (`CheckedProgram::synthesizes_fieldwise_constructor`), whose
+        // (`ProgramDeclarations::synthesizes_fieldwise_constructor`), whose
         // parameters bind the field-ordered arguments by its conventions
         // (bound below, once each field's type is solved).
         self.record_at(span.clone()).overload_target = Some(format!("{name}.__init__"));

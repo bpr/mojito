@@ -484,7 +484,7 @@ fn library_bodies(
     ctx: &mut Context,
     compiled: &crate::compiler::CompiledProgram,
 ) -> Result<BTreeMap<String, GeneratorOp>, Vec<String>> {
-    let signatures = declare_signatures(ctx, compiled.checked(), None)?;
+    let signatures = declare_signatures(ctx, compiled.checked().declarations(), None)?;
     let emitted = emit_declared_program(ctx, compiled.checked(), signatures, &package_locate)?;
     let module: ModuleOp = emitted.module;
     verify_operation(module.get_operation(), ctx)

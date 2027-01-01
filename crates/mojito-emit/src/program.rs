@@ -1,6 +1,6 @@
 //! A program's module, as upstream's parser leaves it: its declarations, and
 //! the generator of every function its lowering units and its module
-//! initializer lower to, taken a body at a time.
+//! initializer lower to, taken a body at a time as the check ends each.
 
 use std::collections::{BTreeMap, HashSet};
 use std::ops::Range;
@@ -40,7 +40,7 @@ pub struct EmittedProgram {
 /// It reads one body's checked nodes when it is given that body
 /// ([`Self::body`]), beside the signatures of the whole program. Its bodies
 /// may come in any order: [`Self::finish`] places each by its lowering unit's
-/// position.
+/// position, and each module constant by its statement's.
 pub struct ProgramEmitter<'a> {
     module: GeneratorModule<'a>,
     /// What the module declares, asked of a type.
@@ -82,20 +82,34 @@ impl<'a> ProgramEmitter<'a> {
         Ok(emitter)
     }
 
-    /// Emit the lowering `unit` at `position` among the program's, whose nodes
-    /// `checked` holds: what its body declares, then its functions.
-    pub fn body(
-        &mut self,
-        ctx: &mut Context,
-        position: usize,
-        checked: CheckedBody<'_>,
-        unit: LoweringUnit<'_>,
-    ) {
-        let place = BodyPlace::of(position, unit);
+    /// Emit the lowering `unit`, no constant, whose nodes `checked` holds: what
+    /// its body declares, then its functions. Nothing is emitted for one that
+    /// is not among the program's.
+    pub fn body(&mut self, ctx: &mut Context, checked: CheckedBody<'_>, unit: LoweringUnit<'_>) {
+        let Some(place) = self.declared.place_of(unit) else {
+            return;
+        };
         let added = self.declared.declare_unit(ctx, place, checked, unit);
         if self.declares(ctx, added) {
             let emitted = emit_unit(ctx, &self.input(checked), unit);
             self.bodies.insert(place, emitted);
+        }
+    }
+
+    /// Emit what the value of the module constant whose statement is `root`,
+    /// the program's statement at `position`, lifts.
+    pub fn constant(
+        &mut self,
+        ctx: &mut Context,
+        position: usize,
+        checked: CheckedBody<'_>,
+        root: CheckedStmtId,
+    ) {
+        let added = self.declared.declare_constant(ctx, position, checked, root);
+        if self.declares(ctx, added) {
+            let unit = LoweringUnit::Constant { root };
+            let emitted = emit_unit(ctx, &self.input(checked), unit);
+            self.bodies.insert(BodyPlace::Constant(position), emitted);
         }
     }
 

@@ -82,12 +82,11 @@ That observation shapes the plan below:
 
 The plan is segmented around the exact boundary in [road-ahead.md](road-ahead.md):
 **Pliron bytecode**, which gates `waist-w5`, `waist-w9c`, `waist-w10a`,
-`waist-w10b`, and W10.12. Mojito is currently on `waist-w9-bodies`,
-which precedes `waist-w9a`.
+`waist-w10b`, and W10.12. Mojito is currently on `waist-w9a`.
 
 ```text
 Horizon 1 (Now — `docs/road-ahead.md` pre-bytecode block)
-  waist-w8, waist-w7d (landed) -> waist-w9-bodies (next) -> waist-w9a -> waist-w9b
+  waist-w8, waist-w7d, waist-w9-bodies (landed) -> waist-w9a (next) -> waist-w9b
         |
         v
 Horizon 2 (Post-W9b — while waiting on Pliron bytecode for w5/w9c/w10)

@@ -386,7 +386,7 @@ impl Checker<'_> {
         let conformances = self.settle_conformances(stmts);
         drop(phase);
         let _phase = timing::span("bodies");
-        self.check_module_block(stmts)?;
+        self.check_module_block(stmts, conformances.is_err())?;
         conformances
     }
 
@@ -397,8 +397,9 @@ impl Checker<'_> {
     /// a body declared before the constant reads it, as at the pin. Every
     /// trait member is checked after the walk, and then every conformer's
     /// wrapper that calls one.
-    fn check_module_block(&mut self, stmts: &[Stmt]) -> Result<(), TypeError> {
+    fn check_module_block(&mut self, stmts: &[Stmt], refused: bool) -> Result<(), TypeError> {
         self.seal_declarations(stmts);
+        self.open_emission(refused || !self.refused_structs.is_empty());
         let mut lifted = HashSet::new();
         let mut pending: Vec<usize> = (0..stmts.len())
             .filter(|&index| {

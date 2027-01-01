@@ -6,8 +6,8 @@
 //! It walks a body's HIR region tree ([`mojito_hir::hir::Cfg`]) and builds
 //! the `kgen.generator` of it: each slot a `lit.var.decl` or an entry
 //! argument, and each value named `r<N>`, its register.
-//! [`ProgramEmitter`] takes a program's bodies one at a time and builds its
-//! module.
+//! [`ProgramEmitter`] takes a program's bodies one at a time, each from the
+//! check where its own ends, and builds its module.
 //!
 //! Every signature is declared before any body is emitted, as upstream's
 //! emitter declares it ([`declare_signatures`]): the program's structs and

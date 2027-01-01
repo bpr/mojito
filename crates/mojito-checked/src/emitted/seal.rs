@@ -39,12 +39,14 @@ use mojito_common::token::{SourceSpan, Span, SyntaxId};
 use mojito_dialect::types::PayloadTyArg;
 use pliron::context::Context;
 use std::cell::RefCell;
+use std::sync::Arc;
 
 /// The checked tables as the check fills them: every declaration first, then
 /// each body where its check ends.
 #[derive(Debug, Default)]
 pub struct Sealing {
-    tables: CheckedTables,
+    /// Shared with the region tree of a body while it is emitted.
+    tables: Arc<CheckedTables>,
     /// The sealed statements of each root, by the root's position.
     roots: std::collections::BTreeMap<usize, Vec<CheckedStmtId>>,
     /// Each declaration's emitted statement, by its sealed node.
@@ -57,12 +59,18 @@ pub struct Sealing {
 }
 
 impl Sealing {
-    pub const fn tables(&self) -> &CheckedTables {
+    pub const fn tables(&self) -> &Arc<CheckedTables> {
         &self.tables
     }
 
-    pub const fn tables_mut(&mut self) -> &mut CheckedTables {
-        &mut self.tables
+    /// The tables, which no emission of a body holds any longer.
+    pub fn tables_mut(&mut self) -> &mut CheckedTables {
+        unshared(&mut self.tables)
+    }
+
+    /// The nodes of the roots sealed so far, in module order.
+    pub fn roots(&self) -> Vec<CheckedStmtId> {
+        self.roots.values().flatten().copied().collect()
     }
 
     /// The node of the declaration that is root `position`.
@@ -116,7 +124,7 @@ impl Sealing {
                     self.unsealed.miss(None);
                     Vec::new()
                 };
-                self.tables.set_wrapper_root(index, sealed);
+                self.tables_mut().set_wrapper_root(index, sealed);
                 return;
             }
             _ => return,
@@ -144,7 +152,7 @@ impl Sealing {
         };
         let sealed = self.seal(source, |seal| seal.function_body(body));
         let held = self
-            .tables
+            .tables_mut()
             .statements
             .get_mut(root.0 as usize)
             .map(|node| &mut node.op);
@@ -168,13 +176,18 @@ impl Sealing {
     }
 
     /// The tables, once every body is sealed.
-    pub fn finish(mut self) -> Result<CheckedTables, Unsealed> {
+    pub fn finish(mut self) -> Result<Arc<CheckedTables>, Unsealed> {
         if self.unsealed.count > 0 {
             return Err(self.unsealed);
         }
-        self.tables
-            .set_roots(self.roots.into_values().flatten().collect());
+        let roots = self.roots();
+        self.tables_mut().set_roots(roots);
         Ok(self.tables)
+    }
+
+    /// Whether an occurrence was not sealed, which [`Self::finish`] refuses.
+    pub const fn is_incomplete(&self) -> bool {
+        self.unsealed.count > 0
     }
 
     /// The module initializer's statements among the roots sealed.
@@ -188,7 +201,7 @@ impl Sealing {
             ctx: source.ctx,
             emitted: source.emitted,
             signatures: source.signatures,
-            tables: &mut self.tables,
+            tables: unshared(&mut self.tables),
             closed: &mut self.closed,
             functions: 0,
             unsealed: RefCell::new(std::mem::take(&mut self.unsealed)),
@@ -198,6 +211,13 @@ impl Sealing {
         self.unsealed = walk.unsealed.into_inner();
         sealed
     }
+}
+
+/// The tables of `tables`, which a debug build asserts no body's region tree
+/// still holds: a shared one would be copied whole.
+fn unshared(tables: &mut Arc<CheckedTables>) -> &mut CheckedTables {
+    debug_assert_eq!(Arc::strong_count(tables), 1, "a body holds the tables");
+    Arc::make_mut(tables)
 }
 
 /// What a seal reads: the check's nodes and declaration sites.
@@ -1481,6 +1501,7 @@ mod tests {
     use mojito_dialect::types::PayloadTyArg;
     use pliron::context::Context;
     use std::collections::HashMap;
+    use std::sync::Arc;
 
     /// Syntax whose every node has an occurrence of its own.
     #[derive(Default)]
@@ -1548,7 +1569,7 @@ mod tests {
         ctx: &Context,
         emitted: &EmittedNodes,
         seal: impl FnOnce(&mut Sealing, SealSource<'_>),
-    ) -> Result<CheckedTables, Unsealed> {
+    ) -> Result<Arc<CheckedTables>, Unsealed> {
         let (sites, conformances) = (DeclarationSites::default(), ConformanceFacts::default());
         let source = SealSource {
             ctx,
@@ -1574,7 +1595,7 @@ mod tests {
         emitted: &EmittedNodes,
         statements: &[Stmt],
         facts: &HashMap<SourceSpan, NodeFacts>,
-    ) -> Result<CheckedTables, Unsealed> {
+    ) -> Result<Arc<CheckedTables>, Unsealed> {
         let mut emitted = emitted.clone();
         for (at, record) in facts {
             let slot = emitted.index.get(at).expect("a test fact names a node");

@@ -1,10 +1,12 @@
 //! The driver's use of the emitter ([`crate::emit`]).
 //!
-//! A checked program is emitted into a module of the dialects, which the
-//! passes up to the elaborator run on in place.
+//! The check emits a program it compiles ([`crate::checker::check_and_emit`]).
+//! [`emit_declared_program`] emits one checked without an emitter, and
+//! [`emit_package_unit`] a unit of a package.
 
 use crate::checked::CheckedProgram;
 use crate::checked_package::{Package, PackageUnit};
+use crate::checked_unit::LoweringUnit;
 use crate::dialect::import::STD_PACKAGE;
 use crate::dialect::kgen::module::{KgenModule, load_package, loaded_package};
 use crate::dialect::lit::type_decl_info::TypeDeclInfo;
@@ -18,9 +20,11 @@ use crate::emit::{EmitInput, EmittedProgram, ProgramEmitter, Signatures, emit_un
 use crate::timing;
 use mojito_dialect::declarations::Declarations;
 
-/// Emit `checked`, whose signatures are `signatures`, into `ctx`, the context
-/// it was checked in ([`crate::dialect::registered_context`]): its module, a
-/// body at a time, each site of it placed by `locate`.
+/// Emit `checked`, whose signatures are `signatures`, a body at a time.
+///
+/// Its module is built in `ctx`, the context it was checked in
+/// ([`crate::dialect::registered_context`]), each site placed by `locate`. The
+/// functions are those the check emits ([`crate::checker::check_and_emit`]).
 ///
 /// # Errors
 ///
@@ -34,8 +38,17 @@ pub fn emit_declared_program(
 ) -> Result<EmittedProgram, Vec<String>> {
     let _emit = timing::span("emit");
     let mut emitter = ProgramEmitter::new(ctx, signatures, locate)?;
-    for (position, unit) in checked.lowering_units(ctx).into_iter().enumerate() {
-        emitter.body(ctx, position, checked.body(), unit);
+    // A body may read a constant declared below it.
+    let units = checked.lowering_units(ctx).into_iter();
+    let (constants, units): (Vec<_>, Vec<_>) =
+        units.partition(|unit| matches!(unit, LoweringUnit::Constant { .. }));
+    for (position, constant) in constants.into_iter().enumerate() {
+        if let LoweringUnit::Constant { root } = constant {
+            emitter.constant(ctx, position, checked.body(), root);
+        }
+    }
+    for unit in units {
+        emitter.body(ctx, checked.body(), unit);
     }
     emitter.initializer(ctx, checked.body(), &checked.module_initializer());
     emitter.finish(ctx)

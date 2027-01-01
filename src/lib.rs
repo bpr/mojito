@@ -78,11 +78,14 @@ pub fn parse_diagnostics(source: &str, max_errors: usize) -> ParseReport {
 /// root-owned because it needs the checker.
 pub fn check_ownership(program: &[ast::Stmt]) -> Result<(), error::OwnershipError> {
     let mut ctx = dialect::registered_context();
-    let checked = checker::check_program(&mut ctx, program)
-        .map_err(|error| error::OwnershipError::InvalidInput(error.to_string()))?;
-    let invalid = |errors: Vec<String>| error::OwnershipError::InvalidInput(errors.join("; "));
-    let signatures = emit::declare_signatures(&mut ctx, &checked, None).map_err(invalid)?;
-    let emitted = emission::emit_declared_program(&mut ctx, &checked, signatures, &|_| None)
-        .map_err(invalid)?;
+    let into = checker::EmitInto {
+        package: None,
+        locate: &|_| None,
+    };
+    let context = &mut checker::CheckContext::new();
+    let invalid = |error: String| error::OwnershipError::InvalidInput(error);
+    let (_, emitted) = checker::check_and_emit(&mut ctx, program, None, context, into)
+        .map_err(|error| invalid(error.to_string()))?;
+    let emitted = emitted.map_err(|errors| invalid(errors.join("; ")))?;
     dialect::transforms::check_lifetimes::check_emitted(&mut ctx, emitted.module)
 }

@@ -135,7 +135,28 @@ pub fn check_program_in(
     installed: Option<&InstalledInterfaces>,
     context: &mut CheckContext,
 ) -> Result<mojito_checked::checked::CheckedProgram, TypeError> {
-    check_to_program(ctx, stmts, installed, context)
+    check_to_program(ctx, stmts, installed, context, None).map(|(checked, _)| checked)
+}
+
+/// A program's module, or why it was not emitted, in words.
+pub type Emitted = Result<mojito_emit::EmittedProgram, Vec<String>>;
+
+/// [`check_program_in`], emitting each body `into` the context where its check
+/// ends, as upstream's parser does.
+///
+/// The check's verdict comes before the emitter's: the module is given beside
+/// the program, or why it was not emitted.
+pub fn check_and_emit(
+    ctx: &mut Context,
+    stmts: &[Stmt],
+    installed: Option<&InstalledInterfaces>,
+    context: &mut CheckContext,
+    into: EmitInto<'_>,
+) -> Result<(mojito_checked::checked::CheckedProgram, Emitted), TypeError> {
+    let (checked, emitted) = check_to_program(ctx, stmts, installed, context, Some(into))?;
+    let emitted = emitted
+        .ok_or_else(|| TypeError::InvariantViolation("the check emitted no program".to_string()))?;
+    Ok((checked, emitted))
 }
 
 /// The per-compilation state one check runs in.
@@ -192,7 +213,8 @@ fn check_to_program(
     stmts: &[Stmt],
     installed: Option<&InstalledInterfaces>,
     context: &mut CheckContext,
-) -> Result<mojito_checked::checked::CheckedProgram, TypeError> {
+    into: Option<EmitInto<'_>>,
+) -> Result<(mojito_checked::checked::CheckedProgram, Option<Emitted>), TypeError> {
     let mut expanded = stmts.to_vec();
     // Source locations survive elaboration clones and therefore cannot identify
     // semantic occurrences. Re-key the final checked tree after the last
@@ -204,6 +226,9 @@ fn check_to_program(
     let mut checker = Checker::new(ctx);
     if let Some(installed) = installed {
         checker.attach_interfaces(installed)?;
+    }
+    if let Some(into) = into {
+        checker.emit_into(into);
     }
     {
         let _check = timing::span("check_program");
@@ -217,18 +242,21 @@ fn check_to_program(
     }
     let _arena = timing::span("arena");
     timing::count("arena_builds", 1);
-    checker.into_program()
+    let emitted = checker.finish_emission();
+    Ok((checker.into_program()?, emitted))
 }
 
 mod argument_memo;
 mod candidates;
 mod declaration_table;
 mod demand;
+mod emission;
 mod emit;
 mod function_symbol;
 mod handoff;
 mod member_object_memo;
 mod mlir_spelling;
+pub use emission::EmitInto;
 pub(crate) use emit::Emitter;
 mod interface;
 mod method_table;
@@ -842,6 +870,8 @@ pub struct Checker<'c> {
     /// into the checked tree where its body is sealed.
     statement_desugars: RefCell<FactMap<SourceSpan, desugar::StatementDesugar>>,
     sealed: handoff::SealedBodies,
+    /// Each body emitted as it is sealed, when the check emits.
+    emission: emission::Emission<'c>,
     /// Conditional expressions and tuple displays emitted under a
     /// contextual type, as upstream's storage sites emit them
     /// ([`Self::infer_in_context`]): a conditional's arms convert to it
@@ -1038,6 +1068,7 @@ impl<'c> Checker<'c> {
             declaration_effects: RefCell::new(FactMap::default()),
             statement_desugars: RefCell::new(FactMap::default()),
             sealed: handoff::SealedBodies::default(),
+            emission: emission::Emission::None,
             storage_contexts: RefCell::new(FactMap::default()),
             discarded_transfers: RefCell::new(Vec::new()),
             ranking_overloads: std::cell::Cell::new(false),

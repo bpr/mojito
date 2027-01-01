@@ -5159,7 +5159,7 @@ pub enum WalkResult {
 /// lowering a function never copies program-wide tables. A package unit
 /// encodes its own, less each node's identity, which [`Self::reindexed`]
 /// gives back from its position.
-#[derive(Debug, Default, serde::Serialize, serde::Deserialize)]
+#[derive(Debug, Default, Clone, serde::Serialize, serde::Deserialize)]
 pub struct CheckedTables {
     /// Indexed by `CheckedNodeId`.
     pub expressions: Vec<CheckedExpr>,
@@ -6067,7 +6067,7 @@ impl CheckedProgram {
     /// ([`crate::closure_uses::ClosureLift`]), which a debug build asserts.
     pub fn new(
         ctx: &Context,
-        tables: CheckedTables,
+        tables: Arc<CheckedTables>,
         sites: DeclarationSites,
         occurrences: OccurrenceIndex,
         declarations: DeclarationTables,
@@ -6097,7 +6097,7 @@ impl CheckedProgram {
         wrapper: Option<CheckedDefaultWrapper>,
     ) -> Self {
         Self::assembled(
-            tables.reindexed(),
+            Arc::new(tables.reindexed()),
             sites,
             OccurrenceIndex::default(),
             DeclarationTables {
@@ -6219,7 +6219,7 @@ impl CheckedProgram {
 
     /// The program of `tables` and its tables beside them, laid out flat.
     fn assembled(
-        tables: CheckedTables,
+        tables: Arc<CheckedTables>,
         sites: DeclarationSites,
         occurrences: OccurrenceIndex,
         declarations: DeclarationTables,
@@ -6246,7 +6246,7 @@ impl CheckedProgram {
             warnings,
             checked_types,
             generic_parameters,
-            tables: Arc::new(tables),
+            tables,
             explicit_destroy_types,
             struct_destructors,
             provided_defaults,

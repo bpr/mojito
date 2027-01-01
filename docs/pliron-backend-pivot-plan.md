@@ -1375,7 +1375,7 @@ package's checked syntax.
 | W9.1c | R3865 (landed 2026-12-31) | The checker borrows its context as `&Context`. Landed, with every lookup of an installed table taking the context. What was found is below. | `Checker` holds `&mut Context` and no table holds a context. | W9.1 |
 | W9.1d | R3866 (landed 2026-12-31) | The closures of every body are typed after the last body's check. Landed as a lift of one body at a time, over the sealed tables. What was found is below. | `CheckedProgram::new` rewrites nothing. | W9.1 |
 | W9.1e | R3867 (landed 2026-12-31) | Every body is sealed after the last body's check. Landed with every declaration sealed before the first body, and each body sealed and lifted where its check ends. What was found is below. | A body's nodes can be read before the next body is checked. | W9.1b, W9.1d |
-| W9.1f | R3868 | The check hands no body to the emitter. | Compiling a source program emits each body before the next is checked. | W9.1c, W9.1e |
+| W9.1f | R3868 (landed 2026-12-31) | The check hands no body to the emitter. Landed with the emitter opened once every declaration is sealed, and given each body where its check ends. What was found is below. | Compiling a source program emits each body before the next is checked. | W9.1c, W9.1e |
 | W9.2 | R3597 | A straight-line statement goes through a region tree before it is emitted. | `mojito-hir` lowers none of them. | W9.1f |
 | W9.3 | R3598 | A loop or an `if` is emitted from a region tree. | `mojito-hir` lowers no loop and no `if`. | W9.2, R1227 |
 | W9.4 | R3599 | A `try` or a `with` is emitted from a region tree. | `mojito-hir` lowers neither. | W9.3 |
@@ -3641,6 +3641,28 @@ package's checked syntax.
     W9.9 must judge the writes that are kept, as the assertion does.
   - The module initializer spans several roots and ends after the last one.
   - The 7,669 programs emit the same module text.
+- What R3868 (W9.1f) found, on 2026-12-31:
+  - A module constant needs no declaration ahead of its statement. A body that
+    reads one declared below it carries the constant's checked expression, and
+    the emitter asks nothing of the functions in it. No emission of the 221
+    programs declaring a module constant looked up an inflated type not declared
+    yet. Should one do so, its statement must be checked where
+    `predeclare_lifted_constant` binds it, as upstream resolves an alias on first
+    use.
+  - The signatures read sealed nodes, so the emitter opens after
+    `seal_declarations`, not after `settle_conformances`.
+  - A body's region tree shares the tables the next body seals into, so the
+    check keeps them in an `Arc` and asserts that no body still holds it.
+  - A struct's synthesized members, and a trait's methods that only declare
+    defaults, have no check of their own. They are emitted at their root.
+  - The package's build emits through the check as well. Its second emission,
+    which it compares the packaged bodies with, still reads the assembled
+    program until W9.20.
+  - The 7,669 programs emit the same module text or report the same error, and
+    the library's package differs in the build's hash alone.
+  - Building the library peaks at 328 MB, where it peaked at 279 MB, since the
+    ops and the check's tables now live together. Its time did not move (5.9 s,
+    from 5.8 s).
 - Not yet known of W6 to W10, and the entry that asks:
   - how many of the 184 `record_at` calls write to a node whose check has
     ended (W9.9).

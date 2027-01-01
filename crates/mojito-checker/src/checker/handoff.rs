@@ -1,5 +1,6 @@
-//! What the check hands on: its bodies sealed as each ends, and the checked
-//! program they assemble into.
+//! What the check hands on: its bodies, sealed and then emitted
+//! ([`super::emission`]) as each ends, and the checked program they assemble
+//! into.
 
 use super::Checker;
 use mojito_ast::ast::{Stmt, StmtKind};
@@ -11,15 +12,30 @@ use mojito_checked::closure_uses::ClosureLift;
 use mojito_checked::emitted::{EmittedNodes, SealSource, Sealing};
 use mojito_checked::unit::LoweringUnit;
 use mojito_common::error::TypeError;
+use std::collections::HashMap;
 use std::sync::Arc;
 
 /// The bodies the check has sealed.
 #[derive(Debug, Default)]
 pub(super) struct SealedBodies {
-    sealing: Sealing,
-    wrappers: Vec<CheckedDefaultWrapper>,
+    pub(super) sealing: Sealing,
+    pub(super) wrappers: Vec<CheckedDefaultWrapper>,
     /// The first closure no lift could type.
     unlifted: Option<String>,
+}
+
+impl SealedBodies {
+    /// Whether a body was not sealed whole, which the check reports.
+    pub(super) const fn is_incomplete(&self) -> bool {
+        self.unlifted.is_some() || self.sealing.is_incomplete()
+    }
+}
+
+/// What the check's structs hand on beside their nodes.
+pub(super) struct StructTables {
+    pub(super) destructors: HashMap<String, HashMap<String, bool>>,
+    pub(super) provided_defaults: HashMap<String, Vec<(String, usize)>>,
+    pub(super) modules: HashMap<String, String>,
 }
 
 impl Checker<'_> {
@@ -32,18 +48,7 @@ impl Checker<'_> {
             "a body's lifted applications are recorded when its check ends"
         );
         let ctx = &*self.ctx;
-        let own = self.structs.own();
-        let struct_destructors = (own.iter())
-            .filter(|(_, info)| !info.explicit_destructors.is_empty())
-            .map(|(name, info)| (name.clone(), info.explicit_destructors.clone()))
-            .collect();
-        let provided_defaults = (own.iter())
-            .filter(|(_, info)| !info.provided_defaults.is_empty())
-            .map(|(name, info)| (name.clone(), info.provided_defaults.clone()))
-            .collect();
-        let struct_modules = (own.iter())
-            .map(|(name, info)| (name.clone(), info.module.clone()))
-            .collect();
+        let structs = self.struct_tables();
         let trait_members = self.checked_trait_members();
         let emitted = self.emitter.take().into_nodes();
         let occurrences = OccurrenceIndex::recorded(&emitted);
@@ -67,9 +72,9 @@ impl Checker<'_> {
             occurrences,
             DeclarationTables {
                 explicit_destroy_types: self.explicit_destroy_types,
-                struct_destructors,
-                provided_defaults,
-                struct_modules,
+                struct_destructors: structs.destructors,
+                provided_defaults: structs.provided_defaults,
+                struct_modules: structs.modules,
                 conformances: self.conformances,
                 overloads: Arc::clone(&self.overload_sets),
                 constants: Arc::clone(&self.program_constants),
@@ -77,6 +82,25 @@ impl Checker<'_> {
                 trait_members,
             },
         ))
+    }
+
+    /// The tables of the program's structs, a closure's storage among them
+    /// once its body is lifted.
+    pub(super) fn struct_tables(&self) -> StructTables {
+        let own = self.structs.own();
+        StructTables {
+            destructors: (own.iter())
+                .filter(|(_, info)| !info.explicit_destructors.is_empty())
+                .map(|(name, info)| (name.clone(), info.explicit_destructors.clone()))
+                .collect(),
+            provided_defaults: (own.iter())
+                .filter(|(_, info)| !info.provided_defaults.is_empty())
+                .map(|(name, info)| (name.clone(), info.provided_defaults.clone()))
+                .collect(),
+            modules: (own.iter())
+                .map(|(name, info)| (name.clone(), info.module.clone()))
+                .collect(),
+        }
     }
 
     /// Seal every declaration of `stmts`, before the first body.
@@ -114,7 +138,11 @@ impl Checker<'_> {
                     self.seal_body(|_| Some(LoweringUnit::Function { root }));
                 }
             }
-            StmtKind::Struct { .. } | StmtKind::Trait { .. } => {}
+            StmtKind::Struct { .. } | StmtKind::Trait { .. } => {
+                if let Some(root) = self.sealed.sealing.root(position) {
+                    self.emit_bodiless(root);
+                }
+            }
             _ => {
                 let slot = self.emitter.get_mut().enter_statement(stmt);
                 let slot = slot.unwrap_or(EmittedNodes::MISSING);
@@ -123,6 +151,7 @@ impl Checker<'_> {
                     && let Some(root) = self.sealed.sealing.root(position)
                 {
                     self.lift(|_| Some(LoweringUnit::Constant { root }));
+                    self.emit_constant(position, root);
                 }
             }
         }
@@ -169,8 +198,9 @@ impl Checker<'_> {
     /// sealed.
     pub(super) fn seal_initializer(&mut self) {
         let statements = self.sealed.sealing.module_initializer();
-        let lifted = self.with_lift(|lift| lift.initializer(statements));
+        let lifted = self.with_lift(|lift| lift.initializer(statements.clone()));
         self.sealed.unlifted = self.sealed.unlifted.take().or_else(|| lifted.err());
+        self.emit_initializer(&statements);
     }
 
     fn seal_body(&mut self, unit: impl Fn(&[CheckedDefaultWrapper]) -> Option<LoweringUnit<'_>>) {
@@ -179,7 +209,8 @@ impl Checker<'_> {
             self.seal_with(|sealing, source| sealing.body(source, unit));
         }
         self.sealed.wrappers = wrappers;
-        self.lift(unit);
+        self.lift(&unit);
+        self.emit_body(unit);
     }
 
     fn lift(&mut self, unit: impl Fn(&[CheckedDefaultWrapper]) -> Option<LoweringUnit<'_>>) {

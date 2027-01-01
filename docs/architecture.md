@@ -369,10 +369,11 @@ Vec<Stmt>
   -> module link
   -> source validation
   -> comptime elaboration
-  -> check
-  -> signatures (mojito_emit::declare_signatures)
-  -> each body in turn (mojito_emit::ProgramEmitter::body):
-       what it declares, then its HIR region tree
+  -> check: every declaration, then
+       their signatures (mojito_emit::declare_signatures)
+  -> each body in turn: its check, then its emission
+       (mojito_emit::ProgramEmitter::body): what it declares, then its
+       HIR region tree
   -> kgen.generator ops (mojito-emit), one module to the end
   -> lower-semantic-cf (each `finally` copied, dead code erased)
   -> check-lifetimes (ownership, borrow, and liveness, then drop elaboration)
@@ -500,10 +501,10 @@ import (every compilation that links the bundled library):
   included. A lowering unit (`CheckedProgram::lowering_units`) is a module
   `def`, one struct method (with its struct's name and the symbol it
   lowers to), an inherited default's wrapper, a struct's synthesized
-  fieldwise constructor (`CheckedProgram::synthesizes_fieldwise_constructor`:
+  fieldwise constructor (`ProgramDeclarations::synthesizes_fieldwise_constructor`:
   an `@fieldwise_init` struct declaring no `__init__`),
   destructor, copy constructor, or move constructor
-  (`CheckedProgram::{synthesizes_destructor, synthesizes_copy_constructor,
+  (`ProgramDeclarations::{synthesizes_destructor, synthesizes_copy_constructor,
   synthesizes_move_constructor}`: a struct declaring no `__deinit__`,
   `__copyinit__`, or `__moveinit__` whose `IsTriviallyDeinitable`,
   `IsTriviallyCopyable`, or `IsTriviallyMovable` conformance is possible
@@ -700,9 +701,9 @@ import (every compilation that links the bundled library):
   the program's structs and frames before any body, as upstream's emitter
   declares each symbol first, and links the package's declarations
   (`declarations::link_declarations`). **Lowering** (`ProgramEmitter`) takes
-  the bodies one at a time, declares what each nests, lowers its checked
-  statements against both, reads the checker's overload sets
-  (`CheckedProgram::overloads`: a shared `package::ProgramOverloads`, which
+  the bodies one at a time, each where its check ends, declares what each
+  nests, lowers its checked statements against both, reads the checker's
+  overload sets (`CheckedBody::overloads`: a shared `package::ProgramOverloads`, which
   asks the program's own sets and then the reached package declaration owning
   the name, `package::PackageScope`), and closes and verifies the program's own
   functions. The check states conformance facts for the program's own structs
@@ -3602,15 +3603,17 @@ Entry point:
 checker::check(program: &[Stmt]) -> Result<(), TypeError>
 checker::check_program(ctx: &mut Context, program: &[Stmt]) -> Result<CheckedProgram, TypeError>
 checker::check_program_in(ctx: &mut Context, program, installed, context) -> Result<CheckedProgram, TypeError>
+checker::check_and_emit(ctx: &mut Context, program, installed, context, into: EmitInto) -> Result<(CheckedProgram, Emitted), TypeError>
 ```
 
 `ctx` is the compile's one Pliron context, its dialects registered, which the
-caller lends to the check and keeps for the emitter. `check` returns no program and makes its own.
+caller lends to the check and to the emitter it runs. `check` returns no program and makes its own.
 
 `check` is the compatibility validation wrapper, and `check_program` the
 whole-handoff entry phase tests and direct clients use, in a default
-`CheckContext`. The compiler driver calls `check_program_in` with the
-compilation's context (the interfaces a package build exports), which checks
+`CheckContext`. The compiler driver calls `check_and_emit`, or
+`check_program_in` for `mojito check`, which emits nothing, with the
+compilation's context (the interfaces a package build exports). Either checks
 each body once and seals it where its check ends, as upstream's parser resolves
 every declaration and then emits one body at a time. Before the first body
 `Checker::seal_declarations` seals each `def`, struct, and trait with its bodies
@@ -3621,7 +3624,15 @@ its methods' heads. Each body then seals into the declaration that holds it
 (`closure_uses::ClosureLift`): a function's and a module constant's where its
 root statement ends, a method's, a trait member's, and a default wrapper's
 where its own check ends, and the module initializer's after the last root. So
-a body's nodes can be read before the next body is checked. A node the seal has
+a body's nodes can be read before the next body is checked, and
+`check_and_emit` emits them there (`checker/emission.rs`), as upstream's parser
+hands a body to its `IREmitter`. `Checker::open_emission` declares the
+signatures and opens the `ProgramEmitter` once every declaration is sealed.
+Each `seal_` call then emits what it sealed: a body, a struct's synthesized
+members and a trait's bodiless requirements at their root, a module constant at
+its statement, and the module initializer after the last root. The check's
+verdict comes first: what the emitter refuses is given beside the checked
+program, and a check that has found an error in a declaration emits nothing. A node the seal has
 read takes no fact from then on, which a debug build asserts
 (`Emitter::close`). Syntax of another declaration that a body types again, a
 module constant's value or an omitted argument's default, is therefore typed
@@ -5829,20 +5840,27 @@ the emitter (`crates/mojito-emit`) builds the program's `kgen.generator` ops.
 Main entry points:
 
 ```rust
-mojito_emit::declare_signatures(ctx, checked: &CheckedProgram, package) -> Signatures
-mojito_emit::ProgramEmitter::{new, body, initializer, finish}
+checker::check_and_emit(ctx, program, installed, context, into: EmitInto) -> (CheckedProgram, Emitted)
+mojito_emit::declare_signatures(ctx, checked: ProgramDeclarations, package) -> Signatures
+mojito_emit::ProgramEmitter::{new, body, constant, initializer, finish}
 emission::emit_declared_program(ctx, checked: &CheckedProgram, signatures: Signatures, locate) -> EmittedProgram
 emission::emit_package_unit(ctx: &mut Context, package: &Package, row: usize)
 ```
 
-Compilation declares the program's signatures first (`declare_signatures`,
-crate `mojito-emit`) and emits its bodies with `emit_declared_program`, into
-the context it was checked in. The emitter reads no whole program: a
+The check emits a source program as it checks it (`check_and_emit`, Stage 3):
+it declares the signatures first (`declare_signatures`, crate `mojito-emit`),
+from the sealed declarations it lends as a `ProgramDeclarations`, and hands over
+each body where its check ends. `emit_declared_program` emits a program checked
+without an emitter, for phase tests and the second emission a package build
+compares its bodies with. The emitter reads no whole program: a
 `ProgramEmitter` owns the module and is handed one body at a time, as a
 `CheckedBody`, which answers by node, site, or name and lists nothing. It
 declares what that body holds (its nested functions, closure storages, lifted
 functions, and the functions it inflates) right before emitting it. The order
-the bodies come in changes nothing: `finish` places each by its lowering unit. A construct the emitter refuses fails the compile by name.
+the bodies come in changes nothing: `finish` places each by its lowering unit,
+and a module constant by its statement. A body may read a constant declared
+below it, which it reads as the constant's checked expression, so the constant
+is declared and emitted at its own statement. A construct the emitter refuses fails the compile by name.
 VM-backed CTFE fragments pass through the same path.
 
 The emitted `kgen.generator` ops are the pre-elaboration waist of the compiler. HIR
@@ -7238,8 +7256,7 @@ check_and_elaborate(ctx: &mut Context, module: ModuleOp, declarations: &Declarat
 
 `check_ownership(&[Stmt])` is a compatibility wrapper for unchecked callers; it
 rechecks, emits, and drops the module it checked (`check_emitted`). Production compilation
-emits the existing `CheckedProgram` as `kgen.generator` ops keeping their slots
-(`mojito_emit::ProgramEmitter`), and on each function in turn runs the
+takes the module the check emitted, `kgen.generator` ops keeping their slots, and on each function in turn runs the
 move/init and persistent-loan analysis and then drop elaboration
 (`pre_elaboration::check_lit_pipeline`, upstream's `buildCheckLITPipeline`, in
 `Compiler::compile_importing`), so a program that compiles, and one `own`

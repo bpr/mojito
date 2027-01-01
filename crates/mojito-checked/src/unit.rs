@@ -9,13 +9,13 @@
 use crate::ast_type::{AstType, TableParams};
 use crate::checked::{
     AnnotationSite, CheckedDefaultWrapper, CheckedExpr, CheckedNodeId, CheckedProgram, CheckedStmt,
-    CheckedStmtId, CheckedStmtOp, CheckedStruct, CheckedTables, DeclarationEffect,
-    DeclarationSites, GenericSite, StructShell, WalkResult, Walked,
+    CheckedStmtId, CheckedStmtOp, CheckedStruct, CheckedTables, ConformanceFacts,
+    DeclarationEffect, DeclarationSites, GenericSite, StructShell, WalkResult, Walked,
 };
 use crate::package::{ProgramConstants, ProgramOverloads};
 use mojito_common::owner::encoding_packaged_owners;
 use mojito_common::token::SyntaxId;
-use mojito_dialect::declaration::TraitDeclaration;
+use mojito_dialect::declaration::{ExplicitDestroyObligation, TraitDeclaration};
 use mojito_dialect::kgen::param_list::ParamList;
 use mojito_dialect::kgen::pog::always;
 use mojito_dialect::lit::application::application;
@@ -28,7 +28,7 @@ use std::sync::Arc;
 ///
 /// It does when declared `@fieldwise_init` (`fieldwise_init`) and none of its
 /// `methods` is an `__init__` of its own
-/// ([`CheckedProgram::synthesizes_fieldwise_constructor`]). The check lists
+/// ([`ProgramDeclarations::synthesizes_fieldwise_constructor`]). The check lists
 /// that constructor for a compile-time construction by the same rule the
 /// emitter lowers it by.
 pub fn synthesizes_fieldwise_constructor<'m>(
@@ -54,6 +54,22 @@ pub struct CheckedBody<'a> {
 }
 
 impl<'a> CheckedBody<'a> {
+    /// The body whose nodes lie in `tables`, over the types of the check's
+    /// declaration sites and its overload sets.
+    pub const fn new(
+        tables: &'a Arc<CheckedTables>,
+        checked_types: &'a HashMap<AnnotationSite, AstType>,
+        generic_parameters: &'a HashMap<GenericSite, AstType>,
+        overloads: &'a ProgramOverloads,
+    ) -> Self {
+        Self {
+            tables,
+            checked_types,
+            generic_parameters,
+            overloads,
+        }
+    }
+
     /// The tables the body's nodes lie in, which its region tree shares.
     pub const fn tables(&self) -> &'a Arc<CheckedTables> {
         self.tables
@@ -116,23 +132,40 @@ pub enum LoweringUnit<'a> {
     Constant { root: CheckedStmtId },
     /// The destructor the compiler synthesizes for the struct whose
     /// statement node is `root`, which declares none over fields whose
-    /// destruction may run code ([`CheckedProgram::synthesizes_destructor`]).
+    /// destruction may run code ([`ProgramDeclarations::synthesizes_destructor`]).
     Destructor { root: CheckedStmtId },
     /// The fieldwise `__init__` the compiler synthesizes for the
     /// `@fieldwise_init` struct whose statement node is `root`
-    /// ([`CheckedProgram::synthesizes_fieldwise_constructor`]).
+    /// ([`ProgramDeclarations::synthesizes_fieldwise_constructor`]).
     FieldwiseConstructor { root: CheckedStmtId },
     /// The copy constructor the compiler synthesizes for the struct whose
     /// statement node is `root`, which declares none over fields whose
-    /// copy may run code ([`CheckedProgram::synthesizes_copy_constructor`]).
+    /// copy may run code ([`ProgramDeclarations::synthesizes_copy_constructor`]).
     CopyConstructor { root: CheckedStmtId },
     /// The move constructor the compiler synthesizes for the struct whose
     /// statement node is `root`, which declares none over fields whose
-    /// move may run code ([`CheckedProgram::synthesizes_move_constructor`]).
+    /// move may run code ([`ProgramDeclarations::synthesizes_move_constructor`]).
     MoveConstructor { root: CheckedStmtId },
 }
 
 impl LoweringUnit<'_> {
+    /// What names the unit among its program's.
+    pub const fn id(&self) -> UnitId {
+        let (root, part) = match self {
+            Self::Function { root } | Self::Constant { root } => (*root, UnitPart::Whole),
+            Self::Method { root, index, .. } | Self::TraitMember { root, index, .. } => {
+                (*root, UnitPart::Member(*index))
+            }
+            // A wrapper is one of the program's list, whatever its struct.
+            Self::Wrapper { index, .. } => (CheckedStmtId(0), UnitPart::Wrapper(*index)),
+            Self::Destructor { root } => (*root, UnitPart::Destructor),
+            Self::FieldwiseConstructor { root } => (*root, UnitPart::FieldwiseConstructor),
+            Self::CopyConstructor { root } => (*root, UnitPart::CopyConstructor),
+            Self::MoveConstructor { root } => (*root, UnitPart::MoveConstructor),
+        };
+        UnitId { root, part }
+    }
+
     /// The module and name of the struct the unit is a member of, and its
     /// position among the struct's members, read from its node in
     /// `tables`.
@@ -154,6 +187,25 @@ impl LoweringUnit<'_> {
         };
         Some((&node.module, name, member))
     }
+}
+
+/// What names a lowering unit among its program's
+/// ([`LoweringUnit::id`]).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub struct UnitId {
+    root: CheckedStmtId,
+    part: UnitPart,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+enum UnitPart {
+    Whole,
+    Member(usize),
+    Wrapper(usize),
+    Destructor,
+    FieldwiseConstructor,
+    CopyConstructor,
+    MoveConstructor,
 }
 
 /// The struct or trait whose member a unit's body is.
@@ -299,17 +351,25 @@ impl CheckedTables {
     }
 }
 
-impl CheckedProgram {
-    /// What the emission of a body of the program reads.
-    pub fn body(&self) -> CheckedBody<'_> {
-        CheckedBody {
-            tables: self.tables(),
-            checked_types: self.checked_types(),
-            generic_parameters: self.generic_parameters(),
-            overloads: self.overloads(),
-        }
-    }
+/// What a program's signatures are declared from: its declarations' nodes,
+/// each of whose bodies may still be empty, and the tables beside them.
+///
+/// The check lends one before its first body's check, and a
+/// [`CheckedProgram`] lends its own ([`CheckedProgram::declarations`]).
+#[derive(Debug, Clone, Copy)]
+pub struct ProgramDeclarations<'a> {
+    pub body: CheckedBody<'a>,
+    /// The root statement nodes sealed so far, in module order.
+    pub roots: &'a [CheckedStmtId],
+    pub conformances: &'a ConformanceFacts,
+    pub explicit_destroy_types: &'a HashMap<String, ExplicitDestroyObligation>,
+    pub struct_destructors: &'a HashMap<String, HashMap<String, bool>>,
+    pub provided_defaults: &'a HashMap<String, Vec<(String, usize)>>,
+    pub struct_modules: &'a HashMap<String, String>,
+    pub default_wrappers: &'a [CheckedDefaultWrapper],
+}
 
+impl<'a> ProgramDeclarations<'a> {
     /// Whether the compiler synthesizes `declaration`'s fieldwise
     /// `__init__`, as upstream's `StructEmitter::synthesizeFieldwiseInit`
     /// declares one for every `@fieldwise_init` struct: one parameter per
@@ -379,7 +439,7 @@ impl CheckedProgram {
         {
             return false;
         }
-        let Some(rows) = self.conformances().structs.get(&declaration.name) else {
+        let Some(rows) = self.conformances.structs.get(&declaration.name) else {
             return false;
         };
         let row = |trait_name: &str| {
@@ -397,15 +457,16 @@ impl CheckedProgram {
     /// wrappers and its synthesized fieldwise constructor, copy
     /// constructor, move constructor, and destructor, and every module
     /// constant last. The program's types are nodes of `ctx`.
-    pub fn lowering_units(&self, ctx: &Context) -> Vec<LoweringUnit<'_>> {
+    pub fn lowering_units(&self, ctx: &Context) -> Vec<LoweringUnit<'a>> {
         let mut units = Vec::new();
         let mut constants = Vec::new();
-        for root in self.tables().roots() {
+        for root in self.roots {
             let root = *root;
             let bodies = self
+                .body
                 .tables()
-                .statement_bodies(root, self.default_wrappers());
-            match self.tables().statement(root).map(|node| &node.op) {
+                .statement_bodies(root, self.default_wrappers);
+            match self.body.tables().statement(root).map(|node| &node.op) {
                 Some(CheckedStmtOp::Comptime { .. }) => constants.extend(bodies),
                 Some(CheckedStmtOp::Struct(declaration)) => {
                     units.extend(bodies);
@@ -436,6 +497,38 @@ impl CheckedProgram {
         }
         units.extend(constants);
         units
+    }
+}
+
+impl CheckedProgram {
+    /// What the emission of a body of the program reads.
+    pub fn body(&self) -> CheckedBody<'_> {
+        CheckedBody {
+            tables: self.tables(),
+            checked_types: self.checked_types(),
+            generic_parameters: self.generic_parameters(),
+            overloads: self.overloads(),
+        }
+    }
+
+    /// What the program declares, as its signatures are read.
+    pub fn declarations(&self) -> ProgramDeclarations<'_> {
+        ProgramDeclarations {
+            body: self.body(),
+            roots: self.tables().roots(),
+            conformances: self.conformances(),
+            explicit_destroy_types: self.explicit_destroy_types(),
+            struct_destructors: self.struct_destructors(),
+            provided_defaults: self.provided_defaults(),
+            struct_modules: self.struct_modules(),
+            default_wrappers: self.default_wrappers(),
+        }
+    }
+
+    /// Every lowering unit of the program
+    /// ([`ProgramDeclarations::lowering_units`]).
+    pub fn lowering_units(&self, ctx: &Context) -> Vec<LoweringUnit<'_>> {
+        self.declarations().lowering_units(ctx)
     }
 
     /// The statement nodes of the module initializer

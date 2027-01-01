@@ -95,8 +95,9 @@ mojito-emit        the emitter: the program's declarations, then each
                    body's ops built straight from the checked program's
                    HIR (upstream's IREmitter), with the rules for a call's
                    defaults, collectors, and loans it alone reads
-mojito-checker     semantic checking (+ explicit_destroy), in the Pliron
-                   context the emitter then builds in
+mojito-checker     semantic checking (+ explicit_destroy), handing each body
+                   to mojito-emit where its check ends, in the one Pliron
+                   context both use
 mojito-vm          register VM + Backend enum (seam contract)
 mojito-native      the elaborator (mono, for both backends) + mangling;
                    runs compile-time applications on mojito-vm (the one CTFE)
@@ -137,8 +138,9 @@ the root `backend-pliron` feature) may, and `scripts/check` excludes it.
 
    ```text
    source -> lex -> parse -> link -> prepare -> comptime elaboration
-          -> one check (CheckedProgram) -> declarations -> HIR region tree
-          -> emitter: kgen.generator ops
+          -> one check (CheckedProgram): every declaration, then a body at a
+             time, each emitted where its check ends
+             (HIR region tree -> emitter: kgen.generator ops)
           -> lower-semantic-cf (each `finally` copied, dead code erased)
           -> check-lifetimes (ownership/liveness, then drop elaboration,
              a function at a time) -> lower-lit
@@ -369,7 +371,8 @@ Every executing test goes through `Compiler` (`compile_source`,
 snippet programs that keep executable statements at module scope): the VM
 runs the elaborator's `kgen.func` ops only, and no test seam runs a checked program without
 the elaborator. The raw phase functions (`link`/`parse` → `elaborate` →
-`check_program` → `emission::emit_declared_program`) are for phase tests only, and
+`check_program` → `emission::emit_declared_program`, which emits a program whose
+check emitted nothing) are for phase tests only, and
 a std-linked checker test checks through `Compiler::check_source`, against
 the cached package, never the whole library from source.
 - DO NOT generate narrative comments that merely restate what the code does.

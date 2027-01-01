@@ -10,6 +10,7 @@ mojito-ast = { path = "../mojito-ast" }
 mojito-checked = { path = "../mojito-checked" }
 mojito-common = { path = "../mojito-common" }
 mojito-dialect = { path = "../mojito-dialect" }
+mojito-emit = { path = "../mojito-emit" }
 mojito-module = { path = "../mojito-module" }
 mojito-symbol = { path = "../mojito-symbol" }
 elsa = "1.11.2"

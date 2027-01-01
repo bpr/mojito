@@ -2,13 +2,15 @@
 
 use crate::backend::BackendKind;
 use crate::checked::CheckedProgram;
-use crate::checker::{CheckContext, InstalledInterfaces};
+use crate::checker::{
+    CheckContext, EmitInto, InstalledInterfaces, check_and_emit, check_program_in,
+};
 use crate::comptime::{ComptimeError, Imported, elaborate_prepared, prepare_importing};
 use crate::dialect::kgen::module::{KgenModule, elaboration_roots};
 use crate::dialect::lowering_detail::PlacementFor;
 use crate::dialect::transforms::finish::ConcretePipeline;
 use crate::dialect::transforms::verify_parameters;
-use crate::emit::{EmittedProgram, Signatures, declare_signatures};
+use crate::emit::EmittedProgram;
 use crate::error::{OwnershipError, ParseError, TypeError};
 use crate::module::{
     LinkOptions, LinkedProgram, ModuleError, inject_prelude, inject_prelude_with_package,
@@ -21,6 +23,7 @@ use crate::{Stmt, ast::StmtKind, parse, timing};
 use mojito_dialect::declarations::Declarations;
 use mojito_dialect::kgen::param::target::{CompileTimeDefines, with_compile_time_defines};
 use mojito_dialect::kgen::param::value::spelled_constant;
+use mojito_dialect::location::Locate;
 use mojito_dialect::pliron::builtin::ops::ModuleOp;
 use mojito_dialect::pliron::context::Context;
 use mojito_dialect::pliron::op::Op;
@@ -769,7 +772,7 @@ impl Compiler {
     pub fn check_source(&self, source: &str, entry: &Path) -> Result<CheckedSource, CompilerError> {
         let FrontEnd {
             ctx, own, checked, ..
-        } = self.check_linking(source, entry)?;
+        } = self.check_linking(source, entry, None)?;
         Ok(CheckedSource { ctx, own, checked })
     }
     /// Link in-memory source as `entry`, check it as [`Self::check_source`]
@@ -789,7 +792,8 @@ impl Compiler {
         entry: &Path,
     ) -> Result<ImportedSource, CompilerError> {
         let sources = SourceTexts::with_entry(entry.display().to_string(), source);
-        import_checked(self.check_linking(source, entry)?, &sources)
+        let locate = |span: &crate::token::SourceSpan| sources.locate(span);
+        import_checked(self.check_linking(source, entry, Some(&locate))?)
     }
     /// [`Self::import_source`] without a module base, as used for standard
     /// input.
@@ -801,8 +805,9 @@ impl Compiler {
         let parsed = parse(source).map_err(CompilerError::Parse)?;
         let (statements, package) =
             self.link_importing(|package| link_unlinked(&parsed, package))?;
-        let front = self.check_importing(&statements, package, &mut CheckContext::new())?;
-        import_checked(front, &SourceTexts::default())
+        let locate = |_: &crate::token::SourceSpan| None;
+        let context = &mut CheckContext::new();
+        import_checked(self.check_importing(&statements, package, context, Some(&locate))?)
     }
     /// Elaborate, check, verify, and ownership-verify an already linked
     /// statement set, whose one module, emitted and checked here, artifact
@@ -875,7 +880,12 @@ impl Compiler {
 
     /// Link in-memory source as `entry` and check it, importing the bundled
     /// library's package when there is one.
-    fn check_linking(&self, source: &str, entry: &Path) -> Result<FrontEnd, CompilerError> {
+    fn check_linking(
+        &self,
+        source: &str,
+        entry: &Path,
+        locate: Option<Locate<'_>>,
+    ) -> Result<FrontEnd, CompilerError> {
         let (statements, package) = self.link_importing(|package| match package {
             Some(package) => {
                 link_source_with_package(source, entry, self.link_options.clone(), &package.modules)
@@ -884,7 +894,7 @@ impl Compiler {
                 link_source_with_options(source, entry, self.link_options.clone()).map(from_source)
             }
         })?;
-        self.check_importing(&statements, package, &mut CheckContext::new())
+        self.check_importing(&statements, package, &mut CheckContext::new(), locate)
     }
 
     /// Link with `link`, importing the bundled library's package when there
@@ -918,13 +928,15 @@ impl Compiler {
         context: &mut CheckContext,
     ) -> Result<CompiledProgram, CompilerError> {
         let _compile = timing::span("compile");
+        let locate = |span: &crate::token::SourceSpan| sources.locate(span);
         let FrontEnd {
-            mut ctx,
+            ctx,
             checked,
+            emitted,
             package,
             ..
-        } = self.check_importing(linked, package, context)?;
-        let signatures = declare_importing(&mut ctx, &checked, package.as_deref())?;
+        } = self.check_importing(linked, package, context, Some(&locate))?;
+        let emitted = emitted.ok_or_else(not_emitted)?;
         let (
             module,
             EmittedProgram {
@@ -933,7 +945,7 @@ impl Compiler {
                 units,
                 ..
             },
-        ) = emit_and_check(ctx, &checked, signatures, &sources)?;
+        ) = check_lifetimes(ctx, emitted)?;
         timing::count("emitted_functions", functions.len() as u64);
         if let Some(package) = &package {
             let shared: Vec<String> = functions
@@ -969,9 +981,10 @@ impl Compiler {
         linked: &[Stmt],
         package: Option<ReachedPackage>,
         context: &mut CheckContext,
+        locate: Option<Locate<'_>>,
     ) -> Result<FrontEnd, CompilerError> {
         with_compile_time_defines(&self.defines, || {
-            self.check_importing_with_defines(linked, package, context)
+            self.check_importing_with_defines(linked, package, context, locate)
         })
     }
 
@@ -982,6 +995,7 @@ impl Compiler {
         linked: &[Stmt],
         package: Option<ReachedPackage>,
         context: &mut CheckContext,
+        locate: Option<Locate<'_>>,
     ) -> Result<FrontEnd, CompilerError> {
         // The compile's one context: the check holds it, the emitter builds
         // in it, and the passes and the elaborator run there. It holds a
@@ -1020,7 +1034,17 @@ impl Compiler {
         let package = package.map(|reached| reached.package);
         let checked = {
             let _check = timing::span("check");
-            crate::checker::check_program_in(&mut ctx, &own, installed.as_ref(), context)
+            let installed = installed.as_ref();
+            match locate {
+                Some(locate) => {
+                    let package = package.as_ref().map(|package| &package.declarations);
+                    let into = EmitInto { package, locate };
+                    check_and_emit(&mut ctx, &own, installed, context, into)
+                        .map(|(checked, emitted)| (checked, Some(emitted)))
+                }
+                None => check_program_in(&mut ctx, &own, installed, context)
+                    .map(|checked| (checked, None)),
+            }
         };
         // A package declaration whose record does not decode is missing from
         // every lookup, so its failure outranks the check's verdict.
@@ -1031,11 +1055,13 @@ impl Compiler {
                 return Err(CompilerError::Verify(failures));
             }
         }
-        let checked = checked.map_err(CompilerError::Type)?;
+        let (checked, emitted) = checked.map_err(CompilerError::Type)?;
+        let emitted = emitted.transpose().map_err(CompilerError::Verify)?;
         Ok(FrontEnd {
             ctx,
             own,
             checked,
+            emitted,
             package,
         })
     }
@@ -1238,19 +1264,14 @@ fn link_unlinked(
 ///
 /// As [`CompilerError::Verify`], a declaration or a body that was not
 /// emitted, or the verifier's finding.
-fn import_checked(front: FrontEnd, sources: &SourceTexts) -> Result<ImportedSource, CompilerError> {
+fn import_checked(front: FrontEnd) -> Result<ImportedSource, CompilerError> {
     let FrontEnd {
-        mut ctx,
+        ctx,
         checked,
-        package,
+        emitted,
         ..
     } = front;
-    let signatures = declare_importing(&mut ctx, &checked, package.as_deref())?;
-    let EmittedProgram { module, .. } =
-        crate::emission::emit_declared_program(&mut ctx, &checked, signatures, &|span| {
-            sources.locate(span)
-        })
-        .map_err(CompilerError::Verify)?;
+    let EmittedProgram { module, .. } = emitted.ok_or_else(not_emitted)?;
     verify_operation(module.get_operation(), &ctx).map_err(|error| {
         CompilerError::Verify(vec![format!(
             "the emitted module does not verify: {}",
@@ -1264,43 +1285,20 @@ fn import_checked(front: FrontEnd, sources: &SourceTexts) -> Result<ImportedSour
     })
 }
 
-/// The signatures of `checked`, linked with `package`'s when it imports
-/// one.
-///
-/// # Errors
-///
-/// As [`CompilerError::Verify`], each declaration that was not built.
-fn declare_importing(
-    ctx: &mut Context,
-    checked: &CheckedProgram,
-    package: Option<&ImportedPackage>,
-) -> Result<Signatures, CompilerError> {
-    let _declare = timing::span("declare");
-    declare_signatures(ctx, checked, package.map(|package| &package.declarations))
-        .map_err(CompilerError::Verify)
-}
-
-/// The module of `checked`, whose signatures are `signatures`, emitted into `ctx`,
-/// the context it was checked in, with its sites placed against `sources`, its
-/// ownership checked, and its destructors inserted
+/// The module `emitted` into `ctx`, its ownership checked, and its
+/// destructors inserted
 /// ([`crate::dialect::transforms::pre_elaboration::check_lit_pipeline`]),
 /// with what the emitter defined in it.
 ///
 /// # Errors
 ///
 /// The program's first ownership violation, as
-/// [`CompilerError::Ownership`]; and as [`CompilerError::Verify`] a body
-/// that was not emitted, a pass's refusal, or a verifier's finding.
-fn emit_and_check(
+/// [`CompilerError::Ownership`]; and as [`CompilerError::Verify`] a pass's
+/// refusal, or a verifier's finding.
+fn check_lifetimes(
     mut ctx: Context,
-    checked: &CheckedProgram,
-    signatures: Signatures,
-    sources: &SourceTexts,
+    emitted: EmittedProgram,
 ) -> Result<(ProgramModule, EmittedProgram), CompilerError> {
-    let emitted = crate::emission::emit_declared_program(&mut ctx, checked, signatures, &|span| {
-        sources.locate(span)
-    })
-    .map_err(CompilerError::Verify)?;
     let module = emitted.module;
     debug_verified_parameters(&ctx, module)
         .map_err(|finding| CompilerError::Verify(vec![finding]))?;
@@ -1320,6 +1318,11 @@ fn emit_and_check(
     } else {
         Err(CompilerError::Verify(findings))
     }
+}
+
+/// A check asked to emit its program gave none.
+fn not_emitted() -> CompilerError {
+    CompilerError::Verify(vec!["the check emitted no module".to_string()])
 }
 
 /// Run `verify-parameters` over the emitted `module`, in debug builds, as
@@ -1394,6 +1397,8 @@ struct FrontEnd {
     ctx: Context,
     own: Vec<Stmt>,
     checked: CheckedProgram,
+    /// The program's module, when the check emitted it.
+    emitted: Option<EmittedProgram>,
     package: Option<Arc<ImportedPackage>>,
 }
 

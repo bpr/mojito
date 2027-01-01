@@ -1,6 +1,7 @@
 mod module_ops;
 
 use mojito::checked::{CheckedOp, CheckedStmtOp, ImplicitOp, WalkResult, Walked};
+use mojito::checker::{CheckContext, EmitInto, check_and_emit};
 use mojito::declarations::Declarations;
 use mojito::dialect::export::ordered_ops;
 use mojito::dialect::header::body_size;
@@ -4866,6 +4867,30 @@ fn an_export_is_a_root_of_the_elaboration() {
     let mut roots: Vec<&str> = elaborated.entries.keys().map(String::as_str).collect();
     roots.sort_unstable();
     assert_eq!(roots, ["__toplevel__", "f", "main"]);
+}
+
+/// A check its second body fails has emitted the first, as upstream's parser
+/// emits a body before it reads the next: the emitter asked for the place of
+/// the first body's sites, and of none of the second's.
+#[test]
+fn a_body_is_emitted_before_the_next_is_checked() {
+    let source = "def first():\n    var x = 1\n    first()\n\ndef second():\n    missing()\n";
+    let program = mojito::parse(source).expect("parse the program");
+    let placed = std::cell::RefCell::new(Vec::new());
+    let locate = |span: &mojito::SourceSpan| {
+        placed.borrow_mut().push(span.span.0);
+        None
+    };
+    let into = EmitInto {
+        package: None,
+        locate: &locate,
+    };
+    let mut ctx = mojito::dialect::registered_context();
+    let checked = check_and_emit(&mut ctx, &program, None, &mut CheckContext::new(), into);
+    assert!(checked.is_err(), "the second body does not check");
+    let second = source.find("def second").expect("the second body");
+    let placed = placed.borrow();
+    assert!(!placed.is_empty() && placed.iter().all(|start| *start < second));
 }
 
 /// The type of `function`'s argument `index`.
