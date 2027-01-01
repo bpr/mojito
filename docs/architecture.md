@@ -178,12 +178,17 @@ there, its lifted body's generator framed in the scope its declaration sees and
 returned beside the body's, over the closure analysis
 (`mojito_emit::closure_analysis`). It builds a capturing closure's storage in a
 slot, by its `__init__` over the captures, and calls and reads it there. The
-lifted body is that storage's method: it takes the storage as its leading `read`
-parameter, and binds each capture, at its head, to a reference to the field
-keeping it (`Emitter::capture_storage_prologue`), as upstream's
-`liftClosureIntoMethod` does. The storage's synthesized members and its
-`__call__` witness are emitted beside that method (`storage_members.rs`), by the
-rules `mojito_emit::closure_analysis`' `ClosureStorage` states. Once everything
+lifted body is emitted first, knowing its captures and not the storage, as
+upstream's `constructClosure` emits it. A capture is a local of the body holding
+a reference (`BodyCapture`). One the capture list names is bound as the body
+opens, as `createCaptureValues` binds it, and any other before the first step
+that names it (`Emitter::bind_named_captures`), as `addCaptureValue` does. The
+finished body then becomes the storage's method (`OpenUnit::lift_into_method`,
+after `liftClosureIntoMethod`): it takes the storage as its leading `read`
+parameter, and its head makes each reference to the field keeping the capture.
+The storage's synthesized members and its `__call__` witness are emitted after
+that method (`storage_members.rs`), by the rules
+`mojito_emit::closure_analysis`' `ClosureStorage` states. Once everything
 lifted under a storage is emitted, each reference to an enclosing binder the
 storage declares as its own moves to it (`Emitter::own_storage_binders`), as
 `liftClosure` replaces them. A call of any other closure is direct, and its
@@ -1270,7 +1275,9 @@ name_nested_callee}`). A bracket binding its own parameters read as a value
   struct's binders at once (`declare::nested::own_storage_binders`), and once
   the closure is emitted, `Emitter::own_storage_binders`, by the policy both
   share (`mojito_emit::storage_binders::StorageReplacement`), moves every reference
-  in those bodies to them, while the declaration names the storage at the
+  in those bodies to them, and with them each capture's origin, a provisional
+  parameter while the body was open (`storage_binders::provisional_origin`), to
+  the storage's own (`StorageReplacement::lifting`), while the declaration names the storage at the
   enclosing binders and passes them to the `__init__` as its compile-time
   arguments. The struct is register-passable (and trivially so) by the meet
   over its captures, a reference capture contributing its referent's, as
@@ -1294,7 +1301,7 @@ name_nested_callee}`). A bracket binding its own parameters read as a value
   in it are named under the closure's own symbol (`outer$add$ov$Int$inner$ov$`),
   as the pin names them. It binds each capture
   to a frame local holding a reference to the field keeping it, made at the
-  head of the body (`CaptureStorage`, `Emitter::capture_storage_prologue`), as
+  head of the body once the body is built (`Emitter::lift_into_method`), as
   `liftClosureIntoMethod` rewires a capture's uses to a field reference of
   `self`, and it reads the enclosing binders, now its struct's parameters, as
   frame locals bound from the receiver's instance: `binder_scope` puts a
@@ -3307,7 +3314,7 @@ of the field do. A `mojito.ref_make` therefore always borrows the storage its
 place designates and never forwards a handle that storage holds. A closure
 body's by-reference capture loads the reference its storage's `!lit.ref` value
 field holds, a `mojito.ref_make` of the field's slot and a `lit.ref_load` of
-that borrow (`capture_storage_prologue`, `Emitter::store_handle`). Neither
+that borrow (`Emitter::lift_into_method`, `Emitter::store_handle`). Neither
 backend reads or writes through a projected place's stored reference: only a
 whole `ref` binding's slot reads and writes its referent (`lower-memory`'s
 `holds_reference`, whose loads and stores both backends run). The operand is
@@ -3657,9 +3664,8 @@ later statement that types its syntax again changes no fact of it, which a debug
 build asserts too (`Emitter::end_statement`). A lambda's body ends with the
 statement that holds the lambda. An expression is final when its own check ends
 (`Checker::checking`), as upstream's `emitExpr` returns a value its consumer does
-not write back to. A debug build asserts that too (`checker/emit/checks.rs`), but
-for the facts a consumer still writes (`WRITTEN_LATE`), which the entries of
-`waist-w9b` own. What a consumer makes of a value is held beside the value's node, by
+not write back to. A debug build asserts that too, of every fact
+(`checker/emit/checks.rs`). What a consumer makes of a value is held beside the value's node, by
 its occurrence (`mojito_checked::emitted::ValueUse`): its conversion, index
 normalization, or `rebind`, the slot a borrow holds it in, a borrow, a copy, or a load
 with no copy, an explicit destructor's taking it, the interiors its write to the value's

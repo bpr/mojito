@@ -25,7 +25,7 @@ use mojito_dialect::declaration::SlotParameter;
 use mojito_dialect::hlcf::ReturnOp;
 use mojito_dialect::place::{Place, UseMode, place_handle_ty};
 
-use crate::closure_analysis::{CaptureSlots, ForwardedArgument, untracked_reference};
+use crate::closure_analysis::{ForwardedArgument, untracked_reference};
 use crate::closure_storage::StorageReceiver;
 use crate::closures::ClosureScope;
 use crate::declare::body_parameter_ty;
@@ -124,7 +124,7 @@ impl StorageReceiver<'_> {
             read_params: HashSet::new(),
             handle_binders: HashMap::new(),
             named_result: None,
-            captures: CaptureSlots::default(),
+            captures: Vec::new(),
             returns_reference: method.returns_reference,
             source: BodySource::StorageCall(StorageCall {
                 method: storage.method.clone(),

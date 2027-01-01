@@ -3347,12 +3347,10 @@ impl Checker<'_> {
                             capture.name
                         ))
                     })?;
-                    checked_captures.push(self.checked_capture(
-                        &capture.name,
-                        binding,
-                        ty,
-                        capture.kind,
-                    ));
+                    checked_captures.push(mojito_checked::checked::CheckedCapture {
+                        listed: true,
+                        ..self.checked_capture(&capture.name, binding, ty, capture.kind)
+                    });
                     entries.insert(capture.name.clone(), capture.kind);
                 }
             }

@@ -1288,6 +1288,7 @@ impl RewriteTypes for CheckedCapture {
             kind: _,
             origins: _,
             binds_reference: _,
+            listed: _,
         } = self;
         ty.rewrite_types(rewrite);
     }

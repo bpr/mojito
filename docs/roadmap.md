@@ -30,7 +30,7 @@ landing, filing, or moving an entry edits that entry alone. The **Model:**
 bullet is an estimate, not a sort key. An entry marked *(standing)* is
 guidance kept in view, never scheduled.
 
-Next free ID: **R3896**.
+Next free ID: **R3898**.
 
 ## Ordered Work
 
@@ -1532,7 +1532,7 @@ parser emits a statement's ops as it checks it, and so does Mojito since R3884
   R3883 (2027-01-01). A compound statement opens its op, enters each suite, and closes
   (`crates/mojito-emit/src/suites.rs`).
 - A nested `def`'s body is still taken whole with the statement that declares it
-  (R3611), and a lambda's with the statement that holds it (R3613, R3614).
+  (R3896, R3897), and a lambda's with the statement that holds it (R3613, R3614).
 
 ### The Check Emits: An Expression Is Final When Its Check Ends
 
@@ -1544,8 +1544,8 @@ op cannot be built until the statement is done. Upstream's value is final, and
 its consumer converts it.
 
 - The rule is that a node whose check has ended takes no fact. A debug build stops
-  on a late write since R3604 (2027-01-01), and no fact is exempt since R3610
-  (2027-01-01): `WRITTEN_LATE` (`checker/emit/checks.rs`) is empty.
+  on a late write since R3604 (2027-01-01) (`checker/emit/checks.rs`), and no fact is
+  exempt since R3610 (2027-01-01).
 - What a consumer makes of a value is held beside its node, as a `ValueUse`
   (`mojito-checked/src/emitted.rs`), since R3604: its conversion, a copy, a borrow,
   and a temporary's slot since R3605 (2027-01-01), the interiors a write to the
@@ -1554,18 +1554,66 @@ its consumer converts it.
   through its subscript and a condition's test of it since R3609 (2027-01-01), and
   the construction made of a display since R3610 (2027-01-01). A use is erased where
   its value's record is, and is final when its consumer's statement ends.
+- A closure's storage is built after its body since R3611 (2027-01-01), as upstream's
+  `constructClosure` builds it. A capture its list does not name is bound at the first
+  statement that names it.
 
-- [ ] **R3611 A closure's captures are completed after its body**
+- [ ] **R3896 A nested `def`'s body is sealed with the statement that declares
+  it**
 
-  Slice W9.16 of `docs/pliron-backend-pivot-plan.md`.
-  - Sites: `closure_uses.rs`, whose `ClosureLift` lifts one body, and the
-    emitter's `closure_analysis.rs`. No fact of a closure is written late.
-  - Delete `WRITTEN_LATE` (`checker/emit/checks.rs`), which is empty.
-  - Emit the statements of a nested `def` as each is checked, and build its
-    storage after them, as upstream's `constructClosure` does. Until then they
-    are emitted when the `def` ends.
-  - Done when no fact in the program is written late.
-  - Depends on R3609 (W9.14), R3610 (W9.15).
+  Slice W9.16a of `docs/pliron-backend-pivot-plan.md`. A top-level body is
+  sealed, lifted, and declared a statement at a time since R3882. A nested
+  `def` is one statement of it, so nothing of its body is published until the
+  `def` ends.
+  - Seal: `steps::is_compound` holds for a `Def` inside a body, whose one suite is
+    `Suite::Body` and whose header is its defaults and `where` clauses.
+    `check_def_inner` checks the body with `check_suite`. A lambda's body and a
+    local struct's stay parts. The `def`'s own node is published again when a
+    statement of its body adds a capture.
+  - Lift: `BodyLift` (`closure_uses.rs`) holds one frame, and needs one per open
+    `def`: its path, scope, loops, and registry. Closing a `def` computes
+    `closure_uses` and registers it for its siblings.
+  - While a closure is open, a reference to a capture-free `def` nested in it
+    lists every enclosing parameter. The close cuts it to the ones the closure
+    names, by the count `NestedReference::enclosing` holds. `binder_uses` must
+    skip those arguments until then, or the storage declares binders it does not
+    name.
+  - Declare: `BodyDeclaration` (`declare/nested.rs`) gets a frame per open `def`,
+    whose close declares the storage, its members, and its witness in today's
+    order, and runs `own_storage_binders`. The module is still told when the
+    outermost `def` ends.
+  - Extend the seal test
+    `a_compound_statement_sealed_by_its_parts_is_the_one_sealed_whole` to a nested
+    `def`, one nested in it, and one with a capture its list does not name.
+  - Check: the emitted modules keep their text.
+  - Done when the check seals, lifts, and declares a nested `def` a statement at a
+    time.
+  - Depends on nothing.
+  - Model: Opus, Planned.
+
+- [ ] **R3897 A nested `def`'s statements are emitted when the `def` ends**
+
+  Slice W9.16b of `docs/pliron-backend-pivot-plan.md`. The emitter opens a
+  closure's body without its storage since R3611 (2027-01-01), as upstream's
+  `constructClosure` does, but takes every statement of it at the `def`'s end
+  (`emit_closure_body`, `mojito-emit/src/emitter.rs`).
+  - `OpenBody` holds the closure's open body, and a step goes to the innermost
+    one. Its close is `OpenUnit::lift_into_method`, and the enclosing body then
+    stores the instance.
+  - The module is told of a nested function when it is declared, and again at the
+    close, when its storage's binders are known. `GeneratorModule` needs a
+    `redeclare`, since `FunctionTable::callee` (`kgen/module.rs`) keeps its first
+    reading in a `OnceLock`. No answer `TypeDeclInfo` keeps may outlast the
+    storage's provisional declaration.
+  - The close rewrites the references R3896 leaves provisional in the ops too, in
+    the closure and everything nested in it (`StorageReplacement`).
+  - An error in a nested body erases every open body, innermost first
+    (`erase_open_bodies`).
+  - A package's body and a lambda's are still emitted whole, by the same steps.
+    Compare the two ways once over the closure programs: no test does.
+  - Check: the emitted modules keep their text.
+  - Done when the emitter reads a nested `def`'s body through steps alone.
+  - Depends on R3896 (W9.16a).
   - Model: Opus, Planned.
 
 ### The Check Emits: Expressions
@@ -1589,7 +1637,7 @@ today.
     not after `bump`. No program is known to tell the two orders apart. The
     consumer should end them once the emitter reads its `ValueUse`.
   - Done when only one walk in `mojito-emit` reads a checked node.
-  - Depends on R3611 (W9.16).
+  - Depends on R3897 (W9.16b).
   - Model: Opus, Planned.
 
 - [ ] **R3613 An expression typed only to be evaluated leaves records to

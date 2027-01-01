@@ -341,6 +341,7 @@ impl Checker<'_> {
             kind,
             origins,
             binds_reference: self.owner_binds_reference(binding),
+            listed: false,
         }
     }
 

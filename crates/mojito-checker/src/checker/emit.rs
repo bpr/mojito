@@ -461,7 +461,7 @@ impl Emitter {
                 continue;
             }
             let (previous, now) = (previous.unwrap_or_default(), self.facts(slot));
-            let changed = previous.changed(now.unwrap_or(&NodeFacts::EMPTY), |_| true);
+            let changed = previous.changed(now.unwrap_or(&NodeFacts::EMPTY));
             debug_assert!(
                 changed.is_empty(),
                 "{} changed after its statement's check ended: {:?}",

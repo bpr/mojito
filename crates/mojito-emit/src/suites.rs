@@ -72,6 +72,7 @@ pub struct OpenSuites {
 impl<'a> Emitter<'a> {
     /// Take `step`.
     pub fn step(&mut self, ctx: &mut Context, step: BodyStep) -> Result<(), EmitError> {
+        self.bind_named_captures(ctx, step)?;
         match step {
             BodyStep::Statement(id) => {
                 let node = self.checked_statement(id)?;

@@ -5067,6 +5067,10 @@ pub struct CheckedCapture {
     /// reference a read goes through.
     #[serde(default)]
     pub binds_reference: bool,
+    /// Whether the capture list names it, so the body holds it from its start.
+    /// Any other is captured by the list's default, where the body first names
+    /// it.
+    pub listed: bool,
 }
 
 /// A node a [`CheckedTables::walk`] reaches.
@@ -7210,21 +7214,15 @@ macro_rules! occurrence_record {
                 true $(&& self.$field.is_none())* $(&& !self.$flag)*
             }
 
-            /// The names of the facts `considered` holds for that `other`
-            /// records otherwise, as they print.
-            pub fn changed(
-                &self,
-                other: &Self,
-                considered: impl Fn(&'static str) -> bool,
-            ) -> Vec<&'static str> {
+            /// The names of the facts `other` records otherwise, as they print.
+            pub fn changed(&self, other: &Self) -> Vec<&'static str> {
                 let mut changed = Vec::new();
                 $(if (self.$field.is_some() || other.$field.is_some())
-                    && considered(stringify!($field))
                     && format!("{:?}", self.$field) != format!("{:?}", other.$field)
                 {
                     changed.push(stringify!($field));
                 })*
-                $(if self.$flag != other.$flag && considered(stringify!($flag)) {
+                $(if self.$flag != other.$flag {
                     changed.push(stringify!($flag));
                 })*
                 changed

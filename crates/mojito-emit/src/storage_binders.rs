@@ -3,7 +3,8 @@
 //! Upstream's `liftClosure` declares the parameters a closure names as its
 //! storage struct's own, reusing their spellings, and once the body is
 //! emitted replaces every use of the enclosing binders in what the storage
-//! holds with the struct's. [`StorageReplacement`] is that replacement: the
+//! holds with the struct's, the captured origins' promoted to parameters of it
+//! among them. [`StorageReplacement`] is that replacement: the
 //! declaration pass applies it to what is declared under a storage
 //! ([`crate::declare::nested`]), and the emitter to the ops it built there,
 //! as the policy ([`Replacement`]) of the dialects' replacer.
@@ -14,6 +15,7 @@ use pliron::context::Context;
 use pliron::r#type::TypeHandle;
 
 use mojito_dialect::attr_type_replacer::Replacement;
+use mojito_dialect::kgen::param::binder::{ParamId, ParamRef};
 use mojito_dialect::kgen::param::error::ParamError;
 use mojito_dialect::kgen::param::generator::{declared_type, retaining, signature_of};
 use mojito_dialect::kgen::param::type_value::type_shape;
@@ -24,8 +26,11 @@ use mojito_dialect::kgen::parameter_replacer::{
 };
 use mojito_dialect::kgen::pog::{BodyConstraint, ConstraintKey, ConstraintOwner};
 use mojito_dialect::kgen::types::{GeneratorType, ParamType, ParamTypeBody, TypeType};
-use mojito_dialect::lit::origin::{named_parameter, naming};
+use mojito_dialect::lit::origin::{binder_origin, named_parameter, naming};
+use mojito_dialect::lit::types::{OriginMutSlot, OriginType};
 use mojito_dialect::types::{PayloadTyArg, dyn_cast};
+
+use crate::closure_analysis::ClosureStorage;
 
 /// The move of a storage's enclosing binders over the dialects' types: the
 /// policy of the replacer, which leaves no site open.
@@ -54,22 +59,50 @@ impl StorageReplacement {
         };
         let params = own.params(ctx);
         let paired = enclosing.generator().decls.iter().zip(params.params());
-        for (at, (moved, own_param)) in paired.enumerate() {
+        for (at, (moved, _)) in paired.enumerate() {
             let (owner, slot) = moved.id();
             let id = (owner.to_string(), slot);
-            if let PayloadTyArg::Ty(ty) = own_param.own_argument(ctx) {
-                replacement.types.insert(id.clone(), ty);
-            }
-            if own_param.is_value() || own_param.is_type_pack() {
-                replacement.values.insert(id.clone(), own_param.read(ctx));
-            }
-            let declaration = OwnDeclaration {
-                binder: PayloadBinder::from_ref(&own_param.reference()),
-                generator: retaining(own.generator(), &[at]),
-            };
-            replacement.owned.insert(id, declaration);
+            replacement.move_to(ctx, id, (&own, at));
         }
         replacement
+    }
+
+    /// The move of a body lifted into `storage`'s method, which holds
+    /// `captures`: that of its enclosing binders ([`Self::new`]), and that of
+    /// the provisional origin of each reference capture
+    /// ([`provisional_origin`]) to the origin parameter its field refers
+    /// through.
+    pub fn lifting(ctx: &Context, storage: &ClosureStorage) -> Self {
+        let mut replacement = Self::new(ctx, storage.param_list, storage.parameters);
+        let own = ParamList::held(ctx, storage.parameters);
+        let declared = &storage.declared;
+        let leading = own.len() - declared.origin_arguments.len();
+        for (capture, field) in declared.fields.iter().enumerate() {
+            if let Some(reference) = &field.reference {
+                let id = (captured_origins(&declared.name), capture as u64);
+                replacement.move_to(ctx, id, (&own, leading + reference.position));
+            }
+        }
+        replacement
+    }
+
+    /// Move the parameter `id` to the one `own` declares at `at`.
+    fn move_to(&mut self, ctx: &Context, id: ScopedId, (own, at): (&ParamList, usize)) {
+        let params = own.params(ctx);
+        let Some(own_param) = params.params().get(at) else {
+            return;
+        };
+        if let PayloadTyArg::Ty(ty) = own_param.own_argument(ctx) {
+            self.types.insert(id.clone(), ty);
+        }
+        if own_param.is_value() || own_param.is_type_pack() {
+            self.values.insert(id.clone(), own_param.read(ctx));
+        }
+        let declaration = OwnDeclaration {
+            binder: PayloadBinder::from_ref(&own_param.reference()),
+            generator: retaining(own.generator(), &[at]),
+        };
+        self.owned.insert(id, declaration);
     }
 
     /// `list`, the parameters a declaration under the storage declares, moved
@@ -221,6 +254,27 @@ impl Replacement for StorageReplacement {
         moved.params.body_constraints = constraints;
         Some(moved)
     }
+}
+
+/// The origin a reference capture's slot refers through until the storage
+/// named `storage`, which declares it, is: the capture at `position`'s, a
+/// parameter no declaration has ([`StorageReplacement::lifting`]).
+pub fn provisional_origin(
+    ctx: &Context,
+    storage: &str,
+    position: usize,
+    mutability: OriginMutSlot,
+) -> ParamKey {
+    let binder = ParamRef {
+        id: ParamId::new(&captured_origins(storage), position),
+        name: format!("$captured{position}").into(),
+    };
+    binder_origin(ctx, &binder, OriginType::get(ctx, mutability).into())
+}
+
+/// The owner of the provisional origins of the storage named `storage`.
+fn captured_origins(storage: &str) -> String {
+    format!("{storage}$captured")
 }
 
 /// A parameter's owner and its slot there.

@@ -14,7 +14,6 @@
 //! program output stays byte-identical. `MOJITO_TIMING_NOTES=1` adds
 //! `note\t<path>\t<kind>\t<subject>` lines naming individual declarations.
 
-use std::borrow::Cow;
 use std::cell::RefCell;
 use std::collections::HashMap;
 use std::fmt::Write as _;
@@ -52,21 +51,8 @@ pub fn span(name: &'static str) -> Span {
 pub fn count(name: &'static str, n: u64) {
     if enabled() {
         EVENTS.with(|events| {
-            events.borrow_mut().push(Event::Count {
-                name: Cow::Borrowed(name),
-                n,
-            });
+            events.borrow_mut().push(Event::Count { name, n });
         });
-    }
-}
-
-/// [`count`] under a name built at run time, such as one per fact table.
-/// `name` is called only when timing is on.
-#[inline]
-pub fn count_named(name: impl FnOnce() -> String, n: u64) {
-    if enabled() {
-        let name = Cow::Owned(name());
-        EVENTS.with(|events| events.borrow_mut().push(Event::Count { name, n }));
     }
 }
 
@@ -203,7 +189,7 @@ thread_local! {
 enum Event {
     Enter { name: &'static str, at: Instant },
     Exit { at: Instant },
-    Count { name: Cow<'static, str>, n: u64 },
+    Count { name: &'static str, n: u64 },
     Note { kind: &'static str, subject: String },
 }
 

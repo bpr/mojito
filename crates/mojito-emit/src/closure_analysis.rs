@@ -31,9 +31,9 @@ use mojito_checked::checked::{
 use mojito_checked::unit::CheckedBody;
 use mojito_common::owner::OwnerId;
 use mojito_common::slot::VarId;
-use mojito_common::token::SourceSpan;
 
 use crate::declare::{FieldwiseParameter, SynthesizedMember};
+use crate::storage_binders::provisional_origin;
 
 /// A nested `def` lifted to a top-level function: the mangled name it
 /// becomes and the enclosing locals it captures.
@@ -229,6 +229,60 @@ pub struct NestedCapture {
     /// The captured binding is a `ref` declaration
     /// ([`mojito_checked::checked::CheckedCapture::binds_reference`]).
     pub binds_reference: bool,
+    /// Whether the capture list names it
+    /// ([`mojito_checked::checked::CheckedCapture::listed`]).
+    pub listed: bool,
+}
+
+impl NestedCapture {
+    /// The mutability of the reference its field stores, `None` for an owned
+    /// field: a captured sibling's is that of what a call of it writes,
+    /// `registry` registering the siblings.
+    fn mutability<S: BuildHasher>(
+        &self,
+        registry: &HashMap<OwnerId, NestedInfo, S>,
+    ) -> Option<OriginMutSlot> {
+        let writes = match self.kind {
+            CaptureKind::Copy | CaptureKind::Move => return None,
+            kind => captured_storage(registry, self)
+                .map_or(kind != CaptureKind::Imm, |storage| storage.declared.writes),
+        };
+        Some(OriginMutSlot::Known(writes))
+    }
+
+    /// The type of the storage's field holding it, one storing a reference
+    /// through `origin`, which an owned field has none of.
+    fn field_ty<S: BuildHasher>(
+        &self,
+        ctx: &Context,
+        registry: &HashMap<OwnerId, NestedInfo, S>,
+        origin: Option<ParamKey>,
+    ) -> AstType {
+        let bound = (self.ty.dyn_cast::<RefType>(ctx)).filter(|_| self.binds_reference);
+        let captured = bound.map_or(self.ty, |reference| AstType(reference.referent));
+        let Some((origin, mutability)) = origin.zip(self.mutability(registry)) else {
+            return nested_callable_ty(ctx, captured);
+        };
+        let sibling = captured_storage(registry, self);
+        let referent = sibling.map_or(captured, |storage| storage.instance_ty);
+        reference_to(ctx, referent, origin, &mutability)
+    }
+
+    /// The type of the reference a body's slot of it holds, `field` the type of
+    /// the storage's field holding it: the field's own when it stores one,
+    /// else one to the owned field.
+    pub fn handle_ty(&self, ctx: &Context, field: AstType) -> AstType {
+        if self.stores_handle(ctx, field) {
+            return field;
+        }
+        untracked_reference(ctx, field, self.kind == CaptureKind::Move)
+    }
+
+    /// Whether the field of type `field` holding it stores the reference a
+    /// body's slot of it holds.
+    pub fn stores_handle(&self, ctx: &Context, field: AstType) -> bool {
+        !matches!(self.kind, CaptureKind::Copy | CaptureKind::Move) && field.isa::<RefType>(ctx)
+    }
 }
 
 /// One nested declaration, without what its own body declares. Checked capture
@@ -260,107 +314,46 @@ impl NestedNode {
     }
 }
 
-/// The frame slots a lifted nested body binds its captures to.
+/// A capture of a closure's open body, as an entry of upstream's
+/// `captureValues`: a local holding a reference to what is captured.
 ///
-/// Each capture's checked binding and the slot spelling it: a leading
-/// reference parameter of a body without storage, or a local of a body
-/// taking its closure's storage ([`CaptureStorage`]).
-#[derive(Default)]
-pub struct CaptureSlots {
-    pub owners: Vec<(OwnerId, VarId)>,
-    pub storage: Option<CaptureStorage>,
+/// The storage whose field keeps it is declared once the body is emitted, so
+/// the reference's origin is a provisional parameter until then
+/// ([`provisional_origin`]).
+pub struct BodyCapture {
+    pub binding: OwnerId,
+    pub name: String,
+    /// The type of the reference.
+    pub handle_ty: AstType,
+    /// Its slot: one the capture list names has it from the body's start, any
+    /// other from the first step naming it ([`Emitter::bind_named_captures`]).
+    ///
+    /// [`Emitter::bind_named_captures`]: crate::emitter::Emitter::bind_named_captures
+    pub slot: Option<VarId>,
 }
 
-impl CaptureSlots {
-    /// The slots `captures` bind in a lifted body, from slot `first` on:
-    /// each a local holding a reference to its field of `storage` when the
-    /// body takes it, at `location`, else each a leading reference
-    /// parameter.
-    pub fn of(
+impl BodyCapture {
+    /// Those of a body whose closure's storage is to be named `storage`, its
+    /// `captures` in capture order, over the closures `registry` registers.
+    pub fn list<S: BuildHasher>(
+        ctx: &Context,
         captures: &[NestedCapture],
-        storage: Option<&ClosureStorage>,
-        first: usize,
-        location: SourceSpan,
-    ) -> Self {
-        let slot = |index: usize| (first + index) as VarId;
-        Self {
-            owners: captures
-                .iter()
-                .enumerate()
-                .map(|(index, capture)| (capture.binding, slot(index)))
-                .collect(),
-            storage: storage.map(|storage| CaptureStorage {
-                slot: 0,
-                ty: storage.ty,
-                fields: captures
-                    .iter()
-                    .zip(&storage.fields)
-                    .zip(&storage.declared.fields)
-                    .enumerate()
-                    .map(|(index, ((capture, (field, ty)), declared))| CaptureField {
-                        slot: slot(index),
-                        field: field.clone(),
-                        ty: *ty,
-                        mutable: capture.kind == CaptureKind::Move,
-                        reference: declared.reference.is_some(),
-                    })
-                    .collect(),
-                location,
-            }),
-        }
-    }
-
-    /// How many of the frame's slots hold a capture's reference to its
-    /// field, which are no parameters.
-    pub fn locals(&self) -> usize {
-        self.storage
-            .as_ref()
-            .map_or(0, |storage| storage.fields.len())
-    }
-}
-
-/// The storage parameter of a lifted body.
-///
-/// The frame's last slots, one per capture, each hold a reference to the
-/// storage's field keeping it, made at the head of the body, as upstream's
-/// `liftClosureIntoMethod` rewires a capture's uses to a `RefStructGEROp`
-/// of `self` (and a `RefLoadOp` of a reference capture's stored reference).
-pub struct CaptureStorage {
-    /// The storage parameter's slot.
-    pub slot: VarId,
-    pub ty: AstType,
-    pub fields: Vec<CaptureField>,
-    pub location: SourceSpan,
-}
-
-/// The field of a [`CaptureStorage`] keeping one capture.
-pub struct CaptureField {
-    /// The capture's slot.
-    pub slot: VarId,
-    pub field: String,
-    pub ty: AstType,
-    /// Whether a write through the capture may reach an owned field.
-    pub mutable: bool,
-    /// Whether the field is declared a reference field
-    /// ([`mojito_checked::checked::CheckedStorageField::reference`]), whose
-    /// stored handle the capture's slot binds.
-    pub reference: bool,
-}
-
-impl CaptureField {
-    /// Whether the capture's slot binds the handle the field stores, else
-    /// a reference to the field.
-    pub fn stores_handle(&self, ctx: &Context) -> bool {
-        self.reference && self.ty.isa::<RefType>(ctx)
-    }
-
-    /// The type of the reference the capture's slot holds: the field's own
-    /// when it stores one, else one to the owned field.
-    pub fn handle_ty(&self, ctx: &Context) -> AstType {
-        if self.stores_handle(ctx) {
-            return self.ty;
-        }
-        untracked_reference(ctx, self.ty, self.mutable)
+        storage: &str,
+        registry: &HashMap<OwnerId, NestedInfo, S>,
+    ) -> Vec<Self> {
+        (captures.iter().enumerate())
+            .map(|(position, capture)| {
+                let origin = (capture.mutability(registry))
+                    .map(|mutability| provisional_origin(ctx, storage, position, mutability));
+                let field = capture.field_ty(ctx, registry, origin);
+                Self {
+                    binding: capture.binding,
+                    name: capture.name.clone(),
+                    handle_ty: capture.handle_ty(ctx, field),
+                    slot: None,
+                }
+            })
+            .collect()
     }
 }
 
@@ -589,6 +582,7 @@ fn analyze_captures(def: &CheckedDef) -> Vec<NestedCapture> {
             ty: capture.ty,
             kind: capture.kind,
             binds_reference: capture.binds_reference,
+            listed: capture.listed,
         })
         .collect()
 }
@@ -627,16 +621,11 @@ fn closure_storage<S: BuildHasher>(
         .iter()
         .zip(&child.captures)
         .map(|(field, capture)| {
-            let ty = match &field.reference {
-                None => nested_callable_ty(ctx, field.ty),
-                Some(reference) => {
-                    let referent = captured_storage(registry, capture)
-                        .map_or(field.ty, |storage| storage.instance_ty);
-                    let origin = *origins.get(reference.position)?;
-                    reference_to(ctx, referent, origin, &reference.mutability)
-                }
+            let origin = match &field.reference {
+                Some(reference) => Some(*origins.get(reference.position)?),
+                None => None,
             };
-            Some((field.name.clone(), ty))
+            Some((field.name.clone(), capture.field_ty(ctx, registry, origin)))
         })
         .collect::<Option<_>>()?;
     let own = |list: &ParamList| list.params(ctx).own_arguments(ctx);

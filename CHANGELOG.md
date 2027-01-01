@@ -14,6 +14,13 @@ to evolve under the `0.x` compatibility rules.
   (R3287). No behavior changes yet. The three slices R751 asked for are R3593
   to R3595.
 
+- A closure's storage is built after its body (R3611), as upstream's `constructClosure`
+  builds it. A capture its list does not name is bound at the first statement that names
+  it. The table of facts exempt from the late-write check, empty since R3610, is gone.
+  - A capture-free `def` nested in a closure and passed as a compile-time argument
+    (`apply[helper](x)`) now runs where the closure leaves a parameter of its enclosing
+    function unnamed. It was refused.
+
 - What a display is constructed as is its consumer's (R3610), as upstream's
   `InitializerUValue` is emitted at the type each consumer names. No fact is written after
   its expression's check, from 3.

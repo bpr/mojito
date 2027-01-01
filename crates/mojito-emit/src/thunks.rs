@@ -35,7 +35,7 @@ use mojito_dialect::types::PayloadAddressSpace;
 
 use crate::binders::EnclosingBinders;
 use crate::calls::child;
-use crate::closure_analysis::{CaptureSlots, NestedInfo, thunk_callables};
+use crate::closure_analysis::{NestedInfo, thunk_callables};
 use crate::closures::ClosureScope;
 use crate::comptime_thunks::{DisplayBinding, ThunkRequest};
 use crate::declare::{DefaultSite, ParameterDefault};
@@ -297,7 +297,7 @@ impl LiftedExpression<'_> {
                 read_params: HashSet::new(),
                 handle_binders: HashMap::new(),
                 named_result: None,
-                captures: CaptureSlots::default(),
+                captures: Vec::new(),
                 returns_reference: false,
                 source: BodySource::Expression(self.node, self.ty),
             }

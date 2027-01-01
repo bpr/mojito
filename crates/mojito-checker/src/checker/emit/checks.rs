@@ -10,10 +10,6 @@
 //!   at a node of its own ([`Checker::derived_construction`]).
 //! - Only a write that is kept counts, and only one that changes a fact.
 //!
-//! A fact of [`WRITTEN_LATE`] may still be written by the expression's
-//! consumer, and is counted instead (`emit.late.…`, under `--timings`). It
-//! names none.
-//!
 //! What a consumer makes of a value, its conversion, its copy, or a borrow of
 //! it, is no fact of it ([`ValueUse`]). Its consumer's statement records it, and
 //! it is final when that statement ends.
@@ -26,7 +22,6 @@ use mojito_checked::ast_type::TableParam;
 use mojito_checked::checked::NodeFacts;
 use mojito_checked::emitted::{EmittedSlot, ValueUse};
 use mojito_checked::fact_store::{FactMap, FactSet, ProbeMark};
-use mojito_common::timing;
 use mojito_common::token::SourceSpan;
 
 /// The expressions under check, and those whose check has ended.
@@ -143,8 +138,8 @@ impl Emitter {
     }
 
     /// Assert that the kept writes since the last statement ended left each
-    /// expression whose check had ended the facts it had, but for those of
-    /// [`WRITTEN_LATE`], and each ended statement its values' uses.
+    /// expression whose check had ended the facts it had, and each ended
+    /// statement its values' uses.
     pub(super) fn assert_final(&mut self) {
         if !cfg!(debug_assertions) || self.probes > 0 {
             return;
@@ -156,20 +151,15 @@ impl Emitter {
             }
             let previous = previous.unwrap_or_default();
             let now = self.get(&at).unwrap_or(&NodeFacts::EMPTY);
-            let changed = previous.changed(now, |fact| !is_written_late(fact));
+            let changed = previous.changed(now);
             assert!(
                 changed.is_empty(),
                 "{} changed after its expression's check ended: {at:?}",
                 changed.join(", "),
             );
-            if timing::enabled() {
-                for fact in previous.changed(now, is_written_late) {
-                    timing::count_named(|| format!("emit.late.{fact}"), 1);
-                }
-            }
         }
         for (at, previous) in std::mem::take(&mut self.checks.late_uses).into_inner() {
-            let changed = previous.changed(self.nodes.value_use(&at), |_| true);
+            let changed = previous.changed(self.nodes.value_use(&at));
             assert!(
                 changed.is_empty(),
                 "the use of a value changed after its statement's check ended: {}: {at:?}",
@@ -215,11 +205,3 @@ impl Emitter {
         }
     }
 }
-
-/// Whether an expression's consumer still writes `fact` to it.
-fn is_written_late(fact: &str) -> bool {
-    WRITTEN_LATE.iter().any(|facts| facts.contains(&fact))
-}
-
-/// The facts an expression's consumer still writes to it: none.
-const WRITTEN_LATE: [&[&str]; 0] = [];

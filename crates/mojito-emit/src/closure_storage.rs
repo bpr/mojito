@@ -6,11 +6,18 @@
 //! ([`Emitter::closure_storage`]), a lambda's in a slot of its own
 //! ([`Emitter::lambda_slot`]), and the receiver a call of the closure passes
 //! its lifted body, a method of the storage
-//! ([`Emitter::closure_receiver`]). That body takes the storage as its
-//! `self` ([`StorageReceiver`]) and reaches each capture through a
-//! reference to the field keeping it, as upstream's
-//! `liftClosureIntoMethod` rewires a capture's uses
-//! ([`Emitter::capture_storage_prologue`]).
+//! ([`Emitter::closure_receiver`]).
+//!
+//! That body is emitted knowing its captures alone, each a local holding a
+//! reference to what it captures ([`BodyCapture`]): one the capture list names
+//! is bound as the body opens ([`Emitter::bind_capture`]), as upstream's
+//! `createCaptureValues` binds it, and any other before the first step that
+//! names it ([`Emitter::bind_named_captures`]), as `addCaptureValue` does.
+//! Once it is built it becomes the storage's method
+//! ([`Emitter::lift_into_method`]): it takes the storage as its `self`
+//! ([`StorageReceiver`]), and its head makes each reference to the field
+//! keeping the capture, as upstream's `liftClosureIntoMethod` rewires a
+//! capture's uses.
 //!
 //! A call records the accesses it makes to the owners the closures it calls
 //! capture ([`CapturedAccesses`]), each root slot an operand of its op, so
@@ -27,7 +34,10 @@ use pliron::op::Op;
 use pliron::value::Value;
 
 use mojito_ast::ast::CaptureKind;
-use mojito_checked::checked::{CheckedExpr, CheckedOp, CheckedStmtId};
+use mojito_checked::checked::{
+    CheckedExpr, CheckedOp, CheckedStmtId, CheckedStmtOp, WalkResult, Walked,
+};
+use mojito_checked::steps::{StmtPart, Suite};
 use mojito_common::owner::OwnerId;
 use mojito_common::slot::VarId;
 use mojito_common::token::SourceSpan;
@@ -38,11 +48,12 @@ use mojito_dialect::place::{Place, PlaceLoan, Proj};
 
 use crate::calls::CallTarget;
 use crate::closure_analysis::{
-    CaptureSlots, CaptureStorage, ClosureStorage, NestedCapture, NestedInfo, storage_parameter,
+    BodyCapture, ClosureStorage, NestedCapture, NestedInfo, storage_parameter,
 };
 use crate::emitter::{EmitError, Emitter};
+use crate::suites::BodyStep;
 
-/// The storage a closure's lifted body is a method of, which it takes as
+/// The storage a closure's lifted body becomes a method of, which it takes as
 /// its leading `read` parameter, and the captures its fields hold.
 pub struct StorageReceiver<'a> {
     pub storage: &'a ClosureStorage,
@@ -57,12 +68,6 @@ impl StorageReceiver<'_> {
         let (names, _, _) = storage_parameter(self.storage, self.captures);
         (names.concat(), self.storage.ty)
     }
-
-    /// The slots the captures bind, from slot `first` on.
-    pub fn capture_slots(&self, first: usize) -> CaptureSlots {
-        let location = self.location.clone();
-        CaptureSlots::of(self.captures, Some(self.storage), first, location)
-    }
 }
 
 /// The accesses a call makes to the owners the closures it reaches capture,
@@ -70,35 +75,95 @@ impl StorageReceiver<'_> {
 pub type CapturedAccesses = Vec<(VarId, PayloadCaptureAccess)>;
 
 impl Emitter<'_> {
-    /// Bind each capture slot of a body taking its closure's `storage`, at the
-    /// body's head, to a reference to the field keeping it: the handle a
-    /// reference field stores, loaded out of a borrow of the field, else a
-    /// reference to the owned field. Every use of the capture goes through it.
-    pub fn capture_storage_prologue(
+    /// Bind each capture that `step` names and no step before it did, in
+    /// capture order: one a name reads or writes, and one a closure it declares
+    /// captures through this body.
+    pub fn bind_named_captures(
         &mut self,
         ctx: &mut Context,
-        storage: &CaptureStorage,
+        step: BodyStep,
     ) -> Result<(), EmitError> {
-        let origin = (&storage.location, storage.slot);
-        for capture in &storage.fields {
-            let handle_ty = capture.handle_ty(ctx).0;
-            let mut place = Place::root(storage.slot, Some(storage.ty.0));
-            place.project(Proj::Field(capture.field.clone()), capture.ty.0);
-            let handle = if capture.stores_handle(ctx) {
-                let borrow_ty = self.place_handle_ty(ctx, &place, OriginMutSlot::Known(false))?;
-                let borrow = self.place_reference(ctx, &place, borrow_ty, origin)?;
-                let read = self.fresh(&storage.location, Some(storage.slot));
-                let op = RefLoadOp::new(ctx, borrow, None, handle_ty).get_operation();
-                self.define(ctx, op, &[read]);
-                op.deref(ctx).get_result(0)
-            } else {
-                self.place_reference(ctx, &place, handle_ty, origin)?
-            };
-            self.type_slot(ctx, capture.slot, handle_ty);
-            self.bind_reference(ctx, capture.slot)?;
-            self.store_handle(ctx, handle, capture.slot, handle_ty)?;
+        if self.captures.iter().all(|capture| capture.slot.is_some()) {
+            return Ok(());
+        }
+        let named = self.named_bindings(step);
+        for index in 0..self.captures.len() {
+            let capture = &self.captures[index];
+            if capture.slot.is_none() && named.contains(&capture.binding) {
+                self.bind_capture(ctx, index)?;
+            }
         }
         Ok(())
+    }
+
+    /// Bind the capture at `index` of the body's to its slot, declared here
+    /// unless the body opened with it: a `ref` binding holding the reference to
+    /// what is captured, which every use of the capture goes through.
+    pub fn bind_capture(&mut self, ctx: &mut Context, index: usize) -> Result<(), EmitError> {
+        let BodyCapture {
+            binding,
+            handle_ty,
+            slot,
+            ..
+        } = self.captures[index];
+        let slot = if let Some(slot) = slot {
+            slot
+        } else {
+            let name = self.captures[index].name.clone();
+            self.declare_local(ctx, &name)?
+        };
+        self.captures[index].slot = Some(slot);
+        self.owner_slots.insert(binding, slot);
+        self.type_slot(ctx, slot, handle_ty.0);
+        self.bind_reference(ctx, slot)
+    }
+
+    /// Make the body, whose every step is taken, the method of `storage`, which
+    /// its leading argument is from here on. At its head each capture's slot,
+    /// one no step named included, takes the reference to the field keeping it:
+    /// the handle a reference field stores, loaded out of a borrow of the
+    /// field, else a reference to the owned field.
+    ///
+    /// What the body built still names the enclosing binders and each captured
+    /// origin's provisional parameter
+    /// ([`crate::storage_binders::StorageReplacement::lifting`]).
+    pub fn lift_into_method(
+        &mut self,
+        ctx: &mut Context,
+        storage: &StorageReceiver<'_>,
+    ) -> Result<(), EmitError> {
+        for index in 0..self.captures.len() {
+            if self.captures[index].slot.is_none() {
+                self.bind_capture(ctx, index)?;
+            }
+        }
+        let (name, ty) = storage.parameter();
+        self.receive(ctx, name, ty);
+        self.at_head(ctx, |emitter, ctx| {
+            let fields = storage.captures.iter().zip(&storage.storage.fields);
+            for (index, (capture, (field, field_ty))) in fields.enumerate() {
+                let Some(slot) = emitter.captures[index].slot else {
+                    continue;
+                };
+                let origin = (&storage.location, RECEIVER);
+                let handle_ty = capture.handle_ty(ctx, *field_ty).0;
+                let mut place = Place::root(RECEIVER, Some(ty.0));
+                place.project(Proj::Field(field.clone()), field_ty.0);
+                let handle = if capture.stores_handle(ctx, *field_ty) {
+                    let borrow_ty =
+                        emitter.place_handle_ty(ctx, &place, OriginMutSlot::Known(false))?;
+                    let borrow = emitter.place_reference(ctx, &place, borrow_ty, origin)?;
+                    let read = emitter.fresh(&storage.location, Some(RECEIVER));
+                    let op = RefLoadOp::new(ctx, borrow, None, handle_ty).get_operation();
+                    emitter.define(ctx, op, &[read]);
+                    op.deref(ctx).get_result(0)
+                } else {
+                    emitter.place_reference(ctx, &place, handle_ty, origin)?
+                };
+                emitter.store_handle(ctx, handle, slot, handle_ty)?;
+            }
+            Ok(())
+        })
     }
 
     /// The closure node `node` names or, a lambda, declares.
@@ -321,6 +386,43 @@ impl Emitter<'_> {
         Ok(place)
     }
 
+    /// The bindings the nodes `step` builds name: each expression's, each
+    /// statement's, and those a closure declared there captures.
+    fn named_bindings(&self, step: BodyStep) -> HashSet<OwnerId> {
+        let parts = match step {
+            BodyStep::Statement(id) => vec![StmtPart::Statement { id, suite: None }],
+            BodyStep::Open(id) => self.header(id, None),
+            BodyStep::Enter(id, suite) => self.header(id, Some(suite)),
+            BodyStep::Close(_) | BodyStep::End => Vec::new(),
+        };
+        let mut named = HashSet::new();
+        let mut visit = |walked: Walked<'_>| {
+            match walked {
+                Walked::Expression(node) => named.extend(node.binding),
+                Walked::Statement(node) => {
+                    named.extend(node.binding);
+                    if let CheckedStmtOp::Def(def) = &node.op {
+                        named.extend(def.captures.iter().map(|capture| capture.binding));
+                    }
+                }
+            }
+            WalkResult::Advance
+        };
+        for part in parts.into_iter().filter(|part| part.is_emitted()) {
+            match part {
+                StmtPart::Expression(id) => self.tables.walk_expression(id, &mut visit),
+                StmtPart::Statement { id, .. } => self.tables.walk(&[id], &mut visit),
+            }
+        }
+        named
+    }
+
+    /// What compound statement `id` reads before it enters `suite`, or before
+    /// it enters any.
+    fn header(&self, id: CheckedStmtId, suite: Option<Suite>) -> Vec<StmtPart> {
+        (self.tables.statement(id)).map_or_default(|node| node.op.header(suite))
+    }
+
     /// The slot of the binding `capture` captures: the one the body bound it
     /// to, else the parameter's of its spelling nothing read yet.
     fn captured_slot(&mut self, capture: &NestedCapture) -> Result<VarId, EmitError> {
@@ -331,6 +433,9 @@ impl Emitter<'_> {
     }
 }
 
+/// The slot of a closure body's leading argument, its storage.
+const RECEIVER: VarId = 0;
+
 /// The closure `info` itself as an immutable reference capture of type
 /// `ty`.
 fn closure_capture(info: &NestedInfo, ty: AstType) -> NestedCapture {
@@ -340,5 +445,6 @@ fn closure_capture(info: &NestedInfo, ty: AstType) -> NestedCapture {
         ty,
         kind: CaptureKind::Imm,
         binds_reference: false,
+        listed: false,
     }
 }

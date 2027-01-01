@@ -1398,8 +1398,10 @@ package's checked syntax.
 | W9.13 | R3608 (landed 2027-01-01) | A method call's receiver takes facts from the call. Landed with the copy made the call's use of its receiver. What was found is below. | None of them is written late. | W9.12 |
 | W9.14 | R3609 (landed 2027-01-01) | An operator, a subscript, or a condition is completed after its check. Landed with a store through a subscript and a condition's test made the consumer's use. What was found is below. | None of them is written late. | W9.13 |
 | W9.15 | R3610 (landed 2027-01-01) | A construction or a display is completed by the type it is consumed at. Landed with the construction made the consumer's use of the display, and each distinct one a node of its own. What was found is below. | None of them is written late. | W9.13 |
-| W9.16 | R3611 | A closure's captures are completed after its body. | No fact in the program is written late, and `WRITTEN_LATE` is gone. | W9.14, W9.15 |
-| W9.17 | R3612 | The emitter reads an expression's operands from the checked nodes. | Only one walk in `mojito-emit` reads a checked node. | W9.7h, W9.8, W9.16 |
+| W9.16 | R3611 (landed 2027-01-01) | A closure's captures are completed after its body. Landed with a closure's body emitted before its storage, and with `WRITTEN_LATE` gone. W9.16a and W9.16b are the rest of the entry. What was found is below. | No fact in the program is written late, and the emitter opens a closure's body without its storage. | W9.14, W9.15 |
+| W9.16a | R3896 | A nested `def`'s body is sealed with the statement that declares it. | The check seals, lifts, and declares a nested `def` a statement at a time. | W9.16 |
+| W9.16b | R3897 | A nested `def`'s statements are emitted when the `def` ends. | The emitter reads a nested `def`'s body through steps alone. | W9.16a |
+| W9.17 | R3612 | The emitter reads an expression's operands from the checked nodes. | Only one walk in `mojito-emit` reads a checked node. | W9.7h, W9.8, W9.16b |
 | W9.18 | R3613 | An expression typed only to be evaluated leaves records to erase. | `probe.rs` and the emitter's undo log are deleted. | W9.17, R3290 (packages hold ops) |
 | W9.19 | R3614 | An expression is emitted when its statement ends. | The check of a source program builds no expression node. | W9.18 |
 | W9.20 | R3615 | A package's build seals checked nodes for its importers. | A package holds no checked node. | W9.19 |
@@ -3914,7 +3916,7 @@ package's checked syntax.
   - The module initializer is set aside while the functions between its statements are
     checked.
   - A nested `def` and a lambda are still taken whole, with their statement
-    (W9.16, W9.18, W9.19).
+    (W9.16a and W9.16b, W9.18, W9.19).
   - The modules of 4,108 programs, and the verdicts of 7,669, are unchanged.
 - What R3604 (W9.9) found, on 2027-01-01:
   - Upstream's `emitExpr` returns a value, and its consumer makes a new value from it.
@@ -3927,9 +3929,8 @@ package's checked syntax.
       callee's name, a static receiver, a type operand.
     - A construction spelled again is a new construction (until R3610, which made each its own node).
     - Only a write that is kept counts, and only one that changes a fact.
-  - A debug build stops on a late write of any fact `WRITTEN_LATE` does not list, and
-    counts the rest (`emit.late.…`, under `--timings`). R3605 to R3610 each deleted
-    their row of it, and R3611 deletes the table.
+  - A debug build stops on a late write of any fact but those a table listed, which it
+    counted. R3605 to R3610 each deleted their row of the table, and R3611 the table.
   - The facts of literals, names, and constants were late at 2,391 places:
     - `lifted_application` (1,839) and `compile_time_load` (62) were no facts of the value.
       They say what its consumer makes of it, so they are its `ValueUse` now, held beside
@@ -4121,6 +4122,27 @@ package's checked syntax.
     one. Of 388 generated programs, each kind of display at each kind of consumer, 11 stop
     being rejected by the check. The pin runs 9 of them. It rejects one at elaboration, as
     Mojito now does, and the last is a wrong acceptance R2958 owns.
+- What R3611 (W9.16) found, on 2027-01-01:
+  - Its stop condition already held, since R3610 emptied the table. What a closure still
+    completed late was its storage: the emitter needed the whole struct, each enclosing
+    binder included, before the body's first op.
+  - Upstream's `constructClosure` emits the body, then `emitClosure` the storage, and
+    `liftClosureIntoMethod` moves the one under the other. The emitter now does the same.
+    Its body knows only its captures. What is named in the list is bound as the body
+    opens, and the rest at the first step that names them.
+  - A capture's reference needs an origin before the storage has one. It is a provisional
+    parameter, replaced with the storage's own by the walk that already moved the binders.
+  - Upstream also has a storage-first mode (`--emit-closure-struct`). It is off by default
+    and takes listed captures alone, so it was not followed.
+  - A reference to a capture-free `def` nested in a closure kept an argument for each
+    enclosing parameter the closure does not name, because the lift dropped as many
+    arguments as it wrote and not as many as the check had. Such a program was refused, or
+    got one argument twice. It runs now.
+  - A call of a sibling closure lists the owners that closure captures, and now leaves out
+    one its own caller has not named yet. Upstream has no such capture there either.
+  - The modules of 94 programs changed of 4,572, all of them closures': the order of a
+    closure's locals, and the numbers of its values. The output of 510 and the verdicts of
+    7,669 are unchanged.
 - The slice sizes of W2 to W5 are estimates from line counts. The first entry
   of each stage corrects the stage's other entries against the tree it finds.
   In W6 to W10 the first entry of each part does.

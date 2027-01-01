@@ -30,7 +30,6 @@ use mojito_dialect::mojito::lifecycle::ValueCopyOp;
 use mojito_dialect::mojito::slot::{PayloadUseMode, RefMakeOp, VarUseAttr, referent};
 use mojito_dialect::place::{Place, Proj, UseMode};
 
-use crate::closure_analysis::CaptureSlots;
 use crate::closures::ClosureScope;
 use crate::declare::{FieldwiseParameter, SynthesizedMember, SynthesizedStruct};
 use crate::emitter::{BodySource, EmitError, EmitInput, Emitter, Frame, NamedResult};
@@ -327,7 +326,7 @@ fn synthesized_frame(
         read_params: HashSet::new(),
         handle_binders: HashMap::new(),
         named_result,
-        captures: CaptureSlots::default(),
+        captures: Vec::new(),
         returns_reference: false,
         source: BodySource::Synthesized(SynthesizedBody {
             fields,

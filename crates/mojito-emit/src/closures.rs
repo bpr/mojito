@@ -14,10 +14,10 @@
 //! ([`Emitter::take_dead_suite`]).
 //!
 //! The body of a capturing closure is its storage's method
-//! ([`crate::closure_storage::StorageReceiver`]). Where that storage
-//! declares its enclosing binders as its own
-//! ([`ClosureStorage::moves_binders`]), every function lifted under it
-//! moves its references to them once it is emitted
+//! ([`crate::closure_storage::StorageReceiver`]), which is built once the body
+//! is, as upstream's `liftClosure` runs over a finished body. Every function
+//! lifted under it then moves its references to the enclosing binders and the
+//! captured origins the storage declares as its own
 //! ([`Emitter::own_storage_binders`]). Refused, by label, are
 //! `closure.storage_unheld` for a closure whose storage no slot of the body
 //! holds, `closure.captures_without_storage` for a body capturing without
@@ -149,10 +149,11 @@ impl Emitter<'_> {
     /// sees (the binders in scope there, then its own, and the closures
     /// registered so far), after the functions lifted for its parameters'
     /// defaults, then those of the closures it declares. A body with storage is
-    /// the storage's method, whose synthesized members come first and its
-    /// `__call__` witness right before it ([`crate::storage_members`]). Each of
-    /// these moves its references to the enclosing binders the storage declares
-    /// as its own ([`Self::own_storage_binders`]). A declaration the walk
+    /// then lifted into the storage's method ([`Self::lift_into_method`]), and
+    /// the members synthesized for the storage built, which come first, its
+    /// `__call__` witness right before the method ([`crate::storage_members`]).
+    /// Each of these moves its references to the enclosing binders the storage
+    /// declares as its own ([`Self::own_storage_binders`]). A declaration the walk
     /// reached already, or one another scope declares, emits nothing.
     pub fn emit_closure(&mut self, ctx: &mut Context, declaration: CheckedStmtId) {
         let pending = &mut self.scope.pending;
@@ -509,34 +510,33 @@ impl Emitter<'_> {
                 captures: &info.captures,
                 location: statement.location(),
             });
-        let mut functions = storage
-            .as_ref()
-            .map_or_else(Vec::new, |storage| storage.emit_members(ctx, &input));
-        functions.extend(emit_defaults(ctx, &input, sites));
-        if let Some(storage) = &storage {
-            functions.extend(storage.emit_call_witness(ctx, &input, def));
-        }
+        let defaults = emit_defaults(ctx, &input, sites);
         let scope = ClosureScope::new(binders, &self.scope.registry);
-        functions.extend(emit_closure_body(
-            ctx,
-            &input,
-            (&info.mangled, def),
-            storage,
-            scope,
-        ));
-        if let Some(storage) = info.storage.as_ref().filter(|it| it.moves_binders()) {
-            Self::own_storage_binders(ctx, storage, &mut functions);
-        }
+        let captures = (info.storage.as_ref())
+            .map(|storage| (storage.declared.name.as_str(), info.captures.as_slice()));
+        let mut body = emit_closure_body(ctx, &input, (&info.mangled, def), captures, scope);
+        let functions = if let Some(storage) = &storage {
+            body.lift_into_method(ctx, &input, storage);
+            let body = body.finish(ctx, &input);
+            let mut functions = storage.emit_members(ctx, &input);
+            functions.extend(defaults);
+            functions.extend(storage.emit_call_witness(ctx, &input, def));
+            functions.extend(body);
+            Self::own_storage_binders(ctx, storage.storage, &mut functions);
+            functions
+        } else {
+            body.after(defaults).finish(ctx, &input)
+        };
         self.closures.push((place, functions));
     }
 
-    /// Move the enclosing binders `storage` declares as its own in each of
-    /// `functions`, those emitted under it, once they are emitted, as
+    /// Move the enclosing binders and the captured origins `storage` declares
+    /// as its own in each of `functions`, those emitted under it, as
     /// upstream's `liftClosure` replaces them: every reference in a value's
     /// type or an op's attribute, and one to a parameter such a binder
     /// types. The storages declared in its method moved theirs already.
     fn own_storage_binders(ctx: &mut Context, storage: &ClosureStorage, functions: &mut [Emitted]) {
-        let replacement = StorageReplacement::new(ctx, storage.param_list, storage.parameters);
+        let replacement = StorageReplacement::lifting(ctx, storage);
         for (name, body) in functions {
             let Ok(op) = *body else {
                 continue;

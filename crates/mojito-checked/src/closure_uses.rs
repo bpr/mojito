@@ -749,7 +749,7 @@ pub struct BodyLift {
     registry: HashMap<OwnerId, AstType>,
     /// The lifted reference to each capture-free nested body, by its
     /// check-time symbol ([`mojito_symbol::symbol::nested_check_name`]).
-    references: HashMap<String, FunctionReference>,
+    references: HashMap<String, NestedReference>,
     /// Each storage struct, by the check-time name of it.
     storages: HashMap<String, LiftedStorage>,
     /// The checked type of each binding its statements made, before the lift
@@ -924,14 +924,22 @@ impl BinderScope {
     /// The reference to the body `symbol` declared here, its generator
     /// applied to the binders it closes over, origins erased and each
     /// once, as the elaborator binds a nested body's enclosing binders.
-    fn reference(&self, ctx: &Context, symbol: &str) -> FunctionReference {
+    fn reference(&self, ctx: &Context, symbol: &str) -> NestedReference {
         let mut seen = HashSet::new();
-        FunctionReference {
-            symbol: SymbolRef::new(symbol),
-            arguments: (self.applied.params(ctx).instance_params())
-                .filter(|param| seen.insert(param.param_id()))
-                .map(|param| param.own_argument(ctx))
-                .collect(),
+        let arguments = (self.applied.params(ctx).instance_params())
+            .filter(|param| seen.insert(param.param_id()))
+            .map(|param| param.own_argument(ctx))
+            .collect();
+        let enclosing = (self.declarations.params(ctx).arguments_params())
+            .map(DeclaredParam::param_id)
+            .collect::<HashSet<_>>()
+            .len();
+        NestedReference {
+            lifted: FunctionReference {
+                symbol: SymbolRef::new(symbol),
+                arguments,
+            },
+            enclosing,
         }
     }
 
@@ -946,6 +954,19 @@ impl BinderScope {
         );
         scope
     }
+}
+
+/// The reference a [`ClosureLift`] makes of each the check made to one
+/// capture-free nested body.
+#[derive(Debug)]
+struct NestedReference {
+    /// The lifted body, applied to the binders it closes over.
+    lifted: FunctionReference,
+    /// How many leading arguments the check's reference has: every binder in
+    /// scope where the body is declared, each once, its origins and their
+    /// `mut=` binders aside. Those its enclosing closure's storage does not
+    /// declare are no argument of `lifted`.
+    enclosing: usize,
 }
 
 /// The parameters `binders` declares, each as the argument that is itself.
@@ -974,7 +995,7 @@ struct Collector<'t> {
     found: Vec<(CheckedStmtId, Lifted)>,
     /// The lifted reference to each capture-free nested body, by its
     /// check-time symbol ([`mojito_symbol::symbol::nested_check_name`]).
-    references: HashMap<String, FunctionReference>,
+    references: HashMap<String, NestedReference>,
 }
 
 /// An expression of one lexical scope the check lifted to a function of
@@ -1530,7 +1551,7 @@ impl ParameterReplacer for ClosureStorageTypes<'_> {
 /// check-time symbol becomes the lifted reference, applied next to the
 /// arguments a bracket bound to the body's own binders (`inner[5]`), which
 /// follow the enclosing ones.
-struct NestedReferences<'a>(&'a HashMap<String, FunctionReference>);
+struct NestedReferences<'a>(&'a HashMap<String, NestedReference>);
 
 impl ParameterReplacer for NestedReferences<'_> {
     fn try_replace_symbol(
@@ -1539,11 +1560,14 @@ impl ParameterReplacer for NestedReferences<'_> {
         symbol: &str,
         arguments: &[PayloadTyArg],
     ) -> Replaced<(String, Vec<PayloadTyArg>)> {
-        Ok(self.0.get(symbol).map(|lifted| {
-            let own = arguments.iter().skip(lifted.arguments.len());
-            let arguments = lifted.arguments.iter().chain(own).cloned().collect();
-            (lifted.symbol.to_string(), arguments)
-        }))
+        Ok(self
+            .0
+            .get(symbol)
+            .map(|NestedReference { lifted, enclosing }| {
+                let own = arguments.iter().skip(*enclosing);
+                let arguments = lifted.arguments.iter().chain(own).cloned().collect();
+                (lifted.symbol.to_string(), arguments)
+            }))
     }
 }
 

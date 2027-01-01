@@ -63,7 +63,7 @@ use mojito_symbol::symbol::MODULE_INITIALIZER;
 
 use crate::binders::EnclosingBinders;
 use crate::calls::AwaitedSetup;
-use crate::closure_analysis::CaptureSlots;
+use crate::closure_analysis::{BodyCapture, NestedCapture};
 use crate::closure_storage::StorageReceiver;
 use crate::closures::ClosureScope;
 use crate::comptime_thunks::ComptimeThunks;
@@ -209,26 +209,30 @@ pub fn open_module_initializer(
         read_params: HashSet::new(),
         handle_binders: HashMap::new(),
         named_result: None,
-        captures: CaptureSlots::default(),
+        captures: Vec::new(),
         returns_reference: false,
         source: BodySource::Statements,
     };
     frame.start(ctx, input)
 }
 
-/// The generator of the closure `def`, whose lifted body is `symbol`,
-/// framed in `scope`, and those of the closures it declares
-/// ([`crate::closures`]): the storage it is a method of (`storage`), then
-/// the caller's parameters, its named result, and a slot for each capture the
-/// storage holds.
+/// The captures of a closure's body, in capture order, and the name its storage
+/// is to have.
+pub type NamedCaptures<'a> = (&'a str, &'a [NestedCapture]);
+
+/// The body of the closure `def`, whose lifted body is `symbol`, framed in
+/// `scope`, with every step taken, and the closures it declares
+/// ([`crate::closures`]). One with `captures` leads with the argument its
+/// storage is to be ([`OpenUnit::lift_into_method`]), then the caller's
+/// parameters, its named result, and a slot for each capture its list names.
 pub fn emit_closure_body(
     ctx: &mut Context,
     input: &EmitInput<'_>,
     (symbol, def): (&str, &CheckedDef),
-    storage: Option<StorageReceiver<'_>>,
+    captures: Option<NamedCaptures<'_>>,
     scope: ClosureScope,
-) -> Vec<Emitted> {
-    Callable {
+) -> OpenUnit {
+    let callable = Callable {
         symbol,
         signature: &def.signature,
         params: &def.params,
@@ -236,9 +240,11 @@ pub fn emit_closure_body(
         owner: None,
         statements: &def.body,
         captures: false,
-        closure: Some((scope, storage)),
-    }
-    .emit(ctx, input)
+        closure: Some((scope, captures)),
+    };
+    let mut unit = callable.start(ctx, input);
+    while unit.advance(ctx, input) {}
+    unit
 }
 
 /// A new block, with no arguments, at the end of region `index` of `op`.
@@ -331,6 +337,8 @@ pub struct OpenBody {
     pub returns_value: bool,
     /// The slot each checked binding names, as the walk binds it.
     pub owner_slots: HashMap<OwnerId, VarId>,
+    /// A closure's captures, in capture order.
+    pub captures: Vec<BodyCapture>,
     /// The slots each enclosing loop's current element and iterator are in,
     /// innermost last, which a `return` keeps live until its value is read.
     pub loop_cleanups: Vec<Vec<VarId>>,
@@ -763,6 +771,46 @@ impl Emitter<'_> {
         Ok(())
     }
 
+    /// Make slot 0, the body's leading argument, `name` of type `ty`, as its
+    /// storage is once the body is lifted into its method.
+    pub fn receive(&mut self, ctx: &Context, name: String, ty: AstType) {
+        if let Some(argument) = self.slots.first() {
+            argument.set_type(ctx, slot_type(ctx, ty.0));
+        }
+        self.slot_tys.0.insert(0, ty.0);
+        if let Some(var) = self.params_attr.0.first_mut() {
+            var.name.clone_from(&name);
+        }
+        if let Some(var) = self.vars.first_mut() {
+            *var = name;
+        }
+    }
+
+    /// Run `emit`, whose ops stand at no construct's location right after the
+    /// declarations of the body's slots, before every op of a statement.
+    pub fn at_head<T>(
+        &mut self,
+        ctx: &mut Context,
+        emit: impl FnOnce(&mut Self, &mut Context) -> T,
+    ) -> T {
+        let head = BasicBlock::new(ctx, None, Vec::new());
+        let (loc, statement) = (self.loc.take(), self.statement.take());
+        let value = self.in_block(ctx, head, emit);
+        (self.loc, self.statement) = (loc, statement);
+        let ops: Vec<Ptr<Operation>> = head.deref(ctx).iter(ctx).collect();
+        let mut last = self.last_decl;
+        for op in ops {
+            op.unlink(ctx);
+            match last {
+                Some(last) => op.insert_after(ctx, last),
+                None => op.insert_at_front(self.entry, ctx),
+            }
+            last = Some(op);
+        }
+        BasicBlock::erase(head, ctx);
+        value
+    }
+
     /// The block ops are appended to.
     pub fn block(&self) -> Ptr<BasicBlock> {
         self.block
@@ -1072,14 +1120,14 @@ impl Deref for SlotTypes {
 }
 
 /// The frame of one body: its symbol, the names of the slots it is entered
-/// with, its statements, its entry slots' types, its binders and closures, the error it raises, its `ref` parameters, its
-/// named result, the slots its captures bind, whether it returns a
-/// reference, and what its body is built from.
+/// with, its statements, its entry slots' types, its binders and closures, the
+/// error it raises, its `ref` parameters, its named result, its captures,
+/// whether it returns a reference, and what its body is built from.
 pub struct Frame {
     pub name: String,
     /// The parameters' names, in declaration order, the named result's, then
-    /// each capture's. The call ABI: a caller binds its arguments to the slots
-    /// of the parameters.
+    /// that of each capture a capture list names. The call ABI: a caller binds
+    /// its arguments to the slots of the parameters.
     pub names: Vec<String>,
     pub statements: Vec<CheckedStmtId>,
     pub params: Vec<AstType>,
@@ -1089,7 +1137,9 @@ pub struct Frame {
     pub read_params: HashSet<VarId>,
     pub handle_binders: HashMap<VarId, OriginMutSlot>,
     pub named_result: Option<NamedResult>,
-    pub captures: CaptureSlots,
+    /// A closure's captures, each with its slot when the frame is entered with
+    /// it.
+    pub captures: Vec<BodyCapture>,
     pub returns_reference: bool,
     pub source: BodySource,
 }
@@ -1135,7 +1185,8 @@ impl Frame {
             body: name.clone(),
             message: error.err.to_string(),
         };
-        let n_params = names.len() - captures.locals();
+        let held = captures.iter().filter(|capture| capture.slot.is_some());
+        let n_params = names.len() - held.count();
         let mut vars = names;
         let mut slot_tys: HashMap<VarId, TypeHandle> = params
             .iter()
@@ -1253,7 +1304,8 @@ impl Frame {
             thunks,
             lifted: Vec::new(),
             thunk_result,
-            owner_slots: captures.owners.iter().copied().collect(),
+            owner_slots: HashMap::new(),
+            captures,
             loop_cleanups: Vec::new(),
             value_tys: HashMap::new(),
             value_places: HashMap::new(),
@@ -1298,10 +1350,11 @@ impl Frame {
             block,
         };
         let mut emitter = open.emitter(input);
-        let begun = (captures.storage.as_ref())
-            .map_or(Ok(()), |storage| {
-                emitter.capture_storage_prologue(ctx, storage)
-            })
+        let begun = (0..emitter.captures.len())
+            .filter(|index| emitter.captures[*index].slot.is_some())
+            .collect::<Vec<_>>()
+            .into_iter()
+            .try_for_each(|index| emitter.bind_capture(ctx, index))
             .and_then(|()| match &source {
                 BodySource::Synthesized(body) => {
                     emitter.synthesized_member(ctx, body, named_result.as_ref())
@@ -1364,6 +1417,19 @@ impl OpenUnit {
         }
     }
 
+    /// Make a closure's body, each of whose steps is taken, the method of its
+    /// `storage` ([`Emitter::lift_into_method`]).
+    pub fn lift_into_method(
+        &mut self,
+        ctx: &mut Context,
+        input: &EmitInput<'_>,
+        storage: &StorageReceiver<'_>,
+    ) {
+        if let Some(body) = (self.body.as_mut()).filter(|body| body.error.is_none()) {
+            body.error = body.emitter(input).lift_into_method(ctx, storage).err();
+        }
+    }
+
     /// Erase every function built so far.
     pub fn erase(self, ctx: &mut Context) {
         let mut functions = self.functions;
@@ -1423,6 +1489,10 @@ pub struct NamedResult {
     pub receiver: bool,
 }
 
+/// The name of a closure body's leading argument until its storage is declared,
+/// which no capture has.
+const AWAITED_STORAGE: &str = "$storage";
+
 /// The register a [`Emitter::late`] result holds until the body is
 /// numbered.
 const LATE_REG: u32 = u32::MAX;
@@ -1435,7 +1505,7 @@ struct Receiver(Option<ArgConvention>);
 /// declared parameters, its receiver's convention when it has `self`,
 /// the struct or trait it is a member of, its statements, whether it
 /// captures, and, for a closure, the scope its declaration frames it in and
-/// the storage it is a method of.
+/// its captures.
 struct Callable<'a, P> {
     symbol: &'a str,
     signature: &'a CheckedSignature,
@@ -1444,7 +1514,7 @@ struct Callable<'a, P> {
     owner: Option<MemberOwner<'a>>,
     statements: &'a [CheckedStmtId],
     captures: bool,
-    closure: Option<(ClosureScope, Option<StorageReceiver<'a>>)>,
+    closure: Option<(ClosureScope, Option<NamedCaptures<'a>>)>,
 }
 
 impl<P: DeclaredParam> Callable<'_, P> {
@@ -1452,16 +1522,13 @@ impl<P: DeclaredParam> Callable<'_, P> {
     /// initializer's `out self`, then the caller's parameters, a collector's
     /// slot typed as its body binds it (`body_parameter_ty`), then the named
     /// result; the owner's binders before the callable's. A handle binder is a
-    /// regular parameter's, counted over regular parameters only. A closure's
-    /// storage is its leading `read` parameter, and its captures follow the
-    /// named result. A closure's binders and closures are its declaration's
+    /// regular parameter's, counted over regular parameters only. A capturing
+    /// closure's storage is to be its leading `read` parameter, and the
+    /// captures its list names follow the named result. A closure's binders and closures are its declaration's
     /// scope's; any other body's are its owner's, then its own, and those of
     /// the closures it declares.
-    fn emit(self, ctx: &mut Context, input: &EmitInput<'_>) -> Vec<Emitted> {
-        self.start(ctx, input).run(ctx, input)
-    }
-
-    /// Begin the body ([`Self::emit`]), none of whose steps is taken.
+    ///
+    /// None of the body's steps is taken.
     fn start(self, ctx: &mut Context, input: &EmitInput<'_>) -> OpenUnit {
         let symbol = self.symbol.to_string();
         match self.frame(ctx, input) {
@@ -1470,7 +1537,7 @@ impl<P: DeclaredParam> Callable<'_, P> {
         }
     }
 
-    /// The body's frame ([`Self::emit`]).
+    /// The body's frame ([`Self::start`]).
     fn frame(self, ctx: &Context, input: &EmitInput<'_>) -> Result<Frame, EmitError> {
         let Self {
             symbol,
@@ -1482,8 +1549,8 @@ impl<P: DeclaredParam> Callable<'_, P> {
             captures,
             closure,
         } = self;
-        let (scope, storage) =
-            closure.map_or((None, None), |(scope, storage)| (Some(scope), storage));
+        let (scope, closure) =
+            closure.map_or((None, None), |(scope, captures)| (Some(scope), captures));
         let refuse = |construct: &str| Err(refused(symbol, construct));
         let failed = |message: String| EmitError::Failed {
             body: symbol.to_string(),
@@ -1533,11 +1600,10 @@ impl<P: DeclaredParam> Callable<'_, P> {
             names.push("self".to_string());
             entry.push(self_ty);
         }
-        if let Some(storage) = &storage {
-            let (name, ty) = storage.parameter();
+        if closure.is_some() {
             convention_of(0, None, None);
-            names.push(name);
-            entry.push(ty);
+            names.push(AWAITED_STORAGE.to_string());
+            entry.push(AstType::none(ctx));
         }
         // A closure's storage is no argument its contract counts.
         let leading = usize::from(receiver.is_some());
@@ -1599,11 +1665,6 @@ impl<P: DeclaredParam> Callable<'_, P> {
                 })
             }
         };
-        let captures = storage.map_or_else(CaptureSlots::default, |storage| {
-            let captures = storage.capture_slots(names.len());
-            names.extend(storage.captures.iter().map(|capture| capture.name.clone()));
-            captures
-        });
         let scope = if let Some(scope) = scope {
             scope
         } else {
@@ -1614,6 +1675,14 @@ impl<P: DeclaredParam> Callable<'_, P> {
             let binders = enclosing.with(ctx, &signature.param_list(ctx));
             ClosureScope::new(binders, &HashMap::new())
         };
+        let mut captures = closure.map_or_default(|(storage, captures)| {
+            BodyCapture::list(ctx, captures, storage, &scope.registry)
+        });
+        let listed = closure.map_or_default(|(_, captures)| captures);
+        for (capture, _) in (captures.iter_mut().zip(listed)).filter(|(_, it)| it.listed) {
+            capture.slot = Some(names.len() as VarId);
+            names.push(capture.name.clone());
+        }
         Ok(Frame {
             name: symbol.to_string(),
             names,
