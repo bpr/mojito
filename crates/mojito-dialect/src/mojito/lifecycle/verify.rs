@@ -32,6 +32,7 @@ use crate::lit::types::RefType;
 use crate::mojito::call::{CallMethodOp, PayloadResultAdapter, name_of};
 use crate::mojito::slot::{ATTR_KEY_MOJITO_VAR_USE, VarUseAttr, referent};
 use crate::mojito::variant::{VariantCopyOp, constructor};
+use crate::op_attributes::op_attr;
 use crate::pop::memory::pointer_struct;
 use crate::transforms::callees::deinit_receiver;
 use crate::type_facts::{ReferencePermission, types_compatible};
@@ -249,11 +250,7 @@ impl MemberUse {
         } else if let Some(call) = Operation::get_op::<CallParamOp>(op, ctx) {
             copied(&call.gap(ctx)?.result_adapter, call.value_result(ctx))
         } else {
-            let using = op
-                .deref(ctx)
-                .attributes
-                .get::<VarUseAttr>(&ATTR_KEY_MOJITO_VAR_USE)
-                .cloned()?;
+            let using = op_attr::<VarUseAttr>(ctx, op, &ATTR_KEY_MOJITO_VAR_USE)?;
             Some(Self {
                 ty: referent(ctx, operand()),
                 member: use_constructor_member(using.mode.export()),

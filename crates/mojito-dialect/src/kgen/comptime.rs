@@ -20,7 +20,7 @@ use pliron::builtin::op_interfaces::{
 };
 use pliron::common_traits::Verify;
 use pliron::context::Context;
-use pliron::derive::{op_interface_impl, pliron_op};
+use pliron::derive::pliron_op;
 use pliron::op::Op;
 use pliron::operation::Operation;
 use pliron::opts::dce::SideEffects;
@@ -39,6 +39,8 @@ use super::types::StringType;
 use crate::fold::{Canonicalize, FoldAdaptor};
 use crate::hlcf::ops::{is_condition, new_op};
 use crate::lit::types::StructType;
+use crate::op_attributes::has_op_attr;
+use crate::registration::register_op_interfaces;
 use crate::types::{dyn_cast, isa};
 
 pliron::dict_key!(
@@ -87,7 +89,6 @@ impl RebindOp {
 }
 
 /// Upstream's op is `Pure`.
-#[op_interface_impl]
 impl SideEffects for RebindOp {
     fn has_side_effects(&self, _ctx: &Context) -> bool {
         false
@@ -152,17 +153,12 @@ impl ParamAssertOp {
 
     /// Whether a call graph pass spliced the assertion in.
     pub fn spliced(&self, ctx: &Context) -> bool {
-        self.get_operation()
-            .deref(ctx)
-            .attributes
-            .get::<UnitAttr>(&ATTR_KEY_MOJITO_SPLICED)
-            .is_some()
+        has_op_attr::<UnitAttr>(ctx, self.get_operation(), &ATTR_KEY_MOJITO_SPLICED)
     }
 }
 
 /// Upstream's op is not `Pure`: it fails the instance where its condition
 /// does not hold.
-#[op_interface_impl]
 impl SideEffects for ParamAssertOp {
     fn has_side_effects(&self, _ctx: &Context) -> bool {
         true
@@ -241,6 +237,10 @@ fn is_message(ctx: &Context, ty: TypeHandle) -> bool {
         || is_string(ctx, ty)
         || dyn_cast::<StructType>(ctx, ty)
             .is_some_and(|applied| is_stdlib_string_span_struct(&applied.symbol))
+}
+
+register_op_interfaces! {
+    SideEffects => [RebindOp, ParamAssertOp],
 }
 
 #[cfg(test)]

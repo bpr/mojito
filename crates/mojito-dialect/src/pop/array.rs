@@ -4,7 +4,7 @@
 //! `pop.array.replace`, spelled `pop.array_create`, `pop.array_repeat`,
 //! `pop.array_get`, and `pop.array_replace` as Pliron's op names are
 //! identifiers. Upstream declares each `Pure`; here the read and the replace
-//! may trap ([`MemoryEffectsInterface`]), on an index out of bounds. An
+//! may trap ([`declare_effects`]), on an index out of bounds. An
 //! element's type is upstream's `ArrayElementType`, compared by
 //! [`accessible_as`]. A get's or a replace's index is upstream's `index`-typed
 //! attribute, as a `kgen.struct_extract`'s is, its constant form the
@@ -15,9 +15,8 @@ use pliron::builtin::op_interfaces::{
 };
 use pliron::common_traits::Verify;
 use pliron::context::Context;
-use pliron::derive::{op_interface_impl, pliron_op};
+use pliron::derive::pliron_op;
 use pliron::op::Op;
-use pliron::opts::dce::SideEffects;
 use pliron::printable::Printable;
 use pliron::result::Result;
 use pliron::r#type::{TypeHandle, Typed};
@@ -25,7 +24,7 @@ use pliron::value::Value;
 use pliron::verify_err;
 
 use super::types::{ArraySizeSlot, ArrayType};
-use crate::effects::{Effects, MemoryEffectsInterface, side_effects};
+use crate::effects::{Effects, declare_effects};
 use crate::fold::{FoldAdaptor, FoldInterface, FoldResult, rules};
 use crate::hlcf::interfaces::op_name;
 use crate::hlcf::ops::new_op;
@@ -33,6 +32,7 @@ use crate::kgen::aggregate::index_value;
 use crate::kgen::constant::{Constant, constant_of, replace_constant, set_constant};
 use crate::kgen::memory::ATTR_KEY_INDEX;
 use crate::mojito::aggregate::ATTR_KEY_MOJITO_INDEX_FORM;
+use crate::registration::register_op_interfaces;
 use crate::type_facts::accessible_as;
 use crate::types::dyn_cast;
 
@@ -52,22 +52,7 @@ impl ArrayCreateOp {
     }
 }
 
-#[op_interface_impl]
-impl MemoryEffectsInterface for ArrayCreateOp {
-    fn effects(&self, _ctx: &Context) -> Effects {
-        Effects::PURE
-    }
-}
-
-#[op_interface_impl]
-impl SideEffects for ArrayCreateOp {
-    fn has_side_effects(&self, ctx: &Context) -> bool {
-        side_effects(self.effects(ctx))
-    }
-}
-
 /// `ArrayCreateOp::fold`: the array of constant elements.
-#[op_interface_impl]
 impl FoldInterface for ArrayCreateOp {
     fn fold(&self, ctx: &Context, adaptor: &FoldAdaptor<'_>) -> Option<FoldResult> {
         let elements: Vec<Value> = self.get_operation().deref(ctx).operands().collect();
@@ -117,20 +102,6 @@ impl ArrayRepeatOp {
     /// The `result` array repeating `values`.
     pub fn new(ctx: &mut Context, values: Vec<Value>, result: TypeHandle) -> Self {
         new_op(ctx, vec![result], values, 0)
-    }
-}
-
-#[op_interface_impl]
-impl MemoryEffectsInterface for ArrayRepeatOp {
-    fn effects(&self, _ctx: &Context) -> Effects {
-        Effects::PURE
-    }
-}
-
-#[op_interface_impl]
-impl SideEffects for ArrayRepeatOp {
-    fn has_side_effects(&self, ctx: &Context) -> bool {
-        side_effects(self.effects(ctx))
     }
 }
 
@@ -187,22 +158,7 @@ impl ArrayGetOp {
     }
 }
 
-#[op_interface_impl]
-impl MemoryEffectsInterface for ArrayGetOp {
-    fn effects(&self, _ctx: &Context) -> Effects {
-        Effects::MAY_TRAP
-    }
-}
-
-#[op_interface_impl]
-impl SideEffects for ArrayGetOp {
-    fn has_side_effects(&self, ctx: &Context) -> bool {
-        side_effects(self.effects(ctx))
-    }
-}
-
 /// `ArrayGetOp::fold`: the element of a constant array.
-#[op_interface_impl]
 impl FoldInterface for ArrayGetOp {
     fn fold(&self, ctx: &Context, adaptor: &FoldAdaptor<'_>) -> Option<FoldResult> {
         let array = adaptor.operand(ctx, self.get_operand(ctx));
@@ -262,20 +218,6 @@ impl ArrayReplaceOp {
     /// as an instance closes a template's.
     pub fn set_index(&self, ctx: &Context, index: Constant) {
         replace_index(ctx, self, index);
-    }
-}
-
-#[op_interface_impl]
-impl MemoryEffectsInterface for ArrayReplaceOp {
-    fn effects(&self, _ctx: &Context) -> Effects {
-        Effects::MAY_TRAP
-    }
-}
-
-#[op_interface_impl]
-impl SideEffects for ArrayReplaceOp {
-    fn has_side_effects(&self, ctx: &Context) -> bool {
-        side_effects(self.effects(ctx))
     }
 }
 
@@ -395,6 +337,17 @@ fn index_of(ctx: &Context, op: &dyn Op) -> Option<Constant> {
         &ATTR_KEY_INDEX,
         &ATTR_KEY_MOJITO_INDEX_FORM,
     )
+}
+
+declare_effects! {
+    ArrayCreateOp => Effects::PURE,
+    ArrayRepeatOp => Effects::PURE,
+    ArrayGetOp => Effects::MAY_TRAP,
+    ArrayReplaceOp => Effects::MAY_TRAP,
+}
+
+register_op_interfaces! {
+    FoldInterface => [ArrayCreateOp, ArrayGetOp],
 }
 
 #[cfg(test)]

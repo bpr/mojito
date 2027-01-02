@@ -15,16 +15,15 @@ use pliron::builtin::op_interfaces::{
 };
 use pliron::common_traits::Verify;
 use pliron::context::Context;
-use pliron::derive::{op_interface_impl, pliron_op};
+use pliron::derive::pliron_op;
 use pliron::op::Op;
-use pliron::opts::dce::SideEffects;
 use pliron::printable::Printable;
 use pliron::result::Result;
 use pliron::r#type::{TypeHandle, Typed};
 use pliron::value::Value;
 use pliron::verify_err;
 
-use crate::effects::{Effects, MemoryEffectsInterface, side_effects};
+use crate::effects::{Effects, declare_effects};
 use crate::hlcf::ops::new_op;
 use crate::kgen::memory::{GepIndex, gep_index, set_gep_index};
 use crate::kgen::types::{PointerType, SimdDtypeSlot, SimdType, SimdWidthSlot, VariantType};
@@ -60,21 +59,6 @@ impl VariantBitcastOp {
     /// The alternative's index.
     pub fn index(&self, ctx: &Context) -> Option<GepIndex> {
         gep_index(ctx, self.get_operation())
-    }
-}
-
-#[op_interface_impl]
-impl MemoryEffectsInterface for VariantBitcastOp {
-    fn effects(&self, _ctx: &Context) -> Effects {
-        Effects::PURE
-    }
-}
-
-/// Upstream's op is `Pure`.
-#[op_interface_impl]
-impl SideEffects for VariantBitcastOp {
-    fn has_side_effects(&self, ctx: &Context) -> bool {
-        side_effects(self.effects(ctx))
     }
 }
 
@@ -145,21 +129,6 @@ impl VariantDiscrGepOp {
     }
 }
 
-#[op_interface_impl]
-impl MemoryEffectsInterface for VariantDiscrGepOp {
-    fn effects(&self, _ctx: &Context) -> Effects {
-        Effects::PURE
-    }
-}
-
-/// Upstream's op is `Pure`.
-#[op_interface_impl]
-impl SideEffects for VariantDiscrGepOp {
-    fn has_side_effects(&self, ctx: &Context) -> bool {
-        side_effects(self.effects(ctx))
-    }
-}
-
 /// D1 and D2: upstream's `PointerOf<KGEN_VariantType>` operand and
 /// `PointerOf<ScalarOfDType<UnboundOr<UIntDType>>>` result.
 impl Verify for VariantDiscrGepOp {
@@ -201,6 +170,13 @@ fn variant_operand(op: &dyn Op, ctx: &Context, name: &str) -> Result<Vec<TypeHan
             operand.disp(ctx)
         ),
     }
+}
+
+declare_effects! {
+    // Upstream's op is `Pure`.
+    VariantBitcastOp => Effects::PURE,
+    // Upstream's op is `Pure`.
+    VariantDiscrGepOp => Effects::PURE,
 }
 
 #[cfg(test)]

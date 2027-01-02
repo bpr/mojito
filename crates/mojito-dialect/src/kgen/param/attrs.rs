@@ -12,9 +12,7 @@ use pliron::builtin::type_interfaces::FunctionTypeInterface;
 use pliron::builtin::types::FunctionType;
 use pliron::common_traits::Verify;
 use pliron::context::Context;
-use pliron::derive::{
-    CloneAttributeIntoContext, CloneIntoContext, StableHash, attr_interface_impl, pliron_attr,
-};
+use pliron::derive::{CloneAttributeIntoContext, CloneIntoContext, StableHash, pliron_attr};
 use pliron::input_err_noloc;
 use pliron::result::Result;
 use pliron::r#type::TypeHandle;
@@ -60,6 +58,7 @@ use crate::mojito::IndexType;
 use crate::named_types;
 use crate::pop::memory::pointer_struct;
 use crate::pop::types::{FloatLiteralType, IntLiteralType};
+use crate::registration::register_attr_interfaces;
 use crate::types::{dyn_cast, isa};
 
 /// `#kgen.param.decl.ref`: a reference to a declared parameter.
@@ -102,14 +101,12 @@ impl Verify for ParamDeclRefAttr {
     }
 }
 
-#[attr_interface_impl]
 impl TypedAttrInterface for ParamDeclRefAttr {
     fn get_type(&self, _: &Context) -> TypeHandle {
         self.ty
     }
 }
 
-#[attr_interface_impl]
 impl ParameterAttr for ParamDeclRefAttr {
     fn key(&self, ctx: &Context) -> ParamKey {
         ParamKey::new(ctx, self.clone())
@@ -179,14 +176,12 @@ impl ParamIndexRefAttr {
     }
 }
 
-#[attr_interface_impl]
 impl TypedAttrInterface for ParamIndexRefAttr {
     fn get_type(&self, _: &Context) -> TypeHandle {
         self.ty
     }
 }
 
-#[attr_interface_impl]
 impl ParameterAttr for ParamIndexRefAttr {
     fn key(&self, ctx: &Context) -> ParamKey {
         ParamKey::new(ctx, self.clone())
@@ -244,14 +239,12 @@ impl UnknownAttr {
     }
 }
 
-#[attr_interface_impl]
 impl TypedAttrInterface for UnknownAttr {
     fn get_type(&self, _: &Context) -> TypeHandle {
         self.ty
     }
 }
 
-#[attr_interface_impl]
 impl ParameterAttr for UnknownAttr {
     fn key(&self, ctx: &Context) -> ParamKey {
         ParamKey::new(ctx, self.clone())
@@ -515,14 +508,12 @@ impl Verify for ParamOperatorAttr {
     }
 }
 
-#[attr_interface_impl]
 impl TypedAttrInterface for ParamOperatorAttr {
     fn get_type(&self, _: &Context) -> TypeHandle {
         self.ty
     }
 }
 
-#[attr_interface_impl]
 impl ParameterAttr for ParamOperatorAttr {
     fn key(&self, ctx: &Context) -> ParamKey {
         ParamKey::new(ctx, self.clone())
@@ -607,7 +598,6 @@ impl ParameterAttr for ParamOperatorAttr {
     }
 }
 
-#[attr_interface_impl]
 impl OperationAttr for ParamOperatorAttr {
     fn place(&self) -> u8 {
         self.opcode.0 as u8
@@ -634,7 +624,6 @@ impl OperationAttr for ParamOperatorAttr {
 /// An operator over the answers to its operands. A fold that splits a query (a
 /// pack's `conforms_to`, into one test per type) builds the parts with no
 /// context, so they are asked here.
-#[attr_interface_impl]
 impl ContextuallyEvaluatedAttrInterface for ParamOperatorAttr {
     fn evaluate_with_context(
         &self,
@@ -686,14 +675,12 @@ impl Verify for ParamIdenticalAttr {
     }
 }
 
-#[attr_interface_impl]
 impl TypedAttrInterface for ParamIdenticalAttr {
     fn get_type(&self, ctx: &Context) -> TypeHandle {
         named_types::bool(ctx)
     }
 }
 
-#[attr_interface_impl]
 impl ParameterAttr for ParamIdenticalAttr {
     fn key(&self, ctx: &Context) -> ParamKey {
         ParamKey::new(ctx, self.clone())
@@ -790,14 +777,12 @@ impl Verify for ParamListAttr {
     }
 }
 
-#[attr_interface_impl]
 impl TypedAttrInterface for ParamListAttr {
     fn get_type(&self, _: &Context) -> TypeHandle {
         self.ty
     }
 }
 
-#[attr_interface_impl]
 impl ParameterAttr for ParamListAttr {
     fn key(&self, ctx: &Context) -> ParamKey {
         ParamKey::new(ctx, self.clone())
@@ -913,14 +898,12 @@ impl Verify for ParamListSizeAttr {
     }
 }
 
-#[attr_interface_impl]
 impl TypedAttrInterface for ParamListSizeAttr {
     fn get_type(&self, ctx: &Context) -> TypeHandle {
         named_types::int(ctx)
     }
 }
 
-#[attr_interface_impl]
 impl ParameterAttr for ParamListSizeAttr {
     fn key(&self, ctx: &Context) -> ParamKey {
         ParamKey::new(ctx, self.clone())
@@ -1024,14 +1007,12 @@ impl Verify for ParamListGetAttr {
     }
 }
 
-#[attr_interface_impl]
 impl TypedAttrInterface for ParamListGetAttr {
     fn get_type(&self, _: &Context) -> TypeHandle {
         self.ty
     }
 }
 
-#[attr_interface_impl]
 impl ParameterAttr for ParamListGetAttr {
     fn key(&self, ctx: &Context) -> ParamKey {
         ParamKey::new(ctx, self.clone())
@@ -1127,14 +1108,12 @@ impl Verify for ParamListTabulateAttr {
     }
 }
 
-#[attr_interface_impl]
 impl TypedAttrInterface for ParamListTabulateAttr {
     fn get_type(&self, _: &Context) -> TypeHandle {
         self.ty
     }
 }
 
-#[attr_interface_impl]
 impl ParameterAttr for ParamListTabulateAttr {
     fn key(&self, ctx: &Context) -> ParamKey {
         ParamKey::new(ctx, self.clone())
@@ -1223,14 +1202,12 @@ impl Verify for ParamListConcatAttr {
     }
 }
 
-#[attr_interface_impl]
 impl TypedAttrInterface for ParamListConcatAttr {
     fn get_type(&self, _: &Context) -> TypeHandle {
         self.ty
     }
 }
 
-#[attr_interface_impl]
 impl ParameterAttr for ParamListConcatAttr {
     fn key(&self, ctx: &Context) -> ParamKey {
         ParamKey::new(ctx, self.clone())
@@ -1537,4 +1514,33 @@ pub(crate) fn verify_one_type(ctx: &Context, operation: &str, operands: &[ParamK
             spelled(ctx, other.ty(ctx))
         ),
     }
+}
+
+register_attr_interfaces! {
+    TypedAttrInterface => [
+        ParamDeclRefAttr,
+        ParamIndexRefAttr,
+        UnknownAttr,
+        ParamOperatorAttr,
+        ParamIdenticalAttr,
+        ParamListAttr,
+        ParamListSizeAttr,
+        ParamListGetAttr,
+        ParamListTabulateAttr,
+        ParamListConcatAttr,
+    ],
+    ParameterAttr => [
+        ParamDeclRefAttr,
+        ParamIndexRefAttr,
+        UnknownAttr,
+        ParamOperatorAttr,
+        ParamIdenticalAttr,
+        ParamListAttr,
+        ParamListSizeAttr,
+        ParamListGetAttr,
+        ParamListTabulateAttr,
+        ParamListConcatAttr,
+    ],
+    OperationAttr => [ParamOperatorAttr],
+    ContextuallyEvaluatedAttrInterface => [ParamOperatorAttr],
 }

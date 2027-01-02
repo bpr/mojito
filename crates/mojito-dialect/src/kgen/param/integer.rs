@@ -6,7 +6,6 @@ use std::fmt;
 use pliron::builtin::attributes::IntegerAttr;
 use pliron::builtin::types::{IntegerType, Signedness};
 use pliron::context::Context;
-use pliron::derive::attr_interface_impl;
 use pliron::r#type::{TypeHandle, TypedHandle};
 use pliron::utils::apint::{APInt, bw};
 
@@ -21,6 +20,7 @@ use crate::display::{Held, PrinterContext, truth_spelling};
 use crate::kgen::attr_interfaces::{ParameterAttr, SubElementReplacer};
 use crate::mojito;
 use crate::mojito::IndexType;
+use crate::registration::register_attr_interfaces;
 use crate::types::{dyn_cast, isa};
 
 /// The integer attribute the constant `value` is at the type `ty`: an `index`,
@@ -73,7 +73,6 @@ impl ParamKey {
     }
 }
 
-#[attr_interface_impl]
 impl ParameterAttr for IntegerAttr {
     fn key(&self, ctx: &Context) -> ParamKey {
         ParamKey::new(ctx, self.clone())
@@ -127,4 +126,8 @@ impl ParameterAttr for IntegerAttr {
             None => f.write_str(&decimal(printer.ctx, self)),
         }
     }
+}
+
+register_attr_interfaces! {
+    ParameterAttr => [IntegerAttr],
 }

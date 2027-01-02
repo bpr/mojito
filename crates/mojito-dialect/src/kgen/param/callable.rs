@@ -6,9 +6,7 @@ use std::fmt;
 use pliron::builtin::attr_interfaces::TypedAttrInterface;
 use pliron::common_traits::Verify;
 use pliron::context::Context;
-use pliron::derive::{
-    CloneAttributeIntoContext, CloneIntoContext, StableHash, attr_interface_impl, pliron_attr,
-};
+use pliron::derive::{CloneAttributeIntoContext, CloneIntoContext, StableHash, pliron_attr};
 use pliron::input_err_noloc;
 use pliron::result::Result;
 use pliron::r#type::TypeHandle;
@@ -23,6 +21,7 @@ use crate::kgen::attr_interfaces::{ParameterAttr, SubElementReplacer};
 use crate::kgen::pog::{DeclExtra, PogList};
 use crate::kgen::types::{GeneratorType, TypeType};
 use crate::lit::types::TraitType;
+use crate::registration::register_attr_interfaces;
 use crate::types::PayloadTyArg;
 
 /// `#kgen.func_symbol`: a function's symbol and the compile-time arguments its
@@ -78,14 +77,12 @@ impl Verify for FuncSymbolAttr {
     }
 }
 
-#[attr_interface_impl]
 impl TypedAttrInterface for FuncSymbolAttr {
     fn get_type(&self, _: &Context) -> TypeHandle {
         self.signature
     }
 }
 
-#[attr_interface_impl]
 impl ParameterAttr for FuncSymbolAttr {
     fn key(&self, ctx: &Context) -> ParamKey {
         ParamKey::new(ctx, self.clone())
@@ -221,7 +218,6 @@ impl Verify for GeneratorAttr {
     }
 }
 
-#[attr_interface_impl]
 impl TypedAttrInterface for GeneratorAttr {
     fn get_type(&self, ctx: &Context) -> TypeHandle {
         let signature = self
@@ -231,7 +227,6 @@ impl TypedAttrInterface for GeneratorAttr {
     }
 }
 
-#[attr_interface_impl]
 impl ParameterAttr for GeneratorAttr {
     fn key(&self, ctx: &Context) -> ParamKey {
         ParamKey::new(ctx, self.clone())
@@ -298,4 +293,9 @@ impl ParameterAttr for GeneratorAttr {
         }
         write!(f, " {}", printer.source(self.body))
     }
+}
+
+register_attr_interfaces! {
+    TypedAttrInterface => [FuncSymbolAttr, GeneratorAttr],
+    ParameterAttr => [FuncSymbolAttr, GeneratorAttr],
 }

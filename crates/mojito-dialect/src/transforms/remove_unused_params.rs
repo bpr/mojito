@@ -78,6 +78,7 @@ use crate::mojito::{
     ATTR_KEY_MOJITO_BODY, ATTR_KEY_MOJITO_FN_DECL, BodyAttr, CalleeArgs, CalleeParams, FnDeclAttr,
     PayloadErrorSlot,
 };
+use crate::op_attributes::{op_attr, set_op_attr};
 use crate::parameter_rules::{
     ForwardedParameters, has_parameters, removed_argument_operands, removed_call_operands,
 };
@@ -352,12 +353,8 @@ impl<'a> Walk<'a> {
                 Err(unprepared) => self.prepare(ctx, &name, &unprepared)?,
             }
         };
-        let mut record = op
-            .deref(ctx)
-            .attributes
-            .get::<BodyAttr>(&ATTR_KEY_MOJITO_BODY)
-            .cloned()
-            .unwrap_or_else(|| BodyAttr {
+        let mut record =
+            op_attr::<BodyAttr>(ctx, op, &ATTR_KEY_MOJITO_BODY).unwrap_or_else(|| BodyAttr {
                 error_slot: PayloadErrorSlot::Absent,
                 removed_params: Vec::new(),
                 callee_removed_params: Vec::new(),
@@ -386,9 +383,7 @@ impl<'a> Walk<'a> {
             return Ok(false);
         }
         record = made;
-        op.deref_mut(ctx)
-            .attributes
-            .set(ATTR_KEY_MOJITO_BODY.clone(), record);
+        set_op_attr(ctx, op, &ATTR_KEY_MOJITO_BODY, record);
         Ok(true)
     }
 
@@ -967,8 +962,10 @@ fn rewrite_call(ctx: &mut Context, op: Ptr<Operation>, rewrite: Rewrite, target:
             remove_operands(ctx, op, &operands);
             gap.resolved = optional_name(Some(target.clone));
             gap.spread = shifted_spread(&gap.spread, &positional);
-            op.deref_mut(ctx).attributes.set(
-                crate::mojito::call::ATTR_KEY_MOJITO_METHOD_CALL.clone(),
+            set_op_attr(
+                ctx,
+                op,
+                &crate::mojito::call::ATTR_KEY_MOJITO_METHOD_CALL,
                 gap,
             );
         }

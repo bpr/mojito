@@ -90,7 +90,7 @@ Horizon 1 (Now — `docs/road-ahead.md` pre-bytecode block)
         |
         v
 Horizon 2 (Post-W9b — while waiting on Pliron bytecode for w5/w9c/w10)
-  1. pliron-build (ODS + proc-macro elimination) ~6k–11k lines, ~690–780 proc macros
+  1. Interface and effects macros (landed)        ~0.2k lines, 234 proc macros
   2. Rust integration tests -> .mojo/.mlir       ~35k–50k lines saved
   3. Consolidate mojito-checker (body/expr)      ~20k–35k lines saved
   4. Retire mojito gap dialect & Pliron shims     ~8k–15k lines saved
@@ -143,25 +143,28 @@ zero-throwaway shrinking**. Every item below is independent of Pliron bytecode,
 `waist-w9c`, and `waist-w10`, and avoids refactoring code that Horizon 3 will
 delete.
 
-### Priority 1: Build `pliron-build` — ODS Codegen & Proc-Macro Elimination (~6k–11k net lines, ~690–780 proc macros removed)
+### Priority 1: `pliron-build` — ODS Codegen & Proc-Macro Elimination (~3k net lines, ~5.5k once upstream; waits on bytecode)
 
-See [pliron-build-plan.md](../pliron-build-plan.md) for the full 7-slice
-implementation plan (`P0`–`P6`, track `ods`).
+**Landed (2027-01-01): what needs no generator.** Each interface's `impl` is
+registered, and each op's effects declared, by a `macro_rules!` table
+(`registration.rs`, `effects.rs`), which removes 234 proc-macro uses. It saves
+about 200 lines net, tests included. Expanding the crate's macros takes 0.68 s
+where it took 1.12 s.
 
-**Why do this first after `waist-w9b`:**
-- [pliron-future.md](pliron-future.md) (R3198, 2026-12-17) deferred a dialect
-  generator when Mojito had ~90 ops, setting break-even at **~150**.
-- As of 2026-12-30, `crates/mojito-dialect/src/` defines **246 hand-written
-  dialect entities** (110 col-0 ops, 32 types, 104 attrs) plus ~38 macro ops
-  across **51 entity-defining files (26,646 raw / 20,950 code lines)**, and
-  `waist-w7d` pushes that past **265+**.
-- While net LOC savings are **~6k–9.5k lines** in-workspace (**~7.5k–11k** once
-  upstreamed to Pliron — smaller than the raw dialect crate size because ~109k
-  lines of `mojito-dialect` are transforms, shared lattices/rules, parameter
-  folding, and tests), `pliron-build` also **eliminates ~690–780 Pliron
-  proc-macro invocations** (`pliron_op`, `pliron_attr`, `pliron_type`, `format_*`,
-  `*_interface_impl`, `Clone*IntoContext`, `StableHash`), cutting compile times
-  and `rust-analyzer` overhead with zero overlap with `w9c`/`w10`.
+**The generator waits for the Pliron release with bytecode** (R3291), which may
+change what the derives it replaces write. Its slices are `P1` to `P6` of
+[pliron-build-plan.md](pliron-build-plan.md).
+
+- It would write **258 dialect entities** (110 ops, 119 attributes, 29 types on
+  2027-01-01), plus 38 ops that macros define.
+- It saves **about 3,000 lines** while Mojito holds it, once its own code and its
+  definition files are counted, and about 5,500 once Pliron does. Most of
+  `mojito-dialect` is transforms, shared rules, parameter folding, and tests.
+- Fewer proc macros is its other use. All the Pliron derives cost at most 0.34 s
+  of a check before the macros above landed.
+
+What `mojito-dialect` held on the baseline's date, 2026-12-30, before W7d split
+the constants into attribute classes:
 
 | Subtree | Files | Lines | Ops | Types | Attrs |
 | --- | ---: | ---: | ---: | ---: | ---: |
@@ -178,9 +181,8 @@ implementation plan (`P0`–`P6`, track `ods`).
 - Unlike checker refactors, this has **zero overlap with W9c/W10** — and it
   actually makes W10 *smaller and faster* when W10 eventually adds declaration
   ops.
-- Proposing the schema + `build.rs` generator upstream to Pliron (as outlined in
-  [pliron-future.md](pliron-future.md) §Defining the dialects) also keeps your
-  working relationship with Pliron active while bytecode is being developed.
+- The generator belongs in Pliron if the maintainer takes it
+  ([pliron-future.md](pliron-future.md) §Defining the dialects).
 
 **Scope:** Generate only the mechanical surface repeated across all 250+ ops,
 types, and attributes (struct boilerplate, runtime registration, typed builders,
@@ -190,7 +192,7 @@ lifetime analysis handwritten.
 
 ### Priority 2: Migrate Rust Integration Tests to `.mojo` / `.mlir` Fixtures (~35k–50k lines saved)
 
-**Why do this right after (or alongside) `pliron-build`:**
+**Why do this next:**
 - **84,851 lines (19.5%)** of Mojito's Rust are tests (vs. 9,845 lines of C/C++
   tests in `modular/Mojo`).
 - Migrating inline-source integration tests to declarative `.mojo` / `.mlir`
@@ -293,8 +295,8 @@ two strategic options during Horizon 2:
    smaller than waiting indefinitely — and avoids inventing a throwaway
    Mojito-only package codec.
 2. **Keep Horizon 3 cleanly parked until bytecode lands.** Horizon 2 alone
-   already removes **~75k–120k lines** (plus ~690–780 Pliron proc macros) and
-   brings Mojito down to **~310k–355k total lines** (~265k–305k production
+   already removes **~70k–110k lines** and
+   brings Mojito down to **~318k–365k total lines** (~284k–316k production
    lines), nearly closing the code-size gap with `modular/Mojo` *without*
    touching `w9c` or `w10` at all.
 
@@ -335,7 +337,7 @@ a pure CTFE bytecode interpreter like Modular's 2.6k `lib/Interpreter`, another
 | --- | ---: | ---: | ---: | --- |
 | **Baseline (2026-12-30, mid-W8)** | **436k** | **351k** | **85k** | +46% total (+72% SLOC) |
 | **End of Horizon 1 (`w8`, `w7d`, `w9a`, `w9b`)** | ~428k–433k | ~344k–349k | ~84k | +44% total (structure ready; big deletions gated on bytecode) |
-| **Horizon 2.1: + `pliron-build` (ODS + proc-macro elimination)** | ~418k–426k | ~334k–342k | ~84k | +40–43% total (~690–780 proc macros gone) |
-| **Horizon 2.2: + Rust tests → `.mojo`/`.mlir` fixtures** | ~375k–390k | ~334k–342k | ~35k–45k | +26–31% total |
-| **Horizon 2.3–2.5: + checker, gap-dialect & transforms cleanup** | **~310k–355k** | **~265k–305k** | **~35k–45k** | **~Par on prod — before `w5`/`w9c`/`w10` even start** |
-| **End of Horizon 3 (`w5`, `w9c`, `w10a/b`, `W10.12`)** | **~250k–295k** | **~220k–255k** | **~25k–35k** | **~Par to ~16% smaller overall than `modular/Mojo`** |
+| **Horizon 2.1: + interface and effects macros (landed)** | ~428k–433k | ~344k–349k | ~84k | +44% total (234 proc macros gone) |
+| **Horizon 2.2: + Rust tests → `.mojo`/`.mlir` fixtures** | ~378k–398k | ~344k–349k | ~35k–45k | +27–34% total |
+| **Horizon 2.3–2.5: + checker, gap-dialect & transforms cleanup** | **~318k–365k** | **~284k–316k** | **~35k–45k** | **~Par on prod — before `w5`/`w9c`/`w10` even start** |
+| **End of Horizon 3 (`w5`, `w9c`, `w10a/b`, `W10.12`)** | **~258k–305k** | **~239k–266k** | **~25k–35k** | **~Par to ~13% smaller overall than `modular/Mojo`** |

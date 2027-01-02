@@ -58,6 +58,7 @@ use crate::mojito::call::{
 };
 use crate::mojito::lifecycle::{DropRegOp, ValueCopyOp, ValueMoveOp};
 use crate::mojito::variant::{clear_constructor, constructor, set_constructor};
+use crate::op_attributes::set_op_attr;
 use crate::rewriter::{PatternRewriter, nested_ops};
 use crate::transforms::callees::Callees;
 use crate::transforms::lifecycle_calls::{
@@ -173,10 +174,7 @@ pub(crate) fn name_constructors(
             .and_then(|value| types.struct_member(ctx, value.get_type(ctx), "__copyinit__"));
         gap.result_adapter =
             PayloadResultAdapter::CopyIteratorReference(optional_name(copied.as_deref()));
-        call.get_operation()
-            .deref_mut(ctx)
-            .attributes
-            .set(ATTR_KEY_MOJITO_METHOD_CALL.clone(), gap);
+        set_op_attr(ctx, call.get_operation(), &ATTR_KEY_MOJITO_METHOD_CALL, gap);
     }
     Ok(())
 }

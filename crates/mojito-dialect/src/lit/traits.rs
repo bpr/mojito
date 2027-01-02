@@ -39,7 +39,7 @@ use pliron::builtin::type_interfaces::FunctionTypeInterface;
 use pliron::builtin::types::FunctionType;
 use pliron::common_traits::Verify;
 use pliron::context::{Context, Ptr};
-use pliron::derive::{op_interface_impl, pliron_op};
+use pliron::derive::pliron_op;
 use pliron::identifier::{Identifier, Legaliser};
 use pliron::linked_list::ContainsLinkedList;
 use pliron::op::Op;
@@ -52,6 +52,8 @@ use crate::declaration::{
     DeclaredCollector, DeclaredFunction, DeclaredTrait, FunctionDeclaration, FunctionProvenance,
     FunctionTypes, InlineLevel, ResultConvention, TraitDeclaration, TraitRequirement,
 };
+use crate::op_attributes::op_attr;
+use crate::registration::register_op_interfaces;
 
 use crate::hlcf::ops::{UnreachableOp, new_op};
 use crate::kgen::conformance::{TraitSymbolsAttr, parent_is, string};
@@ -273,15 +275,10 @@ impl FnOp {
 
     /// The `mojito.trait_fn` the requirement carries.
     pub fn extra(&self, ctx: &Context) -> Option<TraitFnAttr> {
-        self.get_operation()
-            .deref(ctx)
-            .attributes
-            .get::<TraitFnAttr>(&ATTR_KEY_MOJITO_TRAIT_FN)
-            .cloned()
+        op_attr::<TraitFnAttr>(ctx, self.get_operation(), &ATTR_KEY_MOJITO_TRAIT_FN)
     }
 }
 
-#[op_interface_impl]
 impl FunctionLikeInterface for FnOp {
     fn result_types(&self, ctx: &Context) -> Vec<TypeHandle> {
         function_type(ctx, self.get_operation())
@@ -542,6 +539,10 @@ fn signs_requirement(ctx: &Context, signature: &Signature) -> Result<bool> {
 /// The inputs of the `builtin.function` `ty`.
 fn function_inputs(ctx: &Context, ty: TypeHandle) -> Vec<TypeHandle> {
     dyn_cast::<FunctionType>(ctx, ty).map_or_else(Vec::new, |ty| ty.arg_types())
+}
+
+register_op_interfaces! {
+    FunctionLikeInterface => [FnOp],
 }
 
 #[cfg(test)]

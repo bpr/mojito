@@ -1169,17 +1169,17 @@ release carries it.
 - [ ] **R3291 The dialect ops are defined by hand, where upstream's are
   generated from ODS definitions**
 
-  R3198 counted 90 hand-written ops and decided against a generator for now.
-  It pays for itself at about 150
-  (`docs/notes/dialect-lowering.md` §Definition generator).
-  - Count the hand-written ops again with the command in that section.
-  - At 150 or more, plan the generator and file its slices. It belongs in
-    Pliron if the maintainer takes it
-    (`docs/pliron-future.md`, "Recommendation for dialect definitions").
-  - Below 150, record the count there, and move the question to
-    `docs/non-goals.md`, to reopen at 150. There were 115 on 2026-12-24.
-    Stages W6 to W10 add only ops of upstream's own (`lit.return`,
-    `lit.package`, and the like), about a dozen by estimate.
+  A generator would write 110 ops, 119 attributes, and 29 types (2027-01-01).
+  It would save about 3,000 lines while Mojito holds it, and about 5,500 once
+  Pliron does (`docs/notes/dialect-lowering.md` §Definition generator).
+  - The part that needs no generator landed on 2027-01-01: interfaces are
+    registered, and effects declared, by `macro_rules!` tables.
+  - Check first what the release changes in `pliron-derive`, then plan the
+    generator and file its slices. It belongs in Pliron if the maintainer takes
+    it (`docs/pliron-future.md`, "Recommendation for dialect definitions").
+  - The same plan weighs the generator against `macro_rules!` definitions,
+    which need no build step.
+  - Waits on a Pliron release with bytecode.
   - Depends on R3266 (the last of W3's new ops), R3287 (what is left above
     `lit` once W4 has landed).
   - Model: Opus, Not Planned.

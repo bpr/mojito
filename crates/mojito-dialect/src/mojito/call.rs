@@ -22,8 +22,7 @@ use pliron::builtin::op_interfaces::NRegionsInterface;
 use pliron::common_traits::Verify;
 use pliron::context::{Context, Ptr};
 use pliron::derive::{
-    CloneAttributeIntoContext, CloneIntoContext, StableHash, format, op_interface_impl,
-    pliron_attr, pliron_op,
+    CloneAttributeIntoContext, CloneIntoContext, StableHash, format, pliron_attr, pliron_op,
 };
 use pliron::op::Op;
 use pliron::operation::Operation;
@@ -45,6 +44,8 @@ use crate::kgen::pog::{OptionalNumber, OptionalType};
 use crate::kgen::types::GeneratorType;
 use crate::lit::origin::PayloadSeg;
 use crate::lit::types::RefType;
+use crate::op_attributes::{op_attr, set_op_attr};
+use crate::registration::register_op_interfaces;
 use crate::types::{PayloadTyArg, isa};
 use crate::value::{CheckedResultAdapter, RefinedBound, ResultAdapter};
 
@@ -102,18 +103,13 @@ pub struct PayloadCaptureAccess {
 
 /// The captured-owner accesses the call `op` records, if any.
 pub fn captures(ctx: &Context, op: Ptr<Operation>) -> Option<CapturesAttr> {
-    op.deref(ctx)
-        .attributes
-        .get::<CapturesAttr>(&ATTR_KEY_MOJITO_CAPTURES)
-        .cloned()
+    op_attr::<CapturesAttr>(ctx, op, &ATTR_KEY_MOJITO_CAPTURES)
 }
 
 /// Record `captures` on the call `op`, whose trailing operands are their
 /// root slots.
 pub fn set_captures(ctx: &Context, op: Ptr<Operation>, captures: CapturesAttr) {
-    op.deref_mut(ctx)
-        .attributes
-        .set(ATTR_KEY_MOJITO_CAPTURES.clone(), captures);
+    set_op_attr(ctx, op, &ATTR_KEY_MOJITO_CAPTURES, captures);
 }
 
 /// `mojito.call<receiver, spread, [param_args]>`: what a `kgen.call`
@@ -363,24 +359,16 @@ impl CallMethodOp {
         results: Vec<TypeHandle>,
     ) -> Self {
         let op: Self = new_op(ctx, results, operands, 0);
-        op.get_operation()
-            .deref_mut(ctx)
-            .attributes
-            .set(ATTR_KEY_MOJITO_METHOD_CALL.clone(), gap);
+        set_op_attr(ctx, op.get_operation(), &ATTR_KEY_MOJITO_METHOD_CALL, gap);
         op
     }
 
     /// Every field of the call but its registers.
     pub fn gap(&self, ctx: &Context) -> Option<MethodCallAttr> {
-        self.get_operation()
-            .deref(ctx)
-            .attributes
-            .get::<MethodCallAttr>(&ATTR_KEY_MOJITO_METHOD_CALL)
-            .cloned()
+        op_attr::<MethodCallAttr>(ctx, self.get_operation(), &ATTR_KEY_MOJITO_METHOD_CALL)
     }
 }
 
-#[op_interface_impl]
 impl RaiseEdgeInterface for CallMethodOp {
     fn leading_operands(&self, _ctx: &Context) -> usize {
         1
@@ -482,6 +470,10 @@ pub fn name_of(name: &OptionalName) -> Option<String> {
         OptionalName::Absent => None,
         OptionalName::Some(name) => Some(name.clone()),
     }
+}
+
+register_op_interfaces! {
+    RaiseEdgeInterface => [CallMethodOp],
 }
 
 #[cfg(test)]

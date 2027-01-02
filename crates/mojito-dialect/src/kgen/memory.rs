@@ -12,10 +12,9 @@ use pliron::builtin::op_interfaces::{
 };
 use pliron::common_traits::Verify;
 use pliron::context::{Context, Ptr};
-use pliron::derive::{op_interface_impl, pliron_op};
+use pliron::derive::pliron_op;
 use pliron::op::Op;
 use pliron::operation::Operation;
-use pliron::opts::dce::SideEffects;
 use pliron::printable::Printable;
 use pliron::result::Result;
 use pliron::r#type::{TypeHandle, Typed};
@@ -25,10 +24,11 @@ use pliron::verify_err;
 use super::param::ParamKey;
 use super::types::{ParamType, PointerType, StructType};
 use crate::bytecode::bytecode;
-use crate::effects::{Effects, MemoryEffectsInterface, side_effects};
+use crate::effects::{Effects, declare_effects};
 use crate::hlcf::ops::new_op;
 use crate::kgen::utils::is_parametric;
 use crate::lit::types::StructType as NominalStructType;
+use crate::op_attributes::set_op_attr;
 use crate::pop::memory::index_attr;
 use crate::type_facts::accessible_as;
 use crate::types::{dyn_cast, isa};
@@ -87,9 +87,7 @@ pub fn set_gep_index(ctx: &mut Context, op: Ptr<Operation>, index: GepIndex) {
     match index {
         GepIndex::Known(index) => {
             let attr = index_attr(ctx, index);
-            op.deref_mut(ctx)
-                .attributes
-                .set(ATTR_KEY_INDEX.clone(), attr);
+            set_op_attr(ctx, op, &ATTR_KEY_INDEX, attr);
         }
         GepIndex::Expr(expr) => {
             expr.hold(ctx, &mut op.deref_mut(ctx).attributes, &ATTR_KEY_INDEX);
@@ -133,20 +131,6 @@ impl StructGepOp {
     /// The field index.
     pub fn index(&self, ctx: &Context) -> Option<GepIndex> {
         gep_index(ctx, self.get_operation())
-    }
-}
-
-#[op_interface_impl]
-impl MemoryEffectsInterface for StructGepOp {
-    fn effects(&self, _ctx: &Context) -> Effects {
-        Effects::PURE
-    }
-}
-
-#[op_interface_impl]
-impl SideEffects for StructGepOp {
-    fn has_side_effects(&self, ctx: &Context) -> bool {
-        side_effects(self.effects(ctx))
     }
 }
 
@@ -214,4 +198,8 @@ impl Verify for StructGepOp {
         }
         Ok(())
     }
+}
+
+declare_effects! {
+    StructGepOp => Effects::PURE,
 }

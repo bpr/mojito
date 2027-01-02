@@ -11,9 +11,7 @@ use std::fmt;
 use pliron::builtin::attr_interfaces::TypedAttrInterface;
 use pliron::common_traits::Verify;
 use pliron::context::Context;
-use pliron::derive::{
-    CloneAttributeIntoContext, CloneIntoContext, StableHash, attr_interface_impl, pliron_attr,
-};
+use pliron::derive::{CloneAttributeIntoContext, CloneIntoContext, StableHash, pliron_attr};
 use pliron::input_err_noloc;
 use pliron::result::Result;
 use pliron::r#type::TypeHandle;
@@ -43,14 +41,12 @@ macro_rules! origin_attribute {
         origin_attribute!($class, |_| Vec::new());
     };
     ($class:ident, $operands:expr) => {
-        #[attr_interface_impl]
         impl TypedAttrInterface for $class {
             fn get_type(&self, _: &Context) -> TypeHandle {
                 self.ty
             }
         }
 
-        #[attr_interface_impl]
         impl ParameterAttr for $class {
             fn key(&self, ctx: &Context) -> ParamKey {
                 ParamKey::new(ctx, self.clone())
@@ -99,6 +95,11 @@ macro_rules! origin_attribute {
             ) -> fmt::Result {
                 print_origin(f, printer, key)
             }
+        }
+
+        $crate::registration::register_attr_interfaces! {
+            ::pliron::builtin::attr_interfaces::TypedAttrInterface => [$class],
+            $crate::kgen::attr_interfaces::ParameterAttr => [$class],
         }
     };
 }

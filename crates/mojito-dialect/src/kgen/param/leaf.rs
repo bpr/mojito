@@ -39,11 +39,10 @@ pub trait LeafConstant: Clone {
 /// Give each class of [`LeafConstant`] listed the interfaces of a parameter
 /// expression.
 macro_rules! leaf_constants {
-    ($($class:ident),* $(,)?) => { $(
+    ($($class:ident),+ $(,)?) => { $(
         const _: () = {
             use pliron::builtin::attr_interfaces::TypedAttrInterface;
             use pliron::context::Context;
-            use pliron::derive::attr_interface_impl;
             use pliron::r#type::TypeHandle;
             use $crate::display::PrinterContext;
             use $crate::kgen::attr_interfaces::{ParameterAttr, SubElementReplacer};
@@ -52,14 +51,12 @@ macro_rules! leaf_constants {
             use $crate::kgen::param::leaf::LeafConstant;
             use $crate::kgen::param::order::Term;
 
-            #[attr_interface_impl]
             impl TypedAttrInterface for $class {
                 fn get_type(&self, ctx: &Context) -> TypeHandle {
                     self.constant_type(ctx)
                 }
             }
 
-            #[attr_interface_impl]
             impl ParameterAttr for $class {
                 fn key(&self, ctx: &Context) -> ParamKey {
                     ParamKey::new(ctx, self.clone())
@@ -105,6 +102,12 @@ macro_rules! leaf_constants {
                 }
             }
         };
-    )* };
+    )*
+
+        $crate::registration::register_attr_interfaces! {
+            ::pliron::builtin::attr_interfaces::TypedAttrInterface => [$($class),+],
+            $crate::kgen::attr_interfaces::ParameterAttr => [$($class),+],
+        }
+    };
 }
 pub(crate) use leaf_constants;

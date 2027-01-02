@@ -99,6 +99,7 @@ use pliron::utils::table::HSet;
 use pliron::value::Value;
 
 use crate::declaration::InlineLevel;
+use crate::op_attributes::{op_attr, set_op_attr};
 use std::collections::{HashMap, HashSet};
 
 use super::callees::Callees;
@@ -324,11 +325,7 @@ impl<'a> Splice<'a> {
         let Some(operands) = call.call_operands(ctx) else {
             return Ok(None);
         };
-        let body = callee
-            .deref(ctx)
-            .attributes
-            .get::<BodyAttr>(&ATTR_KEY_MOJITO_BODY)
-            .cloned();
+        let body = op_attr::<BodyAttr>(ctx, callee, &ATTR_KEY_MOJITO_BODY);
         let error_slot = body.as_ref().and_then(|body| body.error_slot.register());
         let elaborated = matches!(splicing, Splicing::Elaborated);
         if elaborated && (declared.declares_parameters(ctx) || !operands.registers.is_empty())
@@ -778,10 +775,7 @@ impl<'a> Splice<'a> {
         let relocated = at.relocate(ctx, &location, (&self.symbol, self.inline), pairs.len());
         clone.deref_mut(ctx).set_loc(relocated);
         if Operation::is_op::<ParamAssertOp>(clone, ctx) {
-            clone
-                .deref_mut(ctx)
-                .attributes
-                .set(ATTR_KEY_MOJITO_SPLICED.clone(), UnitAttr::new());
+            set_op_attr(ctx, clone, &ATTR_KEY_MOJITO_SPLICED, UnitAttr::new());
         }
         if let Some(source) = Operation::get_op::<SourceLocOp>(clone, ctx)
             && let (Some(mut sites), Some(site)) = (source.sites(ctx), at.site.clone())
@@ -792,8 +786,10 @@ impl<'a> Splice<'a> {
                     sites.0.push(site);
                 }
             }
-            clone.deref_mut(ctx).attributes.set(
-                crate::mojito::constant::ATTR_KEY_MOJITO_SOURCE_SITES.clone(),
+            set_op_attr(
+                ctx,
+                clone,
+                &crate::mojito::constant::ATTR_KEY_MOJITO_SOURCE_SITES,
                 sites,
             );
             // Upstream's inliner counts the op's `inlineCount` down by the
@@ -815,10 +811,7 @@ impl<'a> Splice<'a> {
                     })
                     .collect(),
             );
-            clone
-                .deref_mut(ctx)
-                .attributes
-                .set(ATTR_KEY_MOJITO_TRY_ERROR_SLOTS.clone(), renamed);
+            set_op_attr(ctx, clone, &ATTR_KEY_MOJITO_TRY_ERROR_SLOTS, renamed);
         }
     }
 

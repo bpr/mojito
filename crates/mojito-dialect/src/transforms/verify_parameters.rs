@@ -103,6 +103,7 @@ use crate::mojito::{
     PayloadAssociatedParameter,
 };
 use crate::named_types;
+use crate::op_attributes::{has_op_attr, op_attr};
 use crate::parameter_rules::method_struct;
 use crate::pop::memory::{StackAllocationOp, pointer_struct};
 use crate::pop::types::{ArraySizeSlot, ArrayType};
@@ -510,11 +511,7 @@ impl GeneratorVerifier<'_> {
     fn generator(&self, op: Ptr<Operation>) -> Result<()> {
         let ctx = self.ctx;
         let scope = function_scope(ctx, &self.signature.symbol, self.types)?;
-        let declared = op
-            .deref(ctx)
-            .attributes
-            .get::<FnDeclAttr>(&ATTR_KEY_MOJITO_FN_DECL)
-            .is_some();
+        let declared = has_op_attr::<FnDeclAttr>(ctx, op, &ATTR_KEY_MOJITO_FN_DECL);
         if declared {
             let generator = self.signature.func_type_generator;
             self.held(op, self.uses(&scope).function_signature(generator))?;
@@ -652,11 +649,7 @@ impl GeneratorVerifier<'_> {
         if removed_args.is_empty() && removed_params.is_empty() {
             return Ok(());
         }
-        let recorded = op
-            .deref(ctx)
-            .attributes
-            .get::<BodyAttr>(&ATTR_KEY_MOJITO_BODY)
-            .cloned();
+        let recorded = op_attr::<BodyAttr>(ctx, op, &ATTR_KEY_MOJITO_BODY);
         let Some((recorded, entry)) = recorded.zip(region_blocks(ctx, op).first().copied()) else {
             return Ok(());
         };

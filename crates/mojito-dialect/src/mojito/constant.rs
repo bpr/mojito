@@ -26,12 +26,10 @@ use pliron::builtin::op_interfaces::{
 use pliron::common_traits::Verify;
 use pliron::context::{Context, Ptr};
 use pliron::derive::{
-    CloneAttributeIntoContext, CloneIntoContext, StableHash, format, op_interface_impl,
-    pliron_attr, pliron_op,
+    CloneAttributeIntoContext, CloneIntoContext, StableHash, format, pliron_attr, pliron_op,
 };
 use pliron::op::Op;
 use pliron::operation::Operation;
-use pliron::opts::dce::SideEffects;
 use pliron::printable::Printable;
 use pliron::result::Result;
 use pliron::r#type::{TypeHandle, Typed};
@@ -43,7 +41,7 @@ use mojito_ast::lang_items::LangItem;
 use mojito_common::token::SourceSpan;
 
 use super::OptionalName;
-use crate::effects::{Effects, MemoryEffectsInterface, side_effects};
+use crate::effects::{Effects, declare_effects};
 use crate::fold::{FoldAdaptor, FoldInterface, FoldResult, rules};
 use crate::hlcf::ops::new_op;
 use crate::kgen::param::domain::{LiteralKind, known_dtype, literal_slot};
@@ -51,7 +49,9 @@ use crate::kgen::pog::OptionalType;
 use crate::kgen::types::{SimdDtypeSlot, SimdType};
 use crate::lit::types::{RefType, StructType};
 use crate::location::{Locate, SourcePoint};
+use crate::op_attributes::{op_attr, set_op_attr};
 use crate::pop::types::{FloatLiteralType, IntLiteralType};
+use crate::registration::register_op_interfaces;
 use crate::types::{dyn_cast, isa};
 
 pliron::dict_key!(
@@ -152,15 +152,9 @@ impl SourceSitesAttr {
     /// `op` keeps as its own (`mojito_call_site`), if any, as an op made at
     /// another takes its location.
     pub fn pass_call_site(ctx: &Context, op: Ptr<Operation>, made: Ptr<Operation>) {
-        let site = op
-            .deref(ctx)
-            .attributes
-            .get::<Self>(&ATTR_KEY_MOJITO_CALL_SITE)
-            .cloned();
+        let site = op_attr::<Self>(ctx, op, &ATTR_KEY_MOJITO_CALL_SITE);
         if let Some(site) = site {
-            made.deref_mut(ctx)
-                .attributes
-                .set(ATTR_KEY_MOJITO_CALL_SITE.clone(), site);
+            set_op_attr(ctx, made, &ATTR_KEY_MOJITO_CALL_SITE, site);
         }
     }
 
@@ -255,22 +249,6 @@ impl StoreToMemOp {
     }
 }
 
-#[op_interface_impl]
-impl MemoryEffectsInterface for StoreToMemOp {
-    fn effects(&self, _ctx: &Context) -> Effects {
-        Effects::WRITES
-    }
-}
-
-/// Compile-time memory is written, so the op is not dead when its result
-/// is.
-#[op_interface_impl]
-impl SideEffects for StoreToMemOp {
-    fn has_side_effects(&self, _ctx: &Context) -> bool {
-        true
-    }
-}
-
 impl Verify for StoreToMemOp {
     fn verify(&self, ctx: &Context) -> Result<()> {
         let stored = self.get_operand(ctx).get_type(ctx);
@@ -314,23 +292,8 @@ impl LiteralMaterializeOp {
     }
 }
 
-#[op_interface_impl]
-impl MemoryEffectsInterface for LiteralMaterializeOp {
-    fn effects(&self, _ctx: &Context) -> Effects {
-        Effects::PURE
-    }
-}
-
-#[op_interface_impl]
-impl SideEffects for LiteralMaterializeOp {
-    fn has_side_effects(&self, ctx: &Context) -> bool {
-        side_effects(self.effects(ctx))
-    }
-}
-
 /// `#pop.int_literal_convert` or `float_literal_convert` of a constant
 /// literal.
-#[op_interface_impl]
 impl FoldInterface for LiteralMaterializeOp {
     fn fold(&self, ctx: &Context, adaptor: &FoldAdaptor<'_>) -> Option<FoldResult> {
         let literal = adaptor.operand(ctx, self.get_operand(ctx));
@@ -388,4 +351,15 @@ fn is_numeric_literal(ctx: &Context, ty: TypeHandle) -> bool {
             .any(|item| literal.symbol == item.linked())
     }) || isa::<IntLiteralType>(ctx, ty)
         || isa::<FloatLiteralType>(ctx, ty)
+}
+
+declare_effects! {
+    // Compile-time memory is written, so the op is not dead when its result
+    // is.
+    StoreToMemOp => Effects::WRITES,
+    LiteralMaterializeOp => Effects::PURE,
+}
+
+register_op_interfaces! {
+    FoldInterface => [LiteralMaterializeOp],
 }

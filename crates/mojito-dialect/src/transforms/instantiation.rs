@@ -79,6 +79,7 @@ use crate::kgen::memory::ATTR_KEY_INDEX;
 use crate::kgen::module::Callee;
 use crate::kgen::utils::is_parametric;
 use crate::mojito::memory::PointerConvertOp;
+use crate::op_attributes::set_op_attr;
 use crate::rewriter::{PatternRewriter, nested_ops, region_blocks};
 use crate::transforms::callees::Callees;
 use crate::transforms::initializers::construct_initializers;
@@ -240,9 +241,7 @@ fn purge_closed_arm(ctx: &mut Context, comptime_if: ComptimeIfOp) {
     };
     let op = comptime_if.get_operation();
     let conds = vec![bool_condition(ctx, closed).attribute(ctx)];
-    op.deref_mut(ctx)
-        .attributes
-        .set(ATTR_KEY_CONDS.clone(), VecAttr::new(conds));
+    set_op_attr(ctx, op, &ATTR_KEY_CONDS, VecAttr::new(conds));
     let dead = usize::from(closed);
     let region = op.deref(ctx).get_region(dead);
     let blocks: Vec<Ptr<BasicBlock>> = region.deref(ctx).iter(ctx).collect();

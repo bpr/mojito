@@ -78,6 +78,9 @@
 //! inline a call ([`instantiation`], [`splice`], [`inline_cost`],
 //! [`symbol_table`]), or say which parameters a callee reads
 //! ([`parameter_rules`], [`parameter_reads`]) are asked of a type handle.
+//! The private `registration` holds the tables that register what implements an
+//! interface, and `op_attributes` the reading and writing of one attribute of
+//! an op.
 //!
 //! The crate never depends on LLVM, so the default build holds it: the VM
 //! runs the elaborator's `kgen.func` ops.
@@ -162,6 +165,8 @@ pub use rewriter::{
 pub mod attr_type_replacer;
 mod attr_type_walker;
 pub mod mangling;
+mod op_attributes;
+mod registration;
 mod rewriter;
 #[cfg(test)]
 mod samples;

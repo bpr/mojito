@@ -20,8 +20,7 @@ use pliron::builtin::attr_interfaces::TypedAttrInterface;
 use pliron::common_traits::Verify;
 use pliron::context::Context;
 use pliron::derive::{
-    CloneAttributeIntoContext, CloneIntoContext, StableHash, attr_interface_impl, format,
-    pliron_attr,
+    CloneAttributeIntoContext, CloneIntoContext, StableHash, format, pliron_attr,
 };
 use pliron::input_err_noloc;
 use pliron::r#type::TypeHandle;
@@ -40,6 +39,7 @@ use crate::kgen::param::type_value::{ReflectionQuery, TypeNameForm};
 use crate::kgen::param::{ParamKey, PayloadPackPredicate, generator, proposition};
 use crate::kgen::types::StringType;
 use crate::named_types;
+use crate::registration::register_attr_interfaces;
 
 /// `mojito.hole<kind, token>`: a value nothing is known of, equal to no other.
 ///
@@ -67,14 +67,12 @@ impl HoleAttr {
     }
 }
 
-#[attr_interface_impl]
 impl TypedAttrInterface for HoleAttr {
     fn get_type(&self, _: &Context) -> TypeHandle {
         self.ty
     }
 }
 
-#[attr_interface_impl]
 impl ParameterAttr for HoleAttr {
     fn key(&self, ctx: &Context) -> ParamKey {
         ParamKey::new(ctx, self.clone())
@@ -160,14 +158,12 @@ impl Verify for ParamListSatisfiesAttr {
     }
 }
 
-#[attr_interface_impl]
 impl TypedAttrInterface for ParamListSatisfiesAttr {
     fn get_type(&self, ctx: &Context) -> TypeHandle {
         named_types::bool(ctx)
     }
 }
 
-#[attr_interface_impl]
 impl ParameterAttr for ParamListSatisfiesAttr {
     fn key(&self, ctx: &Context) -> ParamKey {
         ParamKey::new(ctx, self.clone())
@@ -261,14 +257,12 @@ impl Verify for ParamListContainsAttr {
     }
 }
 
-#[attr_interface_impl]
 impl TypedAttrInterface for ParamListContainsAttr {
     fn get_type(&self, ctx: &Context) -> TypeHandle {
         named_types::bool(ctx)
     }
 }
 
-#[attr_interface_impl]
 impl ParameterAttr for ParamListContainsAttr {
     fn key(&self, ctx: &Context) -> ParamKey {
         ParamKey::new(ctx, self.clone())
@@ -363,14 +357,12 @@ impl Verify for ParamListIndexOfAttr {
     }
 }
 
-#[attr_interface_impl]
 impl TypedAttrInterface for ParamListIndexOfAttr {
     fn get_type(&self, ctx: &Context) -> TypeHandle {
         named_types::int(ctx)
     }
 }
 
-#[attr_interface_impl]
 impl ParameterAttr for ParamListIndexOfAttr {
     fn key(&self, ctx: &Context) -> ParamKey {
         ParamKey::new(ctx, self.clone())
@@ -544,4 +536,19 @@ fn verify_lists_types(ctx: &Context, list: ParamKey) -> pliron::result::Result<(
         "a query of a list of types is asked of type `{}`",
         spelled(ctx, ty)
     )
+}
+
+register_attr_interfaces! {
+    TypedAttrInterface => [
+        HoleAttr,
+        ParamListSatisfiesAttr,
+        ParamListContainsAttr,
+        ParamListIndexOfAttr,
+    ],
+    ParameterAttr => [
+        HoleAttr,
+        ParamListSatisfiesAttr,
+        ParamListContainsAttr,
+        ParamListIndexOfAttr,
+    ],
 }

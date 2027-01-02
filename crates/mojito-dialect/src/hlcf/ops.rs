@@ -17,7 +17,7 @@ use pliron::builtin::op_interfaces::{
 };
 use pliron::common_traits::Verify;
 use pliron::context::{Context, Ptr};
-use pliron::derive::{op_interface_impl, pliron_op};
+use pliron::derive::pliron_op;
 use pliron::input_err_noloc;
 use pliron::linked_list::ContainsLinkedList;
 use pliron::op::{Op, op_cast, op_impls};
@@ -42,7 +42,9 @@ use crate::kgen::param::domain::{is_bool_or_i1, spelled_type};
 use crate::kgen::param::{ParamDeclAttr, ParamKey};
 use crate::kgen::types::{NoneType, SimdDtypeSlot, SimdType, SimdWidthSlot};
 use crate::mojito::slot::referent;
+use crate::op_attributes::set_op_attr;
 use crate::place::LoopLabel;
+use crate::registration::register_op_interfaces;
 use crate::type_facts::types_compatible;
 use crate::types::{PayloadDtype, dyn_cast, isa};
 
@@ -126,9 +128,7 @@ pub fn label(ctx: &Context, op: Ptr<Operation>) -> Option<String> {
 /// Give `op` the label `label`, or none.
 pub fn set_label(ctx: &Context, op: Ptr<Operation>, label: Option<String>) {
     if let Some(label) = label {
-        op.deref_mut(ctx)
-            .attributes
-            .set(ATTR_KEY_LABEL.clone(), StringAttr::new(label));
+        set_op_attr(ctx, op, &ATTR_KEY_LABEL, StringAttr::new(label));
     }
 }
 
@@ -189,7 +189,6 @@ impl IfOp {
     }
 }
 
-#[op_interface_impl]
 impl ControlFlowNode for IfOp {
     fn entry_targets(
         &self,
@@ -253,7 +252,6 @@ impl LoopOp {
     }
 }
 
-#[op_interface_impl]
 impl ControlFlowNode for LoopOp {
     fn entry_targets(
         &self,
@@ -287,7 +285,6 @@ impl MatchOp {
     }
 }
 
-#[op_interface_impl]
 impl ControlFlowNode for MatchOp {
     fn entry_targets(
         &self,
@@ -323,10 +320,12 @@ impl ComptimeIfOp {
         let count = conds.len();
         let op: Self = new_op(ctx, results, Vec::new(), count + 1);
         let conds: Vec<AttrObj> = conds.iter().map(|cond| cond.attribute(ctx)).collect();
-        op.get_operation()
-            .deref_mut(ctx)
-            .attributes
-            .set(ATTR_KEY_CONDS.clone(), VecAttr::new(conds));
+        set_op_attr(
+            ctx,
+            op.get_operation(),
+            &ATTR_KEY_CONDS,
+            VecAttr::new(conds),
+        );
         op
     }
 
@@ -342,7 +341,6 @@ impl ComptimeIfOp {
     }
 }
 
-#[op_interface_impl]
 impl ControlFlowNode for ComptimeIfOp {
     /// The first arm whose condition is a constant `true`; every arm from
     /// the first symbolic condition on; or the else region when every
@@ -487,8 +485,10 @@ impl ComptimeForOp {
         } = self.sequence(ctx)?;
         let ty = initial.ty(ctx);
         if param_decl.ty != ty {
-            self.get_operation().deref_mut(ctx).attributes.set(
-                ATTR_KEY_PARAM_DECL.clone(),
+            set_op_attr(
+                ctx,
+                self.get_operation(),
+                &ATTR_KEY_PARAM_DECL,
                 ParamDeclAttr { ty, ..param_decl },
             );
         }
@@ -496,7 +496,6 @@ impl ComptimeForOp {
     }
 }
 
-#[op_interface_impl]
 impl ControlFlowNode for ComptimeForOp {
     fn entry_targets(
         &self,
@@ -580,7 +579,6 @@ impl Verify for ComptimeForOp {
 )]
 pub struct YieldOp;
 
-#[op_interface_impl]
 impl ControlFlowTerminator for YieldOp {
     /// An `hlcf.if`, or an `hlcf.match` whose case regions do not hold the
     /// yield: a case ends in `match_next` or `match_complete`.
@@ -626,7 +624,6 @@ impl IfElifCondYieldOp {
     }
 }
 
-#[op_interface_impl]
 impl ControlFlowTerminator for IfElifCondYieldOp {
     fn is_parent_node(&self, ctx: &Context, node: Ptr<Operation>) -> bool {
         Operation::is_op::<IfOp>(node, ctx)
@@ -686,7 +683,6 @@ impl Verify for IfElifCondYieldOp {
 )]
 pub struct BreakOp;
 
-#[op_interface_impl]
 impl ControlFlowTerminator for BreakOp {
     fn is_parent_node(&self, ctx: &Context, node: Ptr<Operation>) -> bool {
         is_matching_loop(ctx, node, label(ctx, self.get_operation()).as_deref())
@@ -714,7 +710,6 @@ impl ControlFlowTerminator for BreakOp {
 )]
 pub struct ContinueOp;
 
-#[op_interface_impl]
 impl ControlFlowTerminator for ContinueOp {
     fn is_parent_node(&self, ctx: &Context, node: Ptr<Operation>) -> bool {
         is_matching_loop(ctx, node, label(ctx, self.get_operation()).as_deref())
@@ -742,7 +737,6 @@ impl ControlFlowTerminator for ContinueOp {
 )]
 pub struct MatchNextOp;
 
-#[op_interface_impl]
 impl ControlFlowTerminator for MatchNextOp {
     fn is_parent_node(&self, ctx: &Context, node: Ptr<Operation>) -> bool {
         is_case_of(ctx, self.get_operation(), node)
@@ -776,7 +770,6 @@ impl ControlFlowTerminator for MatchNextOp {
 )]
 pub struct MatchCompleteOp;
 
-#[op_interface_impl]
 impl ControlFlowTerminator for MatchCompleteOp {
     fn is_parent_node(&self, ctx: &Context, node: Ptr<Operation>) -> bool {
         is_case_of(ctx, self.get_operation(), node)
@@ -804,7 +797,6 @@ impl ControlFlowTerminator for MatchCompleteOp {
 )]
 pub struct ComptimeYieldOp;
 
-#[op_interface_impl]
 impl ControlFlowTerminator for ComptimeYieldOp {
     fn is_parent_node(&self, ctx: &Context, node: Ptr<Operation>) -> bool {
         Operation::is_op::<ComptimeIfOp>(node, ctx) || Operation::is_op::<ComptimeForOp>(node, ctx)
@@ -832,7 +824,6 @@ impl ControlFlowTerminator for ComptimeYieldOp {
 )]
 pub struct ComptimeForBreakOp;
 
-#[op_interface_impl]
 impl ControlFlowTerminator for ComptimeForBreakOp {
     fn is_parent_node(&self, ctx: &Context, node: Ptr<Operation>) -> bool {
         Operation::is_op::<ComptimeForOp>(node, ctx)
@@ -861,7 +852,6 @@ impl ControlFlowTerminator for ComptimeForBreakOp {
 )]
 pub struct ComptimeForContinueOp;
 
-#[op_interface_impl]
 impl ControlFlowTerminator for ComptimeForContinueOp {
     fn is_parent_node(&self, ctx: &Context, node: Ptr<Operation>) -> bool {
         Operation::is_op::<ComptimeForOp>(node, ctx)
@@ -906,7 +896,6 @@ impl ReturnOp {
     }
 }
 
-#[op_interface_impl]
 impl ControlFlowTerminator for ReturnOp {
     fn is_parent_node(&self, ctx: &Context, node: Ptr<Operation>) -> bool {
         op_impls::<dyn FunctionLikeInterface>(Operation::get_op_dyn(node, ctx).as_ref())
@@ -998,7 +987,6 @@ impl Verify for ReturnOp {
 )]
 pub struct UnreachableOp;
 
-#[op_interface_impl]
 impl ControlFlowTerminator for UnreachableOp {
     fn is_parent_node(&self, _ctx: &Context, _node: Ptr<Operation>) -> bool {
         true
@@ -1088,4 +1076,21 @@ fn verify_condition(ctx: &Context, op: Ptr<Operation>, cond: Value) -> Result<()
         op_name(ctx, op),
         ty.disp(ctx)
     )
+}
+
+register_op_interfaces! {
+    ControlFlowNode => [IfOp, LoopOp, MatchOp, ComptimeIfOp, ComptimeForOp],
+    ControlFlowTerminator => [
+        YieldOp,
+        IfElifCondYieldOp,
+        BreakOp,
+        ContinueOp,
+        MatchNextOp,
+        MatchCompleteOp,
+        ComptimeYieldOp,
+        ComptimeForBreakOp,
+        ComptimeForContinueOp,
+        ReturnOp,
+        UnreachableOp,
+    ],
 }

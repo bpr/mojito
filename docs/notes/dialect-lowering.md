@@ -1664,8 +1664,14 @@ temporary probes, not the harness.
 
 ## Definition generator
 
-**Not yet** (R3198, 2026-12-17). Count again at 150 hand-written ops; there
-are 90.
+**Not yet** (R3198, 2026-12-17). Decided again on 2027-01-01: the registration
+and effects macros landed in its place, and a generator waits for the Pliron
+release with bytecode (R3291), since that release may change what the derives
+write. The counts below are of 2026-12-17.
+
+On 2027-01-01 `crates/mojito-dialect` writes out 110 ops, 119 attributes, and
+29 types. The 150 ops below were the wrong thing to count: a generator would
+write attributes and types too.
 
 ### What was counted
 
@@ -1733,8 +1739,15 @@ leaves upstream in the same place: 75 of its 186 ops set `hasVerifier` or
   at twice that, 1,600 lines, it pays for itself at 150 hand-written ops.
   The factor of two is an estimate, the other numbers are counts.
 - The other uniform lines, 690 of accessors and effects, need no generator.
-  Pliron's fields and one shared macro in `effects.rs`, in place of
-  `simd_effects!` and `atomic_effects!`, would take them.
+  Since 2027-01-01 `declare_effects!` (`effects.rs`) declares what each op does
+  to memory, in place of `simd_effects!` and `atomic_effects!`, and
+  `op_attributes.rs` reads and writes an op's attribute.
+- An interface's `impl` is registered by a table of its file
+  (`registration.rs`), in place of 234 uses of Pliron's `#[op_interface_impl]`
+  and its two fellows. With the proc macros built optimized (`Cargo.toml`),
+  expanding the crate's macros takes 0.68 s where it took 1.12 s, and a clean
+  check 7.9 s of CPU time where it took 8.8 s.
+- The verifiers share no helper: their 349 refusals have 299 different texts.
 - The count can get there. Upstream has about 80 ops in these dialects that
   Mojito lacks, some 50 of them in `lit`, where stage W3 of
   `docs/pliron-backend-pivot-plan.md` adds its slots, references, and

@@ -23,23 +23,23 @@ use pliron::builtin::op_interfaces::{
 };
 use pliron::common_traits::Verify;
 use pliron::context::{Context, Ptr};
-use pliron::derive::{op_interface_impl, pliron_op};
+use pliron::derive::pliron_op;
 use pliron::op::Op;
 use pliron::operation::Operation;
-use pliron::opts::dce::SideEffects;
 use pliron::printable::Printable;
 use pliron::result::Result;
 use pliron::r#type::{TypeHandle, Typed};
 use pliron::value::Value;
 use pliron::verify_err;
 
-use crate::effects::{Effects, MemoryEffectsInterface, side_effects};
+use crate::effects::{Effects, MemoryEffectsInterface, declare_effects, derive_side_effects};
 use crate::hlcf::ops::new_op;
 use crate::kgen::memory::{GepIndex, gep_index, set_gep_index};
 use crate::kgen::param::callable::FuncSymbolAttr;
 use crate::kgen::types::VariantType;
 use crate::kgen::variant::{selected, verify_selected};
 use crate::named_types;
+use crate::op_attributes::{op_attr, set_op_attr};
 use crate::type_facts::accessible_as;
 use crate::types::isa;
 
@@ -53,9 +53,7 @@ pliron::dict_key!(
 /// Give `op` the `mojito_constructor` `member`, or none.
 pub fn set_constructor(ctx: &Context, op: Ptr<Operation>, member: Option<FuncSymbolAttr>) {
     if let Some(member) = member {
-        op.deref_mut(ctx)
-            .attributes
-            .set(ATTR_KEY_MOJITO_CONSTRUCTOR.clone(), member);
+        set_op_attr(ctx, op, &ATTR_KEY_MOJITO_CONSTRUCTOR, member);
     }
 }
 
@@ -69,10 +67,7 @@ pub fn clear_constructor(ctx: &Context, op: Ptr<Operation>) {
 
 /// `op`'s `mojito_constructor`; `None` without one.
 pub fn constructor(ctx: &Context, op: Ptr<Operation>) -> Option<FuncSymbolAttr> {
-    op.deref(ctx)
-        .attributes
-        .get::<FuncSymbolAttr>(&ATTR_KEY_MOJITO_CONSTRUCTOR)
-        .cloned()
+    op_attr::<FuncSymbolAttr>(ctx, op, &ATTR_KEY_MOJITO_CONSTRUCTOR)
 }
 
 /// What `op`, which may name a constructor, may do: `effects`, and a call
@@ -104,20 +99,6 @@ impl VariantTagOp {
     /// The index of the case `variant` holds, typed `result`.
     pub fn new(ctx: &mut Context, variant: Value, result: TypeHandle) -> Self {
         new_op(ctx, vec![result], vec![variant], 0)
-    }
-}
-
-#[op_interface_impl]
-impl MemoryEffectsInterface for VariantTagOp {
-    fn effects(&self, _ctx: &Context) -> Effects {
-        Effects::PURE
-    }
-}
-
-#[op_interface_impl]
-impl SideEffects for VariantTagOp {
-    fn has_side_effects(&self, ctx: &Context) -> bool {
-        side_effects(self.effects(ctx))
     }
 }
 
@@ -171,20 +152,6 @@ impl VariantTakeOp {
     /// The alternative's index.
     pub fn index(&self, ctx: &Context) -> Option<GepIndex> {
         gep_index(ctx, self.get_operation())
-    }
-}
-
-#[op_interface_impl]
-impl MemoryEffectsInterface for VariantTakeOp {
-    fn effects(&self, _ctx: &Context) -> Effects {
-        Effects::READS.with(Effects::WRITES)
-    }
-}
-
-#[op_interface_impl]
-impl SideEffects for VariantTakeOp {
-    fn has_side_effects(&self, ctx: &Context) -> bool {
-        side_effects(self.effects(ctx))
     }
 }
 
@@ -242,17 +209,9 @@ impl VariantCopyOp {
 }
 
 /// The copy reads, and calls the constructor it names.
-#[op_interface_impl]
 impl MemoryEffectsInterface for VariantCopyOp {
     fn effects(&self, ctx: &Context) -> Effects {
         constructor_effects(ctx, self.get_operation(), Effects::READS)
-    }
-}
-
-#[op_interface_impl]
-impl SideEffects for VariantCopyOp {
-    fn has_side_effects(&self, ctx: &Context) -> bool {
-        side_effects(self.effects(ctx))
     }
 }
 
@@ -274,3 +233,10 @@ impl Verify for VariantCopyOp {
         Ok(())
     }
 }
+
+declare_effects! {
+    VariantTagOp => Effects::PURE,
+    VariantTakeOp => Effects::READS.with(Effects::WRITES),
+}
+
+derive_side_effects!(VariantCopyOp);

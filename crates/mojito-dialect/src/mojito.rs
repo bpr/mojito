@@ -27,6 +27,7 @@ use pliron::uniqued_any::Uniqued;
 
 use crate::kgen::param::{ParamKey, PayloadBinder};
 use crate::kgen::pog::{ConstraintKey, OptionalNumber};
+use crate::op_attributes::op_attr;
 use crate::value::{ErrorSlot, Reg};
 
 pub mod aggregate;
@@ -319,10 +320,7 @@ impl FnDeclAttr {
     /// The one the function op `op` carries; `None` for a function nothing
     /// declares, such as the module initializer.
     pub fn of(ctx: &Context, op: Ptr<Operation>) -> Option<Self> {
-        op.deref(ctx)
-            .attributes
-            .get::<Self>(&ATTR_KEY_MOJITO_FN_DECL)
-            .cloned()
+        op_attr::<Self>(ctx, op, &ATTR_KEY_MOJITO_FN_DECL)
     }
 }
 

@@ -106,6 +106,7 @@ use crate::mojito::{
     TryErrorSlotsAttr,
 };
 use crate::named_types;
+use crate::op_attributes::{op_attr, set_op_attr};
 use crate::place::{Place, place_holds_reference};
 use crate::pop::atomic::is_atomic_access;
 use crate::pop::memory::{
@@ -453,11 +454,7 @@ fn collect_slots(
             aliases: false,
         })
     };
-    let params = function
-        .deref(ctx)
-        .attributes
-        .get::<SlotsAttr>(&ATTR_KEY_MOJITO_SLOTS)
-        .cloned()
+    let params = op_attr::<SlotsAttr>(ctx, function, &ATTR_KEY_MOJITO_SLOTS)
         .unwrap_or_else(|| SlotsAttr(Vec::new()));
     let symbol = Signature::of(ctx, function)?.symbol;
     slot_values(ctx, block, &params, &symbol)?
@@ -625,14 +622,12 @@ fn body_error_slot(ctx: &Context, function: Ptr<Operation>) -> Option<usize> {
 
 /// Make `slot` the error slot `function`'s `mojito.body` names.
 fn set_body_error_slot(ctx: &Context, function: Ptr<Operation>, slot: PayloadErrorSlot) {
-    let body = function
-        .deref(ctx)
-        .attributes
-        .get::<BodyAttr>(&ATTR_KEY_MOJITO_BODY)
-        .cloned();
+    let body = op_attr::<BodyAttr>(ctx, function, &ATTR_KEY_MOJITO_BODY);
     if let Some(body) = body {
-        function.deref_mut(ctx).attributes.set(
-            ATTR_KEY_MOJITO_BODY.clone(),
+        set_op_attr(
+            ctx,
+            function,
+            &ATTR_KEY_MOJITO_BODY,
             BodyAttr {
                 error_slot: slot,
                 ..body
@@ -919,8 +914,10 @@ impl Walk<'_, '_> {
                     other => Ok(other),
                 })
                 .collect::<Result<Vec<_>>>()?;
-            op.deref_mut(ctx).attributes.set(
-                ATTR_KEY_MOJITO_TRY_ERROR_SLOTS.clone(),
+            set_op_attr(
+                ctx,
+                op,
+                &ATTR_KEY_MOJITO_TRY_ERROR_SLOTS,
                 TryErrorSlotsAttr(slots),
             );
         }

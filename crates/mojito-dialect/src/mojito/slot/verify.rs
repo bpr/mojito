@@ -58,6 +58,7 @@ use crate::mojito::lifecycle::verify::verify_member_use;
 use crate::mojito::lifecycle::{DestroyOp, DropRegOp};
 use crate::mojito::loan::{LoanOperands, LoansEstablishOp};
 use crate::mojito::{ATTR_KEY_MOJITO_BODY, BodyAttr, PayloadErrorSlot};
+use crate::op_attributes::op_attr;
 use crate::pop::memory::pointer_struct;
 use crate::pop::types::{ArraySizeSlot, ArrayType};
 use crate::type_facts::{
@@ -488,11 +489,7 @@ fn body_slots(
     entry: Ptr<BasicBlock>,
     symbol: &str,
 ) -> Result<Vec<Slot>> {
-    let kept = function
-        .deref(ctx)
-        .attributes
-        .get::<SlotsAttr>(&ATTR_KEY_MOJITO_SLOTS)
-        .cloned();
+    let kept = op_attr::<SlotsAttr>(ctx, function, &ATTR_KEY_MOJITO_SLOTS);
     let Some(kept) = kept else {
         return Ok(Vec::new());
     };

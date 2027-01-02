@@ -12,10 +12,9 @@ use pliron::builtin::op_interfaces::{
 };
 use pliron::common_traits::Verify;
 use pliron::context::{Context, Ptr};
-use pliron::derive::{op_interface_impl, pliron_op};
+use pliron::derive::pliron_op;
 use pliron::op::{Op, op_cast};
 use pliron::operation::Operation;
-use pliron::opts::dce::SideEffects;
 use pliron::printable::Printable;
 use pliron::result::Result;
 use pliron::r#type::{TypeHandle, Typed};
@@ -24,7 +23,7 @@ use pliron::verify_err;
 
 use crate::call_bindings::signature_operand_parameters;
 use crate::call_contract::CalleeSignature;
-use crate::effects::{Effects, MemoryEffectsInterface, side_effects};
+use crate::effects::{Effects, declare_effects};
 use crate::fold::{FoldAdaptor, FoldInterface, FoldResult, defined_by, rules};
 use crate::hlcf::ops::new_op;
 use crate::kgen::call::{CallIndirectOp, CallOp, CallOpInterface, RaiseEdgeInterface};
@@ -35,6 +34,7 @@ use crate::lit::pointer::{RefToPointerOp, is_reference_pointer};
 use crate::mojito::call::spread_position;
 use crate::mojito::slot::referent;
 use crate::pop::memory::{address_element, address_space};
+use crate::registration::register_op_interfaces;
 use crate::type_facts::types_compatible;
 use crate::types::{PayloadAddressSpace, dyn_cast};
 
@@ -61,21 +61,6 @@ impl PointerConvertOp {
     }
 }
 
-#[op_interface_impl]
-impl MemoryEffectsInterface for PointerConvertOp {
-    fn effects(&self, _ctx: &Context) -> Effects {
-        Effects::PURE
-    }
-}
-
-#[op_interface_impl]
-impl SideEffects for PointerConvertOp {
-    fn has_side_effects(&self, ctx: &Context) -> bool {
-        side_effects(self.effects(ctx))
-    }
-}
-
-#[op_interface_impl]
 impl FoldInterface for PointerConvertOp {
     fn fold(&self, ctx: &Context, adaptor: &FoldAdaptor<'_>) -> Option<FoldResult> {
         fold_conversion(ctx, self.get_operation(), adaptor)
@@ -241,4 +226,12 @@ fn parameter_ty(
 /// How many `!lit.ref`s deep `ty` is.
 pub(crate) fn reference_depth(ctx: &Context, ty: TypeHandle) -> usize {
     std::iter::successors(referent(ctx, ty), |ty| referent(ctx, *ty)).count()
+}
+
+declare_effects! {
+    PointerConvertOp => Effects::PURE,
+}
+
+register_op_interfaces! {
+    FoldInterface => [PointerConvertOp],
 }

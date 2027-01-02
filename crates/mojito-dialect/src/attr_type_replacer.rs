@@ -46,6 +46,7 @@ use crate::mojito::call::{
 };
 use crate::mojito::loan::{LoansAttr, PayloadLoan};
 use crate::mojito::slot::{PlaceAttr, VarStoreAttr};
+use crate::op_attributes::set_op_attr;
 use crate::pop::memory::index_attr;
 use crate::rewriter::region_blocks;
 use crate::types::{PayloadTyArg, dyn_cast};
@@ -156,9 +157,12 @@ pub fn replace_generator(
         .map(|argument| argument.get_type(ctx))
         .collect();
     let function_type = FunctionType::get(ctx, inputs, results).into();
-    op.deref_mut(ctx)
-        .attributes
-        .set(ATTR_KEY_FUNCTION_TYPE.clone(), TypeAttr::new(function_type));
+    set_op_attr(
+        ctx,
+        op,
+        &ATTR_KEY_FUNCTION_TYPE,
+        TypeAttr::new(function_type),
+    );
     Ok(())
 }
 

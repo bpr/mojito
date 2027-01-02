@@ -35,7 +35,7 @@ use pliron::builtin::op_interfaces::{
 };
 use pliron::common_traits::Verify;
 use pliron::context::{Context, Ptr};
-use pliron::derive::{op_interface_impl, pliron_op};
+use pliron::derive::pliron_op;
 use pliron::op::Op;
 use pliron::operation::Operation;
 use pliron::printable::Printable;
@@ -58,6 +58,8 @@ use crate::mojito::slot::{
     PayloadUseMode, PlaceAttr, VarAttr, VarStoreAttr, VarUseAttr, is_place_reference, is_slot,
     referent, verify_reference_step,
 };
+use crate::op_attributes::{op_attr, set_op_attr};
+use crate::registration::register_op_interfaces;
 
 /// What a `lit` access op accesses: a slot, by a use or a store, or a place.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -127,20 +129,13 @@ impl VarDeclOp {
     /// The slot `var`, typed `result`, a reference to its storage.
     pub fn new(ctx: &mut Context, var: VarAttr, result: TypeHandle) -> Self {
         let op: Self = new_op(ctx, vec![result], Vec::new(), 0);
-        op.get_operation()
-            .deref_mut(ctx)
-            .attributes
-            .set(ATTR_KEY_MOJITO_VAR.clone(), var);
+        set_op_attr(ctx, op.get_operation(), &ATTR_KEY_MOJITO_VAR, var);
         op
     }
 
     /// The slot's name and binding.
     pub fn var(&self, ctx: &Context) -> Option<VarAttr> {
-        self.get_operation()
-            .deref(ctx)
-            .attributes
-            .get::<VarAttr>(&ATTR_KEY_MOJITO_VAR)
-            .cloned()
+        op_attr::<VarAttr>(ctx, self.get_operation(), &ATTR_KEY_MOJITO_VAR)
     }
 }
 
@@ -207,7 +202,6 @@ impl RefLoadOp {
 }
 
 /// The load reads.
-#[op_interface_impl]
 impl MemoryEffectsInterface for RefLoadOp {
     fn effects(&self, ctx: &Context) -> Effects {
         load_effects(ctx, self.get_operation(), Effects::READS)
@@ -250,7 +244,6 @@ impl LoadConsumeOp {
 }
 
 /// The move reads the storage and ends its value.
-#[op_interface_impl]
 impl MemoryEffectsInterface for LoadConsumeOp {
     fn effects(&self, ctx: &Context) -> Effects {
         load_effects(
@@ -289,7 +282,6 @@ impl RefStoreOp {
     }
 }
 
-#[op_interface_impl]
 impl MemoryEffectsInterface for RefStoreOp {
     fn effects(&self, _ctx: &Context) -> Effects {
         Effects::WRITES
@@ -465,6 +457,10 @@ fn verify_slot(ctx: &Context, op: Ptr<Operation>, slot: Value) -> Result<()> {
         );
     }
     Ok(())
+}
+
+register_op_interfaces! {
+    MemoryEffectsInterface => [RefLoadOp, LoadConsumeOp, RefStoreOp],
 }
 
 #[cfg(test)]

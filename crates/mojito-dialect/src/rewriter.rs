@@ -40,6 +40,7 @@ use crate::mojito::{
     ATTR_KEY_MOJITO_BODY, ATTR_KEY_MOJITO_TRY_ERROR_SLOTS, BodyAttr, PayloadErrorSlot,
     TryErrorSlotsAttr,
 };
+use crate::op_attributes::set_op_attr;
 
 /// A pattern over one op, under its `--timings` counter: it rewrites the op
 /// and returns whether it did.
@@ -550,9 +551,7 @@ pub fn rename_error_slots<S: std::hash::BuildHasher>(
                 })
                 .collect(),
         );
-        op.deref_mut(ctx)
-            .attributes
-            .set(ATTR_KEY_MOJITO_TRY_ERROR_SLOTS.clone(), slots);
+        set_op_attr(ctx, op, &ATTR_KEY_MOJITO_TRY_ERROR_SLOTS, slots);
     }
 }
 

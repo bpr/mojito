@@ -379,11 +379,10 @@ pub fn verify_constants(ctx: &Context, class: &str, parts: &[ParamKey]) -> Resul
 /// Give each class of [`AggregateConstant`] listed the interfaces of a parameter
 /// expression.
 macro_rules! aggregate_constants {
-    ($($class:ident),* $(,)?) => { $(
+    ($($class:ident),+ $(,)?) => { $(
         const _: () = {
             use pliron::builtin::attr_interfaces::TypedAttrInterface;
             use pliron::context::Context;
-            use pliron::derive::attr_interface_impl;
             use pliron::r#type::TypeHandle;
             use $crate::display::PrinterContext;
             use $crate::kgen::attr_interfaces::{ParameterAttr, SubElementReplacer};
@@ -392,14 +391,12 @@ macro_rules! aggregate_constants {
             use $crate::kgen::param::error::ParamError;
             use $crate::kgen::param::order::Term;
 
-            #[attr_interface_impl]
             impl TypedAttrInterface for $class {
                 fn get_type(&self, _: &Context) -> TypeHandle {
                     self.constant_type()
                 }
             }
 
-            #[attr_interface_impl]
             impl ParameterAttr for $class {
                 fn key(&self, ctx: &Context) -> ParamKey {
                     ParamKey::new(ctx, self.clone())
@@ -455,7 +452,13 @@ macro_rules! aggregate_constants {
                 }
             }
         };
-    )* };
+    )*
+
+        $crate::registration::register_attr_interfaces! {
+            ::pliron::builtin::attr_interfaces::TypedAttrInterface => [$($class),+],
+            $crate::kgen::attr_interfaces::ParameterAttr => [$($class),+],
+        }
+    };
 }
 pub(crate) use aggregate_constants;
 

@@ -13,8 +13,7 @@ use pliron::builtin::attr_interfaces::TypedAttrInterface;
 use pliron::common_traits::Verify;
 use pliron::context::Context;
 use pliron::derive::{
-    CloneAttributeIntoContext, CloneIntoContext, StableHash, attr_interface_impl, format,
-    pliron_attr,
+    CloneAttributeIntoContext, CloneIntoContext, StableHash, format, pliron_attr,
 };
 use pliron::result::Result;
 use pliron::r#type::TypeHandle;
@@ -35,6 +34,7 @@ use crate::kgen::param::{ParamKey, generator};
 use crate::kgen::types::PointerType;
 use crate::lit::types::RefType;
 use crate::pop::memory::address_element;
+use crate::registration::register_attr_interfaces;
 use crate::types::isa;
 
 /// `#interp.uninitmem : T`: uninitialized memory of type `T`.
@@ -49,14 +49,12 @@ pub struct UninitMemAttr {
     pub ty: TypeHandle,
 }
 
-#[attr_interface_impl]
 impl TypedAttrInterface for UninitMemAttr {
     fn get_type(&self, _: &Context) -> TypeHandle {
         self.ty
     }
 }
 
-#[attr_interface_impl]
 impl ParameterAttr for UninitMemAttr {
     fn key(&self, ctx: &Context) -> ParamKey {
         ParamKey::new(ctx, self.clone())
@@ -123,14 +121,12 @@ impl Verify for StoreToMemAttr {
     }
 }
 
-#[attr_interface_impl]
 impl TypedAttrInterface for StoreToMemAttr {
     fn get_type(&self, _: &Context) -> TypeHandle {
         self.ty
     }
 }
 
-#[attr_interface_impl]
 impl ParameterAttr for StoreToMemAttr {
     fn key(&self, ctx: &Context) -> ParamKey {
         ParamKey::new(ctx, self.clone())
@@ -206,7 +202,6 @@ impl ParameterAttr for StoreToMemAttr {
     }
 }
 
-#[attr_interface_impl]
 impl OperationAttr for StoreToMemAttr {
     fn place(&self) -> u8 {
         OperationPlace::StoreToMem as u8
@@ -250,14 +245,12 @@ impl Verify for PointerAttr {
     }
 }
 
-#[attr_interface_impl]
 impl TypedAttrInterface for PointerAttr {
     fn get_type(&self, _: &Context) -> TypeHandle {
         self.ty
     }
 }
 
-#[attr_interface_impl]
 impl ParameterAttr for PointerAttr {
     fn key(&self, ctx: &Context) -> ParamKey {
         ParamKey::new(ctx, self.clone())
@@ -353,14 +346,12 @@ impl Verify for MemRefAttr {
     }
 }
 
-#[attr_interface_impl]
 impl TypedAttrInterface for MemRefAttr {
     fn get_type(&self, _: &Context) -> TypeHandle {
         self.ty
     }
 }
 
-#[attr_interface_impl]
 impl ParameterAttr for MemRefAttr {
     fn key(&self, ctx: &Context) -> ParamKey {
         ParamKey::new(ctx, self.clone())
@@ -453,4 +444,10 @@ expressions! {
 
 bytecode! {
     enum PayloadCell { 0 Written(value), 1 Empty }
+}
+
+register_attr_interfaces! {
+    TypedAttrInterface => [UninitMemAttr, StoreToMemAttr, PointerAttr, MemRefAttr],
+    ParameterAttr => [UninitMemAttr, StoreToMemAttr, PointerAttr, MemRefAttr],
+    OperationAttr => [StoreToMemAttr],
 }

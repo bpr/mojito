@@ -23,16 +23,15 @@ use pliron::builtin::op_interfaces::{
 };
 use pliron::common_traits::Verify;
 use pliron::context::Context;
-use pliron::derive::{op_interface_impl, pliron_op};
+use pliron::derive::pliron_op;
 use pliron::op::Op;
-use pliron::opts::dce::SideEffects;
 use pliron::printable::Printable;
 use pliron::result::Result;
 use pliron::r#type::{TypeHandle, Typed};
 use pliron::value::Value;
 use pliron::verify_err;
 
-use crate::effects::{Effects, MemoryEffectsInterface, side_effects};
+use crate::effects::{Effects, MemoryEffectsInterface, declare_effects, derive_side_effects};
 use crate::hlcf::ops::{is_condition, new_op};
 use crate::kgen::memory::{GepIndex, gep_index, set_gep_index};
 use crate::kgen::param::callable::FuncSymbolAttr;
@@ -85,18 +84,10 @@ impl VariantCreateOp {
 }
 
 /// The construction is pure, and calls the constructor it names.
-#[op_interface_impl]
+/// Upstream's op is `Pure`; one naming a constructor calls it.
 impl MemoryEffectsInterface for VariantCreateOp {
     fn effects(&self, ctx: &Context) -> Effects {
         constructor_effects(ctx, self.get_operation(), Effects::PURE)
-    }
-}
-
-/// Upstream's op is `Pure`; one naming a constructor calls it.
-#[op_interface_impl]
-impl SideEffects for VariantCreateOp {
-    fn has_side_effects(&self, ctx: &Context) -> bool {
-        side_effects(self.effects(ctx))
     }
 }
 
@@ -137,21 +128,6 @@ impl VariantIsOp {
     /// The alternative's index.
     pub fn index(&self, ctx: &Context) -> Option<GepIndex> {
         gep_index(ctx, self.get_operation())
-    }
-}
-
-#[op_interface_impl]
-impl MemoryEffectsInterface for VariantIsOp {
-    fn effects(&self, _ctx: &Context) -> Effects {
-        Effects::PURE
-    }
-}
-
-/// Upstream's op is `Pure`.
-#[op_interface_impl]
-impl SideEffects for VariantIsOp {
-    fn has_side_effects(&self, ctx: &Context) -> bool {
-        side_effects(self.effects(ctx))
     }
 }
 
@@ -200,22 +176,6 @@ impl VariantGetOp {
     /// The alternative's index.
     pub fn index(&self, ctx: &Context) -> Option<GepIndex> {
         gep_index(ctx, self.get_operation())
-    }
-}
-
-#[op_interface_impl]
-impl MemoryEffectsInterface for VariantGetOp {
-    fn effects(&self, _ctx: &Context) -> Effects {
-        Effects::MAY_TRAP
-    }
-}
-
-/// Upstream's op is `Pure`; this one traps on a wrong tag, which writes
-/// nothing.
-#[op_interface_impl]
-impl SideEffects for VariantGetOp {
-    fn has_side_effects(&self, ctx: &Context) -> bool {
-        side_effects(self.effects(ctx))
     }
 }
 
@@ -295,6 +255,16 @@ pub fn selected(
     };
     Ok(Some((index, *alternative)))
 }
+
+declare_effects! {
+    // Upstream's op is `Pure`.
+    VariantIsOp => Effects::PURE,
+    // Upstream's op is `Pure`; this one traps on a wrong tag, which writes
+    // nothing.
+    VariantGetOp => Effects::MAY_TRAP,
+}
+
+derive_side_effects!(VariantCreateOp);
 
 #[cfg(test)]
 mod tests;

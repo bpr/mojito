@@ -10,9 +10,8 @@ use pliron::builtin::op_interfaces::{
 };
 use pliron::common_traits::Verify;
 use pliron::context::Context;
-use pliron::derive::{op_interface_impl, pliron_op};
+use pliron::derive::pliron_op;
 use pliron::op::Op;
-use pliron::opts::dce::SideEffects;
 use pliron::printable::Printable;
 use pliron::result::Result;
 use pliron::r#type::{TypeHandle, Typed};
@@ -20,11 +19,12 @@ use pliron::value::Value;
 use pliron::verify_err;
 
 use super::types::RefType;
-use crate::effects::{Effects, MemoryEffectsInterface, side_effects};
+use crate::effects::{Effects, declare_effects};
 use crate::fold::{FoldAdaptor, FoldInterface, FoldResult};
 use crate::hlcf::ops::new_op;
 use crate::kgen::types::PointerType;
 use crate::mojito::memory::fold_conversion;
+use crate::registration::register_op_interfaces;
 use crate::type_facts::accessible_as;
 use crate::types::{dyn_cast, isa};
 
@@ -49,21 +49,6 @@ impl RefToPointerOp {
     }
 }
 
-#[op_interface_impl]
-impl MemoryEffectsInterface for RefToPointerOp {
-    fn effects(&self, _ctx: &Context) -> Effects {
-        Effects::PURE
-    }
-}
-
-#[op_interface_impl]
-impl SideEffects for RefToPointerOp {
-    fn has_side_effects(&self, ctx: &Context) -> bool {
-        side_effects(self.effects(ctx))
-    }
-}
-
-#[op_interface_impl]
 impl FoldInterface for RefToPointerOp {
     fn fold(&self, ctx: &Context, adaptor: &FoldAdaptor<'_>) -> Option<FoldResult> {
         fold_conversion(ctx, self.get_operation(), adaptor)
@@ -108,4 +93,12 @@ pub fn is_reference_pointer(ctx: &Context, reference: TypeHandle, pointer: TypeH
         PointerType::get(ctx, reference.referent, reference.address_space.clone()).to_handle()
             == pointer
     })
+}
+
+declare_effects! {
+    RefToPointerOp => Effects::PURE,
+}
+
+register_op_interfaces! {
+    FoldInterface => [RefToPointerOp],
 }

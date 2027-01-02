@@ -42,6 +42,7 @@ use crate::mojito::constant::PayloadConstForm;
 use crate::mojito::lifecycle::ValueCopyOp;
 use crate::mojito::scalar::{ATTR_KEY_MOJITO_OPERATOR_CALL, OperatorCallOp};
 use crate::mojito::variant::ATTR_KEY_MOJITO_CONSTRUCTOR;
+use crate::op_attributes::{op_attr, set_op_attr};
 use crate::pop::memory::GlobalConstantOp;
 use crate::rewriter::{arguments, nested_ops, region_blocks};
 use crate::symbol_table::SymbolTable;
@@ -412,7 +413,7 @@ fn replace_function(
     key: &Identifier,
     replace: &mut dyn FnMut(&str) -> Option<String>,
 ) -> bool {
-    let held = op.deref(ctx).attributes.get::<FuncSymbolAttr>(key).cloned();
+    let held = op_attr::<FuncSymbolAttr>(ctx, op, key);
     let Some(mut function) = held else {
         return false;
     };
@@ -420,7 +421,7 @@ fn replace_function(
         return false;
     };
     function.symbol = symbol;
-    op.deref_mut(ctx).attributes.set(key.clone(), function);
+    set_op_attr(ctx, op, key, function);
     true
 }
 

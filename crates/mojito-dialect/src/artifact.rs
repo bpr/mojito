@@ -31,6 +31,7 @@ use crate::kgen::ops::{ExternGeneratorOp, FuncOp, GeneratorOp};
 use crate::lit::structs::StructDeclOp;
 use crate::lit::traits::TraitDeclOp;
 use crate::mojito::slot::is_place_step;
+use crate::op_attributes::set_op_attr;
 use crate::print::{named_text, parse_module};
 use crate::rewriter::{nested_ops, region_blocks};
 use crate::transforms::lower_lit_types::module_functions;
@@ -108,8 +109,10 @@ pub fn write_artifact(ctx: &Context, module: ModuleOp) -> Result<String, Artifac
         ));
     }
     let (major, minor) = ARTIFACT_VERSION;
-    module.get_operation().deref_mut(ctx).attributes.set(
-        ATTR_KEY_MOJITO_ARTIFACT_VERSION.clone(),
+    set_op_attr(
+        ctx,
+        module.get_operation(),
+        &ATTR_KEY_MOJITO_ARTIFACT_VERSION,
         ArtifactVersionAttr { major, minor },
     );
     verify_operation(module.get_operation(), ctx)

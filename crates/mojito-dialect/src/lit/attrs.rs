@@ -11,8 +11,7 @@ use pliron::builtin::attr_interfaces::TypedAttrInterface;
 use pliron::common_traits::Verify;
 use pliron::context::Context;
 use pliron::derive::{
-    CloneAttributeIntoContext, CloneIntoContext, StableHash, attr_interface_impl, format,
-    pliron_attr,
+    CloneAttributeIntoContext, CloneIntoContext, StableHash, format, pliron_attr,
 };
 use pliron::input_err_noloc;
 use pliron::result::Result;
@@ -35,6 +34,7 @@ use crate::kgen::types::{ParamType, StringType};
 use crate::library_names::LITERAL_VALUE_MEMBER;
 use crate::lit::types::StructType;
 use crate::mojito::string::StringAttr;
+use crate::registration::register_attr_interfaces;
 use crate::types::{dyn_cast, isa};
 
 /// `#lit.struct`: a struct value by its fields, in declaration order.
@@ -155,14 +155,12 @@ impl Verify for LITStructAttr {
     }
 }
 
-#[attr_interface_impl]
 impl TypedAttrInterface for LITStructAttr {
     fn get_type(&self, _: &Context) -> TypeHandle {
         self.ty
     }
 }
 
-#[attr_interface_impl]
 impl ParameterAttr for LITStructAttr {
     fn key(&self, ctx: &Context) -> ParamKey {
         ParamKey::new(ctx, self.clone())
@@ -331,14 +329,12 @@ impl Verify for StructExtractAttr {
     }
 }
 
-#[attr_interface_impl]
 impl TypedAttrInterface for StructExtractAttr {
     fn get_type(&self, _: &Context) -> TypeHandle {
         self.ty
     }
 }
 
-#[attr_interface_impl]
 impl ParameterAttr for StructExtractAttr {
     fn key(&self, ctx: &Context) -> ParamKey {
         ParamKey::new(ctx, self.clone())
@@ -395,4 +391,9 @@ impl ParameterAttr for StructExtractAttr {
 pub struct PayloadField {
     pub name: String,
     pub value: ParamKey,
+}
+
+register_attr_interfaces! {
+    TypedAttrInterface => [LITStructAttr, StructExtractAttr],
+    ParameterAttr => [LITStructAttr, StructExtractAttr],
 }

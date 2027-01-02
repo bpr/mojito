@@ -25,8 +25,7 @@ use pliron::builtin::op_interfaces::{
 use pliron::common_traits::Verify;
 use pliron::context::Context;
 use pliron::derive::{
-    CloneAttributeIntoContext, CloneIntoContext, StableHash, op_interface_impl, pliron_attr,
-    pliron_op,
+    CloneAttributeIntoContext, CloneIntoContext, StableHash, pliron_attr, pliron_op,
 };
 use pliron::op::Op;
 use pliron::opts::dce::SideEffects;
@@ -37,11 +36,13 @@ use pliron::value::Value;
 use pliron::verify_err;
 
 use super::call::OptionalBound;
-use crate::effects::{Effects, MemoryEffectsInterface};
+use crate::effects::{Effects, declare_effects};
 use crate::fold::{FoldAdaptor, FoldInterface, FoldResult};
 use crate::hlcf::ops::{is_condition, new_op};
 use crate::kgen::param::domain::{is_numeric_literal, is_struct, spelled_type};
+use crate::op_attributes::{op_attr, set_op_attr};
 use crate::pop::scalar::operator_folds;
+use crate::registration::register_op_interfaces;
 use crate::type_facts::contains_type_param;
 use mojito_ast::lang_items::LangItem;
 
@@ -103,20 +104,6 @@ impl NotOp {
 
 operator_folds!(NotOp);
 
-#[op_interface_impl]
-impl MemoryEffectsInterface for NotOp {
-    fn effects(&self, _ctx: &Context) -> Effects {
-        Effects::PURE
-    }
-}
-
-#[op_interface_impl]
-impl SideEffects for NotOp {
-    fn has_side_effects(&self, _ctx: &Context) -> bool {
-        false
-    }
-}
-
 /// The operand is a condition (NT1): upstream's `!kgen.scalar<bool>`, or,
 /// as R3079's gap, a `Bool` or an `i1`.
 impl Verify for NotOp {
@@ -157,7 +144,6 @@ impl ScalarTruthOp {
 
 /// It declares no effects, so `crate::effects::op_effects` reads it as any,
 /// yet it is dead when nothing reads it.
-#[op_interface_impl]
 impl SideEffects for ScalarTruthOp {
     fn has_side_effects(&self, _ctx: &Context) -> bool {
         false
@@ -203,35 +189,13 @@ impl OperatorCallOp {
         result: TypeHandle,
     ) -> Self {
         let op: Self = new_op(ctx, vec![result], vec![lhs, rhs], 0);
-        op.get_operation()
-            .deref_mut(ctx)
-            .attributes
-            .set(ATTR_KEY_MOJITO_OPERATOR_CALL.clone(), gap);
+        set_op_attr(ctx, op.get_operation(), &ATTR_KEY_MOJITO_OPERATOR_CALL, gap);
         op
     }
 
     /// The operator, its resolved method, and its bound.
     pub fn gap(&self, ctx: &Context) -> Option<OperatorCallAttr> {
-        self.get_operation()
-            .deref(ctx)
-            .attributes
-            .get::<OperatorCallAttr>(&ATTR_KEY_MOJITO_OPERATOR_CALL)
-            .cloned()
-    }
-}
-
-/// A call of a method: it may do anything.
-#[op_interface_impl]
-impl MemoryEffectsInterface for OperatorCallOp {
-    fn effects(&self, _ctx: &Context) -> Effects {
-        Effects::ANY
-    }
-}
-
-#[op_interface_impl]
-impl SideEffects for OperatorCallOp {
-    fn has_side_effects(&self, _ctx: &Context) -> bool {
-        true
+        op_attr::<OperatorCallAttr>(ctx, self.get_operation(), &ATTR_KEY_MOJITO_OPERATOR_CALL)
     }
 }
 
@@ -275,4 +239,14 @@ impl Verify for OperatorCallOp {
         }
         Ok(())
     }
+}
+
+declare_effects! {
+    NotOp => Effects::PURE,
+    // A call of a method: it may do anything.
+    OperatorCallOp => Effects::ANY,
+}
+
+register_op_interfaces! {
+    SideEffects => [ScalarTruthOp],
 }

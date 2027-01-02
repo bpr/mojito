@@ -19,7 +19,7 @@ use pliron::builtin::op_interfaces::{
 use pliron::builtin::types::{IntegerType, Signedness};
 use pliron::common_traits::Verify;
 use pliron::context::{Context, Ptr};
-use pliron::derive::{op_interface_impl, pliron_op};
+use pliron::derive::pliron_op;
 use pliron::input_err_noloc;
 use pliron::linked_list::ContainsLinkedList;
 use pliron::op::{Op, op_impls};
@@ -42,7 +42,9 @@ use crate::kgen::param::ParamKey;
 use crate::mojito::{
     ATTR_KEY_MOJITO_LOOP_STEP, ATTR_KEY_MOJITO_TRY_ERROR_SLOTS, TryErrorSlotsAttr,
 };
+use crate::op_attributes::{has_op_attr, op_attr, set_op_attr};
 use crate::place::TryLabel;
+use crate::registration::register_op_interfaces;
 
 pliron::dict_key!(
     /// The key of a `lit.try_raise`'s handler index, an `i64`.
@@ -105,27 +107,27 @@ impl TryOp {
 
     /// Name each handler's error slot, in the handlers' order.
     pub fn set_error_slots(&self, ctx: &Context, error_slots: TryErrorSlotsAttr) {
-        self.get_operation()
-            .deref_mut(ctx)
-            .attributes
-            .set(ATTR_KEY_MOJITO_TRY_ERROR_SLOTS.clone(), error_slots);
+        set_op_attr(
+            ctx,
+            self.get_operation(),
+            &ATTR_KEY_MOJITO_TRY_ERROR_SLOTS,
+            error_slots,
+        );
     }
 
     /// Make the `try` a `for` loop's step ([`ATTR_KEY_MOJITO_LOOP_STEP`]).
     pub fn mark_loop_step(&self, ctx: &Context) {
-        self.get_operation()
-            .deref_mut(ctx)
-            .attributes
-            .set(ATTR_KEY_MOJITO_LOOP_STEP.clone(), UnitAttr::new());
+        set_op_attr(
+            ctx,
+            self.get_operation(),
+            &ATTR_KEY_MOJITO_LOOP_STEP,
+            UnitAttr::new(),
+        );
     }
 
     /// Whether the `try` is a `for` loop's step, whose raise ends the loop.
     pub fn is_loop_step(&self, ctx: &Context) -> bool {
-        self.get_operation()
-            .deref(ctx)
-            .attributes
-            .get::<UnitAttr>(&ATTR_KEY_MOJITO_LOOP_STEP)
-            .is_some()
+        has_op_attr::<UnitAttr>(ctx, self.get_operation(), &ATTR_KEY_MOJITO_LOOP_STEP)
     }
 
     /// The number of `except` regions.
@@ -178,15 +180,10 @@ impl TryOp {
 
     /// Each handler's error slot.
     pub fn error_slots(&self, ctx: &Context) -> Option<TryErrorSlotsAttr> {
-        self.get_operation()
-            .deref(ctx)
-            .attributes
-            .get::<TryErrorSlotsAttr>(&ATTR_KEY_MOJITO_TRY_ERROR_SLOTS)
-            .cloned()
+        op_attr::<TryErrorSlotsAttr>(ctx, self.get_operation(), &ATTR_KEY_MOJITO_TRY_ERROR_SLOTS)
     }
 }
 
-#[op_interface_impl]
 impl ControlFlowNode for TryOp {
     fn entry_targets(
         &self,
@@ -252,7 +249,6 @@ impl TryYieldOp {
     }
 }
 
-#[op_interface_impl]
 impl ControlFlowTerminator for TryYieldOp {
     fn is_parent_node(&self, ctx: &Context, node: Ptr<Operation>) -> bool {
         Operation::is_op::<TryOp>(node, ctx)
@@ -305,10 +301,7 @@ impl TryRaiseOp {
     /// `setHandlerIndexAttr`.
     pub fn set_handler(&self, ctx: &mut Context, handler: u32) {
         let index = handler_index(ctx, handler);
-        self.get_operation()
-            .deref_mut(ctx)
-            .attributes
-            .set(ATTR_KEY_HANDLER_INDEX.clone(), index);
+        set_op_attr(ctx, self.get_operation(), &ATTR_KEY_HANDLER_INDEX, index);
     }
 
     /// The handler the raise enters.
@@ -337,7 +330,6 @@ impl TryRaiseOp {
     }
 }
 
-#[op_interface_impl]
 impl ControlFlowTerminator for TryRaiseOp {
     fn is_parent_node(&self, ctx: &Context, node: Ptr<Operation>) -> bool {
         Operation::is_op::<TryOp>(node, ctx)
@@ -403,7 +395,6 @@ impl Verify for TryRaiseOp {
 )]
 pub struct ErrorReturnOp;
 
-#[op_interface_impl]
 impl ControlFlowTerminator for ErrorReturnOp {
     fn is_parent_node(&self, ctx: &Context, node: Ptr<Operation>) -> bool {
         op_impls::<dyn FunctionLikeInterface>(Operation::get_op_dyn(node, ctx).as_ref())
@@ -453,4 +444,9 @@ fn handler_index(ctx: &Context, handler: u32) -> IntegerAttr {
             std::num::NonZero::new(64).expect("64 is no zero"),
         ),
     )
+}
+
+register_op_interfaces! {
+    ControlFlowNode => [TryOp],
+    ControlFlowTerminator => [TryYieldOp, TryRaiseOp, ErrorReturnOp],
 }

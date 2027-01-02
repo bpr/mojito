@@ -7,9 +7,7 @@ use std::fmt;
 use pliron::builtin::attr_interfaces::TypedAttrInterface;
 use pliron::common_traits::Verify;
 use pliron::context::Context;
-use pliron::derive::{
-    CloneAttributeIntoContext, CloneIntoContext, StableHash, attr_interface_impl, pliron_attr,
-};
+use pliron::derive::{CloneAttributeIntoContext, CloneIntoContext, StableHash, pliron_attr};
 use pliron::input_err_noloc;
 use pliron::result::Result;
 use pliron::r#type::TypeHandle;
@@ -30,6 +28,7 @@ use crate::kgen::types::{GeneratorType, ParamListType, StringType};
 use crate::kgen::utils::is_parametric;
 use crate::lit::types::{MetaType, TraitType};
 use crate::named_types;
+use crate::registration::register_attr_interfaces;
 use crate::types::{dyn_cast, isa};
 
 /// `#kgen.type`: the type `type_value`, or the trait or composition of traits it
@@ -74,7 +73,6 @@ impl Verify for TypeParamAttr {
     }
 }
 
-#[attr_interface_impl]
 impl TypedAttrInterface for TypeParamAttr {
     fn get_type(&self, _: &Context) -> TypeHandle {
         self.ty
@@ -83,7 +81,6 @@ impl TypedAttrInterface for TypeParamAttr {
 
 /// The type held is no operand, so what reads an expression's types reads it
 /// through [`as_type`](super::type_value::as_type).
-#[attr_interface_impl]
 impl ParameterAttr for TypeParamAttr {
     fn key(&self, ctx: &Context) -> ParamKey {
         ParamKey::new(ctx, self.clone())
@@ -181,14 +178,12 @@ impl Verify for BindParamsAttr {
     }
 }
 
-#[attr_interface_impl]
 impl TypedAttrInterface for BindParamsAttr {
     fn get_type(&self, _: &Context) -> TypeHandle {
         self.ty
     }
 }
 
-#[attr_interface_impl]
 impl ParameterAttr for BindParamsAttr {
     fn key(&self, ctx: &Context) -> ParamKey {
         ParamKey::new(ctx, self.clone())
@@ -302,14 +297,12 @@ impl Verify for TypeConformsToTraitAttr {
     }
 }
 
-#[attr_interface_impl]
 impl TypedAttrInterface for TypeConformsToTraitAttr {
     fn get_type(&self, ctx: &Context) -> TypeHandle {
         named_types::bool(ctx)
     }
 }
 
-#[attr_interface_impl]
 impl ParameterAttr for TypeConformsToTraitAttr {
     fn key(&self, ctx: &Context) -> ParamKey {
         ParamKey::new(ctx, self.clone())
@@ -936,4 +929,9 @@ fn verify_field_name(ctx: &Context, field_name: ParamKey) -> Result<()> {
         "a field is named by a value of type `{}`, not `!kgen.string`",
         spelled(ctx, ty)
     )
+}
+
+register_attr_interfaces! {
+    TypedAttrInterface => [TypeParamAttr, BindParamsAttr, TypeConformsToTraitAttr],
+    ParameterAttr => [TypeParamAttr, BindParamsAttr, TypeConformsToTraitAttr],
 }

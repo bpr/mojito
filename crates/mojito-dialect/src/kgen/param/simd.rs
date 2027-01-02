@@ -8,9 +8,7 @@ use pliron::combine::parser::char::{char, spaces, string};
 use pliron::combine::{Parser, attempt, between, choice, sep_by};
 use pliron::common_traits::Verify;
 use pliron::context::Context;
-use pliron::derive::{
-    CloneAttributeIntoContext, CloneIntoContext, StableHash, attr_interface_impl, pliron_attr,
-};
+use pliron::derive::{CloneAttributeIntoContext, CloneIntoContext, StableHash, pliron_attr};
 use pliron::irfmt::parsers::{int_parser, quoted_string_parser};
 use pliron::parsable::{IntoParseResult, Parsable, ParseResult, StateStream, StreamLocation};
 use pliron::printable::{self, Printable};
@@ -30,6 +28,7 @@ use crate::display::{Held, PrinterContext, truth_spelling};
 use crate::kgen::attr_interfaces::{ParameterAttr, SubElementReplacer, replace_type};
 use crate::lit::application::simd;
 use crate::named_types;
+use crate::registration::register_attr_interfaces;
 use crate::types::PayloadDtype;
 
 /// One lane and its dtype, upstream's `DTypeValue`.
@@ -184,14 +183,12 @@ impl Parsable for SIMDAttr {
     }
 }
 
-#[attr_interface_impl]
 impl TypedAttrInterface for SIMDAttr {
     fn get_type(&self, _: &Context) -> TypeHandle {
         self.ty
     }
 }
 
-#[attr_interface_impl]
 impl ParameterAttr for SIMDAttr {
     fn key(&self, ctx: &Context) -> ParamKey {
         ParamKey::new(ctx, self.clone())
@@ -347,4 +344,9 @@ fn float_bits(text: &str) -> Option<u64> {
         Some(payload) => u64::from_str_radix(payload, 16).ok(),
         None => text.parse::<f64>().ok().map(f64::to_bits),
     }
+}
+
+register_attr_interfaces! {
+    TypedAttrInterface => [SIMDAttr],
+    ParameterAttr => [SIMDAttr],
 }

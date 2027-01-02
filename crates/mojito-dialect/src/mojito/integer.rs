@@ -4,9 +4,7 @@ use std::fmt;
 
 use pliron::builtin::attr_interfaces::TypedAttrInterface;
 use pliron::context::Context;
-use pliron::derive::{
-    CloneAttributeIntoContext, CloneIntoContext, StableHash, attr_interface_impl, pliron_attr,
-};
+use pliron::derive::{CloneAttributeIntoContext, CloneIntoContext, StableHash, pliron_attr};
 use pliron::r#type::TypeHandle;
 
 use mojito_ast::ast::Dtype;
@@ -19,6 +17,7 @@ use crate::kgen::param::error::ParamError;
 use crate::kgen::param::lane::CtLane;
 use crate::kgen::param::order::{Term, integer};
 use crate::kgen::param::simd::SIMDAttr;
+use crate::registration::register_attr_interfaces;
 
 /// `mojito.integer<3: index>`: MLIR's builtin `IntegerAttr` at `index`, a type
 /// Pliron's holds none of.
@@ -41,14 +40,12 @@ impl IntegerAttr {
     }
 }
 
-#[attr_interface_impl]
 impl TypedAttrInterface for IntegerAttr {
     fn get_type(&self, ctx: &Context) -> TypeHandle {
         IndexType::get(ctx).into()
     }
 }
 
-#[attr_interface_impl]
 impl ParameterAttr for IntegerAttr {
     fn key(&self, ctx: &Context) -> ParamKey {
         ParamKey::new(ctx, *self)
@@ -92,4 +89,9 @@ impl ParameterAttr for IntegerAttr {
     ) -> fmt::Result {
         write!(f, "{}", self.value)
     }
+}
+
+register_attr_interfaces! {
+    TypedAttrInterface => [IntegerAttr],
+    ParameterAttr => [IntegerAttr],
 }

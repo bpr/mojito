@@ -31,7 +31,7 @@ use pliron::builtin::type_interfaces::FunctionTypeInterface;
 use pliron::builtin::types::{FunctionType, IntegerType, Signedness};
 use pliron::common_traits::Verify;
 use pliron::context::{Context, Ptr};
-use pliron::derive::{op_interface, op_interface_impl, pliron_op};
+use pliron::derive::{op_interface, pliron_op};
 use pliron::identifier::Identifier;
 use pliron::location::Location;
 use pliron::op::Op;
@@ -43,6 +43,8 @@ use pliron::utils::apint::APInt;
 use pliron::verify_err;
 
 use crate::declaration::InlineLevel;
+use crate::op_attributes::set_op_attr;
+use crate::registration::register_op_interfaces;
 
 use super::declared_signature::verify_declaration;
 use super::func::{FnEffects, FnMetadata, PayloadConvention};
@@ -133,7 +135,6 @@ impl GeneratorOp {
     }
 }
 
-#[op_interface_impl]
 impl FunctionLikeInterface for GeneratorOp {
     fn result_types(&self, ctx: &Context) -> Vec<TypeHandle> {
         function_type(ctx, self.get_operation())
@@ -319,7 +320,6 @@ impl FuncOp {
     }
 }
 
-#[op_interface_impl]
 impl FunctionLikeInterface for FuncOp {
     fn result_types(&self, ctx: &Context) -> Vec<TypeHandle> {
         body_function_type(ctx, self.get_operation())
@@ -447,9 +447,12 @@ impl Signature {
     /// Set the slots of `op` to the signature, with `function_type`.
     pub fn set(&self, ctx: &Context, op: Ptr<Operation>, function_type: TypeHandle) {
         self.set_slots(ctx, op);
-        op.deref_mut(ctx)
-            .attributes
-            .set(ATTR_KEY_FUNCTION_TYPE.clone(), TypeAttr::new(function_type));
+        set_op_attr(
+            ctx,
+            op,
+            &ATTR_KEY_FUNCTION_TYPE,
+            TypeAttr::new(function_type),
+        );
     }
 
     /// Set the slots every function op shares to the signature: the symbol,
@@ -723,6 +726,10 @@ const fn inline_level(ordinal: u64) -> Option<InlineLevel> {
     })
 }
 
+register_op_interfaces! {
+    FunctionLikeInterface => [GeneratorOp, FuncOp],
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -838,8 +845,10 @@ mod tests {
     }
 
     fn set_signature(ctx: &Context, func: FuncOp, signature: TypeHandle) {
-        func.get_operation().deref_mut(ctx).attributes.set(
-            ATTR_KEY_FUNC_TYPE_GENERATOR.clone(),
+        set_op_attr(
+            ctx,
+            func.get_operation(),
+            &ATTR_KEY_FUNC_TYPE_GENERATOR,
             TypeAttr::new(signature),
         );
     }

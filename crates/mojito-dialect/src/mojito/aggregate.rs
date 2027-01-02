@@ -18,16 +18,15 @@ use pliron::builtin::op_interfaces::{
 };
 use pliron::common_traits::Verify;
 use pliron::context::Context;
-use pliron::derive::{op_interface_impl, pliron_op};
+use pliron::derive::pliron_op;
 use pliron::op::Op;
-use pliron::opts::dce::SideEffects;
 use pliron::printable::Printable;
 use pliron::result::Result;
 use pliron::r#type::{TypeHandle, Typed};
 use pliron::value::Value;
 use pliron::verify_err;
 
-use crate::effects::{Effects, MemoryEffectsInterface, side_effects};
+use crate::effects::{Effects, MemoryEffectsInterface, declare_effects, derive_side_effects};
 use crate::fold::{FoldAdaptor, FoldInterface, FoldResult, defined_by, rules};
 use crate::hlcf::ops::new_op;
 use crate::kgen::aggregate::{StructCreateOp, literal_struct};
@@ -36,6 +35,8 @@ use crate::kgen::call::verify::verify_closure;
 use crate::kgen::param::callable::FuncSymbolAttr;
 use crate::kgen::types::{FuncType, GeneratorType, ParamType, PointerType, StructType};
 use crate::lit::types::{RefType, StructType as NominalStructType};
+use crate::op_attributes::{op_attr, set_op_attr};
+use crate::registration::register_op_interfaces;
 use crate::types::{dyn_cast, isa};
 
 pliron::dict_key!(
@@ -70,10 +71,12 @@ impl FieldGetOp {
     /// Field `field` of `base`, typed `result`.
     pub fn new(ctx: &mut Context, base: Value, field: &str, result: TypeHandle) -> Self {
         let op: Self = new_op(ctx, vec![result], vec![base], 0);
-        op.get_operation()
-            .deref_mut(ctx)
-            .attributes
-            .set(ATTR_KEY_FIELD.clone(), StringAttr::new(field.to_string()));
+        set_op_attr(
+            ctx,
+            op.get_operation(),
+            &ATTR_KEY_FIELD,
+            StringAttr::new(field.to_string()),
+        );
         op
     }
 
@@ -88,7 +91,6 @@ impl FieldGetOp {
 }
 
 /// The read is pure of a value, and reads through a reference.
-#[op_interface_impl]
 impl MemoryEffectsInterface for FieldGetOp {
     fn effects(&self, ctx: &Context) -> Effects {
         if isa::<RefType>(ctx, self.get_operand(ctx).get_type(ctx)) {
@@ -99,17 +101,9 @@ impl MemoryEffectsInterface for FieldGetOp {
     }
 }
 
-#[op_interface_impl]
-impl SideEffects for FieldGetOp {
-    fn has_side_effects(&self, ctx: &Context) -> bool {
-        side_effects(self.effects(ctx))
-    }
-}
-
 /// `StructExtractOp::fold`: the field of a constant struct, or the operand a
 /// struct was created of. An owned operand, which the creation reads too, is
 /// given only when the creation goes with this read.
-#[op_interface_impl]
 impl FoldInterface for FieldGetOp {
     fn fold(&self, ctx: &Context, adaptor: &FoldAdaptor<'_>) -> Option<FoldResult> {
         let (base, field) = (self.get_operand(ctx), self.field(ctx)?);
@@ -181,42 +175,18 @@ impl ClosureMakeOp {
         result: TypeHandle,
     ) -> Self {
         let op: Self = new_op(ctx, vec![result], captured, 0);
-        op.get_operation()
-            .deref_mut(ctx)
-            .attributes
-            .set(ATTR_KEY_CALLEE.clone(), callee);
+        set_op_attr(ctx, op.get_operation(), &ATTR_KEY_CALLEE, callee);
         op
     }
 
     /// The lifted function and the compile-time arguments bound to it.
     pub fn callee(&self, ctx: &Context) -> Option<FuncSymbolAttr> {
-        self.get_operation()
-            .deref(ctx)
-            .attributes
-            .get::<FuncSymbolAttr>(&ATTR_KEY_CALLEE)
-            .cloned()
+        op_attr::<FuncSymbolAttr>(ctx, self.get_operation(), &ATTR_KEY_CALLEE)
     }
 
     /// Make the closure one of `callee`.
     pub fn set_callee(&self, ctx: &Context, callee: FuncSymbolAttr) {
-        self.get_operation()
-            .deref_mut(ctx)
-            .attributes
-            .set(ATTR_KEY_CALLEE.clone(), callee);
-    }
-}
-
-#[op_interface_impl]
-impl MemoryEffectsInterface for ClosureMakeOp {
-    fn effects(&self, _ctx: &Context) -> Effects {
-        Effects::READS
-    }
-}
-
-#[op_interface_impl]
-impl SideEffects for ClosureMakeOp {
-    fn has_side_effects(&self, ctx: &Context) -> bool {
-        side_effects(self.effects(ctx))
+        set_op_attr(ctx, self.get_operation(), &ATTR_KEY_CALLEE, callee);
     }
 }
 
@@ -248,4 +218,14 @@ impl Verify for ClosureMakeOp {
         }
         verify_closure(ctx, *self, &callee)
     }
+}
+
+declare_effects! {
+    ClosureMakeOp => Effects::READS,
+}
+
+derive_side_effects!(FieldGetOp);
+
+register_op_interfaces! {
+    FoldInterface => [FieldGetOp],
 }

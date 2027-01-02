@@ -65,6 +65,7 @@ use pliron::value::Value;
 use crate::declaration::{DeclaredFunction, DeclaredStruct};
 use crate::declarations::Declarations;
 use crate::mlir::{AtomicOp, CmpPredicate, PopOp};
+use crate::op_attributes::set_op_attr;
 use mojito_ast::ast::{InfixOp, PrefixOp};
 use mojito_symbol::symbol::{removed_argument_generator, removed_argument_symbol};
 use mojito_symbol::symbol_ref::SymbolRef;
@@ -167,8 +168,10 @@ impl<'a> GeneratorModule<'a> {
     pub fn declaring_types(ctx: &mut Context, declarations: &Declarations) -> Result<Self> {
         let module = ModuleOp::new(ctx, Identifier::try_from(MODULE_NAME)?);
         if let Some(imported) = &declarations.imported {
-            module.get_operation().deref_mut(ctx).attributes.set(
-                ATTR_KEY_DEPENDENCIES.clone(),
+            set_op_attr(
+                ctx,
+                module.get_operation(),
+                &ATTR_KEY_DEPENDENCIES,
                 LinkDependenciesAttr(vec![STD_PACKAGE.to_string()]),
             );
             load_package(ctx, STD_PACKAGE, imported.clone())?;

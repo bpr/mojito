@@ -59,6 +59,7 @@ use crate::declaration::{
     DeclaredStruct, StructConformance, StructDeclaration, StructTypes, Witness,
     spells_function_type,
 };
+use crate::op_attributes::{has_op_attr, op_attr};
 
 use super::attrs::PayloadField;
 use super::types::{StructType, TraitType};
@@ -357,11 +358,7 @@ impl StructDeclOp {
     /// Whether the struct carries `@__transparent_wrapper`, which `LowerLIT`
     /// replaces by its one field.
     pub fn is_transparent_wrapper(&self, ctx: &Context) -> bool {
-        self.get_operation()
-            .deref(ctx)
-            .attributes
-            .get::<UnitAttr>(&ATTR_KEY_TRANSPARENT_WRAPPER)
-            .is_some()
+        has_op_attr::<UnitAttr>(ctx, self.get_operation(), &ATTR_KEY_TRANSPARENT_WRAPPER)
     }
 
     /// The message of a struct whose values must be destroyed explicitly.
@@ -686,11 +683,7 @@ pub struct AliasDeclOp;
 impl AliasDeclOp {
     /// The declaration's binder and meta-type.
     pub fn param_decl(&self, ctx: &Context) -> Option<ParamDeclAttr> {
-        self.get_operation()
-            .deref(ctx)
-            .attributes
-            .get::<ParamDeclAttr>(&ATTR_KEY_PARAM_DECL)
-            .cloned()
+        op_attr::<ParamDeclAttr>(ctx, self.get_operation(), &ATTR_KEY_PARAM_DECL)
     }
 
     /// The value, when it is a type.

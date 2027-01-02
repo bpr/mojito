@@ -102,17 +102,15 @@ pub fn is_closed<A: TypeQuery>(held: &A, ctx: &Context) -> bool {
 /// The interfaces of a parameter expression for each class that is a
 /// [`TypeQuery`].
 macro_rules! type_queries {
-    ($($class:ident),* $(,)?) => { $( const _: () = {
+    ($($class:ident),+ $(,)?) => { $( const _: () = {
         use $crate::kgen::param::type_query::interfaces::*;
 
-        #[attr_interface_impl]
         impl TypedAttrInterface for $class {
             fn get_type(&self, ctx: &Context) -> TypeHandle {
                 self.answer_type(ctx)
             }
         }
 
-        #[attr_interface_impl]
         impl ParameterAttr for $class {
             fn key(&self, ctx: &Context) -> ParamKey {
                 ParamKey::new(ctx, self.clone())
@@ -157,7 +155,13 @@ macro_rules! type_queries {
                 self.print(f, printer)
             }
         }
-    }; )* };
+    }; )*
+
+        $crate::registration::register_attr_interfaces! {
+            ::pliron::builtin::attr_interfaces::TypedAttrInterface => [$($class),+],
+            $crate::kgen::attr_interfaces::ParameterAttr => [$($class),+],
+        }
+    };
 }
 pub(crate) use type_queries;
 
@@ -167,7 +171,6 @@ pub(crate) mod interfaces {
 
     pub use pliron::builtin::attr_interfaces::TypedAttrInterface;
     pub use pliron::context::Context;
-    pub use pliron::derive::attr_interface_impl;
     pub use pliron::r#type::TypeHandle;
 
     pub use super::super::ParamKey;

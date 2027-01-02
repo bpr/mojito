@@ -147,17 +147,15 @@ pub fn fold<A: UnaryOperation>(
 /// The interfaces of a parameter expression for each class that is a
 /// [`UnaryOperation`].
 macro_rules! unary_operations {
-    ($($class:ident),* $(,)?) => { $( const _: () = {
+    ($($class:ident),+ $(,)?) => { $( const _: () = {
         use $crate::kgen::param::unary::interfaces::*;
 
-        #[attr_interface_impl]
         impl TypedAttrInterface for $class {
             fn get_type(&self, ctx: &Context) -> TypeHandle {
                 self.result_type(ctx)
             }
         }
 
-        #[attr_interface_impl]
         impl ParameterAttr for $class {
             fn key(&self, ctx: &Context) -> ParamKey {
                 ParamKey::new(ctx, self.clone())
@@ -203,7 +201,6 @@ macro_rules! unary_operations {
             }
         }
 
-        #[attr_interface_impl]
         impl OperationAttr for $class {
             fn place(&self) -> u8 {
                 UnaryOperation::place(self) as u8
@@ -222,7 +219,14 @@ macro_rules! unary_operations {
                 fold(self, ctx, operands, ty)
             }
         }
-    }; )* };
+    }; )*
+
+        $crate::registration::register_attr_interfaces! {
+            ::pliron::builtin::attr_interfaces::TypedAttrInterface => [$($class),+],
+            $crate::kgen::attr_interfaces::ParameterAttr => [$($class),+],
+            $crate::kgen::attr_interfaces::OperationAttr => [$($class),+],
+        }
+    };
 }
 pub(crate) use unary_operations;
 
@@ -232,7 +236,6 @@ pub(crate) mod interfaces {
 
     pub use pliron::builtin::attr_interfaces::TypedAttrInterface;
     pub use pliron::context::Context;
-    pub use pliron::derive::attr_interface_impl;
     pub use pliron::r#type::TypeHandle;
 
     pub use super::super::ParamKey;

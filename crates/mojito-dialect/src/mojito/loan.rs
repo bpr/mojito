@@ -31,6 +31,7 @@ use crate::hlcf::ops::new_op;
 use crate::kgen::pog::{OptionalNumber, OptionalType};
 use crate::lit::origin::PayloadSeg;
 use crate::mojito::slot::{is_place_reference, is_slot, place_root};
+use crate::op_attributes::{op_attr, set_op_attr};
 
 pliron::dict_key!(
     /// The key of a `mojito.loans_establish`'s [`LoansAttr`].
@@ -143,20 +144,13 @@ impl LoansEstablishOp {
             .chain(roots)
             .collect();
         let op: Self = new_op(ctx, vec![marker], operands, 0);
-        op.get_operation()
-            .deref_mut(ctx)
-            .attributes
-            .set(ATTR_KEY_MOJITO_LOANS.clone(), loans);
+        set_op_attr(ctx, op.get_operation(), &ATTR_KEY_MOJITO_LOANS, loans);
         op
     }
 
     /// The loans the reference holds.
     pub fn loans(&self, ctx: &Context) -> Option<LoansAttr> {
-        self.get_operation()
-            .deref(ctx)
-            .attributes
-            .get::<LoansAttr>(&ATTR_KEY_MOJITO_LOANS)
-            .cloned()
+        op_attr::<LoansAttr>(ctx, self.get_operation(), &ATTR_KEY_MOJITO_LOANS)
     }
 }
 
@@ -281,20 +275,18 @@ impl InteriorsInvalidateOp {
     ) -> Self {
         let operands = std::iter::once(root).chain(except).collect();
         let op: Self = new_op(ctx, vec![marker], operands, 0);
-        op.get_operation()
-            .deref_mut(ctx)
-            .attributes
-            .set(ATTR_KEY_MOJITO_INVALIDATE.clone(), invalidate);
+        set_op_attr(
+            ctx,
+            op.get_operation(),
+            &ATTR_KEY_MOJITO_INVALIDATE,
+            invalidate,
+        );
         op
     }
 
     /// The interior origin's path and whether its own generation ends.
     pub fn invalidate(&self, ctx: &Context) -> Option<InvalidateAttr> {
-        self.get_operation()
-            .deref(ctx)
-            .attributes
-            .get::<InvalidateAttr>(&ATTR_KEY_MOJITO_INVALIDATE)
-            .cloned()
+        op_attr::<InvalidateAttr>(ctx, self.get_operation(), &ATTR_KEY_MOJITO_INVALIDATE)
     }
 }
 

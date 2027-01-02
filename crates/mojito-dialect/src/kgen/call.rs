@@ -42,7 +42,7 @@ use pliron::builtin::op_interfaces::{NRegionsInterface, SingleBlockRegionInterfa
 use pliron::builtin::ops::ModuleOp;
 use pliron::common_traits::{Named, Verify};
 use pliron::context::{Context, Ptr};
-use pliron::derive::{op_interface, op_interface_impl, pliron_op};
+use pliron::derive::{op_interface, pliron_op};
 use pliron::linked_list::{ContainsLinkedList, LinkedList};
 use pliron::op::{Op, op_cast};
 use pliron::operation::Operation;
@@ -79,6 +79,8 @@ use crate::mojito::call::{
 use crate::mojito::constant::SourceSitesAttr;
 use crate::mojito::slot::is_slot;
 use crate::mojito::slot::verify::verify_place_uses;
+use crate::op_attributes::{op_attr, set_op_attr};
+use crate::registration::register_op_interfaces;
 use crate::types::{PayloadTyArg, dyn_cast, isa};
 
 pub(crate) use verify::verify_call_method;
@@ -240,11 +242,7 @@ impl CallOp {
 
     /// What the call keeps beyond upstream's slots.
     pub fn gap(&self, ctx: &Context) -> Option<CallAttr> {
-        self.get_operation()
-            .deref(ctx)
-            .attributes
-            .get::<CallAttr>(&ATTR_KEY_MOJITO_CALL)
-            .cloned()
+        op_attr::<CallAttr>(ctx, self.get_operation(), &ATTR_KEY_MOJITO_CALL)
     }
 
     /// Call `callee` instead, carrying `gap`, as upstream's elaborator
@@ -287,14 +285,9 @@ impl CallOp {
     }
 }
 
-#[op_interface_impl]
 impl CallOpInterface for CallOp {
     fn callee(&self, ctx: &Context) -> Option<FuncSymbolAttr> {
-        self.get_operation()
-            .deref(ctx)
-            .attributes
-            .get::<FuncSymbolAttr>(&ATTR_KEY_CALLEE)
-            .cloned()
+        op_attr::<FuncSymbolAttr>(ctx, self.get_operation(), &ATTR_KEY_CALLEE)
     }
 
     fn arguments(&self, ctx: &Context) -> Vec<Value> {
@@ -303,7 +296,6 @@ impl CallOpInterface for CallOp {
     }
 }
 
-#[op_interface_impl]
 impl RaiseEdgeInterface for CallOp {
     fn leading_operands(&self, _ctx: &Context) -> usize {
         0
@@ -388,28 +380,23 @@ impl CallIndirectOp {
         results: Vec<TypeHandle>,
     ) -> Self {
         let op: Self = new_op(ctx, results, operands, 0);
-        op.get_operation()
-            .deref_mut(ctx)
-            .attributes
-            .set(ATTR_KEY_MOJITO_CALL_INDIRECT.clone(), gap);
+        set_op_attr(ctx, op.get_operation(), &ATTR_KEY_MOJITO_CALL_INDIRECT, gap);
         op
     }
 
     /// What the call keeps beyond upstream's slots.
     pub fn gap(&self, ctx: &Context) -> Option<CallIndirectAttr> {
-        self.get_operation()
-            .deref(ctx)
-            .attributes
-            .get::<CallIndirectAttr>(&ATTR_KEY_MOJITO_CALL_INDIRECT)
-            .cloned()
+        op_attr::<CallIndirectAttr>(ctx, self.get_operation(), &ATTR_KEY_MOJITO_CALL_INDIRECT)
     }
 
     /// Set what the call keeps beyond upstream's slots to `gap`.
     pub fn set_gap(&self, ctx: &Context, gap: CallIndirectAttr) {
-        self.get_operation()
-            .deref_mut(ctx)
-            .attributes
-            .set(ATTR_KEY_MOJITO_CALL_INDIRECT.clone(), gap);
+        set_op_attr(
+            ctx,
+            self.get_operation(),
+            &ATTR_KEY_MOJITO_CALL_INDIRECT,
+            gap,
+        );
     }
 
     /// Replace the call with the `kgen.call` of `callee` carrying `gap`,
@@ -493,7 +480,6 @@ impl Canonicalize for CallIndirectOp {
     }
 }
 
-#[op_interface_impl]
 impl RaiseEdgeInterface for CallIndirectOp {
     fn leading_operands(&self, _ctx: &Context) -> usize {
         1
@@ -614,11 +600,7 @@ impl CallParamOp {
 
     /// The witness the call calls.
     pub fn callee(&self, ctx: &Context) -> Option<GetWitnessAttr> {
-        self.get_operation()
-            .deref(ctx)
-            .attributes
-            .get::<GetWitnessAttr>(&ATTR_KEY_CALLEE)
-            .cloned()
+        op_attr::<GetWitnessAttr>(ctx, self.get_operation(), &ATTR_KEY_CALLEE)
     }
 
     /// Call the witness of `type_value` instead, as upstream's elaborator
@@ -633,15 +615,10 @@ impl CallParamOp {
 
     /// What the call keeps beyond upstream's slots.
     pub fn gap(&self, ctx: &Context) -> Option<CallParamAttr> {
-        self.get_operation()
-            .deref(ctx)
-            .attributes
-            .get::<CallParamAttr>(&ATTR_KEY_MOJITO_CALL_PARAM)
-            .cloned()
+        op_attr::<CallParamAttr>(ctx, self.get_operation(), &ATTR_KEY_MOJITO_CALL_PARAM)
     }
 }
 
-#[op_interface_impl]
 impl RaiseEdgeInterface for CallParamOp {
     fn leading_operands(&self, ctx: &Context) -> usize {
         self.gap(ctx).map_or(1, |gap| usize::from(gap.receiver))
@@ -1009,6 +986,11 @@ fn collect_symbol_uses(
 }
 
 pub(crate) mod verify;
+
+register_op_interfaces! {
+    CallOpInterface => [CallOp],
+    RaiseEdgeInterface => [CallOp, CallIndirectOp, CallParamOp],
+}
 
 #[cfg(test)]
 pub(crate) mod tests;

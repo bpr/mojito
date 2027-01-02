@@ -16,15 +16,17 @@
 //! names, by the module's symbol-use verification
 //! ([`verify_struct_creations`]).
 
+use crate::effects::{Effects, declare_effects};
 use crate::mojito::IndexType;
 use crate::named_types;
+use crate::registration::register_op_interfaces;
 use pliron::builtin::op_interfaces::{
     NOpdsInterface, NRegionsInterface, NResultsInterface, OneOpdInterface, OneResultInterface,
 };
 use pliron::builtin::ops::ModuleOp;
 use pliron::common_traits::Verify;
 use pliron::context::{Context, Ptr};
-use pliron::derive::{op_interface_impl, pliron_op};
+use pliron::derive::pliron_op;
 use pliron::linked_list::ContainsLinkedList;
 use pliron::op::Op;
 use pliron::operation::Operation;
@@ -42,7 +44,6 @@ use super::constant::{Constant, ConstantAttr, constant_of, replace_constant, set
 use super::declared_params::is_spread;
 use super::memory::ATTR_KEY_INDEX;
 use super::types::{PointerType, StructType};
-use crate::effects::{Effects, MemoryEffectsInterface, side_effects};
 use crate::export::{ScalarForm, scalar_form};
 use crate::fold::{FoldAdaptor, FoldInterface, FoldResult, defined_by, rules};
 use crate::hlcf::interfaces::op_name;
@@ -158,25 +159,10 @@ impl StructCreateOp {
     }
 }
 
-#[op_interface_impl]
-impl MemoryEffectsInterface for StructCreateOp {
-    fn effects(&self, _ctx: &Context) -> Effects {
-        Effects::PURE
-    }
-}
-
-#[op_interface_impl]
-impl SideEffects for StructCreateOp {
-    fn has_side_effects(&self, ctx: &Context) -> bool {
-        side_effects(self.effects(ctx))
-    }
-}
-
 /// `StructCreateOp::fold`: the constant its constant fields are, or the
 /// container every field was read from in order (`foldTrivialStructCopy`).
 /// As a gap, a `Bool` of a host scalar's comparison is the comparison,
 /// which defines its `Bool` directly.
-#[op_interface_impl]
 impl FoldInterface for StructCreateOp {
     fn fold(&self, ctx: &Context, adaptor: &FoldAdaptor<'_>) -> Option<FoldResult> {
         let fields: Vec<Value> = self.get_operation().deref(ctx).operands().collect();
@@ -290,24 +276,9 @@ impl StructExtractOp {
     }
 }
 
-#[op_interface_impl]
-impl MemoryEffectsInterface for StructExtractOp {
-    fn effects(&self, _ctx: &Context) -> Effects {
-        Effects::PURE
-    }
-}
-
-#[op_interface_impl]
-impl SideEffects for StructExtractOp {
-    fn has_side_effects(&self, ctx: &Context) -> bool {
-        side_effects(self.effects(ctx))
-    }
-}
-
 /// `StructExtractOp::fold`: the element of a created literal struct. A copy
 /// of a reference pack, or of the struct of pointers it lowers to, holds its
 /// references.
-#[op_interface_impl]
 impl FoldInterface for StructExtractOp {
     fn fold(&self, ctx: &Context, adaptor: &FoldAdaptor<'_>) -> Option<FoldResult> {
         let index = self.index(ctx)?.index(ctx)?;
@@ -384,7 +355,6 @@ impl StructConcatOp {
 }
 
 /// Upstream's op is `Pure`.
-#[op_interface_impl]
 impl SideEffects for StructConcatOp {
     fn has_side_effects(&self, _ctx: &Context) -> bool {
         false
@@ -474,7 +444,6 @@ impl StructLoadIndirectOp {
 }
 
 /// Upstream's op is `Pure`; the elaborator expands it.
-#[op_interface_impl]
 impl SideEffects for StructLoadIndirectOp {
     fn has_side_effects(&self, _ctx: &Context) -> bool {
         false
@@ -672,6 +641,16 @@ fn copied_container(
             })
     });
     (in_order && (identity || container.num_uses(ctx) == fields.len())).then_some(container)
+}
+
+declare_effects! {
+    StructCreateOp => Effects::PURE,
+    StructExtractOp => Effects::PURE,
+}
+
+register_op_interfaces! {
+    FoldInterface => [StructCreateOp, StructExtractOp],
+    SideEffects => [StructConcatOp, StructLoadIndirectOp],
 }
 
 #[cfg(test)]

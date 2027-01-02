@@ -41,8 +41,7 @@ use pliron::builtin::op_interfaces::{
 use pliron::common_traits::Verify;
 use pliron::context::{Context, Ptr};
 use pliron::derive::{
-    CloneAttributeIntoContext, CloneIntoContext, StableHash, format, op_interface_impl,
-    pliron_attr, pliron_op,
+    CloneAttributeIntoContext, CloneIntoContext, StableHash, format, pliron_attr, pliron_op,
 };
 use pliron::identifier::Identifier;
 use pliron::op::Op;
@@ -62,7 +61,9 @@ use crate::kgen::pog::{OptionalNumber, OptionalType};
 use crate::lit::types::{OriginMutSlot, RefType};
 use crate::lit::var::{RefStructGerOp, VarDeclOp};
 use crate::mojito::OptionalName;
+use crate::op_attributes::{op_attr, set_op_attr};
 use crate::place::UseMode;
+use crate::registration::register_op_interfaces;
 use crate::types::dyn_cast;
 use crate::value::IntrinsicSubscript;
 
@@ -305,7 +306,6 @@ impl VarDeclareOp {
 }
 
 /// It begins the slot's scope and touches no memory.
-#[op_interface_impl]
 impl MemoryEffectsInterface for VarDeclareOp {
     fn effects(&self, _ctx: &Context) -> Effects {
         Effects::PURE
@@ -346,10 +346,7 @@ impl RefProjectOp {
         let operands = std::iter::once(base).chain(operand).collect();
         let op: Self = new_op(ctx, vec![result], operands, 0);
         let operation = op.get_operation();
-        operation
-            .deref_mut(ctx)
-            .attributes
-            .set(ATTR_KEY_MOJITO_PROJECT.clone(), ProjectAttr(step));
+        set_op_attr(ctx, operation, &ATTR_KEY_MOJITO_PROJECT, ProjectAttr(step));
         if let Some(index) = alternative {
             set_gep_index(ctx, operation, index);
         }
@@ -420,25 +417,17 @@ impl RefMakeOp {
     /// is, typed `result`.
     pub fn new(ctx: &mut Context, reference: Value, place: PlaceAttr, result: TypeHandle) -> Self {
         let op: Self = new_op(ctx, vec![result], vec![reference], 0);
-        op.get_operation()
-            .deref_mut(ctx)
-            .attributes
-            .set(ATTR_KEY_MOJITO_PLACE.clone(), place);
+        set_op_attr(ctx, op.get_operation(), &ATTR_KEY_MOJITO_PLACE, place);
         op
     }
 
     /// What the place keeps beyond its steps.
     pub fn place(&self, ctx: &Context) -> Option<PlaceAttr> {
-        self.get_operation()
-            .deref(ctx)
-            .attributes
-            .get::<PlaceAttr>(&ATTR_KEY_MOJITO_PLACE)
-            .cloned()
+        op_attr::<PlaceAttr>(ctx, self.get_operation(), &ATTR_KEY_MOJITO_PLACE)
     }
 }
 
 /// It reads the place it lends.
-#[op_interface_impl]
 impl MemoryEffectsInterface for RefMakeOp {
     fn effects(&self, _ctx: &Context) -> Effects {
         Effects::READS
@@ -498,10 +487,12 @@ impl StorageGetOp {
         result: TypeHandle,
     ) -> Self {
         let op: Self = new_op(ctx, vec![result], vec![base, index], 0);
-        op.get_operation()
-            .deref_mut(ctx)
-            .attributes
-            .set(ATTR_KEY_MOJITO_INTRINSIC.clone(), IntrinsicAttr(intrinsic));
+        set_op_attr(
+            ctx,
+            op.get_operation(),
+            &ATTR_KEY_MOJITO_INTRINSIC,
+            IntrinsicAttr(intrinsic),
+        );
         op
     }
 
@@ -588,17 +579,12 @@ pub fn is_place_reference(ctx: &Context, value: Value) -> bool {
 /// Give `op` the `mojito.place` `place`, what the place it accesses
 /// keeps beyond its steps.
 pub fn set_place(ctx: &Context, op: Ptr<Operation>, place: PlaceAttr) {
-    op.deref_mut(ctx)
-        .attributes
-        .set(ATTR_KEY_MOJITO_PLACE.clone(), place);
+    set_op_attr(ctx, op, &ATTR_KEY_MOJITO_PLACE, place);
 }
 
 /// The `mojito.place` `op` carries; `None` without one.
 pub fn carried_place(ctx: &Context, op: Ptr<Operation>) -> Option<PlaceAttr> {
-    op.deref(ctx)
-        .attributes
-        .get::<PlaceAttr>(&ATTR_KEY_MOJITO_PLACE)
-        .cloned()
+    op_attr::<PlaceAttr>(ctx, op, &ATTR_KEY_MOJITO_PLACE)
 }
 
 /// The slots of a body keeping them, declared into its entry block `block`.
@@ -652,3 +638,7 @@ pub(crate) fn verify_reference_step(ctx: &Context, op: Ptr<Operation>) -> Result
 }
 
 pub(crate) mod verify;
+
+register_op_interfaces! {
+    MemoryEffectsInterface => [VarDeclareOp, RefMakeOp],
+}

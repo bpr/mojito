@@ -24,6 +24,7 @@ use pliron::value::Value;
 use pliron::verify_err;
 
 use crate::hlcf::ops::new_op;
+use crate::op_attributes::{op_attr, set_op_attr};
 use crate::types::dyn_cast;
 
 pliron::dict_key!(
@@ -53,20 +54,18 @@ impl TrapIfOp {
         let op: Self = new_op(ctx, Vec::new(), vec![condition], 0);
         let ty = IntegerType::get(ctx, 32, Signedness::Signless);
         let category = IntegerAttr::new(ty, APInt::from_u32(category, bw(32)));
-        op.get_operation()
-            .deref_mut(ctx)
-            .attributes
-            .set(ATTR_KEY_MOJITO_TRAP_CATEGORY.clone(), category);
+        set_op_attr(
+            ctx,
+            op.get_operation(),
+            &ATTR_KEY_MOJITO_TRAP_CATEGORY,
+            category,
+        );
         op
     }
 
     /// The category it traps with; `None` in a malformed op.
     pub fn category(&self, ctx: &Context) -> Option<IntegerAttr> {
-        self.get_operation()
-            .deref(ctx)
-            .attributes
-            .get::<IntegerAttr>(&ATTR_KEY_MOJITO_TRAP_CATEGORY)
-            .cloned()
+        op_attr::<IntegerAttr>(ctx, self.get_operation(), &ATTR_KEY_MOJITO_TRAP_CATEGORY)
     }
 }
 

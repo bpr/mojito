@@ -137,6 +137,55 @@ pub const fn var_use_effects(mode: UseMode) -> Effects {
     }
 }
 
+/// Declare what ops do to memory, whoever their operands are, and that each is
+/// dead when its results are unless it writes ([`side_effects`]):
+///
+/// ```ignore
+/// declare_effects! {
+///     ArrayCreateOp => Effects::PURE,
+///     ArrayGetOp => Effects::MAY_TRAP,
+/// }
+/// ```
+///
+/// An op whose effects depend on it implements [`MemoryEffectsInterface`]
+/// itself, and [`derive_side_effects`] declares the rest.
+macro_rules! declare_effects {
+    ($($op:ident => $effects:expr),+ $(,)?) => {
+        $(
+            impl $crate::effects::MemoryEffectsInterface for $op {
+                fn effects(&self, _: &::pliron::context::Context) -> $crate::effects::Effects {
+                    $effects
+                }
+            }
+        )+
+
+        $crate::effects::derive_side_effects!($($op),+);
+    };
+}
+pub(crate) use declare_effects;
+
+/// Register each op's [`MemoryEffectsInterface`], and answer Pliron's
+/// dead-code pass from it by [`side_effects`].
+macro_rules! derive_side_effects {
+    ($($op:ident),+ $(,)?) => {
+        $(
+            impl ::pliron::opts::dce::SideEffects for $op {
+                fn has_side_effects(&self, ctx: &::pliron::context::Context) -> bool {
+                    $crate::effects::side_effects(
+                        $crate::effects::MemoryEffectsInterface::effects(self, ctx),
+                    )
+                }
+            }
+        )+
+
+        $crate::registration::register_op_interfaces! {
+            $crate::effects::MemoryEffectsInterface => [$($op),+],
+            ::pliron::opts::dce::SideEffects => [$($op),+],
+        }
+    };
+}
+pub(crate) use derive_side_effects;
+
 #[cfg(test)]
 pub(crate) mod tests {
     use pliron::op::Op;

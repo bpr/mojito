@@ -14,6 +14,11 @@ to evolve under the `0.x` compatibility rules.
   (R3287). No behavior changes yet. The three slices R751 asked for are R3593
   to R3595.
 
+- The dialects register what implements each interface, and declare what each op does to
+  memory, by `macro_rules!` tables, in place of 234 uses of Pliron's interface proc macros
+  and two local macros. The proc macros that remain are built optimized. A clean check of
+  `mojito-dialect` takes 7.9 s of CPU time where it took 8.8 s. No behavior changes.
+
 - A nested `def`'s statements are emitted one at a time, each as its check ends (R3897), as
   upstream's parser emits them into the nested body. They were emitted together as the
   outermost `def` closed. The modules are unchanged, except that the closures of an untaken

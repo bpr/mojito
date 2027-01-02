@@ -12,7 +12,7 @@
 //! denotes, which the elaborator closes per instance, with its constant
 //! form gap ([`Ordering`]). A `syncscope` is a constant typed
 //! `!kgen.string`, as upstream's `AttrOfType<KGEN_StringType>`. Each op
-//! reads and writes ([`MemoryEffectsInterface`]).
+//! reads and writes ([`declare_effects`]).
 //!
 //! As the memory ops' gap (`docs/notes/hlcf-dialect.md` §Memory), an
 //! address is a `!lit.ref` or a `Pointer` as well as upstream's
@@ -27,13 +27,11 @@ use pliron::builtin::op_interfaces::{
 use pliron::common_traits::Verify;
 use pliron::context::{Context, Ptr};
 use pliron::derive::{
-    CloneAttributeIntoContext, CloneIntoContext, StableHash, format, op_interface_impl,
-    pliron_attr, pliron_op,
+    CloneAttributeIntoContext, CloneIntoContext, StableHash, format, pliron_attr, pliron_op,
 };
 use pliron::identifier::Identifier;
 use pliron::op::Op;
 use pliron::operation::Operation;
-use pliron::opts::dce::SideEffects;
 use pliron::printable::Printable;
 use pliron::result::Result;
 use pliron::r#type::{TypeHandle, Typed};
@@ -43,7 +41,7 @@ use pliron::verify_err;
 use mojito_ast::ast::Dtype;
 
 use super::memory::address_element;
-use crate::effects::{Effects, MemoryEffectsInterface, side_effects};
+use crate::effects::{Effects, declare_effects};
 use crate::hlcf::interfaces::op_name;
 use crate::hlcf::ops::new_op;
 use crate::kgen::constant::{Constant, ConstantAttr, constant_of, set_constant};
@@ -55,6 +53,7 @@ use crate::mojito::foreign::{
     ATTR_KEY_MOJITO_FAILURE_ORDERING_FORM, ATTR_KEY_MOJITO_ORDERING_FORM,
     ATTR_KEY_MOJITO_SYNCSCOPE_FORM,
 };
+use crate::op_attributes::{has_op_attr, set_op_attr};
 use crate::type_facts::atomic_holds;
 use crate::types::{PayloadDtype, dyn_cast};
 
@@ -226,8 +225,10 @@ pub fn set_ordering(
 ) {
     match ordering {
         Ordering::Known(ordering) => {
-            op.deref_mut(ctx).attributes.set(
-                key.clone(),
+            set_op_attr(
+                ctx,
+                op,
+                key,
                 AtomicOrderingAttr(PayloadOrdering::import(ordering)),
             );
         }
@@ -345,8 +346,10 @@ impl AtomicRmwOp {
         ordering: Ordering,
     ) -> Self {
         let op: Self = new_op(ctx, vec![result], vec![address, value], 0);
-        op.get_operation().deref_mut(ctx).attributes.set(
-            ATTR_KEY_BIN_OP.clone(),
+        set_op_attr(
+            ctx,
+            op.get_operation(),
+            &ATTR_KEY_BIN_OP,
             AtomicBinOpAttr(PayloadBinOp::import(bin_op)),
         );
         set_access_ordering(ctx, op.get_operation(), ordering);
@@ -443,10 +446,7 @@ impl AtomicCmpxchgOp {
             failure,
         );
         if weak {
-            operation
-                .deref_mut(ctx)
-                .attributes
-                .set(ATTR_KEY_WEAK.clone(), UnitAttr::new());
+            set_op_attr(ctx, operation, &ATTR_KEY_WEAK, UnitAttr::new());
         }
         op
     }
@@ -473,11 +473,7 @@ impl AtomicCmpxchgOp {
 
     /// Whether the exchange may fail spuriously.
     pub fn weak(&self, ctx: &Context) -> bool {
-        self.get_operation()
-            .deref(ctx)
-            .attributes
-            .get::<UnitAttr>(&ATTR_KEY_WEAK)
-            .is_some()
+        has_op_attr::<UnitAttr>(ctx, self.get_operation(), &ATTR_KEY_WEAK)
     }
 }
 
@@ -574,28 +570,11 @@ impl Verify for FenceOp {
     }
 }
 
-/// Declare `$op`'s effects: it reads and writes.
-macro_rules! atomic_effects {
-    ($op:ident) => {
-        #[op_interface_impl]
-        impl MemoryEffectsInterface for $op {
-            fn effects(&self, _ctx: &Context) -> Effects {
-                Effects::READS.with(Effects::WRITES)
-            }
-        }
-
-        #[op_interface_impl]
-        impl SideEffects for $op {
-            fn has_side_effects(&self, ctx: &Context) -> bool {
-                side_effects(self.effects(ctx))
-            }
-        }
-    };
+declare_effects! {
+    AtomicRmwOp => Effects::READS.with(Effects::WRITES),
+    AtomicCmpxchgOp => Effects::READS.with(Effects::WRITES),
+    FenceOp => Effects::READS.with(Effects::WRITES),
 }
-
-atomic_effects!(AtomicRmwOp);
-atomic_effects!(AtomicCmpxchgOp);
-atomic_effects!(FenceOp);
 
 /// The dtypes an atomic value's lanes may be.
 #[derive(Clone, Copy)]

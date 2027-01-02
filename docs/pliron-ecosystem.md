@@ -145,9 +145,10 @@ sparse and dense analyses over regions.
 The counterpart of ODS/TableGen. Issue #42 is open: the maintainer favors
 declarative specifications through macros and does not plan TableGen soon.
 
-- **Mojito's position:** roadmap R3291 waits for 150 hand-written ops. The last
-  real count was 90, out of 128, on 2026-12-17. On 2026-12-24 a search finds
-  115 `#[pliron_op` sites, which is not the same count.
+- **Mojito's position:** roadmap R3291 waits for the Pliron release with
+  bytecode, which may change what the derives write. On 2027-01-01 Mojito
+  writes out 110 ops, 119 attributes, and 29 types, and registers their
+  interfaces by `macro_rules!` tables.
 - **What that count showed:** of the 264 places a verifier refuses an op, 180
   state what an ODS constraint states. So type and attribute constraints would
   help more than generated builders
@@ -213,7 +214,7 @@ filling it.
 3. CSE with the memory-effects interface, proposed upstream together.
 4. The `offside` tutorial, whenever it is ready. It depends on nothing here.
 5. The reducer, or the next pass from project 2, whichever Mojito needs first.
-6. The definition generator, if the R3291 recount reaches 150.
+6. The definition generator, once the Pliron release with bytecode is out (R3291).
 
 Mojito depends only on released Pliron versions, so it can use the standalone
 crates once they are published, but keeps its own CSE until a Pliron release

@@ -6,7 +6,7 @@
 //! inner `.` as Pliron's op names are identifiers (`pop.simd_splat`). Each
 //! takes and yields `!kgen.simd` lanes. Upstream declares each `Pure`; here a
 //! lane read, a lane write, and a shuffle may trap
-//! ([`MemoryEffectsInterface`]), on a lane out of bounds.
+//! ([`declare_effects`]), on a lane out of bounds.
 //!
 //! A width or dtype a template's parameter leaves open is judged by the
 //! instance that closes it, unless upstream's rule compares the two slots as
@@ -21,9 +21,8 @@ use pliron::builtin::op_interfaces::{
 };
 use pliron::common_traits::Verify;
 use pliron::context::Context;
-use pliron::derive::{op_interface_impl, pliron_op};
+use pliron::derive::pliron_op;
 use pliron::op::Op;
-use pliron::opts::dce::SideEffects;
 use pliron::printable::Printable;
 use pliron::result::Result;
 use pliron::r#type::{TypeHandle, Typed};
@@ -34,7 +33,7 @@ use mojito_ast::ast::Dtype;
 
 use super::scalar::index_scalar;
 use super::types::ArrayType;
-use crate::effects::{Effects, MemoryEffectsInterface, side_effects};
+use crate::effects::{Effects, declare_effects};
 use crate::fold::{FoldAdaptor, FoldInterface, FoldResult, rules};
 use crate::hlcf::interfaces::op_name;
 use crate::hlcf::ops::new_op;
@@ -45,6 +44,7 @@ use crate::kgen::types::{SimdDtypeSlot, SimdType, SimdWidthSlot};
 use crate::mlir::storage_bits;
 use crate::mojito::IndexType;
 use crate::pop::attrs::ArrayAttr;
+use crate::registration::register_op_interfaces;
 use crate::types::{PayloadDtype, dyn_cast, isa};
 
 pliron::dict_key!(
@@ -77,7 +77,6 @@ impl SplatOp {
 
 /// `SIMDSplatOp::fold`: the vector of a constant lane, or the operand of a
 /// splat into its own type.
-#[op_interface_impl]
 impl FoldInterface for SplatOp {
     fn fold(&self, ctx: &Context, adaptor: &FoldAdaptor<'_>) -> Option<FoldResult> {
         let dest = self.result_type(ctx);
@@ -139,7 +138,6 @@ impl CastOp {
 
 /// `CastOp::fold`: the lane a constant host integer wraps to, or the operand
 /// of a cast to its own type.
-#[op_interface_impl]
 impl FoldInterface for CastOp {
     fn fold(&self, ctx: &Context, adaptor: &FoldAdaptor<'_>) -> Option<FoldResult> {
         let dest = self.result_type(ctx);
@@ -422,7 +420,6 @@ impl ExtractElementOp {
 
 /// `SIMDExtractElementOp::fold`: the vector itself when it is one lane, or
 /// the lane a constant position picks of a constant vector.
-#[op_interface_impl]
 impl FoldInterface for ExtractElementOp {
     fn fold(&self, ctx: &Context, adaptor: &FoldAdaptor<'_>) -> Option<FoldResult> {
         let (vector, position) = {
@@ -551,10 +548,9 @@ macro_rules! reduce_op {
             }
         }
 
-        simd_effects!($op, Effects::PURE);
+        declare_effects! { $op => Effects::PURE }
 
         /// The reduction of one lane is that lane.
-        #[op_interface_impl]
         impl FoldInterface for $op {
             fn fold(&self, ctx: &Context, adaptor: &FoldAdaptor<'_>) -> Option<FoldResult> {
                 let vector = self.get_operand(ctx);
@@ -565,6 +561,8 @@ macro_rules! reduce_op {
             }
         }
 
+        register_op_interfaces! { FoldInterface => [$op] }
+
         impl Verify for $op {
             fn verify(&self, ctx: &Context) -> Result<()> {
                 verify_reduce(self, ctx, self.get_operand(ctx).get_type(ctx))
@@ -573,32 +571,15 @@ macro_rules! reduce_op {
     };
 }
 
-/// Declare `$op`'s effects, `$effects`.
-macro_rules! simd_effects {
-    ($op:ident, $effects:expr) => {
-        #[op_interface_impl]
-        impl MemoryEffectsInterface for $op {
-            fn effects(&self, _ctx: &Context) -> Effects {
-                $effects
-            }
-        }
-
-        #[op_interface_impl]
-        impl SideEffects for $op {
-            fn has_side_effects(&self, ctx: &Context) -> bool {
-                side_effects(self.effects(ctx))
-            }
-        }
-    };
+declare_effects! {
+    SplatOp => Effects::PURE,
+    CastOp => Effects::PURE,
+    BitcastOp => Effects::PURE,
+    ShuffleOp => Effects::MAY_TRAP,
+    SimdSelectOp => Effects::PURE,
+    ExtractElementOp => Effects::MAY_TRAP,
+    InsertElementOp => Effects::MAY_TRAP,
 }
-
-simd_effects!(SplatOp, Effects::PURE);
-simd_effects!(CastOp, Effects::PURE);
-simd_effects!(BitcastOp, Effects::PURE);
-simd_effects!(ShuffleOp, Effects::MAY_TRAP);
-simd_effects!(SimdSelectOp, Effects::PURE);
-simd_effects!(ExtractElementOp, Effects::MAY_TRAP);
-simd_effects!(InsertElementOp, Effects::MAY_TRAP);
 
 reduce_op!(
     /// `pop.simd.reduce_and`: the bitwise and of a vector's lanes, every
@@ -718,6 +699,10 @@ fn bits(simd: &SimdType) -> Option<i64> {
         }
         _ => None,
     }
+}
+
+register_op_interfaces! {
+    FoldInterface => [SplatOp, CastOp, ExtractElementOp],
 }
 
 #[cfg(test)]

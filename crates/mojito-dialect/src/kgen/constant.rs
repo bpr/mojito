@@ -19,11 +19,14 @@
 //! !kgen.scalar<bool>`, a constant node of that type, and a symbolic one its
 //! expression, typed by its own type (`Bool`, a gap the note lists).
 
+use crate::effects::{Effects, declare_effects};
 use crate::kgen::param::aggregate::VariantAttr;
 use crate::kgen::param::constants::{DeferredAttr, TargetParamAttr};
 use crate::kgen::param::error::ParamError;
 use crate::named_types;
+use crate::op_attributes::{op_attr, set_op_attr};
 use crate::pop::literal::{FloatLiteralAttr, IntLiteralAttr};
+use crate::registration::register_op_interfaces;
 use pliron::builtin::attr_interfaces::TypedAttrInterface;
 use pliron::builtin::attributes::IntegerAttr;
 use pliron::builtin::op_interfaces::{
@@ -32,11 +35,10 @@ use pliron::builtin::op_interfaces::{
 use pliron::builtin::types::{IntegerType, Signedness};
 use pliron::common_traits::Verify;
 use pliron::context::{Context, Ptr};
-use pliron::derive::{op_interface_impl, pliron_op};
+use pliron::derive::pliron_op;
 use pliron::identifier::Identifier;
 use pliron::op::Op;
 use pliron::operation::Operation;
-use pliron::opts::dce::SideEffects;
 use pliron::printable::Printable;
 use pliron::result::Result;
 use pliron::r#type::TypeHandle;
@@ -58,7 +60,6 @@ use super::param::value::{LiteralValue, ScalarValue};
 use super::pog::OptionalType;
 use super::types::{GeneratorType, ParamListType, SimdType, StringType};
 use crate::attr_type_replacer::Replacement;
-use crate::effects::{Effects, MemoryEffectsInterface, side_effects};
 use crate::fold::{FoldAdaptor, FoldInterface, FoldResult, materialize_constant};
 use crate::hlcf::ops::{is_bool_scalar, is_condition, new_op};
 use crate::interp::{MemRefAttr, PointerAttr, StoreToMemAttr, UninitMemAttr};
@@ -456,21 +457,6 @@ impl ParamConstantOp {
     }
 }
 
-#[op_interface_impl]
-impl MemoryEffectsInterface for ParamConstantOp {
-    fn effects(&self, _ctx: &Context) -> Effects {
-        Effects::PURE
-    }
-}
-
-/// Upstream's op is `Pure`.
-#[op_interface_impl]
-impl SideEffects for ParamConstantOp {
-    fn has_side_effects(&self, _ctx: &Context) -> bool {
-        false
-    }
-}
-
 impl Verify for ParamConstantOp {
     fn verify(&self, ctx: &Context) -> Result<()> {
         let Some(constant) = self.constant(ctx) else {
@@ -535,22 +521,6 @@ impl IsRunInComptimeInterpreterOp {
     }
 }
 
-#[op_interface_impl]
-impl MemoryEffectsInterface for IsRunInComptimeInterpreterOp {
-    fn effects(&self, _ctx: &Context) -> Effects {
-        Effects::ANY
-    }
-}
-
-/// Upstream's op declares no memory effects, so it has any: its answer
-/// depends on who runs it.
-#[op_interface_impl]
-impl SideEffects for IsRunInComptimeInterpreterOp {
-    fn has_side_effects(&self, ctx: &Context) -> bool {
-        side_effects(self.effects(ctx))
-    }
-}
-
 impl Verify for IsRunInComptimeInterpreterOp {
     fn verify(&self, ctx: &Context) -> Result<()> {
         let result = self.result_type(ctx);
@@ -598,10 +568,12 @@ impl SourceLocOp {
             &ATTR_KEY_MOJITO_INLINE_COUNT_FORM,
             inline_count,
         );
-        op.get_operation()
-            .deref_mut(ctx)
-            .attributes
-            .set(ATTR_KEY_MOJITO_SOURCE_SITES.clone(), sites);
+        set_op_attr(
+            ctx,
+            op.get_operation(),
+            &ATTR_KEY_MOJITO_SOURCE_SITES,
+            sites,
+        );
         op.set_inlined_frames(ctx, inlined_frames);
         op
     }
@@ -620,10 +592,12 @@ impl SourceLocOp {
     pub fn set_inlined_frames(&self, ctx: &Context, frames: u64) {
         let ty = IntegerType::get(ctx, 64, Signedness::Signless);
         let frames = IntegerAttr::new(ty, APInt::from_u64(frames, bw(64)));
-        self.get_operation()
-            .deref_mut(ctx)
-            .attributes
-            .set(ATTR_KEY_MOJITO_INLINED_FRAMES.clone(), frames);
+        set_op_attr(
+            ctx,
+            self.get_operation(),
+            &ATTR_KEY_MOJITO_INLINED_FRAMES,
+            frames,
+        );
     }
 
     /// The inline count and its form gap.
@@ -650,11 +624,7 @@ impl SourceLocOp {
 
     /// The call-site chain.
     pub fn sites(&self, ctx: &Context) -> Option<SourceSitesAttr> {
-        self.get_operation()
-            .deref(ctx)
-            .attributes
-            .get::<SourceSitesAttr>(&ATTR_KEY_MOJITO_SOURCE_SITES)
-            .cloned()
+        op_attr::<SourceSitesAttr>(ctx, self.get_operation(), &ATTR_KEY_MOJITO_SOURCE_SITES)
     }
 
     /// The point the op reports, once inlining has added more frames than
@@ -700,26 +670,10 @@ impl SourceLocOp {
 }
 
 /// `SourceLocOp::fold`: the `(line, column, file)` its count names.
-#[op_interface_impl]
 impl FoldInterface for SourceLocOp {
     fn fold(&self, ctx: &Context, _adaptor: &FoldAdaptor<'_>) -> Option<FoldResult> {
         let point = self.reached(ctx)?.payload(ctx);
         Some(FoldResult::constant(ctx, point, self.get_result(ctx)))
-    }
-}
-
-#[op_interface_impl]
-impl MemoryEffectsInterface for SourceLocOp {
-    fn effects(&self, _ctx: &Context) -> Effects {
-        Effects::READS
-    }
-}
-
-/// Upstream's op is `Pure`.
-#[op_interface_impl]
-impl SideEffects for SourceLocOp {
-    fn has_side_effects(&self, _ctx: &Context) -> bool {
-        false
     }
 }
 
@@ -903,6 +857,20 @@ fn is_location_tuple(ctx: &Context, ty: TypeHandle) -> bool {
         && isa::<IndexType>(ctx, *line)
         && isa::<IndexType>(ctx, *column)
         && isa::<StringType>(ctx, *file)
+}
+
+declare_effects! {
+    // Upstream's op is `Pure`.
+    ParamConstantOp => Effects::PURE,
+    // Upstream's op declares no memory effects, so it has any: its answer
+    // depends on who runs it.
+    IsRunInComptimeInterpreterOp => Effects::ANY,
+    // Upstream's op is `Pure`.
+    SourceLocOp => Effects::READS,
+}
+
+register_op_interfaces! {
+    FoldInterface => [SourceLocOp],
 }
 
 #[cfg(test)]

@@ -47,6 +47,7 @@ use crate::mojito::slot::{
     carried_place,
 };
 use crate::move_lattice::Key;
+use crate::op_attributes::op_attr;
 use crate::place::OwnedStep;
 use crate::pop::array::ArrayCreateOp;
 use crate::rewriter::{named_values, operands, region_blocks};
@@ -342,11 +343,7 @@ impl Slots {
             .next()
             .and_then(|region| region.deref(ctx).get_head())
             .map_or_else(|| input_err_noloc!("`{symbol}` has a body"), Ok)?;
-        let params = function
-            .deref(ctx)
-            .attributes
-            .get::<SlotsAttr>(&ATTR_KEY_MOJITO_SLOTS)
-            .cloned()
+        let params = op_attr::<SlotsAttr>(ctx, function, &ATTR_KEY_MOJITO_SLOTS)
             .unwrap_or_else(|| SlotsAttr(Vec::new()));
         let mut names = Vec::new();
         let mut values = HashMap::new();

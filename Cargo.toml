@@ -231,6 +231,16 @@ required-features = ["backend-pliron"]
 [profile.dev]
 debug = "line-tables-only"
 
+# The proc macros `mojito-dialect` expands most, and what they are written
+# with, run optimized: each check of that crate is about 0.25 s of CPU time
+# shorter, for about 4 s more of a first build.
+[profile.dev.package]
+linkme-impl.opt-level = 2
+pliron-derive.opt-level = 2
+proc-macro2.opt-level = 2
+quote.opt-level = 2
+syn.opt-level = 2
+
 # Release code with full debug info for sampling profilers (samply/perf):
 # `cargo build --profile profiling` -> target/profiling/mojito.
 [profile.profiling]

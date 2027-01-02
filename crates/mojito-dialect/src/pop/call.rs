@@ -19,10 +19,9 @@ use pliron::builtin::op_interfaces::NRegionsInterface;
 use pliron::builtin::types::{IntegerType, Signedness};
 use pliron::common_traits::Verify;
 use pliron::context::{Context, Ptr};
-use pliron::derive::{op_interface_impl, pliron_op};
+use pliron::derive::pliron_op;
 use pliron::op::Op;
 use pliron::operation::Operation;
-use pliron::opts::dce::SideEffects;
 use pliron::printable::Printable;
 use pliron::result::Result;
 use pliron::r#type::{TypeHandle, Typed};
@@ -33,7 +32,7 @@ use mojito_ast::ast::Dtype;
 use mojito_ast::lang_items::LangItem;
 
 use super::memory::{holds_reference, index_attr, pointer_struct};
-use crate::effects::{Effects, MemoryEffectsInterface, side_effects};
+use crate::effects::{Effects, MemoryEffectsInterface, declare_effects, derive_side_effects};
 use crate::ffi;
 use crate::ffi::CType;
 use crate::hlcf::ops::new_op;
@@ -45,6 +44,7 @@ use crate::kgen::types::{NoneType, StringType, StructType};
 use crate::kgen::utils::is_parametric;
 use crate::lit::types as lit;
 use crate::mojito::foreign::{ATTR_KEY_MOJITO_HAS_SIDE_EFFECTS_FORM, ATTR_KEY_MOJITO_INTRIN_FORM};
+use crate::op_attributes::set_op_attr;
 use crate::types::{dyn_cast, isa};
 
 pliron::dict_key!(
@@ -104,20 +104,6 @@ impl ExternalCallOp {
             Some(symbol) => Ok(symbol.to_string()),
             _ => input_err_noloc!("a `pop.external_call` names its callee by a `!kgen.string`"),
         }
-    }
-}
-
-#[op_interface_impl]
-impl MemoryEffectsInterface for ExternalCallOp {
-    fn effects(&self, _ctx: &Context) -> Effects {
-        Effects::ANY
-    }
-}
-
-#[op_interface_impl]
-impl SideEffects for ExternalCallOp {
-    fn has_side_effects(&self, ctx: &Context) -> bool {
-        side_effects(self.effects(ctx))
     }
 }
 
@@ -217,10 +203,12 @@ impl CallLlvmIntrinsicOp {
         op.set_side_effect(ctx, has_side_effect);
         if let Some(position) = spread {
             let pack = index_attr(ctx, position as u64);
-            op.get_operation()
-                .deref_mut(ctx)
-                .attributes
-                .set(ATTR_KEY_EXPAND_PACK_OPERAND_IDX.clone(), pack);
+            set_op_attr(
+                ctx,
+                op.get_operation(),
+                &ATTR_KEY_EXPAND_PACK_OPERAND_IDX,
+                pack,
+            );
         }
         op
     }
@@ -314,7 +302,6 @@ impl CallLlvmIntrinsicOp {
 
 /// The call may trap alone when its flag is closed false, and do anything
 /// otherwise.
-#[op_interface_impl]
 impl MemoryEffectsInterface for CallLlvmIntrinsicOp {
     fn effects(&self, ctx: &Context) -> Effects {
         if self.known_side_effect(ctx) == Some(false) {
@@ -322,13 +309,6 @@ impl MemoryEffectsInterface for CallLlvmIntrinsicOp {
         } else {
             Effects::ANY
         }
-    }
-}
-
-#[op_interface_impl]
-impl SideEffects for CallLlvmIntrinsicOp {
-    fn has_side_effects(&self, ctx: &Context) -> bool {
-        side_effects(self.effects(ctx))
     }
 }
 
@@ -444,6 +424,12 @@ fn scalar_dtype(ctx: &Context, ty: TypeHandle) -> Option<Dtype> {
         _ => None,
     }
 }
+
+declare_effects! {
+    ExternalCallOp => Effects::ANY,
+}
+
+derive_side_effects!(CallLlvmIntrinsicOp);
 
 #[cfg(test)]
 mod tests;

@@ -24,7 +24,7 @@ use pliron::builtin::op_interfaces::{
 use pliron::builtin::types::{IntegerType, Signedness};
 use pliron::common_traits::Verify;
 use pliron::context::{Context, Ptr};
-use pliron::derive::{op_interface_impl, pliron_op};
+use pliron::derive::pliron_op;
 use pliron::linked_list::LinkedList;
 use pliron::op::Op;
 use pliron::operation::Operation;
@@ -40,7 +40,7 @@ use mojito_ast::lang_items::LangItem;
 
 use super::atomic::{is_atomic_access, verify_access_ordering};
 use super::types::ArrayType;
-use crate::effects::{Effects, MemoryEffectsInterface, side_effects};
+use crate::effects::{Effects, MemoryEffectsInterface, declare_effects, derive_side_effects};
 use crate::fold::rules::recursively_empty;
 use crate::fold::{Canonicalize, FoldAdaptor, defined_by};
 use crate::hlcf::ops::new_op;
@@ -57,7 +57,9 @@ use crate::lit::origin::{holds_loan, is_held_by_pointer, mut_cast, reference_mut
 use crate::lit::types::{OriginMutSlot, RefType, StructType};
 use crate::mlir::AtomicOp;
 use crate::mojito::constant::ATTR_KEY_MOJITO_CONST_FORM;
+use crate::op_attributes::has_op_attr;
 use crate::pop::scalar::index_scalar;
+use crate::registration::register_op_interfaces;
 use crate::type_facts::{accessible_as, atomic_holds};
 use crate::types::{PayloadAddressSpace, PayloadTyArg, dyn_cast, isa};
 
@@ -112,25 +114,7 @@ impl StackAllocationOp {
 
     /// Whether lifetime markers may name the storage.
     pub fn marked(&self, ctx: &Context) -> bool {
-        self.get_operation()
-            .deref(ctx)
-            .attributes
-            .get::<UnitAttr>(&ATTR_KEY_MARKED_LIFETIMES)
-            .is_some()
-    }
-}
-
-#[op_interface_impl]
-impl MemoryEffectsInterface for StackAllocationOp {
-    fn effects(&self, _ctx: &Context) -> Effects {
-        Effects::ALLOCATES
-    }
-}
-
-#[op_interface_impl]
-impl SideEffects for StackAllocationOp {
-    fn has_side_effects(&self, ctx: &Context) -> bool {
-        side_effects(self.effects(ctx))
+        has_op_attr::<UnitAttr>(ctx, self.get_operation(), &ATTR_KEY_MARKED_LIFETIMES)
     }
 }
 
@@ -178,7 +162,6 @@ impl StackAllocLifetimeStartOp {
 }
 
 /// The marker allocates each operand, and does nothing when it names none.
-#[op_interface_impl]
 impl MemoryEffectsInterface for StackAllocLifetimeStartOp {
     fn effects(&self, ctx: &Context) -> Effects {
         marker_effects(ctx, self.get_operation(), Effects::ALLOCATES)
@@ -188,7 +171,6 @@ impl MemoryEffectsInterface for StackAllocLifetimeStartOp {
 /// Its effect falls on each operand, and MLIR's `wouldOpBeTriviallyDead`
 /// never discounts an `Allocate` or `Free` of an operand: a marker naming
 /// none has no effect, and is dead.
-#[op_interface_impl]
 impl SideEffects for StackAllocLifetimeStartOp {
     fn has_side_effects(&self, ctx: &Context) -> bool {
         !self.effects(ctx).free_of_effects()
@@ -220,7 +202,6 @@ impl StackAllocLifetimeEndOp {
 }
 
 /// The marker frees each operand, and does nothing when it names none.
-#[op_interface_impl]
 impl MemoryEffectsInterface for StackAllocLifetimeEndOp {
     fn effects(&self, ctx: &Context) -> Effects {
         marker_effects(ctx, self.get_operation(), Effects::FREES)
@@ -228,7 +209,6 @@ impl MemoryEffectsInterface for StackAllocLifetimeEndOp {
 }
 
 /// As [`StackAllocLifetimeStartOp`]'s.
-#[op_interface_impl]
 impl SideEffects for StackAllocLifetimeEndOp {
     fn has_side_effects(&self, ctx: &Context) -> bool {
         !self.effects(ctx).free_of_effects()
@@ -264,18 +244,10 @@ impl LoadOp {
     }
 }
 
-#[op_interface_impl]
+/// An atomic load also writes.
 impl MemoryEffectsInterface for LoadOp {
     fn effects(&self, ctx: &Context) -> Effects {
         access_effects(ctx, self.get_operation(), Effects::READS)
-    }
-}
-
-/// An atomic load also writes.
-#[op_interface_impl]
-impl SideEffects for LoadOp {
-    fn has_side_effects(&self, ctx: &Context) -> bool {
-        side_effects(self.effects(ctx))
     }
 }
 
@@ -332,17 +304,9 @@ impl StoreOp {
     }
 }
 
-#[op_interface_impl]
 impl MemoryEffectsInterface for StoreOp {
     fn effects(&self, ctx: &Context) -> Effects {
         access_effects(ctx, self.get_operation(), Effects::WRITES)
-    }
-}
-
-#[op_interface_impl]
-impl SideEffects for StoreOp {
-    fn has_side_effects(&self, ctx: &Context) -> bool {
-        side_effects(self.effects(ctx))
     }
 }
 
@@ -400,20 +364,6 @@ impl ArrayGepOp {
     /// typed `result`.
     pub fn new(ctx: &mut Context, array: Value, index: Value, result: TypeHandle) -> Self {
         new_op(ctx, vec![result], vec![array, index], 0)
-    }
-}
-
-#[op_interface_impl]
-impl MemoryEffectsInterface for ArrayGepOp {
-    fn effects(&self, _ctx: &Context) -> Effects {
-        Effects::MAY_TRAP
-    }
-}
-
-#[op_interface_impl]
-impl SideEffects for ArrayGepOp {
-    fn has_side_effects(&self, ctx: &Context) -> bool {
-        side_effects(self.effects(ctx))
     }
 }
 
@@ -477,20 +427,6 @@ impl PointerBitcastOp {
     /// `input` retyped to `output`.
     pub fn new(ctx: &mut Context, input: Value, output: TypeHandle) -> Self {
         new_op(ctx, vec![output], vec![input], 0)
-    }
-}
-
-#[op_interface_impl]
-impl MemoryEffectsInterface for PointerBitcastOp {
-    fn effects(&self, _ctx: &Context) -> Effects {
-        Effects::PURE
-    }
-}
-
-#[op_interface_impl]
-impl SideEffects for PointerBitcastOp {
-    fn has_side_effects(&self, ctx: &Context) -> bool {
-        side_effects(self.effects(ctx))
     }
 }
 
@@ -578,21 +514,6 @@ impl GlobalConstantOp {
             &ATTR_KEY_MOJITO_CONST_FORM,
             constant,
         );
-    }
-}
-
-#[op_interface_impl]
-impl MemoryEffectsInterface for GlobalConstantOp {
-    fn effects(&self, _ctx: &Context) -> Effects {
-        Effects::PURE
-    }
-}
-
-/// Upstream's op is `Pure`.
-#[op_interface_impl]
-impl SideEffects for GlobalConstantOp {
-    fn has_side_effects(&self, ctx: &Context) -> bool {
-        side_effects(self.effects(ctx))
     }
 }
 
@@ -839,6 +760,21 @@ fn verify_lifetime_marker(op: &dyn Op, ctx: &Context, name: &str) -> Result<()> 
         }
     }
     Ok(())
+}
+
+declare_effects! {
+    StackAllocationOp => Effects::ALLOCATES,
+    ArrayGepOp => Effects::MAY_TRAP,
+    PointerBitcastOp => Effects::PURE,
+    // Upstream's op is `Pure`.
+    GlobalConstantOp => Effects::PURE,
+}
+
+derive_side_effects!(LoadOp, StoreOp);
+
+register_op_interfaces! {
+    MemoryEffectsInterface => [StackAllocLifetimeStartOp, StackAllocLifetimeEndOp],
+    SideEffects => [StackAllocLifetimeStartOp, StackAllocLifetimeEndOp],
 }
 
 #[cfg(test)]

@@ -5,7 +5,7 @@
 //! `index.floordivs`, `index.and`, and `index.shrs`, each over operands and a
 //! result of `index` (`SameOperandsAndResultType`), and `index.cmp`, a compare
 //! under its `#index.cmp_predicate` into an `i1`. Each is `Pure` but the two
-//! divisions, which may trap on a zero divisor ([`MemoryEffectsInterface`]).
+//! divisions, which may trap on a zero divisor ([`declare_effects`]).
 
 use pliron::builtin::op_interfaces::{
     NOpdsInterface, NRegionsInterface, NResultsInterface, OneResultInterface,
@@ -13,17 +13,16 @@ use pliron::builtin::op_interfaces::{
 };
 use pliron::builtin::types::{IntegerType, Signedness};
 
-use crate::effects::{Effects, MemoryEffectsInterface};
+use crate::effects::{Effects, declare_effects};
 use crate::mlir::CmpPredicate;
 use crate::mojito::IndexType;
+use crate::op_attributes::set_op_attr;
 use pliron::common_traits::Verify;
 use pliron::context::Context;
 use pliron::derive::{
-    CloneAttributeIntoContext, CloneIntoContext, StableHash, format, op_interface_impl,
-    pliron_attr, pliron_op,
+    CloneAttributeIntoContext, CloneIntoContext, StableHash, format, pliron_attr, pliron_op,
 };
 use pliron::op::Op;
-use pliron::opts::dce::SideEffects;
 use pliron::printable::Printable;
 use pliron::result::Result;
 use pliron::r#type::{TypeHandle, Typed};
@@ -121,19 +120,7 @@ macro_rules! index_op {
             }
         }
 
-        #[op_interface_impl]
-        impl MemoryEffectsInterface for $op {
-            fn effects(&self, _ctx: &Context) -> Effects {
-                $effects
-            }
-        }
-
-        #[op_interface_impl]
-        impl SideEffects for $op {
-            fn has_side_effects(&self, _ctx: &Context) -> bool {
-                false
-            }
-        }
+        declare_effects! { $op => $effects }
 
         /// The operands and result are `index` (IX1).
         impl Verify for $op {
@@ -208,10 +195,12 @@ impl CmpOp {
         result: TypeHandle,
     ) -> Self {
         let op: Self = new_op(ctx, vec![result], vec![lhs, rhs], 0);
-        op.get_operation()
-            .deref_mut(ctx)
-            .attributes
-            .set(ATTR_KEY_PRED.clone(), CmpPredicateAttr(predicate));
+        set_op_attr(
+            ctx,
+            op.get_operation(),
+            &ATTR_KEY_PRED,
+            CmpPredicateAttr(predicate),
+        );
         op
     }
 
@@ -235,20 +224,6 @@ operator_folds!(
     ShrSOp,
     CmpOp
 );
-
-#[op_interface_impl]
-impl MemoryEffectsInterface for CmpOp {
-    fn effects(&self, _ctx: &Context) -> Effects {
-        Effects::PURE
-    }
-}
-
-#[op_interface_impl]
-impl SideEffects for CmpOp {
-    fn has_side_effects(&self, _ctx: &Context) -> bool {
-        false
-    }
-}
 
 /// MLIR's `index.cmp`: it carries its `pred` (IC1), compares `index`
 /// operands (IC2), and yields an `i1` (IC3).
@@ -275,4 +250,8 @@ impl Verify for CmpOp {
         }
         Ok(())
     }
+}
+
+declare_effects! {
+    CmpOp => Effects::PURE,
 }

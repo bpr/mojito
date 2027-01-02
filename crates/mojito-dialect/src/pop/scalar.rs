@@ -20,7 +20,7 @@
 //! An inner `.` of an upstream mnemonic is `_`, as Pliron's op names are
 //! identifiers: `pop.simd_and`, `pop.string_size`. Every op is `Pure` or
 //! `NoMemoryEffect` upstream, so none is kept when nothing reads it; a
-//! division or remainder may trap ([`MemoryEffectsInterface`]).
+//! division or remainder may trap ([`declare_effects`]).
 //!
 //! As gaps (`docs/notes/hlcf-dialect.md` §Scalars), a compare also reads and
 //! yields the `Bool` struct where upstream's lanes are `!kgen.scalar<bool>`
@@ -34,19 +34,19 @@ use pliron::builtin::op_interfaces::{
     SameOperandsAndResultType, SameOperandsType, SameResultsType,
 };
 
-use crate::effects::{Effects, MemoryEffectsInterface};
+use crate::effects::{Effects, declare_effects};
 use crate::mlir::{CmpPredicate, LaneKinds};
 use crate::mojito::IndexType;
 use crate::named_types;
+use crate::op_attributes::set_op_attr;
+use crate::registration::register_op_interfaces;
 use pliron::common_traits::Verify;
 use pliron::context::{Context, Ptr};
 use pliron::derive::{
-    CloneAttributeIntoContext, CloneIntoContext, StableHash, format, op_interface_impl,
-    pliron_attr, pliron_op,
+    CloneAttributeIntoContext, CloneIntoContext, StableHash, format, pliron_attr, pliron_op,
 };
 use pliron::op::Op;
 use pliron::operation::Operation;
-use pliron::opts::dce::SideEffects;
 use pliron::printable::Printable;
 use pliron::result::Result;
 use pliron::r#type::{TypeHandle, Typed};
@@ -230,15 +230,18 @@ pub(crate) fn fold_operator(
 
 /// Give each operator op its fold ([`fold_operator`]).
 macro_rules! operator_folds {
-    ($($op:ident),* $(,)?) => {
+    ($($op:ident),+ $(,)?) => {
         $(
-            #[op_interface_impl]
             impl FoldInterface for $op {
                 fn fold(&self, ctx: &Context, adaptor: &FoldAdaptor<'_>) -> Option<FoldResult> {
                     $crate::pop::scalar::fold_operator(ctx, self.get_operation(), adaptor)
                 }
             }
         )*
+
+        $crate::registration::register_op_interfaces! {
+            $crate::fold::FoldInterface => [$($op),+],
+        }
     };
 }
 pub(crate) use operator_folds;
@@ -273,19 +276,7 @@ macro_rules! lane_op {
             }
         }
 
-        #[op_interface_impl]
-        impl MemoryEffectsInterface for $op {
-            fn effects(&self, _ctx: &Context) -> Effects {
-                $effects
-            }
-        }
-
-        #[op_interface_impl]
-        impl SideEffects for $op {
-            fn has_side_effects(&self, _ctx: &Context) -> bool {
-                false
-            }
-        }
+        declare_effects! { $op => $effects }
 
         impl Verify for $op {
             fn verify(&self, ctx: &Context) -> Result<()> {
@@ -316,19 +307,7 @@ macro_rules! scalar_op {
             }
         }
 
-        #[op_interface_impl]
-        impl MemoryEffectsInterface for $op {
-            fn effects(&self, _ctx: &Context) -> Effects {
-                Effects::PURE
-            }
-        }
-
-        #[op_interface_impl]
-        impl SideEffects for $op {
-            fn has_side_effects(&self, _ctx: &Context) -> bool {
-                false
-            }
-        }
+        declare_effects! { $op => Effects::PURE }
 
         impl Verify for $op {
             fn verify(&self, ctx: &Context) -> Result<()> {
@@ -441,10 +420,12 @@ impl CmpOp {
         result: TypeHandle,
     ) -> Self {
         let op = Self::new(ctx, vec![lhs, rhs], result);
-        op.get_operation()
-            .deref_mut(ctx)
-            .attributes
-            .set(ATTR_KEY_PRED.clone(), CmpPredAttr(predicate));
+        set_op_attr(
+            ctx,
+            op.get_operation(),
+            &ATTR_KEY_PRED,
+            CmpPredAttr(predicate),
+        );
         op
     }
 
@@ -469,7 +450,6 @@ scalar_op!(
 
 /// `SelectOp::fold`: the case a constant condition picks, or the one both
 /// cases are.
-#[op_interface_impl]
 impl FoldInterface for SelectOp {
     fn fold(&self, ctx: &Context, adaptor: &FoldAdaptor<'_>) -> Option<FoldResult> {
         let op = self.get_operation().deref(ctx);
@@ -811,6 +791,10 @@ fn verify_unary_types<T: Op + OneOpdInterface + OneResultInterface>(
         );
     }
     Ok(())
+}
+
+register_op_interfaces! {
+    FoldInterface => [SelectOp],
 }
 
 #[cfg(test)]

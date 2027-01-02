@@ -27,7 +27,7 @@ use std::borrow::Cow;
 use pliron::builtin::ops::ModuleOp;
 use pliron::builtin::types::{IntegerType, Signedness};
 use pliron::context::Context;
-use pliron::derive::{type_interface, type_interface_impl};
+use pliron::derive::type_interface;
 use pliron::result::Result as PlironResult;
 use pliron::r#type::{Type, TypeHandle, type_cast};
 use pliron::utils::table::HMap;
@@ -48,6 +48,7 @@ use crate::lit::types::{self as lit, RefPackType, RefType};
 use crate::mojito::{IndexType, RuntimePackType};
 use crate::pop::memory::pointer_struct;
 use crate::pop::types::{ArraySizeSlot, ArrayType};
+use crate::registration::register_type_interfaces;
 use crate::type_facts::{simd_storage, tuple_elements};
 use crate::types::{PayloadAddressSpace, dyn_cast};
 
@@ -308,7 +309,6 @@ pub const fn lane_layout(dtype: Dtype) -> Layout {
     }
 }
 
-#[type_interface_impl]
 impl DataLayoutInterface for IndexType {
     fn data_layout(&self, _: &Context, _: LayoutCx<'_>) -> Result<Layout, LayoutError> {
         Ok(Layout::new(8, 8))
@@ -316,7 +316,6 @@ impl DataLayoutInterface for IndexType {
 }
 
 /// An `i1` or a `ui8`, the builtin integers a value has below the waist.
-#[type_interface_impl]
 impl DataLayoutInterface for IntegerType {
     fn data_layout(&self, ctx: &Context, _: LayoutCx<'_>) -> Result<Layout, LayoutError> {
         match (self.width(), self.signedness()) {
@@ -327,14 +326,12 @@ impl DataLayoutInterface for IntegerType {
 }
 
 /// A `DType` is its one-byte upstream code.
-#[type_interface_impl]
 impl DataLayoutInterface for DTypeType {
     fn data_layout(&self, _: &Context, _: LayoutCx<'_>) -> Result<Layout, LayoutError> {
         Ok(Layout::new(1, 1))
     }
 }
 
-#[type_interface_impl]
 impl DataLayoutInterface for NoneType {
     fn data_layout(&self, _: &Context, _: LayoutCx<'_>) -> Result<Layout, LayoutError> {
         Ok(Layout::ZERO)
@@ -344,7 +341,6 @@ impl DataLayoutInterface for NoneType {
 /// A `!kgen.string` is the borrowed descriptor `{ data: ptr, len: u64 }`
 /// (`MjStrDesc` in the runtime contract), as KGEN lowers one to its address
 /// and size.
-#[type_interface_impl]
 impl DataLayoutInterface for StringType {
     fn data_layout(&self, _: &Context, cx: LayoutCx<'_>) -> Result<Layout, LayoutError> {
         Ok(compose(&[cx.pointer(), Layout::new(8, 8)]).layout)
@@ -353,7 +349,6 @@ impl DataLayoutInterface for StringType {
 
 /// A vector is its lanes, one after another: those of its dtype, or one
 /// pointer each for a vector of addresses.
-#[type_interface_impl]
 impl DataLayoutInterface for SimdType {
     fn data_layout(&self, ctx: &Context, cx: LayoutCx<'_>) -> Result<Layout, LayoutError> {
         let ty = self.get_self_handle(ctx);
@@ -369,14 +364,12 @@ impl DataLayoutInterface for SimdType {
     }
 }
 
-#[type_interface_impl]
 impl DataLayoutInterface for PointerType {
     fn data_layout(&self, ctx: &Context, cx: LayoutCx<'_>) -> Result<Layout, LayoutError> {
         cx.pointer_in(ctx, self.get_self_handle(ctx), &self.address_space)
     }
 }
 
-#[type_interface_impl]
 impl DataLayoutInterface for RefType {
     fn data_layout(&self, ctx: &Context, cx: LayoutCx<'_>) -> Result<Layout, LayoutError> {
         cx.pointer_in(ctx, self.get_self_handle(ctx), &self.address_space)
@@ -385,7 +378,6 @@ impl DataLayoutInterface for RefType {
 
 /// One address per element, the `!kgen.struct` of pointers upstream lowers a
 /// `!lit.ref.pack` to.
-#[type_interface_impl]
 impl DataLayoutInterface for RefPackType {
     fn data_layout(&self, _: &Context, cx: LayoutCx<'_>) -> Result<Layout, LayoutError> {
         Ok(compose(&vec![cx.pointer(); self.elements.len()]).layout)
@@ -396,7 +388,6 @@ impl DataLayoutInterface for RefPackType {
 ///
 /// The environment record it points at is frame-local storage of its creating
 /// `mojito.closure_make`, not part of the value.
-#[type_interface_impl]
 impl DataLayoutInterface for FuncType {
     fn data_layout(&self, _: &Context, cx: LayoutCx<'_>) -> Result<Layout, LayoutError> {
         Ok(callable(cx))
@@ -406,28 +397,24 @@ impl DataLayoutInterface for FuncType {
 /// A generic function's value is the same callable as a function's, as
 /// upstream lays a parametric function type out as its function value. Any
 /// other generator is a compile-time value, which holds nothing.
-#[type_interface_impl]
 impl DataLayoutInterface for GeneratorType {
     fn data_layout(&self, ctx: &Context, cx: LayoutCx<'_>) -> Result<Layout, LayoutError> {
         Ok(function(ctx, self.get_self_handle(ctx)).map_or(Layout::ZERO, |_| callable(cx)))
     }
 }
 
-#[type_interface_impl]
 impl DataLayoutInterface for StructType {
     fn data_layout(&self, ctx: &Context, cx: LayoutCx<'_>) -> Result<Layout, LayoutError> {
         Ok(cx.struct_layout(ctx, &self.0)?.layout)
     }
 }
 
-#[type_interface_impl]
 impl DataLayoutInterface for RuntimePackType {
     fn data_layout(&self, ctx: &Context, cx: LayoutCx<'_>) -> Result<Layout, LayoutError> {
         Ok(cx.struct_layout(ctx, &self.0)?.layout)
     }
 }
 
-#[type_interface_impl]
 impl DataLayoutInterface for VariantType {
     fn data_layout(&self, ctx: &Context, cx: LayoutCx<'_>) -> Result<Layout, LayoutError> {
         Ok(cx.variant_layout(ctx, &self.0)?.layout)
@@ -435,7 +422,6 @@ impl DataLayoutInterface for VariantType {
 }
 
 /// `!pop.array<n, T>`: `n` elements, each padded to its alignment.
-#[type_interface_impl]
 impl DataLayoutInterface for ArrayType {
     fn data_layout(&self, ctx: &Context, cx: LayoutCx<'_>) -> Result<Layout, LayoutError> {
         let ArraySizeSlot::Known(size) = self.size else {
@@ -448,7 +434,6 @@ impl DataLayoutInterface for ArrayType {
 
 /// A declared struct lays out as its fields, but for the forms the compiler
 /// itself defines.
-#[type_interface_impl]
 impl DataLayoutInterface for lit::StructType {
     fn data_layout(&self, ctx: &Context, cx: LayoutCx<'_>) -> Result<Layout, LayoutError> {
         let ty = self.get_self_handle(ctx);
@@ -500,6 +485,27 @@ fn no_layout(ctx: &Context, ty: TypeHandle) -> LayoutError {
         "type has no native layout yet: {}",
         source(ctx, ty)
     ))
+}
+
+register_type_interfaces! {
+    DataLayoutInterface => [
+        IndexType,
+        IntegerType,
+        DTypeType,
+        NoneType,
+        StringType,
+        SimdType,
+        PointerType,
+        RefType,
+        RefPackType,
+        FuncType,
+        GeneratorType,
+        StructType,
+        RuntimePackType,
+        VariantType,
+        ArrayType,
+        lit::StructType,
+    ],
 }
 
 #[cfg(test)]

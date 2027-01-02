@@ -40,6 +40,7 @@ use crate::mojito::constant::{
 };
 use crate::mojito::lifecycle::{DropRegOp, ValueCopyOp, ValueMoveOp};
 use crate::mojito::{ATTR_KEY_MOJITO_BODY, BodyAttr, PayloadErrorSlot};
+use crate::op_attributes::set_op_attr;
 use crate::rewriter::{arguments, results};
 
 /// Give each `kgen.func` of `module` the detail the lowering to LLVM
@@ -376,7 +377,7 @@ impl Placed<'_> {
             op.deref_mut(ctx).set_loc(location);
         }
         for (op, key, sites) in self.sites {
-            op.deref_mut(ctx).attributes.set(key.clone(), sites);
+            set_op_attr(ctx, op, key, sites);
         }
         for block in self.blocks {
             block.deref_mut(ctx).set_loc(Location::Unknown);

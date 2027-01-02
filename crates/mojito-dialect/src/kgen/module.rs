@@ -27,6 +27,7 @@ use pliron::{input_err, input_err_noloc};
 use crate::conformance::LIFECYCLE_TRAITS;
 use crate::declaration::{self, InlineLevel, TraitDeclaration};
 use crate::declarations::ImportedDeclarations;
+use crate::op_attributes::set_op_attr;
 use crate::package_declarations::PackageDeclarations;
 use mojito_ast::ast::ArgConvention;
 use mojito_ast::lang_items::LangItem;
@@ -859,9 +860,7 @@ pub(crate) fn declare_function(
     extra: FnDeclAttr,
 ) -> Result<Ptr<Operation>> {
     let op = ExternGeneratorOp::new(ctx, symbol, signature)?.get_operation();
-    op.deref_mut(ctx)
-        .attributes
-        .set(ATTR_KEY_MOJITO_FN_DECL.clone(), extra);
+    set_op_attr(ctx, op, &ATTR_KEY_MOJITO_FN_DECL, extra);
     Ok(op)
 }
 

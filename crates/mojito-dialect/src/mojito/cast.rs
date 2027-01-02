@@ -13,7 +13,7 @@
 use pliron::builtin::op_interfaces::NRegionsInterface;
 use pliron::common_traits::Verify;
 use pliron::context::Context;
-use pliron::derive::{op_interface_impl, pliron_op};
+use pliron::derive::pliron_op;
 use pliron::op::Op;
 use pliron::opts::dce::SideEffects;
 use pliron::result::Result;
@@ -22,6 +22,7 @@ use pliron::value::Value;
 use pliron::verify_err;
 
 use crate::hlcf::ops::new_op;
+use crate::registration::register_op_interfaces;
 
 /// `mojito.unrealized_conversion_cast`: its inputs, any number of any
 /// types, read as its outputs, one or more of any types. It is pure and
@@ -60,7 +61,6 @@ impl UnrealizedConversionCastOp {
     }
 }
 
-#[op_interface_impl]
 impl SideEffects for UnrealizedConversionCastOp {
     fn has_side_effects(&self, _ctx: &Context) -> bool {
         false
@@ -79,4 +79,8 @@ impl Verify for UnrealizedConversionCastOp {
         }
         Ok(())
     }
+}
+
+register_op_interfaces! {
+    SideEffects => [UnrealizedConversionCastOp],
 }

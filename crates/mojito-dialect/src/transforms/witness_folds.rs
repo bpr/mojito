@@ -49,6 +49,7 @@ use crate::mojito::call::{
 };
 use crate::mojito::scalar::{ATTR_KEY_MOJITO_OPERATOR_CALL, OperatorCallAttr, OperatorCallOp};
 use crate::mojito::slot::referent;
+use crate::op_attributes::set_op_attr;
 use crate::rewriter::{nested_ops, operands};
 use crate::transforms::method_calls::{replace_call, result_types};
 use crate::transforms::trivial_types::TrivialTypes;
@@ -383,9 +384,7 @@ fn fold_method_call(ctx: &mut Context, call: CallMethodOp, types: &TrivialTypes)
     if let Some(member) = witness_member(ctx, receiver, target, types)?
         && let Some(folded) = member_call(ctx, &gap, member)?
     {
-        op.deref_mut(ctx)
-            .attributes
-            .set(ATTR_KEY_MOJITO_METHOD_CALL.clone(), folded);
+        set_op_attr(ctx, op, &ATTR_KEY_MOJITO_METHOD_CALL, folded);
     }
     Ok(())
 }

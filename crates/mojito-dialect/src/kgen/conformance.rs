@@ -31,6 +31,7 @@ use pliron::verify_err;
 
 use crate::lit::structs::StructDeclOp;
 use crate::mojito::{ATTR_KEY_MOJITO_SYMBOL, ConditionsAttr};
+use crate::op_attributes::op_attr;
 
 pliron::dict_key!(
     /// The key of a `kgen.conformance`'s trait, a string.
@@ -90,11 +91,7 @@ impl ConformanceOp {
     /// The table's conditions, when the declaration pass synthesized an
     /// answer.
     pub fn conditions(&self, ctx: &Context) -> Option<ConditionsAttr> {
-        self.get_operation()
-            .deref(ctx)
-            .attributes
-            .get::<ConditionsAttr>(&ATTR_KEY_CONSTRAINT)
-            .cloned()
+        op_attr::<ConditionsAttr>(ctx, self.get_operation(), &ATTR_KEY_CONSTRAINT)
     }
 
     /// Make the table the decided answer `conditions` alone, its witnesses

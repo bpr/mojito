@@ -36,11 +36,10 @@ use pliron::builtin::op_interfaces::{
 };
 use pliron::common_traits::Verify;
 use pliron::context::{Context, Ptr};
-use pliron::derive::{op_interface_impl, pliron_op};
+use pliron::derive::pliron_op;
 use pliron::linked_list::ContainsLinkedList;
 use pliron::op::Op;
 use pliron::operation::Operation;
-use pliron::opts::dce::SideEffects;
 use pliron::printable::Printable;
 use pliron::result::Result;
 use pliron::r#type::{TypeHandle, Typed};
@@ -48,7 +47,7 @@ use pliron::value::Value;
 use pliron::verify_err;
 
 use crate::call_contract::owned_register;
-use crate::effects::{Effects, MemoryEffectsInterface, side_effects};
+use crate::effects::{Effects, MemoryEffectsInterface, declare_effects, derive_side_effects};
 use crate::fold::{Canonicalize, FoldAdaptor, FoldInterface, FoldResult, defined_by, rules};
 use crate::hlcf::interfaces::op_name;
 use crate::hlcf::ops::new_op;
@@ -60,7 +59,9 @@ use crate::mojito::aggregate::ClosureMakeOp;
 use crate::mojito::slot::{ATTR_KEY_MOJITO_SLOTS, PlaceAttr, carried_place, is_slot, set_place};
 use crate::mojito::variant::{constructor, constructor_effects, set_constructor};
 use crate::mojito::{ATTR_KEY_MOJITO_BODY, BodyAttr};
+use crate::op_attributes::{op_attr, set_op_attr};
 use crate::pop::memory::StackAllocationOp;
+use crate::registration::register_op_interfaces;
 use crate::rewriter::nested_ops;
 use crate::type_facts::{accessible_as, ref_pack_pointers};
 
@@ -113,23 +114,14 @@ impl ValueCopyOp {
 }
 
 /// The copy reads, and calls the constructor it names.
-#[op_interface_impl]
 impl MemoryEffectsInterface for ValueCopyOp {
     fn effects(&self, ctx: &Context) -> Effects {
         constructor_effects(ctx, self.get_operation(), Effects::READS)
     }
 }
 
-#[op_interface_impl]
-impl SideEffects for ValueCopyOp {
-    fn has_side_effects(&self, ctx: &Context) -> bool {
-        side_effects(self.effects(ctx))
-    }
-}
-
 /// A copy of a value an SSA value holds upstream is that value, and so is
 /// one of a closure, a struct of pointers.
-#[op_interface_impl]
 impl FoldInterface for ValueCopyOp {
     fn fold(&self, ctx: &Context, adaptor: &FoldAdaptor<'_>) -> Option<FoldResult> {
         if constructor(ctx, self.get_operation()).is_some() {
@@ -206,23 +198,7 @@ impl ValueMoveOp {
     }
 }
 
-/// The move may do anything: it runs a `__moveinit__` the elaborator names.
-#[op_interface_impl]
-impl MemoryEffectsInterface for ValueMoveOp {
-    fn effects(&self, _ctx: &Context) -> Effects {
-        Effects::ANY
-    }
-}
-
-#[op_interface_impl]
-impl SideEffects for ValueMoveOp {
-    fn has_side_effects(&self, ctx: &Context) -> bool {
-        side_effects(self.effects(ctx))
-    }
-}
-
 /// A move of a value an SSA value holds upstream is that value.
-#[op_interface_impl]
 impl FoldInterface for ValueMoveOp {
     fn fold(&self, ctx: &Context, adaptor: &FoldAdaptor<'_>) -> Option<FoldResult> {
         if constructor(ctx, self.get_operation()).is_some() {
@@ -283,21 +259,6 @@ impl DropRegOp {
         let op = Self::new(ctx, value);
         set_destructor(ctx, op.get_operation(), member);
         op
-    }
-}
-
-/// The drop may do anything: it runs a destructor the elaborator names.
-#[op_interface_impl]
-impl MemoryEffectsInterface for DropRegOp {
-    fn effects(&self, _ctx: &Context) -> Effects {
-        Effects::ANY
-    }
-}
-
-#[op_interface_impl]
-impl SideEffects for DropRegOp {
-    fn has_side_effects(&self, ctx: &Context) -> bool {
-        side_effects(self.effects(ctx))
     }
 }
 
@@ -469,9 +430,7 @@ impl Verify for PointerDestroyOp {
 /// Give `op` the `mojito_destructor` `member`, or none.
 pub fn set_destructor(ctx: &Context, op: Ptr<Operation>, member: Option<FuncSymbolAttr>) {
     if let Some(member) = member {
-        op.deref_mut(ctx)
-            .attributes
-            .set(ATTR_KEY_MOJITO_DESTRUCTOR.clone(), member);
+        set_op_attr(ctx, op, &ATTR_KEY_MOJITO_DESTRUCTOR, member);
     }
 }
 
@@ -485,10 +444,7 @@ pub fn clear_destructor(ctx: &Context, op: Ptr<Operation>) {
 
 /// `op`'s `mojito_destructor`; `None` without one.
 pub fn destructor(ctx: &Context, op: Ptr<Operation>) -> Option<FuncSymbolAttr> {
-    op.deref(ctx)
-        .attributes
-        .get::<FuncSymbolAttr>(&ATTR_KEY_MOJITO_DESTRUCTOR)
-        .cloned()
+    op_attr::<FuncSymbolAttr>(ctx, op, &ATTR_KEY_MOJITO_DESTRUCTOR)
 }
 
 /// Whether `op` sits in a lowered body and no slot-form one.
@@ -561,10 +517,12 @@ fn pointer_load<T: Op>(
     result: TypeHandle,
 ) -> T {
     let op: T = new_op(ctx, vec![result], vec![pointer, index], 0);
-    op.get_operation()
-        .deref_mut(ctx)
-        .attributes
-        .set(ATTR_KEY_MOJITO_ELEMENT.clone(), TypeAttr::new(element));
+    set_op_attr(
+        ctx,
+        op.get_operation(),
+        &ATTR_KEY_MOJITO_ELEMENT,
+        TypeAttr::new(element),
+    );
     op
 }
 
@@ -600,6 +558,19 @@ fn pack_pointers(ctx: &Context, found: TypeHandle, result: TypeHandle) -> bool {
 }
 
 pub(crate) mod verify;
+
+declare_effects! {
+    // The move may do anything: it runs a `__moveinit__` the elaborator names.
+    ValueMoveOp => Effects::ANY,
+    // The drop may do anything: it runs a destructor the elaborator names.
+    DropRegOp => Effects::ANY,
+}
+
+derive_side_effects!(ValueCopyOp);
+
+register_op_interfaces! {
+    FoldInterface => [ValueCopyOp, ValueMoveOp],
+}
 
 #[cfg(test)]
 mod tests;
