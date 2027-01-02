@@ -21,7 +21,6 @@ assets/ok/nominal_string_indexing.mojo	one-off	String subscript yields a charact
 assets/ok/self_hosted_dict.mojo	one-off	the raised-error text differs: DictKeyError[String]() vs "missing key"
 assets/ok/type_names_applied_elements.mojo	one-off	reflection prints <unprintable> upstream where Mojito prints the element types
 assets/ok/tstring_lazy.mojo	one-off	upstream's TString holds references and prints the current value (x=2); Mojito snapshots at creation (x=1), new at the 2026-10-17 re-pin; roadmap R1130
-assets/ok/variadic_collector_forwarded_and_borrowed.mojo	one-off	a temporary handed to a `var *xs` collector runs its move initializer upstream (i 1009 1); Mojito hands its storage over (i 9 1); roadmap R1131
 assets/ok/match_rvalue_tuple_var_bindings_take.mojo	drop-timing	a nested `var` binding moves at the pin and copies in Mojito (copy 7, copy 8, and copy 10 with their deaths); roadmap R3642
 assets/ok/mlir_pop_max_min_bool_casts.mojo	arithmetic	`pop.cast` to bool compares with zero upstream ([False, True, True, True]) and keeps the low bit in Mojito ([False, False, True, True]); roadmap R3659
 assets/ok/move_capture_of_value_bindings.mojo	one-off	since 1.4.0.dev2026122505 a `{value^}` capture of a `for ref` element reads freed storage upstream and prints garbage; Mojito prints 5 and 6, as the previous pin did

@@ -430,9 +430,6 @@ pub struct OpenBody {
     /// collector ([`crate::collectors`]), past which the call still
     /// produces its result in place.
     pub postludes: HashMap<Ptr<Operation>, Ptr<Operation>>,
-    /// The values `copy=` constructions copy, which a collector takes as a
-    /// call's result and never addresses at the place they copy.
-    pub constructed_copies: HashSet<Value>,
     /// The place each borrowed iteration source's slot borrows, which its
     /// `__iter__` call is made on.
     pub iteration_sources: HashMap<VarId, mojito_dialect::place::Place>,
@@ -1359,7 +1356,6 @@ impl Frame {
             call_sites: HashSet::new(),
             subscript_calls: HashSet::new(),
             postludes: HashMap::new(),
-            constructed_copies: HashSet::new(),
             iteration_sources: HashMap::new(),
             next_reg: 0,
             loc: None,

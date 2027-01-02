@@ -121,15 +121,14 @@ impl FilledCall {
     /// The call's operands in its callee's layout: each written operand
     /// among `written`, and each default among `defaults`, built in
     /// [`Self::defaults`]' order ([`Emitter::filled_defaults`]), each
-    /// collector the call builds after them.
-    pub fn operands<T: Copy>(&self, written: &[T], defaults: &[T]) -> Vec<T> {
+    /// collector the call builds after them; `None` when it passes an operand
+    /// with no value of its own, one its collector gathers.
+    pub fn operands(&self, written: &[Option<Value>], defaults: &[Value]) -> Option<Vec<Value>> {
         self.placed
             .iter()
-            .map(|&index| {
-                written
-                    .get(index)
-                    .copied()
-                    .unwrap_or_else(|| defaults[index - written.len()])
+            .map(|&index| match written.get(index) {
+                Some(operand) => *operand,
+                None => defaults.get(index - written.len()).copied(),
             })
             .collect()
     }

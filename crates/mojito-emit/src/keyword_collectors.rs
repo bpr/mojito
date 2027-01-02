@@ -7,8 +7,8 @@
 //! ([`crate::collectors`]): its empty constructor's result stored in a slot
 //! of the call's (`$call_result_tmp_r<N>`), one `_insert` on that slot's
 //! mutable reference per collected keyword, in call order, taking the
-//! keyword's literal and its operand, and the slot's value forwarded to
-//! the call, as its last operand. A call forwarding a collector of its own
+//! keyword's literal and its operand, converted and loaded right before it,
+//! and the slot's value forwarded to the call, as its last operand. A call forwarding a collector of its own
 //! (`**kwargs^`) passes it as it is.
 //!
 //! A collector whose element type the call does not close
@@ -24,6 +24,7 @@ use pliron::value::Value;
 
 use mojito_ast::lang_items::LangMethod;
 use mojito_common::token::SourceSpan;
+use mojito_dialect::instantiation::default_literal;
 use mojito_dialect::kgen::call::CallOp;
 use mojito_dialect::kgen::param::domain::declared_struct;
 use mojito_dialect::kgen::pog::OptionalType;
@@ -31,22 +32,26 @@ use mojito_dialect::mojito::call::{CallAttr, import_spread};
 use mojito_dialect::types::PayloadTyArg;
 use mojito_dialect::value::Const;
 
+use crate::arguments::Argument;
 use crate::call_defaults::{DefaultBindings, constructed_arguments};
 use crate::collector_rules::keyword_collector_type;
 use crate::emitter::{EmitError, Emitter};
 
 impl Emitter<'_> {
     /// The collector of `shape`'s `**kwargs` over `keywords`, the names and
-    /// operands of the call's collected keyword arguments, under the call's
-    /// `bindings`, built at the call at `location`.
+    /// the call's collected keyword arguments, written and not yet converted,
+    /// under the call's `bindings`, built at the call at `location`.
     pub fn keyword_collector(
         &mut self,
         ctx: &mut Context,
         (shape, bindings): (&CallShape, &DefaultBindings),
-        keywords: &[(&str, Value)],
+        keywords: Vec<(&str, Argument<'_>)>,
         location: &SourceSpan,
     ) -> Result<Value, EmitError> {
-        let first_type = || self.value_tys.get(&keywords.first()?.1).copied();
+        let first_type = || {
+            let ty = self.node_ty(keywords.first()?.1.node())?;
+            Some(default_literal(ctx, ty))
+        };
         let Some(ty) = shape.kw_variadic().and_then(|element| {
             keyword_collector_type(ctx, (shape, element), bindings, first_type)
         }) else {
@@ -59,13 +64,14 @@ impl Emitter<'_> {
             let none = AstType::none(ctx).0;
             let built = this.library_call(ctx, (init, arguments), Vec::new(), (ty, location))?;
             let slot = this.filled_result_slot(ctx, built, (ty, true))?;
-            for (keyword, value) in keywords {
+            for (keyword, argument) in keywords {
                 let key_ty = AstType::string_literal_of(ctx, keyword).0;
                 // The key's binder is its literal type's text.
                 let arguments =
                     declared_struct(ctx, key_ty).map_or_default(|literal| literal.args.clone());
-                let text = Const::Str((*keyword).to_string());
+                let text = Const::Str(keyword.to_string());
                 let (key, _) = this.filled_constant(ctx, (key_ty, &text), location);
+                let value = this.taken(ctx, argument)?;
                 let receiver = this.filled_slot_reference(
                     ctx,
                     slot,
@@ -75,7 +81,7 @@ impl Emitter<'_> {
                 this.library_call(
                     ctx,
                     (LangMethod::StringDictInsert.symbol(), arguments),
-                    vec![receiver, key, *value],
+                    vec![receiver, key, value],
                     (none, location),
                 )?;
             }

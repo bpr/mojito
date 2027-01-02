@@ -33,7 +33,7 @@
 #
 # Lifting a mask moves a row to another family rather than closing it: the pin
 # reports one complaint at a time.
-# swept-count	1686
+# swept-count	1688
 assets/type_error/address_space_unknown_leading_dot.mojo	compile-reject	agree	error: function instantiation failed
 assets/type_error/address_space_unknown_name.mojo	compile-reject	agree	error: function instantiation failed
 assets/type_error/array_literal_constructor_length_mismatch.mojo	compile-reject	agree	error: no matching function in initialization
@@ -350,6 +350,7 @@ assets/ownership_error/origin_alias_application_stale_after_append.mojo	compile-
 assets/ownership_error/owned_address_value_discarded.mojo	compile-reject	agree	error: '(reference value)' abandoned without being explicitly destroyed: unhandled explicitly destroyed type 'AnyType'
 assets/ownership_error/owned_pointer_linear_pointee_must_be_consumed.mojo	compile-reject	ledgered	error: no matching function in initialization
 assets/ownership_error/owned_pointer_ptr_stale_after_reassign.mojo	compile-reject	agree	error: use of invalidated interior reference 'o["value"]'
+assets/ownership_error/owning_getter_collector_consumes_index.mojo	compile-reject	agree	error: use of uninitialized value '(expression temporary)'
 assets/ownership_error/pack_struct_use_after_move.mojo	compile-reject	agree	error: use of uninitialized value 'p'
 assets/ownership_error/parameterized_method_view_owner_moved.mojo	compile-reject	agree	error: use of uninitialized value 'b'
 assets/ownership_error/partial_destructor_calls_leave_a_hole.mojo	compile-reject	agree	error: field 'pair.first.name' destroyed out of the middle of a value, preventing the overall value from being destroyed
@@ -1669,6 +1670,7 @@ assets/type_error/value_param_typed_by_type_param_mismatch.mojo	compile-reject	a
 assets/type_error/value_param_typed_by_type_param_trait.mojo	compile-reject	agree	error: invalid call to 'f': value passed to 'v' cannot be converted from 'StringLiteral["a"]' to 'T', argument type 'StringLiteral["a"]' does not conform to trait 'Intable & ImplicitlyCopyable'
 assets/type_error/var_bound_to_type_bracket.mojo	compile-reject	agree	error: dynamic type values not permitted yet; try creating a 'comptime' instead of a 'var'
 assets/type_error/variadic_constructor_element_mismatch.mojo	compile-reject	agree	error: no matching function in initialization
+assets/type_error/variadic_conversion_converts_once.mojo	compile-reject	agree	error: invalid call to 'take': value passed to 'outer' cannot be converted from 'Int' to 'Outer'
 assets/type_error/variadic_elements_share_mutable_origin.mojo	compile-reject	agree	error: aliasing values passed mutably to 'args' argument and passed mutably to 'args' argument in 'show' call
 assets/type_error/variadic_function_value_convention.mojo	compile-reject	agree	error: cannot implicitly convert 'def own(var *xs: Int) thin -> Int' value to 'def(*xs: Int) thin -> Int' in assignment
 assets/type_error/variadic_function_value_owned_copy.mojo	compile-reject	agree	error: value of type 'M' cannot be implicitly copied, it does not conform to 'ImplicitlyCopyable'

@@ -30,7 +30,7 @@ landing, filing, or moving an entry edits that entry alone. The **Model:**
 bullet is an estimate, not a sort key. An entry marked *(standing)* is
 guidance kept in view, never scheduled.
 
-Next free ID: **R3911**.
+Next free ID: **R3913**.
 
 ## Ordered Work
 
@@ -1578,25 +1578,9 @@ to load it later.
 - A receiver and an operator's operands are taken in the same three phases since
   R3903 (2027-01-02), in `receivers.rs`, `short_circuits.rs`, and
   `comparison_chains.rs`.
+- A collector takes its elements with no load of them built since R3909
+  (2027-01-02), each as an `Element` (`mojito-emit/src/collectors.rs`).
 - None of these needs packages to hold ops.
-
-- [ ] **R3909 A collector takes its elements loaded, then rewrites each load
-  into an address**
-
-  Upstream keeps a variadic's elements as unloaded values, and loads or addresses
-  each as it builds the array or the pack (`emitRemainingPosOperands`).
-  - `collectors.rs` takes loaded values (`Gathered`). `pack_reference`,
-    `element_address`, `address`, `readdress`, `address_at`, `erase_read`, and
-    `forget` then find each load and replace it.
-  - Give `Gathered` the elements as `arguments.rs`'s `Argument`s, or as `Operand`s.
-    Sites: `collectors.rs`, `keyword_collectors.rs`, `constructor_operands`
-    (`conversions.rs`), and the collector in `subscripts.rs`.
-  - Probe: `variadic` in `/home/bpr/claude/probes/r3902`. Only the order its
-    `**kwargs` dictionary destroys its entries in differs from the pin, which is
-    R699.
-  - Done when those functions are gone and no collector erases an op.
-  - Depends on R3902 (W9.17b).
-  - Model: Opus, Planned.
 
 - [ ] **R3904 A subscript builds an index its accessor takes at compile time,
   then removes it**
@@ -1621,6 +1605,12 @@ to load it later.
   - R1625, R1626, R3467, and R3893 are this entry's too. Try R3462's probes. R3466
     also needs the check, and stays.
   - Probe: `place_order` in `/home/bpr/claude/probes/r3612`.
+  - Probe: `a["x"] += 1`, where both accessors take a `K` that a `StringLiteral`
+    converts to. The pin converts it once, and Mojito once for each accessor (`lit4` in
+    `/home/bpr/claude/probes/r3909`). So does an owning getter collector's `o[2] += 5`.
+  - Probe: `o[k] += 1`, where the getter takes `i: K` and the setter `var i: K`, stops with
+    `aug.held_index` (`ow_pv` in `/home/bpr/claude/probes/r3909`). The pin copies `k`
+    for the setter.
   - Done when `awaiting_setup`, `walrus_destinations`, and `pending_write_backs` are
     gone, and `place_order` prints what the pin does.
   - Depends on R3904 (W9.17d).
@@ -5339,6 +5329,22 @@ Within the track, an entry Mojito runs to a wrong result, or accepts where the p
   - Depends on nothing.
   - Model: Opus, Not Planned.
 
+- [ ] **R3911 An `@implicit` initializer that owns its collector, or collects beside
+  its argument, does not convert**
+
+  Problem: `to(a)` over `@implicit def __init__(out self, var *xs: A)` is a type
+  mismatch, and `@implicit def __init__(out self, x: Int, *rest: Int)` is refused as
+  taking more than one argument. The pin converts through both.
+  - Cause: `converts_one_argument` (`checker.rs`) admits a collector only when it
+    borrows and stands alone, and the declaration check refuses the second shape.
+  - Past the check, `Emitter::constructor_shape` (`mojito-emit/src/conversions.rs`)
+    refuses an owning collector (`conversion.variadic`). The pin copies a place for it,
+    and moves a temporary into it.
+  - Probes: `cvo` and `cvi` in `/home/bpr/claude/probes/r3909`.
+  - Found while landing R3909 (2027-01-02).
+  - Depends on nothing.
+  - Model: Opus, Not Planned.
+
 - [ ] **R1787 A bare parametric struct annotation on an initialized local
   does not infer its parameters from the initializer**
 
@@ -8692,12 +8698,13 @@ Within the track, an entry Mojito runs to a wrong result, or accepts where the p
     go through `parse_convention_and_name`, which wants a name.
     `docs/grammar.md` already spells `[convention] '*' NAME`.
   - Past the parser, the call builds a `read` collector's element pointers over
-    the caller's places (`element_address`, `mojito-emit/src/defaults.rs`). A
+    the caller's places (`Emitter::collected_reference`,
+    `mojito-emit/src/collectors.rs`). A
     `mut` collector needs the same pointers as mutable loans, and its
     `VariadicList` instance at `elt_is_mutable=True`.
   - Probe: the program above (pin: `2 3`).
   - Probe: a heterogeneous `mut *args: *Ts` parses the same way. Past the
-    parser, `Emitter::reference_pack` (`crates/mojito-emit/src/collectors.rs`)
+    parser, `Emitter::collector` (`crates/mojito-emit/src/collectors.rs`)
     already builds a mutable reference pack for a `mut` collector, which
     nothing has run.
   - Probe: `both(args[0], args[1])` over `def both[A: AnyType, B:
@@ -10763,20 +10770,6 @@ Track: `divergences`.
   - The emitter does the same (`Emitter::flush_anchors`), so both change
     together, and `tests/emit_test.rs` keeps them equal.
   - Found while landing R3418 (2026-12-23).
-  - Depends on nothing.
-  - Model: Opus, Not Planned.
-
-- [ ] **R1131 A temporary handed to an owning collector runs its move
-  initializer**
-
-  Problem: `idx(M(copy=k))` with `def idx(var *xs: M)` prints `i 9 1` and
-  `del 9` in Mojito, where the pin prints `i 1009 1` and `del 1009`: the
-  temporary is moved into the pack through `__init__(out self, *, deinit
-  move: Self)`, and Mojito hands its storage over without a call.
-  - Ledger name: `assets/ok/variadic_collector_forwarded_and_borrowed.mojo`
-    in `conformance/assets-mojo-output-diffs.tsv` (`one-off`). The `^`
-    transfers of named locals in the same fixture agree on both.
-  - Both pins behave alike, so this is an unoracled Mojito divergence.
   - Depends on nothing.
   - Model: Opus, Not Planned.
 
@@ -13446,17 +13439,12 @@ deliberately not on this list; they are in [`docs/non-goals.md`](non-goals.md).
     binds `args.origin` to an untracked origin (`mojito import-mojo`), the one its
     collector is built over. Upstream binds it to the origin of `a` and `b`, so its
     call names what it borrows (found while landing R3817, 2026-12-30).
-  - Probe: over a `Noisy` whose destructor prints, `ref v = make("t").view()`,
-    `var y = make("y")`, `print(v, y.name)` destroys `t` before `y`, where the
-    pin destroys `y` first. `Emitter::postlude` keeps `y` alive after the call
-    and not `t`, which the element reaches through the `ref` binding
-    (`Borrowed::kept`, `mojito-emit/src/collectors.rs`).
   - Probe: `both(make("a"), make("b"), make("c"))` over `def both(a: Noisy, *d:
     Noisy)` destroys `a` before `c` and `b`, where the pin destroys `c`, `b`,
     `a`: the postlude keeps the collected ones alone (found while landing R3874,
     2026-12-31).
   - Lever: give a read of a reference result an immutable reborrow, or
-    record the result's owner on the element, so `reference_pack`
+    record the result's owner on the element, so the collector
     can keep the owner itself alive.
   - Found while landing R1921 (2026-11-05).
   - Depends on nothing.
@@ -14505,6 +14493,21 @@ deliberately not on this list; they are in [`docs/non-goals.md`](non-goals.md).
   - Lever: read a literal's text from its instance's bound `value` wherever
     `string_literal_value` matches the template name, then let the struct
     arm name the instance and delete the three arms above.
+  - Depends on nothing.
+  - Model: Opus, Not Planned.
+
+- [ ] **R3912 An initializer that does not read its `StringLiteral` is
+  one instance for every text, which no second text can call**
+
+  Problem: `K("x")` and `K("y")` over `def __init__(out self, s: StringLiteral)` that
+  never reads `s` stop elaboration: "`kgen.call` of `K.__init__$mono` passes a
+  StringLiteral["y"] as argument #0, declared StringLiteral["x"]". The pin runs both.
+  - The instance's name leaves out the text its body does not read, but its
+    parameter's type keeps the first one. An initializer that reads `s` runs, and so
+    does a function that does not.
+  - R2065 puts the text in the type's own name.
+  - Probe: `l8a` in `/home/bpr/claude/probes/r3909` (pin: `77`, `77`).
+  - Found while landing R3909 (2027-01-02).
   - Depends on nothing.
   - Model: Opus, Not Planned.
 
@@ -15881,7 +15884,7 @@ follow-ups the landed producer stages filed come last.
   temporary of its own. Mojito's call takes the parameter slot's own
   address, so every later read of the parameter in the body is a load.
   - Collector elements already materialize it
-    (`reads_value_parameter`, `mojito-emit/src/defaults.rs`).
+    (`Emitter::is_value_parameter`, `mojito-emit/src/arguments.rs`).
   - Probe: a plain `@always_inline` `f[k](x)` holding `comptime assert
     k < 3`, `var s = x`, `s += h(x)` over a `@no_inline` `h(ref x: Int)
     -> Int` returning `x`, and m padding `s += x`: the pin inlines it up

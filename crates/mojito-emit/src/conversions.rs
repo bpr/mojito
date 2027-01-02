@@ -39,6 +39,7 @@ use mojito_checked::checked::{
 };
 use mojito_common::slot::VarId;
 use mojito_common::token::SourceSpan;
+use mojito_dialect::call_contract::CallShape;
 use mojito_dialect::hlcf::ops::{ComptimeIfOp, IfOp};
 use mojito_dialect::kgen::aggregate::StructCreateOp;
 use mojito_dialect::kgen::call::CallOp;
@@ -60,9 +61,11 @@ use mojito_dialect::type_facts::owns_droppable_storage;
 use mojito_dialect::types::{PayloadTyArg, isa};
 use mojito_symbol::symbol::single_nominal_string_ctor;
 
+use crate::call_defaults::DefaultBindings;
 use crate::call_shape::ShapedCallee;
 use crate::calls::{CallTarget, CollectorOperand, WrittenCall};
-use crate::collectors::Gathered;
+use crate::collectors::{Element, Gathered, owns_elements};
+use crate::defaults::FilledCall;
 use crate::emitter::{EmitError, Emitter};
 use crate::expr_tree::ExprTree;
 use crate::exprs::callable_value;
@@ -186,7 +189,6 @@ impl<'a> Emitter<'a> {
         let Some(source_node) = self.tables.expression(source.node) else {
             return self.refuse("expr.unchecked");
         };
-        self.constructor_shape(&conversion.constructor)?;
         let location = source_node.location();
         if let Some(temporary) = self.tables.materialized_temporary(source.node) {
             return self.write_materialized(ctx, conversion, (source, &location), temporary);
@@ -268,21 +270,23 @@ impl<'a> Emitter<'a> {
                 mutable,
             );
         }
+        let constructor = (
+            conversion.constructor.as_str(),
+            &conversion.instantiated_args[..],
+        );
+        let shape = self.constructor_shape(ctx, constructor)?;
+        let gathers = shape.gathers();
+        let adapts = conversion.source_literal.is_some() || conversion.materialization.is_some();
         if conversion.source == ConversionSource::Owned {
-            let value = self.owned_source(ctx, written, &location)?;
-            let built = self.convert_value(ctx, conversion, value, &location)?;
+            let argument = self.owned_source(ctx, written, gathers && !adapts, &location)?;
+            let built = self.constructed_from(ctx, conversion, (shape, argument), &location)?;
             return Ok(built.into());
         }
-        let (mut argument, unheld) = match self.read_source(ctx, source, written)? {
-            ReadSource::Reference(reference) => (reference, false),
-            ReadSource::Unheld(value) => (value, true),
+        let (argument, unheld) = match self.read_source(ctx, source, written, gathers && !adapts)? {
+            ReadSource::Held(argument) => (argument, false),
+            ReadSource::Unheld(value) => (Element::value(value), true),
         };
-        if let Some(parameter) = &conversion.source_literal {
-            argument = self.materialize(ctx, argument, parameter.0, &location)?;
-        }
-        if let Some(materialization) = &conversion.materialization {
-            argument = self.materialize_source(ctx, argument, materialization, &location)?;
-        }
+        let mut argument = self.adapted_source(ctx, conversion, (argument, gathers), &location)?;
         let callee = self.applied_symbol(
             ctx,
             conversion.constructor.as_str(),
@@ -294,22 +298,21 @@ impl<'a> Emitter<'a> {
             (conversion.raises.map(TypeHandle::from), None),
             &location,
         )?;
-        if unheld {
-            let argument_ty = self.value_tys.get(&argument).copied();
-            let ty = argument_ty.or_else(|| source_node.ty.map(TypeHandle::from));
-            if let Some(ty) = ty.filter(|_| self.materializable(ctx, source, argument)) {
-                argument = self.materialize_in_slot(ctx, source, argument, ty)?;
-            }
+        if unheld
+            && let Element::Value { value, .. } = argument
+            && let Some(ty) = self
+                .value_or_node_ty(value, source.node)
+                .filter(|_| self.materializable(ctx, source, value))
+        {
+            argument = if gathers {
+                let place = self.materialized_place(ctx, value, ty)?;
+                self.hold_loans(ctx, place.root, source, &location)?;
+                self.element_at(ctx, place, (location.clone(), false))
+            } else {
+                Element::value(self.materialize_in_slot(ctx, source, value, ty)?)
+            };
         }
-        let (operands, collector) = self.constructor_operands(
-            ctx,
-            (
-                conversion.constructor.as_str(),
-                &conversion.instantiated_args,
-            ),
-            argument,
-            &location,
-        )?;
+        let (operands, collector) = self.constructor_operands(ctx, shape, argument, &location)?;
         let built = self.collecting_call_op(
             ctx,
             (CallTarget::function(callee), operands, collector),
@@ -323,7 +326,7 @@ impl<'a> Emitter<'a> {
     /// its source, at `location`: a source literal materialized at the
     /// constructor's parameter, a `@__nonmaterializable` source's
     /// materialization, then the constructor's call on it, typed as the
-    /// conversion's target, numbered before its raise flag. A source the
+    /// conversion's target ([`Self::constructed_from`]). A source the
     /// constructor reads by address or borrows has a place, not a value, and
     /// is refused (`conversion.unowned`).
     pub fn convert_value(
@@ -336,48 +339,20 @@ impl<'a> Emitter<'a> {
         if conversion.source != ConversionSource::Owned {
             return self.refuse("conversion.unowned");
         }
-        self.constructor_shape(&conversion.constructor)?;
-        let mut argument = value;
-        if let Some(parameter) = &conversion.source_literal {
-            argument = self.materialize(ctx, argument, parameter.0, location)?;
-        }
-        if let Some(materialization) = &conversion.materialization {
-            argument = self.materialize_source(ctx, argument, materialization, location)?;
-        }
-        let callee = self.applied_symbol(
-            ctx,
+        let constructor = (
             conversion.constructor.as_str(),
-            conversion.instantiated_args.clone(),
-        )?;
-        let dest = self.fresh(location, None);
-        let edge = self.raise_edge(
-            ctx,
-            (conversion.raises.map(TypeHandle::from), None),
-            location,
-        )?;
-        let (operands, collector) = self.constructor_operands(
-            ctx,
-            (
-                conversion.constructor.as_str(),
-                &conversion.instantiated_args,
-            ),
-            argument,
-            location,
-        )?;
-        self.collecting_call_op(
-            ctx,
-            (CallTarget::function(callee), operands, collector),
-            (dest, conversion.ty.0),
-            edge.as_ref(),
-        )
+            &conversion.instantiated_args[..],
+        );
+        let shape = self.constructor_shape(ctx, constructor)?;
+        self.constructed_from(ctx, conversion, (shape, Element::value(value)), location)
     }
 
     /// The error in `slot`, of type `ty`, converted by `conversion` at `site`
     /// in a converting raise's error region, as upstream's `emitRaise`
     /// converts a raised value to its error slot's type: the constructor's
     /// call on the slot's immutable `!lit.ref` when it reads the error where
-    /// it lies (`by_address`), its collector readdressing it and keeping the
-    /// slot live, else on the error moved out of the slot.
+    /// it lies (`by_address`), its collector addressing it there and keeping
+    /// the slot live, else on the error moved out of the slot.
     pub fn converted_error(
         &mut self,
         ctx: &mut Context,
@@ -389,17 +364,19 @@ impl<'a> Emitter<'a> {
             conversion.constructor.as_str(),
             &conversion.instantiated_args[..],
         );
-        self.constructor_shape(constructor.0)?;
-        let raised = if conversion.by_address {
-            let place = Place::root(slot, Some(ty));
-            let handle_ty = self.place_handle_ty(ctx, &place, OriginMutSlot::Known(false))?;
-            self.place_reference(ctx, &place, handle_ty, (site, slot))?
+        let shape = self.constructor_shape(ctx, constructor)?;
+        let place = Place::root(slot, Some(ty));
+        let raised = if !conversion.by_address {
+            Element::value(self.move_out_of(ctx, (slot, ty), Some((site, None)))?)
+        } else if shape.gathers() {
+            self.element_at(ctx, place, (site.clone(), false))
         } else {
-            self.move_out_of(ctx, (slot, ty), Some((site, None)))?
+            let handle_ty = self.place_handle_ty(ctx, &place, OriginMutSlot::Known(false))?;
+            Element::value(self.place_reference(ctx, &place, handle_ty, (site, slot))?)
         };
         let callee = self.applied_symbol(ctx, constructor.0, constructor.1.to_vec())?;
         let dest = self.fresh(site, None);
-        let (operands, collector) = self.constructor_operands(ctx, constructor, raised, site)?;
+        let (operands, collector) = self.constructor_operands(ctx, shape, raised, site)?;
         self.collecting_call_op(
             ctx,
             (CallTarget::function(callee), operands, collector),
@@ -484,11 +461,7 @@ impl<'a> Emitter<'a> {
         let slot = place.root;
         let handle_ty = self.place_handle_ty(ctx, &place, OriginMutSlot::Known(false))?;
         let reference = self.place_reference(ctx, &place, handle_ty, (&location, slot))?;
-        let loans = self.aggregate_borrows(ctx, expression)?;
-        self.establish_loans(ctx, slot, &loans, &location)?;
-        if !loans.is_empty() {
-            self.aggregate_loans.insert(slot, loans);
-        }
+        self.hold_loans(ctx, slot, expression, &location)?;
         Ok(reference)
     }
 
@@ -640,11 +613,7 @@ impl<'a> Emitter<'a> {
             self.hidden_slot(ctx, value, (&format!("{MATERIALIZED_SLOT}{reg}"), ty))?
         };
         self.owner_slots.insert(temporary.owner, slot);
-        let loans = self.aggregate_borrows(ctx, inner)?;
-        self.establish_loans(ctx, slot, &loans, location)?;
-        if !loans.is_empty() {
-            self.aggregate_loans.insert(slot, loans);
-        }
+        self.hold_loans(ctx, slot, inner, location)?;
         Ok(slot)
     }
 
@@ -705,53 +674,117 @@ impl<'a> Emitter<'a> {
         Ok(value)
     }
 
-    /// Refuse a conversion whose `constructor` collects `**kwargs`
-    /// (`conversion.variadic`).
-    fn constructor_shape(&self, constructor: &str) -> Result<(), EmitError> {
-        let Some(declaration) = self.declarations.function(constructor) else {
-            return Ok(());
-        };
-        if declaration.kw_variadic.is_some() {
-            return self.refuse("conversion.variadic");
+    /// The call of the constructor, of shape `shape`, of conversion
+    /// `conversion` on `argument`, its owned source, adapted
+    /// ([`Self::adapted_source`]), at `location`, typed as the conversion's
+    /// target and numbered before its raise flag.
+    fn constructed_from(
+        &mut self,
+        ctx: &mut Context,
+        conversion: &ImplicitConstruct,
+        (shape, argument): (ConstructorShape, Element),
+        location: &SourceSpan,
+    ) -> Result<Value, EmitError> {
+        let gathers = shape.gathers();
+        let argument = self.adapted_source(ctx, conversion, (argument, gathers), location)?;
+        let callee = self.applied_symbol(
+            ctx,
+            conversion.constructor.as_str(),
+            conversion.instantiated_args.clone(),
+        )?;
+        let dest = self.fresh(location, None);
+        let edge = self.raise_edge(
+            ctx,
+            (conversion.raises.map(TypeHandle::from), None),
+            location,
+        )?;
+        let (operands, collector) = self.constructor_operands(ctx, shape, argument, location)?;
+        self.collecting_call_op(
+            ctx,
+            (CallTarget::function(callee), operands, collector),
+            (dest, conversion.ty.0),
+            edge.as_ref(),
+        )
+    }
+
+    /// Put the loans the temporary `expression` carries on hidden slot `slot`,
+    /// which holds it, at `location`.
+    fn hold_loans(
+        &mut self,
+        ctx: &mut Context,
+        slot: VarId,
+        expression: &ExprTree,
+        location: &SourceSpan,
+    ) -> Result<(), EmitError> {
+        let loans = self.aggregate_borrows(ctx, expression)?;
+        self.establish_loans(ctx, slot, &loans, location)?;
+        if !loans.is_empty() {
+            self.aggregate_loans.insert(slot, loans);
         }
         Ok(())
     }
 
-    /// The operands of the call of a conversion's `constructor` on
+    /// Where the call of a conversion's `constructor`, at compile-time
+    /// arguments `arguments`, passes its source, operand 0, and the defaults
+    /// its further parameters take. One that collects `**kwargs`, or owns its
+    /// `*args`, converts nothing, and is refused (`conversion.variadic`).
+    fn constructor_shape(
+        &self,
+        ctx: &Context,
+        (constructor, arguments): (&str, &[PayloadTyArg]),
+    ) -> Result<ConstructorShape, EmitError> {
+        let Some(callee) = self.callee(ctx, constructor)? else {
+            return Ok(ConstructorShape {
+                filled: FilledCall::as_written(vec![0]),
+                collects: None,
+            });
+        };
+        let callee = ShapedCallee::Declared(callee);
+        let shape = self.shape(ctx, &callee)?;
+        if shape.kw_variadic().is_some() || owns_elements(&shape) {
+            return self.refuse("conversion.variadic");
+        }
+        let bindings =
+            || self.callee_bindings(ctx, (constructor, &callee, &shape), None, arguments);
+        let filled = self.place_filled(ctx, &shape, bindings, (vec![0], Vec::new()))?;
+        let bindings = filled.collected.as_ref().map(|_| bindings()).transpose()?;
+        Ok(ConstructorShape {
+            filled,
+            collects: bindings.map(|bindings| (shape, bindings)),
+        })
+    }
+
+    /// The operands of the call of a constructor of shape `shape` on
     /// `argument` at `location`: the argument, then each default the
     /// constructor's further parameters take, built right before the call
-    /// ([`Emitter::filled_defaults`]), bound by the conversion's compile-time
-    /// arguments (`instantiated_args`); a constructor collecting `*args` takes
-    /// the argument in its collector, built right after the defaults
+    /// ([`Emitter::filled_defaults`]), then the collector of its `*args`, which
+    /// gathers the argument when no parameter before it takes it
     /// ([`Emitter::collector`]), with what keeps its referent live after the
     /// call.
     fn constructor_operands(
         &mut self,
         ctx: &mut Context,
-        (constructor, instantiated_args): (&str, &[PayloadTyArg]),
-        argument: Value,
+        shape: ConstructorShape,
+        argument: Element,
         location: &SourceSpan,
     ) -> Result<(Vec<Value>, Option<CollectorOperand>), EmitError> {
-        let Some(callee) = self.callee(ctx, constructor)? else {
-            return Ok((vec![argument], None));
-        };
-        let callee = ShapedCallee::Declared(callee);
-        let shape = self.shape(ctx, &callee)?;
-        let bindings =
-            || self.callee_bindings(ctx, (constructor, &callee, &shape), None, instantiated_args);
-        let filled = self.place_filled(ctx, &shape, bindings, (vec![0], Vec::new()))?;
-        let collected = filled.collected.as_ref().map(|_| bindings()).transpose()?;
+        let gathers = shape.gathers();
+        let ConstructorShape { filled, collects } = shape;
         let mut defaults = self.filled_defaults(ctx, &filled.defaults, location)?;
-        let collector = match (collected, filled.collector_position()) {
-            (Some(bindings), Some(position)) => {
-                let elements = [Gathered {
-                    value: argument,
+        let passed = match &argument {
+            Element::Value { value, .. } if !gathers => Some(*value),
+            _ => None,
+        };
+        let collector = match (collects, filled.collector_position()) {
+            (Some((shape, bindings)), Some(position)) => {
+                let element = gathers.then_some(Gathered {
+                    element: argument,
                     ty: None,
                     unpacked: false,
-                }];
-                let (pack, postlude) =
-                    self.collector(ctx, (&shape, &bindings), &elements, location)?;
-                defaults.push(pack);
+                });
+                let (built, postlude) =
+                    self.collector(ctx, (&shape, &bindings), element.as_slice(), location)?;
+                defaults.push(built);
                 Some(CollectorOperand {
                     position,
                     postlude,
@@ -761,7 +794,39 @@ impl<'a> Emitter<'a> {
             }
             _ => None,
         };
-        Ok((filled.operands(&[argument], &defaults), collector))
+        let Some(operands) = filled.operands(&[passed], &defaults) else {
+            return self.refuse("conversion.operand");
+        };
+        Ok((operands, collector))
+    }
+
+    /// `argument`, the source of `conversion`, as the constructor takes it at
+    /// `location`: a source literal materialized at the constructor's
+    /// parameter, then a `@__nonmaterializable` source's materialization
+    /// ([`Self::materialize_source`]), whose slot the constructor's collector
+    /// addresses when it `gathers` the source.
+    fn adapted_source(
+        &mut self,
+        ctx: &mut Context,
+        conversion: &ImplicitConstruct,
+        (argument, gathers): (Element, bool),
+        location: &SourceSpan,
+    ) -> Result<Element, EmitError> {
+        if conversion.source_literal.is_none() && conversion.materialization.is_none() {
+            return Ok(argument);
+        }
+        let Element::Value { mut value, .. } = argument else {
+            return self.refuse("conversion.adapted_place");
+        };
+        if let Some(parameter) = &conversion.source_literal {
+            value = self.materialize(ctx, value, parameter.0, location)?;
+        }
+        match &conversion.materialization {
+            Some(materialization) => {
+                self.materialize_source(ctx, value, (materialization, gathers), location)
+            }
+            None => Ok(Element::value(value)),
+        }
     }
 
     /// The result `value`, register `reg`, of conversion `conversion`, which
@@ -788,21 +853,31 @@ impl<'a> Emitter<'a> {
     }
 
     /// The owned value of `written`, the source of a conversion at `location`
-    /// whose constructor takes it.
+    /// whose constructor takes it, or the element it is when the constructor's
+    /// collector `gathers` it.
     fn owned_source(
         &mut self,
         ctx: &mut Context,
         written: Source<'_>,
+        gathers: bool,
         location: &SourceSpan,
-    ) -> Result<Value, EmitError> {
-        match written {
+    ) -> Result<Element, EmitError> {
+        let value = match written {
+            Source::Value(source, operand) if gathers => {
+                return self.borrowed_element(ctx, (source, operand), None);
+            }
+            Source::Slot(slot) if gathers => {
+                let place = self.hidden_place(ctx, slot)?;
+                return Ok(self.element_at(ctx, place, (location.clone(), false)));
+            }
             Source::Value(source, operand) => {
                 self.load_written(ctx, source, operand, Uses::default())
             }
-            Source::Display(call) => self.finish_call(ctx, *call),
             Source::Slot(slot) => self.slot_forward(ctx, slot, location),
+            Source::Display(call) => self.finish_call(ctx, *call),
             Source::Place { .. } | Source::Temporary { .. } => self.refuse("conversion.unowned"),
-        }
+        };
+        value.map(Element::value)
     }
 
     /// The source `source` of a conversion whose constructor reads it by
@@ -812,12 +887,14 @@ impl<'a> Emitter<'a> {
     /// binding's slot holds ([`Emitter::addressed_read`]); the reference a call
     /// returns or a conditional selects; a temporary's call-result slot's when
     /// its producer returns it through memory; a temporary's field's
-    /// ([`Emitter::emit_load`]); else the value itself.
+    /// ([`Emitter::emit_load`]); else the value itself. One the constructor's
+    /// collector `gathers` is the place it lies at, with no reference built.
     fn read_source(
         &mut self,
         ctx: &mut Context,
         source: &ExprTree,
         written: Source<'_>,
+        gathers: bool,
     ) -> Result<ReadSource, EmitError> {
         let Some(node) = self.tables.expression(self.handled(source).node) else {
             return self.refuse("expr.unchecked");
@@ -829,30 +906,54 @@ impl<'a> Emitter<'a> {
         };
         let (source, value) = match written {
             Source::Place { place, .. } => {
-                return self
-                    .addressed_read(ctx, &place, &location)
-                    .map(ReadSource::Reference);
+                return self.held_source(ctx, place, gathers, &location);
             }
             Source::Slot(slot) => {
-                return self
-                    .slot_operand(ctx, slot, Some(OriginMutSlot::Known(false)), &location)
-                    .map(ReadSource::Reference);
+                let place = self.hidden_place(ctx, slot)?;
+                return self.held_source(ctx, place, gathers, &location);
             }
             Source::Temporary { .. } => return self.refuse("conversion.unowned"),
             Source::Display(call) => (source, self.finish_call(ctx, *call)?),
+            Source::Value(source, operand) if gathers => {
+                match self.borrowed_element(ctx, (source, operand), None)? {
+                    Element::Value { value, owner: None } => (source, value),
+                    element => return Ok(ReadSource::Held(element)),
+                }
+            }
             Source::Value(source, operand) => {
                 (source, self.load_written(ctx, source, operand, uses)?)
             }
         };
         if self.is_reference(ctx, value) {
-            return Ok(ReadSource::Reference(value));
+            return Ok(ReadSource::Held(if gathers {
+                Element::Reference(value)
+            } else {
+                Element::value(value)
+            }));
         }
         if let Some(slot) = self.result_storage(ctx, source, value)? {
-            return self
-                .slot_operand(ctx, slot, Some(OriginMutSlot::Known(false)), &location)
-                .map(ReadSource::Reference);
+            let place = self.hidden_place(ctx, slot)?;
+            return self.held_source(ctx, place, gathers, &location);
         }
         Ok(ReadSource::Unheld(value))
+    }
+
+    /// A conversion's source that lies at `place`, as its constructor reads it
+    /// at `location`: the place's immutable reference, or the place itself when
+    /// the constructor's collector `gathers` it.
+    fn held_source(
+        &mut self,
+        ctx: &mut Context,
+        place: Place,
+        gathers: bool,
+        location: &SourceSpan,
+    ) -> Result<ReadSource, EmitError> {
+        let held = if gathers {
+            self.element_at(ctx, place, (location.clone(), false))
+        } else {
+            Element::value(self.addressed_read(ctx, &place, location)?)
+        };
+        Ok(ReadSource::Held(held))
     }
 
     /// The view conversion `conversion`, node `id`, of `source`, its place
@@ -878,16 +979,24 @@ impl<'a> Emitter<'a> {
         let Source::Place { place, placed } = written else {
             return self.refuse("conversion.borrow_literal");
         };
-        let handle_ty = self.place_handle_ty(ctx, &place, OriginMutSlot::Known(true))?;
-        let argument = if self.holds_reference(ctx, &place) {
-            self.stored_handle_operand(ctx, (&place, OriginMutSlot::Known(false)), location)?
+        let constructor = (
+            conversion.constructor.as_str(),
+            &conversion.instantiated_args[..],
+        );
+        let shape = self.constructor_shape(ctx, constructor)?;
+        let argument = if shape.gathers() {
+            self.element_at(ctx, place.clone(), (location.clone(), false))
+        } else if self.holds_reference(ctx, &place) {
+            let wanted = OriginMutSlot::Known(false);
+            Element::value(self.stored_handle_operand(ctx, (&place, wanted), location)?)
         } else {
+            let handle_ty = self.place_handle_ty(ctx, &place, OriginMutSlot::Known(true))?;
             let origin = if placed {
                 read_origin(&place)
             } else {
                 place.root
             };
-            self.place_reference(ctx, &place, handle_ty, (location, origin))?
+            Element::value(self.place_reference(ctx, &place, handle_ty, (location, origin))?)
         };
         let callee = self.applied_symbol(
             ctx,
@@ -901,15 +1010,7 @@ impl<'a> Emitter<'a> {
             (conversion.raises.map(TypeHandle::from), None),
             location,
         )?;
-        let (operands, collector) = self.constructor_operands(
-            ctx,
-            (
-                conversion.constructor.as_str(),
-                &conversion.instantiated_args,
-            ),
-            argument,
-            location,
-        )?;
+        let (operands, collector) = self.constructor_operands(ctx, shape, argument, location)?;
         let built = self.collecting_call_op(
             ctx,
             (CallTarget::function(callee), operands, collector),
@@ -1046,16 +1147,25 @@ impl<'a> Emitter<'a> {
             ConversionSource::Read => Some(OriginMutSlot::Known(false)),
             ConversionSource::Owned => None,
         };
+        let constructor = (
+            conversion.constructor.as_str(),
+            &conversion.instantiated_args[..],
+        );
+        let shape = self.constructor_shape(ctx, constructor)?;
         let argument = match (reference, wanted) {
-            (Some(reference), _) => reference,
+            (Some(reference), _) if shape.gathers() => Element::Reference(reference),
+            (Some(reference), _) => Element::value(reference),
+            (None, _) if shape.gathers() => {
+                self.element_at(ctx, place.clone(), (location.clone(), false))
+            }
             (None, Some(wanted)) => {
                 let handle_ty = self.place_handle_ty(ctx, &place, wanted)?;
-                self.place_reference(ctx, &place, handle_ty, (location, slot))?
+                Element::value(self.place_reference(ctx, &place, handle_ty, (location, slot))?)
             }
             (None, None) => {
                 let read = self.load_place(ctx, &place, slot_ty, (location, slot))?;
                 self.value_tys.insert(read, slot_ty);
-                read
+                Element::value(read)
             }
         };
         let callee = self.applied_symbol(
@@ -1070,15 +1180,7 @@ impl<'a> Emitter<'a> {
             (conversion.raises.map(TypeHandle::from), None),
             location,
         )?;
-        let (operands, collector) = self.constructor_operands(
-            ctx,
-            (
-                conversion.constructor.as_str(),
-                &conversion.instantiated_args,
-            ),
-            argument,
-            location,
-        )?;
+        let (operands, collector) = self.constructor_operands(ctx, shape, argument, location)?;
         let built = self.collecting_call_op(
             ctx,
             (CallTarget::function(callee), operands, collector),
@@ -1148,14 +1250,15 @@ impl<'a> Emitter<'a> {
     /// at `location`: the constructor's call, then, when the converting
     /// constructor reads a target owning droppable storage, its call-result
     /// slot, read whole, or passed as its immutable reference when it is read
-    /// by address.
+    /// by address, or the slot itself when the constructor's collector `gathers`
+    /// it.
     fn materialize_source(
         &mut self,
         ctx: &mut Context,
         value: Value,
-        materialization: &ConversionMaterialization,
+        (materialization, gathers): (&ConversionMaterialization, bool),
         location: &SourceSpan,
-    ) -> Result<Value, EmitError> {
+    ) -> Result<Element, EmitError> {
         let ty = materialization.ty.0;
         let callee = self.applied_symbol(
             ctx,
@@ -1172,25 +1275,44 @@ impl<'a> Emitter<'a> {
             None,
         )?;
         if !materialization.reads || !owns_droppable_storage(ctx, ty) {
-            return Ok(built);
+            return Ok(Element::value(built));
         }
         let slot = self.call_result_slot(ctx, built, (reg, ty))?;
         let place = Place::root(slot, Some(ty));
+        if gathers {
+            return Ok(self.element_at(ctx, place, (location.clone(), false)));
+        }
         if materialization.by_address {
             let handle_ty = self.place_handle_ty(ctx, &place, OriginMutSlot::Known(false))?;
-            return self.place_reference(ctx, &place, handle_ty, (location, slot));
+            let reference = self.place_reference(ctx, &place, handle_ty, (location, slot))?;
+            return Ok(Element::value(reference));
         }
         let read = self.load_place(ctx, &place, ty, (location, slot))?;
         self.value_tys.insert(read, ty);
-        Ok(read)
+        Ok(Element::value(read))
+    }
+}
+
+/// Where the call of a conversion's constructor passes its source
+/// ([`Emitter::constructor_shape`]), with, for a variadic constructor, its
+/// shape and what its collector closes over.
+struct ConstructorShape {
+    filled: FilledCall,
+    collects: Option<(CallShape, DefaultBindings)>,
+}
+
+impl ConstructorShape {
+    /// Whether the constructor's collector gathers the source.
+    fn gathers(&self) -> bool {
+        self.filled.gathers(0)
     }
 }
 
 /// How [`Emitter::read_source`] passes a conversion's by-address source.
 enum ReadSource {
-    /// The reference the constructor takes, built where the source is
-    /// read.
-    Reference(Value),
+    /// What the constructor takes: the source's reference, built where the
+    /// source is read, or the element its collector gathers.
+    Held(Element),
     /// The source's value, which no storage holds, bound to a hidden slot
     /// once the constructor's result is numbered.
     Unheld(Value),

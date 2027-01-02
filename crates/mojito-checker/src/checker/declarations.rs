@@ -3289,6 +3289,12 @@ impl Checker<'_> {
         let pattern = (solved_struct.resolved_type(self.ctx, parameter))
             .map(|pattern| self.resolve_assoc_ty(pattern))
             .ok()?;
+        let spread = collected && pattern.is_pack_spread(self.ctx);
+        // A pack takes a value its struct's `@__nonmaterializable` names a
+        // runtime type for at that type, which the value converts to first.
+        if spread && self.materializes_by_construction(source) {
+            return None;
+        }
         // A literal element is materialized at its default type, as a
         // written `Error(42)` passes an `Int`.
         let source = if collected {
@@ -3326,9 +3332,8 @@ impl Checker<'_> {
                 (&sig.names, std::iter::once(solved)),
             )
             .ok()?;
-        // A collector's one element is the source, at the pack's solved
-        // type.
-        if collected {
+        // A pack's one element is the source, at the pack's solved type.
+        if spread {
             return Some((source, own.arguments, own.origins));
         }
         let parameter = own.apply(self, pattern).ok()?;

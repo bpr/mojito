@@ -54,7 +54,7 @@ use mojito_dialect::slots::ARG_LOAN_SLOT;
 
 use crate::call_defaults::DefaultBindings;
 use crate::calls::{CollectorOperand, WrittenCall, binding, child, defined_by, reads_by_value};
-use crate::collectors::Gathered;
+use crate::collectors::{Element, Gathered, owns_elements};
 use crate::conversions::{Source, owned_temporary};
 use crate::defaults::FilledCall;
 use crate::emitter::{EmitError, Emitter};
@@ -63,7 +63,8 @@ use crate::operand_bindings::OperandBinding;
 use crate::places::read_origin;
 use crate::receivers::Receiver;
 use crate::stores::SubscriptDLValue;
-use crate::values::{AnyValue, Load, MLValue, Operand, SRValue, Uses};
+use crate::subscripts::{AccessorShape, Written};
+use crate::values::{AnyValue, Load, MBPValue, MLValue, MRValue, Operand, Referent, SRValue, Uses};
 
 /// A written argument of a call, and what its conversion and its load still
 /// owe it.
@@ -100,6 +101,11 @@ impl<'e> Argument<'e> {
             anchors: false,
             state: State::Passed(value),
         }
+    }
+
+    /// Its own node.
+    pub const fn node(&self) -> CheckedNodeId {
+        self.node
     }
 
     /// Whether its load moves it out of a place a name reaches.
@@ -244,9 +250,10 @@ impl<'a> Emitter<'a> {
         let written = arguments.len();
         let mut arguments: Vec<Option<Argument<'e>>> = arguments.into_iter().map(Some).collect();
         if let Some(collected) = &filled.collected {
+            let owned = collects.is_some_and(|(shape, _)| owns_elements(shape));
             for &index in &collected.operands {
                 if let Some(element) = arguments.get_mut(index).and_then(Option::take) {
-                    arguments[index] = Some(self.convert_argument(ctx, element)?);
+                    arguments[index] = Some(self.convert_element(ctx, element, owned)?);
                 }
             }
         }
@@ -278,16 +285,11 @@ impl<'a> Emitter<'a> {
                     .collect()
             };
             if let Some(collected) = filled.keywords.as_ref().filter(|it| it.index == index) {
-                let elements = elements(&collected.operands)
-                    .into_iter()
-                    .map(|element| self.convert_argument(ctx, element))
-                    .collect::<Result<Vec<_>, _>>()?;
-                let elements = self.gathered(ctx, elements)?;
                 let positional = written - keywords.len();
-                let named: Vec<(&str, Value)> = (collected.operands.iter().zip(elements))
-                    .map(|(&at, element)| (keywords[at - positional].name.as_str(), element.value))
+                let named = (collected.operands.iter().zip(elements(&collected.operands)))
+                    .map(|(&at, element)| (keywords[at - positional].name.as_str(), element))
                     .collect();
-                let built = self.keyword_collector(ctx, collects, &named, location)?;
+                let built = self.keyword_collector(ctx, collects, named, location)?;
                 passed.push(Passed::Built(built));
             } else if let Some(collected) = &filled.collected {
                 passed.push(Passed::Collected(Collected {
@@ -346,6 +348,44 @@ impl<'a> Emitter<'a> {
         (self.load_arguments(ctx, converted)).map(|(operands, _)| operands)
     }
 
+    /// The receiver of an accessor of shape `shape` and its indexes, as
+    /// `arguments` write them, converted, then loaded, both in source order, an
+    /// index its collector gathers as an element of it, with no load built.
+    pub fn accessor_operands(
+        &mut self,
+        ctx: &mut Context,
+        arguments: Vec<Argument<'_>>,
+        shape: &AccessorShape,
+    ) -> Result<(Value, Vec<Written>), EmitError> {
+        let owned = shape.owns_elements();
+        let gathers = |at: usize| at > 0 && shape.filled.gathers(at - 1);
+        let mut converted = Vec::with_capacity(arguments.len());
+        for (at, argument) in arguments.into_iter().enumerate() {
+            converted.push(if gathers(at) {
+                self.convert_element(ctx, argument, owned)?
+            } else {
+                self.convert_argument(ctx, argument)?
+            });
+        }
+        let (moved, read): (Vec<_>, Vec<_>) =
+            (converted.into_iter().enumerate()).partition(|(_, argument)| argument.moves());
+        let mut operands = Vec::with_capacity(moved.len() + read.len());
+        for (at, argument) in read.into_iter().chain(moved) {
+            let operand = if gathers(at) {
+                Written::Element(self.element(ctx, argument, owned)?)
+            } else {
+                Written::Value(self.load_argument(ctx, argument)?)
+            };
+            operands.push((at, operand));
+        }
+        operands.sort_by_key(|(at, _)| *at);
+        let mut operands = operands.into_iter().map(|(_, operand)| operand);
+        let Some(receiver) = operands.next().and_then(|receiver| receiver.value()) else {
+            return self.refuse("call.operand");
+        };
+        Ok((receiver, operands.collect()))
+    }
+
     /// The operand `operand` binding `binding`, whose consumer takes it where
     /// it is written.
     pub fn passed_operand(
@@ -391,6 +431,92 @@ impl<'a> Emitter<'a> {
             .first()
             .filter(|inner| transfers && self.temporary_root(inner))
             .unwrap_or(operand)
+    }
+
+    /// `operand`, `read` emitted, bound by `binding`, as a collector that owns
+    /// its elements takes it: an owned value from the storage that owns it, any
+    /// other loaded.
+    pub fn owned_element(
+        &mut self,
+        ctx: &mut Context,
+        (read, operand): (&ExprTree, Operand<'_>),
+        binding: Option<OperandBinding>,
+    ) -> Result<Element, EmitError> {
+        let place = match &operand.value {
+            AnyValue::Memory(
+                MRValue::Slot { slot, .. }
+                | MRValue::View {
+                    slot,
+                    indirect: true,
+                    ..
+                },
+            ) => self.slot_root(*slot),
+            AnyValue::Memory(MRValue::Place(place)) => place.clone(),
+            _ => {
+                let uses = temporary_uses(binding, false);
+                return self
+                    .load_written(ctx, read, operand, uses)
+                    .map(Element::value);
+            }
+        };
+        Ok(Element::Place {
+            place,
+            at: operand.location,
+            taken: true,
+        })
+    }
+
+    /// `operand`, `read` emitted, bound by `binding`, as a collector that
+    /// borrows its elements takes it, as upstream's `emitMBValue` gives a
+    /// value's address: where it lies, else its value. All of a parameter held
+    /// as a value is one, whose parameter is kept live.
+    pub fn borrowed_element(
+        &mut self,
+        ctx: &mut Context,
+        (read, operand): (&ExprTree, Operand<'_>),
+        binding: Option<OperandBinding>,
+    ) -> Result<Element, EmitError> {
+        let mut owner = None;
+        let place = match &operand.value {
+            AnyValue::Memory(MRValue::Slot { slot, .. } | MRValue::View { slot, .. }) => {
+                Some(self.slot_root(*slot))
+            }
+            AnyValue::Memory(MRValue::Place(place)) => Some(place.clone()),
+            AnyValue::Reference(MBPValue {
+                referent: Referent::Bare(reference),
+                ..
+            }) => return Ok(Element::Reference(*reference)),
+            AnyValue::Place(MLValue { place, .. }) if self.is_value_parameter(ctx, place)? => {
+                owner = Some(self.slot_root(place.root));
+                None
+            }
+            AnyValue::Place(MLValue {
+                place,
+                ty,
+                load: Load::Referent(_),
+                ..
+            }) => Some(Place {
+                ty: Some(*ty),
+                through: Some(place.root),
+                ..place.clone()
+            }),
+            value => {
+                if let AnyValue::Place(MLValue {
+                    load: Load::Element,
+                    ..
+                }) = value
+                {
+                    self.interior_invalidations(ctx, operand.expression)?;
+                }
+                value.borrowed_place().cloned()
+            }
+        };
+        if let Some(place) = place {
+            return Ok(self.element_at(ctx, place, (operand.location, false)));
+        }
+        let uses = temporary_uses(binding, false);
+        let value = self.load_written(ctx, read, operand.uncopied(), uses)?;
+        Ok(Element::Value { value, owner })
     }
 
     /// The argument `operand`, bound by `binding`, in state `state`.
@@ -522,7 +648,8 @@ impl<'a> Emitter<'a> {
             location,
             position,
         } = collected;
-        let elements = self.gathered(ctx, elements)?;
+        let owned = owns_elements(collects.0);
+        let elements = self.gathered(ctx, elements, owned)?;
         let (built, postlude) = self.collector(ctx, collects, &elements, &location)?;
         let operand = CollectorOperand {
             position,
@@ -533,22 +660,120 @@ impl<'a> Emitter<'a> {
         Ok((built, operand))
     }
 
-    /// The converted elements `arguments` a collector gathers, each loaded.
+    /// The converted elements `arguments` a collector gathers, `owned` by it or
+    /// not ([`Self::element`]), a pack the call unpacks loaded.
     fn gathered(
         &mut self,
         ctx: &mut Context,
         arguments: Vec<Argument<'_>>,
+        owned: bool,
     ) -> Result<Vec<Gathered>, EmitError> {
         (arguments.into_iter())
             .map(|argument| {
                 let node = argument.node;
+                let unpacked = self.unpacks(node);
+                let element = if unpacked {
+                    Element::value(self.load_argument(ctx, argument)?)
+                } else {
+                    self.element(ctx, argument, owned)?
+                };
                 Ok(Gathered {
-                    value: self.load_argument(ctx, argument)?,
+                    element,
                     ty: self.node_ty(node),
-                    unpacked: self.unpacks(node),
+                    unpacked,
                 })
             })
             .collect()
+    }
+
+    /// `argument` converted as a collector takes it, `owned` by it or not. One
+    /// that borrows its elements copies none, whatever the check copies: it
+    /// takes each one's address where it lies.
+    fn convert_element<'e>(
+        &mut self,
+        ctx: &mut Context,
+        argument: Argument<'e>,
+        owned: bool,
+    ) -> Result<Argument<'e>, EmitError> {
+        let lent = match &argument.state {
+            State::Read(_, operand)
+            | State::Temporary(Temporary {
+                built: Built::Value(operand),
+                ..
+            }) => !owned && !matches!(operand.value, AnyValue::Param(_)),
+            _ => false,
+        };
+        if lent {
+            return Ok(argument);
+        }
+        self.convert_argument(ctx, argument)
+    }
+
+    /// `argument`, converted, as a collector takes it, `owned` by it or not: the
+    /// place it lies at, with no reference to it built, else its value. An
+    /// owning collector takes no place its caller keeps.
+    fn element(
+        &mut self,
+        ctx: &mut Context,
+        argument: Argument<'_>,
+        owned: bool,
+    ) -> Result<Element, EmitError> {
+        let Some(location) = self
+            .tables
+            .expression(argument.operand.node)
+            .map(CheckedExpr::location)
+        else {
+            return self.refuse("expr.unchecked");
+        };
+        let (place, at) = match argument.state {
+            State::Retained { .. } | State::Lent { .. } | State::WrittenBack { .. } if owned => {
+                return self.refuse("collector.borrowed");
+            }
+            State::Retained { place, .. } => (place, location),
+            State::Lent { place, at } => (place, at),
+            State::WrittenBack { target, lvalue } => {
+                (self.load_write_back(ctx, target, lvalue)?, location)
+            }
+            State::Materialized { slot, .. }
+            | State::Temporary(Temporary {
+                built: Built::Slot(slot),
+                ..
+            }) => (self.hidden_place(ctx, slot)?, location),
+            State::Temporary(Temporary {
+                built: Built::Anchor(slot, at),
+                ..
+            }) if !owned => (self.hidden_place(ctx, slot)?, at),
+            State::Read(read, operand)
+            | State::Temporary(Temporary {
+                value: read,
+                built: Built::Value(operand),
+                ..
+            }) => {
+                let binding = argument.binding;
+                return if owned {
+                    self.owned_element(ctx, (read, operand), binding)
+                } else {
+                    self.borrowed_element(ctx, (read, operand), binding)
+                };
+            }
+            _ => return self.load_argument(ctx, argument).map(Element::value),
+        };
+        Ok(self.element_at(ctx, place, (at, owned)))
+    }
+
+    /// Whether `place` is all of a parameter upstream holds as a value rather
+    /// than in storage: a `read` parameter of a register-passable type.
+    fn is_value_parameter(&self, ctx: &Context, place: &Place) -> Result<bool, EmitError> {
+        if !place.is_whole_root()
+            || place.through.is_some()
+            || !self.read_params.contains(&place.root)
+            || self.ref_bindings.contains(&place.root)
+        {
+            return Ok(false);
+        }
+        self.slot_tys
+            .get(&place.root)
+            .map_or(Ok(false), |ty| self.register_passable(ctx, *ty))
     }
 
     /// `operand`, bound by `binding`, emitted where it is written: a temporary

@@ -14,6 +14,7 @@ assets/ok/abs_scalar_aliases.mojo	main	exe-differential	sanitized
 assets/ok/abstract_dispatch_effect_free_conformers.mojo	main	exe-differential	sanitized
 assets/ok/access_beside_live_ref_binding.mojo	main	exe-differential	sanitized
 assets/ok/accesses_unchecked_string_form.mojo	main	exe-differential	sanitized
+assets/ok/accessor_pair_collects_its_index_apart.mojo	main	exe-differential	sanitized
 assets/ok/add.mojo	main	exe-differential	sanitized
 assets/ok/address_of_reference_result.mojo	main	exe-differential	sanitized
 assets/ok/address_space_constants.mojo	main	exe-differential	sanitized
@@ -211,6 +212,7 @@ assets/ok/collection_display_hole_deduction.mojo	main	exe-differential	sanitized
 assets/ok/collection_fill_with_raising.mojo	main	exe-differential	sanitized
 assets/ok/collection_handler_closure_traits.mojo	main	exe-differential	sanitized
 assets/ok/collection_truthiness.mojo	main	exe-differential	sanitized
+assets/ok/collector_addresses_its_elements_in_place.mojo	main	exe-differential	sanitized
 assets/ok/collector_origin_forwarded.mojo	main	exe-differential	sanitized
 assets/ok/collector_runtime_index.mojo	main	exe-differential	sanitized
 assets/ok/comparable_library_traits.mojo	main	exe-differential	sanitized
@@ -705,6 +707,7 @@ assets/ok/imm_origin_binders.mojo	main	exe-differential	sanitized
 assets/ok/imm_origin_cast_view.mojo	main	exe-differential	sanitized
 assets/ok/immutable_origin_struct_argument_exclusivity.mojo	main	exe-differential	sanitized
 assets/ok/immutable_origin_struct_cast_of_immutable_origin.mojo	main	exe-differential	sanitized
+assets/ok/implicit_construction_collects_its_source.mojo	main	exe-differential	sanitized
 assets/ok/implicit_constructor_own_origin_binder.mojo	main	exe-differential	sanitized
 assets/ok/implicit_conversion.mojo	main	exe-differential	sanitized
 assets/ok/implicit_conversion_bound_on_declaration.mojo	main	exe-differential	sanitized

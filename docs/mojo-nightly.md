@@ -750,7 +750,8 @@ change (`tstring_lazy.mojo`, R1130) and two Mojito divergences the previous
 pin shared but no sweep had ledgered, a late-initialized local's destruction
 order (`try_raise_edge_drop_order.mojo`, R1129) and the move initializer of
 a temporary handed to an owning collector
-(`variadic_collector_forwarded_and_borrowed.mojo`, R1131). `--errors` passes
+(`variadic_collector_forwarded_and_borrowed.mojo`, R1131, which landed with
+R3909). `--errors` passes
 over 602 fixtures with no verdict changed; ten first complaints were
 reworded by the re-pin and refreshed, four of them moving to the new
 `handler-argument` burn-down family because the pin now rejects

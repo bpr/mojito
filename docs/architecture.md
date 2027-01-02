@@ -3506,26 +3506,28 @@ The same pass builds every call's positional collector, as upstream's call
 builds the `VariadicPack` or `VariadicList` its callee's `*xs` takes (R1102):
 once the omitted arguments are written, a call of a callee declaring one
 passes, as its last positional operand, a `read` heterogeneous collector's
-`VariadicPack` over references to its overflow operands, an owned one's
-`kgen.struct_create` of them, each typed by a bound type pack's elements under
+`VariadicPack` over references to its overflow operands, an owned one's over
+the storage that owns each, each typed by a bound type pack's elements under
 the call's bindings (a binder the call records no argument for is read off the
 operands), or a homogeneous collector's `VariadicList[T, is_owned]` over
 pointers to them, and `spread` names that operand's position
 (`Emitter::collector`, `mojito-emit/src/collectors.rs`). The `VariadicPack` is
-built as upstream's call builds it (`Emitter::reference_pack`): a reference per
+built as upstream's call builds it (`Emitter::references`): a reference per
 element, their `!lit.ref.pack` (`lit.ref.pack.create`, `lit.ref_pack_create`,
 which `lower-lit` makes the `kgen.struct_create` of the references, as
 `LowerLIT` makes it a `kgen.struct.create` of pointers), and the
 `kgen.struct_create` of the pack over it, standing for the inlined
 `VariadicPack.__init__`, whose type is the bound pack's
 (`variadic_list::variadic_pack_type` over the
-pack's list of element types in place of `*Ts`). An element is addressed where
-it lies (the private `pack_reference`): a loaded place or a field read out of
-one becomes the `mojito.ref_make` of that place, a read through a reference
-passes the reference, and a variable read by copy is addressed instead, except a
-register-passable `read` parameter, which upstream's `emitMBValue` holds as an
-SSA value and materializes into a temporary (`reads_value_parameter`). Any
-other element is a value the call binds to a slot of its own, which it destroys
+pack's list of element types in place of `*Ts`). A collector takes each element
+as its call wrote it, with no load of it built (`collectors::Element`), and
+addresses it where it lies (`Emitter::collected_reference`), as upstream's
+`emitPreemittedArgumentAsDynamicValue` does: a place, a field, a container's
+element, or what a `ref` binding refers to gives the `mojito.ref_make` of it, a
+variable the check copies included, and a reference no slot holds is passed as it
+is. A register-passable `read` parameter is the exception, which upstream's
+`emitMBValue` holds as an SSA value and materializes into a temporary
+(`Emitter::is_value_parameter`, `arguments.rs`). Any other element is a value the call binds to a slot of its own, which it destroys
 after the call, as the pin's caller destroys an rvalue element; a value read
 out of a place the call cannot address (a reference result of a subscript or
 method call) keeps that place's owners live through the call. Every place an
@@ -3546,16 +3548,17 @@ array's `_EltPointerType._mlir_lit_ref` elements'; a heterogeneous call's
 `VariadicPack` is over its `!lit.ref.pack`'s origin the same way. The array
 holds the elements' `!lit.ref`s, and an empty call's is the zero-size
 `!pop.array<0, …>`, which the constructor's `pop.array_gep` addresses without
-reading. A `read` collector's element is the caller's own place, its read load
-turned into the `mojito.ref_make` (the private `element_address`), or a
-variable it reads by copy, addressed in place (`copied_slot`), kept live past
-the call by a `lit.ownership_use` per place, last to first; a register-passable
-`read` parameter, like any other element, and every element of an owned
-collector, is moved into a fresh caller slot (`$list_element_r`). A borrowed
-list's slot is a temporary the caller destroys after the call, as a pack's is,
+reading. A `read` collector's element is addressed as a pack's is, and the
+caller's place kept live past the call by a `lit.ownership_use` per place, last
+to first; a `ref` binding an element is reached through is kept the same way. An
+owned collector's element, a pack's or a list's, is the address of the storage
+that owns it, a `^`'s variable or the temporary its move initializer ran into,
+as upstream's `emitMRValue` gives it. An element with no storage, a
+register-passable `read` parameter's value among them, is stored in a fresh
+caller slot (`$list_element_r`). A borrowed list's slot is a temporary the caller destroys after the call, as a pack's is,
 so it is kept live past the call with the borrowed places; one whose value was
-read out of storage its owner keeps, and every slot of an owned list, which
-then owns it, is `lit.ownership_mark_destroyed` once the list is built
+read out of storage its owner keeps, and all the storage an owned list takes,
+which then owns it, is `lit.ownership_mark_destroyed` once the list is built
 (`Emitter::mark_ended`), so neither the caller's normal nor its raise path
 destroys it, and the callee's `VariadicList.__deinit__` destroys the element
 through its pointer; the marks are lifetime-check inputs `lower-lit` erases, so

@@ -5,24 +5,25 @@
 //! and a homogeneous `*xs: T` a `VariadicList` over the `!pop.array` of
 //! them (`pop.array.create`).
 //!
-//! Each collected operand is emitted where the call evaluates it, as
-//! every other operand is ([`crate::arguments`]). When the call loads its
-//! arguments, a place the operand read where
-//! it lies is passed by its address instead of its value
-//! ([`Emitter::pack_reference`]): the read becomes the `mojito.ref_make`
-//! of the place, as upstream emits a borrowed argument as its lvalue's
-//! address, and a value with no place of its own is bound to a slot of the
-//! call's (`$pack_element_r<N>`), as upstream materializes an rvalue
-//! argument. The pack over those references follows, then the call; what
-//! the references point into is kept live right after the call op
-//! ([`Postlude`]). Each element's shape is [`crate::collector_rules`]'s. The
-//! read an address replaces leaves its own register unused.
+//! Each collected operand is emitted where the call evaluates it, and
+//! converted, as every other operand is ([`crate::arguments`]), and reaches
+//! its collector with no load of it built ([`Element`]). The collector takes
+//! each one's address ([`Emitter::collected_reference`]), as upstream's
+//! `emitPreemittedArgumentAsDynamicValue` addresses an operand of a memory
+//! convention: the address of the place it lies at, or, for a value no storage
+//! holds, of a slot of the call's it is bound to (`$pack_element_r<N>`,
+//! `$list_element_r<N>`), as upstream's `emitMBValue` stores one in an
+//! anonymous temporary. The pack or the list over those references follows,
+//! then the call; what the references point into is kept live right after the
+//! call op ([`Postlude`]). Each element's shape is
+//! [`crate::collector_rules`]'s.
 //!
-//! A `mut` pack holds mutable references, taken as a `read` one's are. An
-//! owned pack (`var *args`), which a tuple display's constructor takes,
-//! addresses no operand where it lies: each element's value moves into a
-//! slot of the call's, marked destroyed once the pack is built, since the
-//! callee's pack destroys it, and nothing is kept live after the call.
+//! A `mut` collector holds mutable references, taken as a `read` one's are. An
+//! owned one (`var *args`), which a tuple display's constructor takes, holds
+//! the address of the storage that owns each value already, as upstream's
+//! `emitMRValue` gives it, or of the slot a value with none is bound to. That
+//! storage is marked destroyed once the collector is built, since the callee's
+//! destroys its elements, and nothing is kept live after the call.
 //!
 //! A pack the call unpacks alone (`show(*args)`, `take(*args^)`) is the
 //! collector itself, an owned one rebuilt over the references it holds
@@ -37,20 +38,17 @@
 //! A list's element references are gathered in an array in the caller's
 //! frame (`__passed_varargs__`), whose reference the list's `@implicit`
 //! constructor (`VariadicList.__init__`) is called on
-//! ([`Emitter::reference_list`]). It addresses the operands a pack does,
-//! but for a value read through a reference or out of another, which it
-//! binds to a slot as it does any value with no place of its own.
+//! ([`Emitter::reference_list`]).
 //!
 //! A collector whose type the call does not close
 //! (`call.variadic.unbound`) is refused.
 
 use mojito_checked::ast_type::AstType;
 use pliron::context::{Context, Ptr};
-use pliron::linked_list::{ContainsLinkedList, LinkedList};
-use pliron::location::Location;
+use pliron::linked_list::ContainsLinkedList;
 use pliron::op::Op;
 use pliron::operation::Operation;
-use pliron::r#type::TypeHandle;
+use pliron::r#type::{TypeHandle, Typed};
 use pliron::value::{DefiningEntity, Value};
 
 use mojito_ast::ast::ArgConvention;
@@ -60,7 +58,6 @@ use mojito_common::token::SourceSpan;
 use mojito_dialect::call_contract::CallShape;
 use mojito_dialect::instantiation::default_literal;
 use mojito_dialect::kgen::aggregate::StructCreateOp;
-use mojito_dialect::kgen::call::{CallIndirectOp, CallOp, CallParamOp};
 use mojito_dialect::kgen::declared_params::DeclaredParams;
 use mojito_dialect::kgen::param::domain::is_function;
 use mojito_dialect::kgen::param::list::type_list;
@@ -68,13 +65,9 @@ use mojito_dialect::kgen::param::order::same_type;
 use mojito_dialect::kgen::param_list::ParamList;
 use mojito_dialect::lit::ownership::MarkDestroyedOp;
 use mojito_dialect::lit::pack::{RefPackConcatOp, RefPackCreateOp};
-use mojito_dialect::lit::var::{Access, LoadConsumeOp, RefLoadOp};
-use mojito_dialect::location::{RegSpan, span_location};
-use mojito_dialect::mojito::aggregate::FieldGetOp;
-use mojito_dialect::mojito::call::CallMethodOp;
-use mojito_dialect::mojito::lifecycle::{DestroyOp, ValueCopyOp};
-use mojito_dialect::mojito::slot::{PlaceAttr, RefMakeOp, StorageGetOp};
-use mojito_dialect::place::{Place, Proj, UseMode};
+use mojito_dialect::lit::var::{Access, RefLoadOp};
+use mojito_dialect::mojito::slot::{RefMakeOp, referent};
+use mojito_dialect::place::{Place, Proj};
 use mojito_dialect::pop::array::ArrayCreateOp;
 use mojito_dialect::transforms::check_lifetimes::register_ends::{OwnedResults, owned_results_of};
 use mojito_dialect::types::PayloadTyArg;
@@ -92,11 +85,42 @@ use crate::emitter::{EmitError, Emitter};
 
 /// An operand a call's `*args` gathers ([`Emitter::collector`]).
 pub struct Gathered {
-    pub value: Value,
+    pub element: Element,
     /// The type the check gave it.
     pub ty: Option<TypeHandle>,
     /// Whether it is a pack the call unpacks (`*args`).
     pub unpacked: bool,
+}
+
+/// What an element is when its collector takes it: the value its call wrote
+/// there, with no load of it built.
+#[derive(Clone)]
+pub enum Element {
+    /// It lies at a place, its reference located at the span. An owning
+    /// collector takes it from there (`taken`).
+    Place {
+        place: Place,
+        at: SourceSpan,
+        taken: bool,
+    },
+    /// What a reference no slot holds refers to.
+    Reference(Value),
+    /// A value no storage holds, and the place it was read out of, which the
+    /// call keeps live.
+    Value { value: Value, owner: Option<Place> },
+}
+
+impl Element {
+    /// The value `value`, read out of no place.
+    pub const fn value(value: Value) -> Self {
+        Self::Value { value, owner: None }
+    }
+}
+
+/// Whether the `*args` collector of a callee of `shape` owns its elements
+/// (`var *args`).
+pub fn owns_elements(shape: &CallShape) -> bool {
+    shape.variadic_convention() == Some(ArgConvention::Var)
 }
 
 /// What keeps a collector's referents, or the source of an operand borrowed in
@@ -132,12 +156,11 @@ impl Emitter<'_> {
         let Some(element) = shape.variadic() else {
             return self.refuse("call.variadic");
         };
-        let convention = shape.variadic_convention();
-        let owned = convention == Some(ArgConvention::Var);
-        let mutable = owned || convention == Some(ArgConvention::Mut);
+        let owned = owns_elements(shape);
+        let mutable = owned || shape.variadic_convention() == Some(ArgConvention::Mut);
         if let [
             Gathered {
-                value,
+                element: Element::Value { value, .. },
                 unpacked: true,
                 ..
             },
@@ -160,16 +183,16 @@ impl Emitter<'_> {
         let operand_types = || {
             elements
                 .iter()
-                .map(|operand| self.operand_type(ctx, operand.value, operand.ty))
+                .map(|operand| self.operand_type(ctx, &operand.element, operand.ty))
                 .collect()
         };
         let kind = collector_kind(ctx, (shape, element), bindings, operand_types);
-        let values: Vec<Value> = elements.iter().map(|element| element.value).collect();
+        let values = || elements.iter().map(|gathered| &gathered.element);
         let element_types = match kind {
             Some(CollectorKind::Pack(element_types)) => element_types,
             Some(CollectorKind::List(element)) => {
                 return self.at(Some(location.clone()), |this| {
-                    this.reference_list(ctx, &values, (element, owned), location)
+                    this.reference_list(ctx, values(), (element, owned), location)
                 });
             }
             None => return self.refuse("call.variadic.unbound"),
@@ -185,9 +208,37 @@ impl Emitter<'_> {
             (mutable, owned),
         );
         self.at(Some(location.clone()), |this| {
-            let passed = PackPassing { owned, mutable };
-            this.reference_pack(ctx, &values, (pack_ty, &element_types, passed), location)
+            let passed = Passing {
+                owned,
+                mutable,
+                slot: PACK_ELEMENT_SLOT,
+            };
+            let mut referents = Referents::default();
+            let elements = values().zip(element_types);
+            let references = this.references(ctx, elements, passed, location, &mut referents)?;
+            this.pack_over(ctx, references, pack_ty, referents, location)
         })
+    }
+
+    /// The element that lies at `place`, its reference located at `at`, which
+    /// an owning collector takes from there (`taken`): what a `ref` binding's
+    /// slot refers to, reached through the binding, else the place itself.
+    pub fn element_at(
+        &self,
+        ctx: &Context,
+        place: Place,
+        (at, taken): (SourceSpan, bool),
+    ) -> Element {
+        let place = if self.holds_reference(ctx, &place) {
+            Place {
+                ty: self.place_value_ty(ctx, &place),
+                through: place.through.or(Some(place.root)),
+                ..place
+            }
+        } else {
+            place
+        };
+        Element::Place { place, at, taken }
     }
 
     /// The `lit.ownership.use` of each whole root `postlude` keeps and
@@ -225,71 +276,30 @@ impl Emitter<'_> {
     }
 
     /// The `VariadicList` of `element`s, `owned` for a `var *xs`, over
-    /// `values`: each element's reference, a value bound to a slot of the
-    /// call's; the `pop.array.create` of the references in its
-    /// `__passed_varargs__` slot; the call of the list's `@implicit`
-    /// constructor on that slot's reference; then the slot of each value the
-    /// call does not own marked destroyed; with what keeps the borrowed
-    /// elements' slots and those of the call's own temporaries
-    /// ([`kept_order`]), and the array live through the call. An owned list addresses no operand
-    /// where it lies, and destroys every element itself.
-    fn reference_list(
+    /// `values`: each element's reference ([`Self::collected_reference`]); the
+    /// `pop.array.create` of the references in its `__passed_varargs__` slot;
+    /// the call of the list's `@implicit` constructor on that slot's reference;
+    /// then what the list took marked destroyed; with what keeps the elements'
+    /// places and those of the call's own temporaries ([`kept_order`]), and the
+    /// array, live through the call.
+    fn reference_list<'v>(
         &mut self,
         ctx: &mut Context,
-        values: &[Value],
+        values: impl Iterator<Item = &'v Element>,
         (element, owned): (TypeHandle, bool),
         location: &SourceSpan,
     ) -> Result<(Value, Postlude), EmitError> {
-        let temporary: Vec<bool> = values
-            .iter()
-            .map(|value| !owned && self.owns_value(ctx, *value))
-            .collect();
-        let mut elements = Vec::with_capacity(values.len());
-        for value in values {
-            let address = if owned || self.reads_value_parameter(ctx, *value)? {
-                None
-            } else {
-                self.element_address(ctx, *value, element, None)
-                    .filter(|address| {
-                        matches!(address, Address::Load { .. } | Address::Slot { .. })
-                    })
-            };
-            elements.push(match address {
-                Some(address) => Ok(self
-                    .address(ctx, address, (element, false), location)?
-                    .pointer),
-                None => Err(*value),
-            });
-        }
-        let mut references = Vec::with_capacity(elements.len());
-        let mut kept = Vec::new();
-        let mut owning = Vec::new();
-        let mut ended = Vec::new();
-        for (value, temporary) in elements.into_iter().zip(temporary) {
-            match value {
-                Ok(pointer) => {
-                    references.push(pointer);
-                    if let Some(place) = self.value_places.get(&pointer) {
-                        owning.extend(place.through);
-                        kept.push(Place::root(place.root, None));
-                    }
-                }
-                Err(value) => {
-                    let (pointer, slot) = self.bind_element(
-                        ctx,
-                        (value, "$list_element_r"),
-                        (element, owned),
-                        location,
-                    )?;
-                    references.push(pointer);
-                    if temporary {
-                        owning.push(slot);
-                    } else {
-                        ended.push((slot, element));
-                    }
-                }
-            }
-        }
+        let passed = Passing {
+            owned,
+            mutable: owned,
+            slot: LIST_ELEMENT_SLOT,
+        };
+        let mut referents = Referents::default();
+        let references = values
+            .map(|value| {
+                self.collected_reference(ctx, value, (element, passed), location, &mut referents)
+            })
+            .collect::<Result<Vec<_>, _>>()?;
         let length = references.len();
         let array_ty = list_array_type(ctx, element, owned, length);
         let array = self.fresh(location, None);
@@ -304,8 +314,8 @@ impl Emitter<'_> {
             location,
         )?;
         let list = self.construct_list(ctx, array, (element, owned, length), location)?;
-        self.mark_ended(ctx, ended)?;
-        let mut kept = kept_order(kept, owning, self.n_params);
+        self.mark_ended(ctx, referents.ended)?;
+        let mut kept = kept_order(referents.kept, referents.slots, self.n_params);
         kept.push((array_slot, None));
         Ok((list, Postlude(kept)))
     }
@@ -333,30 +343,6 @@ impl Emitter<'_> {
         Ok(list)
     }
 
-    /// The `VariadicPack` of type `pack_ty` over `values`, of types
-    /// `element_types`: each element's reference, a value bound to a slot of
-    /// the call's, the `!lit.ref.pack` of the references, the pack over it,
-    /// then the slot of each value read out of storage its owner keeps marked
-    /// destroyed; with what keeps the elements' places, the shallow values'
-    /// owners, and the value slots live through the call.
-    ///
-    /// An owned pack addresses no operand where it lies: every element is a
-    /// value bound to a slot, which the pack owns from then on, so each
-    /// slot is marked destroyed and nothing is kept live.
-    fn reference_pack(
-        &mut self,
-        ctx: &mut Context,
-        values: &[Value],
-        (pack_ty, element_types, passed): (TypeHandle, &[TypeHandle], PackPassing),
-        location: &SourceSpan,
-    ) -> Result<(Value, Postlude), EmitError> {
-        let elements = self.addressed_elements(ctx, values, element_types, passed, location)?;
-        let mut referents = Referents::default();
-        let references =
-            self.references(ctx, elements, passed.mutable, location, &mut referents)?;
-        self.pack_over(ctx, references, pack_ty, referents, location)
-    }
-
     /// The pack a call concatenates for a callee collecting `element`s,
     /// its references `mutable` for a `mut *args`, from `operands`, plain
     /// values and unpacked packs' `!lit.ref.pack`s, under `bindings`
@@ -376,31 +362,25 @@ impl Emitter<'_> {
         let Some(concatenation) = Concatenation::of(ctx, element, bindings, &unpacked) else {
             return self.refuse("collector.concat");
         };
-        let passed = PackPassing {
+        let passed = Passing {
             owned: false,
             mutable,
+            slot: PACK_ELEMENT_SLOT,
         };
-        let addressed = concatenation
-            .segments
-            .iter()
-            .map(|segment| match segment {
-                Segment::Unpacked(index) => Ok(Err(operands[*index].value)),
-                Segment::Run(run) => {
-                    let (values, types): (Vec<Value>, Vec<TypeHandle>) = run
-                        .iter()
-                        .map(|(index, ty)| (operands[*index].value, *ty))
-                        .unzip();
-                    self.addressed_elements(ctx, &values, &types, passed, location)
-                        .map(Ok)
-                }
-            })
-            .collect::<Result<Vec<Result<Vec<PackElement>, Value>>, EmitError>>()?;
         let mut referents = Referents::default();
-        let mut packs = Vec::with_capacity(addressed.len());
-        for segment in addressed {
+        let mut packs = Vec::with_capacity(concatenation.segments.len());
+        for segment in &concatenation.segments {
             packs.push(match segment {
-                Ok(run) => self.references(ctx, run, mutable, location, &mut referents)?,
-                Err(pack) => pack,
+                Segment::Unpacked(index) => match &operands[*index].element {
+                    Element::Value { value, .. } => *value,
+                    _ => return self.refuse("collector.concat"),
+                },
+                Segment::Run(run) => {
+                    let run = run
+                        .iter()
+                        .map(|(index, ty)| (&operands[*index].element, *ty));
+                    self.references(ctx, run, passed, location, &mut referents)?
+                }
             });
         }
         let references_ty = reference_pack_type(ctx, vec![concatenation.list], mutable);
@@ -453,89 +433,28 @@ impl Emitter<'_> {
         self.define(ctx, op, &[references]);
         let references = op.deref(ctx).get_result(0);
         self.value_tys.insert(references, value_ty);
-        self.mark_ended(ctx, vec![(slot, found)])?;
+        self.mark_ended(ctx, vec![Place::root(slot, Some(found))])?;
         Ok(self.created_pack(ctx, references, expected, location))
     }
 
-    /// Each of `values`, elements of types `element_types` of a pack passed
-    /// as `passed`, addressed where it lies when it has a place
-    /// ([`Self::pack_reference`]), with what the pack must know of a value
-    /// it binds to a slot instead.
-    fn addressed_elements(
+    /// The `!lit.ref.pack` of references to `elements`, each with its type, as
+    /// `passed` says (`lit.ref.pack.create`); what the references point into is
+    /// added to `referents`.
+    fn references<'v>(
         &mut self,
         ctx: &mut Context,
-        values: &[Value],
-        element_types: &[TypeHandle],
-        PackPassing { owned, mutable }: PackPassing,
-        location: &SourceSpan,
-    ) -> Result<Vec<PackElement>, EmitError> {
-        let held = values
-            .iter()
-            .map(|value| {
-                let shallow = owned || !self.owns_value(ctx, *value);
-                let owners = if shallow && !owned {
-                    self.element_owners(ctx, *value)?
-                } else {
-                    Vec::new()
-                };
-                Ok((shallow, owners))
-            })
-            .collect::<Result<Vec<_>, EmitError>>()?;
-        let mut elements = Vec::with_capacity(values.len());
-        for ((value, ty), (shallow, owners)) in values.iter().zip(element_types).zip(held) {
-            let borrowed = if owned || self.reads_value_parameter(ctx, *value)? {
-                None
-            } else {
-                self.pack_reference(ctx, *value, (*ty, mutable), location)?
-            };
-            elements.push(PackElement {
-                referent: borrowed.ok_or(*value),
-                ty: *ty,
-                shallow,
-                owners,
-            });
-        }
-        Ok(elements)
-    }
-
-    /// The `!lit.ref.pack` of references to `elements`, `mutable` or not
-    /// (`lit.ref.pack.create`), each value among them bound to a slot of
-    /// the call's; what the references point into is added to `referents`.
-    fn references(
-        &mut self,
-        ctx: &mut Context,
-        elements: Vec<PackElement>,
-        mutable: bool,
+        elements: impl Iterator<Item = (&'v Element, TypeHandle)>,
+        passed: Passing,
         location: &SourceSpan,
         referents: &mut Referents,
     ) -> Result<Value, EmitError> {
-        let mut references = Vec::with_capacity(elements.len());
-        let mut types = Vec::with_capacity(elements.len());
-        for element in elements {
-            types.push(element.ty);
-            match element.referent {
-                Ok(borrowed) => {
-                    references.push(borrowed.pointer);
-                    referents.kept.extend(borrowed.kept);
-                }
-                Err(value) => {
-                    let (pointer, slot) = self.bind_element(
-                        ctx,
-                        (value, "$pack_element_r"),
-                        (element.ty, mutable),
-                        location,
-                    )?;
-                    references.push(pointer);
-                    referents.kept.extend(element.owners);
-                    if element.shallow {
-                        referents.ended.push((slot, element.ty));
-                    } else {
-                        referents.slots.push(slot);
-                    }
-                }
-            }
-        }
-        let ty = reference_pack_type(ctx, types, mutable);
+        let (references, types): (Vec<Value>, Vec<TypeHandle>) = elements
+            .map(|(element, ty)| {
+                self.collected_reference(ctx, element, (ty, passed), location, referents)
+                    .map(|reference| (reference, ty))
+            })
+            .collect::<Result<_, _>>()?;
+        let ty = reference_pack_type(ctx, types, passed.mutable);
         let result = self.fresh(location, None);
         let op = RefPackCreateOp::new(ctx, references, ty).get_operation();
         self.define(ctx, op, &[result]);
@@ -577,15 +496,10 @@ impl Emitter<'_> {
         pack
     }
 
-    /// The `lit.ownership.mark_destroyed` of each slot `ended`, with its
-    /// type, whose value the collector took or its owner keeps.
-    fn mark_ended(
-        &mut self,
-        ctx: &mut Context,
-        ended: Vec<(VarId, TypeHandle)>,
-    ) -> Result<(), EmitError> {
-        for (slot, ty) in ended {
-            let place = Place::root(slot, Some(ty));
+    /// The `lit.ownership.mark_destroyed` of each place `ended`, whose value
+    /// the collector took or its owner keeps.
+    fn mark_ended(&mut self, ctx: &mut Context, ended: Vec<Place>) -> Result<(), EmitError> {
+        for place in ended {
             let (reference, attr, steps) = self.place_operand(ctx, &place)?;
             let op = MarkDestroyedOp::new(ctx, reference, Some(attr)).get_operation();
             self.define_after_steps(ctx, steps, op, &[]);
@@ -593,21 +507,20 @@ impl Emitter<'_> {
         Ok(())
     }
 
-    /// Bind `value`, an element of type `ty`, to a slot of the call's
-    /// (`prefix` then its register) at `location`, and address it
-    /// ([`Self::bind_value`]).
+    /// Bind `value`, an element of type `ty`, to a slot of the call's, named
+    /// by its register, at `location`, and address it ([`Self::bind_value`]).
     fn bind_element(
         &mut self,
         ctx: &mut Context,
-        (value, prefix): (Value, &str),
-        (ty, mutable): (TypeHandle, bool),
+        value: Value,
+        (ty, passed): (TypeHandle, Passing),
         location: &SourceSpan,
     ) -> Result<(Value, VarId), EmitError> {
         let Some(register) = self.value_regs.get(&value).copied() else {
             return self.refuse("collector.unnumbered");
         };
-        let name = format!("{prefix}{register}");
-        let reference = element_lit_ref_type(ctx, ty, mutable);
+        let name = format!("{}{register}", passed.slot);
+        let reference = element_lit_ref_type(ctx, ty, passed.mutable);
         self.bind_value(ctx, (value, &name), (ty, reference), location)
     }
 
@@ -632,409 +545,55 @@ impl Emitter<'_> {
         Ok((pointer, slot))
     }
 
-    /// The reference a `read` or `mut` pack holds to its element `value`,
-    /// of type `element`, as upstream's call addresses each argument where it
-    /// lies: a place's read becomes the place's address, a by-address
-    /// operand's reference is retyped, a read through a reference passes that
-    /// reference, a field read out of a loaded value is addressed in its slot,
-    /// and a copy of a slot or of a read value goes for the address of what it
-    /// copies. `None` for a value with no place, which the pack binds to a
-    /// slot of its own. A place's read something else reads too is refused
-    /// (`collector.shared_load`).
-    fn pack_reference(
+    /// The reference a collector of elements of type `ty` holds to `element`,
+    /// as `passed` says, as upstream's `emitPreemittedArgumentAsDynamicValue`
+    /// addresses a memory operand: the address of the place it lies at; the
+    /// reference that refers to it; or that of a slot of the call's its value
+    /// is bound to. What the reference points into is added to `referents`. A
+    /// place holding a value of another type is read, and the value bound.
+    fn collected_reference(
         &mut self,
         ctx: &mut Context,
-        value: Value,
-        (element, mutable): (TypeHandle, bool),
+        element: &Element,
+        (ty, passed): (TypeHandle, Passing),
         location: &SourceSpan,
-    ) -> Result<Option<Borrowed>, EmitError> {
-        let Some(found) = self.element_address(ctx, value, element, None) else {
-            if let Some(op) = defining_op(value)
-                && place_load(ctx, op)
-                && self
-                    .value_places
-                    .get(&value)
-                    .is_some_and(|place| typed_as(ctx, place, element))
-            {
-                return self.refuse("collector.shared_load");
-            }
-            return Ok(None);
-        };
-        self.address(ctx, found, (element, mutable), location)
-            .map(Some)
-    }
-
-    /// How `value`'s read is addressed, its uses but `ignoring`'s ignored;
-    /// `None` when it has no place a pack can address.
-    fn element_address(
-        &self,
-        ctx: &Context,
-        value: Value,
-        element: TypeHandle,
-        ignoring: Option<Ptr<Operation>>,
-    ) -> Option<Address> {
-        let op = defining_op(value)?;
-        let unused = unused(ctx, value, ignoring);
-        let place = self.value_places.get(&value);
-        let typed = place.is_some_and(|place| typed_as(ctx, place, element));
-        if place_load(ctx, op) && typed && unused {
-            return Some(Address::Load { op, value });
-        }
-        if Operation::is_op::<RefMakeOp>(op, ctx) && typed && unused {
-            return Some(Address::Load { op, value });
-        }
-        if Operation::is_op::<FieldGetOp>(op, ctx) {
-            return self
-                .field_address(ctx, value, ignoring)
-                .filter(|(place, _)| typed_as(ctx, place, element))
-                .map(|(place, reads)| Address::Field { place, reads });
-        }
-        if Operation::is_op::<RefLoadOp>(op, ctx) && Access::carried(ctx, op).is_empty() {
-            let reference = op.deref(ctx).get_operand(0);
-            return Some(Address::Reference {
-                op,
-                value,
-                reference,
-            });
-        }
-        if let Some(var) = self.copied_slot(ctx, op)
-            && self
-                .slot_tys
-                .get(&var)
-                .is_some_and(|ty| same_type(ctx, *ty, element))
-            && unused
-        {
-            return Some(Address::Slot { op, value, var });
-        }
-        if Operation::is_op::<ValueCopyOp>(op, ctx)
-            && unused
-            && !self.constructed_copies.contains(&value)
-        {
-            let copied = op.deref(ctx).get_operand(0);
-            if self.owns_value(ctx, copied) {
-                return None;
-            }
-            let inner = self.element_address(ctx, copied, element, Some(op))?;
-            return Some(Address::Copied {
-                copy: op,
-                inner: Box::new(inner),
-            });
-        }
-        None
-    }
-
-    /// The place field `value`, read out of a value loaded from a whole slot,
-    /// lies in, and the reads down to it: each `mojito.field_get`, the
-    /// element's own first, then the slot's load. `None` when something else
-    /// reads one of them, `ignoring`'s use of `value` aside.
-    fn field_address(
-        &self,
-        ctx: &Context,
-        value: Value,
-        ignoring: Option<Ptr<Operation>>,
-    ) -> Option<(Place, Vec<Value>)> {
-        let op = defining_op(value).filter(|_| unused(ctx, value, ignoring))?;
-        let Some(read) = Operation::get_op::<FieldGetOp>(op, ctx) else {
-            let place = self
-                .value_places
-                .get(&value)
-                .filter(|place| place_load(ctx, op) && place.is_whole_root())?;
-            return Some((place.clone(), vec![value]));
-        };
-        let base = op.deref(ctx).get_operand(0);
-        let (mut place, mut reads) = self.field_address(ctx, base, Some(op))?;
-        let ty = *self.value_tys.get(&value)?;
-        place.project(Proj::Field(read.field(ctx)?), ty);
-        reads.insert(0, value);
-        Some((place, reads))
-    }
-
-    /// Address an element as `found` says.
-    fn address(
-        &mut self,
-        ctx: &mut Context,
-        found: Address,
-        (element, mutable): (TypeHandle, bool),
-        location: &SourceSpan,
-    ) -> Result<Borrowed, EmitError> {
-        match found {
-            Address::Load { op, value } => {
-                let Some(place) = self.value_places.get(&value).cloned() else {
-                    return self.refuse("collector.place");
-                };
-                let Some(Access::Place(attr)) = Access::carried(ctx, op).into_iter().next() else {
-                    return self.refuse("collector.place");
-                };
-                let reference = op.deref(ctx).get_operand(0);
-                let pointer = self.readdress(
-                    ctx,
-                    (op, value),
-                    (reference, attr),
-                    (element, mutable),
-                    location,
-                );
-                self.value_places.insert(pointer, place.clone());
-                Ok(Borrowed {
-                    pointer,
-                    kept: place.through.is_none().then_some(place),
-                })
-            }
-            Address::Field { place, reads } => {
-                let (Some(&value), Some(load)) =
-                    (reads.first(), reads.last().copied().and_then(defining_op))
-                else {
-                    return self.refuse("collector.place");
-                };
-                let (reference, attr, steps) = self.place_operand(ctx, &place)?;
-                let own = own_location(ctx, load);
-                for step in steps {
-                    step.deref_mut(ctx).set_loc(own.clone());
-                    step.insert_before(ctx, load);
+        referents: &mut Referents,
+    ) -> Result<Value, EmitError> {
+        let (value, owner) = match element {
+            Element::Reference(reference) => return Ok(*reference),
+            Element::Value { value, owner } => (*value, owner.clone()),
+            Element::Place { place, at, taken } => {
+                if *taken {
+                    referents.ended.push(place.clone());
                 }
-                let pointer = self.address_at(
-                    ctx,
-                    (load, value),
-                    (reference, attr),
-                    (element, mutable),
-                    location,
-                );
-                for read in reads {
-                    self.forget(read);
-                    if let Some(op) = defining_op(read) {
-                        self.erase_read(ctx, op);
+                if place.ty.is_some_and(|held| same_type(ctx, held, ty)) {
+                    if !taken {
+                        match place.through {
+                            Some(through) => referents.slots.push(through),
+                            None => referents.kept.push(place.clone()),
+                        }
                     }
+                    let reference = element_lit_ref_type(ctx, ty, passed.mutable);
+                    return self.place_reference(ctx, place, reference, (at, place.root));
                 }
-                self.value_places.insert(pointer, place.clone());
-                Ok(Borrowed {
-                    pointer,
-                    kept: place.through.is_none().then_some(place),
-                })
+                let Some(held) = self.place_value_ty(ctx, place) else {
+                    return self.refuse("expr.untyped");
+                };
+                let value = self.load_place(ctx, place, held, (at, place.root))?;
+                self.value_tys.insert(value, held);
+                let owner = place.through.is_none().then(|| self.slot_root(place.root));
+                (value, owner)
             }
-            Address::Slot { op, value, var } => {
-                let ty = self.slot_tys.get(&var).copied().unwrap_or(element);
-                let place = Place::root(var, Some(ty));
-                let (reference, attr, _) = self.place_operand(ctx, &place)?;
-                let pointer = self.readdress(
-                    ctx,
-                    (op, value),
-                    (reference, attr),
-                    (element, mutable),
-                    location,
-                );
-                self.value_places.insert(pointer, place.clone());
-                Ok(Borrowed {
-                    pointer,
-                    kept: Some(place),
-                })
-            }
-            Address::Reference {
-                op,
-                value,
-                reference,
-            } => {
-                if unused(ctx, value, None) {
-                    self.forget(value);
-                    self.erase_read(ctx, op);
-                }
-                let kept = self
-                    .value_places
-                    .get(&reference)
-                    .filter(|place| place.through.is_none())
-                    .cloned()
-                    .filter(|_| {
-                        defining_op(reference)
-                            .is_some_and(|op| Operation::is_op::<RefMakeOp>(op, ctx))
-                    });
-                Ok(Borrowed {
-                    pointer: reference,
-                    kept,
-                })
-            }
-            Address::Copied { copy, inner } => {
-                self.forget(copy.deref(ctx).get_result(0));
-                self.erase_read(ctx, copy);
-                self.address(ctx, *inner, (element, mutable), location)
-            }
-        }
-    }
-
-    /// Replace `op`, which defines `value`, by the address
-    /// [`Self::address_at`] makes where `op` lay; `value`'s register stays
-    /// unused.
-    fn readdress(
-        &mut self,
-        ctx: &mut Context,
-        (op, value): (Ptr<Operation>, Value),
-        place: (Value, PlaceAttr),
-        element: (TypeHandle, bool),
-        location: &SourceSpan,
-    ) -> Value {
-        let pointer = self.address_at(ctx, (op, value), place, element, location);
-        self.forget(value);
-        self.erase_read(ctx, op);
-        pointer
-    }
-
-    /// The `mojito.ref_make` of `reference` and `attr` typed as a
-    /// reference to `element`, just before `op`, at `op`'s own location,
-    /// its result located at `value`'s span, else at `location`, with no
-    /// origin.
-    fn address_at(
-        &mut self,
-        ctx: &mut Context,
-        (op, value): (Ptr<Operation>, Value),
-        (reference, attr): (Value, PlaceAttr),
-        (element, mutable): (TypeHandle, bool),
-        location: &SourceSpan,
-    ) -> Value {
-        let ty = element_lit_ref_type(ctx, element, mutable);
-        let made = RefMakeOp::new(ctx, reference, attr, ty).get_operation();
-        let span: RegSpan = (
-            self.value_spans.get(&value).map_or_else(
-                || location.clone().without_syntax(),
-                |(span, _)| span.clone(),
-            ),
-            None,
-        );
-        let located = match op.deref(ctx).loc().clone() {
-            Location::Fused {
-                metadata: None,
-                locations,
-            } if !locations.is_empty() => Location::Fused {
-                metadata: None,
-                locations: vec![locations[0].clone(), span_location(ctx, self.locate, &span)],
-            },
-            other => other,
         };
-        made.deref_mut(ctx).set_loc(located);
-        made.insert_before(ctx, op);
-        let pointer = made.deref(ctx).get_result(0);
-        self.number(ctx, pointer);
-        self.value_spans.insert(pointer, span);
-        self.value_tys.insert(pointer, ty);
-        pointer
-    }
-
-    /// Erase `op`, an element's read its address has replaced, which may be
-    /// the op a subscript's setup begins after ([`Emitter::appended_after`]).
-    fn erase_read(&mut self, ctx: &mut Context, op: Ptr<Operation>) {
-        if self.appended_after == Some(op) {
-            self.appended_after = op.deref(ctx).get_prev();
+        let borrowed = passed.owned || owner.is_some() || !self.owns_value(ctx, value);
+        let (pointer, slot) = self.bind_element(ctx, value, (ty, passed), location)?;
+        referents.kept.extend(owner.filter(|_| !passed.owned));
+        if borrowed {
+            referents.ended.push(Place::root(slot, Some(ty)));
+        } else {
+            referents.slots.push(slot);
         }
-        Operation::erase(op, ctx);
-    }
-
-    /// Drop what the walk recorded of `value`, whose op is erased.
-    fn forget(&mut self, value: Value) {
-        self.value_regs.remove(&value);
-        self.value_tys.remove(&value);
-        self.value_places.remove(&value);
-        self.value_spans.remove(&value);
-    }
-
-    /// The slot `op` reads by a copying `lit.var.use`.
-    fn copied_slot(&self, ctx: &Context, op: Ptr<Operation>) -> Option<VarId> {
-        if !Operation::is_op::<RefLoadOp>(op, ctx) {
-            return None;
-        }
-        let [Access::Use(attr)] = &Access::carried(ctx, op)[..] else {
-            return None;
-        };
-        if attr.mode.export() != UseMode::Copy {
-            return None;
-        }
-        self.slot_var(op.deref(ctx).get_operand(0))
-    }
-
-    /// Whether `value` is read out of a parameter upstream holds as a value
-    /// rather than in storage: a slot's use, or a whole root's read, of a
-    /// `read` parameter of a register-passable type. A collector's element
-    /// reading one lies in a slot of the call's own.
-    fn reads_value_parameter(&self, ctx: &Context, value: Value) -> Result<bool, EmitError> {
-        let Some(op) = defining_op(value).filter(|op| Operation::is_op::<RefLoadOp>(*op, ctx))
-        else {
-            return Ok(false);
-        };
-        let var = match &Access::carried(ctx, op)[..] {
-            [Access::Use(_)] => self.slot_var(op.deref(ctx).get_operand(0)),
-            [Access::Place(_)] => self
-                .value_places
-                .get(&value)
-                .filter(|place| place.is_whole_root() && place.through.is_none())
-                .map(|place| place.root),
-            _ => None,
-        };
-        let read = var
-            .filter(|var| self.read_params.contains(var) && !self.ref_bindings.contains(var))
-            .and_then(|var| self.slot_tys.get(&var));
-        read.map_or(Ok(false), |ty| self.register_passable(ctx, *ty))
-    }
-
-    /// The slots a value element `value`, read out of storage its owner
-    /// keeps, was read out of, which the call keeps live as upstream's
-    /// reference into them does: a loaded or borrowed place's root, or a used
-    /// slot, seen through a copy, a read through a reference, or a field or
-    /// payload read out of a value. A place reached through a `ref` slot names
-    /// no owner, nor does a temporary released before the call, nor any other
-    /// op, such as an operator, whose result is a value of its own. A read
-    /// through the reference a call returns, whose op does not tell a receiver
-    /// from an argument, is refused (`collector.owner`).
-    fn element_owners(&self, ctx: &Context, value: Value) -> Result<Vec<Place>, EmitError> {
-        let Some(op) = defining_op(value) else {
-            return Ok(Vec::new());
-        };
-        let owned = |var: VarId| {
-            Ok(if self.released(ctx, op, var) {
-                Vec::new()
-            } else {
-                vec![self.slot_root(var)]
-            })
-        };
-        if place_load(ctx, op) || Operation::is_op::<RefMakeOp>(op, ctx) {
-            return match self.value_places.get(&value) {
-                Some(place) if place.through.is_none() => owned(place.root),
-                _ => Ok(Vec::new()),
-            };
-        }
-        if Operation::is_op::<RefLoadOp>(op, ctx) || Operation::is_op::<LoadConsumeOp>(op, ctx) {
-            let read = op.deref(ctx).get_operand(0);
-            return match &Access::carried(ctx, op)[..] {
-                [Access::Use(attr)] if attr.mode.export() != UseMode::Move => {
-                    self.slot_var(read).map_or_else(|| Ok(Vec::new()), owned)
-                }
-                [] if defining_op(read).is_some_and(|op| calls(ctx, op)) => {
-                    self.refuse("collector.owner")
-                }
-                [] => self.element_owners(ctx, read),
-                _ => Ok(Vec::new()),
-            };
-        }
-        if Operation::is_op::<ValueCopyOp>(op, ctx)
-            || Operation::is_op::<FieldGetOp>(op, ctx)
-            || Operation::is_op::<StorageGetOp>(op, ctx)
-        {
-            return self.element_owners(ctx, op.deref(ctx).get_operand(0));
-        }
-        Ok(Vec::new())
-    }
-
-    /// Whether slot `var` is destroyed after `op` in `op`'s block, as a
-    /// temporary the call's setup released is.
-    fn released(&self, ctx: &Context, op: Ptr<Operation>, var: VarId) -> bool {
-        let Ok(slot) = self.slot(var) else {
-            return false;
-        };
-        let mut next = op.deref(ctx).get_next();
-        while let Some(later) = next {
-            if (Operation::is_op::<DestroyOp>(later, ctx)
-                || Operation::is_op::<MarkDestroyedOp>(later, ctx))
-                && later.deref(ctx).get_operand(0) == slot
-            {
-                return true;
-            }
-            next = later.deref(ctx).get_next();
-        }
-        false
+        Ok(pointer)
     }
 
     /// Whether `value` holds a value of its own: its op gives it as an
@@ -1055,94 +614,59 @@ impl Emitter<'_> {
         }
     }
 
-    /// The type a collected operand `value`, typed `checked`, gives the
-    /// collector's element when the call binds none: an address's place's,
-    /// else the value's, a literal materialized.
+    /// The type a collected `element`, typed `checked` by the check, gives the
+    /// collector's element when the call binds none: its place's, its
+    /// reference's referent's, else its value's, a literal materialized.
     fn operand_type(
         &self,
         ctx: &Context,
-        value: Value,
+        element: &Element,
         checked: Option<TypeHandle>,
     ) -> Option<TypeHandle> {
-        let addressed = defining_op(value)
-            .filter(|op| Operation::is_op::<RefMakeOp>(*op, ctx))
-            .and_then(|_| self.value_places.get(&value))
-            .and_then(|place| place.ty);
-        let valued = || self.value_tys.get(&value).copied().or(checked);
-        addressed.or_else(|| valued().map(|ty| default_literal(ctx, ty)))
+        match element {
+            Element::Place { place, .. } => place.ty.or(checked),
+            Element::Reference(reference) => referent(ctx, reference.get_type(ctx)),
+            Element::Value { value, .. } => {
+                let ty = self.value_tys.get(value).copied().or(checked)?;
+                Some(default_literal(ctx, ty))
+            }
+        }
     }
 }
 
-/// How a pack takes its elements, by its callee's `*args` convention.
+/// How a collector takes its elements, by its callee's `*args` convention.
 #[derive(Clone, Copy)]
-struct PackPassing {
-    /// Whether the pack owns them, a `var *args`.
+struct Passing {
+    /// Whether the collector owns them, a `var *args`.
     owned: bool,
-    /// Whether its references are mutable: an owned pack's or a `mut`
+    /// Whether its references are mutable: an owned collector's or a `mut`
     /// one's.
     mutable: bool,
+    /// The name of the slots its values are bound to, before their registers.
+    slot: &'static str,
 }
 
-/// An element of a pack ([`Emitter::addressed_elements`]).
-struct PackElement {
-    /// Its address, or its value, which the pack binds to a slot.
-    referent: Result<Borrowed, Value>,
-    ty: TypeHandle,
-    /// Whether a slot holding its value does not own it: the pack takes it,
-    /// or the owner it was read out of keeps it.
-    shallow: bool,
-    /// The places its value was read out of, which the call keeps live.
-    owners: Vec<Place>,
-}
-
-/// What a pack's references point into ([`Emitter::references`]).
+/// What a collector's references point into
+/// ([`Emitter::collected_reference`]).
 #[derive(Default)]
 struct Referents {
     /// The places the call keeps live.
     kept: Vec<Place>,
-    /// The slots marked destroyed once the pack is made, with their types.
-    ended: Vec<(VarId, TypeHandle)>,
-    /// The slots owning their values, kept live as the places are.
+    /// The places marked destroyed once the collector is made.
+    ended: Vec<Place>,
+    /// The slots kept live as the places are: those owning a bound value, and
+    /// the `ref` bindings places are reached through.
     slots: Vec<VarId>,
 }
 
 /// The slot of the array of a list's element references, as upstream names it.
 const PASSED_VARARGS_SLOT: &str = "__passed_varargs__";
 
-/// An element's address a pack holds ([`Emitter::pack_reference`]).
-struct Borrowed {
-    pointer: Value,
-    /// Where the element lies, which the call keeps live, unless it is
-    /// reached through a `ref` slot.
-    kept: Option<Place>,
-}
+/// A slot a pack's element value is bound to, before its register.
+const PACK_ELEMENT_SLOT: &str = "$pack_element_r";
 
-/// How an element's read is addressed ([`Emitter::element_address`]).
-enum Address {
-    /// A place's read (`lit.ref.load`) or a by-address operand's reference
-    /// (`mojito.ref_make`), `op`, becomes the place's address.
-    Load { op: Ptr<Operation>, value: Value },
-    /// A field read out of a slot's loaded value goes, with the load
-    /// (`reads`), for the address of the field's `place`.
-    Field { place: Place, reads: Vec<Value> },
-    /// A slot's copying use, `op`, becomes the slot's address.
-    Slot {
-        op: Ptr<Operation>,
-        value: Value,
-        var: VarId,
-    },
-    /// A read through a reference, `op`, goes for that reference.
-    Reference {
-        op: Ptr<Operation>,
-        value: Value,
-        reference: Value,
-    },
-    /// A copy, `copy`, goes for the address of what it copies.
-    Copied {
-        copy: Ptr<Operation>,
-        inner: Box<Self>,
-    },
-}
+/// A slot a list's element value is bound to, before its register.
+const LIST_ELEMENT_SLOT: &str = "$list_element_r";
 
 /// The op defining `value`, unless it is a block argument.
 fn defining_op(value: Value) -> Option<Ptr<Operation>> {
@@ -1150,42 +674,4 @@ fn defining_op(value: Value) -> Option<Ptr<Operation>> {
         DefiningEntity::Op(op) => Some(op),
         DefiningEntity::Block(_) => None,
     }
-}
-
-/// Whether `place` holds a value of type `ty`.
-fn typed_as(ctx: &Context, place: &Place, ty: TypeHandle) -> bool {
-    place.ty.is_some_and(|held| same_type(ctx, held, ty))
-}
-
-/// `op`'s own location, without its results'.
-fn own_location(ctx: &Context, op: Ptr<Operation>) -> Location {
-    match op.deref(ctx).loc().clone() {
-        Location::Fused {
-            metadata: None,
-            locations,
-        } if !locations.is_empty() => locations[0].clone(),
-        other => other,
-    }
-}
-
-/// Whether `op` is a call, of any form the emitter builds.
-fn calls(ctx: &Context, op: Ptr<Operation>) -> bool {
-    Operation::is_op::<CallOp>(op, ctx)
-        || Operation::is_op::<CallIndirectOp>(op, ctx)
-        || Operation::is_op::<CallMethodOp>(op, ctx)
-        || Operation::is_op::<CallParamOp>(op, ctx)
-}
-
-/// Whether `op` reads a place (`lit.ref.load` carrying its place).
-fn place_load(ctx: &Context, op: Ptr<Operation>) -> bool {
-    Operation::is_op::<RefLoadOp>(op, ctx)
-        && matches!(&Access::carried(ctx, op)[..], [Access::Place(_)])
-}
-
-/// Whether nothing but `ignoring` uses `value`.
-fn unused(ctx: &Context, value: Value, ignoring: Option<Ptr<Operation>>) -> bool {
-    value
-        .uses(ctx)
-        .iter()
-        .all(|used| Some(used.user_op()) == ignoring)
 }

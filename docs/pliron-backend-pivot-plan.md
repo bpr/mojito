@@ -1403,7 +1403,7 @@ package's checked syntax.
 | W9.16b | R3897 (landed 2027-01-01) | A nested `def`'s statements are emitted when the `def` ends. Landed with an open `def` held as an open statement of the body around it. What was found is below. | The emitter reads a nested `def`'s body through steps alone. | W9.16a |
 | W9.17 | R3612 (landed 2027-01-01) | The emitter reads an expression's operands from the checked nodes. Landed with every producer giving a value in upstream's classes, and one function loading each class. What was found is below | Every place, constant, and temporary is a value with no load built. | W9.7h, W9.8, W9.16b |
 | W9.17b | R3902 (landed 2027-01-02) | A call converts an argument where it is written. Landed with a call's arguments written, converted, and loaded in three phases. What was found is below. | No argument's ops are moved. | W9.17 |
-| W9.17b′ | R3909 | A collector takes its elements loaded, then rewrites each load into an address. | No collector erases an op. | W9.17b |
+| W9.17b′ | R3909 (landed 2027-01-02) | A collector takes its elements loaded, then rewrites each load into an address. Landed with each element an `Element` (`mojito-emit/src/collectors.rs`): the place it lies at, a reference, or a value. What was found is below. | No collector erases an op. | W9.17b |
 | W9.17c | R3903 (landed 2027-01-02) | A receiver and an operator's operands are read through their trees. Landed with each written, converted, and loaded as a call's argument is, in the new modules `receivers.rs`, `short_circuits.rs`, and `comparison_chains.rs`, and with a conditional over two places a reference everywhere. What was found is below. | `receiver_core`, `setup_operand`, and `tested_operand` are gone. | W9.17b |
 | W9.17d | R3904 | A subscript builds an index its accessor takes at compile time, then removes it. | `retire_unpassed` is gone. | W9.17b′ |
 | W9.17e | R3905 | A store through an accessor pair holds loaded values. | `awaiting_setup` is gone. | W9.17d |
@@ -4247,6 +4247,22 @@ package's checked syntax.
     R3910.
   - Of the 2,315 corpus programs that run, none prints anything else. Of 1,716 that are
     rejected or trap, only the case added for R3697 differs.
+- What R3909 (W9.17b′) found, on 2027-01-02:
+  - An owning collector takes the storage that already owns its element, so nothing of
+    the collector's own holds it, and a temporary reaches that storage through its move
+    initializer. R1131 landed with it.
+  - An accessor's collector was the widest site: an augmented store evaluates an index
+    once for two accessors that may each declare it otherwise. Each index is held as what
+    it was written as, and each accessor takes it its own way. A collector only the
+    setter declares was refused.
+  - An owning accessor collector under `+=` destroyed the caller's index twice. It copies a
+    place, and consumes a temporary, which the setter may then not read, as at the pin.
+  - The check took any source for an `@implicit` initializer's homogeneous collector,
+    which the emitter then read at the element's type. It now converts as a parameter of
+    the element's type does.
+  - Of the 2,315 corpus programs that run, one prints anything else: R1131's fixture, now
+    as the pin does. The text of 1,775 changed. Instantiation shrinks by 1,114
+    instructions.
 - The slice sizes of W2 to W5 are estimates from line counts. The first entry
   of each stage corrects the stage's other entries against the tree it finds.
   In W6 to W10 the first entry of each part does.

@@ -70,3 +70,24 @@ def captured(*xs: Int) -> Int:
         return xs[0]
 
     return first()
+
+
+# An element that lies at a place is addressed there, with no load of it
+# built: a list's reference is the variable's own, as is the one of a value an
+# owned list takes, whose storage ends once the list holds it.
+# CHECK-LABEL: kgen.generator {{.*}}mojito_symbol: builtin.string "in_place"
+# CHECK: ^{{[a-z0-9]+}}([[S:s0_v[0-9]+]]: lit.ref
+# CHECK-NEXT: [[M:[a-z0-9_]+]] = lit.var_decl () [] [mojito_var: mojito.var <"m"
+# CHECK: [[FIRST:[a-z0-9_]+]] = mojito.ref_make ([[M]])
+# CHECK-NEXT: [[SECOND:[a-z0-9_]+]] = mojito.ref_make ([[M]])
+# CHECK-NEXT: {{.*}} = pop.array_create ([[FIRST]], [[SECOND]])
+# CHECK-NOT: lit.load_consume
+# CHECK: [[TAKEN:[a-z0-9_]+]] = mojito.ref_make ([[S]])
+# CHECK-NEXT: {{.*}} = pop.array_create ([[TAKEN]])
+# CHECK: [[LIST:[a-z0-9_]+]] = kgen.call ({{.*}}) [] [callee: kgen.func_symbol <"VariadicList.__init__"
+# CHECK-NEXT: lit.ownership_mark_destroyed ([[S]])
+# CHECK-NEXT: {{.*}} = kgen.call ([[LIST]]) [] [callee: kgen.func_symbol <"own"
+def in_place(var s: String, n: Int):
+    var m = n + 1
+    _ = total(m, m)
+    _ = own(s^)

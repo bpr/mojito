@@ -49,6 +49,7 @@ use crate::call_shape::{resolve_callee, subscript_keyword_names};
 use crate::calls::{
     CallInvalidation, CallTail, CollectorOperand, RaiseEdge, binding, child, raise_conversion,
 };
+use crate::collectors::{Element, owns_elements};
 use crate::defaults::FilledCall;
 use crate::emitter::{EmitError, Emitter};
 use crate::methods::{MethodCallee, instantiated_args};
@@ -71,8 +72,26 @@ pub struct AccessorCall<'c> {
     pub contract: &'c CheckedCallContract,
     pub shape: AccessorShape,
     pub receiver: Value,
-    pub written: Vec<Value>,
+    pub written: Vec<Written>,
     pub edge: AccessorEdge<'c>,
+}
+
+/// A written operand of an accessor, as it takes it.
+pub enum Written {
+    /// What it passes.
+    Value(Value),
+    /// What the accessor's `*args` collects.
+    Element(Element),
+}
+
+impl Written {
+    /// Its value, when the accessor passes one.
+    pub const fn value(&self) -> Option<Value> {
+        match self {
+            Self::Value(value) => Some(*value),
+            Self::Element(_) => None,
+        }
+    }
 }
 
 /// The callee an accessor call calls and where it passes the written
@@ -83,6 +102,19 @@ pub struct AccessorShape {
     pub callee: MethodCallee,
     pub filled: FilledCall,
     pub collects: Option<(CallShape, DefaultBindings)>,
+}
+
+impl AccessorShape {
+    /// Whether the accessor's collector owns the written operand `written` it
+    /// gathers.
+    pub fn takes(&self, written: usize) -> bool {
+        self.filled.gathers(written) && self.owns_elements()
+    }
+
+    /// Whether the accessor's collector owns what it gathers.
+    pub fn owns_elements(&self) -> bool {
+        (self.collects.as_ref()).is_some_and(|(shape, _)| owns_elements(shape))
+    }
 }
 
 /// Where an accessor call's raise edge is made, which numbers its flag.
@@ -212,7 +244,7 @@ impl Emitter<'_> {
         let mut operands: Vec<Value> = filled
             .placed
             .iter()
-            .filter_map(|&index| written.get(index).copied())
+            .filter_map(|&index| written.get(index)?.value())
             .collect();
         let compile_time = matches!(node.op, CheckedOp::Index { .. })
             && written.len() == 1
@@ -255,7 +287,8 @@ impl Emitter<'_> {
         let stored = written
             .last()
             .filter(|_| matches!(result, ResultRegister::Late(_)))
-            .and_then(|value| self.value_spans.get(value))
+            .and_then(Written::value)
+            .and_then(|value| self.value_spans.get(&value))
             .map(|(span, _)| span.clone());
         // A store's setter lies at the store, unless its raise flag, which
         // its call defines first, locates it at the subscript.
@@ -292,7 +325,11 @@ impl Emitter<'_> {
         let operands = if compile_time {
             operands
         } else {
-            filled.operands(&written, &defaults)
+            let written: Vec<Option<Value>> = written.iter().map(Written::value).collect();
+            let Some(operands) = filled.operands(&written, &defaults) else {
+                return self.refuse("call.operand");
+            };
+            operands
         };
         let operands = std::iter::once(receiver).chain(operands).collect();
         let captures = self.captured_accesses(ctx, &contract.captures);
@@ -450,8 +487,7 @@ impl Emitter<'_> {
             };
             arguments.push(self.write_argument(ctx, operand, binding(node, *source))?);
         }
-        let mut written = self.arguments_as_written(ctx, arguments)?;
-        let receiver = written.remove(0);
+        let (receiver, written) = self.accessor_operands(ctx, arguments, &shape)?;
         let Some(ty) = result.or_else(|| node.ty.map(TypeHandle::from)) else {
             return self.refuse("expr.untyped");
         };

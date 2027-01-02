@@ -42,6 +42,19 @@ to evolve under the `0.x` compatibility rules.
     (R3828).
   - The operand of a struct's prefix operator dies once the operator returns (R718).
 
+- A call's collector takes each element where it lies (R3909), as upstream's
+  `emitRemainingPosOperands` does. It was loaded first, and the load then rewritten.
+  - A temporary given to a `var *xs` collector runs its move initializer (R1131), and the
+    collector holds the address of the storage a `^` gives up.
+  - An element read through a `ref` binding or a returned reference is addressed in place,
+    and its owner outlives the call as a named argument does.
+  - Each `**kwargs` value is converted just before it is inserted.
+  - `o[k] += 1` runs where only the setter collects its index, or the setter's collector
+    owns it. The first was refused, and the second destroyed the index twice.
+  - `o[K(5)] += 1`, where the getter's collector owns its index, is refused, as at the pin.
+  - An `@implicit` initializer over `*xs: T` takes only a `T`. A source of another type
+    was read as one. A string literal converts through one over `*Ts` or `*xs: T`.
+
 - The dialects register what implements each interface, and declare what each op does to
   memory, by `macro_rules!` tables, in place of 234 uses of Pliron's interface proc macros
   and two local macros. The proc macros that remain are built optimized. A clean check of

@@ -102,11 +102,12 @@ use crate::call_shape::ShapedCallee;
 use crate::closure_analysis::NestedInfo;
 use crate::closure_storage::CapturedAccesses;
 use crate::collector_rules::pack_value_type;
-use crate::collectors::{Gathered, Postlude};
+use crate::collectors::{Element, Gathered, Postlude};
 use crate::defaults::FilledCall;
 use crate::emitter::{EmitError, Emitter, yields_nothing};
 use crate::origin_loans::anchors_call_arguments;
 use crate::places::read_origin;
+use crate::subscripts::Written;
 use crate::thunks::crossing;
 
 /// The conversion the error call `node` raises takes to the error type
@@ -493,7 +494,7 @@ impl<'a> Emitter<'a> {
     pub fn written_collector(
         &mut self,
         ctx: &mut Context,
-        (written, operands): (&[CheckedNodeId], &[Value]),
+        (written, operands): (&[CheckedNodeId], &[Written]),
         (filled, shape, bindings): (&FilledCall, &CallShape, &DefaultBindings),
         location: &SourceSpan,
     ) -> Result<(Value, Postlude), EmitError> {
@@ -506,7 +507,10 @@ impl<'a> Emitter<'a> {
             .map(|&index| {
                 let argument = written.get(index).copied();
                 Ok(Gathered {
-                    value: operands[index],
+                    element: match &operands[index] {
+                        Written::Element(element) => element.clone(),
+                        Written::Value(value) => Element::value(*value),
+                    },
                     ty: match argument {
                         Some(argument) => self.node_ty(argument),
                         None => None,
@@ -1407,7 +1411,6 @@ impl<'a> Emitter<'a> {
         self.invalidate_after_call(ctx, &invalidations)?;
         let value = op.deref(ctx).get_result(0);
         self.value_tys.insert(value, handle);
-        self.constructed_copies.insert(value);
         Ok(value)
     }
 
