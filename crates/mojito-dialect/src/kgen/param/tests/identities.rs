@@ -54,13 +54,13 @@ fn held_at(name: &str, value: ParamKey) -> PayloadField {
     PayloadField { name, value }
 }
 
-fn lanes(ctx: &Context, dtype: Dtype, lanes: Vec<CtLane>) -> ParamKey {
+fn lanes(ctx: &Context, dtype: Dtype, lanes: &[CtLane]) -> ParamKey {
     let ty = storage(
         ctx,
         dtype,
         i64::try_from(lanes.len()).expect("a lane count"),
     );
-    typed_constant(ctx, ParamKey::vector(ctx, dtype, &lanes), ty).expect("a storage constant")
+    typed_constant(ctx, ParamKey::vector(ctx, dtype, lanes), ty).expect("a storage constant")
 }
 
 /// Two `SIMD[DType.int32, width]` parameters, each beside its storage.
@@ -343,7 +343,7 @@ fn a_reduced_lane_compare_is_the_source_comparison() {
         assert_eq!(reduce(reduction, equal), infix(ctx, InfixOp::Eq, v, w));
     }
     let less = compare(CmpPredicate::Lt, x, y);
-    let falses = lanes(ctx, Dtype::Bool, vec![CtLane::Bool(false)]);
+    let falses = lanes(ctx, Dtype::Bool, &[CtLane::Bool(false)]);
     let truth = compare(CmpPredicate::Ne, less, falses);
     let source = infix(ctx, InfixOp::Lt, v, w);
     assert_eq!(reduce(SimdReduction::Or, truth), source);
@@ -392,7 +392,7 @@ fn lane_arithmetic_over_storages_is_the_vectors_operator() {
         );
         let one = ParamKey::int_literal(ctx, &1_i64.into());
         let ones = vec![CtLane::Int(1); usize::try_from(width).expect("a width")];
-        let ones = create(ctx, lanes(ctx, Dtype::Int32, ones), ty);
+        let ones = create(ctx, lanes(ctx, Dtype::Int32, &ones), ty);
         assert_eq!(
             infix(ctx, InfixOp::Add, v, one),
             infix(ctx, InfixOp::Add, v, ones)
@@ -433,7 +433,7 @@ fn a_literal_beside_an_open_dtype_converts_when_it_closes() {
     let equal = infix(ctx, InfixOp::Eq, x, three);
     let closed = domain::dtype_constant(ctx, Dtype::Int32);
     for (value, answer) in [(3, true), (4, false)] {
-        let lane = lanes(ctx, Dtype::Int32, vec![CtLane::Int(value)]);
+        let lane = lanes(ctx, Dtype::Int32, &[CtLane::Int(value)]);
         let mut bound = ParameterEvaluator::new();
         bound.set_decl_binding("f", 0, closed);
         bound.set_decl_binding("f", 1, create(ctx, lane, simd(ctx, Dtype::Int32, 1)));

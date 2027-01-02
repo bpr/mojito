@@ -146,6 +146,30 @@ fixture assets/type_error/ref_clause_mutable_implicit_origin.mojo
 test checker_test callable_type_bounds_reject_structural_generic_overloaded_and_stronger_effects
 test checker_test generic_call_sites_record_their_resolved_instantiations
 
+# Gate failures (2027-01-01 run)
+fixture assets/type_error/always_inline_dropped_address_priced_kept.mojo
+fixture assets/type_error/always_inline_forwarding_splice_priced_kept.mojo
+fixture assets/type_error/always_inline_fresh_splice_priced_kept.mojo
+fixture assets/type_error/always_inline_parameter_rebinding_priced_kept.mojo
+fixture assets/ok/comprehension_sequence_target.mojo
+fixture assets/ok/ctfe_serves_keyed_instances.mojo
+fixture assets/ok/math_divmod_pow_library.mojo
+fixture assets/ok/nested_def_calls_capture_free_sibling.mojo
+fixture assets/ok/pack_element_binding_served.mojo
+fixture assets/ok/pack_element_default_construction.mojo
+fixture assets/ok/simd_mod_dunders.mojo
+fixture assets/ok/slice_descriptor_protocols.mojo
+fixture assets/ok/slice_library_struct.mojo
+fixture assets/ok/string_single_writable_argument.mojo
+fixture assets/ok/template_method_pack_struct.mojo
+fixture assets/ok/template_tuple_default_initializer.mojo
+fixture assets/ok/tuple_array_defaultable.mojo
+fixture assets/ok/tuple_one_element.mojo
+fixture assets/ok/tuple_template_served.mojo
+fixture assets/ok/value_parameter_string_aggregate.mojo
+test checker_test comprehension_binders_are_lexical_and_enforce_linear_cleanup
+test dialect_test compile_time_fragments_run_through_the_dialects
+
 # Compile-time strings and parameters
 fixture assets/ok/comptime_string_value.mojo
 fixture assets/ok/comptime_string_annotated_constant.mojo

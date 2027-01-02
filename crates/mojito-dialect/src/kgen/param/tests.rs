@@ -557,7 +557,7 @@ fn a_list_is_a_constant_when_its_elements_are() {
     let closed = list(vec![int(ctx, 1), int(ctx, 2)]);
     assert!(closed.is_constant(ctx));
     assert_eq!(closed.as_list(ctx), Some(&[int(ctx, 1), int(ctx, 2)][..]));
-    assert!(closed.operands(ctx).is_empty());
+    assert_eq!(closed.operands(ctx), Vec::<ParamKey>::new());
     let open = list(vec![int(ctx, 1), n]);
     assert!(!open.is_constant(ctx));
     assert_eq!(open.as_list(ctx), None);

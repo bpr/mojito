@@ -240,7 +240,7 @@ pub fn open_condition(ctx: &Context, value: ParamKey) -> bool {
 /// verifier, no operation at the pin ([`is_operand_verification_message`]).
 pub fn verifier_assert(ctx: &Context, message: Option<&Constant>) -> bool {
     message
-        .and_then(|message| message.closed(ctx)?.as_string(ctx))
+        .and_then(|message| message.closed(ctx)?.as_text(ctx))
         .is_some_and(is_operand_verification_message)
 }
 

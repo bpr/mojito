@@ -13,6 +13,8 @@ use closing::*;
 #[allow(clippy::wildcard_imports, reason = "pages of this split module")]
 use equiv::*;
 use evaluator::{PropositionAnswer, Reach, closed_argument, declared_struct_instance};
+use mojito_ast::call::CompileTimeParam;
+use mojito_dialect::kgen::declared_params::DeclaredParam;
 use mojito_dialect::kgen::param::binder::{ParamId, ParamRef};
 use mojito_dialect::kgen::param::constants::TargetInfo;
 use mojito_dialect::kgen::param::error::ParamError;
@@ -342,6 +344,29 @@ impl Bindings {
                 *binding = erased;
             }
         });
+    }
+
+    /// Bind each parameter of `binders` with no solution to that of the one
+    /// parameter of `storage`, a closure's, that stands for it: the one of its
+    /// name, unless another of either list shares it.
+    fn stand_for(&mut self, binders: &[DeclaredParam<'_>], storage: &[DeclaredParam<'_>]) {
+        let named = |params: &[DeclaredParam<'_>], name: &str| {
+            let mut found = params.iter().filter(|param| param.keyword() == name);
+            found
+                .next()
+                .filter(|_| found.next().is_none())
+                .map(DeclaredParam::reference)
+        };
+        for name in binders.iter().map(DeclaredParam::keyword) {
+            let (Some(binder), Some(held)) = (named(binders, name), named(storage, name)) else {
+                continue;
+            };
+            if let Some(ty) = self.types.get(&held).copied() {
+                self.types.entry(binder).or_insert(ty);
+            } else if let Some(value) = self.values.get(&held).copied() {
+                self.values.entry(binder).or_insert(value);
+            }
+        }
     }
 }
 

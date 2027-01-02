@@ -24,7 +24,7 @@ use crate::{vm_run, vm_trap};
 
 /// The fixtures whose run through the dialects matches their parity row.
 /// A fixture that starts to lower bumps it.
-const DIALECT_RUNS: usize = 2_283;
+const DIALECT_RUNS: usize = 2_328;
 
 /// Each cause the pipeline refuses a parity fixture for, as a text its
 /// refusal holds, with the open roadmap entry that owns it. A cause no

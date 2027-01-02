@@ -15342,22 +15342,25 @@ deliberately not on this list; they are in [`docs/non-goals.md`](non-goals.md).
     `Optional.__init__$ov$None` on `Tuple.__init__()`'s `init_with`
     lambda. MIR's direct call of a nested body binds its enclosing
     binders from the caller's instance, so only the elaborator folds it.
-  - Probe: `outer[7](2)` over `def outer[k: Int](n: Int) -> Int`, whose `def
-    sib(y: Int) {imm n} -> Int: return inner(y) + n` calls `def inner(y: Int) ->
-    Int: return y + k`, fails to compile with "nested body reading unresolved
-    parameter `k`", where the pin prints `10` for `sib(1)`. The storage declares
-    only the binders `sib` spells itself (`binder_uses`), not the ones `inner`
-    reads (found while landing R3881, 2027-01-01).
-  - Probe: in `def outer[T: Copyable](t: T, n: Int) -> Int`, a `def cap(x: Int)
-    {var n} -> Int` that returns `apply(inner, x) + n`, over `def apply[F: def(Int)
-    -> Int](f: F, x: Int) -> Int` and its own `def inner(y: Int) -> Int: return y +
-    1`, fails with "unresolved type parameter `T`". The pin prints `7` for
-    `outer(1, 2)` calling `cap(4)`. A lambda in place of `inner` fails too. With `[k:
-    Int]` in place of `[T: Copyable]` both run, so the cause may be another one
-    (found while landing R3882, 2027-01-01).
+  - A closure's storage now declares every enclosing parameter in scope at a
+    sibling it names (`Collector::declare`), and the elaborator binds the
+    sibling's from the storage's of the same name (`Bindings::stand_for`). The
+    pin's promoted function declares only the ones it reads. Promotion retires
+    both, and `Census::sibling_reads`'s match by name.
+  - Probe: `Box[9]().run(4)` over `struct Box[w: Int]`, whose `def run(self, n:
+    Int) -> Int` declares `def inner(y: Int) -> Int: return y + Self.w` and `def
+    sib(y: Int) {imm n} -> Int: return inner(y) + n`, and returns `sib(1)`, fails
+    with "`kgen.param_constant` of `w`: stays open". The pin prints `14` (found
+    while fixing the 2027-01-01 gate).
+  - Probe: `outer[2](5)` over `def outer[k: Int](n: Int) -> Int`, whose `def
+    inner(y: Int) -> Int` returns `y + k * 1000` and whose `def sib[k: Int](y: Int)
+    {imm n} -> Int` returns `inner(y) + n + k * 10`, fails with "nested body reading
+    unresolved parameter `k`" when it returns `sib[3](1) + sib[4](1)`, since two
+    parameters share the name. The pin prints `4082`. A `def mid[k: Int]` around
+    `sib` fails too (found while fixing the 2027-01-01 gate).
   - Probe: `f1.mojo` in `/home/bpr/claude/probes/r3896`. A closure passes its sibling
     `helper`, which reads `n`, as `apply[helper](z)`, and names `n` nowhere itself. It
-    fails with "unresolved value parameter `n`", for `sib`'s reason. The pin prints
+    fails with "invalid use of parameter with no declaration `n` of `run`". The pin prints
     `11` (found while landing R3896, 2027-01-01).
   - Probe: `m1.mojo` there, the same call as a default, `def inner(z: Int, d: Int =
     apply[helper](5))`. The function the default lifts does not declare `n`. The pin
@@ -16320,18 +16323,15 @@ follow-ups the landed producer stages filed come last.
     splits one type into two. Tried in `pack_over` and `closing.rs` alone,
     `Pair[(Int, Bool)]` no longer matched itself (`simd_shuffle.mojo`,
     `pack_struct_pair.mojo`).
+  - The elaborator retypes each closed list by `kgen.type` as it closes an
+    application (`InstanceTypes::application`), so two sites that typed a list
+    differently name one instance.
   - Lever: convert in the one constructor, `lit::application::application`,
     which needs the struct's declared parameters. Then `list::type_list` has
     no caller that knows a trait.
-  - Probe: `assets/ok/ctfe_serves_keyed_instances.mojo` compiled with no
-    pre-elaboration pass stops at `len[TypeList[Movable, (Int, Int)]]`, whose
-    instance symbol "collides with an existing declaration", since two sites type
-    the list differently. `compile_time_fragments_run_through_the_dialects`
-    (`tests/dialect_test.rs`) fails on it, and did before R3795.
-  - Probe: `print((True, 1))` alone, run with `MOJITO_PRE_ELABORATION=0`, stops
-    the same way. It fails two fixtures of `scripts/focused`, in their
-    `pre_elaboration` trials: `assets/ok/bool_declared_writable.mojo` and
-    `assets/ok/print_library_keywords.mojo`.
+  - Retyping by `kgen.type` in that constructor breaks the check:
+    `T._union_case_types` no longer converts to a `KGENParamList[AnyType]`
+    (tried while fixing the 2027-01-01 gate).
   - Found while landing R3074 (2026-12-31).
   - Depends on nothing.
   - Model: Opus, Planned.

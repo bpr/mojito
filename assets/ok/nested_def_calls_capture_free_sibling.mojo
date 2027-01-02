@@ -1,6 +1,7 @@
 # A nested `def` with no capture list, or an empty one, is a function: a sibling
 # calls it by name and reads it as a value, and never captures it. One with a
-# default convention is a closure even when it captures nothing.
+# default convention is a closure even when it captures nothing. A closure keeps
+# the enclosing parameters a sibling it names reads, and each instance its own.
 
 
 struct Scale(Movable):
@@ -153,6 +154,67 @@ def in_loop_index[n: Int](s: Int) -> Int:
     return total
 
 
+def keyed[k: Int](n: Int) -> Int:
+    def inner(y: Int) -> Int:
+        return y + k
+
+    def through(y: Int) -> Int:
+        return inner(y) * 2
+
+    def sibling(y: Int) {imm n} -> Int:
+        return inner(y) + n
+
+    def by_value(y: Int) {imm n} -> Int:
+        var g = inner
+        return g(y) + n
+
+    def around(y: Int) {imm n} -> Int:
+        def deep(z: Int) {imm y} -> Int:
+            return through(z) + y
+
+        return deep(y) + n
+
+    return sibling(1) + by_value(2) * 100 + around(3) * 10000
+
+
+def keyed_twice[k: Int](n: Int) -> Int:
+    def middle[j: Int](m: Int) -> Int:
+        def inner(y: Int) -> Int:
+            return y + k * 10 + j * 100
+
+        def sibling(y: Int) {imm m} -> Int:
+            return inner(y) + m
+
+        return sibling(1)
+
+    return middle[3](n) + middle[4](n)
+
+
+def keyed_by_type[T: Writable, U: Copyable & Writable](t: T, u: U, n: Int):
+    def inner(x: T, y: U):
+        print("inner", x, y)
+
+    def sibling(x: T) {imm u, imm n}:
+        inner(x, u)
+        print(n)
+
+    sibling(t)
+
+
+def keyed_by_index[c: Int](n: Int) -> Int:
+    var total = 0
+    comptime for i in range(c):
+
+        def inner(y: Int) -> Int:
+            return y * i
+
+        def sibling(y: Int) {imm n} -> Int:
+            return inner(y) + n
+
+        total += sibling(5)
+    return total
+
+
 def main():
     print(Scale(3).run(2))
     print(listed(2))
@@ -164,3 +226,8 @@ def main():
     print(in_a_closure(2, "abc"))
     print(captures_nothing(2))
     print(in_loop_index[3](4))
+    print(keyed[7](2), keyed[1](2))
+    print(keyed_twice[2](5))
+    keyed_by_type("a", 2, 3)
+    keyed_by_type(1.5, "b", 4)
+    print(keyed_by_index[3](1))

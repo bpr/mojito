@@ -199,6 +199,9 @@ the root `backend-pliron` feature) may, and `scripts/check` excludes it.
   above, the rule that only `mojito-pliron` may pull in LLVM, and
   `crates/mojito-runtime`'s ban on depending on the `mojito` crate or a native
   toolchain.
+- Prefer macro-free Rust, then a declarative `macro_rules!` macro, and a proc
+  macro last. Avoid `dyn`: use a generic, an enum, or an `fn` pointer first.
+  When two designs do the job, choose the simpler one.
 - Dependencies name released versions (`pliron = "0.20.0"`), never a git
   URL, revision, or branch. A direct pointer to a repository is for testing
   an unreleased fix only, and it goes back to a numbered release before the

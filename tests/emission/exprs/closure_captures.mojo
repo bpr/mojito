@@ -149,3 +149,18 @@ def references[unused: Int, n: Int]():
         print(apply[helper](x) + apply[own[5]](x) + k)
 
     outer(4)
+
+
+# The storage declares the enclosing parameter a capture-free `def` its body
+# calls reads, which the body itself names nowhere.
+# CHECK-LABEL: kgen.generator {{.*}}mojito_symbol: builtin.string "keyed$sibling$__storage.sibling"
+# CHECK: ^{{.*}}({{[a-z0-9_]+}}: lit.ref <lit.struct <"keyed$sibling$__storage" [Val(kgen.param_decl_ref <"keyed$sibling$__storage", 0, "k">
+# CHECK: kgen.func_symbol <"keyed$inner$ov$Int"
+def keyed[k: Int](n: Int) -> Int:
+    def inner(y: Int) -> Int:
+        return y + k
+
+    def sibling(y: Int) {imm n} -> Int:
+        return inner(y) + n
+
+    return sibling(1)

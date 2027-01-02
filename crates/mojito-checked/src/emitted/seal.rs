@@ -2372,7 +2372,7 @@ mod tests {
             ..ValueUse::default()
         };
         assert_eq!(of(written_back), [ended(1)]);
-        assert_eq!(of(stored(Some(setter.clone()))), [ended(1)]);
+        assert_eq!(of(stored(Some(setter))), [ended(1)]);
         // A reference getter is the occurrence's own call.
         assert_eq!(of(stored(None)), [ended(1), ended(2)]);
     }
@@ -2772,7 +2772,7 @@ mod tests {
                 closed.into_iter().collect::<HashSet<_>>(),
             )
         };
-        let whole = seal(|sealing, source, slot| sealing.statement(source, slot));
+        let whole = seal(Sealing::statement);
         assert_eq!(
             whole.2.len(),
             emitted.expressions.len() + emitted.statements.len()

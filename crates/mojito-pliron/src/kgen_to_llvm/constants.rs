@@ -40,6 +40,7 @@ use super::type_converter::TypeConverter;
 use crate::lower::{LowerTy, ScalarTy};
 
 /// What a constant op holds.
+#[derive(Clone, Copy)]
 pub enum ConstantData {
     /// A closed value.
     Value(ParamKey),

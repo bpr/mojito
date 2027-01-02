@@ -25,9 +25,11 @@ use mojito_dialect::kgen::param::ParamKey;
 use mojito_dialect::kgen::param::boolean::bool_constant;
 use mojito_dialect::kgen::param::callable::FuncSymbolAttr;
 use mojito_dialect::kgen::param::conversion::bool_at;
-use mojito_dialect::kgen::param::domain::{BoolDomain, declared_struct, is_struct, literal_slot};
+use mojito_dialect::kgen::param::domain::{
+    BoolDomain, declared_struct, is_struct, is_type_list, literal_slot,
+};
 use mojito_dialect::kgen::param::error::ParamError;
-use mojito_dialect::kgen::param::list::{elements, known_types, type_list, type_list_like};
+use mojito_dialect::kgen::param::list::{elements, known_types, listed, type_list, type_list_like};
 use mojito_dialect::kgen::param::type_value::{open_type, resolve};
 use mojito_dialect::kgen::param::value::{nested_type, self_typed};
 use mojito_dialect::kgen::parameter_evaluator::parameter_references;
@@ -465,7 +467,8 @@ impl<'b> InstanceTypes<'b> {
     /// pointer, under its instance's symbol once it is concrete.
     ///
     /// A checker-specialized struct, and one an instance already names, keeps
-    /// its name.
+    /// its name. A closed list of types is one of `!kgen.type`, whatever trait
+    /// the parameter it was read from declares, so one instance takes each.
     fn application(
         &self,
         walk: &mut Replacing<'_, Self>,
@@ -501,8 +504,14 @@ impl<'b> InstanceTypes<'b> {
             }
         }
         for argument in &mut args {
-            if let PayloadTyArg::Ty(ty) = argument {
-                *ty = default_literal(ctx, *ty);
+            match argument {
+                PayloadTyArg::Ty(ty) => *ty = default_literal(ctx, *ty),
+                PayloadTyArg::Val(list) if is_type_list(ctx, list.ty(ctx)) => {
+                    if let Some(types) = listed(ctx, *list).filter(|_| list.is_constant(ctx)) {
+                        *list = type_list(ctx, &types);
+                    }
+                }
+                PayloadTyArg::Val(_) | PayloadTyArg::Origin(_) => {}
             }
         }
         let instantiates =

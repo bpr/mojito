@@ -34,8 +34,8 @@ use crate::kgen::param::type_value::open_type;
 use mojito_ast::lang_items::LangItem;
 use mojito_common::slot::VarId;
 use mojito_symbol::symbol::{
-    LiftedOwner, lifecycle_constructor, lifted_owner, owns_binder, removed_argument_generator,
-    split_method_symbol,
+    LiftedOwner, is_closure_storage_name, lifecycle_constructor, lifted_owner, owns_binder,
+    removed_argument_generator, split_method_symbol,
 };
 
 use crate::attr_type_walker::HeldPart;
@@ -138,9 +138,15 @@ impl<'d, 'a> ParameterReads<'d, 'a> {
                 bodies.push(body.to_string());
             }
         }
+        let storage = candidates
+            .iter()
+            .filter(|candidate| is_closure_storage_name(&candidate.id.owner))
+            .map(|candidate| (candidate.name.clone(), candidate.id.clone()))
+            .collect();
         let census = Census {
             owners,
             bodies,
+            storage,
             structs,
             nested,
             callees,
@@ -690,6 +696,9 @@ struct Census<'d, 'a> {
     /// The functions whose nested (`f$…`) and lifted (`$comptime$f$…`)
     /// bodies a walked value may name.
     bodies: Vec<String>,
+    /// The candidates a closure's storage declares, by name, each standing for
+    /// the enclosing binder of that name.
+    storage: Vec<(String, ParamId)>,
     /// What a struct's layout and its members read, and the module both
     /// structs and bodies are declared in.
     structs: &'d StructReads<'d, 'a>,
@@ -826,7 +835,9 @@ impl<'d, 'a> Census<'d, 'a> {
     /// sibling declared in the same `comptime for` is a generator over the
     /// loop's binder as the function is, so a call of it reads the binder
     /// when the sibling kept it, as upstream's lifted closure reads the
-    /// generator it calls with that generator's unused parameters removed.
+    /// generator it calls with that generator's unused parameters removed. A
+    /// closure's method reads its storage's parameter of the binder's name,
+    /// which the elaborator binds the sibling's from.
     fn sibling_reads(&self, name: &str) -> std::result::Result<(), ParamError> {
         let (ctx, module) = (self.structs.context(), self.structs.module());
         let Some(callee) = module
@@ -842,6 +853,10 @@ impl<'d, 'a> Census<'d, 'a> {
         for candidate in candidates {
             if !removed.contains(&candidate.id) {
                 self.note(&candidate.id.owner, candidate.id.slot as u64);
+                let held = |(name, _): &&(String, ParamId)| *name == candidate.name;
+                for (_, held) in self.storage.iter().filter(held) {
+                    self.note(&held.owner, held.slot as u64);
+                }
             }
         }
         Ok(())

@@ -981,7 +981,9 @@ fn a_reflected_field_name_list_is_read_as_a_constant_array() {
                   def main():\n\
                   \x20   print(String(Point(6)))\n";
     let specialized = specialized_main(source);
-    let writers = specialized.names(|name| name.contains("_reflection_write_to$mono$TPoint"));
+    let writers = specialized.names(|name| {
+        name.contains("_reflection_write_to$mono$") && !name.starts_with("$comptime$")
+    });
     assert!(!writers.is_empty(), "the reflecting writer's instance");
     for writer in writers {
         let arrays = specialized.constants(&writer);

@@ -2177,8 +2177,11 @@ impl<'a> Specializer<'a> {
             reduced,
             ..bindings.clone()
         };
+        let scope = self.binder_scope(ctx, target)?;
+        let scope = DeclaredParams::new(ctx, &scope);
         // A closure's storage method calls a body declared beside the storage,
-        // which no member of the storage encloses.
+        // which no member of the storage encloses. The storage's parameters
+        // stand for the binders that body closes over.
         if let Some((owner, _)) = &bindings.self_instance
             && mojito_symbol::symbol::is_closure_storage_name(owner)
         {
@@ -2186,14 +2189,16 @@ impl<'a> Specializer<'a> {
                 .outermost(ctx, target)
                 .map_err(|error| unread(ctx, &error))?;
             if closure_storage_of(root) != Some(owner) {
+                if let Some(storage) = self.struct_catalog.params(ctx, owner) {
+                    let storage = DeclaredParams::new(ctx, &storage);
+                    bindings.stand_for(scope.params(), storage.params());
+                }
                 bindings.self_instance = None;
             }
         }
         if bindings.self_instance.is_none() {
             bindings.self_instance = self.nested_owner_instance(ctx, target, &bindings)?;
         }
-        let scope = self.binder_scope(ctx, target)?;
-        let scope = DeclaredParams::new(ctx, &scope);
         let own = match self.struct_catalog.callee(ctx, target)? {
             Some(callee) => {
                 let generic = generator(ctx, callee.signature)?;

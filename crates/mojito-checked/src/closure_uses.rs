@@ -1468,15 +1468,26 @@ impl Collector<'_> {
                 registry,
             )
         })?;
-        if let Some(uses) = &uses
-            && let Some(binding) = tables
-                .statement(*node)
-                .and_then(|statement| statement.binding)
-        {
+        let binding = tables
+            .statement(*node)
+            .and_then(|statement| statement.binding);
+        if let Some(binding) = binding {
             let ctx = self.ctx;
-            let name = mojito_symbol::symbol::closure_storage_name(&symbol);
-            let own = own_arguments(ctx, uses.binders);
-            registry.insert(binding, AstType(application(ctx, &name, own)));
+            let registered = match &uses {
+                Some(uses) => Some((
+                    mojito_symbol::symbol::closure_storage_name(&symbol),
+                    own_arguments(ctx, uses.binders),
+                )),
+                None if def.storage.is_none() => {
+                    let closed_over = applied(ctx, &in_scope.declarations);
+                    let own = closed_over.params(ctx).own_arguments(ctx);
+                    Some((symbol.clone(), own))
+                }
+                None => None,
+            };
+            if let Some((name, own)) = registered {
+                registry.insert(binding, AstType(application(ctx, &name, own)));
+            }
         }
         // A body with storage is its storage's method, whose defaults are
         // lifted under the method's symbol.
@@ -1558,7 +1569,7 @@ fn closure_uses(
         })
     };
     let values = value_names(ctx, &contents);
-    let mut uses = binder_uses(ctx, tables, def, in_scope);
+    let mut uses = binder_uses(ctx, tables, def, in_scope, registry);
     uses.name_origins(ctx, &contents);
     let named = |param: &DeclaredParam<'_>| {
         if param.is_origin() {
@@ -1632,13 +1643,15 @@ fn applied(ctx: &Context, declared: &ParamList) -> ParamList {
 /// signature or its body mentions, or the `comptime for` index a body
 /// read binds; by name, a value binder such a type, a parameter
 /// expression, or a body read spells. The body includes the declarations
-/// nested in it, as upstream's `usesFromAbove` covers nested ops. The
+/// nested in it, as upstream's `usesFromAbove` covers nested ops. A read of a
+/// body in `registry` names the binders that body is applied to. The
 /// closure's own parameters shadow the enclosing binders they spell.
 fn binder_uses(
     ctx: &Context,
     tables: &CheckedTables,
     def: &CheckedDef,
     in_scope: &BinderScope,
+    registry: &HashMap<OwnerId, AstType>,
 ) -> BinderUses {
     fn attribute(argument: &CheckedParamArg) -> Option<&PayloadTyArg> {
         match argument {
@@ -1743,6 +1756,7 @@ fn binder_uses(
         if binding.is_some_and(|binding| declared.contains(&binding)) {
             continue;
         }
+        types.extend(binding.and_then(|binding| registry.get(&binding)));
         ids.extend(
             in_scope
                 .loop_bindings
@@ -1907,6 +1921,7 @@ mod tests {
         CheckedExpr, DeclarationSites, EffectFacts, StoragePassability, ValueCategory,
     };
     use mojito_common::token::SyntaxId;
+    use std::sync::Arc;
 
     #[test]
     fn a_body_naming_anothers_lifted_closure_is_found() {
@@ -1918,7 +1933,7 @@ mod tests {
         };
         assert_eq!(
             closure_and_reader(ctx, &name, Some(uses)).unlifted_names(ctx, &HashMap::new()),
-            [name.clone()]
+            std::slice::from_ref(&name)
         );
         assert!(
             (closure_and_reader(ctx, &name, None).unlifted_names(ctx, &HashMap::new())).is_empty(),
@@ -2080,8 +2095,8 @@ mod tests {
         CheckedProgram::installed(
             tables,
             DeclarationSites::default(),
-            Default::default(),
-            Default::default(),
+            Arc::default(),
+            Arc::default(),
             None,
         )
     }

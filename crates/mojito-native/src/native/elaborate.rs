@@ -197,6 +197,7 @@ use mojito_dialect::hlcf::ops::{
     ComptimeForOp, ComptimeIfOp, ComptimeYieldOp, INLINED_CF_SCOPE, LoopOp, label,
 };
 use mojito_dialect::import::{GeneratorModule, STD_PACKAGE, repick_pointer_conversion};
+use mojito_dialect::inline_cost::verifier_assert;
 use mojito_dialect::kgen::aggregate::StructExtractOp;
 use mojito_dialect::kgen::call::{
     ATTR_KEY_CALLEE, CallIndirectOp, CallOp, CallOpInterface, CallParamOp, RaiseEdgeInterface,
@@ -2667,7 +2668,7 @@ fn may_leave(ctx: &Context, op: Ptr<Operation>) -> bool {
 /// holds, which are never elaborated, nor those of a callee `inline-parametric`
 /// spliced into it ([`ParamAssertOp::spliced`], or under its `inlined_cf_scope`
 /// loop), nor one standing for a `pop` operation's verifier
-/// ([`mojito_dialect::display::is_operand_verification_message`]).
+/// ([`verifier_assert`]).
 fn dead_tail_asserts(ctx: &Context, op: Ptr<Operation>) -> Vec<ParamAssertOp> {
     let mut asserts = Vec::new();
     push_tail_asserts(ctx, ops_after(ctx, op), &mut asserts);
@@ -2679,12 +2680,7 @@ fn dead_tail_asserts(ctx: &Context, op: Ptr<Operation>) -> Vec<ParamAssertOp> {
 fn push_tail_asserts(ctx: &Context, ops: Vec<Ptr<Operation>>, asserts: &mut Vec<ParamAssertOp>) {
     for op in ops {
         if let Some(assert) = Operation::get_op::<ParamAssertOp>(op, ctx) {
-            let message = assert.message(ctx);
-            let verifies = message
-                .as_ref()
-                .and_then(|message| message.closed(ctx)?.as_string(ctx))
-                .is_some_and(mojito_dialect::display::is_operand_verification_message);
-            if !assert.spliced(ctx) && !verifies {
+            if !assert.spliced(ctx) && !verifier_assert(ctx, assert.message(ctx).as_ref()) {
                 asserts.push(assert);
             }
             continue;

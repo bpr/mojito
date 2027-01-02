@@ -50,9 +50,12 @@ impl Checker<'_> {
     /// for ordinary read-only expression inference. Clauses are visited in
     /// source order, so a later iterable/filter sees earlier bindings while the
     /// produced key/value sees all generator bindings. One in a compile-time
-    /// expression has no frame to run in, and is refused.
+    /// expression has no frame to run in, and is refused. One already checked
+    /// (a destructuring's value, which its anchor declares) keeps its bindings.
     pub(super) fn check_comprehension(&mut self, expression: &Expr) -> Result<(), TypeError> {
-        if !matches!(expression.kind, ExprKind::Comprehension { .. }) {
+        if !matches!(expression.kind, ExprKind::Comprehension { .. })
+            || self.type_at(&expression.source_span()).is_some()
+        {
             return Ok(());
         }
         self.checking_mut(expression, |this| this.check_clauses(expression))
@@ -171,15 +174,13 @@ impl Checker<'_> {
                 self.register_named_bindings(key)?;
             }
             self.register_named_bindings(value)?;
-            let value_ty = self.recorded_element_ty(value)?;
-            self.check_consuming(value, value_ty, "collection comprehension element")?;
+            let value_ty = self.consumed_element_ty(value, "collection comprehension element")?;
             let result_ty = match kind {
                 mojito_ast::ast::CollectionKind::List => AstType::list_of(self.ctx, value_ty),
                 mojito_ast::ast::CollectionKind::Set => self.nominal_set(value_ty),
                 mojito_ast::ast::CollectionKind::Dict => {
                     let key = key.as_ref().expect("dictionary comprehension has a key");
-                    let key_ty = self.recorded_element_ty(key)?;
-                    self.check_consuming(key, key_ty, "dictionary comprehension key")?;
+                    let key_ty = self.consumed_element_ty(key, "dictionary comprehension key")?;
                     self.nominal_dict(key_ty, value_ty)
                 }
             };
@@ -1902,6 +1903,16 @@ impl Checker<'_> {
             self.record_literal_materializations(element, found, ty)?;
         }
         Ok(ty)
+    }
+
+    /// A comprehension element's type, the element consumed at it. The element is
+    /// typed once for both, as a display's is.
+    fn consumed_element_ty(&self, element: &Expr, context: &str) -> Result<AstType, TypeError> {
+        self.with_argument_memo(|| {
+            let ty = self.recorded_element_ty(element)?;
+            self.check_consuming(element, ty, context)?;
+            Ok(ty)
+        })
     }
 
     /// The element type of a list or set display, as upstream's
