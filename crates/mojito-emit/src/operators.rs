@@ -64,8 +64,8 @@ use mojito_symbol::symbol_ref::SymbolRef;
 use crate::calls::{AwaitedStart, CallInvalidation, CallSetup, CallTail, child};
 use crate::conversions::fresh_temporary;
 use crate::emitter::{EmitError, Emitter};
-use crate::exprs::Uses;
 use crate::methods::lent;
+use crate::values::Uses;
 
 impl<'a> Emitter<'a> {
     /// Prefix operator `op`, node `node`, over `operand`: `not` of a

@@ -15,7 +15,7 @@
 //! returning a reference, take the handle alone. A value read of an
 //! accessor's or a method's reference reads the handle bare unless its
 //! origin borrows an argument or its consumer's setup reads it
-//! ([`Emitter::reference_value`]): which read a reference takes is chosen by
+//! ([`Emitter::reference_operand`]): which read a reference takes is chosen by
 //! its producer, a divergence on `docs/roadmap.md`'s `mojo-shape` track. A
 //! reference an address builtin or a `field_ref` returns, and a `rebind` of
 //! one, are refused by label.
@@ -34,7 +34,7 @@ use mojito_dialect::kgen::param::ParamKey;
 use mojito_dialect::kgen::pog::OptionalType;
 use mojito_dialect::lit::origin::place_owner;
 use mojito_dialect::lit::types::RefType;
-use mojito_dialect::lit::var::{Access, RefLoadOp, RefStoreOp};
+use mojito_dialect::lit::var::{Access, RefStoreOp};
 use mojito_dialect::mojito::slot::{VarStoreAttr, referent};
 use mojito_dialect::place::{Place, PlaceLoan, Proj};
 use mojito_dialect::slots::CALL_REF_SLOT;
@@ -49,6 +49,7 @@ use crate::origin_loans::{
     interior_path, named_places, origin_place_roots, reference_binding_loans,
     reference_loan_mutable,
 };
+use crate::values::{AnyValue, MBPValue, Operand, Referent, Uses};
 
 impl<'a> Emitter<'a> {
     /// The reference `expression` reads the referent of, under the uses over
@@ -125,7 +126,9 @@ impl<'a> Emitter<'a> {
                 op if op.is_method_call() => this.method_call_returning(ctx, call, node, handle_ty),
                 CheckedOp::Invoke { .. } => this.invocation(ctx, (call, node), handle_ty),
                 CheckedOp::Address { op, .. } => {
-                    this.address_op(ctx, (call, node), op, (false, handle_ty))
+                    let value = this.address_op(ctx, (call, node), op, handle_ty)?;
+                    let operand = Operand::new(call, node.location(), value);
+                    this.emit_load(ctx, operand, Uses::default())
                 }
                 CheckedOp::IfExpr { comptime, .. }
                     if let [cond, then, orelse] = call.children.as_slice() =>
@@ -302,54 +305,40 @@ impl<'a> Emitter<'a> {
         Ok(place)
     }
 
-    /// The value of the referent the reference `expression` reads
-    /// ([`Self::read_reference`]): a direct call's, a conditional's, a method's whose origin
-    /// borrows an argument, and one its consumer's setup reads, the
-    /// `lit.ref.load` of its place ([`Self::reference_result_place`]); any
-    /// other, the `lit.ref.load` of its bare handle; then its copy, which
-    /// names its type's `__copyinit__`, unless the check loads it with no
-    /// copy.
-    pub fn reference_value(
+    /// What the reference `expression` reads refers to
+    /// ([`Self::read_reference`]): a direct call's, a conditional's, a
+    /// method's whose origin borrows an argument, and one its consumer's setup
+    /// reads, held in a hidden slot ([`Self::reference_result_place`]); any
+    /// other behind its bare handle. Read as a value it is copied, unless the
+    /// check loads it with no copy.
+    pub fn reference_operand<'e>(
         &mut self,
         ctx: &mut Context,
-        expression: &ExprTree,
-        setup: bool,
-    ) -> Result<Value, EmitError> {
-        let Some((_, call)) = self.read_reference(expression) else {
+        expression: &'e ExprTree,
+    ) -> Result<Operand<'e>, EmitError> {
+        let Some((reference, call)) = self.read_reference(expression) else {
             return self.refuse("expr.reference_result");
         };
         let Some(node) = self.tables.expression(call.node) else {
             return self.refuse("expr.unchecked");
         };
-        let location = node.location();
-        let placed = matches!(
+        let held = matches!(
             node.op,
             CheckedOp::Call { .. } | CheckedOp::Address { .. } | CheckedOp::IfExpr { .. }
         ) || self.reference_borrows_argument(ctx, node)
-            || setup
             || self.awaits_setup_read(node.id);
-        let (read, ty) = if placed {
-            let read = self.placed_reference_read(ctx, expression, setup)?;
-            let Some(ty) = self.value_tys.get(&read).copied() else {
-                return self.refuse("expr.untyped");
-            };
-            (read, ty)
+        let value = if held {
+            self.held_referent(ctx, expression, node)?
         } else {
-            let Some((reference, _)) = self.read_reference(expression) else {
-                return self.refuse("expr.reference_result");
-            };
             let ty = reference.referent;
             let handle = self.reference_handle(ctx, call, reference)?;
-            let read = self.fresh(&location, None);
-            let op = RefLoadOp::new(ctx, handle, None, ty).get_operation();
-            self.define(ctx, op, &[read]);
-            (op.deref(ctx).get_result(0), ty)
+            MBPValue {
+                referent: Referent::Bare(handle),
+                ty,
+            }
         };
-        self.value_tys.insert(read, ty);
-        if self.loads_without_copy(expression) {
-            return Ok(read);
-        }
-        self.copy_read(ctx, read, ty, (&location, None))
+        let value = AnyValue::Reference(value);
+        Ok(Operand::new(expression, node.location(), value).copied())
     }
 
     /// The referent the reference `expression` reads, read where it lies with
@@ -359,33 +348,15 @@ impl<'a> Emitter<'a> {
         ctx: &mut Context,
         expression: &ExprTree,
     ) -> Result<Value, EmitError> {
-        self.placed_reference_read(ctx, expression, false)
-    }
-
-    /// The `lit.ref.load` of the place of the referent the reference
-    /// `expression` reads ([`Self::reference_result_place`]), typed as the
-    /// place, else as the call.
-    pub fn placed_reference_read(
-        &mut self,
-        ctx: &mut Context,
-        expression: &ExprTree,
-        setup: bool,
-    ) -> Result<Value, EmitError> {
         let Some((_, call)) = self.read_reference(expression) else {
             return self.refuse("expr.reference_result");
         };
         let Some(node) = self.tables.expression(call.node) else {
             return self.refuse("expr.unchecked");
         };
-        let location = node.location();
-        let written = self.used(expression, "expr")?.1 == Some(true);
-        let place = self.reference_result_place(ctx, expression, (setup, written))?;
-        let Some(ty) = place.ty.or_else(|| node.ty.map(TypeHandle::from)) else {
-            return self.refuse("expr.untyped");
-        };
-        let read = self.load_place(ctx, &place, ty, (&location, place.root))?;
-        self.value_tys.insert(read, ty);
-        Ok(read)
+        let value = AnyValue::Reference(self.held_referent(ctx, expression, node)?);
+        let operand = Operand::new(expression, node.location(), value);
+        self.emit_load(ctx, operand, Uses::default())
     }
 
     /// The `ref` binding of slot `reference` to the bare reference result
@@ -514,23 +485,24 @@ impl<'a> Emitter<'a> {
         Ok(())
     }
 
-    /// Whether the check loads `expression`'s value with no copy
-    /// ([`ImplicitOp::LoadNoCopy`]), under the uses over it.
-    fn loads_without_copy(&self, expression: &ExprTree) -> bool {
-        let mut expression = expression;
-        loop {
-            match self.tables.expression(expression.node).map(|node| &node.op) {
-                Some(CheckedOp::Implicit {
-                    op: ImplicitOp::LoadNoCopy,
-                    ..
-                }) => return true,
-                Some(CheckedOp::Implicit { .. }) => match expression.children.first() {
-                    Some(operand) => expression = operand,
-                    None => return false,
-                },
-                _ => return false,
-            }
-        }
+    /// The place of the referent the reference `expression`, returned by call
+    /// `node`, reads ([`Self::reference_result_place`]), typed as the place,
+    /// else as the call.
+    fn held_referent(
+        &mut self,
+        ctx: &mut Context,
+        expression: &ExprTree,
+        node: &CheckedExpr,
+    ) -> Result<MBPValue, EmitError> {
+        let written = self.used(expression, "expr")?.1 == Some(true);
+        let place = self.reference_result_place(ctx, expression, (false, written))?;
+        let Some(ty) = place.ty.or_else(|| node.ty.map(TypeHandle::from)) else {
+            return self.refuse("expr.untyped");
+        };
+        Ok(MBPValue {
+            referent: Referent::Held(place),
+            ty,
+        })
     }
 
     /// The checked binding a call argument `argument` is a place of, under

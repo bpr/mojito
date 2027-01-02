@@ -14,6 +14,12 @@ to evolve under the `0.x` compatibility rules.
   (R3287). No behavior changes yet. The three slices R751 asked for are R3593
   to R3595.
 
+- The emitter gives an expression's value in upstream's classes (`PValue`, `SRValue`,
+  `MLValue`, and the rest of `IRValues.h`), with no load built, and one function loads
+  each (R3612). Its consumers still load at once, so programs run as before. They move
+  a family at a time (R3902 to R3908), which will change the order a call converts and
+  copies its arguments in to the pin's.
+
 - The dialects register what implements each interface, and declare what each op does to
   memory, by `macro_rules!` tables, in place of 234 uses of Pliron's interface proc macros
   and two local macros. The proc macros that remain are built optimized. A clean check of

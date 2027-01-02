@@ -84,8 +84,8 @@ use crate::calls::{
 use crate::conversions::fresh_temporary;
 use crate::defaults::FilledCall;
 use crate::emitter::{EmitError, Emitter};
-use crate::exprs::Uses;
 use crate::origin_loans::anchors_call_arguments;
+use crate::values::Uses;
 use crate::write_backs::write_back;
 
 impl Emitter<'_> {

@@ -22,25 +22,24 @@ use mojito_dialect::place::UseMode;
 
 use crate::emitter::{EmitError, Emitter};
 use crate::expr_tree::ExprTree;
-use crate::exprs::Uses;
+use crate::values::{AnyValue, Load, MLValue, Uses};
 
 impl Emitter<'_> {
     /// The value of variant storage op `node`, over its operator `op` and
-    /// evaluated by `expression`, taken as `uses` says.
+    /// evaluated by `expression`.
     pub fn variant_op(
         &mut self,
         ctx: &mut Context,
         (expression, node): (&ExprTree, &CheckedExpr),
         op: &VariantOp,
-        uses: Uses,
-    ) -> Result<Value, EmitError> {
+    ) -> Result<AnyValue, EmitError> {
         let Some(operand) = expression.children.first() else {
             return self.refuse("expr.Variant");
         };
         let Some(ty) = node.ty.map(TypeHandle::from) else {
             return self.refuse("expr.untyped");
         };
-        match op {
+        let value = match op {
             VariantOp::Make {
                 alternatives,
                 index,
@@ -60,9 +59,9 @@ impl Emitter<'_> {
                 let payload = self.placed_payload(ctx, node, operand, payload.0)?;
                 self.made_variant(ctx, node, (alternatives, index), payload)
             }
-            VariantOp::Project { .. } => self.payload_read(ctx, (expression, node), ty, uses),
+            VariantOp::Project { .. } => return self.payload(ctx, expression, ty),
             VariantOp::Get { .. } if self.lends_place(operand) => {
-                self.payload_read(ctx, (expression, node), ty, uses)
+                return self.payload(ctx, expression, ty);
             }
             VariantOp::Get { index, .. } => {
                 self.storage_op(ctx, (operand, node), ty, |ctx, variant, ty| {
@@ -92,28 +91,25 @@ impl Emitter<'_> {
                 self.define(ctx, op, &[dest]);
                 Ok(op.deref(ctx).get_result(0))
             }
-        }
+        }?;
+        Ok(value.into())
     }
 
-    /// The payload of type `ty` that `node`, which `expression` evaluates,
-    /// reads where it lies: a copy keeps the storage alive past its
-    /// constructor's call.
-    fn payload_read(
+    /// The payload of type `ty` that `expression` reads, where it lies.
+    fn payload(
         &mut self,
         ctx: &mut Context,
-        (expression, node): (&ExprTree, &CheckedExpr),
+        expression: &ExprTree,
         ty: TypeHandle,
-        uses: Uses,
-    ) -> Result<Value, EmitError> {
-        let location = node.location();
+    ) -> Result<AnyValue, EmitError> {
         let place = self.lvalue(ctx, expression)?;
-        let loaded = self.load_place(ctx, &place, ty, (&location, place.root))?;
-        if !uses.copy {
-            return Ok(loaded);
-        }
-        let copied = self.copy_read(ctx, loaded, ty, (&location, Some(place.root)))?;
-        self.keep_alive(ctx, place.root)?;
-        Ok(copied)
+        Ok(AnyValue::Place(MLValue {
+            origin: place.root,
+            place,
+            ty,
+            value_ty: ty,
+            load: Load::Payload,
+        }))
     }
 
     /// The one-result op `build` makes, for `node`, of the value of the

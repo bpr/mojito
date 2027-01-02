@@ -25,20 +25,19 @@ use mojito_dialect::value::Const;
 
 use crate::emitter::{EmitError, Emitter};
 use crate::expr_tree::ExprTree;
+use crate::values::{AnyValue, MRValue};
 
 impl Emitter<'_> {
     /// The value of address builtin `node`, over its operator `op` and
     /// evaluated by `expression`, typed `result` when given, else as the
-    /// node. An owned value is held in a slot, which an operand its
-    /// consumer takes `owned` is forwarded out of and any other moved out
-    /// of, as a transferred `var` is.
+    /// node. An owned value is held in a slot, as a transferred `var` is.
     pub fn address_op(
         &mut self,
         ctx: &mut Context,
         (expression, node): (&ExprTree, &CheckedExpr),
         op: &AddressOp,
-        (owned, result): (bool, Option<TypeHandle>),
-    ) -> Result<Value, EmitError> {
+        result: Option<TypeHandle>,
+    ) -> Result<AnyValue, EmitError> {
         let location = node.location();
         let Some(operand) = expression.children.first() else {
             return self.refuse("expr.Address");
@@ -46,11 +45,13 @@ impl Emitter<'_> {
         let Some(ty) = result.or_else(|| node.ty.map(TypeHandle::from)) else {
             return self.refuse("expr.untyped");
         };
-        match op {
+        let value = match op {
             AddressOp::MvalueAsLitRef { .. } => {
                 // An mvalue a call returned by reference is that reference.
                 if let Some((reference, call)) = self.read_reference(operand) {
-                    return self.reference_handle(ctx, call, reference);
+                    return self
+                        .reference_handle(ctx, call, reference)
+                        .map(AnyValue::from);
                 }
                 let place = self.lvalue(ctx, operand)?;
                 self.place_reference(ctx, &place, ty, (&location, place.root))
@@ -66,22 +67,18 @@ impl Emitter<'_> {
             }
             AddressOp::OwnedValue { element } => {
                 let (pointer, _) = self.untracked_pointer(ctx, &location, operand)?;
-                let index = self.constant(ctx, node, &Const::Int(0))?;
+                let index = self.constant(ctx, node, Const::Int(0))?;
                 let taken = self.fresh(&location, None);
                 let into = element.0;
                 let op = PointerTakeOp::new(ctx, pointer, index, into, into).get_operation();
                 self.define(ctx, op, &[taken]);
                 let taken = op.deref(ctx).get_result(0);
                 let slot = self.hold(ctx, taken, into)?;
-                if owned {
-                    self.slot_forward(ctx, slot, &location)
-                } else {
-                    self.move_out_held(ctx, slot, into, &location)
-                }
+                return Ok(AnyValue::Memory(MRValue::Slot { slot, ty: into }));
             }
             AddressOp::DestroyOwnedValue { element } => {
                 let (pointer, _) = self.untracked_pointer(ctx, &location, operand)?;
-                let index = self.constant(ctx, node, &Const::Int(0))?;
+                let index = self.constant(ctx, node, Const::Int(0))?;
                 let dest = self.fresh(&location, None);
                 let destructor = self
                     .struct_member(ctx, element.0, "__deinit__")
@@ -95,7 +92,8 @@ impl Emitter<'_> {
             }
             // An uninitialized lvalue is only an assignment's target.
             AddressOp::UninitLvalue { .. } => self.refuse("expr.Address"),
-        }
+        }?;
+        Ok(value.into())
     }
 
     /// The store of `value`, an `element`, into the pointee of the address
@@ -126,7 +124,7 @@ impl Emitter<'_> {
         };
         let (pointer, ty) = self.untracked_pointer(ctx, &node.location(), address)?;
         let slot = self.hold(ctx, pointer, ty)?;
-        let index = self.constant(ctx, node, &Const::Int(0))?;
+        let index = self.constant(ctx, node, Const::Int(0))?;
         let mut place = Place::root(slot, Some(ty));
         let step = self.index_step(index)?;
         place.project(step, element);

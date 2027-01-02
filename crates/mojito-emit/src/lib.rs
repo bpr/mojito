@@ -95,7 +95,8 @@
 //! it names over its operands' values, and so are the address builtins
 //! ([`address_ops`]) and the variant storage ops ([`variant_ops`]); a
 //! walrus ([`walruses`]) stores where it is written and yields the value
-//! stored or its destination. The rules those calls follow, which nothing below
+//! stored or its destination. Each expression gives a value in upstream's
+//! classes ([`values`]), which its consumer loads. The rules those calls follow, which nothing below
 //! the emitter reads, are `call_shape` (where each written argument goes),
 //! `call_defaults` (what an omitted one takes), `collector_rules` (which
 //! operands a collector takes, and its type), and `origin_loans` (the loans a
@@ -145,6 +146,7 @@ mod suites;
 mod synthesized;
 mod thunks;
 mod try_stmt;
+mod values;
 mod variant_ops;
 mod walruses;
 mod write_backs;

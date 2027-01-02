@@ -81,7 +81,7 @@ That observation shapes the plan below:
 ## 2. Segmented Plan by Horizon
 
 The plan is segmented around the exact boundary in [road-ahead.md](road-ahead.md):
-**Pliron bytecode**, which gates `waist-w5`, `waist-w9c`, `waist-w10a`,
+**Pliron bytecode**, which gates `waist-w5`, `waist-w9d`, `waist-w10a`,
 `waist-w10b`, and W10.12. `waist-w9b` has landed.
 
 ```text
@@ -89,7 +89,7 @@ Horizon 1 (Now — `docs/road-ahead.md` pre-bytecode block)
   waist-w8, waist-w7d, waist-w9-bodies, waist-w9a, waist-w9b (landed)
         |
         v
-Horizon 2 (Post-W9b — while waiting on Pliron bytecode for w5/w9c/w10)
+Horizon 2 (Post-W9b — while waiting on Pliron bytecode for w5/w9d/w10)
   1. Interface and effects macros (landed)        ~0.2k lines, 234 proc macros
   2. Rust integration tests -> .mojo/.mlir       ~35k–50k lines saved
   3. Consolidate mojito-checker (body/expr)      ~20k–35k lines saved
@@ -98,7 +98,7 @@ Horizon 2 (Post-W9b — while waiting on Pliron bytecode for w5/w9c/w10)
         |
         v
 Horizon 3 (Long-Range — `docs/road-ahead.md` post-bytecode block)
-  waist-w5 -> waist-w9c -> waist-w10a -> waist-w10b -> W10.12
+  waist-w5 -> waist-w9d -> waist-w10a -> waist-w10b -> W10.12
                                                  ~45k–65k net lines saved
 ```
 
@@ -123,24 +123,24 @@ carries bytecode are:
 4. **`waist-w9b`** *(landed)* — Every expression is final when its check ends:
    - Eliminates all late mutations of the 79 `NodeFacts`.
 
-*(Note: `waist-w9c` as a track sits under "When a Pliron release has bytecode"
-in [road-ahead.md](road-ahead.md), because W9.18–W9.21 require `waist-w5`
-packages holding ops; its first entry `W9.17` / R3612 has no bytecode dependency
-if ever run early, but Horizon 2 does not require it.)*
+*(Note: `waist-w9d` sits under "When a Pliron release has bytecode" in
+[road-ahead.md](road-ahead.md), because W9.18–W9.21 require `waist-w5` packages
+holding ops. `waist-w9c`, W9.17b–W9.17h, has no bytecode dependency and can run
+now, but Horizon 2 does not require it.)*
 
 **Expected size impact of Horizon 1:** **~3k–8k net lines removed** (436k →
 ~428k–433k). That is normal and expected: Horizon 1 establishes the structural
 preconditions (single-pass bodies, final expressions), while
 `mojito-checked` (19.2k) and the bulk of `mojito-emit` (31.7k) stay until
-`waist-w9c` and `waist-w10` run after bytecode lands.
+`waist-w9d` and `waist-w10` run after bytecode lands.
 
 ---
 
-## 4. Horizon 2: What to Do After `waist-w9b` (While `w5`/`w9c`/`w10` Wait on Bytecode)
+## 4. Horizon 2: What to Do After `waist-w9b` (While `w5`/`w9d`/`w10` Wait on Bytecode)
 
 Once `waist-w9b` lands, Mojito is in an ideal state for **high-leverage,
 zero-throwaway shrinking**. Every item below is independent of Pliron bytecode,
-`waist-w9c`, and `waist-w10`, and avoids refactoring code that Horizon 3 will
+`waist-w9d`, and `waist-w10`, and avoids refactoring code that Horizon 3 will
 delete.
 
 ### Priority 1: `pliron-build` — ODS Codegen & Proc-Macro Elimination (~3k net lines, ~5.5k once upstream; waits on bytecode)
@@ -298,7 +298,7 @@ two strategic options during Horizon 2:
    already removes **~70k–110k lines** and
    brings Mojito down to **~318k–365k total lines** (~284k–316k production
    lines), nearly closing the code-size gap with `modular/Mojo` *without*
-   touching `w9c` or `w10` at all.
+   touching `w9d` or `w10` at all.
 
 ---
 
@@ -308,7 +308,7 @@ When a Pliron release ships bytecode, [road-ahead.md](road-ahead.md)'s second
 block unlocks the final wave of crate deletions:
 
 1. **`waist-w5`** — Packages hold `lit.package` ops in Pliron bytecode (R3290).
-2. **`waist-w9c`** — Checker emits expressions directly, packages stop sealing
+2. **`waist-w9d`** — Checker emits expressions directly, packages stop sealing
    checked nodes (~20k–30k net lines saved):
    - Deletes `checker/probe.rs`, emitter undo log, `emitted/seal.rs` (2.3k),
      `NodeFacts`, `EmittedNodes`, `CheckedTables`, `CheckedOp`, `fact_store.rs`,
@@ -339,5 +339,5 @@ a pure CTFE bytecode interpreter like Modular's 2.6k `lib/Interpreter`, another
 | **End of Horizon 1 (`w8`, `w7d`, `w9a`, `w9b`)** | ~428k–433k | ~344k–349k | ~84k | +44% total (structure ready; big deletions gated on bytecode) |
 | **Horizon 2.1: + interface and effects macros (landed)** | ~428k–433k | ~344k–349k | ~84k | +44% total (234 proc macros gone) |
 | **Horizon 2.2: + Rust tests → `.mojo`/`.mlir` fixtures** | ~378k–398k | ~344k–349k | ~35k–45k | +27–34% total |
-| **Horizon 2.3–2.5: + checker, gap-dialect & transforms cleanup** | **~318k–365k** | **~284k–316k** | **~35k–45k** | **~Par on prod — before `w5`/`w9c`/`w10` even start** |
-| **End of Horizon 3 (`w5`, `w9c`, `w10a/b`, `W10.12`)** | **~258k–305k** | **~239k–266k** | **~25k–35k** | **~Par to ~13% smaller overall than `modular/Mojo`** |
+| **Horizon 2.3–2.5: + checker, gap-dialect & transforms cleanup** | **~318k–365k** | **~284k–316k** | **~35k–45k** | **~Par on prod — before `w5`/`w9d`/`w10` even start** |
+| **End of Horizon 3 (`w5`, `w9d`, `w10a/b`, `W10.12`)** | **~258k–305k** | **~239k–266k** | **~25k–35k** | **~Par to ~13% smaller overall than `modular/Mojo`** |

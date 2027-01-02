@@ -46,12 +46,10 @@ use mojito_dialect::kgen::constant::ParamConstantOp;
 use mojito_dialect::kgen::param::domain::declared_struct;
 use mojito_dialect::kgen::pog::OptionalType;
 use mojito_dialect::library_names::MLIR_VALUE_FIELD;
-use mojito_dialect::lifecycle_rules::use_constructor_member;
 use mojito_dialect::lit::origin::{PayloadSeg, place_parts};
 use mojito_dialect::lit::type_decl_info::is_string_literal;
 use mojito_dialect::lit::types::{OriginMutSlot, RefType};
 use mojito_dialect::lit::var::{Access, RefLoadOp, RefStoreOp};
-use mojito_dialect::mojito::call::optional_name;
 use mojito_dialect::mojito::constant::LiteralMaterializeOp;
 use mojito_dialect::mojito::lifecycle::ValueCopyOp;
 use mojito_dialect::mojito::slot::{PayloadUseMode, RefMakeOp, VarStoreAttr, VarUseAttr};
@@ -67,9 +65,10 @@ use crate::calls::{CallTarget, CollectorOperand};
 use crate::collectors::Gathered;
 use crate::emitter::{EmitError, Emitter};
 use crate::expr_tree::ExprTree;
-use crate::exprs::{Uses, callable_value};
+use crate::exprs::callable_value;
 use crate::origin_loans::{construction_origin_places, pointer_place_loan};
 use crate::places::read_origin;
+use crate::values::{AnyValue, MRValue, Uses};
 
 /// Whether the body defines `value`, typed `ty`, fresh: a call's result, a
 /// copy, a constant, a literal's materialization, a construction, the value a
@@ -149,8 +148,7 @@ impl Emitter<'_> {
         ctx: &mut Context,
         (id, conversion): (CheckedNodeId, &ImplicitConstruct),
         source: &ExprTree,
-        uses: Uses,
-    ) -> Result<Value, EmitError> {
+    ) -> Result<AnyValue, EmitError> {
         let Some(source_node) = self.tables.expression(source.node) else {
             return self.refuse("expr.unchecked");
         };
@@ -161,20 +159,16 @@ impl Emitter<'_> {
                 ctx,
                 (id, conversion),
                 (source, &location),
-                (temporary, uses),
+                temporary,
             );
         }
         if let ConversionSource::Borrow { mutable } = conversion.source {
-            return self.view_conversion(
-                ctx,
-                (id, conversion),
-                (source, &location),
-                (mutable, uses),
-            );
+            return self.view_conversion(ctx, (id, conversion), (source, &location), mutable);
         }
         if conversion.source == ConversionSource::Owned {
             let value = self.value(ctx, source)?;
-            return self.convert_value(ctx, conversion, value, &location);
+            let built = self.convert_value(ctx, conversion, value, &location)?;
+            return Ok(built.into());
         }
         let (mut argument, unheld) = match self.read_source(ctx, source)? {
             ReadSource::Reference(reference) => (reference, false),
@@ -213,12 +207,13 @@ impl Emitter<'_> {
             argument,
             &location,
         )?;
-        self.collecting_call_op(
+        let built = self.collecting_call_op(
             ctx,
             (CallTarget::function(callee), operands, collector),
             (dest, conversion.ty.0),
             edge.as_ref(),
-        )
+        )?;
+        Ok(built.into())
     }
 
     /// The `@implicit` conversion `conversion` of `value`, the owned value of
@@ -682,48 +677,24 @@ impl Emitter<'_> {
     /// The result `value`, register `reg`, of conversion `conversion`, which
     /// borrows its source's storage, held: in a hidden slot
     /// (`$conv_view_r<N>`, or its call-result slot when the constructor
-    /// returns it through memory) carrying `loans`, at `location`, then read
-    /// out of it as a copy, which names its type's `__copyinit__`; for a
-    /// consumer that takes its address (`uses`), the slot's immutable
-    /// reference; or, for one that owns a result returned through memory, the
-    /// value forwarded out of the slot.
+    /// returns it through memory) carrying `loans`, at `location`.
     fn held_result(
         &mut self,
         ctx: &mut Context,
         conversion: &ImplicitConstruct,
         (value, reg): (Value, u32),
         (loans, location): (Vec<PlaceLoan>, &SourceSpan),
-        uses: Uses,
-    ) -> Result<Value, EmitError> {
-        let ty = conversion.ty;
-        let slot = if conversion.indirect_result {
-            self.call_result_slot(ctx, value, (reg, ty.0))?
+    ) -> Result<AnyValue, EmitError> {
+        let ty = conversion.ty.0;
+        let indirect = conversion.indirect_result;
+        let slot = if indirect {
+            self.call_result_slot(ctx, value, (reg, ty))?
         } else {
-            self.hidden_slot(ctx, value, (&format!("{VIEW_SLOT}{reg}"), ty.0))?
+            self.hidden_slot(ctx, value, (&format!("{VIEW_SLOT}{reg}"), ty))?
         };
         self.establish_loans(ctx, slot, &loans, location)?;
         self.aggregate_loans.insert(slot, loans);
-        if uses.addressed {
-            return self.lent_place(ctx, &Place::root(slot, Some(ty.0)), location);
-        }
-        if uses.owned && conversion.indirect_result {
-            let value = self.slot_forward(ctx, slot, location)?;
-            self.value_tys.insert(value, ty.0);
-            return Ok(value);
-        }
-        let read = self.fresh(location, Some(slot));
-        let handle = ty.0;
-        let constructor = use_constructor_member(UseMode::Copy)
-            .and_then(|member| self.struct_member(ctx, handle, member));
-        let access = Access::Use(VarUseAttr {
-            mode: PayloadUseMode::import(UseMode::Copy),
-            constructor: optional_name(constructor),
-        });
-        let op = RefLoadOp::new(ctx, self.slot(slot)?, Some(access), handle).get_operation();
-        self.define(ctx, op, &[read]);
-        let value = op.deref(ctx).get_result(0);
-        self.value_tys.insert(value, ty.0);
-        Ok(value)
+        Ok(AnyValue::Memory(MRValue::View { slot, ty, indirect }))
     }
 
     /// The source of a conversion whose constructor reads it by address
@@ -733,7 +704,7 @@ impl Emitter<'_> {
     /// holds ([`Emitter::addressed_read`]); the reference a call returns or a
     /// conditional selects; a temporary's call-result slot's
     /// when its producer returns it through memory; a temporary's field's
-    /// ([`Emitter::place_use`]); else the value itself.
+    /// ([`Emitter::emit_load`]); else the value itself.
     fn read_source(
         &mut self,
         ctx: &mut Context,
@@ -790,8 +761,8 @@ impl Emitter<'_> {
         ctx: &mut Context,
         (id, conversion): (CheckedNodeId, &ImplicitConstruct),
         (source, location): (&ExprTree, &SourceSpan),
-        (mutable, uses): (bool, Uses),
-    ) -> Result<Value, EmitError> {
+        mutable: bool,
+    ) -> Result<AnyValue, EmitError> {
         if conversion.source_literal.is_some() || conversion.materialization.is_some() {
             return self.refuse("conversion.borrow_literal");
         }
@@ -861,7 +832,7 @@ impl Emitter<'_> {
         if !self.names_place(ctx, source) {
             self.conversion_view_loans.insert(id, loans.clone());
         }
-        self.held_result(ctx, conversion, (built, reg), (loans, location), uses)
+        self.held_result(ctx, conversion, (built, reg), (loans, location))
     }
 
     /// The slot of `temporary`'s owner once it holds the temporary, one that is
@@ -892,8 +863,8 @@ impl Emitter<'_> {
         ctx: &mut Context,
         (id, conversion): (CheckedNodeId, &ImplicitConstruct),
         (source, location): (&ExprTree, &SourceSpan),
-        (temporary, uses): (MaterializedTemporary, Uses),
-    ) -> Result<Value, EmitError> {
+        temporary: MaterializedTemporary,
+    ) -> Result<AnyValue, EmitError> {
         let borrows = matches!(conversion.source, ConversionSource::Borrow { .. });
         if conversion.materialization.is_some() || (conversion.source_literal.is_some() && !borrows)
         {
@@ -983,7 +954,7 @@ impl Emitter<'_> {
             setup: false,
         }];
         self.conversion_view_loans.insert(id, loans.clone());
-        self.held_result(ctx, conversion, (built, reg), (loans, location), uses)
+        self.held_result(ctx, conversion, (built, reg), (loans, location))
     }
 
     /// `value` wrapped in the nominal `String` a view constructor lends,

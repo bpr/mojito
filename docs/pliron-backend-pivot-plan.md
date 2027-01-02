@@ -1401,8 +1401,15 @@ package's checked syntax.
 | W9.16 | R3611 (landed 2027-01-01) | A closure's captures are completed after its body. Landed with a closure's body emitted before its storage, and with `WRITTEN_LATE` gone. W9.16a and W9.16b are the rest of the entry. What was found is below. | No fact in the program is written late, and the emitter opens a closure's body without its storage. | W9.14, W9.15 |
 | W9.16a | R3896 (landed 2027-01-01) | A nested `def`'s body is sealed with the statement that declares it. Landed with a frame per open `def` in the lift and the declarations. What was found is below. | The check seals, lifts, and declares a nested `def` a statement at a time. | W9.16 |
 | W9.16b | R3897 (landed 2027-01-01) | A nested `def`'s statements are emitted when the `def` ends. Landed with an open `def` held as an open statement of the body around it. What was found is below. | The emitter reads a nested `def`'s body through steps alone. | W9.16a |
-| W9.17 | R3612 | The emitter reads an expression's operands from the checked nodes. | Only one walk in `mojito-emit` reads a checked node. | W9.7h, W9.8, W9.16b |
-| W9.18 | R3613 | An expression typed only to be evaluated leaves records to erase. | `probe.rs` and the emitter's undo log are deleted. | W9.17, R3290 (packages hold ops) |
+| W9.17 | R3612 (landed 2027-01-01) | The emitter reads an expression's operands from the checked nodes. Landed with every producer giving a value in upstream's classes, and one function loading each class. What was found is below | Every place, constant, and temporary is a value with no load built. | W9.7h, W9.8, W9.16b |
+| W9.17b | R3902 | A call converts an argument where it is written. | No argument's ops are moved. | W9.17 |
+| W9.17c | R3903 | A receiver and an operator's operands are read through their trees. | `receiver_core`, `setup_operand`, and `tested_operand` are gone. | W9.17b |
+| W9.17d | R3904 | A subscript's receiver and indexes are read through their trees. | No read of a subscript uses `CallSetup`. | W9.17c |
+| W9.17e | R3905 | A store through an accessor pair holds loaded values. | `CallSetup` and `AwaitedSetup` are gone. | W9.17d |
+| W9.17f | R3906 | A value's loans are found by walking its expression again. | `loans.rs` names no node. | W9.17e |
+| W9.17g | R3907 | A statement hands the emitter a tree of its expression. | `expr_tree.rs` is deleted. | W9.17f |
+| W9.17h | R3908 | An expression's captures, closures, and lifted functions are found before it is emitted. | Only one walk in `mojito-emit` reads a checked node. | W9.17g |
+| W9.18 | R3613 | An expression typed only to be evaluated leaves records to erase. | `probe.rs` and the emitter's undo log are deleted. | W9.17h, R3290 (packages hold ops) |
 | W9.19 | R3614 | An expression is emitted when its statement ends. | The check of a source program builds no expression node. | W9.18 |
 | W9.20 | R3615 | A package's build seals checked nodes for its importers. | A package holds no checked node. | W9.19 |
 | W9.21 | R3616 | The checked program's node tables have no reader left. | An expression has one form after the check, its ops. | W9.20 |
@@ -4182,6 +4189,26 @@ package's checked syntax.
     symbols in the ops goes away with the withholding.
   - The module text of 7,669 programs is unchanged, and so are their verdicts and the
     output of the 578 compared.
+- What R3612 (W9.17) found, on 2027-01-01:
+  - The slice was eight. 384 functions of `mojito-emit` take a checked node or its tree,
+    and 170 of them only ask what an operand is. Those questions are what a value's class
+    answers, so the classes land first and each family of consumers follows
+    (W9.17b to W9.17h).
+  - A name, a field, a payload, a pack's element, and a walrus load in six ways. They
+    differ in the slot a load or its copy originates in, and in what stands beside the
+    load, so a place carries that (`Load`, `mojito-emit/src/values.rs`).
+  - A copy is a flag on the operand, which an owned value ignores. Three questions of the
+    tree that told a place from a constant and from a call went with it.
+  - The pin converts an argument after every operand is evaluated, by parameter. Mojito
+    converts it where it is written. No corpus program shows it, and the output changes
+    with W9.17b.
+  - `DLValue` and `UValue` have no producer yet, and come with their consumers (W9.17b,
+    W9.17e).
+  - The emitted text of the 2,315 programs of `assets/ok`, `assets/ownership_ok`, and
+    `assets/runtime_error` is unchanged, as are the 116 artifacts compared, which hold
+    source locations. One shape outside the corpus changed: `own((x := v)^)` forwards the
+    walrus's slot, as `own(x^)` does, where it named `__moveinit__`. Its output is the
+    pin's both ways.
 - The slice sizes of W2 to W5 are estimates from line counts. The first entry
   of each stage corrects the stage's other entries against the tree it finds.
   In W6 to W10 the first entry of each part does.

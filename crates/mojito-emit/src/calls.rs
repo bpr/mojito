@@ -129,10 +129,10 @@ use crate::collectors::{Gathered, Postlude};
 use crate::conversions::owned_temporary;
 use crate::defaults::FilledCall;
 use crate::emitter::{EmitError, Emitter, yields_nothing};
-use crate::exprs::Uses;
 use crate::origin_loans::anchors_call_arguments;
 use crate::places::read_origin;
 use crate::thunks::crossing;
+use crate::values::Uses;
 
 /// The reads and forwards a call's setup holds until its last operand is
 /// evaluated, as upstream's call emission reads every `read` place and
@@ -1411,7 +1411,7 @@ impl<'a> Emitter<'a> {
         let zero = match scalar {
             ScalarKind::Int => Const::Int(0),
             ScalarKind::UInt => {
-                let value = self.constant(ctx, node, &Const::IntLiteral(0.into()))?;
+                let value = self.constant(ctx, node, Const::IntLiteral(0.into()))?;
                 return self
                     .materialize(ctx, value, AstType::uint(ctx).0, &node.location())
                     .map(Some);
@@ -1422,7 +1422,7 @@ impl<'a> Emitter<'a> {
                 return Ok(None);
             }
         };
-        self.constant(ctx, node, &zero).map(Some)
+        self.constant(ctx, node, zero).map(Some)
     }
 
     /// The `copy=` construction `node` of its type over `source`: the
@@ -2568,7 +2568,7 @@ impl<'a> Emitter<'a> {
     /// an anonymous temporary; a reference, a function's name, and a
     /// value read out of storage it does not own stay values. A read that
     /// lends its place has built that place's reference already
-    /// ([`Self::place_use`]); one that loaded it is refused
+    /// ([`Self::emit_load`]); one that loaded it is refused
     /// (`arg.materialized_load`).
     fn materialize_operand(
         &mut self,

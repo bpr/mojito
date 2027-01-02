@@ -52,6 +52,8 @@ use mojito_dialect::value::Const;
 
 use crate::emitter::{EmitError, Emitter};
 use crate::expr_tree::ExprTree;
+use crate::exprs::parameter_value;
+use crate::values::AnyValue;
 
 /// The slot holding a temporary operand of a `pop.array` op.
 const ARRAY_SLOT: &str = "$array_r";
@@ -64,21 +66,21 @@ impl Emitter<'_> {
         ctx: &mut Context,
         (expression, node): (&ExprTree, &CheckedExpr),
         (op, nodes): (&MlirOpKind, &[CheckedNodeId]),
-    ) -> Result<Value, EmitError> {
+    ) -> Result<AnyValue, EmitError> {
         let operands = &expression.children;
         let location = node.location();
         let Some(ty) = node.ty.map(TypeHandle::from) else {
             return self.refuse("expr.untyped");
         };
         let at = (&location, ty);
-        match op {
+        let value = match op {
             MlirOpKind::ParamMember { value } => {
                 self.parameter_receiver(ctx, expression)?;
-                self.param_constant(ctx, node, value.key())
+                return Ok(AnyValue::Param(parameter_value(ctx, Some(ty), value.key())));
             }
             MlirOpKind::DtypeConstant { dtype } => {
                 self.parameter_receiver(ctx, expression)?;
-                self.dtype_constant(ctx, node, dtype.key())
+                return self.dtype_constant(ctx, dtype.key()).map(AnyValue::Param);
             }
             MlirOpKind::ExternalCall { symbol } => {
                 self.external_call(ctx, expression, node, (symbol, nodes))
@@ -150,7 +152,8 @@ impl Emitter<'_> {
                 self.ownership_mark(ctx, operands, matches!(op, MlirOpKind::MarkInitialized))?;
                 self.none_at(ctx, &location, AstType::none(ctx).0)
             }
-        }
+        }?;
+        Ok(value.into())
     }
 
     /// Build the operands of `expression`, an inline op nothing reads, when it

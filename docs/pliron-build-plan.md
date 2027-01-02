@@ -5,7 +5,7 @@ Roadmap entry R3291 (`docs/pliron-future.md` §Defining the dialects,
 Horizon 2.1). Planned on `1284751e6` (2026-12-30), revised on `ef7f1c757`
 (2026-12-31) after macro expansion was measured. It runs after `waist-w7d`,
 `waist-w9a`, and `waist-w9b` land and the overnight gate has passed on them.
-`waist-w5`, `waist-w9c`, `waist-w10a`, and `waist-w10b` wait on a Pliron
+`waist-w5`, `waist-w9d`, `waist-w10a`, and `waist-w10b` wait on a Pliron
 release with bytecode.
 
 **Status: Fallback A landed on 2027-01-01. P1 to P6 wait for the Pliron release

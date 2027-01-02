@@ -29,7 +29,7 @@ use mojito_dialect::types::isa;
 
 use crate::emitter::{EmitError, Emitter};
 use crate::expr_tree::ExprTree;
-use crate::exprs::Uses;
+use crate::values::{AnyValue, Load, MLValue, MRValue};
 
 /// What a store wrote through.
 pub enum Stored {
@@ -54,12 +54,11 @@ pub struct WalrusYield {
 
 impl<'a> Emitter<'a> {
     /// The value of walrus `node`, which `expression` evaluates.
-    pub fn walrus_read(
+    pub fn walrus_value(
         &mut self,
         ctx: &mut Context,
         (expression, node): (&ExprTree, &CheckedExpr),
-        uses: Uses,
-    ) -> Result<Value, EmitError> {
+    ) -> Result<AnyValue, EmitError> {
         let [target, value] = expression.children.as_slice() else {
             return self.refuse("expr.Named");
         };
@@ -74,7 +73,7 @@ impl<'a> Emitter<'a> {
             let yielded = std::mem::replace(&mut self.walrus_yield, enclosing);
             stored?;
             return match yielded.and_then(|walrus| walrus.copy) {
-                Some(copy) => Ok(copy),
+                Some(copy) => Ok(copy.into()),
                 None => self.refuse("expr.Named"),
             };
         }
@@ -82,8 +81,13 @@ impl<'a> Emitter<'a> {
         let Some(ty) = place.ty.or_else(|| node.ty.map(TypeHandle::from)) else {
             return self.refuse("expr.untyped");
         };
-        let location = node.location();
-        self.place_use(ctx, (&place, ty), &location, uses)
+        Ok(AnyValue::Place(MLValue {
+            origin: place.root,
+            place,
+            ty,
+            value_ty: ty,
+            load: Load::Place,
+        }))
     }
 
     /// Whether the walrus `node`, which `expression` evaluates, yields its
@@ -127,26 +131,22 @@ impl<'a> Emitter<'a> {
         }
     }
 
-    /// The transfer `node` of the walrus `operand`, `(x := v)^`: its
-    /// destination moved out of.
+    /// The transfer of the walrus `operand`, `(x := v)^`: its destination's
+    /// owned value.
     pub fn walrus_transfer(
         &mut self,
         ctx: &mut Context,
         operand: &ExprTree,
-        node: &CheckedExpr,
-    ) -> Result<Value, EmitError> {
+    ) -> Result<AnyValue, EmitError> {
         let place = self.lvalue(ctx, operand)?;
-        if place.is_whole_root() {
-            let Some(ty) = place.ty else {
-                return self.refuse("expr.untyped");
-            };
-            return self.move_out_held(ctx, place.root, ty, &node.location());
+        if !place.is_whole_root() {
+            return Ok(AnyValue::Memory(MRValue::Place(place)));
         }
-        let value = self.move_place(ctx, &place, node)?;
-        if let Some(ty) = place.ty {
-            self.value_tys.insert(value, ty);
-        }
-        Ok(value)
+        let Some(ty) = place.ty else {
+            return self.refuse("expr.untyped");
+        };
+        let slot = place.root;
+        Ok(AnyValue::Memory(MRValue::Slot { slot, ty }))
     }
 
     /// The place the walrus stores into, its store built once, at the walrus.

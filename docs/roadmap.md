@@ -30,7 +30,7 @@ landing, filing, or moving an entry edits that entry alone. The **Model:**
 bullet is an estimate, not a sort key. An entry marked *(standing)* is
 guidance kept in view, never scheduled.
 
-Next free ID: **R3902**.
+Next free ID: **R3909**.
 
 ## Ordered Work
 
@@ -1559,29 +1559,157 @@ its consumer converts it.
   `constructClosure` builds it. A capture its list does not name is bound at the first
   statement that names it.
 
-### The Check Emits: Expressions
+### The Check Emits: Operands Are Values
 
 Track: `waist-w9c`.
+
+Stage W9 of `docs/pliron-backend-pivot-plan.md`, its third part. Upstream
+emits an operand once, as a value in some class (`IRValues.h`), and its
+consumer asks the value for the category it needs. Mojito's consumers look
+back into the operand's checked nodes to decide how to build it, and move ops
+to load it later.
+
+- Every producer gives its value in upstream's classes since R3612 (2027-01-01):
+  `AnyValue` and `Operand` (`mojito-emit/src/values.rs`), by
+  `Emitter::emit_expr`, loaded by `Emitter::emit_load`. Its consumers still ask for a
+  loaded value (`Emitter::operand`). Each entry here moves one family of them.
+- None of these needs packages to hold ops.
+
+- [ ] **R3902 A call converts an argument where it is written**
+
+  Slice W9.17b of `docs/pliron-backend-pivot-plan.md`.
+  - `rr(a(1), n(2))`, whose first parameter takes an `A` by an `@implicit` conversion,
+    prints `A 1`, `n 2`, `W from 1` at the pin, and `A 1`, `W from 1`, `n 2` in
+    Mojito. When the later argument raises, Mojito has built a `W` the pin never
+    builds.
+  - Upstream emits every operand first, in source order. It then converts, copies, and
+    defaults by parameter (`emitArgValues`), and loads last.
+  - Take each written operand as an `Operand` (`Emitter::emit_expr`), then go over the
+    callee's parameters twice, in the order `filled` has.
+  - Sites: `calls.rs`, `callables.rs`, `nested_call` in `closures.rs`,
+    `conversions.rs`, `collectors.rs`, `keyword_collectors.rs`, `defaults.rs`, and the
+    calls of `address_ops.rs`, `variant_ops.rs`, and `mlir_ops.rs`.
+  - Trap: a source that owns storage lives across the later arguments, which may
+    raise, so it must be in its call-result slot by then.
+  - Probes: `conv_order`, `more_order`, `raise_order`, and `own_order` in
+    `/home/bpr/claude/probes/r3612`, each beside the pin's output. No corpus program
+    tests this order, so the first three become fixtures.
+  - R689 is this entry's too. Try the probes of R691, R715, R3425, and R3487, and
+    delete each entry whose probes pass.
+  - Done when no argument's ops are moved, and the first three probes print what the
+    pin does.
+  - Depends on nothing.
+  - Model: Opus, Planned.
+
+- [ ] **R3903 A receiver and an operator's operands are read through their
+  trees**
+
+  Slice W9.17c of `docs/pliron-backend-pivot-plan.md`.
+  - `methods.rs` and `operators.rs` ask what an operand is from its tree: `receiver`,
+    `setup_receiver`, `consuming_receiver`, `chain_link`, `contains_call`,
+    `bool_call`, `conditional`, and `short_circuit`. Ask its value's class.
+  - `own(x if c else y, n(4))` copies in the arm, before `n 4`. The pin copies at the
+    call. Upstream's conditional over two places is a reference
+    (`mergeCValuesAcrossIfLikeOp`), which its consumer copies.
+  - Probe: `cond_val` in `/home/bpr/claude/probes/r3612`.
+  - `Emitter::apply_use` refuses a copy over a conditional. It goes once the
+    conditional is a place.
+  - `rooted_at_value` and `rooted_at_literal` (`walruses.rs`) tell a literal's field
+    from a temporary's, which only `receiver` and `member_value` ask.
+  - Done when `receiver_core`, `setup_operand`, `tested_operand`, and
+    `rooted_at_value` are gone.
+  - Depends on R3902 (W9.17b).
+  - Model: Opus, Planned.
+
+- [ ] **R3904 A subscript's receiver and indexes are read through their trees**
+
+  Slice W9.17d of `docs/pliron-backend-pivot-plan.md`.
+  - `subscripts.rs`: emit the receiver and each index as an `Operand`, and load them
+    at the accessor's call.
+  - An index no accessor takes at run time is never built. `retire_unpassed` removes
+    it today, which is R3423.
+  - Done when no read of a subscript uses `CallSetup`. Stores still do.
+  - Depends on R3903 (W9.17c).
+  - Model: Opus, Planned.
+
+- [ ] **R3905 A store through an accessor pair holds loaded values**
+
+  Slice W9.17e of `docs/pliron-backend-pivot-plan.md`.
+  - Upstream's `SubscriptDLValue` holds its receiver and indexes unloaded, and calls
+    its getter at each load and its setter at the store. Add `DLValue` to `AnyValue`
+    (`values.rs`), over `SubscriptDLValue`.
+  - Sites: `stores.rs`, `write_backs.rs`, `walruses.rs`, and `destructuring.rs`. The
+    target's operands come before the right-hand side.
+  - R1625, R1626, R3467, and R3893 are this entry's too. Try R3462's probes. R3466
+    also needs the check, and stays.
+  - Probe: `place_order` in `/home/bpr/claude/probes/r3612`.
+  - Done when `CallSetup`, `AwaitedSetup`, `walrus_destinations`, and
+    `pending_write_backs` are gone, and `place_order` prints what the pin does.
+  - Depends on R3904 (W9.17d).
+  - Model: Opus, Planned.
+
+- [ ] **R3906 A value's loans are found by walking its expression again**
+
+  Slice W9.17f of `docs/pliron-backend-pivot-plan.md`.
+  - `loans.rs`, `view_loans`, `conversion_view_loans`, `reference_places`, and
+    `place_chain` walk the tree when a consumer stores the value. Each producer puts
+    its loans on the value as it makes it.
+  - Probe: `bump(pick(xs[0]))`, where `pick` returns a reference to its argument. The
+    emitter ends what `bump` writes after `pick`, the argument's own op
+    (`evaluation_invalidation`, `calls.rs`), and not after `bump`. No program is known
+    to tell the two orders apart.
+  - The seal puts `ValueUse::written` on the value's own node (`append_written`,
+    `emitted/seal.rs`). Put it on the use, or on a store's statement, and let the
+    consumer end it. Then `called`, `call_sites`, `evaluation_invalidation`,
+    `core_invalidation`, and `Load::Element` go.
+  - `Emitter::place` and `Emitter::lvalue` are one function in two modes (`Reach`,
+    `places.rs`), since `loans.rs` wants a place with no op built. `place` and `Reach`
+    go with it.
+  - Trap: loans are found after later operands have run. Assert in a debug build that
+    both moments give the same loans before the old one goes.
+  - Done when `loans.rs` names no node, and the interiors end after `bump`.
+  - Depends on R3905 (W9.17e).
+  - Model: Opus, Planned.
+
+- [ ] **R3907 A statement hands the emitter a tree of its expression**
+
+  Slice W9.17g of `docs/pliron-backend-pivot-plan.md`.
+  - Sites: `stmts.rs`, `iteration.rs`, `comprehensions.rs`, `control_flow.rs`,
+    `patterns.rs`, and `thunks.rs`, whose `display_values` holds a tree and can hold a
+    node's id.
+  - `Operand` keeps its tree only for consumers that still ask it.
+  - Done when `expr_tree.rs` is deleted.
+  - Depends on R3906 (W9.17f).
+  - Model: Opus, Planned.
+
+- [ ] **R3908 An expression's captures, closures, and lifted functions are
+  found before it is emitted**
+
+  Slice W9.17h of `docs/pliron-backend-pivot-plan.md`.
+  - Four passes walk the nodes first: `named_bindings` (`closure_storage.rs`),
+    `take_expression` and `take_statement` (`closures.rs`), the same two and
+    `bindings_read` (`comptime_thunks.rs`), and `BodyDeclaration::{statement,
+    expression}` (`declare/nested.rs`).
+  - Upstream adds a capture at its first use (`addCaptureValue`), and emits a lambda
+    where it reaches it. Find each where `Emitter::emit_expr` does.
+  - Trap: a lambda in a compile-time argument is never reached
+    (`emit_unreached_closures`), and a lifted function must be declared before the op
+    that names it. If the declarations need a walk of their own, file that as a
+    divergence.
+  - Done when only `exprs.rs` names `CheckedExpr`, `CheckedOp`, or `tables.expression`
+    in `mojito-emit`. A statement's step still reads its own `CheckedStmt`, until
+    R3616.
+  - Depends on R3907 (W9.17g).
+  - Model: Opus, Planned.
+
+### The Check Emits: Expressions
+
+Track: `waist-w9d`.
 
 Stage W9 of `docs/pliron-backend-pivot-plan.md`, its last part: the check
 emits each expression, and the checked program is deleted. It needs packages
 to hold ops, since an importer emits a package's bodies from its checked nodes
 today.
-
-- [ ] **R3612 The emitter reads an expression's operands from the checked
-  nodes**
-
-  Slice W9.17 of `docs/pliron-backend-pivot-plan.md`.
-  - Each emitter function takes the check's decision and its operands' values,
-    and returns a value, in upstream's classes (`AnyValue`, `LValue`,
-    `BValue`, `RValue`, and `PValue`, `IRValues.h`).
-  - Probe: `bump(pick(xs[0]))`. The emitter ends what `bump` writes after
-    `pick`, the argument's own op (`evaluation_invalidation`, `calls.rs`), and
-    not after `bump`. No program is known to tell the two orders apart. The
-    consumer should end them once the emitter reads its `ValueUse`.
-  - Done when only one walk in `mojito-emit` reads a checked node.
-  - Depends on R3897 (W9.16b).
-  - Model: Opus, Planned.
 
 - [ ] **R3613 An expression typed only to be evaluated leaves records to
   erase**
@@ -1594,7 +1722,7 @@ today.
   - `Emitter::reopen` lets a checked expression be checked again. Its one caller is
     the end of an evaluation (`close_evaluation`), so it goes too.
   - Done when `probe.rs` and the emitter's undo log are deleted.
-  - Depends on R3612 (W9.17), R3290 (packages hold ops).
+  - Depends on R3908 (W9.17h), R3290 (packages hold ops).
   - Model: Opus, Planned.
 
 - [ ] **R3614 An expression is emitted when its statement ends**
@@ -12865,7 +12993,7 @@ deliberately not on this list; they are in [`docs/non-goals.md`](non-goals.md).
     after its slot's loans, which are `setup`, with a loan of the
     accessor chain's root receiver.
   - The emitter keeps both shapes of the deleted lowering
-    (`reference_value`, `reference_result_place`, `close_setup`,
+    (`reference_operand`, `reference_result_place`, `close_setup`,
     `crates/mojito-emit`).
   - Lever: one path for every producer, picked by the use and not by
     the callee's kind.

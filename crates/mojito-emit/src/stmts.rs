@@ -56,9 +56,9 @@ use mojito_dialect::variadic_list::element_lit_ref_type;
 
 use crate::emitter::{EmitError, Emitter};
 use crate::expr_tree::ExprTree;
-use crate::exprs::Uses;
 use crate::origin_loans::{interior_path, reference_binding_loans};
 use crate::stores::element_store;
+use crate::values::Uses;
 use crate::walruses::Stored;
 use crate::write_backs::PendingWriteBack;
 

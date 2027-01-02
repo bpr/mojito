@@ -50,7 +50,8 @@ use mojito_dialect::value::{IntrinsicSubscript, Reg};
 use crate::conversions::fresh_temporary;
 use crate::emitter::{EmitError, Emitter};
 use crate::expr_tree::ExprTree;
-use crate::exprs::{Uses, op_label};
+use crate::exprs::op_label;
+use crate::values::{AnyValue, Load, MLValue};
 use crate::write_backs::write_back;
 
 /// The slot a reference to operand `place`, built where the operand lies,
@@ -376,14 +377,13 @@ impl Emitter<'_> {
     }
 
     /// The element that storage subscript `node`, which `expression`
-    /// evaluates, reads: a pack's element is loaded from its place, and any
-    /// other storage's is a `mojito.storage_get` of the storage's value.
-    pub fn storage_read(
+    /// evaluates, reads: a pack's element is its place, and any other
+    /// storage's is a `mojito.storage_get` of the storage's value.
+    pub fn storage_value(
         &mut self,
         ctx: &mut Context,
         (expression, node): (&ExprTree, &CheckedExpr),
-        uses: Uses,
-    ) -> Result<Value, EmitError> {
+    ) -> Result<AnyValue, EmitError> {
         let [object, index] = expression.children.as_slice() else {
             return self.refuse("expr.Index");
         };
@@ -404,14 +404,13 @@ impl Emitter<'_> {
                 Some(ty) => ty,
                 None => ty.0,
             };
-            let loaded = self.fresh(&location, Some(place.root));
-            self.interior_invalidations(ctx, expression)?;
-            let value = self.load_place_as(ctx, &place, ty, loaded)?;
-            self.value_tys.insert(value, ty);
-            if !uses.copy {
-                return Ok(value);
-            }
-            return self.copy_read(ctx, value, ty, (&location, Some(place.root)));
+            return Ok(AnyValue::Place(MLValue {
+                origin: place.root,
+                place,
+                ty,
+                value_ty: ty,
+                load: Load::Element,
+            }));
         }
         let base = self.value(ctx, object)?;
         let at = self.index_operand(ctx, index)?;
@@ -422,7 +421,7 @@ impl Emitter<'_> {
         let op = StorageGetOp::new(ctx, base, at, PayloadIntrinsic::import(intrinsic), handle)
             .get_operation();
         self.define(ctx, op, &[dest]);
-        Ok(op.deref(ctx).get_result(0))
+        Ok(op.deref(ctx).get_result(0).into())
     }
 
     /// The place step at `index`, a value of this body, which

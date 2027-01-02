@@ -3459,7 +3459,7 @@ conversion made it) retains its storage as its place: its call-result slot,
 argument-anchor slot, or a capturing lambda's storage slot
 (`Emitter::temporary_operand`), so lowering passes that slot's address. A
 conversion that borrows its source has already put its result in such a slot
-with its loans, so the call uses it there (`Emitter::held_result`): a `read`
+with its loans, so the call uses it there (`MRValue::View`): a `read`
 parameter takes the slot's address and an owning one the value forwarded out of
 it, and neither the type's copy nor its move initializer runs. Copy elision's
 read lend renames the retained place to the dying source with the load. A
@@ -5443,6 +5443,17 @@ a slot.
 A control-flow op's condition or iterable is a checked node, whose type,
 category, effects, and adjustments are its own attributes. An `ExprTree` is such
 a node with its operands' trees and its checked place.
+
+Emitting an expression gives a value in one of upstream's classes (`IRValues.h`), with
+no load, copy, or move of it built (`Emitter::emit_expr`, `mojito-emit/src/values.rs`).
+A literal or a parameter is a `PValue`. A name or a field of one is an `MLValue`. A call's
+result is an `SRValue`, and a reference a call returns is an `MBPValue`. An owned value in
+memory, such as a `^` of a local, is an `MRValue`. A field of something no name reaches is
+an `MBValue` or an `SBValue`. The implicit operations over the expression are applied to
+the value: a copy is remembered on it, and a `rebind` retypes its place. A consumer
+loads it as it takes it (`Emitter::emit_load`): copied, forwarded, or lent by address.
+Every consumer still loads at once (`Emitter::operand`), so an operand's load lies where
+the operand is written, where upstream's lies at the call's setup.
 
 A use names its definition rather than a spelling. Every name the check
 resolves to a local carries its binding, a walrus's target included, and the
@@ -8785,7 +8796,7 @@ current Mojo:
   — and a consuming context's `ImplicitOp::Copy` copies an owning field out
   before the slot dies. A field of a reference result or of a materialized
   temporary, which `copied_field` leaves alone, projects that reference's place
-  (`reference_result_place`, from `Emitter::member_read`), so its copy passes
+  (`reference_result_place`, from `Emitter::member_value`), so its copy passes
   the field's place as upstream's copy of a `!lit.ref` field does. Only a base
   no storage holds keeps the register `mojito.field_get`.
 - A scalar place's load borrows its owner for the one op consuming the loaded
@@ -10642,7 +10653,7 @@ its reference pack (a slot whose stored value differs from its type only in
 that pack's erased origin) and then the element's slot, and `sccp` folds
 `Int64(n)`, or `is.fpclass`'s class test `a | b` over two typed `comptime`
 bindings, each read as its declared type's constant
-(`Emitter::param_constant_at`). With the pipeline off, nothing folds, and the
+(`exprs::parameter_value`). With the pipeline off, nothing folds, and the
 check is skipped.
 
 An intrinsic's signature is checked on the result type LLVM translation sees,
