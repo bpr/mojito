@@ -116,15 +116,13 @@ impl<'a> Emitter<'a> {
             return self.refuse("expr.untyped");
         };
         let read = self.hold_pair_read(ctx, left)?;
-        let (cond, yielded) = match read {
-            Some(read) => {
-                let cond = self.test_read(ctx, node, left, &read)?;
-                (cond, Yielded::Read(read))
-            }
-            None => {
-                let tested = self.write_tested(ctx, node, left)?;
-                (self.test(ctx, &tested)?, Yielded::Tested(tested))
-            }
+        let (cond, yielded) = if let Some(read) = read {
+            let cond = self.test_read(ctx, node, left, &read)?;
+            (cond, Yielded::Read(read))
+        } else {
+            let tested = self.write_tested(ctx, node, left)?;
+            let cond = self.test(ctx, &tested)?;
+            (cond, Yielded::Tested(Box::new(tested)))
         };
         let slot = self.synthetic_slot(ctx, ty.0)?;
         let built = IfOp::new(ctx, cond, Vec::new(), 0).get_operation();
@@ -381,7 +379,7 @@ struct Tested<'e> {
 enum Yielded<'e> {
     /// Another load of an accessor pair.
     Read(HeldRead<'e>),
-    Tested(Tested<'e>),
+    Tested(Box<Tested<'e>>),
 }
 
 /// Where a left operand is held until its arm takes it.

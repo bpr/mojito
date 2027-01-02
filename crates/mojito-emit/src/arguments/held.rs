@@ -937,7 +937,7 @@ impl Taking<'_> {
     /// Whether the callee owns the operand.
     fn owns(&self) -> bool {
         self.gathered
-            .unwrap_or(self.binding == Some(OperandBinding::Owned))
+            .unwrap_or_else(|| self.binding == Some(OperandBinding::Owned))
     }
 }
 
