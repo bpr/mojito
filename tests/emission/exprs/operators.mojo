@@ -216,15 +216,16 @@ struct Grid(Copyable):
 
 
 # `c[0](3)` is `c[0].__call__(3)`: the getter's call, then the element's. What
-# the getter raises is the getter's call's alone.
+# the getter raises is the getter's call's alone. The element is read once its
+# arguments are built.
 # CHECK-LABEL: kgen.generator {{.*}}mojito_symbol: builtin.string "raising_element_call"
 # CHECK: [[ERROR:[a-z0-9_]+]] = lit.var_decl () [] [mojito_var: mojito.var <"$error"
 # CHECK: [[TMP:[a-z0-9_]+]] = lit.var_decl () [] [mojito_var: mojito.var <"$call_result_tmp_{{.*}}lit.struct <"Doubler"
 # CHECK: [[RAISED:[a-z0-9_]+]], [[ELEMENT:[a-z0-9_]+]] = kgen.call ({{[a-z0-9_]+}}, {{[a-z0-9_]+}}, [[ERROR]]) [] [callee: kgen.func_symbol <"Container.__getitem__"
 # CHECK-NEXT: hlcf.if ([[RAISED]])
 # CHECK: lit.ref_store ([[ELEMENT]], [[TMP]])
-# CHECK-NEXT: [[RECEIVER:[a-z0-9_]+]] = mojito.ref_make ([[TMP]])
-# CHECK: {{^ *[a-z0-9_]+}} = kgen.call ([[RECEIVER]], {{[a-z0-9_]+}}) [] [callee: kgen.func_symbol <"Doubler.__call__"
+# CHECK: [[RECEIVER:[a-z0-9_]+]] = mojito.ref_make ([[TMP]])
+# CHECK-NEXT: {{^ *[a-z0-9_]+}} = kgen.call ([[RECEIVER]], {{[a-z0-9_]+}}) [] [callee: kgen.func_symbol <"Doubler.__call__"
 def raising_element_call(c: Container) raises -> Int:
     return c[0](3)
 
@@ -233,7 +234,7 @@ def raising_element_call(c: Container) raises -> Int:
 # CHECK: [[TMP:[a-z0-9_]+]] = lit.var_decl () [] [mojito_var: mojito.var <"$call_result_tmp_{{.*}}lit.struct <"Doubler"
 # CHECK: [[ELEMENT:[a-z0-9_]+]] = kgen.call ({{[a-z0-9_]+}}, {{[a-z0-9_]+}}, {{[a-z0-9_]+}}) [] [callee: kgen.func_symbol <"Grid.__getitem__"
 # CHECK-NEXT: lit.ref_store ([[ELEMENT]], [[TMP]])
-# CHECK-NEXT: [[RECEIVER:[a-z0-9_]+]] = mojito.ref_make ([[TMP]])
-# CHECK: kgen.call ([[RECEIVER]], {{[a-z0-9_]+}}) [] [callee: kgen.func_symbol <"Doubler.__call__"
+# CHECK: [[RECEIVER:[a-z0-9_]+]] = mojito.ref_make ([[TMP]])
+# CHECK-NEXT: kgen.call ([[RECEIVER]], {{[a-z0-9_]+}}) [] [callee: kgen.func_symbol <"Doubler.__call__"
 def element_call(g: Grid) -> Int:
     return g[1, 1](4)

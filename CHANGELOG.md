@@ -31,6 +31,17 @@ to evolve under the `0.x` compatibility rules.
   - `two(Span(xs)[0], bump(xs))`, which the pin rejects, is rejected when `bump` changes `xs`.
     It printed a stale element.
 
+- A method's receiver and an operator's operands are taken as a call's arguments are
+  (R3903): every one is evaluated, then converted, then read. `n + bump(n)` and
+  `b.add(bump(b))` read what `bump` wrote.
+  - `ref r = l[1]` then `print(r + grow(l))`, where `grow` appends to `l`, is refused
+    (R3697).
+  - A chained comparison builds a middle operand once and each link converts it, lends
+    it, or copies it from where it lies, so a `var` parameter takes a copy (R2334).
+  - `x if c else y` over two places is a reference, so a field of it stays its owner's
+    (R3828).
+  - The operand of a struct's prefix operator dies once the operator returns (R718).
+
 - The dialects register what implements each interface, and declare what each op does to
   memory, by `macro_rules!` tables, in place of 234 uses of Pliron's interface proc macros
   and two local macros. The proc macros that remain are built optimized. A clean check of

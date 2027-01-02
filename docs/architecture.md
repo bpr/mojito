@@ -2793,8 +2793,7 @@ temporary lives as long as the borrower. A subscript view temporary (one whose
 callee records a `view_result`) in any argument list or operator operand
 anchors in `$arg_loan_r` like a loan-carrying call temporary in a plain call —
 no consumer channel retains it, so the anchor never duplicates a loan. An
-operator's operands anchor under the operator call's own permission
-(`operator_operand`), so `s.rstrip() == "ab"` keeps `s` alive through the
+operator's operands anchor under the operator call's own permission, so `s.rstrip() == "ab"` keeps `s` alive through the
 dunder. The builtin `String(view)` conversion lets its arguments anchor like a
 plain call, because its result is a fresh owned string carrying no loans, and a
 call temporary at a place-retaining argument slot, which has no place to
@@ -3217,8 +3216,8 @@ upstream emits the `!lit.ref` while lowering the operand
 to a `read` parameter the check judged by address
 (`CheckedCallArgument::by_address`, `CheckedArgumentConvention::by_address`:
 the parameter's *declared* type, before the call's substitution, is not proven
-register-passable), immutably, which `call_operand` reads from the operand's
-`OperandBinding::Read`: a borrowed place and a memory-only temporary's
+register-passable), immutably, by the operand's
+`OperandBinding::Read` (`Emitter::write_place_read`): a borrowed place and a memory-only temporary's
 call-result slot, a slice literal's construction among them, alike. An implicit
 conversion's source is addressed where `Emitter::convert_value` emits the
 constructor call (mutably for a view constructor's `ref [origin]` parameter,
@@ -3239,15 +3238,15 @@ parameter's storage or an immutable reference the place is reached through
 allows, and, rooted at the function's own bare `ref` parameter, carrying that
 parameter's inferred binder (`Emitter::place_handle_ty`). A method call's or
 subscript accessor's receiver is addressed the same way where
-`Emitter::consuming_receiver` lowers it: a declared `mut` or `ref` receiver
+`Emitter::load_receiver` (`receivers.rs`) loads it: a declared `mut` or `ref` receiver
 (`receiver_requires_place`) mutably, a `read` one the check did not prove
 register-passable (`RegisterPassableRead`) immutably. So are an in-place
 dunder's `mut self` (`Emitter::in_place_dunder`), a `for` loop's `__next__`
 iterator, and its borrowed `__iter__` source as the checked
 `IterationProtocol::prepare_receiver` says. A `Tuple` element accessor's
-receiver (`t[0]`, `type_keyed_read`) goes through `consuming_receiver` too. A
+receiver (`t[0]`, `type_keyed_read`) is built by `Emitter::receiver` too. A
 subscript store's, an augmented store's, and a write-back's getter receiver is
-addressed by the getter's own checked contract (`Emitter::anchored_receiver`),
+addressed by the getter's own checked contract (`Emitter::receiver`),
 and the setter takes a fresh `mojito.ref_make` of the base
 (`Emitter::setter_receiver`), as upstream's `SubscriptDLValue` store forms its
 own `!lit.ref`, so a getter's reference never reaches a by-value setter; an
@@ -3375,11 +3374,10 @@ of a checked subscript accessor whose declaration takes it by address (over
 `by_address_receiver`): lowering gives such a receiver its storage wherever it
 has none, the place its load read, a conditional's result slot or a capturing
 lambda's storage slot, a temporary's hidden `$mat_r` slot
-(`Emitter::materialize_operand`), and a chained comparison's left operand its
-place (`Emitter::chain_address`), and a truthiness test's operand, the receiver
-of its `__bool__` call, the address of its place, its temporary's storage, or
-its held `and`/`or` slot (`Emitter::hold_tested_operand`,
-`hold_tested_operand`). A memory-only `and`/`or` and a memory-only conditional
+(`Emitter::materialize_operand`), a chain link's receiver as any call's, and a
+truthiness test's operand, the receiver of its `__bool__` call, the address of its
+place, its temporary's storage, or its `and`/`or`'s slot (`Emitter::truthiness_of`,
+`short_circuits.rs`). A memory-only `and`/`or` and a memory-only conditional
 expression are each the result slot their arms move into
 (`Node::owns_result_slot`), which every such reader addresses. A
 `kgen.call_indirect`, and a `def(...)` bound's `__call__` call, bind their
@@ -4753,29 +4751,28 @@ middle operand is evaluated once, unconverted: the conversion each link's check
 records at it moves onto that link (`left_adjustments`, `right_adjustments`),
 and the emitter applies it to the link's own read
 (`Emitter::value_adjustments`), as upstream's call binding converts an argument
-per call. Right after the first link, the first middle operand becomes an owned
-temporary in a hidden `$chain_middle` slot (a place copied, a temporary or `^`
-moved), which drop elaboration destroys after the second link or on the first
-link's false edge; a later middle place is read where it lies by both of its
-links. That temporary is an rvalue, so the check rejects a second link whose
+per call. A link writes its right operand, then converts and loads both, as any
+call does. Right after the first link, the first middle operand becomes an owned
+temporary: a place is copied into a hidden `$chain_middle_r<N>` slot, which drop
+elaboration destroys after the second link or on the first link's false edge; a
+temporary stays in its own slot, and so does what a `^` names, which stays usable
+after the chain unless a link consumes it. A later middle place is read where it
+lies by both of its links. That temporary is an rvalue, so the check rejects a second link whose
 dunder takes `mut self` (`infer_compare_chain`). A link whose dunder takes a
 `mut` or `ref` receiver or argument lends that operand's place by its mutable
-address, as any call does (`Emitter::in_place_operand`, `call_operand`), and
-records the link's argument conventions, receiver write, and its own interior
+address, as any call does, and records the link's argument conventions, receiver write, and its own interior
 invalidations (`CheckedCompareLink::interior_invalidations`), which the check
-moves off the chain's occurrence per link. A middle a link lent is read again
-from its place by the next link (`ChainMiddle::Lent`), and the first middle's
-copy reads what the link wrote. An operand a link passes by address passes its
-place's reference unread, the read it was lowered as converted in place, as a
-lone operator's operand is (`Emitter::chain_address`), and a middle so
-addressed is read again from that place by the next link. A `read` receiver of
+moves off the chain's occurrence per link. Every middle a place holds is read
+again from it by the next link (`Middle::Lent`, `Middle::Owned`), and the first
+middle's copy reads what the link wrote. A `var` parameter takes a copy of a middle
+that is a place, and consumes one that is a temporary or a `^`, which the next
+link then uses uninitialized, as at the pin (R2334). A `read` receiver of
 a register-passable type passes as a value, a computed middle (`m > k + 50 <
 1000`) included: the link records it (`CheckedCompareLink::receiver_by_value`),
 since a middle, held for both of its links, has no read of its own. Which
-operands a link lends or takes by address, and how a chain binds each operand,
-is one rule (`chain_link_sides`, `chain_link_binding`, and
-`chain_operand_binding` in `crates/mojito-emit/src/operand_bindings.rs`); the
-emitter builds the chain link by link (`Emitter::compare_chain`, `crates/mojito-emit/src/operators.rs`).
+operands a link lends, addresses, or consumes is one rule (`Link::taken`); the
+emitter builds the chain link by link (`Emitter::compare_chain`,
+`crates/mojito-emit/src/comparison_chains.rs`).
 
 Augmented assignment (`place OP= rhs`) on a user-defined value dispatches to
 the dedicated in-place dunder rather than the binary operator: the checker
@@ -6711,7 +6708,7 @@ storage, so it runs the type's move initializer. `Forward` hands the slot's
 storage to an owned (`var`/`deinit`) parameter of the call that consumes the
 register, so no move initializer runs, as Mojo's owned argument convention
 binds the caller's storage. The emitter emits `Forward` for a whole-slot `x^`
-its consumer binds `OperandBinding::Owned` (`Emitter::call_operand`): an
+its consumer binds `OperandBinding::Owned` (`Emitter::load_arguments`): an
 argument, a receiver, or an operator operand whose call's selected callee
 declares a regular owned parameter for it, read off the call's checked contract
 or its `CheckedCallee::conventions` (`Emitter::call_operands`), an element an
@@ -8681,10 +8678,10 @@ current Mojo:
   read argument, receiver, or operand reads it once (`read_c`, a whole
   `lit.ref_load`), an owned one takes it (`take_c`, a `UseVar Forward` its call
   setup moves to the call), a `ref self` receiver binds its place, a field read
-  projects it (`copied_field`), a field transfer (`mk().s^`) moves out of its
+  projects it (`Emitter::member_value`), a field transfer (`mk().s^`) moves out of its
   projection (`unstored_place`), leaving a hole the slot's destruction reports
   as upstream's `(expression temporary)`, a condition reads it for its
-  `x.__bool__()` test (`condition` over `hold_tested_operand`, which passes an
+  `x.__bool__()` test (`Emitter::bool_call`, which passes an
   operand the check did not prove register-passable, an `ImplicitOp::Read {
   by_address: true }` on the operand an `ImplicitOp::Truthy` node wraps, as the
   address of its place or storage, the `!lit.ref` upstream's `x.__bool__()`
@@ -8711,7 +8708,7 @@ current Mojo:
   `getLValueForResult` gives an rvalue storage. An implicitly copied
   memory-only `deinit self` receiver owning droppable storage is copied into a
   slot of its own whose `mojito.ref_make` the call takes and consumes
-  (`Emitter::consumed_copy`), as upstream's `DeinitMem` operand is the copy's
+  (`Emitter::convert_receiver`), as upstream's `DeinitMem` operand is the copy's
   temporary; a register-passable copy is the owned value the call takes. A
   loan-carrying memory-only temporary is bound to its call-result slot with its
   loans on that slot: by its argument anchor where the call lets arguments
@@ -8721,7 +8718,7 @@ current Mojo:
   `$mat_r` slot.
 - A named place bound to a read parameter (`BorrowReadArgument`) is read where
   it lies, and a memory-only one is passed by address, as upstream passes a
-  memory-only `read` argument: `call_operand` (`mojito-emit/src/calls.rs`)
+  memory-only `read` argument: `write_place_read` (`mojito-emit/src/arguments.rs`)
   passes it as the place's immutable `mojito.ref_make` when the check judged
   the parameter by address, so the ownership analysis classifies a shared read
   of that place and the VM binds the parameter to the caller's storage. The
@@ -8760,16 +8757,15 @@ current Mojo:
 - A struct operator is its dunder's method call, so its operands bind as a
   receiver and an argument do. An operand a comparison's requirement, a
   `not`'s `__bool__`, or a chain link's dunder binds to a `read`
-  parameter or receiver is read by `operator_operand` in its
+  parameter or receiver is read in its
   call-result slot when it is a temporary, so it dies when the dunder
   returns. A chained comparison's middles are never read so: the chain
-  owns them (`chain_middle`, `chain_middle`). A place operand a chain
+  holds them for both of their links (`Middle`, `comparison_chains.rs`). A place operand a chain
   link's dunder or a bound's requirement reads — a named struct, or an
   element an accessor returns by reference (`xs[0]`, `t[0]`) — is marked
   `BorrowReadArgument` (`borrow_operator_operand`, which a link applies to
-  its receiver, the method call having marked its argument), and
-  `operator_operand` reads it where it lies, as a read call argument
-  is read: no copy, so nothing to destroy. An
+  its receiver, the method call having marked its argument), and it is
+  read where it lies, as a read call argument is: no copy, so nothing to destroy. An
   operator's result is a fresh temporary as a call's is
   (`Node::is_fresh_temporary`), for this binding and for a field read off it.
 - A subscript is its getter's call, so its value category comes from the
@@ -8782,12 +8778,12 @@ current Mojo:
   `.copy()` receiver, and `^`, which is a no-op on it — and
   `Node::is_fresh_temporary` reads the same contract, so a read argument,
   an operator operand, a method receiver (`anchored_receiver`), a field
-  read, a chain middle (`chain_middle`), and a discarded statement
+  read, a chain middle (`write_middle`), and a discarded statement
   (`eval`) use it as a call result. A `ref` getter, a
   pointer subscript, and a storage read stay places.
 - A field read off an expression temporary (`print(B(1).x)`, `var n =
   B(9).name`, `(a + b).v`, `show(R(5).x)`, `W(R(1)).r.x`) projects its storage
-  (`copied_field`), as `p.x` does off a named local: its call-result slot, or
+  (`Emitter::member_value`), as `p.x` does off a named local: its call-result slot, or
   for a value held in a register a hidden `$mat_r` slot
   (`temporary_root_place`), as upstream materializes every expression
   temporary. The load is a place read like any other, so the temporary lives as
@@ -8795,7 +8791,7 @@ current Mojo:
   not into one whose register-passable `read` parameter loads it at call setup
   — and a consuming context's `ImplicitOp::Copy` copies an owning field out
   before the slot dies. A field of a reference result or of a materialized
-  temporary, which `copied_field` leaves alone, projects that reference's place
+  temporary, which `member_value` leaves alone, projects that reference's place
   (`reference_result_place`, from `Emitter::member_value`), so its copy passes
   the field's place as upstream's copy of a `!lit.ref` field does. Only a base
   no storage holds keeps the register `mojito.field_get`.
@@ -8885,11 +8881,14 @@ current Mojo:
   identity, is used once more right after the call op
   (`Emitter::register_borrows`), as upstream's `emitRegisterBorrowUses` does, so
   `total(x, x^)` over such an `x` is a use of the moved `x`.
-- A receiver, an operator's operands, and a subscript's receiver still build their
-  load where they are written and move its ops to the setup (`CallSetup`,
-  `mojito-emit/src/calls.rs`); R3903 to R3905 move them to the phases above. A
-  method's receiver is read before any argument is converted, and what it gives
-  away is moved after every argument is read. A static call's receiver is a type,
+- A receiver is written, converted, and loaded in the same three phases, ahead of
+  the arguments in each (`Emitter::{write_receiver, convert_receiver,
+  load_receiver}`, `mojito-emit/src/receivers.rs`), and an operator's two operands are
+  a call's. So `b.add(bump(b))` over a `read self` gives `add` what `bump` wrote, and a
+  `ref` a later operand invalidates is refused (R3697). What a consumed receiver gives
+  away is moved after every argument is read. A subscript's receiver and indexes are
+  an accessor call's. An augmented store holds its getter's operands loaded until its
+  setter's call (R3905). A static call's receiver is a type,
   never a root, so a static call ends its chain as a free call does
   (`place_chain`). A chain reading through a value the check materialized (`w[0]`
   over a local `comptime w: W = {n, n * 2}`) has no named root, and its place is
@@ -9144,7 +9143,7 @@ carries its callee's receiver convention, as upstream's call carries each
 operand's, which the verifier checks against the callee's declaration; a
 `deinit` one (upstream's `DeinitMem`) makes the call consume the storage its
 receiver operand addresses (`mojito_dialect::consumes`): a memory-only receiver
-is a mutable `mojito.ref_make` of that storage (`Emitter::consuming_receiver`,
+is a mutable `mojito.ref_make` of that storage (`Emitter::load_receiver`,
 and drop elaboration's destructor call for a dying part), and a
 register-passable one, which the check marks `ImplicitOp::Consume { by_address:
 false }`, is the owned value moved out of it (`lit.load_consume`), consuming no

@@ -960,10 +960,11 @@ impl<'a> Seal<'a> {
             CheckedOp::Transfer { value, .. } => CheckedOp::Transfer {
                 value: *value,
                 verdict: (!self.emitted.value_use(&node.at).borrowed_read_call_place).then(|| {
-                    if self.emitted.value_use(&node.at).destroyed {
-                        TransferVerdict::Destroy
-                    } else {
-                        facts.transfer_verdict.unwrap_or(TransferVerdict::PlaceMove)
+                    // A trivial value is copied, whatever takes the copy.
+                    match facts.transfer_verdict {
+                        Some(TransferVerdict::TrivialCopy) => TransferVerdict::TrivialCopy,
+                        _ if self.emitted.value_use(&node.at).destroyed => TransferVerdict::Destroy,
+                        verdict => verdict.unwrap_or(TransferVerdict::PlaceMove),
                     }
                 }),
             },

@@ -1404,9 +1404,9 @@ package's checked syntax.
 | W9.17 | R3612 (landed 2027-01-01) | The emitter reads an expression's operands from the checked nodes. Landed with every producer giving a value in upstream's classes, and one function loading each class. What was found is below | Every place, constant, and temporary is a value with no load built. | W9.7h, W9.8, W9.16b |
 | W9.17b | R3902 (landed 2027-01-02) | A call converts an argument where it is written. Landed with a call's arguments written, converted, and loaded in three phases. What was found is below. | No argument's ops are moved. | W9.17 |
 | W9.17b′ | R3909 | A collector takes its elements loaded, then rewrites each load into an address. | No collector erases an op. | W9.17b |
-| W9.17c | R3903 | A receiver and an operator's operands are read through their trees. | `receiver_core`, `setup_operand`, and `tested_operand` are gone. | W9.17b |
-| W9.17d | R3904 | A subscript's receiver and indexes are read through their trees. | No read of a subscript uses `CallSetup`. | W9.17c, W9.17b′ |
-| W9.17e | R3905 | A store through an accessor pair holds loaded values. | `CallSetup` and `AwaitedSetup` are gone. | W9.17d |
+| W9.17c | R3903 (landed 2027-01-02) | A receiver and an operator's operands are read through their trees. Landed with each written, converted, and loaded as a call's argument is, in the new modules `receivers.rs`, `short_circuits.rs`, and `comparison_chains.rs`, and with a conditional over two places a reference everywhere. What was found is below. | `receiver_core`, `setup_operand`, and `tested_operand` are gone. | W9.17b |
+| W9.17d | R3904 | A subscript builds an index its accessor takes at compile time, then removes it. | `retire_unpassed` is gone. | W9.17b′ |
+| W9.17e | R3905 | A store through an accessor pair holds loaded values. | `awaiting_setup` is gone. | W9.17d |
 | W9.17f | R3906 | A value's loans are found by walking its expression again. | `loans.rs` names no node. | W9.17e |
 | W9.17g | R3907 | A statement hands the emitter a tree of its expression. | `expr_tree.rs` is deleted. | W9.17f |
 | W9.17h | R3908 | An expression's captures, closures, and lifted functions are found before it is emitted. | Only one walk in `mojito-emit` reads a checked node. | W9.17g |
@@ -4229,6 +4229,24 @@ package's checked syntax.
     R691 is rewritten: the pin now rejects its program, and Mojito does not.
   - Of the 4,020 corpus programs compared with the commit before, the output of five
     probes of this order changed, and nothing else.
+- What R3903 (W9.17c) found, on 2027-01-02:
+  - `CallSetup` went whole. Subscripts and the setters already passed through the same
+    operands, so W9.17d keeps only the index that is built and then removed.
+  - A receiver a method consumes looks through its `^`, and so does a chain's middle: the
+    pin lends or consumes what the `^` names, and moves nothing. `a < b^ < c` leaves `b`
+    usable.
+  - Only the first middle of a chain becomes a temporary of the chain's own. A `var`
+    parameter copies a place and consumes a temporary, so reading a consumed middle again
+    is a use of an uninitialized value, at the pin too.
+  - An implicit conversion recorded whether its constructor takes the source by address
+    only when the source was read. A borrowing one, as `StringSpan`'s from a `String`, now
+    records it too (`source_by_address`).
+  - `t^.consume()` over a trivial type copies `t`, as the check's verdict says, where the
+    seal recorded a destruction.
+  - R3697, R3828, R2334, and R718 landed with it. The `for` over a temporary's field is
+    R3910.
+  - Of the 2,315 corpus programs that run, none prints anything else. Of 1,716 that are
+    rejected or trap, only the case added for R3697 differs.
 - The slice sizes of W2 to W5 are estimates from line counts. The first entry
   of each stage corrects the stage's other entries against the tree it finds.
   In W6 to W10 the first entry of each part does.

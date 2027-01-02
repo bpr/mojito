@@ -167,10 +167,10 @@ pub enum CheckedCallValueAdjustment {
     ImplicitConversion {
         target: String,
         instantiated_args: Vec<PayloadTyArg>,
-        /// Whether the constructor reads its source by address: it reads
-        /// it ([`ConversionSource::Read`]), and the source's type is not
-        /// proven register-passable, as
-        /// [`ConversionMaterialization::by_address`].
+        /// Whether the constructor takes its source by address: it borrows
+        /// it ([`ConversionSource::Borrow`]), or reads it
+        /// ([`ConversionSource::Read`]) at a type not proven
+        /// register-passable, as [`ConversionMaterialization::by_address`].
         #[serde(default)]
         source_by_address: bool,
     },

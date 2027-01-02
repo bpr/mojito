@@ -34,7 +34,6 @@ use pliron::r#type::TypeHandle;
 use pliron::value::{DefiningEntity, Value};
 
 use crate::expr_tree::ExprTree;
-use crate::operand_bindings::reads_receiver_by_value;
 use mojito_checked::checked::{
     CheckedCallArgumentSource, CheckedCallContract, CheckedExpr, CheckedNodeId, CheckedOp,
     CheckedParamArg, CheckedSubscriptArg, ConversionMaterialization,
@@ -48,8 +47,7 @@ use mojito_dialect::type_facts::literal_materializes_to;
 use crate::call_defaults::DefaultBindings;
 use crate::call_shape::{resolve_callee, subscript_keyword_names};
 use crate::calls::{
-    CallInvalidation, CallSetup, CallTail, CollectorOperand, RaiseEdge, binding, child,
-    raise_conversion,
+    CallInvalidation, CallTail, CollectorOperand, RaiseEdge, binding, child, raise_conversion,
 };
 use crate::defaults::FilledCall;
 use crate::emitter::{EmitError, Emitter};
@@ -418,9 +416,8 @@ impl Emitter<'_> {
         Ok((filled, bindings.map(|bindings| (shape, bindings))))
     }
 
-    /// [`Self::subscript_call_returning`]'s call: the receiver, read at
-    /// the call's setup when the accessor reads it by value; the indexes
-    /// as call operands; then [`Self::accessor`] making each index's
+    /// [`Self::subscript_call_returning`]'s call: the receiver and the
+    /// indexes, taken as a method call's operands are; then [`Self::accessor`] making each index's
     /// interior invalidations and the subscript's own.
     fn accessor_call(
         &mut self,
@@ -446,29 +443,22 @@ impl Emitter<'_> {
         self.refuse_call_shapes(node, result)?;
         let shape = self.accessor_shape(ctx, expression, (node, contract), &sources)?;
         let lends_immutably = self.accessor_lends(&shape, contract)?;
-        let by_value = reads_receiver_by_value(Some(contract));
-        let mut setup = CallSetup::default();
-        let receiver_value = self.setup_receiver(
-            ctx,
-            contract,
-            receiver,
-            (&mut setup, by_value, lends_immutably),
-        )?;
-        let mut arguments = Vec::with_capacity(indexes.len());
+        let mut arguments = vec![self.write_receiver(ctx, contract, receiver, lends_immutably)?];
         for (index, source) in indexes.iter().zip(&sources) {
             let Some(operand) = child(expression, *index) else {
                 return self.refuse("call.operand");
             };
             arguments.push(self.write_argument(ctx, operand, binding(node, *source))?);
         }
-        let written = self.arguments_as_written(ctx, arguments, setup)?;
+        let mut written = self.arguments_as_written(ctx, arguments)?;
+        let receiver = written.remove(0);
         let Some(ty) = result.or_else(|| node.ty.map(TypeHandle::from)) else {
             return self.refuse("expr.untyped");
         };
         let call = AccessorCall {
             contract,
             shape,
-            receiver: receiver_value,
+            receiver,
             written,
             edge: AccessorEdge::AtCall(raise_conversion(node)),
         };

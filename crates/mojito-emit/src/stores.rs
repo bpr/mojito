@@ -8,7 +8,7 @@ use pliron::r#type::TypeHandle;
 use pliron::value::Value;
 
 use crate::expr_tree::ExprTree;
-use crate::operand_bindings::{OperandBinding, reads_receiver_by_value};
+use crate::operand_bindings::OperandBinding;
 use mojito_ast::ast::ArgConvention;
 use mojito_checked::checked::{
     CheckedCallArgumentSource, CheckedCallContract, CheckedCallValueAdjustment, CheckedExpr,
@@ -28,7 +28,7 @@ use mojito_dialect::type_facts::{literal_materializes_to, owns_droppable_storage
 use mojito_dialect::types::isa;
 use mojito_dialect::value::Const;
 
-use crate::calls::{CallInvalidation, CallSetup, CallTail, binding, child, raise_conversion};
+use crate::calls::{CallInvalidation, CallTail, binding, child, raise_conversion};
 use crate::emitter::{EmitError, Emitter};
 use crate::places::read_origin;
 use crate::subscripts::{AccessorCall, AccessorEdge, AccessorShape, ResultRegister};
@@ -181,10 +181,7 @@ impl<'a> Emitter<'a> {
         sources.push(value_source);
         let shape = self.accessor_shape(ctx, target, (node, contract), &sources)?;
         let lends = self.accessor_lends(&shape, contract)?;
-        let by_value = reads_receiver_by_value(Some(contract));
-        let mut setup = CallSetup::default();
-        let receiver = self.setup_receiver(ctx, contract, object, (&mut setup, by_value, lends))?;
-        let mut arguments = Vec::with_capacity(indexes.len());
+        let mut arguments = vec![self.write_receiver(ctx, contract, object, lends)?];
         for (index, source) in indexes.iter().zip(&sources) {
             let Some(operand) = child(target, *index) else {
                 return self.refuse("call.operand");
@@ -192,7 +189,8 @@ impl<'a> Emitter<'a> {
             arguments.push(self.write_argument(ctx, operand, binding(node, *source))?);
         }
         let evaluated = between(self, ctx, contract, value_source)?;
-        let written = self.arguments_as_written(ctx, arguments, setup)?;
+        let mut written = self.arguments_as_written(ctx, arguments)?;
+        let receiver = written.remove(0);
         let edge = self.raise_edge(
             ctx,
             (

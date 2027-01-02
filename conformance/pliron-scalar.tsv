@@ -185,7 +185,10 @@ assets/ok/carrier_calls_keep_interiors.mojo	-	ineligible	no-scalar-entry-shape
 assets/ok/chained_comparison.mojo	-	ineligible	no-scalar-entry-shape
 assets/ok/chained_comparison_converted_middle.mojo	-	ineligible	no-scalar-entry-shape
 assets/ok/chained_comparison_link_drop_order.mojo	-	ineligible	no-scalar-entry-shape
+assets/ok/chained_comparison_middle_storage.mojo	-	ineligible	no-scalar-entry-shape
+assets/ok/chained_comparison_mut_and_converted_operands.mojo	-	ineligible	no-scalar-entry-shape
 assets/ok/chained_comparison_mut_operand.mojo	-	ineligible	no-scalar-entry-shape
+assets/ok/chained_comparison_operand_conventions.mojo	-	ineligible	no-scalar-entry-shape
 assets/ok/chained_comparison_operand_copy.mojo	-	ineligible	no-scalar-entry-shape
 assets/ok/closure_bodies_nested_deep.mojo	-	ineligible	no-scalar-entry-shape
 assets/ok/closure_captures_named_origin.mojo	-	ineligible	no-scalar-entry-shape
@@ -392,8 +395,10 @@ assets/ok/condition_truthiness_reads_in_place.mojo	-	ineligible	no-scalar-entry-
 assets/ok/conditional_expression_contextual_arms.mojo	-	ineligible	no-scalar-entry-shape
 assets/ok/conditional_expression_parameter_condition.mojo	-	ineligible	no-scalar-entry-shape
 assets/ok/conditional_expression_transfer.mojo	-	ineligible	no-scalar-entry-shape
+assets/ok/conditional_field_keeps_its_owner.mojo	-	ineligible	no-scalar-entry-shape
 assets/ok/conditional_member_availability.mojo	-	ineligible	no-scalar-entry-shape
 assets/ok/conditional_member_trivial_value_clauses.mojo	-	ineligible	no-scalar-entry-shape
+assets/ok/conditional_over_places_is_a_reference.mojo	-	ineligible	no-scalar-entry-shape
 assets/ok/conditional_parameter_type_call.mojo	-	ineligible	no-scalar-entry-shape
 assets/ok/conditional_parameter_type_conformance.mojo	-	ineligible	no-scalar-entry-shape
 assets/ok/conditional_parameter_type_methods.mojo	-	ineligible	no-scalar-entry-shape
@@ -423,6 +428,7 @@ assets/ok/constructor_overload_shortest_signature.mojo	-	ineligible	no-scalar-en
 assets/ok/constructor_own_origin_binder_interior.mojo	-	ineligible	no-scalar-entry-shape
 assets/ok/constructor_read_temporary_drop_order.mojo	-	ineligible	no-scalar-entry-shape
 assets/ok/constructor_reads_no_struct_parameter.mojo	-	ineligible	no-scalar-entry-shape
+assets/ok/consumed_receiver_storage.mojo	-	ineligible	no-scalar-entry-shape
 assets/ok/consuming_receiver_view_temporary.mojo	-	ineligible	no-scalar-entry-shape
 assets/ok/container_hashable.mojo	-	ineligible	no-scalar-entry-shape
 assets/ok/contextual_member_static.mojo	-	ineligible	no-scalar-entry-shape
@@ -1064,6 +1070,7 @@ assets/ok/numeric_operation_traits.mojo	-	ineligible	no-scalar-entry-shape
 assets/ok/numeric_truthiness_condition.mojo	-	ineligible	no-scalar-entry-shape
 assets/ok/one_field_register_struct_value.mojo	-	ineligible	no-scalar-entry-shape
 assets/ok/operator_operand_borrow.mojo	-	ineligible	no-scalar-entry-shape
+assets/ok/operator_operand_read_with_the_others.mojo	-	ineligible	no-scalar-entry-shape
 assets/ok/operator_result_borrows_operand.mojo	-	ineligible	no-scalar-entry-shape
 assets/ok/optional_dict_keys.mojo	-	ineligible	no-scalar-entry-shape
 assets/ok/optional_is_none.mojo	-	ineligible	no-scalar-entry-shape
@@ -1431,6 +1438,7 @@ assets/ok/print_argument_drop_order.mojo	-	ineligible	no-scalar-entry-shape
 assets/ok/print_argument_read_in_place.mojo	-	ineligible	no-scalar-entry-shape
 assets/ok/print_keywords_file.mojo	-	ineligible	no-scalar-entry-shape
 assets/ok/print_library_keywords.mojo	-	ineligible	no-scalar-entry-shape
+assets/ok/projected_receiver_read_with_its_arguments.mojo	-	ineligible	no-scalar-entry-shape
 assets/ok/raise_borrowed_string_parameter.mojo	-	ineligible	no-scalar-entry-shape
 assets/ok/raise_copies_place.mojo	-	ineligible	no-scalar-entry-shape
 assets/ok/raise_edge_tuple_temporary.mojo	-	ineligible	no-scalar-entry-shape
@@ -1457,6 +1465,7 @@ assets/ok/rebind_unread_instance_mismatch.mojo	-	ineligible	no-scalar-entry-shap
 assets/ok/rebind_var_forget_deinit.mojo	-	ineligible	no-scalar-entry-shape
 assets/ok/receiver_dies_before_untracked_read.mojo	-	ineligible	no-scalar-entry-shape
 assets/ok/receiver_origin_iterator_argument.mojo	-	ineligible	no-scalar-entry-shape
+assets/ok/receiver_read_with_its_arguments.mojo	-	ineligible	no-scalar-entry-shape
 assets/ok/receiver_unread_struct_parameter_instances.mojo	-	ineligible	no-scalar-entry-shape
 assets/ok/recursive_argument_instances.mojo	-	ineligible	no-scalar-entry-shape
 assets/ok/ref_address_space_clause.mojo	-	ineligible	no-scalar-entry-shape
@@ -1573,6 +1582,7 @@ assets/ok/set_variadic_constructor.mojo	-	ineligible	no-scalar-entry-shape
 assets/ok/shadowed_local_callable_call.mojo	-	ineligible	no-scalar-entry-shape
 assets/ok/shadowing_constants.mojo	-	ineligible	no-scalar-entry-shape
 assets/ok/shell_default_alias_construction.mojo	-	ineligible	no-scalar-entry-shape
+assets/ok/short_circuit_operand_written_once.mojo	-	ineligible	no-scalar-entry-shape
 assets/ok/signature_application_same_module_struct_default.mojo	-	ineligible	no-scalar-entry-shape
 assets/ok/signature_builtin_select_application.mojo	-	ineligible	no-scalar-entry-shape
 assets/ok/signature_generic_application.mojo	-	ineligible	no-scalar-entry-shape

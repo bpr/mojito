@@ -467,7 +467,7 @@ impl Checker<'_> {
         while let ExprKind::Member { object, .. } = &root.kind {
             root = object;
         }
-        matches!(root.kind, ExprKind::Identifier(_))
+        matches!(&root.kind, ExprKind::Identifier(name) if !self.binds_reference(name))
             && self.designates_place(arm)
             && !self.names_function_value(arm)
     }

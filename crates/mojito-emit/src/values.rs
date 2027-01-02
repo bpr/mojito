@@ -126,6 +126,22 @@ pub enum AnyValue {
     Place(MLValue),
 }
 
+impl AnyValue {
+    /// The place it is borrowed at: one a name reaches, a field of a temporary,
+    /// or what a reference a call returned refers to.
+    pub const fn borrowed_place(&self) -> Option<&Place> {
+        match self {
+            Self::Place(MLValue { place, .. })
+            | Self::BorrowedMemory(MBValue { place, .. })
+            | Self::Reference(MBPValue {
+                referent: Referent::Held(place),
+                ..
+            }) => Some(place),
+            _ => None,
+        }
+    }
+}
+
 impl From<Value> for AnyValue {
     fn from(value: Value) -> Self {
         Self::Register(SRValue(value))

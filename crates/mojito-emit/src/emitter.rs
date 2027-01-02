@@ -60,7 +60,6 @@ use mojito_dialect::types::isa;
 use mojito_symbol::symbol::MODULE_INITIALIZER;
 
 use crate::binders::EnclosingBinders;
-use crate::calls::AwaitedSetup;
 use crate::closure_analysis::{BodyCapture, NestedCapture, def_of};
 use crate::closure_storage::StorageReceiver;
 use crate::closures::{ClosureScope, EmittedClosure};
@@ -409,7 +408,7 @@ pub struct OpenBody {
     /// The reference result the operand or receiver being built is read
     /// as, at its consumer's setup: a direct call's from its call's setup
     /// on, an accessor's or a method's from after its slot's loans.
-    pub awaited_setup: Option<AwaitedSetup>,
+    pub awaited_setup: Option<CheckedNodeId>,
     /// The op the setup of the subscript being called begins after, else the
     /// block's head ([`Emitter::locate_appended`]).
     pub appended_after: Option<Ptr<Operation>>,

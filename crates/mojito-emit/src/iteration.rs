@@ -40,8 +40,8 @@ use mojito_dialect::types::{PayloadAddressSpace, dyn_cast};
 use crate::control_flow::ForHeader;
 use crate::emitter::{EmitError, Emitter, region_block};
 use crate::expr_tree::ExprTree;
-use crate::methods::lent;
 use crate::origin_loans::{lends_interior, view_type_interior_loans};
+use crate::receivers::lent;
 use crate::values::Uses;
 
 impl Emitter<'_> {

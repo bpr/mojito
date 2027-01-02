@@ -33,7 +33,7 @@
 #
 # Lifting a mask moves a row to another family rather than closing it: the pin
 # reports one complaint at a time.
-# swept-count	1684
+# swept-count	1686
 assets/type_error/address_space_unknown_leading_dot.mojo	compile-reject	agree	error: function instantiation failed
 assets/type_error/address_space_unknown_name.mojo	compile-reject	agree	error: function instantiation failed
 assets/type_error/array_literal_constructor_length_mismatch.mojo	compile-reject	agree	error: no matching function in initialization
@@ -258,6 +258,7 @@ assets/ownership_error/carrier_field_beside_method_stales_interior.mojo	compile-
 assets/ownership_error/carrier_method_stales_interior.mojo	compile-reject	agree	error: use of invalidated interior reference 'xs["element"]'
 assets/ownership_error/carrier_truth_test_stales_interior.mojo	compile-reject	agree	error: use of invalidated interior reference 'xs["element"]'
 assets/ownership_error/chained_comparison_middle_not_deinitable.mojo	compile-reject	agree	error: '(expression temporary)' abandoned without being explicitly destroyed: unhandled explicitly destroyed type 'Comparable'
+assets/ownership_error/chained_comparison_transferred_middle_abandoned.mojo	compile-reject	agree	error: 'b' abandoned without being explicitly destroyed: type 'N' does not conform to 'Deinitable' and must be explicitly destroyed
 assets/ownership_error/closure_called_after_captured_move.mojo	compile-reject	agree	error: use of uninitialized value 's'
 assets/ownership_error/closure_in_covered_comptime_case.mojo	compile-reject	agree	error: use of uninitialized value 't'
 assets/ownership_error/closure_in_untaken_comptime_if_arm.mojo	compile-reject	agree	error: use of uninitialized value 't'
@@ -387,6 +388,7 @@ assets/ownership_error/reference_argument_read_after_move.mojo	compile-reject	ag
 assets/ownership_error/reference_binding_write_linear_parameter.mojo	compile-reject	agree	error: value abandoned without being explicitly destroyed: unhandled explicitly destroyed type 'AnyType'
 assets/ownership_error/reference_call_write_linear_parameter.mojo	compile-reject	agree	error: value abandoned without being explicitly destroyed: unhandled explicitly destroyed type 'AnyType'
 assets/ownership_error/reference_loop_element_held_across_append.mojo	compile-reject	agree	error: use of invalidated interior reference 'values["element"]'
+assets/ownership_error/reference_operand_invalidated_by_later_operand.mojo	compile-reject	agree	error: use of invalidated interior reference 'l["element"]'
 assets/ownership_error/reference_row_iteration_invalidated_by_row_append.mojo	compile-reject	agree	error: use of invalidated interior reference 'rows["element"]["element"]'
 assets/ownership_error/reference_write_explicit_destroy.mojo	compile-reject	agree	error: value abandoned without being explicitly destroyed: call close()
 assets/ownership_error/register_borrow_of_transferred_argument.mojo	compile-reject	agree	error: use of uninitialized value 'x'

@@ -43,8 +43,9 @@ use mojito_dialect::value::Const;
 use crate::calls::CallTarget;
 use crate::emitter::{EmitError, Emitter};
 use crate::expr_tree::ExprTree;
-use crate::methods::{lends_mutably, lent};
+use crate::methods::lends_mutably;
 use crate::origin_loans::reference_binding_loans;
+use crate::receivers::lent;
 use crate::stores::{OpenSetter, element_store};
 
 impl<'a> Emitter<'a> {

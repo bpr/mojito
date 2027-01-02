@@ -30,7 +30,7 @@ landing, filing, or moving an entry edits that entry alone. The **Model:**
 bullet is an estimate, not a sort key. An entry marked *(standing)* is
 guidance kept in view, never scheduled.
 
-Next free ID: **R3910**.
+Next free ID: **R3911**.
 
 ## Ordered Work
 
@@ -1575,30 +1575,10 @@ to load it later.
   family of its consumers, which ask for a loaded value (`Emitter::operand`).
 - A call's arguments are written, then converted, then loaded, since R3902
   (2027-01-02), in `mojito-emit/src/arguments.rs`.
+- A receiver and an operator's operands are taken in the same three phases since
+  R3903 (2027-01-02), in `receivers.rs`, `short_circuits.rs`, and
+  `comparison_chains.rs`.
 - None of these needs packages to hold ops.
-
-- [ ] **R3903 A receiver and an operator's operands are read through their
-  trees**
-
-  Slice W9.17c of `docs/pliron-backend-pivot-plan.md`.
-  - `methods.rs` and `operators.rs` ask what an operand is from its tree: `receiver`,
-    `setup_receiver`, `consuming_receiver`, `chain_link`, `contains_call`,
-    `bool_call`, `conditional`, and `short_circuit`. Ask its value's class.
-  - Upstream's conditional over two places is a reference
-    (`mergeCValuesAcrossIfLikeOp`), which its consumer copies. An argument does so
-    since R3902 (2027-01-02). `cond_val` in `/home/bpr/claude/probes/r3612` prints
-    what the pin does, and must keep doing so.
-  - A receiver and an operator's operands still build their load where they are
-    written, and `CallSetup` moves its ops. Build them as `arguments.rs` builds an
-    argument.
-  - `Emitter::apply_use` refuses a copy over a conditional. It goes once the
-    conditional is a place.
-  - `rooted_at_value` and `rooted_at_literal` (`walruses.rs`) tell a literal's field
-    from a temporary's, which only `receiver` and `member_value` ask.
-  - Done when `receiver_core`, `setup_operand`, `tested_operand`, and
-    `rooted_at_value` are gone.
-  - Depends on R3902 (W9.17b).
-  - Model: Opus, Planned.
 
 - [ ] **R3909 A collector takes its elements loaded, then rewrites each load
   into an address**
@@ -1618,15 +1598,16 @@ to load it later.
   - Depends on R3902 (W9.17b).
   - Model: Opus, Planned.
 
-- [ ] **R3904 A subscript's receiver and indexes are read through their trees**
+- [ ] **R3904 A subscript builds an index its accessor takes at compile time,
+  then removes it**
 
-  Slice W9.17d of `docs/pliron-backend-pivot-plan.md`.
-  - `subscripts.rs`: emit the receiver and each index as an `Operand`, and load them
-    at the accessor's call.
-  - An index no accessor takes at run time is never built. `retire_unpassed` removes
-    it today, which is R3423.
-  - Done when no read of a subscript uses `CallSetup`. Stores still do.
-  - Depends on R3903 (W9.17c), R3909 (W9.17b′).
+  Slice W9.17d of `docs/pliron-backend-pivot-plan.md`. Upstream never emits it.
+  - The receiver and the indexes are written, then loaded together at the accessor's
+    call, since R3903 (2027-01-02).
+  - `retire_unpassed` (`subscripts.rs`) removes the unpassed index, which is R3423.
+    Decide which indexes are passed before they are written.
+  - Done when `retire_unpassed` is gone.
+  - Depends on R3909 (W9.17b′).
   - Model: Opus, Planned.
 
 - [ ] **R3905 A store through an accessor pair holds loaded values**
@@ -1640,8 +1621,8 @@ to load it later.
   - R1625, R1626, R3467, and R3893 are this entry's too. Try R3462's probes. R3466
     also needs the check, and stays.
   - Probe: `place_order` in `/home/bpr/claude/probes/r3612`.
-  - Done when `CallSetup`, `AwaitedSetup`, `walrus_destinations`, and
-    `pending_write_backs` are gone, and `place_order` prints what the pin does.
+  - Done when `awaiting_setup`, `walrus_destinations`, and `pending_write_backs` are
+    gone, and `place_order` prints what the pin does.
   - Depends on R3904 (W9.17d).
   - Model: Opus, Planned.
 
@@ -2365,20 +2346,15 @@ Every catch-up track closes a gap between Mojito and the pinned Mojo. Within the
   - Depends on nothing.
   - Model: Opus, Not Planned.
 
-- [ ] **R3828 A field of a conditional between two places frees the place's
-  storage**
+- [ ] **R3910 A `for` over a field of a temporary frees the field twice**
 
-  `for v in (x if c else y).cells: print(v)`, over two structs with a `List` field,
-  prints the elements and then stops with "use after Pointer deallocation" at the
-  next read of `x.cells`. The pin runs it.
-  - `for v in x if c else y` over two lists runs, so the field below the
-    conditional is what loses the borrow.
-  - Probe: `ref r = (x if c else y).cells`, then `print(r[0])` and a later read of
-    `x.cells`, stops the same way.
-  - The conditional's result is a reference to a place
-    (`Checker::selected_reference`), and the field access takes it for an owned
-    temporary.
-  - Found while landing R3824 (2026-12-30).
+  `for v in S(7).cells: print(v)`, over a struct with a `List` field, prints the
+  elements and then stops with "double free of Pointer allocation". The pin runs it.
+  - Probe: `for v in (S(7) if c else S(9)).cells` stops the same way.
+  - `ref r = (S(7) if c else S(8)).cells` runs, so the loop's own source is what
+    takes the field out of a temporary that is still destroyed whole.
+  - Site: the iteration source in `mojito-emit/src/iteration.rs`.
+  - Found while planning R3903 (2027-01-02).
   - Depends on nothing.
   - Model: Opus, Not Planned.
 
@@ -2649,17 +2625,6 @@ Every catch-up track closes a gap between Mojito and the pinned Mojo. Within the
   - Depends on nothing.
   - Model: Opus, Planned.
 
-- [ ] **R3697 The left operand of a built-in operator is read before the right
-  one is evaluated**
-
-  `ref r = l[1]` then `print(r + grow(l))`, where `grow` appends to `l`, runs.
-  The pin passes `r` by reference and reads it at the call, after `grow`, so
-  it reports "use of invalidated interior reference 'l["element"]'".
-  - Probe: `a.get() + r`, whose left operand is the call, is caught.
-  - Found while landing R2969 (2026-12-26).
-  - Depends on nothing.
-  - Model: Opus, Planned.
-
 - [ ] **R3698 An implicit copy or conversion of a value holding a mutable
   origin does not invalidate that origin's interiors**
 
@@ -2920,21 +2885,6 @@ Every catch-up track closes a gap between Mojito and the pinned Mojo. Within the
   - Found while landing R826 (2026-10-14).
   - Depends on nothing.
   - Model: Opus, Planned.
-
-- [ ] **R718 A struct prefix operator's operand lives as long as its
-  result**
-
-  Problem: `print((-S(16)).get())` prints `del -16`, `del 16`, where the
-  pin prints `del 16`, `del -16`.
-  - A struct `UnOp` is missing from `call_result` in
-    `RegisterLoanStep::new` (`register_loans.rs`), so its result register
-    inherits the operand slot's provenance.
-  - A discarded `-S(16)` statement matches the pin only by this accident:
-    once the operand dies at the dunder's return, the statement's result
-    must be bound in place (`produced_in_place`) to keep dying first.
-  - Found while landing R714 (2026-10-13).
-  - Depends on R719.
-  - Model: Opus, Not Planned.
 
 - [ ] **R680 A mutable reference result through a function value is not
   an assignment target**
@@ -13302,28 +13252,6 @@ deliberately not on this list; they are in [`docs/non-goals.md`](non-goals.md).
   - Depends on nothing.
   - Model: Opus, Not Planned.
 
-- [ ] **R2334 A chain's first middle that a link's `var` parameter takes
-  fails verification**
-
-  Upstream copies the middle into the first link's `var` parameter, since
-  the second link reads it again, and moves it into the second link's
-  temporary. `chain_middle` (`mojito-emit/src/operators.rs`) binds the
-  middle `Owned` for both links, and the copy it lowers to reaches
-  `canonicalize` as a `__copyinit__` call passing a value where `copy:
-  Self` is taken by address.
-  - Probe: `a < b <= c` over `__lt__(self, var o: Self)` and a read
-    `__le__`, with a printing copy initializer: Mojito fails verification
-    ("keyword argument 'copy' of 'S.__copyinit__' is received by address
-    but passes a S value"); the pin prints `copy 2 / lt 1 2 / le 2 3 /
-    True`.
-  - The lone `a < b` over the same `var o` runs as at the pin.
-  - Probe: `a < b^ < c` over a type that is not `Deinitable` names
-    `'(expression temporary)'` abandoned, since `chain_middle` moves `b` into a
-    slot of its own. The pin reads `b` where it lies and names `'b'`.
-  - Found while landing R2322 (2026-11-18).
-  - Depends on nothing.
-  - Model: Opus, Not Planned.
-
 - [ ] **R3127 The verifier holds a method's `kgen.call` to neither its
   receiver's type nor its reference result's mutability**
 
@@ -15964,8 +15892,8 @@ follow-ups the landed producer stages filed come last.
     `s += h(x)` twice: the pin inlines up to m = 13, Mojito up to 11.
     A reassignment `x = s` between costs one more at both, as the pin
     gives a parameter's storage no lifetime pair of its own.
-  - Lever: the by-address operand lowering in `mojito-emit/src/calls.rs`
-    (`temporary_operand`, `call_operand`), which should bind a
+  - Lever: the by-address operand lowering in `mojito-emit/src/arguments.rs`
+    (`write_temporary`, `load_temporary`), which should bind a
     temporary for a register-passable `read` parameter the way the
     collector path does.
   - Found while landing R2994 (2026-12-09).
@@ -16626,7 +16554,7 @@ follow-ups the landed producer stages filed come last.
       `copy_destroys.rs`, `constructor_calls.rs`, `destructor_calls.rs`,
       `destructors/splice.rs`, and `facts.rs`.
     - `place_slots` (`lower_lit_types.rs`), and the emitter's `new_slot`
-      (`emitter.rs`) and `defer_after` (`calls.rs`).
+      (`emitter.rs`).
   - Probe: `tests/dialect_passes/verify-parameters/loop_binder_in_loop.mojo`
     declares `var b = Box[i]()` in such a loop.
   - Found while landing R3524 (2026-12-24).

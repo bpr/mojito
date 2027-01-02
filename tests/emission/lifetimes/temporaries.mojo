@@ -93,13 +93,14 @@ def strs() -> List[String]:
 
 
 # In `"b" in strs()` the `__contains__` receiver is a temporary: the call
-# reads its slot, which dies after it.
+# reads its slot beside its argument's, and it dies after the call.
 # CHECK-LABEL: kgen.generator {{.*}}mojito_symbol: builtin.string "temporary_container"
 # CHECK: [[TMP:[a-z0-9_]+]] = lit.var_decl () [] [mojito_var: mojito.var <"$call_result_tmp_{{.*}}lit.struct <"List"
 # CHECK: [[LIST:[a-z0-9_]+]] = kgen.call () [] [callee: kgen.func_symbol <"strs"
 # CHECK-NEXT: lit.ref_store ([[LIST]], [[TMP]])
-# CHECK-NEXT: [[RECEIVER:[a-z0-9_]+]] = mojito.ref_make ([[TMP]])
-# CHECK: kgen.call ([[RECEIVER]], {{.*}}) [] [callee: kgen.func_symbol <"List.__contains__"
+# CHECK: [[RECEIVER:[a-z0-9_]+]] = mojito.ref_make ([[TMP]])
+# CHECK-NEXT: [[ARGUMENT:[a-z0-9_]+]] = mojito.ref_make (
+# CHECK-NEXT: kgen.call ([[RECEIVER]], [[ARGUMENT]]) [] [callee: kgen.func_symbol <"List.__contains__"
 # CHECK: [[DYING:[a-z0-9_]+]] = mojito.ref_make ([[TMP]])
 # CHECK-NEXT: kgen.call ([[DYING]]) [] [callee: kgen.func_symbol <"List.__deinit__"
 def temporary_container():

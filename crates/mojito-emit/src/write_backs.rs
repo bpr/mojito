@@ -45,7 +45,7 @@ impl Emitter<'_> {
     ) -> Result<Place, EmitError> {
         let lvalue = self.open_write_back(ctx, target)?;
         if let Some(node) = self.tables.expression(target.node) {
-            self.begin_awaited_setup_read(ctx, node.id);
+            self.begin_awaited_setup_read(node.id);
         }
         self.load_write_back(ctx, target, lvalue)
     }

@@ -734,9 +734,9 @@ impl Checker<'_> {
 }
 
 /// The adaptations a call makes of one source operand (`made`), as the call's
-/// boundary freezes them for that call alone. A conversion reads its
-/// source by address when its constructor's declared parameter does, the
-/// node's own [`mojito_checked::checked::ConversionSource::Read`].
+/// boundary freezes them for that call alone. A conversion takes its source
+/// by address when its constructor's declared parameter does, which the
+/// node's own [`mojito_checked::checked::ConversionSource`] says.
 pub(in crate::checker) fn call_value_adjustments(
     made: &ValueUse,
 ) -> Vec<mojito_checked::checked::CheckedCallValueAdjustment> {
@@ -757,7 +757,7 @@ pub(in crate::checker) fn call_value_adjustments(
                 target: conversion.constructor.as_str().to_string(),
                 instantiated_args: conversion.instantiated_args.clone(),
                 source_by_address: conversion.source
-                    == mojito_checked::checked::ConversionSource::Read,
+                    != mojito_checked::checked::ConversionSource::Owned,
             }])
             .collect()
     } else {

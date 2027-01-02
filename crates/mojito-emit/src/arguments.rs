@@ -36,9 +36,7 @@
 //! kept alive until the construct consuming it ends, as upstream keeps a
 //! temporary argument live until its call returns.
 
-use pliron::context::{Context, Ptr};
-use pliron::linked_list::ContainsLinkedList;
-use pliron::operation::Operation;
+use pliron::context::Context;
 use pliron::r#type::TypeHandle;
 use pliron::value::Value;
 
@@ -55,9 +53,7 @@ use mojito_dialect::place::{Place, StoredHandle, stored_handle};
 use mojito_dialect::slots::ARG_LOAN_SLOT;
 
 use crate::call_defaults::DefaultBindings;
-use crate::calls::{
-    CallSetup, CollectorOperand, WrittenCall, binding, child, defined_by, reads_by_value,
-};
+use crate::calls::{CollectorOperand, WrittenCall, binding, child, defined_by, reads_by_value};
 use crate::collectors::Gathered;
 use crate::conversions::{Source, owned_temporary};
 use crate::defaults::FilledCall;
@@ -65,6 +61,7 @@ use crate::emitter::{EmitError, Emitter};
 use crate::expr_tree::ExprTree;
 use crate::operand_bindings::OperandBinding;
 use crate::places::read_origin;
+use crate::receivers::Receiver;
 use crate::stores::SubscriptDLValue;
 use crate::values::{AnyValue, Load, MLValue, Operand, SRValue, Uses};
 
@@ -82,10 +79,33 @@ pub struct Argument<'e> {
     state: State<'e>,
 }
 
-impl Argument<'_> {
+impl<'e> Argument<'e> {
+    /// The call's operand 0, the receiver `receiver` emitted as `written`.
+    pub const fn received(receiver: &'e ExprTree, written: Receiver<'e>) -> Self {
+        Self {
+            node: receiver.node,
+            operand: receiver,
+            binding: None,
+            anchors: false,
+            state: State::Received(written),
+        }
+    }
+
+    /// The operand `operand`, already built as its call takes it, `value`.
+    pub const fn built(operand: &'e ExprTree, value: Value) -> Self {
+        Self {
+            node: operand.node,
+            operand,
+            binding: None,
+            anchors: false,
+            state: State::Passed(value),
+        }
+    }
+
     /// Whether its load moves it out of a place a name reaches.
     const fn moves(&self) -> bool {
         match &self.state {
+            State::Received(receiver) => receiver.moves(),
             State::Read(_, operand)
             | State::Temporary(Temporary {
                 built: Built::Value(operand),
@@ -193,10 +213,7 @@ impl<'a> Emitter<'a> {
         let node = operand.node;
         let operand = self.untransferred(operand);
         let state = match self.setup_reference(ctx, operand) {
-            Some(call) => {
-                self.awaiting_setup(call, |this| this.written(ctx, operand, binding))?
-                    .0
-            }
+            Some(call) => self.awaiting_setup(call, |this| this.written(ctx, operand, binding))?,
             None => self.written(ctx, operand, binding)?,
         };
         Ok(Argument {
@@ -208,17 +225,18 @@ impl<'a> Emitter<'a> {
         })
     }
 
-    /// The written `arguments`, the last of them the call's `keywords`', each
+    /// The `receiver` of a call that takes one, then its written `arguments`,
+    /// the last of them the call's `keywords`', each
     /// converted in the order `filled` passes them to a callee of the shape and
     /// bindings `collects`, when it collects any, each default and the
     /// collector of its `**kwargs` built at its own parameter, at `location`:
     /// the elements of the callee's `*args` first of all, their collector left
     /// to the loads. It is passed at its position past the `leading` operands
-    /// the call passes first.
+    /// the call passes first, the receiver among them.
     pub fn convert_arguments<'e>(
         &mut self,
         ctx: &mut Context,
-        arguments: Vec<Argument<'e>>,
+        (receiver, arguments): (Option<Argument<'e>>, Vec<Argument<'e>>),
         keywords: &[CheckedKwArg],
         (filled, collects): (&FilledCall, Option<(&'e CallShape, &'e DefaultBindings)>),
         (location, leading): (&SourceSpan, usize),
@@ -232,7 +250,10 @@ impl<'a> Emitter<'a> {
                 }
             }
         }
-        let mut passed = Vec::with_capacity(filled.placed.len());
+        let mut passed = Vec::with_capacity(filled.placed.len() + 1);
+        if let Some(receiver) = receiver {
+            passed.push(Passed::Argument(self.convert_argument(ctx, receiver)?));
+        }
         for (position, &index) in filled.placed.iter().enumerate() {
             if index < written {
                 let Some(argument) = arguments[index].take() else {
@@ -284,35 +305,28 @@ impl<'a> Emitter<'a> {
 
     /// The operands `passed`, each loaded as its callee takes it, in its
     /// callee's order, and the collector among them. What a `^` gives the
-    /// call is moved after every other load, and after what the receiver's
-    /// `setup` holds: it ends at the call, so the others may read it.
+    /// call is moved after every other load: it ends at the call, so the
+    /// others may read it.
     pub fn load_arguments(
         &mut self,
         ctx: &mut Context,
         passed: Vec<Passed<'_>>,
-        setup: CallSetup,
     ) -> Result<(Vec<Value>, Option<CollectorOperand>), EmitError> {
         let (moved, read): (Vec<_>, Vec<_>) =
             (passed.into_iter().enumerate()).partition(|(_, passed)| passed.moves());
         let mut operands = Vec::with_capacity(moved.len() + read.len());
         let mut collector = None;
-        let mut setup = Some(setup);
-        for (loads, moves) in [(read, false), (moved, true)] {
-            if let Some(setup) = setup.take_if(|_| moves) {
-                setup.close(self, ctx);
-            }
-            for (position, passed) in loads {
-                let operand = match passed {
-                    Passed::Argument(argument) => self.load_argument(ctx, argument)?,
-                    Passed::Built(value) => value,
-                    Passed::Collected(collected) => {
-                        let (built, operand) = self.collected(ctx, collected)?;
-                        collector = Some(operand);
-                        built
-                    }
-                };
-                operands.push((position, operand));
-            }
+        for (position, passed) in read.into_iter().chain(moved) {
+            let operand = match passed {
+                Passed::Argument(argument) => self.load_argument(ctx, argument)?,
+                Passed::Built(value) => value,
+                Passed::Collected(collected) => {
+                    let (built, operand) = self.collected(ctx, collected)?;
+                    collector = Some(operand);
+                    built
+                }
+            };
+            operands.push((position, operand));
         }
         operands.sort_by_key(|(position, _)| *position);
         let operands = operands.into_iter().map(|(_, operand)| operand).collect();
@@ -320,19 +334,16 @@ impl<'a> Emitter<'a> {
     }
 
     /// The operands `arguments` pass, converted, then loaded, both in source
-    /// order, after what a receiver's `setup` reads and around what it
-    /// forwards ([`Self::load_arguments`]).
+    /// order ([`Self::load_arguments`]).
     pub fn arguments_as_written(
         &mut self,
         ctx: &mut Context,
         arguments: Vec<Argument<'_>>,
-        mut setup: CallSetup,
     ) -> Result<Vec<Value>, EmitError> {
-        setup.close_reads(self, ctx);
         let converted = (arguments.into_iter())
             .map(|argument| (self.convert_argument(ctx, argument)).map(Passed::Argument))
             .collect::<Result<_, _>>()?;
-        (self.load_arguments(ctx, converted, setup)).map(|(operands, _)| operands)
+        (self.load_arguments(ctx, converted)).map(|(operands, _)| operands)
     }
 
     /// The operand `operand` binding `binding`, whose consumer takes it where
@@ -360,38 +371,11 @@ impl<'a> Emitter<'a> {
         self.taken(ctx, argument)
     }
 
-    /// The `read` of the place `read` designates, operand `operand` read in
-    /// place ([`Self::write_place_read`]), whose consumer takes it where it is
-    /// written, by address or not.
-    pub fn place_read(
-        &mut self,
-        ctx: &mut Context,
-        (operand, read): (&ExprTree, &ExprTree),
-        by_address: bool,
-    ) -> Result<Value, EmitError> {
-        let bound = (by_address, Some(by_address));
-        let state = self.write_place_read(ctx, (operand, read), bound)?;
-        let argument = self.argument(operand, None, state);
-        self.taken(ctx, argument)
-    }
-
-    /// The operand `operand` binding `binding`, emitted where it is written,
-    /// its conversion and its load built into `setup`.
-    pub fn call_operand(
-        &mut self,
-        ctx: &mut Context,
-        setup: &mut CallSetup,
-        operand: &ExprTree,
-        binding: Option<OperandBinding>,
-    ) -> Result<Value, EmitError> {
-        let argument = self.write_argument(ctx, operand, binding)?;
-        let tail = self.block().deref(ctx).get_tail();
+    /// `argument` converted, then loaded, whose consumer takes it where it is
+    /// written.
+    pub fn taken(&mut self, ctx: &mut Context, argument: Argument<'_>) -> Result<Value, EmitError> {
         let argument = self.convert_argument(ctx, argument)?;
-        setup.defer_after(self, ctx, tail);
-        let tail: Option<Ptr<Operation>> = self.block().deref(ctx).get_tail();
-        let value = self.load_argument(ctx, argument)?;
-        setup.defer_load(self, ctx, tail);
-        Ok(value)
+        self.load_argument(ctx, argument)
     }
 
     /// The expression `operand` passes: what a `^` is over when that is a
@@ -407,12 +391,6 @@ impl<'a> Emitter<'a> {
             .first()
             .filter(|inner| transfers && self.temporary_root(inner))
             .unwrap_or(operand)
-    }
-
-    /// `argument` converted, then loaded.
-    fn taken(&mut self, ctx: &mut Context, argument: Argument<'_>) -> Result<Value, EmitError> {
-        let argument = self.convert_argument(ctx, argument)?;
-        self.load_argument(ctx, argument)
     }
 
     /// The argument `operand`, bound by `binding`, in state `state`.
@@ -471,6 +449,7 @@ impl<'a> Emitter<'a> {
             State::Read(read, operand) if operand.converts() => self
                 .load_written(ctx, read, operand, Uses::default())
                 .map(State::Passed),
+            State::Received(receiver) => self.convert_receiver(ctx, receiver).map(State::Received),
             State::Temporary(temporary) => self
                 .convert_temporary(ctx, temporary, argument.binding)
                 .map(State::Temporary),
@@ -505,6 +484,7 @@ impl<'a> Emitter<'a> {
             return self.refuse("expr.unchecked");
         };
         match state {
+            State::Received(receiver) => self.load_receiver(ctx, receiver),
             State::Retained { place, reached } => {
                 self.retained_reference(ctx, (&place, reached), &location)
             }
@@ -1163,6 +1143,8 @@ impl<'a> Emitter<'a> {
 
 /// What a written argument is until its callee takes it.
 enum State<'e> {
+    /// The receiver of a method's call.
+    Received(Receiver<'e>),
     /// The place a `mut` or `ref` parameter takes, and whether ops of its own
     /// reached it.
     Retained {

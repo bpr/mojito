@@ -297,7 +297,7 @@ impl<'a> Emitter<'a> {
             self.aggregate_loans.insert(slot, loans);
         }
         if awaited {
-            self.begin_awaited_setup_read(ctx, node.id);
+            self.begin_awaited_setup_read(node.id);
         }
         let mut place = Place::root(slot, Some(storage_ty));
         place.ty = referent(ctx, storage_ty);

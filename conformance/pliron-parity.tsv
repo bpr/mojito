@@ -186,7 +186,10 @@ assets/ok/carrier_calls_keep_interiors.mojo	main	exe-differential	sanitized
 assets/ok/chained_comparison.mojo	main	exe-differential	sanitized
 assets/ok/chained_comparison_converted_middle.mojo	main	exe-differential	sanitized
 assets/ok/chained_comparison_link_drop_order.mojo	main	exe-differential	sanitized
+assets/ok/chained_comparison_middle_storage.mojo	main	exe-differential	sanitized
+assets/ok/chained_comparison_mut_and_converted_operands.mojo	main	exe-differential	sanitized
 assets/ok/chained_comparison_mut_operand.mojo	main	exe-differential	sanitized
+assets/ok/chained_comparison_operand_conventions.mojo	main	exe-differential	sanitized
 assets/ok/chained_comparison_operand_copy.mojo	main	exe-differential	sanitized
 assets/ok/closure_bodies_nested_deep.mojo	main	exe-differential	sanitized
 assets/ok/closure_captures_named_origin.mojo	main	exe-differential	sanitized
@@ -393,8 +396,10 @@ assets/ok/condition_truthiness_reads_in_place.mojo	main	exe-differential	sanitiz
 assets/ok/conditional_expression_contextual_arms.mojo	main	exe-differential	sanitized
 assets/ok/conditional_expression_parameter_condition.mojo	main	exe-differential	sanitized
 assets/ok/conditional_expression_transfer.mojo	main	exe-differential	sanitized
+assets/ok/conditional_field_keeps_its_owner.mojo	main	exe-differential	sanitized
 assets/ok/conditional_member_availability.mojo	main	exe-differential	sanitized
 assets/ok/conditional_member_trivial_value_clauses.mojo	main	exe-differential	sanitized
+assets/ok/conditional_over_places_is_a_reference.mojo	main	exe-differential	sanitized
 assets/ok/conditional_parameter_type_call.mojo	main	exe-differential	sanitized
 assets/ok/conditional_parameter_type_conformance.mojo	main	exe-differential	sanitized
 assets/ok/conditional_parameter_type_methods.mojo	main	exe-differential	sanitized
@@ -424,6 +429,7 @@ assets/ok/constructor_overload_shortest_signature.mojo	main	exe-differential	san
 assets/ok/constructor_own_origin_binder_interior.mojo	main	exe-differential	sanitized
 assets/ok/constructor_read_temporary_drop_order.mojo	main	exe-differential	sanitized
 assets/ok/constructor_reads_no_struct_parameter.mojo	main	exe-differential	sanitized
+assets/ok/consumed_receiver_storage.mojo	main	exe-differential	sanitized
 assets/ok/consuming_receiver_view_temporary.mojo	main	exe-differential	sanitized
 assets/ok/container_hashable.mojo	main	exe-differential	sanitized
 assets/ok/contextual_member_static.mojo	main	exe-differential	sanitized
@@ -1065,6 +1071,7 @@ assets/ok/numeric_operation_traits.mojo	main	exe-differential	sanitized
 assets/ok/numeric_truthiness_condition.mojo	main	exe-differential	sanitized
 assets/ok/one_field_register_struct_value.mojo	main	exe-differential	sanitized
 assets/ok/operator_operand_borrow.mojo	main	exe-differential	sanitized
+assets/ok/operator_operand_read_with_the_others.mojo	main	exe-differential	sanitized
 assets/ok/operator_result_borrows_operand.mojo	main	exe-differential	sanitized
 assets/ok/optional_dict_keys.mojo	main	exe-differential	sanitized
 assets/ok/optional_is_none.mojo	main	exe-differential	sanitized
@@ -1432,6 +1439,7 @@ assets/ok/print_argument_drop_order.mojo	main	exe-differential	sanitized
 assets/ok/print_argument_read_in_place.mojo	main	exe-differential	sanitized
 assets/ok/print_keywords_file.mojo	main	exe-differential	sanitized
 assets/ok/print_library_keywords.mojo	main	exe-differential	sanitized
+assets/ok/projected_receiver_read_with_its_arguments.mojo	main	exe-differential	sanitized
 assets/ok/raise_borrowed_string_parameter.mojo	main	exe-differential	sanitized
 assets/ok/raise_copies_place.mojo	main	exe-differential	sanitized
 assets/ok/raise_edge_tuple_temporary.mojo	main	exe-differential	sanitized
@@ -1458,6 +1466,7 @@ assets/ok/rebind_unread_instance_mismatch.mojo	main	exe-differential	sanitized
 assets/ok/rebind_var_forget_deinit.mojo	main	exe-differential	sanitized
 assets/ok/receiver_dies_before_untracked_read.mojo	main	exe-differential	sanitized
 assets/ok/receiver_origin_iterator_argument.mojo	main	exe-differential	sanitized
+assets/ok/receiver_read_with_its_arguments.mojo	main	exe-differential	sanitized
 assets/ok/receiver_unread_struct_parameter_instances.mojo	main	exe-differential	sanitized
 assets/ok/recursive_argument_instances.mojo	main	exe-differential	sanitized
 assets/ok/ref_address_space_clause.mojo	main	exe-differential	sanitized
@@ -1574,6 +1583,7 @@ assets/ok/set_variadic_constructor.mojo	main	exe-differential	sanitized
 assets/ok/shadowed_local_callable_call.mojo	main	exe-differential	sanitized
 assets/ok/shadowing_constants.mojo	main	exe-differential	sanitized
 assets/ok/shell_default_alias_construction.mojo	main	exe-differential	sanitized
+assets/ok/short_circuit_operand_written_once.mojo	main	exe-differential	sanitized
 assets/ok/signature_application_same_module_struct_default.mojo	main	exe-differential	sanitized
 assets/ok/signature_builtin_select_application.mojo	main	exe-differential	sanitized
 assets/ok/signature_generic_application.mojo	main	exe-differential	sanitized

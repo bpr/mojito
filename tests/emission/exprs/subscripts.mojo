@@ -121,29 +121,29 @@ struct Cursor:
 
 # The dynamic index of a projected pointer subscript is evaluated once, and
 # the argument is the reference `Pointer`'s accessor returned over the `data`
-# field, read through the `Dict` accessor's reference.
+# field, read through the `Dict` accessor's reference once the index is built.
 # CHECK-LABEL: kgen.generator {{.*}}mojito_symbol: builtin.string "element_pointer"
 # CHECK: [[RAISED:[a-z0-9_]+]], [[ELEMENT:[a-z0-9_]+]] = kgen.call ({{.*}}) [] [callee: kgen.func_symbol <"Dict.__getitem__"
 # CHECK: lit.ref_store ([[ELEMENT]], [[HANDLE:[a-z0-9_]+]])
-# CHECK: [[PLACE:[a-z0-9_]+]] = lit.ref_struct_ger ([[HANDLE]]) [] [field: builtin.string "data"]
-# CHECK-NEXT: [[DATA:[a-z0-9_]+]] = lit.ref_load ([[PLACE]])
 # CHECK: [[INDEX:[a-z0-9_]+]] = kgen.call ({{.*}}) [] [callee: kgen.func_symbol <"Cursor.next"
 # CHECK-NEXT: mojito.interiors_invalidate (
 # CHECK-NEXT: lit.ref_store ([[INDEX]], [[INDEX_SLOT:[a-z0-9_]+]])
 # CHECK-NEXT: [[INDEX:[a-z0-9_]+]] = mojito.ref_make ([[INDEX_SLOT]])
-# CHECK: [[REFERENCE:[a-z0-9_]+]] = kgen.call ([[DATA]], [[INDEX]]) [] [callee: kgen.func_symbol <"Pointer.__getitem__
+# CHECK-NEXT: [[PLACE:[a-z0-9_]+]] = lit.ref_struct_ger ([[HANDLE]]) [] [field: builtin.string "data"]
+# CHECK-NEXT: [[DATA:[a-z0-9_]+]] = lit.ref_load ([[PLACE]])
+# CHECK-NEXT: [[REFERENCE:[a-z0-9_]+]] = kgen.call ([[DATA]], [[INDEX]]) [] [callee: kgen.func_symbol <"Pointer.__getitem__
 # CHECK-NEXT: lit.ref_store ([[REFERENCE]], [[HANDLE:[a-z0-9_]+]])
 # CHECK: [[ARGUMENT:[a-z0-9_]+]] = mojito.ref_make ([[HANDLE]])
 # CHECK: kgen.call ([[ARGUMENT]]) [] [callee: kgen.func_symbol <"bump"
 # CHECK: [[RAISED:[a-z0-9_]+]], [[ELEMENT:[a-z0-9_]+]] = kgen.call ({{.*}}) [] [callee: kgen.func_symbol <"Dict.__getitem__"
 # CHECK: lit.ref_store ([[ELEMENT]], [[HANDLE:[a-z0-9_]+]])
-# CHECK: [[PLACE:[a-z0-9_]+]] = lit.ref_struct_ger ([[HANDLE]]) [] [field: builtin.string "data"]
-# CHECK-NEXT: [[DATA:[a-z0-9_]+]] = lit.ref_load ([[PLACE]])
 # CHECK: [[INDEX:[a-z0-9_]+]] = kgen.call ({{.*}}) [] [callee: kgen.func_symbol <"Cursor.next"
 # CHECK-NEXT: mojito.interiors_invalidate (
 # CHECK-NEXT: lit.ref_store ([[INDEX]], [[INDEX_SLOT:[a-z0-9_]+]])
 # CHECK-NEXT: [[INDEX:[a-z0-9_]+]] = mojito.ref_make ([[INDEX_SLOT]])
-# CHECK: [[REFERENCE:[a-z0-9_]+]] = kgen.call ([[DATA]], [[INDEX]]) [] [callee: kgen.func_symbol <"Pointer.__getitem__
+# CHECK-NEXT: [[PLACE:[a-z0-9_]+]] = lit.ref_struct_ger ([[HANDLE]]) [] [field: builtin.string "data"]
+# CHECK-NEXT: [[DATA:[a-z0-9_]+]] = lit.ref_load ([[PLACE]])
+# CHECK-NEXT: [[REFERENCE:[a-z0-9_]+]] = kgen.call ([[DATA]], [[INDEX]]) [] [callee: kgen.func_symbol <"Pointer.__getitem__
 # CHECK-NEXT: lit.ref_store ([[REFERENCE]], [[HANDLE:[a-z0-9_]+]])
 # CHECK: [[ARGUMENT:[a-z0-9_]+]] = mojito.ref_make ([[HANDLE]])
 # CHECK: kgen.call ([[ARGUMENT]]) [] [callee: kgen.func_symbol <"observe"
@@ -389,15 +389,16 @@ def first_index() -> Int:
 
 
 # An assignment evaluates its target's receiver, then its index, then the
-# value, and the setter runs last.
+# value, and the setter, which reads the receiver beside them, runs last.
 # CHECK-LABEL: kgen.generator {{.*}}mojito_symbol: builtin.string "assignment_order"
 # CHECK: [[OUTER:[a-z0-9_]+]] = kgen.call () [] [callee: kgen.func_symbol <"first_index"
-# CHECK-NEXT: [[ELEMENT:[a-z0-9_]+]] = kgen.call ({{[^,]*}}, [[OUTER]]) [] [callee: kgen.func_symbol <"Shelf.__getitem__"
+# CHECK-NEXT: [[SHELF:[a-z0-9_]+]] = mojito.ref_make (
+# CHECK-NEXT: [[ELEMENT:[a-z0-9_]+]] = kgen.call ([[SHELF]], [[OUTER]]) [] [callee: kgen.func_symbol <"Shelf.__getitem__"
 # CHECK-NEXT: lit.ref_store ([[ELEMENT]], [[HANDLE_SLOT:[a-z0-9_]+]])
-# CHECK: [[RECEIVER:[a-z0-9_]+]] = mojito.ref_make ([[HANDLE_SLOT]])
-# CHECK-NEXT: [[INDEX:[a-z0-9_]+]] = kgen.call () [] [callee: kgen.func_symbol <"next_index"
+# CHECK: [[INDEX:[a-z0-9_]+]] = kgen.call () [] [callee: kgen.func_symbol <"next_index"
 # CHECK-NEXT: [[VALUE:[a-z0-9_]+]] = kgen.call () [] [callee: kgen.func_symbol <"rhs"
-# CHECK: kgen.call ([[RECEIVER]], [[INDEX]], [[VALUE]]) [] [callee: kgen.func_symbol <"Tally.__setitem__"
+# CHECK-NEXT: [[RECEIVER:[a-z0-9_]+]] = mojito.ref_make ([[HANDLE_SLOT]])
+# CHECK-NEXT: kgen.call ([[RECEIVER]], [[INDEX]], [[VALUE]]) [] [callee: kgen.func_symbol <"Tally.__setitem__"
 def assignment_order():
     var shelf = Shelf(Tally(0))
     shelf[first_index()][next_index()] = rhs()
@@ -437,8 +438,8 @@ struct Table(Movable):
 # CHECK-NEXT: [[KEY:[a-z0-9_]+]] = mojito.ref_make ([[A]])
 # CHECK-NEXT: [[INDEX:[a-z0-9_]+]] = lit.ref_load ([[I]])
 # CHECK-NEXT: {{.*}} = kgen.call ([[BASE]], [[KEY]], [[INDEX]]) [] [callee: kgen.func_symbol <"Table.__getitem__$ov$Key$Int"
-# CHECK: [[BASE:[a-z0-9_]+]] = mojito.ref_make ([[T]])
-# CHECK-NEXT: [[VALUE:[a-z0-9_]+]] = mojito.ref_make ([[B]])
+# CHECK: [[VALUE:[a-z0-9_]+]] = mojito.ref_make ([[B]])
+# CHECK-NEXT: [[BASE:[a-z0-9_]+]] = mojito.ref_make ([[T]])
 # CHECK-NEXT: [[KEY:[a-z0-9_]+]] = mojito.ref_make ([[A]])
 # CHECK-NEXT: [[INDEX:[a-z0-9_]+]] = lit.ref_load ([[I]])
 # CHECK: kgen.call ([[BASE]], [[KEY]], [[INDEX]], [[VALUE]]) [] [callee: kgen.func_symbol <"Table.__setitem__"
@@ -472,8 +473,8 @@ struct Offsets:
 # passes the index, the value, and then `off`.
 # CHECK-LABEL: kgen.generator {{.*}}mojito_symbol: builtin.string "keyword_only_index"
 # CHECK: ^{{.*}}([[O:[a-z0-9_]+]]: lit.ref <{{.*}}, [[KEY:[a-z0-9_]+]]: lit.ref <lit.struct <"Key"{{.*}}, [[I:[a-z0-9_]+]]: lit.ref <{{.*}}, [[V:[a-z0-9_]+]]: lit.ref <
-# CHECK: [[RECEIVER:[a-z0-9_]+]] = mojito.ref_make ([[O]])
 # CHECK: [[VALUE:[a-z0-9_]+]] = lit.ref_load ([[V]])
+# CHECK: [[RECEIVER:[a-z0-9_]+]] = mojito.ref_make ([[O]])
 # CHECK: [[INDEX:[a-z0-9_]+]] = lit.ref_load ([[I]])
 # CHECK: [[OFF:[a-z0-9_]+]] = mojito.ref_make ([[KEY]])
 # CHECK: kgen.call ([[RECEIVER]], [[INDEX]], [[VALUE]], [[OFF]]) [] [callee: kgen.func_symbol <"Offsets.__setitem__$ov$Int$Int$Key$kw$off"

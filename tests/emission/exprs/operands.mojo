@@ -208,9 +208,10 @@ def function_values():
 # CHECK-LABEL: kgen.generator {{.*}}mojito_symbol: builtin.string "parameter_value"
 # CHECK: [[DTYPE:[a-z0-9_]+]] = kgen.param_constant {{.*}}kgen.param_decl_ref <"parameter_value", 0, "dtype">
 # CHECK-NEXT: lit.ref_store ([[DTYPE]], [[TMP:[a-z0-9_]+]])
+# CHECK-NEXT: [[CONTAINER:[a-z0-9_]+]] = lit.ref_load (
 # CHECK-NEXT: [[ADDRESS:[a-z0-9_]+]] = mojito.ref_make ([[TMP]])
 # CHECK-NOT: lit.load_consume ([[TMP]])
-# CHECK: kgen.call ({{.*}}, [[ADDRESS]]) [] [callee: kgen.func_symbol <"Tuple.__contains__"
+# CHECK: kgen.call ([[CONTAINER]], [[ADDRESS]]) [] [callee: kgen.func_symbol <"Tuple.__contains__"
 # CHECK-NOT: lit.load_consume ([[TMP]])
 def parameter_value[dtype: DType]() -> Bool:
     return dtype in (DType.float32, DType.float64)

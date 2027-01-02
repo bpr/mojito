@@ -167,9 +167,10 @@ impl Checker<'_> {
     fn returned_reference(&self, expr: &Expr) -> Option<RefType> {
         match &expr.kind {
             ExprKind::Index { .. } | ExprKind::MultiIndex { .. } => self.subscript_reference(expr),
-            ExprKind::Call { .. } | ExprKind::MethodCall { .. } | ExprKind::Invoke { .. } => {
-                self.recorded_reference(expr)
-            }
+            ExprKind::Call { .. }
+            | ExprKind::MethodCall { .. }
+            | ExprKind::Invoke { .. }
+            | ExprKind::IfExpr { .. } => self.recorded_reference(expr),
             _ => None,
         }
     }
@@ -1388,6 +1389,7 @@ const fn is_fresh_temporary(expression: &Expr) -> bool {
             | ExprKind::Invoke { .. }
             | ExprKind::Infix(..)
             | ExprKind::Prefix(..)
+            | ExprKind::IfExpr { .. }
     )
 }
 

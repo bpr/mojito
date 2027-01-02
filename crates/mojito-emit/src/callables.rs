@@ -48,15 +48,13 @@ use mojito_dialect::value::Const;
 
 use crate::call_defaults::{DefaultBindings, value_bindings};
 use crate::call_shape::ShapedCallee;
-use crate::calls::{
-    CallSetup, CallTail, CallTarget, child, raise_conversion, unnamed_param_args, written,
-};
+use crate::calls::{CallTail, CallTarget, child, raise_conversion, unnamed_param_args, written};
 use crate::defaults::FilledCall;
 use crate::emitter::{EmitError, Emitter};
 use crate::expr_tree::ExprTree;
 use crate::exprs::callable_value;
-use crate::methods::Address;
 use crate::origin_loans::anchors_call_arguments;
+use crate::receivers::Address;
 
 /// The value a call calls: a function value, or the reference to a
 /// `def(...)` bound's, and its type.
@@ -361,12 +359,12 @@ impl Emitter<'_> {
         let collects = shape.as_ref().map(|shape| (shape, &bindings));
         let converted = self.convert_arguments(
             ctx,
-            arguments,
+            (None, arguments),
             keywords,
             (&filled, collects),
             (&location, 0),
         )?;
-        let (operands, collector) = self.load_arguments(ctx, converted, CallSetup::default())?;
+        let (operands, collector) = self.load_arguments(ctx, converted)?;
         let dest = self.fresh(&location, None);
         let invalidations = self.call_invalidations(expression, node, &written);
         let edge = self.raise_edge(

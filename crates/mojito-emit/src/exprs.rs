@@ -72,7 +72,7 @@ use mojito_dialect::mojito::call::optional_name;
 use mojito_dialect::mojito::constant::LiteralMaterializeOp;
 use mojito_dialect::mojito::lifecycle::ValueCopyOp;
 use mojito_dialect::mojito::slot::{PayloadUseMode, RefMakeOp, VarUseAttr, referent};
-use mojito_dialect::place::{Place, UseMode, place_handle_ty};
+use mojito_dialect::place::{Place, Proj, UseMode, place_handle_ty};
 use mojito_dialect::type_facts::{literal_materializes_to, owns_droppable_storage, simd_storage};
 use mojito_dialect::types::isa;
 use mojito_dialect::value::Const;
@@ -83,7 +83,8 @@ use crate::emitter::{EmitError, Emitter};
 use crate::expr_tree::ExprTree;
 use crate::operators::contracted;
 use crate::values::{
-    AnyValue, Load, MBValue, MLValue, MRValue, Operand, PValue, SBValue, SRValue, Uses,
+    AnyValue, Load, MBPValue, MBValue, MLValue, MRValue, Operand, PValue, Referent, SBValue,
+    SRValue, Uses,
 };
 
 /// The label of an expression op the emitter refuses: its variant's name,
@@ -869,6 +870,10 @@ impl<'a> Emitter<'a> {
                         op:
                             ImplicitOp::Copy
                             | ImplicitOp::LoadNoCopy
+                            | ImplicitOp::Borrow { .. }
+                            | ImplicitOp::Retain
+                            | ImplicitOp::Read { .. }
+                            | ImplicitOp::Consume { .. }
                             | ImplicitOp::MaterializeTemporary(_)
                             | ImplicitOp::ParamAssert { .. },
                         ..
@@ -882,7 +887,8 @@ impl<'a> Emitter<'a> {
     }
 
     /// Implicit operation `op`, node `node`, which `expression` evaluates,
-    /// applied to `operand`: a copy, which an owned value takes as it is; a
+    /// applied to `operand`: how a call passes it, which its consumer reads off
+    /// the check; a copy, which an owned value takes as it is; a
     /// load with no copy, of a call's reference result alone; a temporary's
     /// materialization, its operand, the consumers that want its slot taking
     /// it through the table's `materialized_temporary`; a call's reference
@@ -899,15 +905,11 @@ impl<'a> Emitter<'a> {
         operand: &'e ExprTree,
     ) -> Result<Operand<'e>, EmitError> {
         let value = match op {
-            ImplicitOp::Copy => {
-                let operand = self.emit_expr(ctx, operand)?;
-                // What its arms yield, which may be borrowed.
-                let conditional = self.tables.expression(operand.expression.node);
-                if conditional.is_some_and(|node| matches!(node.op, CheckedOp::IfExpr { .. })) {
-                    return self.refuse("expr.implicit.Copy");
-                }
-                return Ok(operand.copied());
-            }
+            ImplicitOp::Borrow { .. }
+            | ImplicitOp::Retain
+            | ImplicitOp::Read { .. }
+            | ImplicitOp::Consume { .. } => return self.emit_expr(ctx, operand),
+            ImplicitOp::Copy => return self.emit_expr(ctx, operand).map(Operand::copied),
             ImplicitOp::MaterializeTemporary(_) => {
                 return self.emit_expr(ctx, operand).map(Operand::held);
             }
@@ -962,9 +964,10 @@ impl<'a> Emitter<'a> {
     }
 
     /// `operand` retyped from `source` to `dest` by rebind `node`, which
-    /// `expression` evaluates. A field's place is rebound to `dest` and read
-    /// there, copied when a copy sits over the rebind or under it; any other
-    /// operand is its value rebound, owned or borrowed as the operand is.
+    /// `expression` evaluates. A place, and what a reference a call returned
+    /// refers to, is rebound to `dest` and read there, copied when a copy sits
+    /// over the rebind or under it; any other operand is its value rebound,
+    /// owned or borrowed as the operand is.
     fn rebound_operand<'e>(
         &mut self,
         ctx: &mut Context,
@@ -973,14 +976,34 @@ impl<'a> Emitter<'a> {
         (source, dest): (TypeHandle, TypeHandle),
     ) -> Result<Operand<'e>, EmitError> {
         let read = self.within(ctx, operand, |this, ctx| {
-            let mut operand = this.emit_expr(ctx, operand)?;
-            if let AnyValue::Place(field) = &mut operand.value
-                && matches!(field.load, Load::Place)
-            {
-                field.place = field.place.clone().rebound(dest);
-                field.ty = dest;
-                field.value_ty = dest;
-                return Ok(operand);
+            let mut operand = if this.read_reference(operand).is_some() {
+                this.uncopied_reference(ctx, operand)?.copied()
+            } else {
+                this.emit_expr(ctx, operand)?
+            };
+            match &mut operand.value {
+                AnyValue::Place(named) if !matches!(named.load, Load::Payload | Load::Element) => {
+                    named.place = named.place.clone().rebound(dest);
+                    named.ty = dest;
+                    named.value_ty = dest;
+                    named.load = Load::Place;
+                    return Ok(operand);
+                }
+                AnyValue::BorrowedMemory(field) => {
+                    field.place = field.place.clone().rebound(dest);
+                    field.ty = dest;
+                    field.copy_ty = dest;
+                    return Ok(operand);
+                }
+                AnyValue::Reference(MBPValue {
+                    referent: Referent::Held(place),
+                    ty,
+                }) => {
+                    *place = place.clone().rebound(dest);
+                    *ty = dest;
+                    return Ok(operand);
+                }
+                _ => {}
             }
             let (expression, location) = (operand.expression, operand.location.clone());
             let owned = operand.loads_owned();
@@ -1248,22 +1271,33 @@ impl<'a> Emitter<'a> {
             self.define(ctx, op, &[result]);
             return Ok(op.deref(ctx).get_result(0).into());
         }
-        if self.rooted_at_value(expression)
-            && let Some(object) = expression.children.first()
-        {
-            let base = self.value(ctx, self.handled(object))?;
-            let Some(ty) = self.node_ty(node.id) else {
-                return self.refuse("expr.untyped");
-            };
-            let result = self.fresh(&location, None);
-            let op = FieldGetOp::new(ctx, base, field, ty).get_operation();
-            self.define(ctx, op, &[result]);
-            let value = op.deref(ctx).get_result(0);
-            return Ok(AnyValue::BorrowedRegister(SBValue { value, ty }));
-        }
         let unnamed =
             self.reaches_reference_result(expression) || self.rooted_at_temporary(expression);
-        let place = self.lvalue(ctx, expression)?;
+        let mut projected = None;
+        if let Some(object) = expression.children.first()
+            && !unnamed
+            && !self.lends_place(expression)
+            && self.tables.materialized_temporary(object.node).is_none()
+        {
+            let object = self.write_value(ctx, object)?;
+            match object.value {
+                AnyValue::Param(_) | AnyValue::Register(_) | AnyValue::BorrowedRegister(_) => {
+                    return self.value_field(ctx, object, (node, field));
+                }
+                AnyValue::Place(MLValue { mut place, .. }) => {
+                    let Some(ty) = node.place_ty.or(node.ty) else {
+                        return self.refuse("expr.untyped");
+                    };
+                    place.project(Proj::Field(field.to_string()), ty.0);
+                    projected = Some(place);
+                }
+                _ => {}
+            }
+        }
+        let place = match projected {
+            Some(place) => place,
+            None => self.lvalue(ctx, expression)?,
+        };
         let Some(ty) = place.ty.or_else(|| node.ty.map(TypeHandle::from)) else {
             return self.refuse("expr.untyped");
         };
@@ -1278,6 +1312,25 @@ impl<'a> Emitter<'a> {
             value_ty: ty,
             load: Load::Place,
         }))
+    }
+
+    /// Field `field` of `object`, a value no slot holds, which member `node`
+    /// reads: a borrowed value, taken out of the object's register.
+    fn value_field(
+        &mut self,
+        ctx: &mut Context,
+        object: Operand<'_>,
+        (node, field): (&CheckedExpr, &str),
+    ) -> Result<AnyValue, EmitError> {
+        let base = self.emit_load(ctx, object, Uses::default())?;
+        let Some(ty) = self.node_ty(node.id) else {
+            return self.refuse("expr.untyped");
+        };
+        let result = self.fresh(&node.location(), None);
+        let op = FieldGetOp::new(ctx, base, field, ty).get_operation();
+        self.define(ctx, op, &[result]);
+        let value = op.deref(ctx).get_result(0);
+        Ok(AnyValue::BorrowedRegister(SBValue { value, ty }))
     }
 
     /// The function `function` a member or a bracket, node `node`, reads as a

@@ -21,14 +21,13 @@
 //! parameter is typed by it, so it is built as the argument's conversion: its
 //! elements are written where the argument is ([`Emitter::write_display`]), and
 //! its construction is finished with the conversions
-//! ([`Emitter::finish_call`]); one a receiver or an operator takes is built
-//! where written. A receiver's and an operator's operands' loads are still
-//! built where they are written and moved to the call's setup ([`CallSetup`]).
+//! ([`Emitter::finish_call`]). A receiver is operand 0
+//! ([`crate::receivers`]), and an operator's two operands are a call's.
 //!
 //! A call whose reference result is read returns its `!lit.ref` handle
 //! ([`Emitter::call_returning`]), which [`crate::references`] holds; a
 //! reference result read as a value is read once its consumer's operands are
-//! written ([`AwaitedSetup`]), and a place below one is retained or passed by
+//! written ([`Emitter::awaiting_setup`]), and a place below one is retained or passed by
 //! address through its handle.
 //!
 //! A call outside every `try` whose error the check converts to its function's
@@ -48,7 +47,7 @@ use mojito_dialect::kgen::param::type_value::type_expr;
 use mojito_dialect::lit::origin::single_place;
 use mojito_dialect::mojito::{RuntimePackType, VariadicPackType};
 use pliron::context::{Context, Ptr};
-use pliron::linked_list::{ContainsLinkedList, LinkedList};
+use pliron::linked_list::ContainsLinkedList;
 use pliron::op::Op;
 use pliron::operation::Operation;
 use pliron::r#type::{TypeHandle, Typed};
@@ -77,7 +76,7 @@ use mojito_dialect::lifecycle_rules::initializer_arguments;
 use mojito_dialect::lit::ownership::MarkInitializedOp;
 use mojito_dialect::lit::type_decl_info::is_trivially_register_passable_leaf;
 use mojito_dialect::lit::types::{OriginMutSlot, RefType, StructType};
-use mojito_dialect::lit::var::{Access, LoadConsumeOp, RefLoadOp, RefStoreOp, VarDeclOp};
+use mojito_dialect::lit::var::{Access, LoadConsumeOp, RefLoadOp, RefStoreOp};
 use mojito_dialect::location::RegSpan;
 use mojito_dialect::mojito::call::{
     CallAttr, CallIndirectAttr, CallMethodOp, CallParamAttr, CapturesAttr, MethodCallAttr,
@@ -109,134 +108,6 @@ use crate::emitter::{EmitError, Emitter, yields_nothing};
 use crate::origin_loans::anchors_call_arguments;
 use crate::places::read_origin;
 use crate::thunks::crossing;
-
-/// The reads and forwards a setup holds until its construct's last operand
-/// is evaluated: a receiver's, an operator's operands', and a subscript's.
-/// Every read precedes the forwards.
-#[derive(Default)]
-pub struct CallSetup {
-    reads: Vec<Ptr<Operation>>,
-    forwards: Vec<Ptr<Operation>>,
-}
-
-impl CallSetup {
-    /// Move the ops `emitter` appended to its block after its first
-    /// `before` ops to the setup: every one of them when the operand is
-    /// read at the setup (`read`), else its last when it forwards a slot's
-    /// value out of it.
-    pub fn defer(&mut self, emitter: &Emitter<'_>, ctx: &Context, before: usize, read: bool) {
-        let ops: Vec<Ptr<Operation>> = emitter.block().deref(ctx).iter(ctx).skip(before).collect();
-        if read {
-            for op in &ops {
-                op.unlink(ctx);
-            }
-            self.reads.extend(ops);
-        } else if let Some(last) = ops.last().filter(|last| forwards_slot(ctx, **last)) {
-            last.unlink(ctx);
-            self.forwards.push(*last);
-        }
-    }
-
-    /// Move the ops `emitter` appended to its block after `after` (from the
-    /// block's head when `None`) to the setup: every one of them but a slot's
-    /// declaration when the receiver is read at the setup (`read`), else its
-    /// last when it forwards a slot's value out of it.
-    pub fn defer_receiver(
-        &mut self,
-        emitter: &Emitter<'_>,
-        ctx: &Context,
-        after: Option<Ptr<Operation>>,
-        read: bool,
-    ) {
-        if read {
-            self.defer_after(emitter, ctx, after);
-        } else {
-            self.defer_forward(emitter, ctx, after);
-        }
-    }
-
-    /// Move every op `emitter` appended to its block after `after` (from the
-    /// block's head when `None`) to the setup's reads; a slot's declaration
-    /// stays at the head.
-    pub fn defer_after(
-        &mut self,
-        emitter: &Emitter<'_>,
-        ctx: &Context,
-        after: Option<Ptr<Operation>>,
-    ) {
-        let ops: Vec<Ptr<Operation>> = emitter
-            .block()
-            .deref(ctx)
-            .iter(ctx)
-            .skip_while(|op| after.is_some_and(|after| *op != after))
-            .skip(usize::from(after.is_some()))
-            .filter(|op| !Operation::is_op::<VarDeclOp>(*op, ctx))
-            .collect();
-        for op in &ops {
-            op.unlink(ctx);
-        }
-        self.reads.extend(ops);
-    }
-
-    /// Move the load of an operand, every op `emitter` appended to its block
-    /// after `after`, to the setup: its last to the forwards when it forwards
-    /// a slot's value out of it, any other to the reads.
-    pub fn defer_load(
-        &mut self,
-        emitter: &Emitter<'_>,
-        ctx: &Context,
-        after: Option<Ptr<Operation>>,
-    ) {
-        self.defer_forward(emitter, ctx, after);
-        self.defer_after(emitter, ctx, after);
-    }
-
-    /// Append the setup's reads to `emitter`'s block.
-    pub fn close_reads(&mut self, emitter: &Emitter<'_>, ctx: &Context) {
-        for op in self.reads.drain(..) {
-            op.insert_at_back(emitter.block(), ctx);
-        }
-    }
-
-    /// Append the setup's reads, then its forwards, to `emitter`'s block.
-    pub fn close(mut self, emitter: &Emitter<'_>, ctx: &Context) {
-        self.close_reads(emitter, ctx);
-        for op in self.forwards {
-            op.insert_at_back(emitter.block(), ctx);
-        }
-    }
-
-    /// Move the last op `emitter` appended to its block after `after` to the
-    /// setup's forwards when it forwards a slot's value out of it.
-    fn defer_forward(
-        &mut self,
-        emitter: &Emitter<'_>,
-        ctx: &Context,
-        after: Option<Ptr<Operation>>,
-    ) {
-        let tail = emitter.block().deref(ctx).get_tail();
-        if let Some(last) = tail.filter(|last| Some(*last) != after && forwards_slot(ctx, *last)) {
-            last.unlink(ctx);
-            self.forwards.push(last);
-        }
-    }
-}
-
-/// A call's, an accessor's, or a method's reference result its
-/// consumer's setup reads: the call, and, once its read begins, where.
-pub struct AwaitedSetup {
-    call: CheckedNodeId,
-    start: AwaitedStart,
-}
-
-/// Where an awaited reference result's read begins in its block: not yet
-/// known, at the block's head, or after an op.
-#[derive(Clone, Copy)]
-pub enum AwaitedStart {
-    Unbuilt,
-    Head,
-    After(Ptr<Operation>),
-}
 
 /// The conversion the error call `node` raises takes to the error type
 /// its context propagates ([`CheckedCallee::raise_conversion`]).
@@ -944,7 +815,7 @@ impl<'a> Emitter<'a> {
             (args, None, anchors_call_arguments(node)),
             (&[], false),
         )?;
-        let operands = self.arguments_as_written(ctx, arguments, CallSetup::default())?;
+        let operands = self.arguments_as_written(ctx, arguments)?;
         let Some(ty) = node.ty else {
             return self.refuse("expr.untyped");
         };
@@ -1366,12 +1237,12 @@ impl<'a> Emitter<'a> {
         let collects = collects.as_ref().map(|bindings| (&shape, bindings));
         let converted = self.convert_arguments(
             ctx,
-            arguments,
+            (None, arguments),
             &call.keywords,
             (&filled, collects),
             (&location, usize::from(receives)),
         )?;
-        let (operands, collector) = self.load_arguments(ctx, converted, CallSetup::default())?;
+        let (operands, collector) = self.load_arguments(ctx, converted)?;
         let callee = self.applied_symbol(ctx, &target, call.arguments)?;
         let receiver = match &call.closure {
             Some(info) => self.closure_receiver(ctx, info, &location)?,
@@ -1703,54 +1574,26 @@ impl<'a> Emitter<'a> {
     /// Whether the reference result `call` returns is the one its consumer's
     /// setup awaits, its read not yet begun.
     pub fn awaits_setup_read(&self, call: CheckedNodeId) -> bool {
-        self.awaited_setup.as_ref().is_some_and(|awaited| {
-            awaited.call == call && matches!(awaited.start, AwaitedStart::Unbuilt)
-        })
+        self.awaited_setup == Some(call)
     }
 
-    /// Begin the read of the reference result `call` returns after the
-    /// block's last op when its consumer's setup awaits it
-    /// ([`Self::awaits_setup_read`]): what is built from now on moves to that
-    /// setup.
-    pub fn begin_awaited_setup_read(&mut self, ctx: &Context, call: CheckedNodeId) {
-        let tail = self.block().deref(ctx).get_tail();
-        if let Some(awaited) = self.awaited_setup.as_mut()
-            && awaited.call == call
-            && matches!(awaited.start, AwaitedStart::Unbuilt)
-        {
-            awaited.start = tail.map_or(AwaitedStart::Head, AwaitedStart::After);
-        }
-    }
-
-    /// Move the start of the awaited reference result's read off `op`, about
-    /// to be erased, to the op before it: the call the setup awaits keeps
-    /// its place among its consumer's operands.
-    pub fn move_awaited_start(&mut self, ctx: &Context, op: Ptr<Operation>) {
-        if let Some(AwaitedSetup { start, .. }) = self.awaited_setup.as_mut()
-            && matches!(start, AwaitedStart::After(after) if *after == op)
-        {
-            *start = op
-                .deref(ctx)
-                .get_prev()
-                .map_or(AwaitedStart::Head, AwaitedStart::After);
-        }
+    /// Begin the read of the reference result `call` returns when its
+    /// consumer's setup awaits it ([`Self::awaits_setup_read`]).
+    pub fn begin_awaited_setup_read(&mut self, call: CheckedNodeId) {
+        self.awaited_setup.take_if(|awaited| *awaited == call);
     }
 
     /// Build what `build` builds while the reference result `call` returns
-    /// awaits its consumer's setup, and where its read began.
+    /// awaits its consumer's setup.
     pub fn awaiting_setup<R>(
         &mut self,
         call: CheckedNodeId,
         build: impl FnOnce(&mut Self) -> Result<R, EmitError>,
-    ) -> Result<(R, AwaitedStart), EmitError> {
-        let enclosing = self.awaited_setup.replace(AwaitedSetup {
-            call,
-            start: AwaitedStart::Unbuilt,
-        });
+    ) -> Result<R, EmitError> {
+        let enclosing = self.awaited_setup.replace(call);
         let built = build(self);
-        let start = std::mem::replace(&mut self.awaited_setup, enclosing)
-            .map_or(AwaitedStart::Unbuilt, |awaited| awaited.start);
-        Ok((built?, start))
+        self.awaited_setup = enclosing;
+        built
     }
 
     /// The call whose reference result `operand` designates, which stays where
@@ -1791,35 +1634,6 @@ impl<'a> Emitter<'a> {
         }
         let handle_ty = self.place_handle_ty(ctx, place, OriginMutSlot::Known(false))?;
         self.place_reference(ctx, place, handle_ty, (location, read_origin(place)))
-    }
-
-    /// The name `operand` reads under the uses over it, when a reference
-    /// reaches the place it names ([`Self::reference_reaches`]).
-    pub fn reached_name<'e>(
-        &mut self,
-        ctx: &Context,
-        operand: &'e ExprTree,
-    ) -> Option<&'e ExprTree> {
-        let read = self.handled(operand);
-        let name = matches!(
-            self.tables.expression(read.node)?.op,
-            CheckedOp::Identifier(..)
-        );
-        (name && !self.unplaced_constant(read)).then_some(())?;
-        let place = self.place(ctx, read).ok()?;
-        self.reference_reaches(&place).then_some(read)
-    }
-
-    /// The name `operand` reads under the uses over it, when a by-value
-    /// read of it is the name's ordinary value rather than its place's load: a
-    /// slot's name [`Self::aggregate_name`] does not hold of.
-    pub fn value_name<'e>(&mut self, ctx: &Context, operand: &'e ExprTree) -> Option<&'e ExprTree> {
-        let read = self.handled(operand);
-        let node = self.tables.expression(read.node)?;
-        let name = matches!(node.op, CheckedOp::Identifier(..));
-        (name && !self.unplaced_constant(read) && !self.comptime_name(ctx, node)).then_some(())?;
-        self.place(ctx, read).ok()?;
-        (!self.aggregate_name(ctx, read)).then_some(read)
     }
 
     /// Whether a reference reaches `place`: a `ref` binding it is reached
@@ -2105,11 +1919,7 @@ impl<'a> Emitter<'a> {
                     {
                         return false;
                     }
-                    let Ok(slot) = self.local_slot(node) else {
-                        return false;
-                    };
-                    return !self.aliases.contains_key(&slot)
-                        && !self.runtime_aliases.contains(&slot);
+                    return self.local_slot(node).is_ok();
                 }
                 _ => return false,
             }
