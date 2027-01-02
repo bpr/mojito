@@ -1,7 +1,8 @@
 # Shrinking Mojito: Closing the Code-Size Gap with Modular's Mojo Compiler
 
 *Baseline measured 2026-12-30 (post-W6/W7c, ahead of `waist-w8`/`w7d`/`w9a`/`w9b`)
-against Modular's C/C++ Mojo compiler (`~/src/mojo/repos/modular/Mojo`, measured
+against Modular's C/C++ Mojo compiler
+([`Mojo/` at `476ef791f9`](https://github.com/modular/modular/tree/476ef791f976c4c4536d8ca439386d9b19f77704/Mojo),
 2026-12-26).*
 
 ---
@@ -285,8 +286,8 @@ If Pliron bytecode stays the sole blocker on Horizon 3 for a long time, you have
 two strategic options during Horizon 2:
 
 1. **Contribute Pliron bytecode upstream yourself** (matching how
-   `pliron#331`/`#333`/`#337` were handled, on a branch of
-   `~/src/rust/repos/pliron` proposed upstream). Since you only need a clean
+   `pliron#331`/`#333`/`#337` were handled, each on a branch of its own
+   proposed upstream). Since you only need a clean
    binary serialization of Pliron's core `Operation`/`Type`/`Attribute` graph
    (no MLIR backward-compatibility burden), a focused upstream PR is likely much
    smaller than waiting indefinitely — and avoids inventing a throwaway

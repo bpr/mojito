@@ -11,8 +11,7 @@ implements every change at that boundary.
 ## Pinned Build — `ef1d1adc4f8` (2026-12-25)
 
 The pinned build is `Mojo 1.4.0.dev2026122505 (4a28708a)`, in the Pixi
-environment `~/src/mojo/envs/mojo-2026122505`, and its sources are the
-worktree `~/src/mojo/repos/modular-ef1d1adc` at upstream
+environment `~/src/mojo/envs/mojo-2026122505`, and its sources are upstream
 [`ef1d1adc4f81980b6711b3968f6f65dfe4894c5a`](https://github.com/modular/modular/commit/ef1d1adc4f81980b6711b3968f6f65dfe4894c5a),
 whose lockfiles pin that build. The window since the last audit,
 [`ef5ce7a4dd…ef1d1adc4f8`](https://github.com/modular/modular/compare/ef5ce7a4dd1523b7e3beaac244717a7fe64527dd...ef1d1adc4f81980b6711b3968f6f65dfe4894c5a),
@@ -219,8 +218,7 @@ documents: the entries the released
 [`Mojo/docs/site/releases/v1.2.0.md`](https://github.com/modular/modular/blob/a431ffa8af8ef7cb5bb4a11ec6409fed203107bb/Mojo/docs/site/releases/v1.2.0.md)
 gained after the previous audit's staged copy, and the 1.3.0 nightly
 changelog reset after it. The stdlib diff of every module Mojito bundles was
-read beside them. A local pinned worktree lives at
-`~/src/mojo/repos/modular-a431ffa8` and the differential Pixi environment at
+read beside them. The differential Pixi environment is at
 `~/src/mojo/envs/mojo-2026110105`.
 
 The window's largest change removes legacy closures: the `capturing` effect
@@ -591,9 +589,8 @@ The window's evidence is the staged 1.2.0 release document
 ([`Mojo/docs/site/releases/v1.2.0.md`](https://github.com/modular/modular/blob/cfd79ca736884aefbb5636bc8eacc79888b233c6/Mojo/docs/site/releases/v1.2.0.md),
 dated 2026-10-22, which absorbed the nightly changelog from the 1.1.0
 cutover) plus the nightly changelog reset after it, which carries one entry
-(`Tuple` elements need not be `Movable`; `Tuple(init_with=...)`). A local
-pinned worktree lives at `~/src/mojo/repos/modular-cfd79ca7` and the
-differential Pixi environment at `~/src/mojo/envs/mojo-2026101705`.
+(`Tuple` elements need not be `Movable`; `Tuple(init_with=...)`). The
+differential Pixi environment is at `~/src/mojo/envs/mojo-2026101705`.
 
 The window is dominated by one language feature: pattern matching left its
 experimental `__match` spelling and shipped as `match`/`case`, with
@@ -785,8 +782,8 @@ changelog was reset at the cutover
 so it carries only the four days after it. Upstream also moved the tree in this
 window: `mojo/` is now `Mojo/`, and `mojo/docs/` split into `Mojo/docs/site/`
 and a repo-level `docs/`. Paths named in the historical sections below are the
-old ones. A local pinned worktree lives at `~/src/mojo/repos/modular-26cfe94f`
-and the differential Pixi environment at `~/src/mojo/envs/mojo-2026092105`.
+old ones. The differential Pixi environment is at
+`~/src/mojo/envs/mojo-2026092105`.
 
 The window is unusually light on language change inside Mojito's subset, and
 heavy on vocabulary that finally expired. Two removals reach the subset
@@ -936,8 +933,7 @@ Sections 1 and 3 were filed at the next re-pin as R1115/R1114 and the pattern-ma
 The evidence for this window is the accumulated post-v1.0 nightly changelog at
 the pinned hash
 ([`nightly-changelog.md`](https://github.com/modular/modular/blob/a79fbdf59f224d7a2242f2d1c29cf55d93489a91/mojo/docs/nightly-changelog.md));
-a local pinned worktree lives at `~/src/mojo/repos/modular-a79fbdf5` and the
-differential Pixi environment at `~/src/mojo/envs/mojo-2026082605`. Note the
+the differential Pixi environment is at `~/src/mojo/envs/mojo-2026082605`. Note the
 window's own churn: `Array` concatenation was introduced as `__add__` and
 renamed to `concat` before the pin, so only the pinned surface counts.
 

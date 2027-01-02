@@ -772,8 +772,7 @@ were byte-identical to the main tree's, with no `pliron` or LLVM package.
 `assets/ok` fixtures, at `graph/dominance.rs:342` (`DomTree::dominates`
 indexes a block the dominator map lacks). Upstream `b869e77` taught the
 dominance *frontier* to skip unreachable blocks; the use/def check still
-does not. A fix in the owner's local Pliron checkout (branch
-`dominance-unreachable`, not submitted) follows LLVM and MLIR: a block
+does not. A fix written for Pliron but not submitted follows LLVM and MLIR: a block
 unreachable from the entry is dominated by every block and dominates only
 itself. With it, Pliron's own check accepts all 12 fixtures. `verify_dominance`
 can go once a pin carries that fix.

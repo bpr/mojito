@@ -1,7 +1,7 @@
 # Pattern matching: pinned evidence
 
 Evidence for the pattern-matching entries (R1132–R1143), gathered 2026-10-17 against
-`Mojo 1.2.0.dev2026101705 (46f49943)` (upstream checkout `cfd79ca736`).
+`Mojo 1.2.0.dev2026101705 (46f49943)` (upstream commit `cfd79ca736`).
 Every row names the probe that pins it; runnable probes live under
 `conformance/probes/match_*.mojo`, `destructure_*.mojo`, and `if_case_*.mojo`,
 each with the pin's output in its header; the `comptime match` rows were

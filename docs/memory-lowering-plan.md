@@ -34,8 +34,9 @@ elaborator, and its LLVM lowering see them after `LowerLIT`.
 
 ## What Mojo does
 
-Upstream paths below are relative to the pinned sources
-(`modular-e6e596ce/`).
+Upstream paths below are relative to the root of Modular's repository at
+[`e6e596ce2c`](https://github.com/modular/modular/tree/e6e596ce2cdd94ae36b68ec604cba2e2927370a3),
+the pin when this plan was written.
 
 - **`LowerLIT` rewrites memory in its type phase.** `lowerLITTypes`
   (`Mojo/lib/LowerLIT/LowerLIT.cpp:2389`) is a walk that rebuilds each op

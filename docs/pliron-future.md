@@ -97,12 +97,11 @@ contract in `docs/architecture.md` remains the rule.
 
 ### Pliron-side work (taken up 2026-12-11)
 
-Mojito's Pliron fixes are made in the owner's Pliron checkout
-(`~/src/rust/repos/pliron`), one branch per fix on upstream `master`, and
-proposed upstream from that branch. The owner's steps are in the
-checkout's untracked `.mojito/upstreaming-steps.md`. Mojito builds only
-against a Pliron release from crates.io, never the checkout, so whoever
-clones Mojito needs nothing else. Until a release carries a fix, Mojito
+Mojito's Pliron fixes are made on one branch per fix, off upstream
+[pliron-org/pliron](https://github.com/pliron-org/pliron) `master`, and
+proposed upstream from that branch. Mojito builds only against a Pliron
+release from crates.io, never such a branch, so whoever clones Mojito needs
+nothing else. Until a release carries a fix, Mojito
 carries a stand-in of its own, as `mojito.index` stands in for
 `builtin.index` (item 4 below, roadmap R3109). Mojito's toolchain follows
 what Pliron `master` needs, Rust 1.100.1 (`rust-toolchain.toml`).
@@ -412,7 +411,7 @@ loop changes.
   Pliron's parse-then-print is not a fixpoint without name erasure. Mojito's
   lossless `.mir` round trips and the `exec` verb depend on a stable text form.
 - **API churn.** Mojito builds against the Pliron 0.20.0 release, and a fix
-  it needs before a release carries it comes from the owner's checkout
+  it needs before a release carries it is a stand-in of its own
   (see "Pliron-side work"). Today that churn is confined to two
   feature-gated crates, `mojito-pliron` and the LLVM-free
   `mojito-dialect`; afterwards it touches everything.
@@ -842,8 +841,8 @@ alone.
 - smolnero, "First-Principle Mojo: KGEN, MLIR, and What a Compiler Chooses to
   Remember" (2026-08-30):
   <https://smolnero.com/posts/first-principle-mojo-kgen-mlir-and-what-a-compiler-chooses-to-remember>
-- Modular's dialect definitions and compiler docs (local clone
-  `~/src/mojo/repos/modular`): `Mojo/include/Mojo/{LIT,KGEN,POP,HLCF,CO}Dialect/*.td`,
+- Modular's dialect definitions and compiler docs, in
+  [modular/modular](https://github.com/modular/modular): `Mojo/include/Mojo/{LIT,KGEN,POP,HLCF,CO}Dialect/*.td`,
   `Mojo/docs/compiler/MojoCompilerWalkthrough.md`,
   `Mojo/docs/compiler/manual/PassesAndIR.md`, `Mojo/proposals/origin-design.md`,
   `Mojo/docs/stdlib/internal/pop_dialect.md`
@@ -851,4 +850,5 @@ alone.
   `src/builtin/op_interfaces.rs`, `src/irbuild/`, `src/pass.rs` at the pin
 - Local evidence: `docs/notes/pliron-stage0.md` (facility matrix and findings),
   `crates/mojito-comptime/src/comptime/ctfe.rs` (VM-backed CTFE),
-  the pinned Pliron checkout at revision `477e6b0e`.
+  Pliron at revision
+  [`477e6b0e`](https://github.com/pliron-org/pliron/tree/477e6b0edb18b29df4cf7b90f0f468dc8a872f22).

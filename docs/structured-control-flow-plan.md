@@ -18,7 +18,9 @@ to the native backend.
 
 ## What Mojo does
 
-Checked in `~/src/mojo/repos/modular/Mojo`.
+Checked on 2026-10-14 in the
+[modular/modular](https://github.com/modular/modular) repository. Paths are
+relative to its `Mojo/` directory.
 
 - **The parser emits structured ops** (`lib/MojoParser`).
   - `if` is `hlcf.if` (`ParserStmts.cpp`, `IREmitter.cpp`).

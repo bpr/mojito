@@ -207,8 +207,8 @@ the root `backend-pliron` feature) may, and `scripts/check` excludes it.
   an unreleased fix only, and it goes back to a numbered release before the
   test's task is reported complete. Pliron is no exception: the committed
   `Cargo.toml` names a Pliron release and has no `[patch]` table. A fix
-  Mojito makes to Pliron goes on its own branch in the owner's Pliron
-  checkout to be proposed upstream. Until a release carries it, Mojito
+  Mojito makes to Pliron goes on its own branch, to be proposed
+  upstream. Until a release carries it, Mojito
   carries a stand-in of its own, such as a `mojito` dialect type
   (`docs/pliron-future.md`, "Pliron-side work").
 - Add positive and negative tests at the phase that owns the rule.
@@ -219,6 +219,10 @@ the root `backend-pliron` feature) may, and `scripts/check` excludes it.
   `docs/architecture.md` and `docs/symbol-map.md`.
 - Keep comments about current invariants. Historical comparisons belong in design
   notes or commit history, not production-code commentary.
+- No document refers to a local git checkout of an external project, such as
+  Modular's or Pliron's repository. Cite the upstream repository instead, by
+  a GitHub link at a commit where the revision matters, and give paths
+  relative to its root.
 - Keep `docs/roadmap.md` to work that is actually next. An item we decide
   not to do moves to `docs/non-goals.md` with its reason, rather than sitting
   unchecked forever.
