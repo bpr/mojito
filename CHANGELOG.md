@@ -16,9 +16,20 @@ to evolve under the `0.x` compatibility rules.
 
 - The emitter gives an expression's value in upstream's classes (`PValue`, `SRValue`,
   `MLValue`, and the rest of `IRValues.h`), with no load built, and one function loads
-  each (R3612). Its consumers still load at once, so programs run as before. They move
-  a family at a time (R3902 to R3908), which will change the order a call converts and
-  copies its arguments in to the pin's.
+  each (R3612). Its consumers move a family at a time (R3902 to R3908).
+
+- A call evaluates every argument in source order, then converts and copies each in
+  parameter order, then loads them (R3902), as upstream's call emission does. `f(a(), b())`,
+  whose first parameter converts, now runs `b` before the conversion, and converts
+  nothing when `b` raises. It converted each argument where it is written.
+  - A keyword call copies its owned arguments in parameter order (R689).
+  - A `mut` or `ref` name, or a reference a function returns, is read after the later
+    arguments, and the function that returns the reference runs where it is written.
+    `two(p, inc(p))` over a `mut p` gave `two` the value before `inc`.
+  - `f(S(20)^)` runs, where `^` over a temporary was refused (R715), and so does
+    `kw(p=t, s=t^)` over a `**kwargs` (R3487).
+  - `two(Span(xs)[0], bump(xs))`, which the pin rejects, is rejected when `bump` changes `xs`.
+    It printed a stale element.
 
 - The dialects register what implements each interface, and declare what each op does to
   memory, by `macro_rules!` tables, in place of 234 uses of Pliron's interface proc macros

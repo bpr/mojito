@@ -30,7 +30,7 @@ landing, filing, or moving an entry edits that entry alone. The **Model:**
 bullet is an estimate, not a sort key. An entry marked *(standing)* is
 guidance kept in view, never scheduled.
 
-Next free ID: **R3909**.
+Next free ID: **R3910**.
 
 ## Ordered Work
 
@@ -1571,35 +1571,11 @@ to load it later.
 
 - Every producer gives its value in upstream's classes since R3612 (2027-01-01):
   `AnyValue` and `Operand` (`mojito-emit/src/values.rs`), by
-  `Emitter::emit_expr`, loaded by `Emitter::emit_load`. Its consumers still ask for a
-  loaded value (`Emitter::operand`). Each entry here moves one family of them.
+  `Emitter::emit_expr`, loaded by `Emitter::emit_load`. Each entry here moves one
+  family of its consumers, which ask for a loaded value (`Emitter::operand`).
+- A call's arguments are written, then converted, then loaded, since R3902
+  (2027-01-02), in `mojito-emit/src/arguments.rs`.
 - None of these needs packages to hold ops.
-
-- [ ] **R3902 A call converts an argument where it is written**
-
-  Slice W9.17b of `docs/pliron-backend-pivot-plan.md`.
-  - `rr(a(1), n(2))`, whose first parameter takes an `A` by an `@implicit` conversion,
-    prints `A 1`, `n 2`, `W from 1` at the pin, and `A 1`, `W from 1`, `n 2` in
-    Mojito. When the later argument raises, Mojito has built a `W` the pin never
-    builds.
-  - Upstream emits every operand first, in source order. It then converts, copies, and
-    defaults by parameter (`emitArgValues`), and loads last.
-  - Take each written operand as an `Operand` (`Emitter::emit_expr`), then go over the
-    callee's parameters twice, in the order `filled` has.
-  - Sites: `calls.rs`, `callables.rs`, `nested_call` in `closures.rs`,
-    `conversions.rs`, `collectors.rs`, `keyword_collectors.rs`, `defaults.rs`, and the
-    calls of `address_ops.rs`, `variant_ops.rs`, and `mlir_ops.rs`.
-  - Trap: a source that owns storage lives across the later arguments, which may
-    raise, so it must be in its call-result slot by then.
-  - Probes: `conv_order`, `more_order`, `raise_order`, and `own_order` in
-    `/home/bpr/claude/probes/r3612`, each beside the pin's output. No corpus program
-    tests this order, so the first three become fixtures.
-  - R689 is this entry's too. Try the probes of R691, R715, R3425, and R3487, and
-    delete each entry whose probes pass.
-  - Done when no argument's ops are moved, and the first three probes print what the
-    pin does.
-  - Depends on nothing.
-  - Model: Opus, Planned.
 
 - [ ] **R3903 A receiver and an operator's operands are read through their
   trees**
@@ -1608,16 +1584,37 @@ to load it later.
   - `methods.rs` and `operators.rs` ask what an operand is from its tree: `receiver`,
     `setup_receiver`, `consuming_receiver`, `chain_link`, `contains_call`,
     `bool_call`, `conditional`, and `short_circuit`. Ask its value's class.
-  - `own(x if c else y, n(4))` copies in the arm, before `n 4`. The pin copies at the
-    call. Upstream's conditional over two places is a reference
-    (`mergeCValuesAcrossIfLikeOp`), which its consumer copies.
-  - Probe: `cond_val` in `/home/bpr/claude/probes/r3612`.
+  - Upstream's conditional over two places is a reference
+    (`mergeCValuesAcrossIfLikeOp`), which its consumer copies. An argument does so
+    since R3902 (2027-01-02). `cond_val` in `/home/bpr/claude/probes/r3612` prints
+    what the pin does, and must keep doing so.
+  - A receiver and an operator's operands still build their load where they are
+    written, and `CallSetup` moves its ops. Build them as `arguments.rs` builds an
+    argument.
   - `Emitter::apply_use` refuses a copy over a conditional. It goes once the
     conditional is a place.
   - `rooted_at_value` and `rooted_at_literal` (`walruses.rs`) tell a literal's field
     from a temporary's, which only `receiver` and `member_value` ask.
   - Done when `receiver_core`, `setup_operand`, `tested_operand`, and
     `rooted_at_value` are gone.
+  - Depends on R3902 (W9.17b).
+  - Model: Opus, Planned.
+
+- [ ] **R3909 A collector takes its elements loaded, then rewrites each load
+  into an address**
+
+  Upstream keeps a variadic's elements as unloaded values, and loads or addresses
+  each as it builds the array or the pack (`emitRemainingPosOperands`).
+  - `collectors.rs` takes loaded values (`Gathered`). `pack_reference`,
+    `element_address`, `address`, `readdress`, `address_at`, `erase_read`, and
+    `forget` then find each load and replace it.
+  - Give `Gathered` the elements as `arguments.rs`'s `Argument`s, or as `Operand`s.
+    Sites: `collectors.rs`, `keyword_collectors.rs`, `constructor_operands`
+    (`conversions.rs`), and the collector in `subscripts.rs`.
+  - Probe: `variadic` in `/home/bpr/claude/probes/r3902`. Only the order its
+    `**kwargs` dictionary destroys its entries in differs from the pin, which is
+    R699.
+  - Done when those functions are gone and no collector erases an op.
   - Depends on R3902 (W9.17b).
   - Model: Opus, Planned.
 
@@ -1629,7 +1626,7 @@ to load it later.
   - An index no accessor takes at run time is never built. `retire_unpassed` removes
     it today, which is R3423.
   - Done when no read of a subscript uses `CallSetup`. Stores still do.
-  - Depends on R3903 (W9.17c).
+  - Depends on R3903 (W9.17c), R3909 (W9.17b′).
   - Model: Opus, Planned.
 
 - [ ] **R3905 A store through an accessor pair holds loaded values**
@@ -2939,42 +2936,6 @@ Every catch-up track closes a gap between Mojito and the pinned Mojo. Within the
   - Depends on R719.
   - Model: Opus, Not Planned.
 
-- [ ] **R715 A transferred temporary at a read parameter is not
-  built**
-
-  Problem: `f(S(20)^)` over `def f(s: S)` stops with "`main`: place.Call is
-  not emitted yet", where the pin prints `f 20, del 20`.
-  - The emitter reads a `^` argument by address through its operand's
-    place (`Emitter::lvalue`), and a temporary has none.
-  - Lever: hold the transferred temporary in a slot the call reads and
-    destroys, as an argument without the `^` is
-    (`Emitter::temporary_operand`).
-  - Found while landing R713 (2026-10-13).
-  - Depends on nothing.
-  - Model: Opus, Not Planned.
-
-- [ ] **R689 A direct call's keyword arguments are set up in source order,
-  not parameter order**
-
-  Problem: `own2f(y=d2, x=d3)` over `def own2f(var x: D, var y: D)`, with a
-  printing copy initializer, prints `copy 3` then `copy 2` at the pin and
-  `copy 2` then `copy 3` in Mojito.
-  - A method call orders its setup reads by its `CheckedCallContract`
-    (`close_setup`); a direct call carries no contract, so its reads
-    keep source order.
-  - The Mojo-shaped fix records the `mojito_ast::call` binding's slot order
-    on the checked direct call, as a checked fact rather than a MIR
-    re-binding.
-  - A direct call's `CheckedCallee::conventions` already lists its
-    arguments in slot order (`argument_conventions`,
-    `checker/places.rs`), the record `close_setup` could order by.
-  - A full contract on a direct call, a construction, and a read builtin
-    would also retire `conventions`, which stands in for its `arguments`
-    today (`Node::argument_binding`).
-  - Found while landing R681 (2026-10-13).
-  - Depends on nothing.
-  - Model: Opus, Not Planned.
-
 - [ ] **R680 A mutable reference result through a function value is not
   an assignment target**
 
@@ -3024,20 +2985,22 @@ Every catch-up track closes a gap between Mojito and the pinned Mojo. Within the
   - Depends on nothing.
   - Model: Opus, Not Planned.
 
-- [ ] **R691 An accessor chain over a temporary is read where it is
-  written, not at call setup**
+- [ ] **R691 A reference read through a view that a call returned does not
+  name the viewed interior**
 
-  Problem: `two(ident(Span(xs))[0], bx(xs))`, with `bx(mut l)` adding 100
-  to `l[0]`, prints `two 101 0` at the pin and `two 1 0` in Mojito: the
-  element is read before the later argument writes it.
-  - R685 reads a reference-result operand at its call's setup only when
-    its accessor chain roots at a named place (`setup_reference` in
-    `mojito-emit/src/calls.rs`): the VM resolves a view's
-    referent through the receiver, and a temporary receiver's slot dies at
-    its last use.
-  - The anchor's loan excludes nothing, so the read placement is the
-    whole divergence.
-  - Found while landing R685 (2026-10-13).
+  Problem: `two(ident(v)[0], bx(xs))`, over `var v = Span(xs)`, an `ident` that
+  returns its `Span` argument, and a `bx(mut l)` that writes `l[0]`, prints
+  `two 101 0` in Mojito. The pin rejects it with "use of invalidated interior
+  reference 'xs["element"]'".
+  - `two(Span(xs)[0], bx(xs))` and `two(v[0], bx(xs))` are rejected on both
+    sides, and so is a later use of `var s = ident(v)` itself.
+  - Cause unverified: the loans of the hidden slot holding the reference
+    (`held_reference_place`, `mojito-emit/src/references.rs`) appear to name `xs`
+    whole when the view's own loans come from a call's result.
+  - Probe: `id2`, `id3` (`var s = ident(Span(xs))`, then `two(s[0], bx(xs))`), and
+    `id1`, which is already rejected, in `/home/bpr/claude/probes/r3902x`, each
+    beside the pin's output.
+  - Probe: `r691` in `/home/bpr/claude/probes/r3902`.
   - Depends on nothing.
   - Model: Opus, Not Planned.
 
@@ -5561,7 +5524,7 @@ Within the track, an entry Mojito runs to a wrong result, or accepts where the p
   `inc` stops with "invalid checked program: `main`: expr.name is not emitted
   yet". The pin prints the call's result.
   - Such a parameter is passed by address, so the emitter lends the operand's
-    slot (`Emitter::retained_operand`, `mojito-emit/src/calls.rs`), and a
+    slot (`Emitter::write_retained`, `mojito-emit/src/arguments.rs`), and a
     function's name has none (`Emitter::local_slot`, `exprs.rs`).
   - `var f = inc; count(f)` runs, and so does `count(inc)` where the parameter
     is `var x: T`.
@@ -5741,30 +5704,6 @@ Within the track, an entry Mojito runs to a wrong result, or accepts where the p
     synthesized initializer's inference seems to bind `F` to it, where a
     declared initializer's binds the function's inflated type.
   - Found while landing R3413 (2026-12-23).
-  - Depends on nothing.
-  - Model: Opus, Not Planned.
-
-- [ ] **R3487 A function call moves a collected `x^` before it copies the
-  `x` written ahead of it**
-
-  Problem: `kw(p=t, s=t^)` over `def kw(var **kw: String) -> Int` stops with
-  "use of uninitialized value 't'", where the pin prints `2`.
-  - A method's `**kwargs` runs it (`S().kw(p=t, s=t^)`), and so does an
-    owned `*args` (`own(t, t^)`).
-  - Cause: a method call's contract lists each collected keyword as an owned
-    argument (`checked_call_arguments` in
-    `crates/mojito-checker/src/checker/method_calls/call_contract.rs`). A
-    direct call's lists only its positional ones (`gathered_at_elements`,
-    passed to `stash_direct_call`). The lowering therefore reads `t^` as a
-    move made where it is written, and copies `t` at the call.
-  - Lever: list the collected keywords in the direct call's contract, at
-    their element's type.
-  - Probe: `order_static`, `order_init` (`S(p=t, s=t^)`), and `order_value`
-    (a function parameter, a `def(...)` bound, and a closure) in
-    `/home/bpr/claude/probes/r3440/fx`, which fail the same way.
-    `order_method` runs.
-  - Found while landing R3440 (2026-12-23).
-  - Done when each probe prints what the pin does.
   - Depends on nothing.
   - Model: Opus, Not Planned.
 
@@ -12980,36 +12919,20 @@ deliberately not on this list; they are in [`docs/non-goals.md`](non-goals.md).
   - Depends on nothing.
   - Model: Opus, Not Planned.
 
-- [ ] **R3425 A reference result's read takes a shape picked by its
-  producer's kind**
+- [ ] **R3425 A reference result's read outside a call's arguments takes a
+  shape picked by its producer's kind**
 
-  Upstream emits every `ref`-convention call as one `LValue`, loaded
-  where it is used. The lowering reads a direct call's reference through
-  a hidden `$call_ref_r<N>` slot holding loans, and an accessor's or a
-  method's through its bare handle, unless its origin borrows an argument
-  or its consumer's setup reads it.
-  - At a setup, a direct call's read begins at its own call's setup
-    close with non-`setup` loans; an accessor's or a method's begins
-    after its slot's loans, which are `setup`, with a loan of the
-    accessor chain's root receiver.
-  - The emitter keeps both shapes of the deleted lowering
-    (`reference_operand`, `reference_result_place`, `close_setup`,
-    `crates/mojito-emit`).
-  - Lever: one path for every producer, picked by the use and not by
-    the callee's kind.
-  - Probe: `tests/emit_test.rs`'s `te` (`ref.read` of a bare handle)
-    against `emits_call_reference_results`' `copy_rr` (a
-    `$call_ref_r<N>` slot's read).
-  - Probe: `print(two(ref_of(n, 1), noisy(2)))`, where both callees print
-    their name and `ref_of` returns a reference to its argument, prints
-    `ref_of` then `noisy` at the pin and the reverse in Mojito. A free
-    call is itself moved to its consumer's setup, after the arguments
-    written after it (`begin_awaited_setup_read` before the call in
-    `direct_call`,
-    `mojito-emit/src/calls.rs`). A method's and
-    an accessor's call (`c.get(1)`, `c[1]`) stay where they are written.
-  - Probe: `two(ref_of(n, 1), bump(n))` over a `bump(mut n: Int)`, the same
-    order seen through a write.
+  Upstream emits every `ref`-convention call as one `LValue`, loaded where it is
+  used. A call's argument does since R3902 (2027-01-02). Any other read holds a
+  direct call's reference in a hidden `$call_ref_r<N>` slot with loans, and reads an
+  accessor's or a method's through its bare handle, unless its origin borrows an
+  argument.
+  - No program's output is known to differ.
+  - Site: `held` in `reference_operand` (`mojito-emit/src/references.rs`).
+  - Lever: one path for every producer, picked by the use and not by the callee's
+    kind.
+  - Probe: `tests/emit_test.rs`'s `te` (`ref.read` of a bare handle) against
+    `emits_call_reference_results`' `copy_rr` (a `$call_ref_r<N>` slot's read).
   - Depends on nothing.
   - Model: Opus, Not Planned.
 

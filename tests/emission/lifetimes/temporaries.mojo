@@ -99,8 +99,8 @@ def strs() -> List[String]:
 # CHECK: [[LIST:[a-z0-9_]+]] = kgen.call () [] [callee: kgen.func_symbol <"strs"
 # CHECK-NEXT: lit.ref_store ([[LIST]], [[TMP]])
 # CHECK-NEXT: [[RECEIVER:[a-z0-9_]+]] = mojito.ref_make ([[TMP]])
-# CHECK-NEXT: kgen.call ([[RECEIVER]], {{.*}}) [] [callee: kgen.func_symbol <"List.__contains__"
-# CHECK-NEXT: [[DYING:[a-z0-9_]+]] = mojito.ref_make ([[TMP]])
+# CHECK: kgen.call ([[RECEIVER]], {{.*}}) [] [callee: kgen.func_symbol <"List.__contains__"
+# CHECK: [[DYING:[a-z0-9_]+]] = mojito.ref_make ([[TMP]])
 # CHECK-NEXT: kgen.call ([[DYING]]) [] [callee: kgen.func_symbol <"List.__deinit__"
 def temporary_container():
     print("b" in strs())

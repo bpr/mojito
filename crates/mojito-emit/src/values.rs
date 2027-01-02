@@ -5,10 +5,11 @@
 //! `emitBValue` convert an `AnyValue` to the category their caller asks for.
 //!
 //! [`Emitter::emit_expr`] gives an [`Operand`], upstream's
-//! `ASTExprAnd<AnyValue>`. Every consumer still asks for a loaded value
-//! ([`Emitter::operand`]), so a call operand's load lies where the operand is
-//! written. The classes upstream has beside these (`DLValue`, `UValue`) come
-//! with the consumers that read them.
+//! `ASTExprAnd<AnyValue>`. A call loads each argument once it has emitted them
+//! all ([`crate::arguments`]); every other consumer still asks for a loaded
+//! value ([`Emitter::operand`]), whose load lies where it is written. The
+//! classes upstream has beside these (`DLValue`, `UValue`) come with the
+//! consumers that read them.
 
 use pliron::context::Context;
 use pliron::op::Op;
@@ -75,6 +76,20 @@ impl<'e> Operand<'e> {
         self.copied = false;
         self.settled = true;
         self
+    }
+
+    /// Whether it is built where a consumer converts it, ahead of its load: a
+    /// place the check copies, or a compile-time value.
+    pub const fn converts(&self) -> bool {
+        self.copied || matches!(self.value, AnyValue::Param(_))
+    }
+
+    /// Whether a load of it moves it out of a place a name reaches.
+    pub const fn moves(&self) -> bool {
+        matches!(
+            self.value,
+            AnyValue::Memory(MRValue::Slot { .. } | MRValue::Place(_))
+        )
     }
 
     /// Whether a load of it gives an owned value: a compile-time or an owned

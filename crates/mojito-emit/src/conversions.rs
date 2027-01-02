@@ -61,14 +61,34 @@ use mojito_dialect::types::{PayloadTyArg, isa};
 use mojito_symbol::symbol::single_nominal_string_ctor;
 
 use crate::call_shape::ShapedCallee;
-use crate::calls::{CallTarget, CollectorOperand};
+use crate::calls::{CallTarget, CollectorOperand, WrittenCall};
 use crate::collectors::Gathered;
 use crate::emitter::{EmitError, Emitter};
 use crate::expr_tree::ExprTree;
 use crate::exprs::callable_value;
 use crate::origin_loans::{construction_origin_places, pointer_place_loan};
 use crate::places::read_origin;
-use crate::values::{AnyValue, MRValue, Uses};
+use crate::values::{AnyValue, MRValue, Operand, SRValue, Uses};
+
+/// The source of an `@implicit` conversion, emitted where it is written and
+/// taken where the conversion is ([`Emitter::convert_source`]).
+pub enum Source<'e> {
+    /// A temporary the check materialized, in its owner's slot, with its value
+    /// when that is itself a reference.
+    Temporary {
+        slot: VarId,
+        reference: Option<Value>,
+    },
+    /// A place the constructor borrows or reads by address, and whether its
+    /// source names it.
+    Place { place: Place, placed: bool },
+    /// An owned temporary, in its call-result slot.
+    Slot(VarId),
+    /// A display, its elements emitted and not yet built.
+    Display(Box<WrittenCall<'e>>),
+    /// Any other value, the source it is of, and no load of it built.
+    Value(&'e ExprTree, Operand<'e>),
+}
 
 /// Whether the body defines `value`, typed `ty`, fresh: a call's result, a
 /// copy, a constant, a literal's materialization, a construction, the value a
@@ -133,44 +153,127 @@ pub fn fresh_temporary(node: &CheckedExpr) -> bool {
         )
 }
 
-impl Emitter<'_> {
+impl<'a> Emitter<'a> {
     /// The value of the `@implicit` conversion `conversion`, node `id`, of
-    /// `source`: a materialized source's ([`Self::materialized_conversion`]),
-    /// a view constructor's ([`Self::view_conversion`]), or else the source's
-    /// value, its reference when the constructor reads it by address
-    /// ([`Self::read_source`]), a source literal materialized at the
-    /// constructor's parameter, a `@__nonmaterializable` source's
-    /// materialization, then the constructor's call on it, typed as the
-    /// conversion's target, numbered before its raise flag. A result held in a
-    /// slot is read as `uses` takes it ([`Self::held_result`]).
+    /// `source`: the source emitted ([`Self::write_source`]), then converted
+    /// ([`Self::convert_source`]).
     pub fn conversion(
         &mut self,
         ctx: &mut Context,
-        (id, conversion): (CheckedNodeId, &ImplicitConstruct),
+        conversion: (CheckedNodeId, &ImplicitConstruct),
         source: &ExprTree,
     ) -> Result<AnyValue, EmitError> {
+        let written = self.write_source(ctx, conversion.1, source, false)?;
+        self.convert_source(ctx, conversion, (source, written))
+    }
+
+    /// The source `source` of conversion `conversion` emitted where it is
+    /// written, and not yet taken: a temporary the check materialized, stored
+    /// in its owner's slot; the place a constructor borrows, or reads by
+    /// address; any other value, in its storage when its producer returns it
+    /// through memory, an owned one only when it is `held` past what is built
+    /// before its conversion, a call's later arguments.
+    pub fn write_source<'e>(
+        &mut self,
+        ctx: &mut Context,
+        conversion: &ImplicitConstruct,
+        source: &'e ExprTree,
+        held: bool,
+    ) -> Result<Source<'e>, EmitError>
+    where
+        'a: 'e,
+    {
         let Some(source_node) = self.tables.expression(source.node) else {
             return self.refuse("expr.unchecked");
         };
         self.constructor_shape(&conversion.constructor)?;
         let location = source_node.location();
         if let Some(temporary) = self.tables.materialized_temporary(source.node) {
+            return self.write_materialized(ctx, conversion, (source, &location), temporary);
+        }
+        if matches!(conversion.source, ConversionSource::Borrow { .. }) {
+            if conversion.source_literal.is_some() || conversion.materialization.is_some() {
+                return self.refuse("conversion.borrow_literal");
+            }
+            let placed = self.names_place(ctx, source)
+                && !self.reaches_reference_result(source)
+                && !self.rooted_at_unstored(source);
+            let place = self.lvalue(ctx, source)?;
+            return Ok(Source::Place { place, placed });
+        }
+        let source = self.untransferred(source);
+        let owned = conversion.source == ConversionSource::Owned;
+        if !owned {
+            let place = if self.names_place(ctx, source) && !self.rooted_at_temporary(source) {
+                Some(self.place(ctx, source)?)
+            } else if self.reaches_reference_result(source) {
+                Some(self.lvalue(ctx, source)?)
+            } else {
+                None
+            };
+            if let Some(place) = place {
+                return Ok(Source::Place {
+                    place,
+                    placed: true,
+                });
+            }
+        }
+        if let Some(call) = self.write_display(ctx, source)? {
+            return Ok(Source::Display(Box::new(call)));
+        }
+        let operand = self.write_value(ctx, source)?;
+        if let AnyValue::Register(SRValue(value)) = operand.value
+            && (held || !owned)
+            && !self.is_reference(ctx, value)
+            && let Some(slot) = self.result_storage(ctx, source, value)?
+        {
+            return Ok(Source::Slot(slot));
+        }
+        Ok(Source::Value(source, operand))
+    }
+
+    /// The value of the conversion `conversion`, node `id`, of `written`,
+    /// `source` emitted ([`Self::write_source`]): a materialized source's
+    /// ([`Self::materialized_conversion`]), a view constructor's
+    /// ([`Self::view_conversion`]), or else the source's value, its reference
+    /// when the constructor reads it by address ([`Self::read_source`]), a
+    /// source literal materialized at the constructor's parameter, a
+    /// `@__nonmaterializable` source's materialization, then the constructor's
+    /// call on it, typed as the conversion's target, numbered before its raise
+    /// flag. A result held in a slot is read as its consumer takes it
+    /// ([`Self::held_result`]).
+    pub fn convert_source(
+        &mut self,
+        ctx: &mut Context,
+        (id, conversion): (CheckedNodeId, &ImplicitConstruct),
+        (source, written): (&ExprTree, Source<'_>),
+    ) -> Result<AnyValue, EmitError> {
+        let Some(source_node) = self.tables.expression(source.node) else {
+            return self.refuse("expr.unchecked");
+        };
+        let location = source_node.location();
+        if let Some(temporary) = self.tables.materialized_temporary(source.node) {
             return self.materialized_conversion(
                 ctx,
                 (id, conversion),
-                (source, &location),
+                (source, written, &location),
                 temporary,
             );
         }
         if let ConversionSource::Borrow { mutable } = conversion.source {
-            return self.view_conversion(ctx, (id, conversion), (source, &location), mutable);
+            return self.view_conversion(
+                ctx,
+                (id, conversion),
+                (source, written, &location),
+                mutable,
+            );
         }
         if conversion.source == ConversionSource::Owned {
-            let value = self.value(ctx, source)?;
+            let value = self.owned_source(ctx, written, &location)?;
             let built = self.convert_value(ctx, conversion, value, &location)?;
             return Ok(built.into());
         }
-        let (mut argument, unheld) = match self.read_source(ctx, source)? {
+        let (mut argument, unheld) = match self.read_source(ctx, source, written)? {
             ReadSource::Reference(reference) => (reference, false),
             ReadSource::Unheld(value) => (value, true),
         };
@@ -415,38 +518,25 @@ impl Emitter<'_> {
         Ok((slot, self.is_reference(ctx, value).then_some(value)))
     }
 
-    /// The value of call operand `expression`, a temporary the check
-    /// materialized as `temporary`: stored in its owner's slot
-    /// ([`Self::stored_temporary`]), then the slot's reference, as mutable
-    /// as `wanted` and the slot allow, when the operand is passed by
-    /// address, else the slot read whole.
-    pub fn materialized_operand(
+    /// What a consumer passes of the value hidden slot `slot` holds, at
+    /// `location`: its reference, as mutable as `wanted` and the slot allow,
+    /// when it is passed by address, else the slot read whole.
+    pub fn slot_operand(
         &mut self,
         ctx: &mut Context,
-        expression: &ExprTree,
-        temporary: MaterializedTemporary,
+        slot: VarId,
         wanted: Option<OriginMutSlot>,
+        location: &SourceSpan,
     ) -> Result<Value, EmitError> {
-        let (slot, reference) = self.stored_temporary(ctx, expression, temporary)?;
-        if let Some(reference) = reference {
-            return Ok(reference);
-        }
-        let Some(location) = self
-            .tables
-            .expression(expression.node)
-            .map(CheckedExpr::location)
-        else {
-            return self.refuse("expr.unchecked");
-        };
         let place = self.hidden_place(ctx, slot)?;
         let Some(ty) = place.ty else {
             return self.refuse("slot.untyped");
         };
         if let Some(wanted) = wanted {
             let handle_ty = self.place_handle_ty(ctx, &place, wanted)?;
-            return self.place_reference(ctx, &place, handle_ty, (&location, slot));
+            return self.place_reference(ctx, &place, handle_ty, (location, slot));
         }
-        let read = self.load_place(ctx, &place, ty, (&location, slot))?;
+        let read = self.load_place(ctx, &place, ty, (location, slot))?;
         self.value_tys.insert(read, ty);
         Ok(read)
     }
@@ -697,54 +787,76 @@ impl Emitter<'_> {
         Ok(AnyValue::Memory(MRValue::View { slot, ty, indirect }))
     }
 
-    /// The source of a conversion whose constructor reads it by address
-    /// ([`ConversionSource::Read`]), passed as its immutable reference
-    /// ([`ReadSource`]): a named place's, read where it lies, through the
-    /// `ref` binding that reaches it; the reference a `ref` binding's slot
-    /// holds ([`Emitter::addressed_read`]); the reference a call returns or a
-    /// conditional selects; a temporary's call-result slot's
-    /// when its producer returns it through memory; a temporary's field's
+    /// The owned value of `written`, the source of a conversion at `location`
+    /// whose constructor takes it.
+    fn owned_source(
+        &mut self,
+        ctx: &mut Context,
+        written: Source<'_>,
+        location: &SourceSpan,
+    ) -> Result<Value, EmitError> {
+        match written {
+            Source::Value(source, operand) => {
+                self.load_written(ctx, source, operand, Uses::default())
+            }
+            Source::Display(call) => self.finish_call(ctx, *call),
+            Source::Slot(slot) => self.slot_forward(ctx, slot, location),
+            Source::Place { .. } | Source::Temporary { .. } => self.refuse("conversion.unowned"),
+        }
+    }
+
+    /// The source `source` of a conversion whose constructor reads it by
+    /// address ([`ConversionSource::Read`]), `written` already, passed as its
+    /// immutable reference ([`ReadSource`]): a named place's, read where it
+    /// lies, through the `ref` binding that reaches it; the reference a `ref`
+    /// binding's slot holds ([`Emitter::addressed_read`]); the reference a call
+    /// returns or a conditional selects; a temporary's call-result slot's when
+    /// its producer returns it through memory; a temporary's field's
     /// ([`Emitter::emit_load`]); else the value itself.
     fn read_source(
         &mut self,
         ctx: &mut Context,
         source: &ExprTree,
+        written: Source<'_>,
     ) -> Result<ReadSource, EmitError> {
         let Some(node) = self.tables.expression(self.handled(source).node) else {
             return self.refuse("expr.unchecked");
         };
         let location = node.location();
-        let place = if self.names_place(ctx, source) && !self.rooted_at_temporary(source) {
-            Some(self.place(ctx, source)?)
-        } else if self.reaches_reference_result(source) {
-            Some(self.lvalue(ctx, source)?)
-        } else {
-            None
-        };
-        if let Some(place) = place {
-            return self
-                .addressed_read(ctx, &place, &location)
-                .map(ReadSource::Reference);
-        }
         let uses = Uses {
             addressed: true,
             ..Uses::default()
         };
-        let value = self.operand(ctx, source, uses)?;
+        let (source, value) = match written {
+            Source::Place { place, .. } => {
+                return self
+                    .addressed_read(ctx, &place, &location)
+                    .map(ReadSource::Reference);
+            }
+            Source::Slot(slot) => {
+                return self
+                    .slot_operand(ctx, slot, Some(OriginMutSlot::Known(false)), &location)
+                    .map(ReadSource::Reference);
+            }
+            Source::Temporary { .. } => return self.refuse("conversion.unowned"),
+            Source::Display(call) => (source, self.finish_call(ctx, *call)?),
+            Source::Value(source, operand) => {
+                (source, self.load_written(ctx, source, operand, uses)?)
+            }
+        };
         if self.is_reference(ctx, value) {
             return Ok(ReadSource::Reference(value));
         }
         if let Some(slot) = self.result_storage(ctx, source, value)? {
-            let place = self.slot_root(slot);
-            let handle_ty = self.place_handle_ty(ctx, &place, OriginMutSlot::Known(false))?;
-            let reference = self.place_reference(ctx, &place, handle_ty, (&location, slot))?;
-            return Ok(ReadSource::Reference(reference));
+            return self
+                .slot_operand(ctx, slot, Some(OriginMutSlot::Known(false)), &location)
+                .map(ReadSource::Reference);
         }
         Ok(ReadSource::Unheld(value))
     }
 
-    /// The view conversion `conversion`, node `id`, of `source`, at
-    /// `location`, whose constructor's `ref [origin]` parameter borrows the
+    /// The view conversion `conversion`, node `id`, of `source`, its place
+    /// `written` already, at `location`, whose constructor's `ref [origin]` parameter borrows the
     /// named place the source designates: the place's mutable reference,
     /// narrowed to the place's own mutability, numbered where the source is
     /// read, through the `ref` binding that reaches it; the reference a `ref`
@@ -760,16 +872,12 @@ impl Emitter<'_> {
         &mut self,
         ctx: &mut Context,
         (id, conversion): (CheckedNodeId, &ImplicitConstruct),
-        (source, location): (&ExprTree, &SourceSpan),
+        (source, written, location): (&ExprTree, Source<'_>, &SourceSpan),
         mutable: bool,
     ) -> Result<AnyValue, EmitError> {
-        if conversion.source_literal.is_some() || conversion.materialization.is_some() {
+        let Source::Place { place, placed } = written else {
             return self.refuse("conversion.borrow_literal");
-        }
-        let placed = self.names_place(ctx, source)
-            && !self.reaches_reference_result(source)
-            && !self.rooted_at_unstored(source);
-        let place = self.lvalue(ctx, source)?;
+        };
         let handle_ty = self.place_handle_ty(ctx, &place, OriginMutSlot::Known(true))?;
         let argument = if self.holds_reference(ctx, &place) {
             self.stored_handle_operand(ctx, (&place, OriginMutSlot::Known(false)), location)?
@@ -850,40 +958,84 @@ impl Emitter<'_> {
             .is_some_and(|ty| isa::<RefType>(ctx, *ty))
     }
 
-    /// The conversion `conversion` of `source`, at `location`, whose source is
-    /// a temporary the check materialized as `temporary`: the unconverted
-    /// source, a compile-time string first wrapped in the nominal `String` a
-    /// view constructor lends, stored once in its owner's slot (its
-    /// call-result slot when it returns through memory, else `$mat_r<N>`) with
-    /// the loans it carries; the slot passed as the reference the constructor
+    /// The source `source`, at `location`, of `conversion`, a temporary the
+    /// check materialized as `temporary`, stored in its owner's slot
+    /// ([`Self::stored_source`]); a compile-time one is stored where it is
+    /// converted, since emitting it builds no op.
+    fn write_materialized<'e>(
+        &mut self,
+        ctx: &mut Context,
+        conversion: &ImplicitConstruct,
+        (source, location): (&'e ExprTree, &SourceSpan),
+        temporary: MaterializedTemporary,
+    ) -> Result<Source<'e>, EmitError> {
+        let borrows = matches!(conversion.source, ConversionSource::Borrow { .. });
+        if conversion.materialization.is_some() || (conversion.source_literal.is_some() && !borrows)
+        {
+            return self.refuse("conversion.materialized_literal");
+        }
+        if let Some(slot) = self.holding_slot(ctx, temporary) {
+            return Ok(Source::Temporary {
+                slot,
+                reference: None,
+            });
+        }
+        let inner = self.handled(source);
+        let operand = self.write_value(ctx, inner)?;
+        if matches!(operand.value, AnyValue::Param(_)) {
+            return Ok(Source::Value(inner, operand));
+        }
+        self.stored_source(ctx, conversion, (inner, operand), (temporary, location))
+    }
+
+    /// The materialized source `inner`, emitted as `operand`, of `conversion`,
+    /// at `location`, a compile-time string first wrapped in the nominal
+    /// `String` a view constructor lends, stored once in the slot of the owner
+    /// of `temporary` (its call-result slot when it returns through memory,
+    /// else `$mat_r<N>`) with the loans it carries.
+    fn stored_source<'e>(
+        &mut self,
+        ctx: &mut Context,
+        conversion: &ImplicitConstruct,
+        (inner, operand): (&ExprTree, Operand<'_>),
+        (temporary, location): (MaterializedTemporary, &SourceSpan),
+    ) -> Result<Source<'e>, EmitError> {
+        let mut value = self.load_written(ctx, inner, operand, Uses::default())?;
+        value = self.nominal_string_view(ctx, value, conversion, location)?;
+        if let Some(parameter) = &conversion.source_literal {
+            value = self.materialize(ctx, value, parameter.0, location)?;
+        }
+        let slot = self.materialized_slot(ctx, (inner, value), temporary, location)?;
+        Ok(Source::Temporary {
+            slot,
+            reference: self.is_reference(ctx, value).then_some(value),
+        })
+    }
+
+    /// The conversion `conversion` of `source`, at `location`, whose source,
+    /// `written` already, is a temporary the check materialized as `temporary`,
+    /// stored in its owner's slot ([`Self::stored_source`]): the slot passed as the reference the constructor
     /// binds, or read whole for an owned source; the constructor's call; then
     /// its result held carrying a loan of the slot ([`Self::held_result`]).
     fn materialized_conversion(
         &mut self,
         ctx: &mut Context,
         (id, conversion): (CheckedNodeId, &ImplicitConstruct),
-        (source, location): (&ExprTree, &SourceSpan),
+        (source, written, location): (&ExprTree, Source<'_>, &SourceSpan),
         temporary: MaterializedTemporary,
     ) -> Result<AnyValue, EmitError> {
-        let borrows = matches!(conversion.source, ConversionSource::Borrow { .. });
-        if conversion.materialization.is_some() || (conversion.source_literal.is_some() && !borrows)
-        {
-            return self.refuse("conversion.materialized_literal");
-        }
         let inner = self.handled(source);
         let Some(inner_node) = self.tables.expression(inner.node) else {
             return self.refuse("expr.unchecked");
         };
-        let (slot, reference) = if let Some(slot) = self.holding_slot(ctx, temporary) {
-            (slot, None)
-        } else {
-            let mut value = self.value(ctx, inner)?;
-            value = self.nominal_string_view(ctx, value, conversion, location)?;
-            if let Some(parameter) = &conversion.source_literal {
-                value = self.materialize(ctx, value, parameter.0, location)?;
+        let written = match written {
+            Source::Value(inner, operand) => {
+                self.stored_source(ctx, conversion, (inner, operand), (temporary, location))?
             }
-            let slot = self.materialized_slot(ctx, (inner, value), temporary, location)?;
-            (slot, self.is_reference(ctx, value).then_some(value))
+            written => written,
+        };
+        let Source::Temporary { slot, reference } = written else {
+            return self.refuse("conversion.materialized_literal");
         };
         let place = self.hidden_place(ctx, slot)?;
         let Some(slot_ty) = place.ty else {

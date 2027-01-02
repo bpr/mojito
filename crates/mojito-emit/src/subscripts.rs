@@ -454,15 +454,14 @@ impl Emitter<'_> {
             receiver,
             (&mut setup, by_value, lends_immutably),
         )?;
-        let mut written = Vec::new();
+        let mut arguments = Vec::with_capacity(indexes.len());
         for (index, source) in indexes.iter().zip(&sources) {
             let Some(operand) = child(expression, *index) else {
                 return self.refuse("call.operand");
             };
-            let bound = binding(node, *source);
-            written.push(self.bound_operand(ctx, &mut setup, operand, bound)?);
+            arguments.push(self.write_argument(ctx, operand, binding(node, *source))?);
         }
-        self.close_setup(ctx, node, setup);
+        let written = self.arguments_as_written(ctx, arguments, setup)?;
         let Some(ty) = result.or_else(|| node.ty.map(TypeHandle::from)) else {
             return self.refuse("expr.untyped");
         };

@@ -172,6 +172,81 @@ impl<'a> Emitter<'a> {
         })
     }
 
+    /// `expression` emitted where it is written, with no load of it built: a
+    /// consumer that takes it after what is written later loads it then
+    /// ([`Self::load_written`]).
+    pub fn write_value<'e>(
+        &mut self,
+        ctx: &mut Context,
+        expression: &'e ExprTree,
+    ) -> Result<Operand<'e>, EmitError> {
+        self.within(ctx, expression, |this, ctx| this.emit_expr(ctx, expression))
+    }
+
+    /// The value of `operand`, `expression` emitted ([`Self::write_value`]),
+    /// loaded as its consumer takes it, `uses`, at the expression's location.
+    pub fn load_written(
+        &mut self,
+        ctx: &mut Context,
+        expression: &ExprTree,
+        operand: Operand<'_>,
+        uses: Uses,
+    ) -> Result<Value, EmitError> {
+        let location = self.built_location(expression)?;
+        self.at(location, |this| this.emit_load(ctx, operand, uses))
+    }
+
+    /// The literal `literal` materializes, emitted as `operand`, loaded and
+    /// materialized at its target: a parameter constant typed a literal may
+    /// hold a scalar, which is itself.
+    pub fn built_literal(
+        &mut self,
+        ctx: &mut Context,
+        literal: &ExprTree,
+        operand: Operand<'_>,
+    ) -> Result<Value, EmitError> {
+        let (Some(node), Some(source)) = (
+            self.tables.expression(literal.node),
+            literal.children.first(),
+        ) else {
+            return self.refuse("expr.unchecked");
+        };
+        let CheckedOp::Implicit {
+            op: ImplicitOp::Materialize { target },
+            ..
+        } = &node.op
+        else {
+            return self.refuse("expr.implicit.Materialize");
+        };
+        let value = self.load_written(ctx, source, operand, Uses::default())?;
+        let scalar = (self.value_tys.get(&value)).is_some_and(|ty| !is_numeric_literal(ctx, *ty));
+        if scalar {
+            return Ok(value);
+        }
+        self.materialize(ctx, value, target.0, &node.location())
+    }
+
+    /// Build the assertions among the uses over `expression`, outermost first,
+    /// each ahead of the value it is over.
+    pub fn build_assertions(
+        &mut self,
+        ctx: &mut Context,
+        expression: &ExprTree,
+    ) -> Result<(), EmitError> {
+        let handled = self.handled(expression).node;
+        let mut used = expression;
+        while used.node != handled {
+            used = match self.asserted_value(ctx, used)? {
+                value if value.node != used.node => value,
+                _ => match used.children.first() {
+                    Some(operand) => operand,
+                    None => return Ok(()),
+                },
+            };
+        }
+        Ok(())
+    }
+
     /// `expression` emitted, its value in the class its producer leaves it
     /// in and the uses over it applied: a copy is the consumer's to build once
     /// it loads the value, and an assertion is built ahead of the value.
@@ -773,6 +848,16 @@ impl<'a> Emitter<'a> {
         expression: &ExprTree,
         build: impl FnOnce(&mut Self, &mut Context) -> Result<T, EmitError>,
     ) -> Result<T, EmitError> {
+        match self.built_location(expression)? {
+            Some(location) => self.at(Some(location), |this| this.with_write_backs(ctx, build)),
+            None => build(self, ctx),
+        }
+    }
+
+    /// The location what `expression` evaluates is built at, its own; `None`
+    /// for an implicit operation that builds ops of its own, which lie at its
+    /// consumer's.
+    fn built_location(&self, expression: &ExprTree) -> Result<Option<SourceSpan>, EmitError> {
         let mut written = expression;
         loop {
             let Some(node) = self.tables.expression(written.node) else {
@@ -790,12 +875,8 @@ impl<'a> Emitter<'a> {
                     },
                     Some(operand),
                 ) => written = operand,
-                (CheckedOp::Implicit { .. }, _) => return build(self, ctx),
-                _ => {
-                    return self.at(Some(node.location()), |this| {
-                        this.with_write_backs(ctx, build)
-                    });
-                }
+                (CheckedOp::Implicit { .. }, _) => return Ok(None),
+                _ => return Ok(Some(node.location())),
             }
         }
     }
@@ -848,16 +929,9 @@ impl<'a> Emitter<'a> {
                 let value = self.conversion(ctx, (node.id, conversion), operand)?;
                 return Ok(Operand::new(expression, source.location(), value));
             }
-            ImplicitOp::Materialize { target } => {
-                let value = self.value(ctx, operand)?;
-                // A parameter constant typed a literal may hold a scalar.
-                let scalar =
-                    (self.value_tys.get(&value)).is_some_and(|ty| !is_numeric_literal(ctx, *ty));
-                if scalar {
-                    value
-                } else {
-                    self.materialize(ctx, value, target.0, &node.location())?
-                }
+            ImplicitOp::Materialize { .. } => {
+                let literal = self.write_value(ctx, operand)?;
+                self.built_literal(ctx, expression, literal)?
             }
             ImplicitOp::Truthy(None) => self.truth(ctx, operand)?,
             ImplicitOp::Truthy(Some(truthiness)) => {
@@ -943,6 +1017,17 @@ impl<'a> Emitter<'a> {
         ctx: &mut Context,
         expression: &'e ExprTree,
     ) -> Result<Operand<'e>, EmitError> {
+        let operand = self.asserted_value(ctx, expression)?;
+        self.emit_expr(ctx, operand)
+    }
+
+    /// Build the assertions [`Self::asserted`] puts ahead of the value of
+    /// `expression`, and answer the expression under them.
+    fn asserted_value<'e>(
+        &mut self,
+        ctx: &mut Context,
+        expression: &'e ExprTree,
+    ) -> Result<&'e ExprTree, EmitError> {
         let (assertions, operand) = self.assertions(expression);
         let location = self
             .tables
@@ -956,9 +1041,9 @@ impl<'a> Emitter<'a> {
                 let op = ParamAssertOp::new(ctx, cond, Some(message), false).get_operation();
                 this.define(ctx, op, &[]);
             }
-            Ok(())
+            Ok::<_, EmitError>(())
         })?;
-        self.emit_expr(ctx, operand)
+        Ok(operand)
     }
 
     /// The value of `node`, which `expression` evaluates and is no implicit

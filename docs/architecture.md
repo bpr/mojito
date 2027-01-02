@@ -1175,8 +1175,8 @@ policy or data-model responsibilities to focused children:
   (`mojito_emit::call_shape::place_operands`, over the callee `resolve_callee`
   finds): it evaluates a call's keyword operands in source order after its
   positional ones and passes them at the parameters they name, as upstream's
-  call emission does, its setup's reads and forwards ranked by parameter
-  (`Emitter::close_setup`). A compile-time bracket list binds through its
+  call emission does, converting and loading them in parameter order
+  (`Emitter::{convert_arguments, load_arguments}`). A compile-time bracket list binds through its
   `match_parameter_slots`, as Mojo binds one: positional arguments first, each
   to the next parameter that is not infer-only (a pack takes the rest), then
   each keyword by name, an infer-only binder included, though only ahead of
@@ -2798,7 +2798,7 @@ operator's operands anchor under the operator call's own permission
 dunder. The builtin `String(view)` conversion lets its arguments anchor like a
 plain call, because its result is a fresh owned string carrying no loans, and a
 call temporary at a place-retaining argument slot, which has no place to
-retain, anchors through the same `temporary_operand` decision. A binding's
+retain, anchors through the same `Emitter::anchor` decision. A binding's
 argument anchors stay live through its store. A call assigned over the place
 its argument borrows (`head = f(head[byte=1:4])`) builds its result in a
 temporary, unless the result cannot be moved. An argument anchored inside
@@ -3127,7 +3127,7 @@ dunder is a builtin body over `pop.int_literal_bin`/`float_literal_bin`; a
 literal, being `TrivialRegisterPassable`, owns no droppable storage
 (`owns_droppable_storage`, `may_alias_owned_storage`, by
 `TypeDeclInfo::copy_is_identity`); and a read its use materializes is the
-conversion's value, never a borrowed place (`place_read`). An `IntLiteral`
+conversion's value, never a borrowed place (`write_place_read`). An `IntLiteral`
 reaches a `FloatLiteral` through the declared `@implicit
 FloatLiteral.__init__(IntLiteral[_])`, an initializer declaring its result (`->
 FloatLiteral[…]`), which the parser reads as an `out self` of that type
@@ -3213,7 +3213,7 @@ slots declared there as any other operand's are.
 A call argument the checker bound to a `mut` or `ref` parameter
 (`RetainCallPlace`) is lowered as its place's address, a `mojito.ref_make`, as
 upstream emits the `!lit.ref` while lowering the operand
-(`Emitter::retained_operand`, `mojito-emit/src/calls.rs`), and so is one bound
+(`Emitter::write_retained`, `mojito-emit/src/arguments.rs`), and so is one bound
 to a `read` parameter the check judged by address
 (`CheckedCallArgument::by_address`, `CheckedArgumentConvention::by_address`:
 the parameter's *declared* type, before the call's substitution, is not proven
@@ -3260,8 +3260,8 @@ comprehension's insertion (`Emitter::insert_element`) and a `**kwargs`
 collector's `_insert` (`keyword_collector`) pass their collection slot's
 address as the `mut self` receiver. An index operand an augmented store or a
 written-back subscript evaluates once for its getter and setter is held in one
-slot when either takes a temporary by address (`Emitter::temporary_operand`,
-`mojito-emit/src/calls.rs`), and each call passes that slot's address
+slot when either takes a temporary by address (`Emitter::addressed_temporary`,
+`mojito-emit/src/arguments.rs`), and each call passes that slot's address
 (`Emitter::hold_index`), as upstream passes the one temporary's `!lit.ref` to
 both. An index either accessor takes by `mut` or `ref` is held by its place,
 and the setter reads that place again, or takes its own reference to it, when
@@ -3273,7 +3273,7 @@ the place that reference or temporary designates. So every by-address operand
 is a reference when lowering finishes, as upstream's `lit.call` takes a
 `!lit.ref` operand and loads nothing, and no pass after it rereads a call to
 address one. A `read` operand the check judged by address
-(`Emitter::retained_operand`) is addressed whatever its own type, a template's
+(`Emitter::write_retained`) is addressed whatever its own type, a template's
 `read x: T` passed an `Int` included: a place read where written keeps its
 place, a load the operand's lowering just emitted (`p[]`) names its storage,
 and an operand with no storage is materialized in a hidden `$mat_r` slot
@@ -3457,14 +3457,14 @@ memory-only `read` temporary (one its call binds to a `read` parameter,
 `RegisterPassableRead`, judged at its converted type when an implicit
 conversion made it) retains its storage as its place: its call-result slot,
 argument-anchor slot, or a capturing lambda's storage slot
-(`Emitter::temporary_operand`), so lowering passes that slot's address. A
+(`Emitter::load_temporary`), so lowering passes that slot's address. A
 conversion that borrows its source has already put its result in such a slot
 with its loans, so the call uses it there (`MRValue::View`): a `read`
 parameter takes the slot's address and an owning one the value forwarded out of
 it, and neither the type's copy nor its move initializer runs. Copy elision's
 read lend renames the retained place to the dying source with the load. A
 reference result at such a parameter retains its hidden handle slot's place,
-`through` that handle (`Emitter::retained_operand`), so lowering passes the
+`through` that handle (`Emitter::write_retained`), so lowering passes the
 reference the call returned, as upstream passes the `!lit.ref` itself. A method
 call through a trait bound binds its operands by the requirement the bound
 declares (`KgenModule::call_requirement`), its receiver by the call's
@@ -8854,78 +8854,64 @@ current Mojo:
   use, a consume, a whole-root move capture) removes that root from every
   register's provenance: the slot's storage backs no register any more, so
   `two(h^, h.v)` drops no `h` after the `forward` has ended it.
-- The emitter places the load itself at call setup, as Mojo evaluates
-  every argument to an lvalue in source order and reads each once the last
-  is evaluated. Each call lowerer opens a setup frame (`CallSetup`,
-  `open_call_setup`) before its operands and closes it after its last one;
-  a by-value operand that is a simple place (`setup_read`: a root or field
-  chain with no reference alias, callable, or folded constant) has no lvalue
-  work, so its whole read sequence — `lit.ref_load`/`lit.ref_load`, a `var` copy, an
-  implicit conversion — moves into the frame, and `close_setup` emits
-  it, the receiver first and then the arguments in the contract's parameter
-  order. A by-value operand with a reference result (`setup_reference`: an
-  accessor subscript or a `ref`-returning call over a named root) has lvalue
-  work: the receiver, index, and accessor or call run where written and
-  leave the reference in a hidden `$call_ref_r` slot with setup loans
-  (`SetupReference`, `reference_result_place`), the chain's root
-  receiver among them, and only what follows the slot — the `lit.ref_load`,
-  copy, conversion, and temporary binding — moves into the frame. A static
-  call's receiver is a type, never a root, so a static call ends its chain
-  as a free call does (`place_chain`). A chain reading through a value the
-  check materialized (`w[0]` over a local `comptime w: W = {n, n * 2}`) has
-  no named root: it is read where written, and its place is never probed,
-  since the probe would build the value once more. A frame
-  belongs only to its own call's immediate operands (`argument_depth`); a
-  `mut`/`ref` place, a retained shared read, an accessor chain over a
-  temporary, or a read that split the block stays where written. So
-  `two(c.t, bump(c))` reads `c.t` after `bump` writes it,
-  `two(tup[0], bt(tup))` reads the element `bt` wrote, `two(a.t, take(a^))`
-  is a use of the moved `a`, and `two(lst[0], bl(lst))` uses an invalidated
-  interior reference. The call consumes its owned operands itself, as
-  Mojo's call does: an operand whose lowering ends in a `UseVar Forward` (a
-  `^` transfer, a forwarding slot, a conditional's result) has that forward
-  moved into the frame's transfers (`CallSetup::forwards`), which
-  `close_setup` emits after every read, immediately before the call.
-  So `two(x^, look(x))` and `owe(k.v, k^)` read the value before it moves,
-  and a raise in a later operand finds every earlier owned operand still in
-  its slot, where the `try` cleanup destroys it. The source of a register
-  borrow, a register-passable place loaded for a call and not of a type whose
-  copy is the identity, is used once more right after the call op
-  (`Emitter::register_borrows`), as upstream's `emitRegisterBorrowUses` does,
-  so `total(x, x^)` over such an `x` is a use of the moved `x`. A display is its
-  constructor's call, so its elements are that call's operands, read in
-  its frame before the collection is built: `(u.t, bump(u))` reads `u.t`
-  after `bump` writes it, and a dictionary display, spelled
-  `T([k…], [v…], __dict_literal__=None)`, lowers every key and then every
-  value. A list, set,
-  dictionary, or array display at a bound position — a call argument, or an
-  element of a bound display — is typed by its consumer's parameter, so it
-  is built as that argument's conversion: its elements' lvalue work runs
-  where written, and its element reads, its construction, and the
-  argument's temporary binding move into the enclosing frame like a
-  reference result's read (`setup_display`). A display the check spelled
-  as its type's construction (a set or dictionary display, a list display
-  at `List`, `Array`, or another `__list_literal__` type or with no
-  context, an initializer list: `CheckedCallee::display`) is built that
-  way, `direct_call` starting the pending `SetupReference`'s read after
-  its arguments,
-  while a construction written as a call is built where written. So
-  `ha([a.t, 1], bump(a))` reads `a.t` after `bump` writes it and
-  `ha([lst[0], 1], set0(lst))` uses an invalidated interior reference. A
-  tuple display, a comprehension, a display used as a receiver or operator
-  operand (`setup_operand`'s `bound` is false), and a display inside a
-  nested call keep their natural types and are built where written. The
-  emitter keeps the same rule: `Emitter::bound_operand` defers a display
-  (`Emitter::setup_display`) for an argument and a subscript's index, and
-  receivers and operator operands go through `Emitter::call_operand`.
+- The emitter builds a call's run-time arguments in three phases
+  (`mojito-emit/src/arguments.rs`), as upstream's `UncheckedCallEmission.cpp`
+  does.
+  - **Write** (`Emitter::write_arguments`). Every written operand is emitted in
+    source order, with no conversion, copy, or load of it built. A call in it
+    runs here, and a temporary returned through memory is in its slot, since a
+    later argument may raise. A call's reference result leaves its handle in a
+    hidden `$call_ref_r` slot with setup loans, whatever its callee's kind
+    (`reference_result_place`). A written-back subscript evaluates its receiver
+    and indexes (`open_write_back`).
+  - **Convert** (`Emitter::convert_arguments`, upstream's `emitArgValues`). In the
+    callee's parameter order (`FilledCall::placed`): an `@implicit` conversion, a
+    copy, a literal's materialization, and a default the call leaves out. What a
+    `*args` collects is converted ahead of every other argument, as upstream's
+    parameter inference does (`emitOperandsNeedingReEmission`).
+  - **Load** (`Emitter::load_arguments`, upstream's
+    `emitPreemittedArgumentAsDynamicValue`). In parameter order: a load, an
+    address, a written-back subscript's getter. What a `^` gives the call is moved
+    last, since it ends at the call.
+  So `rr(a(1), n(2))`, whose first parameter converts, runs `a`, `n`, then the
+  conversion, and a later argument that raises leaves nothing converted.
+  `two(c.t, bump(c))` reads `c.t` after `bump` writes it, `two(tup[0], bt(tup))`
+  reads the element `bt` wrote, `two(a.t, take(a^))` is a use of the moved `a`, and
+  `two(lst[0], bl(lst))` uses an invalidated interior reference.
+  `two(x^, look(x))` and `owe(k.v, k^)` read the value before it moves, and a
+  raise in a later operand finds every earlier owned operand still in its slot,
+  where the `try` cleanup destroys it. The source of a register borrow, a
+  register-passable place loaded for a call and not of a type whose copy is the
+  identity, is used once more right after the call op
+  (`Emitter::register_borrows`), as upstream's `emitRegisterBorrowUses` does, so
+  `total(x, x^)` over such an `x` is a use of the moved `x`.
+- A receiver, an operator's operands, and a subscript's receiver still build their
+  load where they are written and move its ops to the setup (`CallSetup`,
+  `mojito-emit/src/calls.rs`); R3903 to R3905 move them to the phases above. A
+  method's receiver is read before any argument is converted, and what it gives
+  away is moved after every argument is read. A static call's receiver is a type,
+  never a root, so a static call ends its chain as a free call does
+  (`place_chain`). A chain reading through a value the check materialized (`w[0]`
+  over a local `comptime w: W = {n, n * 2}`) has no named root, and its place is
+  never probed, since the probe would build the value once more.
+- A list, set, dictionary, or array display at a bound position, which is a call
+  argument, an index, or an element of a bound display, is typed by its consumer's
+  parameter, so it is built as that argument's conversion
+  (`Emitter::write_display`): its elements are written in the first phase, as the
+  arguments of the construction the check spelled it as
+  (`CheckedCallee::display`), and the construction is finished in the second
+  (`Emitter::finish_call`). A construction written as a call is built where
+  written. So `ha([a.t, 1], bump(a))` reads `a.t` after `bump` writes it and
+  `ha([lst[0], 1], set0(lst))` uses an invalidated interior reference. A dictionary
+  display, spelled `T([k…], [v…], __dict_literal__=None)`, runs every key and then
+  every value. A tuple display, a comprehension, and a display used as a receiver
+  or an operator's operand keep their natural types and are built where written.
 - A walrus operand is stored where it is written, ahead of the operands
   after it, as upstream's `BinOpNode::emitWalrus` stores it. One of a
   register-passable type yields the value stored
   (`CheckedOp::Named`'s `yields_value`), read there too; any other yields
-  its destination, whose read or copy is the call's setup's, as a plain
-  name's is. `defer` asks `setup_read` before it marks where the
-  deferred read starts, so the store stays behind, and the emitter stores
-  first by `Emitter::store_walrus_root`.
+  its destination, whose read or copy waits for the call, as a plain
+  name's does (`Emitter::store_walrus_root`).
 - An element read out of pack storage (a `mojito.storage_get` of a retained
   place; a literal struct's `kgen.struct_extract` reads a value and retains
   nothing) is the same shallow read: an aggregate element retains the pack

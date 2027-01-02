@@ -190,11 +190,11 @@ impl<'a> Emitter<'a> {
     /// through it (`written`), and setup loans when the read of it is the
     /// call's setup's (`setup`); then the slot's root place, typed as the
     /// referent and reached through the slot. A reference its consumer's setup
-    /// awaits, unless a direct call returns it, lends through setup loans, its
-    /// read beginning after them; a pointer's pointee is a shared alias of the
-    /// storage; and a referent a view receiver reaches takes the view's own
-    /// loans' place, setup. A receiver the reference's origin does not name is
-    /// not lent: a pointer field's owner may die once the pointer is loaded.
+    /// awaits lends through setup loans, its read beginning after them; a
+    /// pointer's pointee is a shared alias of the storage; and a referent a
+    /// view receiver reaches takes the view's own loans' place, setup. A
+    /// receiver the reference's origin does not name is not lent: a pointer
+    /// field's owner may die once the pointer is loaded.
     pub fn reference_result_place(
         &mut self,
         ctx: &mut Context,
@@ -207,7 +207,7 @@ impl<'a> Emitter<'a> {
         let Some(node) = self.tables.expression(call.node) else {
             return self.refuse("expr.unchecked");
         };
-        let awaited = !self.calls_function(ctx, node) && self.awaits_setup_read(node.id);
+        let awaited = self.awaits_setup_read(node.id);
         let handle = self.reference_handle(ctx, call, reference)?;
         let reference = reference.handle(ctx);
         self.held_reference_place(
@@ -342,12 +342,12 @@ impl<'a> Emitter<'a> {
     }
 
     /// The referent the reference `expression` reads, read where it lies with
-    /// no copy.
-    pub fn uncopied_reference_value(
+    /// no copy, and not loaded.
+    pub fn uncopied_reference<'e>(
         &mut self,
         ctx: &mut Context,
-        expression: &ExprTree,
-    ) -> Result<Value, EmitError> {
+        expression: &'e ExprTree,
+    ) -> Result<Operand<'e>, EmitError> {
         let Some((_, call)) = self.read_reference(expression) else {
             return self.refuse("expr.reference_result");
         };
@@ -355,8 +355,7 @@ impl<'a> Emitter<'a> {
             return self.refuse("expr.unchecked");
         };
         let value = AnyValue::Reference(self.held_referent(ctx, expression, node)?);
-        let operand = Operand::new(expression, node.location(), value);
-        self.emit_load(ctx, operand, Uses::default())
+        Ok(Operand::new(expression, node.location(), value))
     }
 
     /// The `ref` binding of slot `reference` to the bare reference result

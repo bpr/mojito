@@ -206,10 +206,8 @@ def function_values():
 # A parameter's value at a by-address `read` parameter is a temporary too. The
 # call reads its slot, and does not take it.
 # CHECK-LABEL: kgen.generator {{.*}}mojito_symbol: builtin.string "parameter_value"
-# CHECK: [[TMP:[a-z0-9_]+]] = lit.var_decl () [] [mojito_var: mojito.var <"$call_result_tmp_{{.*}}lit.struct <"DType"
-# CHECK-NOT: lit.load_consume ([[TMP]])
 # CHECK: [[DTYPE:[a-z0-9_]+]] = kgen.param_constant {{.*}}kgen.param_decl_ref <"parameter_value", 0, "dtype">
-# CHECK-NEXT: lit.ref_store ([[DTYPE]], [[TMP]])
+# CHECK-NEXT: lit.ref_store ([[DTYPE]], [[TMP:[a-z0-9_]+]])
 # CHECK-NEXT: [[ADDRESS:[a-z0-9_]+]] = mojito.ref_make ([[TMP]])
 # CHECK-NOT: lit.load_consume ([[TMP]])
 # CHECK: kgen.call ({{.*}}, [[ADDRESS]]) [] [callee: kgen.func_symbol <"Tuple.__contains__"
@@ -678,7 +676,8 @@ def spread_pack[*Ts: Writable](*args: *Ts) -> Int:
 # CHECK-NOT: lit.var_decl () [] [mojito_var: mojito.var <"$pack_element_
 # CHECK-NOT: mojito.ref_make ([[N]])
 # CHECK: [[INT:[a-z0-9_]+]] = lit.ref_load ([[N]])
-# CHECK-NEXT: lit.ref_store ([[INT]], [[ELEMENT]])
+# CHECK-NOT: mojito.ref_make ([[N]])
+# CHECK: lit.ref_store ([[INT]], [[ELEMENT]])
 # CHECK-NEXT: [[ADDRESS:[a-z0-9_]+]] = mojito.ref_make ([[ELEMENT]])
 # CHECK-NEXT: [[FIRST:[a-z0-9_]+]] = lit.ref_pack_create ([[ADDRESS]])
 # CHECK-NEXT: [[WHOLE:[a-z0-9_]+]] = lit.ref_pack_concat ([[FIRST]], {{[a-z0-9_]+}})

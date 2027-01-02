@@ -12,9 +12,9 @@ from std.memory.alloc import unsafe_alloc
 # CHECK-LABEL: kgen.generator {{.*}}mojito_symbol: builtin.string "membership"
 # CHECK: [[VALUES:[a-z0-9_]+]] = lit.var_decl () [] [mojito_var: mojito.var <"values"
 # CHECK: [[RECEIVER:[a-z0-9_]+]] = mojito.ref_make ([[VALUES]])
-# CHECK-NEXT: kgen.call ([[RECEIVER]], {{.*}}) [] [callee: kgen.func_symbol <"Set.__contains__"
+# CHECK: kgen.call ([[RECEIVER]], {{.*}}) [] [callee: kgen.func_symbol <"Set.__contains__"
 # CHECK: [[RECEIVER:[a-z0-9_]+]] = mojito.ref_make ([[VALUES]])
-# CHECK-NEXT: kgen.call ([[RECEIVER]], {{.*}}) [] [callee: kgen.func_symbol <"Set.__contains__"
+# CHECK: kgen.call ([[RECEIVER]], {{.*}}) [] [callee: kgen.func_symbol <"Set.__contains__"
 def membership() raises:
     var values: Set[_] = {1, 2}
     print(1 in values, 3 not in values)
@@ -266,7 +266,7 @@ struct Q(Copyable):
 # CHECK: ^{{.*}}([[Q:[a-z0-9_]+]]: lit.ref <lit.struct <"Q"
 # CHECK: [[ITEMS:[a-z0-9_]+]] = lit.ref_struct_ger ([[Q]]) [] [field: builtin.string "items"]
 # CHECK-NEXT: [[POINTER:[a-z0-9_]+]] = lit.ref_load ([[ITEMS]])
-# CHECK-NEXT: [[ELEMENT:[a-z0-9_]+]] = kgen.call ([[POINTER]], {{.*}}) [] [callee: kgen.func_symbol <"Pointer.__getitem__
+# CHECK: [[ELEMENT:[a-z0-9_]+]] = kgen.call ([[POINTER]], {{.*}}) [] [callee: kgen.func_symbol <"Pointer.__getitem__
 # CHECK-NEXT: lit.ref_store ([[ELEMENT]], [[HANDLE:[a-z0-9_]+]])
 # CHECK: [[X:[a-z0-9_]+]] = lit.ref_struct_ger ([[HANDLE]]) [] [field: builtin.string "x"]
 # CHECK-NEXT: lit.ref_store ({{.*}}, [[X]]) [] [mojito_place: mojito.place <{{.*}}, Some({{[0-9]+}})>]

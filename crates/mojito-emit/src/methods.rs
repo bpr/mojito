@@ -256,12 +256,11 @@ impl Emitter<'_> {
     /// receiver, read at the call's setup when the method reads it by value,
     /// the arguments in source order, a reflected operator's before its
     /// receiver, each keyword operand passed at the parameter it names, and
-    /// each default the call leaves out built right before the call op, the
-    /// collectors of a variadic callee's `**kwargs` and `*args` after them
-    /// ([`Self::place_method_operands`], [`Emitter::filled_defaults`],
-    /// [`Emitter::written_collectors`]), after the interior invalidations the
-    /// receiver's evaluation and the call make; and the call over the receiver
-    /// and the arguments, its error region after it when it raises: the
+    /// each default the call leaves out and each collector of a variadic callee
+    /// built at its own parameter ([`Self::place_method_operands`],
+    /// [`Emitter::convert_arguments`], [`Emitter::load_arguments`]), after the
+    /// interior invalidations the receiver's evaluation and the call make; and
+    /// the call over the receiver and the arguments, its error region after it when it raises: the
     /// `kgen.call` of a declared method, or, through a trait bound, the
     /// `kgen.call_param` of its witness ([`Self::witness_target`]), as
     /// upstream's `emitCall` picks the op at the call site; its result typed
@@ -301,51 +300,50 @@ impl Emitter<'_> {
             (filled.placed.len(), filled.collected.is_some()),
         )?;
         let by_value = reads_receiver_by_value(Some(contract));
-        let anchors = std::mem::replace(&mut self.anchors_allowed, anchors_call_arguments(node));
+        let anchors = anchors_call_arguments(node);
         let mut setup = CallSetup::default();
         let segments = collects
             .as_ref()
             .and_then(|(shape, _)| self.concatenates(args, &filled, shape));
-        let positional = (args, segments);
-        let built = if reflected {
-            self.call_operands_into(ctx, (expression, node), positional, &mut setup)
-                .and_then(|operands| {
-                    let receiver = self.setup_receiver(
-                        ctx,
-                        contract,
-                        receiver,
-                        (&mut setup, by_value, lends_immutably),
-                    )?;
-                    Ok((receiver, operands))
-                })
+        let positional = (args, segments, anchors);
+        let lends = (by_value, lends_immutably);
+        let received = if reflected {
+            None
         } else {
-            self.setup_receiver(
+            let receiver = (receiver, anchors);
+            let bound = (&mut setup, lends);
+            Some(self.anchored_setup_receiver(ctx, contract, receiver, bound)?)
+        };
+        let passed =
+            self.write_arguments(ctx, (expression, node), positional, (keywords, false))?;
+        let receiver_value = match received {
+            Some(received) => received,
+            None => self.anchored_setup_receiver(
                 ctx,
                 contract,
-                receiver,
-                (&mut setup, by_value, lends_immutably),
-            )
-            .and_then(|receiver| {
-                let operands =
-                    self.call_operands_into(ctx, (expression, node), positional, &mut setup)?;
-                Ok((receiver, operands))
-            })
+                (receiver, anchors),
+                (&mut setup, lends),
+            )?,
         };
-        self.anchors_allowed = anchors;
-        let (receiver_value, mut operands) = built?;
-        operands.extend(self.keyword_operands(
+        let location = node.location();
+        // A declared method's `kgen.call` passes its receiver as operand 0; a
+        // witness's call carries it apart.
+        let leading = usize::from(matches!(target, MethodCallee::Direct(_)));
+        let collects = (collects.as_ref()).map(|(shape, bindings)| (shape, bindings));
+        setup.close_reads(self, ctx);
+        let converted = self.convert_arguments(
             ctx,
-            (expression, node),
-            (keywords, false),
-            &mut setup,
-        )?);
-        self.close_setup(ctx, node, setup);
+            passed,
+            keywords,
+            (&filled, collects),
+            (&location, leading),
+        )?;
+        let (operands, collector) = self.load_arguments(ctx, converted, setup)?;
         let written = written(args, keywords);
         let Some(ty) = result.or_else(|| node.ty.map(TypeHandle::from)) else {
             return self.refuse("expr.untyped");
         };
         let spread = filled.collector_position();
-        let direct = matches!(target, MethodCallee::Direct(_));
         let mut target = self.method_call_target(
             ctx,
             (contract, &arguments),
@@ -354,7 +352,6 @@ impl Emitter<'_> {
             ty,
         )?;
         target.set_param_args(method_param_args(ctx, node));
-        let location = node.location();
         let dest = self.fresh(&location, None);
         let invalidations: Vec<_> = self
             .evaluation_invalidation(receiver)
@@ -372,23 +369,7 @@ impl Emitter<'_> {
         )?;
         self.called.insert(node.id);
         self.call_sites.insert(location.clone().without_syntax());
-        let mut defaults = self.filled_defaults(ctx, &filled.defaults, &location)?;
-        let collector = if let Some((shape, bindings)) = &collects {
-            self.written_collectors(
-                ctx,
-                (&written, &operands),
-                (keywords, &mut defaults),
-                (&filled, shape, bindings),
-                // A declared method's `kgen.call` passes its receiver as
-                // operand 0; a witness's call carries it apart.
-                (&location, usize::from(direct)),
-            )?
-        } else {
-            None
-        };
-        let operands = std::iter::once(receiver_value)
-            .chain(filled.operands(&operands, &defaults))
-            .collect();
+        let operands = std::iter::once(receiver_value).chain(operands).collect();
         let captures = self.call_captures(ctx, node);
         self.collecting_call_op(
             ctx,
@@ -402,6 +383,22 @@ impl Emitter<'_> {
         )
     }
 
+    /// The receiver `receiver` of a call bound by `contract`
+    /// ([`Self::setup_receiver`]), anchored when `anchors` allows it.
+    fn anchored_setup_receiver(
+        &mut self,
+        ctx: &mut Context,
+        contract: &CheckedCallContract,
+        (receiver, anchors): (&ExprTree, bool),
+        (setup, (by_value, lends_immutably)): (&mut CallSetup, (bool, bool)),
+    ) -> Result<Value, EmitError> {
+        let enclosing = std::mem::replace(&mut self.anchors_allowed, anchors);
+        let received =
+            self.setup_receiver(ctx, contract, receiver, (setup, by_value, lends_immutably));
+        self.anchors_allowed = enclosing;
+        received
+    }
+
     /// The order a method call of `target` on `receiver`, bound by
     /// `contract`, at compile-time arguments `arguments`, passes its
     /// written operands in, its positional `args` then its `keywords`, by
@@ -411,7 +408,7 @@ impl Emitter<'_> {
     /// bound declares ([`crate::call_shape::resolve_callee`]); with, for a
     /// call building a collector of its callee's `*args` or `**kwargs`, that
     /// callee's shape and the bindings the collector closes over
-    /// ([`Emitter::written_collectors`]). A call without keywords of a callee
+    /// ([`Emitter::convert_arguments`]). A call without keywords of a callee
     /// that does not resolve passes them as written; one with keywords is
     /// refused (`call.keywords`).
     fn place_method_operands(
@@ -471,14 +468,14 @@ impl Emitter<'_> {
         let target = self.method_target(node)?;
         self.refuse_call_shapes(node, None)?;
         let lends_immutably = self.method_lends(&target, contract, (1, false))?;
-        let anchors = std::mem::replace(&mut self.anchors_allowed, anchors_call_arguments(node));
-        let mut setup = CallSetup::default();
-        let operands =
-            self.call_operands_into(ctx, (expression, node), (&[*value], None), &mut setup);
-        self.anchors_allowed = anchors;
-        let operands = operands?;
-        self.close_setup(ctx, node, setup);
+        let arguments = self.write_arguments(
+            ctx,
+            (expression, node),
+            (&[*value], None, anchors_call_arguments(node)),
+            (&[], false),
+        )?;
         let receiver_value = self.receiver(ctx, contract, container, lends_immutably)?;
+        let operands = self.arguments_as_written(ctx, arguments, CallSetup::default())?;
         let target = self.method_call_target(
             ctx,
             (contract, &instantiated_args(node)),
@@ -604,7 +601,7 @@ impl Emitter<'_> {
         let tail = self.block().deref(ctx).get_tail();
         let awaited = self.written_back(receiver).or_else(|| {
             by_value
-                .then(|| self.setup_reference(ctx, receiver, None))
+                .then(|| self.setup_reference(ctx, receiver))
                 .flatten()
         });
         let (value, start) = match awaited {
@@ -617,11 +614,11 @@ impl Emitter<'_> {
             ),
         };
         match start {
-            AwaitedStart::Head => setup.defer_first(self, ctx, None, true),
-            AwaitedStart::After(after) => setup.defer_first(self, ctx, Some(after), true),
+            AwaitedStart::Head => setup.defer_receiver(self, ctx, None, true),
+            AwaitedStart::After(after) => setup.defer_receiver(self, ctx, Some(after), true),
             AwaitedStart::Unbuilt if by_value => {
                 let read = self.call_setup_read(ctx, receiver);
-                setup.defer_first(self, ctx, tail, read);
+                setup.defer_receiver(self, ctx, tail, read);
             }
             AwaitedStart::Unbuilt => {}
         }
@@ -918,11 +915,7 @@ impl Emitter<'_> {
         let receiver = match named {
             Some(read) => {
                 let by_address = by_address.is_some();
-                let bound = (by_address, Some(by_address));
-                let mut setup = CallSetup::default();
-                let receiver = self.place_read(ctx, &mut setup, (operand, read), bound)?;
-                setup.close(self, ctx);
-                receiver
+                self.place_read(ctx, (operand, read), by_address)?
             }
             None => self.receiver(ctx, contract, operand, lends_immutably)?,
         };

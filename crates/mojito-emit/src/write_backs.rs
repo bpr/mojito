@@ -43,6 +43,20 @@ impl Emitter<'_> {
         ctx: &mut Context,
         target: &ExprTree,
     ) -> Result<Place, EmitError> {
+        let lvalue = self.open_write_back(ctx, target)?;
+        if let Some(node) = self.tables.expression(target.node) {
+            self.begin_awaited_setup_read(ctx, node.id);
+        }
+        self.load_write_back(ctx, target, lvalue)
+    }
+
+    /// The written-back subscript `target` formed where it is written, its
+    /// receiver and its indexes evaluated and its getter not run.
+    pub fn open_write_back(
+        &mut self,
+        ctx: &mut Context,
+        target: &ExprTree,
+    ) -> Result<SubscriptDLValue, EmitError> {
         let tables = self.tables;
         let Some((node, plan)) = tables
             .expression(target.node)
@@ -50,9 +64,24 @@ impl Emitter<'_> {
         else {
             return self.refuse("access.write_back");
         };
-        let accessors = (&plan.getter, &plan.setter);
-        let lvalue = self.subscript_dlvalue(ctx, (target, node), accessors)?;
-        self.begin_awaited_setup_read(ctx, node.id);
+        self.subscript_dlvalue(ctx, (target, node), (&plan.getter, &plan.setter))
+    }
+
+    /// The place of the element the getter of `lvalue`, written-back subscript
+    /// `target`'s, loads, its store pending.
+    pub fn load_write_back(
+        &mut self,
+        ctx: &mut Context,
+        target: &ExprTree,
+        lvalue: SubscriptDLValue,
+    ) -> Result<Place, EmitError> {
+        let tables = self.tables;
+        let Some((node, plan)) = tables
+            .expression(target.node)
+            .and_then(|node| Some((node, write_back(node)?)))
+        else {
+            return self.refuse("access.write_back");
+        };
         let element =
             self.load_subscript(ctx, (target, node), &lvalue, (&plan.getter, plan.element.0))?;
         self.pending_write_backs.push(PendingWriteBack {

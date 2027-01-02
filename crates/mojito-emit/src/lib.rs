@@ -96,14 +96,16 @@
 //! ([`address_ops`]) and the variant storage ops ([`variant_ops`]); a
 //! walrus ([`walruses`]) stores where it is written and yields the value
 //! stored or its destination. Each expression gives a value in upstream's
-//! classes ([`values`]), which its consumer loads. The rules those calls follow, which nothing below
-//! the emitter reads, are `call_shape` (where each written argument goes),
+//! classes ([`values`]), which its consumer loads: a call's run-time arguments
+//! are written, converted, and loaded in three phases ([`arguments`]). The
+//! rules those calls follow, which nothing below the emitter reads, are `call_shape` (where each written argument goes),
 //! `call_defaults` (what an omitted one takes), `collector_rules` (which
 //! operands a collector takes, and its type), and `origin_loans` (the loans a
 //! value takes on the storage its type names). Every other construct is refused by
 //! a stable label ([`EmitError::Refused`]), which fails the compile.
 
 mod address_ops;
+mod arguments;
 mod binders;
 mod call_defaults;
 mod call_shape;

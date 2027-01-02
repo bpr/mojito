@@ -351,19 +351,22 @@ impl Emitter<'_> {
             &bindings,
             (args.len(), keywords),
         )?;
-        let mut setup = CallSetup::default();
-        let anchors = std::mem::replace(&mut self.anchors_allowed, anchors_call_arguments(node));
-        let operands = self.call_operands_into(ctx, (expression, node), (args, None), &mut setup);
-        self.anchors_allowed = anchors;
-        let mut operands = operands?;
-        operands.extend(self.keyword_operands(
+        let arguments = self.write_arguments(
             ctx,
             (expression, node),
+            (args, None, anchors_call_arguments(node)),
             (keywords, false),
-            &mut setup,
-        )?);
-        self.close_setup(ctx, node, setup);
+        )?;
         let location = node.location();
+        let collects = shape.as_ref().map(|shape| (shape, &bindings));
+        let converted = self.convert_arguments(
+            ctx,
+            arguments,
+            keywords,
+            (&filled, collects),
+            (&location, 0),
+        )?;
+        let (operands, collector) = self.load_arguments(ctx, converted, CallSetup::default())?;
         let dest = self.fresh(&location, None);
         let invalidations = self.call_invalidations(expression, node, &written);
         let edge = self.raise_edge(
@@ -380,20 +383,7 @@ impl Emitter<'_> {
         self.called.insert(node.id);
         self.call_sites.insert(location.clone().without_syntax());
         let target = self.value_target(ctx, node, callee.ty, filled.collector_position())?;
-        let mut built = self.filled_defaults(ctx, &filled.defaults, &location)?;
-        let collector = match shape.as_ref().filter(|_| filled.collects()) {
-            Some(shape) => self.written_collectors(
-                ctx,
-                (&written, &operands),
-                (keywords, &mut built),
-                (&filled, shape, &bindings),
-                (&location, 0),
-            )?,
-            None => None,
-        };
-        let operands = std::iter::once(callee.value)
-            .chain(filled.operands(&operands, &built))
-            .collect();
+        let operands = std::iter::once(callee.value).chain(operands).collect();
         let captures = self.call_captures(ctx, node);
         self.collecting_call_op(
             ctx,

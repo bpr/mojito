@@ -59,6 +59,9 @@ assets/ok/application_type_pack.mojo	-	ineligible	no-scalar-entry-shape
 assets/ok/application_value_pack.mojo	-	ineligible	no-scalar-entry-shape
 assets/ok/application_variadic_collector.mojo	-	ineligible	no-scalar-entry-shape
 assets/ok/application_where_clause.mojo	-	ineligible	no-scalar-entry-shape
+assets/ok/argument_conversion_every_callee.mojo	-	ineligible	no-scalar-entry-shape
+assets/ok/argument_conversion_order.mojo	-	ineligible	no-scalar-entry-shape
+assets/ok/argument_raise_before_conversion.mojo	-	ineligible	no-scalar-entry-shape
 assets/ok/arithmetic.mojo	-	ineligible	no-scalar-entry-shape
 assets/ok/array_comparable.mojo	-	ineligible	no-scalar-entry-shape
 assets/ok/array_display_literal_constructor.mojo	-	ineligible	no-scalar-entry-shape
@@ -1487,6 +1490,7 @@ assets/ok/ref_result_union_of_arguments.mojo	-	ineligible	no-scalar-entry-shape
 assets/ok/ref_return_call_result_field.mojo	-	ineligible	no-scalar-entry-shape
 assets/ok/ref_return_pointer_dereference.mojo	-	ineligible	no-scalar-entry-shape
 assets/ok/reference_argument_read_at_call_setup.mojo	-	ineligible	no-scalar-entry-shape
+assets/ok/reference_argument_read_last.mojo	-	ineligible	no-scalar-entry-shape
 assets/ok/reference_binding_value_capture.mojo	-	ineligible	no-scalar-entry-shape
 assets/ok/reference_call_assignment_target.mojo	-	ineligible	no-scalar-entry-shape
 assets/ok/reference_carrier_collection.mojo	-	ineligible	no-scalar-entry-shape
@@ -2014,6 +2018,7 @@ assets/ok/traits.mojo	-	ineligible	no-scalar-entry-shape
 assets/ok/transfer_after_closing_paren.mojo	-	ineligible	no-scalar-entry-shape
 assets/ok/transfer_into_owned_argument.mojo	-	ineligible	no-scalar-entry-shape
 assets/ok/transfer_into_read_parameter_borrows.mojo	-	ineligible	no-scalar-entry-shape
+assets/ok/transferred_argument_order.mojo	-	ineligible	no-scalar-entry-shape
 assets/ok/transferred_carrier_keeps_source_alive.mojo	-	ineligible	no-scalar-entry-shape
 assets/ok/transferred_view_loan_stays_shared.mojo	-	ineligible	no-scalar-entry-shape
 assets/ok/transparent_wrapper_struct.mojo	-	ineligible	no-scalar-entry-shape

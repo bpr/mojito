@@ -121,7 +121,8 @@ def reference_captures(k: Int) -> Int:
 # CHECK: [[G:[a-z0-9_]+]] = lit.var_decl () [] [mojito_var: mojito.var <"g", false>]: <() -> (lit.ref <lit.struct <"stored$vc$__storage"
 # CHECK-NOT: kgen.call_indirect
 # CHECK: [[SELF:[a-z0-9_]+]] = lit.ref_load ([[G]])
-# CHECK-NEXT: {{.*}} = kgen.call ([[SELF]], {{.*}}) [] [callee: kgen.func_symbol <"stored$vc$__storage.__call__"
+# CHECK-NOT: kgen.call_indirect
+# CHECK: {{.*}} = kgen.call ([[SELF]], {{.*}}) [] [callee: kgen.func_symbol <"stored$vc$__storage.__call__"
 # CHECK-NOT: kgen.call_indirect
 # CHECK-LABEL: kgen.generator {{.*}}mojito_symbol: builtin.string "stored$vc$__storage.__call__"
 def stored(k: Int) -> Int:

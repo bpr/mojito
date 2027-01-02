@@ -60,6 +60,9 @@ assets/ok/application_type_pack.mojo	main	exe-differential	sanitized
 assets/ok/application_value_pack.mojo	main	exe-differential	sanitized
 assets/ok/application_variadic_collector.mojo	main	exe-differential	sanitized
 assets/ok/application_where_clause.mojo	main	exe-differential	sanitized
+assets/ok/argument_conversion_every_callee.mojo	main	exe-differential	sanitized
+assets/ok/argument_conversion_order.mojo	main	exe-differential	sanitized
+assets/ok/argument_raise_before_conversion.mojo	main	exe-differential	sanitized
 assets/ok/arithmetic.mojo	main	exe-differential	sanitized
 assets/ok/array_comparable.mojo	main	exe-differential	sanitized
 assets/ok/array_display_literal_constructor.mojo	main	exe-differential	sanitized
@@ -1488,6 +1491,7 @@ assets/ok/ref_result_union_of_arguments.mojo	main	exe-differential	sanitized
 assets/ok/ref_return_call_result_field.mojo	main	exe-differential	sanitized
 assets/ok/ref_return_pointer_dereference.mojo	main	exe-differential	sanitized
 assets/ok/reference_argument_read_at_call_setup.mojo	main	exe-differential	sanitized
+assets/ok/reference_argument_read_last.mojo	main	exe-differential	sanitized
 assets/ok/reference_binding_value_capture.mojo	main	exe-differential	sanitized
 assets/ok/reference_call_assignment_target.mojo	main	exe-differential	sanitized
 assets/ok/reference_carrier_collection.mojo	main	exe-differential	sanitized
@@ -2015,6 +2019,7 @@ assets/ok/traits.mojo	main	exe-differential	sanitized
 assets/ok/transfer_after_closing_paren.mojo	main	exe-differential	sanitized
 assets/ok/transfer_into_owned_argument.mojo	main	exe-differential	sanitized
 assets/ok/transfer_into_read_parameter_borrows.mojo	main	exe-differential	sanitized
+assets/ok/transferred_argument_order.mojo	main	exe-differential	sanitized
 assets/ok/transferred_carrier_keeps_source_alive.mojo	main	exe-differential	sanitized
 assets/ok/transferred_view_loan_stays_shared.mojo	main	exe-differential	sanitized
 assets/ok/transparent_wrapper_struct.mojo	main	exe-differential	sanitized

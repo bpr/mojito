@@ -6,8 +6,8 @@
 //! them (`pop.array.create`).
 //!
 //! Each collected operand is emitted where the call evaluates it, as
-//! every other operand is ([`crate::calls`]). At the call, right after the
-//! defaults it fills ([`crate::defaults`]), a place the operand read where
+//! every other operand is ([`crate::arguments`]). When the call loads its
+//! arguments, a place the operand read where
 //! it lies is passed by its address instead of its value
 //! ([`Emitter::pack_reference`]): the read becomes the `mojito.ref_make`
 //! of the place, as upstream emits a borrowed argument as its lvalue's

@@ -822,7 +822,7 @@ impl<'a> Emitter<'a> {
     ) -> Result<Value, EmitError> {
         self.store_walrus_root(ctx, operand)?;
         let before = self.block().deref(ctx).iter(ctx).count();
-        let (value, start) = match self.setup_reference(ctx, operand, None) {
+        let (value, start) = match self.setup_reference(ctx, operand) {
             Some(call) => self.awaiting_setup(call, |this| this.operator_operand(ctx, operand))?,
             None => (self.operator_operand(ctx, operand)?, AwaitedStart::Unbuilt),
         };
@@ -1320,7 +1320,7 @@ impl<'a> Emitter<'a> {
             self.store_walrus_root(ctx, operand)?;
             let tail = self.block().deref(ctx).get_tail();
             let before = self.block().deref(ctx).iter(ctx).count();
-            let (value, start) = match self.setup_reference(ctx, operand, None) {
+            let (value, start) = match self.setup_reference(ctx, operand) {
                 Some(call) => self.awaiting_setup(call, |this| {
                     this.receiver(ctx, role.contract, operand, role.lends_immutably)
                 })?,
@@ -1354,15 +1354,7 @@ impl<'a> Emitter<'a> {
             }
             binding => binding,
         };
-        self.store_walrus_root(ctx, operand)?;
-        let before = self.block().deref(ctx).iter(ctx).count();
-        let value = self.call_operand(ctx, setup, operand, binding)?;
-        if address.is_none()
-            && (self.setup_read(ctx, operand) || self.call_setup_read(ctx, operand))
-        {
-            setup.defer(self, ctx, before, true);
-        }
-        Ok(value)
+        self.call_operand(ctx, setup, operand, binding)
     }
 
     /// `value`, chain operand `operand` a link takes by address as mutable as

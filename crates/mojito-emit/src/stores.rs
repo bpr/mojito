@@ -184,15 +184,15 @@ impl<'a> Emitter<'a> {
         let by_value = reads_receiver_by_value(Some(contract));
         let mut setup = CallSetup::default();
         let receiver = self.setup_receiver(ctx, contract, object, (&mut setup, by_value, lends))?;
-        let mut written = Vec::new();
+        let mut arguments = Vec::with_capacity(indexes.len());
         for (index, source) in indexes.iter().zip(&sources) {
             let Some(operand) = child(target, *index) else {
                 return self.refuse("call.operand");
             };
-            written.push(self.bound_operand(ctx, &mut setup, operand, binding(node, *source))?);
+            arguments.push(self.write_argument(ctx, operand, binding(node, *source))?);
         }
         let evaluated = between(self, ctx, contract, value_source)?;
-        self.close_setup(ctx, node, setup);
+        let written = self.arguments_as_written(ctx, arguments, setup)?;
         let edge = self.raise_edge(
             ctx,
             (
@@ -462,15 +462,12 @@ impl<'a> Emitter<'a> {
         contract: &CheckedCallContract,
         value: &ExprTree,
     ) -> Result<Value, EmitError> {
-        let mut setup = CallSetup::default();
         let binding =
             OperandBinding::of_argument(contract, CheckedCallArgumentSource::Positional(0));
         let anchors = std::mem::replace(&mut self.anchors_allowed, true);
-        let operand = self.call_operand_at(ctx, &mut setup, value, binding);
+        let operand = self.passed_operand(ctx, value, binding);
         self.anchors_allowed = anchors;
-        let operand = operand?;
-        setup.close(self, ctx);
-        Ok(operand)
+        operand
     }
 
     /// The call of in-place dunder `contract` at `site` on `receiver` with
@@ -842,7 +839,6 @@ impl<'a> Emitter<'a> {
     ) -> Result<Value, EmitError> {
         let bound = binding(node, source);
         let by_address = bound == Some(OperandBinding::Read { by_address: true });
-        let mut outside = CallSetup::default();
         let stored = if self.converts(value) {
             let adapted = contract
                 .boundary
@@ -862,14 +858,13 @@ impl<'a> Emitter<'a> {
                 return self.refuse("store.converted_value");
             }
             if by_address {
-                self.temporary_operand(ctx, &mut outside, (value, value), bound, true)
+                self.addressed_temporary(ctx, value, bound)
             } else {
-                self.call_operand_at(ctx, &mut outside, value, None)
+                self.passed_operand(ctx, value, None)
             }
         } else {
-            self.call_operand_at(ctx, &mut outside, value, bound)
+            self.passed_operand(ctx, value, bound)
         };
-        outside.close(self, ctx);
         let mut stored = stored?;
         if let Some(ty) = &node.ty {
             let at = self

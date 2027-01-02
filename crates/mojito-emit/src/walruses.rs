@@ -81,6 +81,11 @@ impl<'a> Emitter<'a> {
         let Some(ty) = place.ty.or_else(|| node.ty.map(TypeHandle::from)) else {
             return self.refuse("expr.untyped");
         };
+        if !self.yields_destination(expression, node) {
+            let stored = self.load_place(ctx, &place, ty, (&node.location(), place.root))?;
+            self.value_tys.insert(stored, ty);
+            return Ok(stored.into());
+        }
         Ok(AnyValue::Place(MLValue {
             origin: place.root,
             place,

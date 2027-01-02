@@ -1402,9 +1402,10 @@ package's checked syntax.
 | W9.16a | R3896 (landed 2027-01-01) | A nested `def`'s body is sealed with the statement that declares it. Landed with a frame per open `def` in the lift and the declarations. What was found is below. | The check seals, lifts, and declares a nested `def` a statement at a time. | W9.16 |
 | W9.16b | R3897 (landed 2027-01-01) | A nested `def`'s statements are emitted when the `def` ends. Landed with an open `def` held as an open statement of the body around it. What was found is below. | The emitter reads a nested `def`'s body through steps alone. | W9.16a |
 | W9.17 | R3612 (landed 2027-01-01) | The emitter reads an expression's operands from the checked nodes. Landed with every producer giving a value in upstream's classes, and one function loading each class. What was found is below | Every place, constant, and temporary is a value with no load built. | W9.7h, W9.8, W9.16b |
-| W9.17b | R3902 | A call converts an argument where it is written. | No argument's ops are moved. | W9.17 |
+| W9.17b | R3902 (landed 2027-01-02) | A call converts an argument where it is written. Landed with a call's arguments written, converted, and loaded in three phases. What was found is below. | No argument's ops are moved. | W9.17 |
+| W9.17b′ | R3909 | A collector takes its elements loaded, then rewrites each load into an address. | No collector erases an op. | W9.17b |
 | W9.17c | R3903 | A receiver and an operator's operands are read through their trees. | `receiver_core`, `setup_operand`, and `tested_operand` are gone. | W9.17b |
-| W9.17d | R3904 | A subscript's receiver and indexes are read through their trees. | No read of a subscript uses `CallSetup`. | W9.17c |
+| W9.17d | R3904 | A subscript's receiver and indexes are read through their trees. | No read of a subscript uses `CallSetup`. | W9.17c, W9.17b′ |
 | W9.17e | R3905 | A store through an accessor pair holds loaded values. | `CallSetup` and `AwaitedSetup` are gone. | W9.17d |
 | W9.17f | R3906 | A value's loans are found by walking its expression again. | `loans.rs` names no node. | W9.17e |
 | W9.17g | R3907 | A statement hands the emitter a tree of its expression. | `expr_tree.rs` is deleted. | W9.17f |
@@ -4209,6 +4210,25 @@ package's checked syntax.
     source locations. One shape outside the corpus changed: `own((x := v)^)` forwards the
     walrus's slot, as `own(x^)` does, where it named `__moveinit__`. Its output is the
     pin's both ways.
+- What R3902 (W9.17b) found, on 2027-01-02:
+  - Two passes over the parameters are not enough. The pin converts what a `*args`
+    collects before every other argument (`emitOperandsNeedingReEmission`), and a
+    `**kwargs` element at its collector's turn.
+  - What a `^` gives a call ends at the call, so `two(h^, h.v)` and `many(h^, n=h.v)`
+    read `h` first. Upstream passes the place, with no op for the move. Here the move is
+    an op, so it is built after every other load, and a `*args` collector that takes one
+    is built with it. A `**kwargs` collector moves at its own turn, as at the pin, which
+    rejects `kw(h.v, a=h^)`.
+  - A register-passable walrus is the value it stored, so it is loaded where it is
+    written, and a later argument that writes the name does not change it.
+  - Keeping a reference's handle where its call is written, whatever the callee's kind,
+    needed no rule of its own per producer. The condition that kept an accessor chain
+    over a temporary apart was not needed either.
+  - A conditional's copy moved to the call with the rest, ahead of R3903. R689, R715,
+    and R3487 landed with it. R3425 is left with the reads outside a call's arguments.
+    R691 is rewritten: the pin now rejects its program, and Mojito does not.
+  - Of the 4,020 corpus programs compared with the commit before, the output of five
+    probes of this order changed, and nothing else.
 - The slice sizes of W2 to W5 are estimates from line counts. The first entry
   of each stage corrects the stage's other entries against the tree it finds.
   In W6 to W10 the first entry of each part does.

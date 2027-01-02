@@ -4,8 +4,9 @@
 //!
 //! A call that leaves a slot to its default places the default's operand where
 //! the slot goes, positionally or by name ([`Emitter::place_filled`], over
-//! [`crate::call_defaults`]'s rules). The default's ops are built at the
-//! call, right before its call op ([`Emitter::filled_defaults`]): a literal's
+//! [`crate::call_defaults`]'s rules). The default's ops are built when its
+//! parameter's turn comes among the call's conversions, once every argument is
+//! written ([`Emitter::filled_defaults`], [`crate::arguments`]): a literal's
 //! constant, materialized at the parameter type as a written literal is; a
 //! recorded conversion of one, its constructor's call; or the
 //! `kgen.param_constant` of the compile-time application of the lifted default
