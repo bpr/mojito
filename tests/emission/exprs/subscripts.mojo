@@ -179,19 +179,21 @@ def rhs() -> Int:
 
 
 # An augmented assignment evaluates the index, the right side, the getter, and
-# the setter, in that order. The setter takes the getter's one index
-# evaluation and addresses the place the getter did, with no reload between
-# them, since a `ref self` getter only reads it.
+# the setter, in that order. The index is evaluated once, into storage of its own
+# that each accessor reads.
 # CHECK-LABEL: kgen.generator {{.*}}mojito_symbol: builtin.string "augmented_subscript"
 # CHECK: [[COUNTER:[a-z0-9_]+]] = lit.var_decl () [] [mojito_var: mojito.var <"counter"
 # CHECK: [[INDEX:[a-z0-9_]+]] = kgen.call () [] [callee: kgen.func_symbol <"next_index"
+# CHECK-NEXT: lit.ref_store ([[INDEX]], [[HELD:[a-z0-9_]+]])
 # CHECK-NEXT: [[RHS:[a-z0-9_]+]] = kgen.call () [] [callee: kgen.func_symbol <"rhs"
 # CHECK-NEXT: [[RECEIVER:[a-z0-9_]+]] = mojito.ref_make ([[COUNTER]])
+# CHECK-NEXT: [[INDEX:[a-z0-9_]+]] = lit.ref_load ([[HELD]])
 # CHECK-NEXT: [[OLD:[a-z0-9_]+]] = kgen.call ([[RECEIVER]], [[INDEX]]) [] [callee: kgen.func_symbol <"Counter.__getitem__"
 # CHECK-NEXT: lit.ref_store ([[OLD]], [[NEW:[a-z0-9_]+]])
 # CHECK-NEXT: [[TARGET:[a-z0-9_]+]] = mojito.ref_make ([[NEW]])
 # CHECK-NEXT: kgen.call ([[TARGET]], [[RHS]]) [] [callee: kgen.func_symbol <"SIMD.__iadd__"
 # CHECK-NEXT: [[RECEIVER:[a-z0-9_]+]] = mojito.ref_make ([[COUNTER]])
+# CHECK-NEXT: [[INDEX:[a-z0-9_]+]] = lit.ref_load ([[HELD]])
 # CHECK-NEXT: [[VALUE:[a-z0-9_]+]] = lit.ref_load ([[NEW]])
 # CHECK: kgen.call ([[RECEIVER]], [[INDEX]], [[VALUE]]) [] [callee: kgen.func_symbol <"Counter.__setitem__"
 def augmented_subscript():

@@ -30,7 +30,7 @@ landing, filing, or moving an entry edits that entry alone. The **Model:**
 bullet is an estimate, not a sort key. An entry marked *(standing)* is
 guidance kept in view, never scheduled.
 
-Next free ID: **R3920**.
+Next free ID: **R3921**.
 
 ## Ordered Work
 
@@ -1585,36 +1585,10 @@ to load it later.
 - A subscript an accessor pair loads and stores is a value in upstream's `DLValue`
   class where a use writes it since R3905 (2027-01-02), in
   `mojito-emit/src/dlvalues.rs`.
+- An accessor pair's index is held as it was written, for each accessor to take as an
+  argument of its own, since R3918 (2027-01-02), in
+  `mojito-emit/src/arguments/held.rs`.
 - None of these needs packages to hold ops.
-
-- [ ] **R3918 An accessor pair's index is held loaded**
-
-  Slice W9.17e′ of `docs/pliron-backend-pivot-plan.md`.
-  - Upstream's `SubscriptDLValue` holds its indexes as a call's unloaded operands
-    (`IREmitter::CallOperands`), converts one once, and loads it at each accessor's
-    call. Mojito builds each index's value where it is written, in a `HeldIndex`, and
-    adapts that value to each accessor.
-  - Sites: `raw_indexes`, `adapted_indexes`, and the two refusals of `aug.held_index`
-    (`crates/mojito-emit/src/stores.rs`). `DLValue`'s `Operands::Shared`
-    (`dlvalues.rs`) holds them.
-  - Probe: `a["x"] += 1`, where both accessors take a `K` that a `StringLiteral`
-    converts to. The pin converts it once, and Mojito once for each accessor (`lit4`
-    and `cv2` in `/home/bpr/claude/probes/r3905`). So does an owning getter
-    collector's `o[2] += 5`.
-  - Probe: `o[k] += 1`, where the getter takes `i: K` and the setter `var i: K`, stops
-    with `aug.held_index` (`ow_pv`). The pin copies `k` for the setter.
-  - Probe: `s[i] = inc(i)` stores at the index `inc` wrote at the pin, and at the old
-    one in Mojito (`imut`). So does a destructuring leaf whose index an earlier leaf
-    changes (`destr2`, its fifth part).
-  - Probe: `g[[1, 2, 3]] += 1`, where `__getitem__` takes a `List[Int]` and
-    `__setitem__` a `Span[Int, _]`, stops with `aug.held_index`. At the pin the operand
-    keeps its elements, evaluated once, and each call builds its own argument from them
-    (`InitializerUValue`). With `self.n + len(k)` in the getter and
-    `self.n = v * 2 + len(k)` in the setter it prints `11`, and `grow(g[[1, 2, 3]])`,
-    with `grow(mut x: Int)` adding 100, prints `209`.
-  - Done when `aug.held_index` is gone and the probes print what the pin does.
-  - Depends on R3905 (W9.17e).
-  - Model: Opus, Not Planned.
 
 - [ ] **R3919 A read of an accessor pair calls its getter where it is written**
 
@@ -1637,9 +1611,34 @@ to load it later.
     Mojito moves it.
   - Probe: a field of a pair's value at a `read` parameter stops with "place.Index is
     not emitted yet" (`v_self2`, `v_addr`, `v_with`, `y_refbind`).
-  - The probes are in `/home/bpr/claude/probes/r3905`, each beside its output at the pin.
+  - Probe: `a[b[0]] += rhs(1)`, where `b` is a pair too, calls `b`'s getter at each
+    call of an accessor of `a` at the pin, and once in Mojito (`m_self` in
+    `/home/bpr/claude/probes/r3918`).
+  - The other probes are in `/home/bpr/claude/probes/r3905`, each beside its output at the pin.
   - Done when they print what the pin does.
   - Depends on R3918 (W9.17e′).
+  - Model: Opus, Not Planned.
+
+- [ ] **R3920 A plain subscript store records no getter**
+
+  - Upstream forms the same `SubscriptDLValue` for `a[i] = v` as for `a[i] += v`. It
+    resolves the getter without calling it, and holds each index as that getter takes
+    it. Mojito's store holds its indexes for the setter alone.
+  - Probe: `a[7] = rhs(2)`, where both accessors take `*i: K` and an `Int` converts to
+    `K`, prints `conv 7` before `rhs 2` at the pin, and after it in Mojito (`col1`).
+  - Probe: `g[[1, 2]] = 3`, where `__getitem__` takes a `Span[Int, _]` and `__setitem__`
+    a `List[Int]`, is refused at the pin: "value passed to 'i' cannot be converted from
+    'Array[Int, Int(2)]' to 'List[Int]'". Mojito runs it (`st_A`). Both refuse
+    `g[[1, 2]] += 3`.
+  - Cause: the check resolves the getter of a store for its element type alone, and
+    `CheckedSubscriptLValue::Set` (`crates/mojito-checked/src/checked.rs`) carries no
+    `CheckedPairIndexes`.
+  - Fix: select the setter of a plain store through `accessor_pair`
+    (`crates/mojito-checker/src/checker/indexing.rs`), and record on `Set` what it
+    forms, which `Emitter::shared_indexes` then converts.
+  - The probes are in `/home/bpr/claude/probes/r3918`, each beside its output at the pin.
+  - Done when they print what the pin does.
+  - Depends on nothing.
   - Model: Opus, Not Planned.
 
 - [ ] **R3906 A value's loans are found by walking its expression again**
@@ -13246,26 +13245,6 @@ deliberately not on this list; they are in [`docs/non-goals.md`](non-goals.md).
   - Probe: swap the spread operand of `g(a)` over `def g(*xs: Reg)` for a
     `VariadicList[Other]` value: it verifies.
   - Found while landing R2324 (2026-11-18).
-  - Depends on nothing.
-  - Model: Opus, Not Planned.
-
-- [ ] **R2337 A sized-integer index into a `Some[Indexer]` accessor
-  passes a value where the template takes an address**
-
-  `assets/ok/indexer_collection_subscript.mojo` fails verification:
-  "argument 0 of 'List.__getitem__$ov$Some[Indexer]…' is received by
-  address but passes a Int32 value", and the same for `Array` with `Int8`.
-  Upstream passes a `read` of a type its template does not prove
-  register-passable as a `!lit.ref` until `LowerArgConventions` reads it
-  through in the instance.
-  - Cause: the subscript lowers the index by value at the template
-    accessor, whose `idx: Some[Indexer]` `by_address_parameter` takes by
-    address.
-  - Fix: address the index operand by the accessor's declared verdict, as
-    `Emitter::hold_index` addresses an augmented store's.
-  - Probe: `mojito check assets/ok/indexer_collection_subscript.mojo`.
-  - Found while landing R2324 (2026-11-18); it fails with R2324's rule
-    off too.
   - Depends on nothing.
   - Model: Opus, Not Planned.
 

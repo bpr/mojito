@@ -1407,7 +1407,7 @@ package's checked syntax.
 | W9.17c | R3903 (landed 2027-01-02) | A receiver and an operator's operands are read through their trees. Landed with each written, converted, and loaded as a call's argument is, in the new modules `receivers.rs`, `short_circuits.rs`, and `comparison_chains.rs`, and with a conditional over two places a reference everywhere. What was found is below. | `receiver_core`, `setup_operand`, and `tested_operand` are gone. | W9.17b |
 | W9.17d | R3904 (landed 2027-01-02) | A subscript builds an index its accessor takes at compile time, then removes it. Landed with the index sealed as the accessor's compile-time argument, so the subscript is the method call it is upstream. What was found is below. | `retire_unpassed` is gone. | W9.17b′ |
 | W9.17e | R3905 (landed 2027-01-02) | A store through an accessor pair holds loaded values. Landed with the pair, and a field of it, a `DLValue` (`mojito-emit/src/dlvalues.rs`) formed where it is written, whose every load calls the getter. Its indexes and its reads are W9.17e′ and W9.17e″. What was found is below. | `awaiting_setup`, `walrus_destinations`, and `pending_write_backs` are gone. | W9.17d |
-| W9.17e′ | R3918 | An accessor pair's index is held loaded. | `aug.held_index` is gone. | W9.17e |
+| W9.17e′ | R3918 (landed 2027-01-02) | An accessor pair's index is held loaded. Landed with each index a `SharedIndex` (`mojito-emit/src/arguments/held.rs`), which each accessor takes as an argument of its own. What was found is below. | `aug.held_index` is gone. | W9.17e |
 | W9.17e″ | R3919 | A read of an accessor pair calls its getter where it is written. | A read and a write form the same `DLValue`. | W9.17e′ |
 | W9.17f | R3906 | A value's loans are found by walking its expression again. | `loans.rs` names no node. | W9.17e″ |
 | W9.17g | R3907 | A statement hands the emitter a tree of its expression. | `expr_tree.rs` is deleted. | W9.17f |
@@ -4296,6 +4296,24 @@ package's checked syntax.
   - Of the 2,315 corpus programs that run, none prints anything else, and the text of
     1,151 changed. Instantiation shrinks by 10,200 instructions. Of 2,046 that are
     rejected or trap, none differs.
+- What R3918 (W9.17e′) found, on 2027-01-02:
+  - The entry says upstream converts an index once. It does so only where the getter's
+    parameter names an origin of its own (`emitOperandsNeedingReEmission`): what a
+    `*args` gathers, and a display a view borrows. Every other conversion is made again
+    by each accessor's call.
+  - The setter is selected over what the getter converted. So a `List[Int]` setter does
+    not take the display a `Span` getter borrowed, which is an `Array` by then.
+  - A temporary is moved into an owning accessor, not copied. An owning getter under
+    `+=` is therefore refused, and an owning setter alone is not.
+  - A display is not a value until a call constructs it. Its elements are held instead,
+    and the setter's construction is a second checked node (`CheckedSetterDisplay`).
+  - A plain store resolves its getter upstream, and so converts a collector's index
+    before the value. Mojito's records no getter: R3920.
+  - Of the 2,315 corpus programs that run, none prints anything else, and the text of 105
+    changed. Of 2,048 that are rejected or trap, none differs.
+  - Instantiation grows by 330 instructions, all but a few in
+    `assets/ok/inplace_subscript_value.mojo`, whose pair constructs a display for each
+    accessor. A generic `s[i] op= v` is 8 instructions longer as a generator.
 - The slice sizes of W2 to W5 are estimates from line counts. The first entry
   of each stage corrects the stage's other entries against the tree it finds.
   In W6 to W10 the first entry of each part does.

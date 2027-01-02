@@ -101,6 +101,7 @@ impl Checker<'_> {
                 ),
                 convention: effective.get(index).copied().flatten(),
                 by_address: by_address.get(index).copied().unwrap_or(false),
+                collected: false,
             });
         }
         for (position, parameter) in gathered {
@@ -110,6 +111,7 @@ impl Checker<'_> {
                 requires_place: false,
                 convention: collector,
                 by_address: false,
+                collected: true,
             });
         }
         let (result_ty, reference_result) = self.held_result(result, reference_result);
@@ -512,6 +514,7 @@ impl Checker<'_> {
                 ),
                 convention: effective_conventions.get(index).copied().flatten(),
                 by_address: by_address.get(index).copied().unwrap_or(false),
+                collected: false,
             });
         }
         // An owning (`var`/`deinit`) collector takes each element it gathers.
@@ -527,6 +530,7 @@ impl Checker<'_> {
                     requires_place: false,
                     convention: collector,
                     by_address: false,
+                    collected: true,
                 });
             }
         }
@@ -540,6 +544,7 @@ impl Checker<'_> {
                     requires_place: false,
                     convention: Some(ArgConvention::Var),
                     by_address: false,
+                    collected: false,
                 }
             }));
         }

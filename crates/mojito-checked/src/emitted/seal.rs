@@ -24,7 +24,8 @@
 //! far ([`Sealing::publish`]).
 
 use super::{
-    EmittedDesugar, EmittedExpr, EmittedNodes, EmittedSlot, EmittedStmt, Unsealed, substituted,
+    EmittedDesugar, EmittedExpr, EmittedNodes, EmittedSlot, EmittedStmt, Unsealed, ValueUse,
+    substituted,
 };
 use crate::ast_type::TableParam;
 use crate::checked::{
@@ -46,6 +47,7 @@ use mojito_dialect::kgen::param::order::same_type;
 use mojito_dialect::types::PayloadTyArg;
 use mojito_symbol::symbol::{LiftedOwner, lifted_owner};
 use pliron::context::Context;
+use std::borrow::Cow;
 use std::cell::RefCell;
 use std::collections::HashMap;
 use std::sync::Arc;
@@ -433,13 +435,14 @@ impl NodeMap for Seal<'_> {
         }
         let bracket_base = self.bracket_base(op);
         let op = self.shape_expression(node, op, facts).map_operands(self);
+        let made = self.sealed_displays(emitted.value_use(&node.at));
         let id = CheckedNodeId(self.tables.expressions.len() as u32);
         self.tables.expressions.push(expression_node(
             self.ctx,
             id,
             op,
             (node.at.span, node.at.source.clone(), syntax),
-            (facts, emitted.value_use(&node.at)),
+            (facts, &made),
             bracket_base,
         ));
         let ended = &mut self.tables.expressions[id.0 as usize].effects.invalidations;
@@ -691,6 +694,29 @@ impl<'a> Seal<'a> {
         if let Some(callee) = call.callee_slot() {
             callee.get_or_insert_default().display = true;
         }
+    }
+
+    /// What the consumer of a subscript makes of it (`made`), the constructions
+    /// its accessor pair's setter makes of display indexes sealed.
+    fn sealed_displays<'m>(&mut self, made: &'m ValueUse) -> Cow<'m, ValueUse> {
+        let indexes = [
+            made.subscript_store.as_deref().map(|pair| &pair.indexes),
+            (made.subscript_write_back.as_deref()).map(|pair| &pair.indexes),
+        ];
+        if (indexes.into_iter().flatten()).all(|indexes| indexes.setter_displays.is_empty()) {
+            return Cow::Borrowed(made);
+        }
+        let mut made = made.clone();
+        let store = (made.subscript_store.as_deref_mut()).map(|pair| &mut pair.indexes);
+        let written_back = (made.subscript_write_back.as_deref_mut()).map(|pair| &mut pair.indexes);
+        for display in (store.into_iter().chain(written_back))
+            .flat_map(|indexes| indexes.setter_displays.iter_mut())
+        {
+            let construction = self.expression(display.construction);
+            self.mark_display(construction);
+            display.construction = construction;
+        }
+        Cow::Owned(made)
     }
 
     /// Node `id` under implicit operations `ops`, one node per operation,
@@ -1609,12 +1635,12 @@ mod tests {
     use crate::checked::{
         BracketBinding, BracketBound, CheckedCallBoundary, CheckedCallContract, CheckedCapture,
         CheckedCommand, CheckedCondition, CheckedDef, CheckedDefaultWrapper, CheckedExcept,
-        CheckedFnParam, CheckedMatchCase, CheckedMethod, CheckedNodeId, CheckedOp, CheckedParamArg,
-        CheckedParameter, CheckedPathRead, CheckedSignature, CheckedStmtId, CheckedStmtOp,
-        CheckedStruct, CheckedSubscriptStore, CheckedSubscriptWriteBack, CheckedTables,
-        CheckedWithItem, ConformanceFacts, DecidedOp, DeclarationSites, ImplicitConstruct,
-        ImplicitOp, InteriorInvalidation, MatchEmission, MatchPlan, NodeFacts, Signatures,
-        TransferVerdict,
+        CheckedFnParam, CheckedMatchCase, CheckedMethod, CheckedNodeId, CheckedOp,
+        CheckedPairIndexes, CheckedParamArg, CheckedParameter, CheckedPathRead, CheckedSignature,
+        CheckedStmtId, CheckedStmtOp, CheckedStruct, CheckedSubscriptStore,
+        CheckedSubscriptWriteBack, CheckedTables, CheckedWithItem, ConformanceFacts, DecidedOp,
+        DeclarationSites, ImplicitConstruct, ImplicitOp, InteriorInvalidation, MatchEmission,
+        MatchPlan, NodeFacts, Signatures, TransferVerdict,
     };
     use crate::emitted::Unsealed;
     use crate::emitted::{
@@ -2367,6 +2393,7 @@ mod tests {
             subscript_store: Some(Box::new(CheckedSubscriptStore {
                 getter: getter.clone(),
                 setter,
+                indexes: CheckedPairIndexes::default(),
                 operand_ty: AstType::int(ctx),
                 result_ty: AstType::int(ctx),
             })),
@@ -2376,6 +2403,7 @@ mod tests {
             subscript_write_back: Some(Box::new(CheckedSubscriptWriteBack {
                 getter: getter.clone(),
                 setter: setter.clone(),
+                indexes: CheckedPairIndexes::default(),
                 value_keyword: "value".to_string(),
                 element: AstType::int(ctx),
             })),

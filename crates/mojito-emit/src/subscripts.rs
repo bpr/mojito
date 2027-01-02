@@ -99,12 +99,6 @@ pub struct AccessorShape {
 }
 
 impl AccessorShape {
-    /// Whether the accessor's collector owns the written operand `written` it
-    /// gathers.
-    pub fn takes(&self, written: usize) -> bool {
-        self.filled.gathers(written) && self.owns_elements()
-    }
-
     /// Whether the accessor's collector owns what it gathers.
     pub fn owns_elements(&self) -> bool {
         (self.collects.as_ref()).is_some_and(|(shape, _)| owns_elements(shape))

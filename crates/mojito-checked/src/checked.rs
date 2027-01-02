@@ -104,6 +104,9 @@ pub struct CheckedCallArgument {
     /// See [`CheckedArgumentConvention::by_address`].
     #[serde(default)]
     pub by_address: bool,
+    /// The callee's `*args` gathers it.
+    #[serde(default)]
+    pub collected: bool,
 }
 
 /// One run-time argument of a call and the effective convention of the
@@ -150,27 +153,15 @@ pub struct CheckedCallParameter {
 /// source value through different getter and setter parameter contracts.
 #[derive(Debug, Clone, serde::Serialize, serde::Deserialize)]
 pub enum CheckedCallValueAdjustment {
-    /// The implicit constructor `target`, applied at the conversion's own
-    /// compile-time arguments (a literal source's `IntLiteral[v]`).
-    ImplicitConversion {
-        target: String,
-        instantiated_args: Vec<PayloadTyArg>,
-        /// Whether the constructor takes its source by address: it borrows
-        /// it ([`ConversionSource::Borrow`]), or reads it
-        /// ([`ConversionSource::Read`]) at a type not proven
-        /// register-passable, as [`ConversionMaterialization::by_address`].
-        #[serde(default)]
-        source_by_address: bool,
-    },
+    /// The call of an `@implicit` constructor, its source adapted as the
+    /// conversion says.
+    ImplicitConversion(Box<ImplicitConstruct>),
     IndexNormalization {
         target: String,
     },
     MaterializeLiteral {
         target: AstType,
     },
-    /// The materialization of a `@__nonmaterializable` source to its
-    /// target, which the `ImplicitConversion` after it converts.
-    MaterializeSource(Box<ConversionMaterialization>),
 }
 
 /// Call-boundary facts for one supplied argument.
@@ -260,6 +251,39 @@ pub struct CheckedCallContract {
     pub raise_conversion: Option<Box<ConversionMaterialization>>,
 }
 
+/// An index an accessor pair converts once, where its subscript is formed, and
+/// holds for both accessors.
+///
+/// Upstream resolves the getter as it forms the `SubscriptDLValue`, which
+/// gives an operand whose parameter takes its origin, an element of a `*args`
+/// among them, storage of its own at the type it is taken at
+/// (`emitOperandsNeedingReEmission`), and resolves the setter over that.
+#[derive(Debug, Clone, serde::Serialize, serde::Deserialize)]
+pub struct CheckedFormedIndex {
+    pub source: CheckedCallArgumentSource,
+    /// The type it is held at.
+    pub ty: AstType,
+    pub adjustments: Vec<CheckedCallValueAdjustment>,
+}
+
+/// The construction an accessor pair's setter makes of a display index, where it
+/// is not its getter's.
+///
+/// The subscript's own index is the getter's. Each accessor constructs a display
+/// at its own parameter, out of elements evaluated once.
+#[derive(Debug, Clone, serde::Serialize, serde::Deserialize)]
+pub struct CheckedSetterDisplay {
+    pub source: CheckedCallArgumentSource,
+    pub construction: CheckedNodeId,
+}
+
+/// What both accessors of a pair take of its indexes.
+#[derive(Debug, Clone, Default, serde::Serialize, serde::Deserialize)]
+pub struct CheckedPairIndexes {
+    pub formed: Vec<CheckedFormedIndex>,
+    pub setter_displays: Vec<CheckedSetterDisplay>,
+}
+
 /// The accessor pair a nominal subscript a store writes applies.
 ///
 /// The subscript is the place of `receiver[index] OP= rhs`, or of
@@ -279,6 +303,8 @@ pub struct CheckedSubscriptStore {
     /// Present, it receives the getter's updated result by its value
     /// parameter's convention: taken when owned, read in place when `read`.
     pub setter: Option<CheckedCallContract>,
+    #[serde(default)]
+    pub indexes: CheckedPairIndexes,
     /// Ordinary value type read from the getter (the referent for `ref` results).
     pub operand_ty: AstType,
     pub result_ty: AstType,
@@ -309,6 +335,35 @@ impl CheckedSubscriptLValue {
             Self::WriteBack(_) | Self::Set { .. } => true,
         }
     }
+
+    /// What both accessors of the pair take of its indexes; `None` for a store
+    /// with no pair.
+    pub const fn indexes(&self) -> Option<&CheckedPairIndexes> {
+        match self {
+            Self::Store(store) => Some(&store.indexes),
+            Self::WriteBack(pair) => Some(&pair.indexes),
+            Self::Set { .. } => None,
+        }
+    }
+
+    /// The constructions its setter makes of display indexes.
+    fn setter_displays(&self) -> &[CheckedSetterDisplay] {
+        self.indexes()
+            .map_or(&[], |indexes| indexes.setter_displays.as_slice())
+    }
+
+    /// The accessors with each node they name replaced by `map`'s.
+    fn map_operands(mut self: Box<Self>, map: &mut dyn NodeMap) -> Box<Self> {
+        let indexes = match &mut *self {
+            Self::Store(store) => &mut store.indexes,
+            Self::WriteBack(pair) => &mut pair.indexes,
+            Self::Set { .. } => return self,
+        };
+        for display in &mut indexes.setter_displays {
+            display.construction = map.expression(display.construction);
+        }
+        self
+    }
 }
 
 /// The accessor pair through which a value `__getitem__`'s result, used as
@@ -328,6 +383,8 @@ pub struct CheckedSubscriptWriteBack {
     /// The selected `__setitem__`, over a value of the element type; it
     /// receives the temporary by its value parameter's convention.
     pub setter: CheckedCallContract,
+    #[serde(default)]
+    pub indexes: CheckedPairIndexes,
     /// The keyword the setter takes its value under.
     pub value_keyword: String,
     /// The getter's result type, the temporary's.
@@ -2301,9 +2358,15 @@ impl CheckedOp {
                 value: right,
                 yields_value: _,
             } => operands.extend([*left, *right]),
-            Self::Index { object, index, .. } => {
+            Self::Index {
+                object,
+                index,
+                lvalue,
+                ..
+            } => {
                 operands.push(*object);
                 index.operands(&mut operands);
+                operands.extend(setter_displays(lvalue.as_deref()));
             }
             Self::Call {
                 param_args,
@@ -2384,9 +2447,15 @@ impl CheckedOp {
             Self::SliceLiteral { lower, upper, step } => {
                 operands.extend([lower, upper, step].into_iter().flatten());
             }
-            Self::MultiIndex { object, args, .. } => {
+            Self::MultiIndex {
+                object,
+                args,
+                lvalue,
+                ..
+            } => {
                 operands.push(*object);
                 operands.extend(args.iter().map(CheckedSubscriptArg::value));
+                operands.extend(setter_displays(lvalue.as_deref()));
             }
             Self::TString { parts, .. } => {
                 operands.extend(parts.iter().filter_map(|part| match part {
@@ -2433,9 +2502,15 @@ impl CheckedOp {
                 nodes.extend(args);
                 nodes.extend(kwargs.iter().map(|kwarg| kwarg.value));
             }
-            Self::Index { object, index, .. } => {
+            Self::Index {
+                object,
+                index,
+                lvalue,
+                ..
+            } => {
                 nodes.push(*object);
                 index.reached(&mut nodes);
+                nodes.extend(setter_displays(lvalue.as_deref()));
             }
             _ => nodes = self.operands(),
         }
@@ -2574,7 +2649,7 @@ impl CheckedOp {
                     index: index.map_operands(map),
                     result: *result,
                     selected: selected.clone(),
-                    lvalue: lvalue.clone(),
+                    lvalue: lvalue.clone().map(|lvalue| lvalue.map_operands(map)),
                 }
             }
             Self::Call {
@@ -2710,12 +2785,12 @@ impl CheckedOp {
             } => Self::MultiIndex {
                 result: *result,
                 selected: selected.clone(),
-                lvalue: lvalue.clone(),
                 object: map.expression(*object),
                 args: args
                     .iter()
                     .map(|argument| argument.map_operands(map))
                     .collect(),
+                lvalue: lvalue.clone().map(|lvalue| lvalue.map_operands(map)),
             },
             Self::TString { parts, raw } => Self::TString {
                 parts: parts
@@ -7176,6 +7251,17 @@ fn node_callee(facts: &NodeFacts) -> Option<Box<CheckedCallee>> {
         construction: facts.construction.clone(),
     };
     (!callee.is_empty()).then(|| Box::new(callee))
+}
+
+/// The nodes of the constructions the setter of `lvalue` makes of display
+/// indexes.
+fn setter_displays(
+    lvalue: Option<&CheckedSubscriptLValue>,
+) -> impl Iterator<Item = CheckedNodeId> + '_ {
+    (lvalue
+        .map_or(&[][..], CheckedSubscriptLValue::setter_displays)
+        .iter())
+    .map(|display| display.construction)
 }
 
 /// The accessor pair the consumer of a subscript writes its place through

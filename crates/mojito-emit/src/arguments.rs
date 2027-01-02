@@ -37,6 +37,8 @@
 //! kept alive until the construct consuming it ends, as upstream keeps a
 //! temporary argument live until its call returns.
 
+mod held;
+
 use pliron::context::Context;
 use pliron::r#type::TypeHandle;
 use pliron::value::Value;
@@ -66,6 +68,8 @@ use crate::places::read_origin;
 use crate::receivers::Receiver;
 use crate::subscripts::{AccessorShape, Written};
 use crate::values::{AnyValue, Load, MLValue, MRValue, Operand, SRValue, Uses};
+
+pub use held::{HeldOperand, SharedIndex};
 
 /// A written argument of a call, and what its conversion and its load still
 /// owe it.
@@ -225,6 +229,9 @@ impl<'a> Emitter<'a> {
     where
         'a: 'e,
     {
+        if let Some(element) = self.held_element(ctx, operand, binding)? {
+            return Ok(element);
+        }
         let node = operand.node;
         let operand = self.untransferred(operand);
         let state = self.written(ctx, operand, binding)?;
@@ -378,8 +385,25 @@ impl<'a> Emitter<'a> {
                 self.convert_argument(ctx, argument)?
             });
         }
+        let (operands, write_backs) = self.accessor_loads(ctx, converted, (gathers, owned))?;
+        let mut operands = operands.into_iter();
+        let Some(receiver) = operands.next().and_then(|receiver| receiver.value()) else {
+            return self.refuse("call.operand");
+        };
+        Ok((receiver, operands.collect(), write_backs))
+    }
+
+    /// The converted operands `arguments` of an accessor, loaded in source
+    /// order, one it `gathers` at its position as an element of its collector,
+    /// `owned` by it or not; and what the accessor stores back.
+    fn accessor_loads<'e>(
+        &mut self,
+        ctx: &mut Context,
+        arguments: Vec<Argument<'e>>,
+        (gathers, owned): (impl Fn(usize) -> bool, bool),
+    ) -> Result<(Vec<Written>, WriteBacks<'e>), EmitError> {
         let (moved, read): (Vec<_>, Vec<_>) =
-            (converted.into_iter().enumerate()).partition(|(_, argument)| argument.moves());
+            (arguments.into_iter().enumerate()).partition(|(_, argument)| argument.moves());
         let mut operands = Vec::with_capacity(moved.len() + read.len());
         let mut write_backs = Vec::new();
         for (at, argument) in read.into_iter().chain(moved) {
@@ -391,11 +415,8 @@ impl<'a> Emitter<'a> {
             operands.push((at, operand));
         }
         operands.sort_by_key(|(at, _)| *at);
-        let mut operands = operands.into_iter().map(|(_, operand)| operand);
-        let Some(receiver) = operands.next().and_then(|receiver| receiver.value()) else {
-            return self.refuse("call.operand");
-        };
-        Ok((receiver, operands.collect(), write_backs))
+        let operands = operands.into_iter().map(|(_, operand)| operand).collect();
+        Ok((operands, write_backs))
     }
 
     /// The operand `operand` binding `binding`, whose consumer takes it where

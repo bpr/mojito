@@ -23,20 +23,19 @@ use mojito_ast::ast::ArgConvention;
 use mojito_checked::ast_type::AstType;
 use mojito_checked::checked::{
     CheckedCallArgumentSource, CheckedCallContract, CheckedCallValueAdjustment, CheckedExpr,
-    CheckedNodeId, CheckedOp, CheckedSubscriptLValue,
+    CheckedOp, CheckedSubscriptLValue, ConversionSource,
 };
 use mojito_common::token::SourceSpan;
 use mojito_dialect::lit::types::{OriginMutSlot, RefType};
 use mojito_dialect::place::{Place, Proj};
 use mojito_dialect::types::isa;
 
-use crate::arguments::Argument;
+use crate::arguments::{Argument, SharedIndex};
 use crate::calls::{CallInvalidation, binding, child, raise_conversion};
 use crate::emitter::{EmitError, Emitter};
 use crate::expr_tree::ExprTree;
 use crate::operand_bindings::OperandBinding;
 use crate::receivers::SharedReceiver;
-use crate::stores::HeldIndex;
 use crate::subscripts::{AccessorCall, AccessorShape, ResultRegister, Written};
 
 /// An lvalue with no address.
@@ -87,12 +86,9 @@ enum Operands<'e> {
         getter: &'e CheckedCallContract,
         element: TypeHandle,
         receiver: Box<SharedReceiver<'e>>,
-        indexes: Vec<SharedIndex>,
+        indexes: Vec<SharedIndex<'e>>,
     },
 }
-
-/// An index held for both accessors, by its node and the source it serves.
-pub type SharedIndex = (CheckedNodeId, CheckedCallArgumentSource, HeldIndex);
 
 impl<'a> Emitter<'a> {
     /// Whether `expression` designates an lvalue its setter stores: a
@@ -311,9 +307,7 @@ impl<'a> Emitter<'a> {
     /// Subscript `target`, whose core is `node`, formed, as upstream forms a
     /// `SubscriptDLValue`. A plain store's receiver and indexes are written as its
     /// setter takes them. A pair's are the receiver as the getter takes it, then
-    /// each raw index, each evaluated once for both accessors: an index either
-    /// one's collector gathers is held where both can read it
-    /// ([`Self::raw_indexes`]), since a collector takes an element's address.
+    /// each index, held for both accessors ([`Self::shared_indexes`]).
     fn subscript_dlvalue<'e>(
         &mut self,
         ctx: &mut Context,
@@ -349,19 +343,20 @@ impl<'a> Emitter<'a> {
             });
         };
         let shape = self.accessor_shape(ctx, target, (node, getter), &sources)?;
-        let stored = self.accessor_shape(ctx, target, (node, setter), &stored)?;
         let lends = self.accessor_lends(&shape, getter)?;
         let receiver = Box::new(self.shared_receiver(ctx, getter, object, lends)?);
-        let raw = self.raw_indexes(
-            ctx,
-            target,
-            (&indexes, &sources),
-            [Some(getter), Some(setter)],
-            (&[&shape, &stored], true),
-        )?;
-        let indexes = (raw.into_iter().zip(sources))
-            .map(|((operand, held), source)| (operand.node, source, held))
-            .collect();
+        let Some(taken) = (node.op.subscript_lvalue()).and_then(CheckedSubscriptLValue::indexes)
+        else {
+            return self.refuse("place.accessor_pair");
+        };
+        let mut operands = Vec::with_capacity(indexes.len());
+        for (index, source) in indexes.into_iter().zip(sources) {
+            let Some(operand) = child(target, index) else {
+                return self.refuse("call.operand");
+            };
+            operands.push((operand, source));
+        }
+        let indexes = self.shared_indexes(ctx, target, operands, taken)?;
         Ok(SubscriptDLValue {
             target,
             node,
@@ -394,11 +389,12 @@ impl<'a> Emitter<'a> {
             return self.refuse("access.getter");
         };
         let (getter, element) = (*getter, *element);
-        let sources = index_sources(indexes);
+        let sources: Vec<_> = indexes.iter().map(SharedIndex::source).collect();
         let shape = self.accessor_shape(ctx, target, (node, getter), &sources)?;
         let lends = self.accessor_lends(&shape, getter)?;
-        let written = self.adapted_indexes(ctx, target, indexes, (getter, None), &shape)?;
+        let arguments = self.accessor_indexes(ctx, indexes, (getter, false), &shape)?;
         let (value, around) = self.accessor_receiver(ctx, receiver, (getter, lends), None)?;
+        let written = self.load_indexes(ctx, arguments, &shape)?;
         let call = AccessorCall {
             contract: getter,
             shape,
@@ -477,10 +473,10 @@ impl<'a> Emitter<'a> {
                 let getter = *getter;
                 shape = self.accessor_shape(ctx, target, (node, setter), &sources)?;
                 let lends = self.accessor_lends(&shape, setter)?;
-                let accessors = (setter, Some(getter));
-                written = self.adapted_indexes(ctx, target, indexes, accessors, &shape)?;
+                let arguments = self.accessor_indexes(ctx, indexes, (setter, true), &shape)?;
                 (receiver, around) =
                     self.accessor_receiver(ctx, shared, (setter, lends), Some(getter))?;
+                written = self.load_indexes(ctx, arguments, &shape)?;
                 write_backs = Vec::new();
                 conversion = setter.raise_conversion.as_deref();
                 invalidations = Self::call_boundary(setter, &location);
@@ -565,10 +561,8 @@ impl<'a> Emitter<'a> {
         }
         let converts_by_address = matches!(
             adjustments.first(),
-            Some(CheckedCallValueAdjustment::ImplicitConversion {
-                source_by_address: true,
-                ..
-            })
+            Some(CheckedCallValueAdjustment::ImplicitConversion(conversion))
+                if conversion.source != ConversionSource::Owned
         );
         let value = match *element {
             StoredElement::Value(value) | StoredElement::Passed(value, _) => value,
@@ -583,13 +577,7 @@ impl<'a> Emitter<'a> {
                 self.copied_place(ctx, slot, (ty, &location))?
             }
         };
-        let parameter_ty = argument.map(|argument| &argument.parameter_ty);
-        let value = self.value_adjustments(
-            ctx,
-            adjustments,
-            parameter_ty.copied().map(TypeHandle::from),
-            (value, &location),
-        )?;
+        let value = self.value_adjustments(ctx, adjustments, (value, &location))?;
         if owned || !by_address {
             return Ok(value);
         }
@@ -624,11 +612,6 @@ fn accessors(
             pair.setter.as_ref()?,
         )),
     }
-}
-
-/// The sources `indexes` serve.
-fn index_sources(indexes: &[SharedIndex]) -> Vec<CheckedCallArgumentSource> {
-    indexes.iter().map(|(_, source, _)| *source).collect()
 }
 
 /// The sources `sources` a subscript's indexes serve and, last, the one its

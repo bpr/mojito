@@ -149,6 +149,7 @@ impl From<Value> for AnyValue<'_> {
 }
 
 /// A compile-time value, with no op built for it.
+#[derive(Clone)]
 pub struct PValue {
     pub constant: Const,
     /// The type the constant's own value has, when it has one.
@@ -185,6 +186,7 @@ pub struct SBValue {
 
 /// A borrowed value in memory: a field of a temporary, or of what a reference
 /// a call returned refers to, which no name reaches.
+#[derive(Clone)]
 pub struct MBValue {
     pub place: Place,
     /// The type a load of it reads.
@@ -195,12 +197,14 @@ pub struct MBValue {
 
 /// What a reference a call returned refers to, typed `ty`: the place reached
 /// through the hidden slot that holds the reference with its loans.
+#[derive(Clone)]
 pub struct MBPValue {
     pub place: Place,
     pub ty: TypeHandle,
 }
 
 /// A place a name reaches.
+#[derive(Clone)]
 pub struct MLValue {
     pub place: Place,
     /// The type a load of it reads.
@@ -213,6 +217,7 @@ pub struct MLValue {
 }
 
 /// How a load of an [`MLValue`] is built.
+#[derive(Clone)]
 pub enum Load {
     /// A local's whole slot, which the load itself copies.
     Slot,

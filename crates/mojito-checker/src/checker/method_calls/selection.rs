@@ -734,9 +734,7 @@ impl Checker<'_> {
 }
 
 /// The adaptations a call makes of one source operand (`made`), as the call's
-/// boundary freezes them for that call alone. A conversion takes its source
-/// by address when its constructor's declared parameter does, which the
-/// node's own [`mojito_checked::checked::ConversionSource`] says.
+/// boundary freezes them for that call alone.
 pub(in crate::checker) fn call_value_adjustments(
     made: &ValueUse,
 ) -> Vec<mojito_checked::checked::CheckedCallValueAdjustment> {
@@ -746,20 +744,9 @@ pub(in crate::checker) fn call_value_adjustments(
             target: target.clone(),
         }]
     } else if let Some(conversion) = &made.implicit_conversion {
-        conversion
-            .materialization
-            .clone()
-            .map(|materialization| {
-                CheckedCallValueAdjustment::MaterializeSource(Box::new(materialization))
-            })
-            .into_iter()
-            .chain([CheckedCallValueAdjustment::ImplicitConversion {
-                target: conversion.constructor.as_str().to_string(),
-                instantiated_args: conversion.instantiated_args.clone(),
-                source_by_address: conversion.source
-                    != mojito_checked::checked::ConversionSource::Owned,
-            }])
-            .collect()
+        vec![CheckedCallValueAdjustment::ImplicitConversion(
+            conversion.clone(),
+        )]
     } else {
         made.literal_materialization().map_or_default(|target| {
             vec![CheckedCallValueAdjustment::MaterializeLiteral { target }]

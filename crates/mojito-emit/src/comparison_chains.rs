@@ -22,7 +22,7 @@ use pliron::value::Value;
 use mojito_ast::ast::{ArgConvention, InfixOp};
 use mojito_checked::checked::{
     CheckedCallArgumentSource, CheckedCallContract, CheckedCallValueAdjustment, CheckedCompareLink,
-    CheckedExpr, CheckedOp,
+    CheckedExpr, CheckedOp, ConversionSource,
 };
 use mojito_common::slot::VarId;
 use mojito_dialect::hlcf::ops::{IfOp, YieldOp, new_op};
@@ -374,10 +374,8 @@ impl<'a> Emitter<'a> {
         };
         let by_address = matches!(
             adjustments.first(),
-            Some(CheckedCallValueAdjustment::ImplicitConversion {
-                source_by_address: true,
-                ..
-            })
+            Some(CheckedCallValueAdjustment::ImplicitConversion(conversion))
+                if conversion.source != ConversionSource::Owned
         );
         let source = match middle {
             Middle::Owned(place) | Middle::Lent(place) => {
@@ -389,11 +387,7 @@ impl<'a> Emitter<'a> {
                 _ => value,
             },
         };
-        let parameter_ty = (right != link.checked.reflected)
-            .then(|| link.contract.arguments.first())
-            .flatten()
-            .map(|argument| argument.parameter_ty.0);
-        self.value_adjustments(ctx, adjustments, parameter_ty, (source, &location))
+        self.value_adjustments(ctx, adjustments, (source, &location))
     }
 
     /// The value middle `operand` has at `place`.
@@ -566,6 +560,7 @@ mod tests {
                 requires_place: matches!(argument, Some(ArgConvention::Mut | ArgConvention::Ref)),
                 convention: argument,
                 by_address: false,
+                collected: false,
             }],
             captures: Vec::new(),
             reference_result: None,

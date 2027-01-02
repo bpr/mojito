@@ -16,6 +16,8 @@ assets/ok/access_beside_live_ref_binding.mojo	main	exe-differential	sanitized
 assets/ok/accesses_unchecked_string_form.mojo	main	exe-differential	sanitized
 assets/ok/accessor_fills_its_run_time_defaults.mojo	main	exe-differential	sanitized
 assets/ok/accessor_pair_collects_its_index_apart.mojo	main	exe-differential	sanitized
+assets/ok/accessor_pair_constructs_a_display_for_each.mojo	main	exe-differential	sanitized
+assets/ok/accessor_pair_holds_its_index.mojo	main	exe-differential	sanitized
 assets/ok/accessor_pair_reloads_at_each_access.mojo	main	exe-differential	sanitized
 assets/ok/add.mojo	main	exe-differential	sanitized
 assets/ok/address_of_reference_result.mojo	main	exe-differential	sanitized
@@ -209,6 +211,7 @@ assets/ok/closure_type_names_nested_def.mojo	main	exe-differential	sanitized
 assets/ok/closure_witness_forwards_owned_argument.mojo	main	exe-differential	sanitized
 assets/ok/closures.mojo	main	exe-differential	sanitized
 assets/ok/codepoint_from_string.mojo	main	exe-differential	sanitized
+assets/ok/collecting_getter_converts_an_index_once.mojo	main	exe-differential	sanitized
 assets/ok/collection_display_default.mojo	main	exe-differential	sanitized
 assets/ok/collection_display_hole_deduction.mojo	main	exe-differential	sanitized
 assets/ok/collection_fill_with_raising.mojo	main	exe-differential	sanitized

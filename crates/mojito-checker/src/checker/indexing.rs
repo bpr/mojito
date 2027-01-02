@@ -5,6 +5,11 @@
 #[allow(clippy::wildcard_imports, reason = "page of one split module")]
 use super::*;
 use mojito_ast::lang_items::LangItem;
+use mojito_checked::checked::{
+    CheckedCallArgumentSource, CheckedCallContract, CheckedCallValueAdjustment, CheckedFormedIndex,
+    CheckedPairIndexes, CheckedSetterDisplay, ConversionSource,
+};
+use mojito_checked::emitted::ValueUse;
 use mojito_dialect::kgen::param::attrs::ParamListSizeAttr;
 use mojito_dialect::kgen::param::domain::spellable_type;
 use mojito_dialect::kgen::param::type_value::as_type;
@@ -35,6 +40,23 @@ pub(super) enum SubscriptLValue {
     },
 }
 
+/// The index operands of a getter-setter subscript as they are before either
+/// accessor is selected over them
+/// ([`Checker::check_shared_subscript_operands`]).
+#[derive(Default)]
+pub(super) struct SharedIndexOperands {
+    checked: Vec<ValueAdjustmentSnapshot>,
+    displays: Vec<(SourceSpan, ValueUse)>,
+}
+
+/// The accessor pair of a subscript, and what both take of its indexes
+/// ([`Checker::accessor_pair`]).
+pub(super) struct AccessorPair {
+    pub(super) getter: CheckedCallContract,
+    pub(super) setter: CheckedCallContract,
+    pub(super) indexes: CheckedPairIndexes,
+}
+
 /// The getter a subscript of a struct value reads through, as upstream's
 /// `SubscriptNode` selects it: one run-time typing and one compile-time
 /// application share it ([`Checker::subscript_getter`]).
@@ -57,6 +79,16 @@ pub(super) fn subscript_indices(place: &Expr) -> Vec<&Expr> {
         ExprKind::MultiIndex { args, .. } => args.iter().map(SubscriptArg::value).collect(),
         _ => Vec::new(),
     }
+}
+
+/// The occurrence of the index `contract` takes as `source`.
+fn index_source(
+    contract: &CheckedCallContract,
+    source: CheckedCallArgumentSource,
+) -> Option<&SourceSpan> {
+    (contract.boundary.arguments.iter())
+        .find(|argument| argument.source == source)
+        .map(|argument| &argument.value_source)
 }
 
 /// The diagnostic for a store through a reference `accessor` returns that
@@ -511,24 +543,99 @@ impl Checker<'_> {
     pub(super) fn check_shared_subscript_operands(
         &self,
         place: &Expr,
-    ) -> Result<Vec<ValueAdjustmentSnapshot>, TypeError> {
+    ) -> Result<SharedIndexOperands, TypeError> {
         let operands = subscript_indices(place)
             .into_iter()
-            .filter(|index| !index.is_slice_literal() && !index.is_display())
+            .filter(|index| !index.is_slice_literal())
             .collect::<Vec<_>>();
-        for operand in &operands {
+        let mut shared = SharedIndexOperands::default();
+        let mut sources = Vec::new();
+        for operand in operands {
+            let source = operand.source_span();
             // A read of the same subscript checked earlier left the index
             // the getter's conversion, which is not the operand's own.
-            if let Some(mut made) = self.use_mut(&operand.source_span()) {
+            if let Some(mut made) = self.use_mut(&source) {
                 made.implicit_conversion = None;
             }
-            self.infer(operand)?;
+            if operand.is_display() {
+                let made = self.value_use(&source).clone();
+                shared.displays.push((source, made));
+            } else {
+                self.infer(operand)?;
+                sources.push(source);
+            }
         }
-        let sources = operands
-            .into_iter()
-            .map(Expr::source_span)
-            .collect::<Vec<_>>();
-        Ok(self.snapshot_value_adjustments(&sources))
+        shared.checked = self.snapshot_value_adjustments(&sources);
+        Ok(shared)
+    }
+
+    /// The accessor pair of subscript `place`, whose `getter` is selected: its
+    /// `__setitem__`, storing a value of type `element` under `value_name`, is
+    /// selected over the `shared` index operands, each in its pre-call state or,
+    /// where forming the pair converts it, as the getter takes it. Neither
+    /// accessor's adaptations stay on an operand: each travels with its
+    /// contract.
+    pub(super) fn accessor_pair(
+        &self,
+        place: &Expr,
+        shared: &SharedIndexOperands,
+        mut getter: CheckedCallContract,
+        (value_name, element): (&str, AstType),
+    ) -> Result<AccessorPair, TypeError> {
+        let site = place.source_span();
+        self.adapt_displays(&shared.displays, &mut getter);
+        let formed = self.formed_indexes(place, &mut getter);
+        self.restore_value_adjustments(&shared.checked);
+        let mut constructed = Vec::new();
+        for (source, before) in &shared.displays {
+            let mut made = self.value_use(source).clone();
+            made.implicit_conversion = None;
+            let held = formed
+                .iter()
+                .any(|index| index_source(&getter, index.source) == Some(source));
+            self.reuse(source, if held { &made } else { before });
+            constructed.push((source, made, held));
+        }
+        self.remove_argument_invalidations(&getter.boundary);
+
+        let (over, converted) = self.formed_place(place, &getter, &formed);
+        let value = self.synthetic_store_value(place, element);
+        let mut setter = self.pair_setter(&over, value_name, &value)?;
+        self.release_synthetic_store_value(&site, &value, &mut setter);
+        for (source, index) in &converted {
+            let borrowed = self.value_use(&index.source_span()).materialized_temporary;
+            self.release_synthetic_store_value(source, index, &mut setter);
+            if borrowed.is_some() {
+                self.use_at(source.clone()).materialized_temporary = borrowed;
+            }
+        }
+        self.adapt_displays(&shared.displays, &mut setter);
+        let mut setter_displays = Vec::new();
+        for (source, made, held) in constructed {
+            let construction = self.value_use(source).construction;
+            if !held
+                && construction != made.construction
+                && let Some(construction) = construction
+                && let Some(argument) =
+                    (setter.boundary.arguments.iter()).find(|it| it.value_source == *source)
+            {
+                setter_displays.push(CheckedSetterDisplay {
+                    source: argument.source,
+                    construction,
+                });
+            }
+            self.reuse(source, &made);
+        }
+        self.restore_value_adjustments(&shared.checked);
+        self.remove_argument_invalidations(&setter.boundary);
+        Ok(AccessorPair {
+            getter,
+            setter,
+            indexes: CheckedPairIndexes {
+                formed,
+                setter_displays,
+            },
+        })
     }
 
     /// The nominal subscript `target` as an assignment target, as upstream's
@@ -768,6 +875,126 @@ impl Checker<'_> {
         Ok(())
     }
 
+    /// Move what `accessor` makes of the construction of each of `displays` onto
+    /// its contract: its other accessor may construct the display at the same
+    /// type.
+    fn adapt_displays(
+        &self,
+        displays: &[(SourceSpan, ValueUse)],
+        accessor: &mut CheckedCallContract,
+    ) {
+        for argument in &mut accessor.boundary.arguments {
+            if !displays
+                .iter()
+                .any(|(source, _)| *source == argument.value_source)
+            {
+                continue;
+            }
+            let construction = (self.emitter.borrow())
+                .construction(&argument.value_source)
+                .map(Expr::source_span);
+            let conversion = construction
+                .and_then(|construction| self.use_mut(&construction)?.implicit_conversion.take());
+            (argument.adjustments)
+                .extend(conversion.map(CheckedCallValueAdjustment::ImplicitConversion));
+        }
+    }
+
+    /// The indexes of subscript `place` its pair converts where it is formed, as
+    /// its `getter` takes them, whose adaptations of them move off its contract.
+    /// Upstream gives an operand storage of its own, at the type its parameter
+    /// takes, where that parameter names an origin of its own: what a `*args`
+    /// gathers, unless it lies at that type already and the collector only reads
+    /// it; and a display a view borrows, at the type it is constructed at.
+    fn formed_indexes(
+        &self,
+        place: &Expr,
+        getter: &mut CheckedCallContract,
+    ) -> Vec<CheckedFormedIndex> {
+        let mut formed = Vec::new();
+        for argument in &getter.arguments {
+            let Some(boundary) = (getter.boundary.arguments.iter_mut())
+                .find(|boundary| boundary.source == argument.source)
+            else {
+                continue;
+            };
+            let display = (subscript_indices(place).iter())
+                .any(|index| index.is_display() && index.source_span() == boundary.value_source);
+            if argument.collected {
+                let owned = matches!(
+                    argument.convention,
+                    Some(ArgConvention::Var | ArgConvention::Deinit)
+                );
+                if display || owned || !boundary.adjustments.is_empty() {
+                    formed.push(CheckedFormedIndex {
+                        source: argument.source,
+                        ty: argument.parameter_ty,
+                        adjustments: std::mem::take(&mut boundary.adjustments),
+                    });
+                }
+                continue;
+            }
+            let viewed = matches!(
+                boundary.adjustments.as_slice(),
+                [CheckedCallValueAdjustment::ImplicitConversion(conversion)]
+                    if matches!(conversion.source, ConversionSource::Borrow { .. })
+            );
+            if display
+                && viewed
+                && let Some(ty) = self.type_at(&boundary.value_source)
+            {
+                formed.push(CheckedFormedIndex {
+                    source: argument.source,
+                    ty,
+                    adjustments: Vec::new(),
+                });
+            }
+        }
+        formed
+    }
+
+    /// Subscript `place` as its setter is selected over it, each index `formed`
+    /// converts a value of the type it is held at, and the occurrence of each
+    /// index a value of its own stands for, beside it.
+    fn formed_place(
+        &self,
+        place: &Expr,
+        getter: &CheckedCallContract,
+        formed: &[CheckedFormedIndex],
+    ) -> (Expr, Vec<(SourceSpan, Expr)>) {
+        let mut over = place.clone();
+        let mut converted = Vec::new();
+        let indexes = match &mut over.kind {
+            ExprKind::Index { index, .. } => vec![index.as_mut()],
+            ExprKind::MultiIndex { args, .. } => {
+                args.iter_mut().map(SubscriptArg::value_mut).collect()
+            }
+            _ => Vec::new(),
+        };
+        for index in indexes {
+            let source = index.source_span();
+            let Some(held) =
+                (formed.iter()).find(|held| index_source(getter, held.source) == Some(&source))
+            else {
+                continue;
+            };
+            if !held.adjustments.is_empty() {
+                *index = self.synthetic_store_value(place, held.ty);
+                converted.push((source, index.clone()));
+            } else if index.is_display() {
+                // It answers with its construction's type.
+                index.kind = ExprKind::None;
+            }
+        }
+        (over, converted)
+    }
+
+    /// Make of the value at `source` what `made` records.
+    fn reuse(&self, source: &SourceSpan, made: &ValueUse) {
+        *self.use_at(source.clone()) = made.clone();
+        self.settle_use(source);
+    }
+
     /// A value of type `ty` standing for a store's computed value (an
     /// augmented operator's result, or a right-hand side converted to the
     /// element type): no expression, so the setter is selected over `ty`.
@@ -879,17 +1106,16 @@ impl Checker<'_> {
                     "a written-back subscript lost its getter contract".to_string(),
                 )
             })?;
-        self.restore_value_adjustments(&shared);
-        self.remove_argument_invalidations(&getter.boundary);
-        let value = self.synthetic_store_value(place, element);
-        let mut setter = self.pair_setter(place, value_name, &value)?;
-        self.release_synthetic_store_value(&site, &value, &mut setter);
-        self.restore_value_adjustments(&shared);
-        self.remove_argument_invalidations(&setter.boundary);
+        let AccessorPair {
+            getter,
+            setter,
+            indexes,
+        } = self.accessor_pair(place, &shared, getter, (value_name, element))?;
         self.use_at(site).subscript_write_back = Some(Box::new(
             mojito_checked::checked::CheckedSubscriptWriteBack {
                 getter,
                 setter,
+                indexes,
                 value_keyword: value_name.to_string(),
                 element,
             },
@@ -957,6 +1183,7 @@ impl Checker<'_> {
             Some(Box::new(mojito_checked::checked::CheckedSubscriptStore {
                 getter,
                 setter: None,
+                indexes: CheckedPairIndexes::default(),
                 operand_ty: element,
                 result_ty: element,
             }));

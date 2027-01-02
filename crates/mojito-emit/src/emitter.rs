@@ -38,7 +38,7 @@ use mojito_checked::steps::Reach;
 use mojito_checked::unit::{CheckedBody, LoweringUnit, MemberOwner};
 use mojito_common::owner::OwnerId;
 use mojito_common::slot::{SHADOW_SLOT_TAG, VarId};
-use mojito_common::token::SourceSpan;
+use mojito_common::token::{SourceSpan, SyntaxId};
 use mojito_dialect::call_bindings::lends_parameter_immutably;
 use mojito_dialect::declarations::Declarations;
 use mojito_dialect::import::register_name;
@@ -59,6 +59,7 @@ use mojito_dialect::type_facts::replace_abstract_self;
 use mojito_dialect::types::isa;
 use mojito_symbol::symbol::MODULE_INITIALIZER;
 
+use crate::arguments::HeldOperand;
 use crate::binders::EnclosingBinders;
 use crate::closure_analysis::{BodyCapture, NestedCapture, def_of};
 use crate::closure_storage::StorageReceiver;
@@ -334,6 +335,10 @@ pub struct OpenBody {
     pub returns_value: bool,
     /// The slot each checked binding names, as the walk binds it.
     pub owner_slots: HashMap<OwnerId, VarId>,
+    /// The elements of the display an accessor is constructing, each evaluated
+    /// where the display was written, by their occurrences
+    /// ([`Emitter::held_element`]).
+    pub held_elements: HashMap<SyntaxId, HeldOperand>,
     /// A closure's captures, in capture order.
     pub captures: Vec<BodyCapture>,
     /// The declaration of a closure with storage, and the storage's name, which
@@ -1303,6 +1308,7 @@ impl Frame {
             lifted: Vec::new(),
             thunk_result,
             owner_slots: HashMap::new(),
+            held_elements: HashMap::new(),
             captures,
             closure: None,
             loop_cleanups: Vec::new(),

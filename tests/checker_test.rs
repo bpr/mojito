@@ -7040,8 +7040,8 @@ fn augmented_subscript_freezes_distinct_getter_and_setter_value_adjustments() {
     assert!(
         matches!(
         getter_index.adjustments.as_slice(),
-        [CheckedCallValueAdjustment::ImplicitConversion { target, .. }]
-            if target.starts_with("Wrapped")
+        [CheckedCallValueAdjustment::ImplicitConversion(conversion)]
+            if conversion.constructor.as_str().starts_with("Wrapped")
         ),
         "getter adjustments: {:?}",
         getter_index.adjustments

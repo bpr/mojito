@@ -3256,15 +3256,11 @@ the witness forwards each parameter the check judged by address
 (`CheckedClosureStorage::parameters_by_address`) as its own slot's address. A
 comprehension's insertion (`Emitter::insert_element`) and a `**kwargs`
 collector's `_insert` (`keyword_collector`) pass their collection slot's
-address as the `mut self` receiver. An index operand a subscript evaluates once
-for its getter and its setter is held in one slot when either takes a temporary
-by address (`Emitter::addressed_temporary`, `mojito-emit/src/arguments.rs`), and
-each call passes that slot's address
-(`Emitter::hold_index`), as upstream passes the one temporary's `!lit.ref` to
-both. An index either accessor takes by `mut` or `ref` is held by its place,
-and the setter reads that place again, or takes its own reference to it, when
-the getter may have written it or the setter takes the place
-(`passes_as_is`). A destructured tuple place is addressed per element
+address as the `mut self` receiver. An index a subscript evaluates once
+for its getter and its setter is a `SharedIndex`
+(`mojito-emit/src/arguments/held.rs`), with no load of it built: a temporary lies
+in one slot whose address each call passes, as upstream passes the one temporary's
+`!lit.ref` to both, and a place is read, or lent, again by each call. A destructured tuple place is addressed per element
 extraction (`Emitter::destructured_source`, `mojito-emit/src/stmts.rs`), one a
 reference reaches (`h.l[0]`, `p[]`) or a field of a temporary (`H().p`) through
 the place that reference or temporary designates. So every by-address operand
@@ -4815,6 +4811,18 @@ attribute (`CheckedSubscriptLValue::WriteBack`, `CheckedOp::subscript_lvalue`).
 
 - The value is formed where its expression is written (`Emitter::dlvalue`): its
   receiver and indexes are evaluated once, and no accessor is called.
+- Each index is held as it was written (`SharedIndex`), as upstream's `CallOperands`
+  hold it: a place, a compile-time value, or a temporary in storage of its own. Each
+  accessor's call takes it as an argument of its own (`Emitter::accessor_indexes`),
+  which reads a place again, calls that accessor's conversion, and takes a temporary
+  out of its slot for an owning parameter.
+- An index whose getter parameter names an origin of its own is converted once, where
+  the subscript is formed: what a `*args` collector gathers, and a display a view
+  borrows. The checker records each (`CheckedFormedIndex`) and selects the setter over
+  the converted value, as upstream's `emitOperandsNeedingReEmission` has it do.
+- Of any other display only the elements are held, as an `InitializerUValue` holds
+  them. Each accessor constructs it at its own parameter, the setter by the
+  construction in `CheckedSetterDisplay`.
 - Each load calls the getter into a call-result temporary
   (`Emitter::load_dlvalue`). A field's is a copy out of the value around it.
 - Each store calls the setter (`Emitter::store_dlvalue`). A store into a field
@@ -4836,9 +4844,9 @@ upstream's `emitAssign` does. A target a reference reaches (`l[0]`, `f().x`, `p[
 holds that reference in a `$call_ref_r` slot with setup loans, so a value that
 invalidates it (`l[0] = grown(l)`) is refused.
 
-Three things still differ. An index is held loaded for both accessors, where upstream
-holds it unloaded and converts it once (R3918). A pair only read is loaded
-where it is written, where upstream loads it with its consumer's other operands
+Three things still differ. A plain store records no getter, where upstream resolves one
+and converts an index its collector gathers before the value (R3920). A pair only read is
+loaded where it is written, where upstream loads it with its consumer's other operands
 (R3919). A field of a type that is not `ImplicitlyCopyable` is used in place,
 where the pin refuses the copy (R3466).
 

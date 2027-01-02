@@ -24,7 +24,6 @@
 //! same call on the raised error ([`Emitter::converted_error`]). A
 //! `**kwargs` constructor is refused by label.
 
-use mojito_checked::ast_type::AstType;
 use mojito_dialect::lit::application::application;
 use pliron::context::{Context, Ptr};
 use pliron::op::Op;
@@ -32,6 +31,7 @@ use pliron::operation::Operation;
 use pliron::r#type::TypeHandle;
 use pliron::value::{DefiningEntity, Value};
 
+use mojito_ast::ast::ArgConvention;
 use mojito_ast::lang_items::{LangItem, LangMethod};
 use mojito_checked::checked::{
     CheckedCallValueAdjustment, CheckedExpr, CheckedNodeId, CheckedOp, ConversionMaterialization,
@@ -44,7 +44,7 @@ use mojito_dialect::hlcf::ops::{ComptimeIfOp, IfOp};
 use mojito_dialect::kgen::aggregate::StructCreateOp;
 use mojito_dialect::kgen::call::CallOp;
 use mojito_dialect::kgen::constant::ParamConstantOp;
-use mojito_dialect::kgen::param::domain::declared_struct;
+use mojito_dialect::kgen::param::domain::{declared_struct, is_numeric_literal};
 use mojito_dialect::kgen::pog::OptionalType;
 use mojito_dialect::library_names::MLIR_VALUE_FIELD;
 use mojito_dialect::lit::origin::{PayloadSeg, place_parts};
@@ -379,6 +379,21 @@ impl<'a> Emitter<'a> {
         )
     }
 
+    /// Whether the constructor of `conversion` takes its source, a `var`
+    /// parameter, rather than read it.
+    pub fn takes_source(
+        &self,
+        ctx: &Context,
+        conversion: &ImplicitConstruct,
+    ) -> Result<bool, EmitError> {
+        let Some(callee) = self.callee(ctx, conversion.constructor.as_str())? else {
+            return Ok(false);
+        };
+        let shape = self.shape(ctx, &ShapedCallee::Declared(callee))?;
+        Ok((shape.operands.parameters.first())
+            .is_some_and(|parameter| parameter.convention == Some(ArgConvention::Var)))
+    }
+
     /// The loans the view conversion `conversion` of `source` holds: a
     /// whole-place loan of the named place it borrows, as mutable as the check
     /// bound it. A source naming no place is refused.
@@ -630,14 +645,13 @@ impl<'a> Emitter<'a> {
     /// `value`, a chained comparison's operand already evaluated, as one
     /// link's call takes it at `location`: through each of `adjustments`, the
     /// adaptations that link's check froze, a literal's materialization at its
-    /// target, an `@implicit` conversion the direct call of its constructor,
-    /// typed `parameter_ty`. Any other adaptation is refused
+    /// target, an `@implicit` conversion the call of its constructor
+    /// ([`Self::constructed_from`]). Any other adaptation is refused
     /// (`call.adjustment`).
     pub fn value_adjustments(
         &mut self,
         ctx: &mut Context,
         adjustments: &[CheckedCallValueAdjustment],
-        parameter_ty: Option<TypeHandle>,
         (value, location): (Value, &SourceSpan),
     ) -> Result<Value, EmitError> {
         let mut value = value;
@@ -646,23 +660,18 @@ impl<'a> Emitter<'a> {
                 CheckedCallValueAdjustment::MaterializeLiteral { target } => {
                     self.materialize(ctx, value, target.0, location)?
                 }
-                CheckedCallValueAdjustment::ImplicitConversion {
-                    target,
-                    instantiated_args,
-                    ..
-                } => {
-                    let callee = self.applied_symbol(ctx, target, instantiated_args.clone())?;
-                    let dest = self.fresh(location, None);
-                    let ty = parameter_ty.unwrap_or_else(|| AstType::error(ctx).0);
-                    self.call_op(
-                        ctx,
-                        CallTarget::function(callee),
-                        vec![value],
-                        (dest, ty),
-                        None,
-                    )?
+                CheckedCallValueAdjustment::ImplicitConversion(conversion) => {
+                    let constructor = (
+                        conversion.constructor.as_str(),
+                        &conversion.instantiated_args[..],
+                    );
+                    let shape = self.constructor_shape(ctx, constructor)?;
+                    let argument = (shape, Element::value(value));
+                    self.constructed_from(ctx, conversion, argument, location)?
                 }
-                _ => return self.refuse("call.adjustment"),
+                CheckedCallValueAdjustment::IndexNormalization { .. } => {
+                    return self.refuse("call.adjustment");
+                }
             };
         }
         Ok(value)
@@ -703,7 +712,7 @@ impl<'a> Emitter<'a> {
 
     /// Put the loans the temporary `expression` carries on hidden slot `slot`,
     /// which holds it, at `location`.
-    fn hold_loans(
+    pub fn hold_loans(
         &mut self,
         ctx: &mut Context,
         slot: VarId,
@@ -812,7 +821,9 @@ impl<'a> Emitter<'a> {
         let Element::Value { mut value, .. } = argument else {
             return self.refuse("conversion.adapted_place");
         };
-        if let Some(parameter) = &conversion.source_literal {
+        // A parameter constant typed a literal may hold a scalar, which is itself.
+        let literal = (self.value_tys.get(&value)).is_none_or(|ty| is_numeric_literal(ctx, *ty));
+        if let Some(parameter) = conversion.source_literal.filter(|_| literal) {
             value = self.materialize(ctx, value, parameter.0, location)?;
         }
         match &conversion.materialization {

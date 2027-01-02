@@ -79,6 +79,19 @@ to evolve under the `0.x` compatibility rules.
     takes no copy. One over a struct with a copy initializer was refused.
   - `l[0] = grown(l)`, where `grown` appends to `l`, is refused, as at the pin.
 
+- An accessor pair holds its indexes as they were written, and each accessor takes them as
+  arguments of its own (R3918), as upstream's `SubscriptDLValue` holds its `CallOperands`.
+  Each index was loaded, and converted for both accessors, where it was written.
+  - `s[i] = inc(i)` stores at the index `inc` wrote, and `s[i] += inc(i)` does too.
+  - `o[k] += 1` runs where the getter takes `i: K` and the setter `var i: K`, which copies
+    `k`. A temporary that an owning getter takes leaves the setter nothing to read, so
+    the program is refused.
+  - `g[[1, 2, 3]] += 1` runs where `__getitem__` takes a `List[Int]` and `__setitem__` a
+    `Span[Int, _]`. Each element is evaluated once, and each accessor constructs its own
+    argument.
+  - `a[2] += 1` over two `*i: K` collectors converts the index once, before it
+    evaluates the value.
+
 - The dialects register what implements each interface, and declare what each op does to
   memory, by `macro_rules!` tables, in place of 234 uses of Pliron's interface proc macros
   and two local macros. The proc macros that remain are built optimized. A clean check of

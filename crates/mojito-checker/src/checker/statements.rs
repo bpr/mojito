@@ -6,12 +6,13 @@ use super::comptime_validation::ComptimeTest;
 use super::constraints::MemberBodyError;
 use super::decorators::DecoratorSite;
 use super::demand::{Demand, DemandDriver};
-use super::indexing::SubscriptLValue;
+use super::indexing::{AccessorPair, SharedIndexOperands, SubscriptLValue};
 use super::probe::LiftMarks;
 #[allow(clippy::wildcard_imports, reason = "page of one split module")]
 use super::*;
 use mojito_ast::ast::trait_entry_names;
 use mojito_checked::ast_type::{SignatureTypes, SpelledArgument, SpelledContract};
+use mojito_checked::checked::CheckedPairIndexes;
 use mojito_checked::emitted::EmittedNodes;
 use mojito_checked::steps::Suite;
 use mojito_common::timing;
@@ -1808,11 +1809,11 @@ impl Checker<'_> {
                 // place's type. A nominal subscript is two selected calls, not a
                 // raw writable projection: infer its getter first, then select
                 // the setter against the computed operator result.
-                let shared_adjustments =
+                let shared_operands =
                     if matches!(lvalue, Some(SubscriptLValue::GetterSetter { .. })) {
                         self.check_shared_subscript_operands(place)?
                     } else {
-                        Vec::new()
+                        SharedIndexOperands::default()
                     };
                 let target = if nominal_subscript {
                     self.infer(place)?
@@ -1929,6 +1930,7 @@ impl Checker<'_> {
                             Some(Box::new(mojito_checked::checked::CheckedSubscriptStore {
                                 getter,
                                 setter: None,
+                                indexes: CheckedPairIndexes::default(),
                                 operand_ty: target,
                                 result_ty: result,
                             }));
@@ -1939,18 +1941,12 @@ impl Checker<'_> {
                             "the value a subscript returns".to_string(),
                         ));
                     };
-                    // The getter and setter share syntax, not parameter
-                    // adaptation or call effects. Freeze the getter above, then
-                    // return those source-keyed compatibility tables to their
-                    // pre-getter state before selecting the setter.
-                    self.restore_value_adjustments(&shared_adjustments);
-                    self.remove_argument_invalidations(&getter.boundary);
-
-                    let computed = self.synthetic_store_value(place, result);
-                    let mut setter = self.pair_setter(place, value_name, &computed)?;
-                    self.release_synthetic_store_value(&site, &computed, &mut setter);
-                    self.restore_value_adjustments(&shared_adjustments);
-                    self.remove_argument_invalidations(&setter.boundary);
+                    let AccessorPair {
+                        getter,
+                        setter,
+                        indexes,
+                    } =
+                        self.accessor_pair(place, &shared_operands, getter, (value_name, result))?;
                     self.record_type(&site, target);
                     // The occurrence is the accessor pair, whose getter's
                     // contract carries the reference it reads through.
@@ -1958,6 +1954,7 @@ impl Checker<'_> {
                         Some(Box::new(mojito_checked::checked::CheckedSubscriptStore {
                             getter,
                             setter: Some(setter),
+                            indexes,
                             operand_ty: target,
                             result_ty: result,
                         }));

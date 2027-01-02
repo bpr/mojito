@@ -18,14 +18,14 @@ use super::{
     CheckedCallContract, CheckedCallValueAdjustment, CheckedCallee, CheckedCapture,
     CheckedClosureStorage, CheckedClosureUses, CheckedCompareLink, CheckedComprehensionBinding,
     CheckedComprehensionClause, CheckedConstruction, CheckedDef, CheckedDefaultWrapper,
-    CheckedExcept, CheckedExpr, CheckedField, CheckedForward, CheckedIterationBinding,
-    CheckedIteratorCall, CheckedMethod, CheckedOp, CheckedParamArg, CheckedParameter, CheckedRaise,
-    CheckedSequenceTarget, CheckedSignature, CheckedStmt, CheckedStmtOp, CheckedStorageField,
-    CheckedStruct, CheckedSubscriptLValue, CheckedSubscriptStore, CheckedSubscriptWriteBack,
-    CheckedTarget, CheckedTargetKind, CheckedTruthinessCall, CheckedTupleUnpackElement,
-    ComptimeIteration, ConformanceFacts, ConversionMaterialization, DeclarationEffect, EffectFacts,
-    FunctionReference, ImplicitConstruct, ImplicitOp, IterationProtocol, MlirOpKind,
-    ReflectedFieldStep, VariantOp,
+    CheckedExcept, CheckedExpr, CheckedField, CheckedFormedIndex, CheckedForward,
+    CheckedIterationBinding, CheckedIteratorCall, CheckedMethod, CheckedOp, CheckedPairIndexes,
+    CheckedParamArg, CheckedParameter, CheckedRaise, CheckedSequenceTarget, CheckedSignature,
+    CheckedStmt, CheckedStmtOp, CheckedStorageField, CheckedStruct, CheckedSubscriptLValue,
+    CheckedSubscriptStore, CheckedSubscriptWriteBack, CheckedTarget, CheckedTargetKind,
+    CheckedTruthinessCall, CheckedTupleUnpackElement, ComptimeIteration, ConformanceFacts,
+    ConversionMaterialization, DeclarationEffect, EffectFacts, FunctionReference,
+    ImplicitConstruct, ImplicitOp, IterationProtocol, MlirOpKind, ReflectedFieldStep, VariantOp,
 };
 use crate::ast_type::{AstType, TableParam};
 use mojito_dialect::kgen::memory::GepIndex;
@@ -231,6 +231,7 @@ impl RewriteTypes for CheckedCallArgument {
             requires_place: _,
             convention: _,
             by_address: _,
+            collected: _,
         } = self;
         parameter_ty.rewrite_types(rewrite);
     }
@@ -239,18 +240,11 @@ impl RewriteTypes for CheckedCallArgument {
 impl RewriteTypes for CheckedCallValueAdjustment {
     fn rewrite_types(&mut self, rewrite: &mut dyn Rewrite) {
         match self {
-            Self::ImplicitConversion {
-                target: _,
-                instantiated_args,
-                source_by_address: _,
-            } => {
-                instantiated_args.rewrite_types(rewrite);
+            Self::ImplicitConversion(conversion) => {
+                conversion.rewrite_types(rewrite);
             }
             Self::MaterializeLiteral { target } => {
                 target.rewrite_types(rewrite);
-            }
-            Self::MaterializeSource(materialization) => {
-                materialization.rewrite_types(rewrite);
             }
             Self::IndexNormalization { target: _ } => {}
         }
@@ -344,16 +338,40 @@ impl RewriteTypes for CheckedCallContract {
     }
 }
 
+impl RewriteTypes for CheckedPairIndexes {
+    fn rewrite_types(&mut self, rewrite: &mut dyn Rewrite) {
+        let Self {
+            formed,
+            setter_displays: _,
+        } = self;
+        formed.rewrite_types(rewrite);
+    }
+}
+
+impl RewriteTypes for CheckedFormedIndex {
+    fn rewrite_types(&mut self, rewrite: &mut dyn Rewrite) {
+        let Self {
+            source: _,
+            ty,
+            adjustments,
+        } = self;
+        ty.rewrite_types(rewrite);
+        adjustments.rewrite_types(rewrite);
+    }
+}
+
 impl RewriteTypes for CheckedSubscriptStore {
     fn rewrite_types(&mut self, rewrite: &mut dyn Rewrite) {
         let Self {
             getter,
             setter,
+            indexes,
             operand_ty,
             result_ty,
         } = self;
         getter.rewrite_types(rewrite);
         setter.rewrite_types(rewrite);
+        indexes.rewrite_types(rewrite);
         operand_ty.rewrite_types(rewrite);
         result_ty.rewrite_types(rewrite);
     }
@@ -374,11 +392,13 @@ impl RewriteTypes for CheckedSubscriptWriteBack {
         let Self {
             getter,
             setter,
+            indexes,
             value_keyword: _,
             element,
         } = self;
         getter.rewrite_types(rewrite);
         setter.rewrite_types(rewrite);
+        indexes.rewrite_types(rewrite);
         element.rewrite_types(rewrite);
     }
 }

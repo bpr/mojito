@@ -304,8 +304,14 @@ annotation site—must be returned as diagnostics, never encoded with `expect`,
   `State::Dynamic` (`arguments.rs`), and `Held::Dynamic` (`receivers.rs`); the last
   two join a call's `WriteBacks`, which `store_write_backs` stores once the call has
   returned. Its receiver is a `SharedReceiver` (`receivers.rs`), and each index a
-  `HeldIndex` (`raw_indexes` and `adapted_indexes`, `stores.rs`), a temporary either
-  accessor takes by address held in one slot (`hold_index`).
+  `SharedIndex`.
+- `mojito-emit/src/arguments/held.rs` owns operands evaluated once for more than one
+  call, upstream's `CallOperands` of a `SubscriptDLValue`: `shared_indexes` holds a
+  pair's as a `HeldOperand`, `accessor_indexes` makes each an `Argument` of one
+  accessor, `load_indexes` loads those, and `held_element` finds a display's element
+  where a construction writes it. The checker says what both accessors take in
+  `CheckedPairIndexes` (`accessor_pair`, `formed_indexes`, and `adapt_displays`,
+  `checker/indexing.rs`).
 - `checker/patterns.rs` owns the `match` statement (`check_match`): it
   synthesizes the hidden `$match<id>` anchor over the subject (`Synth`;
   `anchor_subject`, which sequence destructuring shares with
@@ -2249,7 +2255,8 @@ program to `kgen.generator` ops. `src/emission.rs` is the driver's side of it
   `comprehensions.rs`, and `walruses.rs` their constructs.
 - `arguments.rs` owns a call's operands in three phases (`write_arguments`,
   `convert_arguments`, `load_arguments` over `Argument`), an accessor's
-  (`accessor_operands`), and what a collector takes of each (`element`), and
+  (`accessor_operands`), and what a collector takes of each (`element`),
+  `arguments/held.rs` the indexes two accessors share (`SharedIndex`), and
   `receivers.rs` the
   receiver among them (`write_receiver`, `convert_receiver`, `load_receiver` over
   `Receiver`).
