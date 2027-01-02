@@ -35,6 +35,7 @@ use crate::calls::{CallInvalidation, binding, child, raise_conversion};
 use crate::emitter::{EmitError, Emitter};
 use crate::expr_tree::ExprTree;
 use crate::operand_bindings::OperandBinding;
+use crate::pair_reads::PairRead;
 use crate::receivers::SharedReceiver;
 use crate::subscripts::{AccessorCall, AccessorShape, ResultRegister, Written};
 
@@ -75,12 +76,18 @@ pub enum StoredElement<'p> {
     /// A value built as the setter takes it, and what its evaluation
     /// invalidates.
     Passed(Value, Option<CallInvalidation>),
+    /// A field of an accessor pair's value, which expression `value` reads, the
+    /// pair's getter not called.
+    Read {
+        value: &'p ExprTree,
+        read: PairRead<'p>,
+    },
 }
 
 /// The receiver and the indexes of a subscript.
 enum Operands<'e> {
-    /// Written, which the setter alone takes, in its shape: none once it has.
-    Written(Option<Box<(AccessorShape, Vec<Argument<'e>>)>>),
+    /// Written, which the setter alone takes, in its shape.
+    Written(Box<(AccessorShape, Vec<Argument<'e>>)>),
     /// Held for both accessors: `getter` loads an `element`.
     Shared {
         getter: &'e CheckedCallContract,
@@ -149,7 +156,7 @@ impl<'a> Emitter<'a> {
     pub fn load_dlvalue(
         &mut self,
         ctx: &mut Context,
-        lvalue: &mut DLValue<'_>,
+        lvalue: &DLValue<'_>,
     ) -> Result<Place, EmitError> {
         let place = self.borrow_dlvalue(ctx, lvalue)?;
         let DLValue::Field { target, ty, .. } = lvalue else {
@@ -169,13 +176,59 @@ impl<'a> Emitter<'a> {
     }
 
     /// Store `element` into `lvalue`, as upstream's `DLValue::emitStore` stores
-    /// it: through the setter, or into the field of the value around it, which is
+    /// it, one a store alone formed through its setter
+    /// ([`Self::store_dlvalue`]).
+    pub fn store_formed(
+        &mut self,
+        ctx: &mut Context,
+        lvalue: DLValue<'_>,
+        element: StoredElement<'_>,
+    ) -> Result<(), EmitError> {
+        let subscript = match lvalue {
+            DLValue::Subscript(subscript) => *subscript,
+            DLValue::Field { .. } => return self.store_dlvalue(ctx, &lvalue, element),
+        };
+        let SubscriptDLValue {
+            target,
+            node,
+            setter,
+            operands: Operands::Written(operands),
+        } = subscript
+        else {
+            return self.store_subscript(ctx, &subscript, element);
+        };
+        let (_, indexes, _) = self.subscript_operands(node)?;
+        let (shape, arguments) = *operands;
+        let (receiver, written, write_backs) = self.accessor_operands(ctx, arguments, &shape)?;
+        let (stored, evaluated) = self.setter_operand(ctx, node, setter, element)?;
+        let invalidations = (indexes.iter())
+            .filter_map(|index| child(target, *index))
+            .filter_map(|operand| self.evaluation_invalidation(operand))
+            .chain(evaluated)
+            .chain(self.core_invalidation(target))
+            .collect();
+        let call = AccessorCall {
+            contract: setter,
+            shape,
+            receiver,
+            written: written
+                .into_iter()
+                .chain([Written::Value(stored)])
+                .collect(),
+            conversion: raise_conversion(node),
+            write_backs,
+        };
+        self.call_setter(ctx, node, call, invalidations)
+    }
+
+    /// Store `element` into `lvalue`, an accessor pair's or a field of one:
+    /// through the setter, or into the field of the value around it, which is
     /// loaded for the write and stored in turn, and the interior invalidations
     /// of the field's evaluation.
     pub fn store_dlvalue(
         &mut self,
         ctx: &mut Context,
-        lvalue: &mut DLValue<'_>,
+        lvalue: &DLValue<'_>,
         element: StoredElement<'_>,
     ) -> Result<(), EmitError> {
         let (target, base, field, ty) = match lvalue {
@@ -201,6 +254,9 @@ impl<'a> Emitter<'a> {
             StoredElement::Loaded(place) => self.slot_forward(ctx, place.root, &location)?,
             StoredElement::Kept(place) => self.copied_place(ctx, place, (ty, &location))?,
             StoredElement::Value(value) | StoredElement::Passed(value, _) => value,
+            StoredElement::Read { value, read } => {
+                self.load_pair_read(ctx, read, |this, ctx| this.assigned_value(ctx, node, value))?
+            }
         };
         let mut place = loaded.clone();
         place.project(Proj::Field(field.clone()), ty);
@@ -217,18 +273,17 @@ impl<'a> Emitter<'a> {
         (target, node): (&ExprTree, &CheckedExpr),
         value: &ExprTree,
     ) -> Result<(), EmitError> {
-        let mut lvalue = self.dlvalue(ctx, target)?;
+        let lvalue = self.dlvalue(ctx, target)?;
+        if let Some(read) = self.assigned_read(ctx, value)? {
+            return self.store_formed(ctx, lvalue, StoredElement::Read { value, read });
+        }
         let DLValue::Subscript(subscript) = &lvalue else {
             let stored = self.assigned_value(ctx, node, value)?;
             self.flush_anchors(ctx)?;
-            return self.store_dlvalue(ctx, &mut lvalue, StoredElement::Value(stored));
+            return self.store_formed(ctx, lvalue, StoredElement::Value(stored));
         };
-        let setter = subscript.setter;
-        let (_, _, sources) = self.subscript_operands(node)?;
-        let (_, source) = with_stored_value(sources);
-        let stored = self.setter_value(ctx, (node, setter), source, value)?;
-        let element = StoredElement::Passed(stored, self.evaluation_invalidation(value));
-        self.store_dlvalue(ctx, &mut lvalue, element)
+        let element = self.passed_element(ctx, (node, subscript.setter), value)?;
+        self.store_formed(ctx, lvalue, element)
     }
 
     /// The walrus `target := value`, typed `ty`, into an lvalue its setter stores:
@@ -240,7 +295,7 @@ impl<'a> Emitter<'a> {
         value: &ExprTree,
         ty: TypeHandle,
     ) -> Result<Value, EmitError> {
-        let mut lvalue = self.dlvalue(ctx, target)?;
+        let lvalue = self.dlvalue(ctx, target)?;
         let Some(at) =
             (self.tables.expression(self.handled(value).node)).map(CheckedExpr::location)
         else {
@@ -248,7 +303,7 @@ impl<'a> Emitter<'a> {
         };
         let kept = self.assigned_value(ctx, node, value)?;
         let kept = self.materialized_place(ctx, kept, ty)?;
-        self.store_dlvalue(ctx, &mut lvalue, StoredElement::Kept(&kept))?;
+        self.store_formed(ctx, lvalue, StoredElement::Kept(&kept))?;
         let evaluated = self.evaluation_invalidation(value);
         self.invalidate_after_call(ctx, evaluated.as_slice())?;
         self.slot_forward(ctx, kept.root, &at)
@@ -260,8 +315,8 @@ impl<'a> Emitter<'a> {
         ctx: &mut Context,
         write_backs: WriteBacks<'_>,
     ) -> Result<(), EmitError> {
-        for (mut lvalue, place) in write_backs.into_iter().rev() {
-            self.store_dlvalue(ctx, &mut lvalue, StoredElement::Loaded(&place))?;
+        for (lvalue, place) in write_backs.into_iter().rev() {
+            self.store_dlvalue(ctx, &lvalue, StoredElement::Loaded(&place))?;
         }
         Ok(())
     }
@@ -290,7 +345,7 @@ impl<'a> Emitter<'a> {
     fn borrow_dlvalue(
         &mut self,
         ctx: &mut Context,
-        lvalue: &mut DLValue<'_>,
+        lvalue: &DLValue<'_>,
     ) -> Result<Place, EmitError> {
         match lvalue {
             DLValue::Subscript(subscript) => self.load_subscript(ctx, subscript),
@@ -339,7 +394,7 @@ impl<'a> Emitter<'a> {
                 target,
                 node,
                 setter,
-                operands: Operands::Written(Some(Box::new((shape, arguments)))),
+                operands: Operands::Written(Box::new((shape, arguments))),
             });
         };
         let shape = self.accessor_shape(ctx, target, (node, getter), &sources)?;
@@ -376,7 +431,7 @@ impl<'a> Emitter<'a> {
     fn load_subscript(
         &mut self,
         ctx: &mut Context,
-        subscript: &mut SubscriptDLValue<'_>,
+        subscript: &SubscriptDLValue<'_>,
     ) -> Result<Place, EmitError> {
         let (target, node) = (subscript.target, subscript.node);
         let Operands::Shared {
@@ -384,7 +439,7 @@ impl<'a> Emitter<'a> {
             element,
             receiver,
             indexes,
-        } = &mut subscript.operands
+        } = &subscript.operands
         else {
             return self.refuse("access.getter");
         };
@@ -420,88 +475,109 @@ impl<'a> Emitter<'a> {
         Ok(Place::root(slot, Some(element)))
     }
 
-    /// Store `element` through the setter of `subscript`: the indexes and the
-    /// receiver as the setter takes them, the element as it takes its value
-    /// ([`Self::setter_element`]), and its call, its result numbered after the
-    /// body's values.
+    /// Store `element` through the setter of `subscript`, an accessor pair's: the
+    /// indexes and the receiver as the setter takes them, the element as it takes
+    /// its value, and its call.
     fn store_subscript(
         &mut self,
         ctx: &mut Context,
-        subscript: &mut SubscriptDLValue<'_>,
-        mut element: StoredElement<'_>,
+        subscript: &SubscriptDLValue<'_>,
+        element: StoredElement<'_>,
     ) -> Result<(), EmitError> {
-        let SubscriptDLValue {
-            target,
-            node,
-            setter,
-            operands,
-        } = subscript;
-        let (target, node, setter) = (*target, *node, *setter);
-        let location = node.location();
-        let (_, indexes, sources) = self.subscript_operands(node)?;
-        let (sources, value_source) = with_stored_value(sources);
-        let evaluated = match &mut element {
-            StoredElement::Passed(_, evaluated) => evaluated.take(),
-            _ => None,
+        let (target, node, setter) = (subscript.target, subscript.node, subscript.setter);
+        let Operands::Shared {
+            getter,
+            receiver: shared,
+            indexes,
+            ..
+        } = &subscript.operands
+        else {
+            return self.refuse("access.setter");
         };
-        let (shape, (receiver, around), mut written, write_backs, conversion, invalidations);
-        match operands {
-            Operands::Written(operands) => {
-                let Some(operands) = operands.take() else {
-                    return self.refuse("access.setter");
-                };
-                let (setter_shape, arguments) = *operands;
-                let value;
-                (value, written, write_backs) =
-                    self.accessor_operands(ctx, arguments, &setter_shape)?;
-                (receiver, around) = (value, None);
-                shape = setter_shape;
-                conversion = raise_conversion(node);
-                invalidations = (indexes.iter())
-                    .filter_map(|index| child(target, *index))
-                    .filter_map(|operand| self.evaluation_invalidation(operand))
-                    .chain(evaluated)
-                    .chain(self.core_invalidation(target))
-                    .collect();
-            }
-            Operands::Shared {
-                getter,
-                receiver: shared,
-                indexes,
-                ..
-            } => {
-                let getter = *getter;
-                shape = self.accessor_shape(ctx, target, (node, setter), &sources)?;
-                let lends = self.accessor_lends(&shape, setter)?;
-                let arguments = self.accessor_indexes(ctx, indexes, (setter, true), &shape)?;
-                (receiver, around) =
-                    self.accessor_receiver(ctx, shared, (setter, lends), Some(getter))?;
-                written = self.load_indexes(ctx, arguments, &shape)?;
-                write_backs = Vec::new();
-                conversion = setter.raise_conversion.as_deref();
-                invalidations = Self::call_boundary(setter, &location);
-            }
-        }
-        let stored = self.setter_element(ctx, node, (setter, value_source), &element)?;
+        let (_, _, sources) = self.subscript_operands(node)?;
+        let (sources, _) = with_stored_value(sources);
+        let shape = self.accessor_shape(ctx, target, (node, setter), &sources)?;
+        let lends = self.accessor_lends(&shape, setter)?;
+        let arguments = self.accessor_indexes(ctx, indexes, (setter, true), &shape)?;
+        let (receiver, around) =
+            self.accessor_receiver(ctx, shared, (setter, lends), Some(getter))?;
+        let mut written = self.load_indexes(ctx, arguments, &shape)?;
+        let (stored, _) = self.setter_operand(ctx, node, setter, element)?;
         written.push(Written::Value(stored));
-        let span = (self.value_spans.get(&receiver))
-            .map_or_else(|| location.clone(), |(span, _)| span.clone());
         let call = AccessorCall {
             contract: setter,
             shape,
             receiver,
             written,
-            conversion,
-            write_backs,
+            conversion: setter.raise_conversion.as_deref(),
+            write_backs: Vec::new(),
         };
+        let invalidations = Self::call_boundary(setter, &node.location());
+        self.call_setter(ctx, node, call, invalidations)?;
+        match around {
+            Some(around) => self.store_receiver(ctx, shared, &around),
+            None => Ok(()),
+        }
+    }
+
+    /// The call `call` of the setter of subscript `node`, making
+    /// `invalidations`, its result numbered after the body's values.
+    fn call_setter(
+        &mut self,
+        ctx: &mut Context,
+        node: &CheckedExpr,
+        call: AccessorCall<'_>,
+        invalidations: Vec<CallInvalidation>,
+    ) -> Result<(), EmitError> {
+        let span = (self.value_spans.get(&call.receiver))
+            .map_or_else(|| node.location(), |(span, _)| span.clone());
         let result = (ResultRegister::Late(span), AstType::none(ctx).0);
         self.accessor(ctx, node, call, result, invalidations)?;
-        match (around, operands) {
-            (Some(around), Operands::Shared { receiver, .. }) => {
-                self.store_receiver(ctx, receiver, &around)
+        Ok(())
+    }
+
+    /// The value `value` assigned to subscript `node`, built as its `setter` takes
+    /// it, and what its evaluation invalidates.
+    fn passed_element(
+        &mut self,
+        ctx: &mut Context,
+        (node, setter): (&CheckedExpr, &CheckedCallContract),
+        value: &ExprTree,
+    ) -> Result<StoredElement<'static>, EmitError> {
+        let (_, _, sources) = self.subscript_operands(node)?;
+        let (_, source) = with_stored_value(sources);
+        let stored = self.setter_value(ctx, (node, setter), source, value)?;
+        Ok(StoredElement::Passed(
+            stored,
+            self.evaluation_invalidation(value),
+        ))
+    }
+
+    /// The stored `element` as the `setter` of subscript `node` takes its value
+    /// ([`Self::setter_element`]), the getter of a pair it is a field of the value
+    /// of called, and what its evaluation invalidates.
+    fn setter_operand(
+        &mut self,
+        ctx: &mut Context,
+        node: &CheckedExpr,
+        setter: &CheckedCallContract,
+        element: StoredElement<'_>,
+    ) -> Result<(Value, Option<CallInvalidation>), EmitError> {
+        let element = match element {
+            StoredElement::Read { value, read } => {
+                self.load_pair_read(ctx, read, |this, ctx| {
+                    this.passed_element(ctx, (node, setter), value)
+                })?
             }
-            _ => Ok(()),
+            element => element,
+        };
+        if let StoredElement::Passed(value, evaluated) = element {
+            return Ok((value, evaluated));
         }
+        let (_, _, sources) = self.subscript_operands(node)?;
+        let (_, source) = with_stored_value(sources);
+        let value = self.setter_element(ctx, node, (setter, source), &element)?;
+        Ok((value, None))
     }
 
     /// The stored `element` as `setter` takes it as its argument `source`: one
@@ -519,9 +595,6 @@ impl<'a> Emitter<'a> {
         (setter, source): (&CheckedCallContract, CheckedCallArgumentSource),
         element: &StoredElement<'_>,
     ) -> Result<Value, EmitError> {
-        if let StoredElement::Passed(value, _) = *element {
-            return Ok(value);
-        }
         let adjustments = setter
             .boundary
             .arguments
@@ -545,6 +618,7 @@ impl<'a> Emitter<'a> {
         if adjustments.is_empty() && !owned {
             let held;
             let place = match *element {
+                StoredElement::Read { .. } => return self.refuse("store.unread_pair"),
                 StoredElement::Loaded(slot) | StoredElement::Kept(slot) => slot,
                 StoredElement::Value(value) | StoredElement::Passed(value, _) => {
                     match self.value_tys.get(&value).copied() {
@@ -565,6 +639,7 @@ impl<'a> Emitter<'a> {
                 if conversion.source != ConversionSource::Owned
         );
         let value = match *element {
+            StoredElement::Read { .. } => return self.refuse("store.unread_pair"),
             StoredElement::Value(value) | StoredElement::Passed(value, _) => value,
             StoredElement::Loaded(slot) | StoredElement::Kept(slot) if converts_by_address => {
                 self.receiver_of_place(ctx, slot, (&location, node), immutable.clone())?
@@ -611,6 +686,7 @@ fn accessors(
             Some((&pair.getter, pair.operand_ty.0)),
             pair.setter.as_ref()?,
         )),
+        CheckedSubscriptLValue::Load => None,
     }
 }
 

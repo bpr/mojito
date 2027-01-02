@@ -37,6 +37,7 @@ use crate::expr_tree::ExprTree;
 use crate::operand_bindings::{
     OperandBinding, lends_argument, lends_receiver, receiver_by_address,
 };
+use crate::pair_reads::{HeldRead, PairRead};
 use crate::receivers::{Address, Receiver};
 use crate::values::{AnyValue, MRValue, Uses};
 
@@ -86,20 +87,26 @@ impl<'a> Emitter<'a> {
 
     /// Link `index` of `chain`, its left operand `left` already written, and
     /// every link after it, in the `hlcf.if` this one's result selects.
-    fn chain_link(
+    fn chain_link<'e>(
         &mut self,
         ctx: &mut Context,
-        chain: &Chain<'_, '_>,
+        chain: &Chain<'_, 'e>,
         index: usize,
-        left: Side<'_>,
-    ) -> Result<Value, EmitError> {
+        left: Side<'e>,
+    ) -> Result<Value, EmitError>
+    where
+        'a: 'e,
+    {
         let link = &chain.links[index];
         let (left_operand, operand) = (chain.operands[index], chain.operands[index + 1]);
         let last = index + 1 == chain.links.len();
         let (right, middle) = if last {
             (Side::End(self.write_end(ctx, link, operand, true)?), None)
         } else {
-            let middle = self.write_middle(ctx, operand)?;
+            let middle = match self.hold_pair_read(ctx, operand)? {
+                Some(read) => Middle::Read(read),
+                None => self.write_middle(ctx, operand)?,
+            };
             (Side::Middle(middle.clone()), Some(middle))
         };
         let sides = [(left_operand, left, false), (operand, right, true)];
@@ -137,7 +144,10 @@ impl<'a> Emitter<'a> {
         node: &CheckedExpr,
         link: &Link<'_>,
         mut sides: [(&'e ExprTree, Side<'e>, bool); 2],
-    ) -> Result<Value, EmitError> {
+    ) -> Result<Value, EmitError>
+    where
+        'a: 'e,
+    {
         let location = node.location();
         let contract = link.contract;
         if link.checked.reflected {
@@ -208,11 +218,54 @@ impl<'a> Emitter<'a> {
         self.write_argument(ctx, operand, binding)
     }
 
+    /// Middle `operand`, the read `read` of an accessor pair, `link`'s right
+    /// operand when `right`, as that link's dunder binds it.
+    fn read_end<'e>(
+        &mut self,
+        ctx: &mut Context,
+        link: &Link<'_>,
+        (operand, read): (&'e ExprTree, HeldRead<'e>),
+        right: bool,
+    ) -> Result<Argument<'e>, EmitError>
+    where
+        'a: 'e,
+    {
+        let read = PairRead::Held(read);
+        if right == link.checked.reflected {
+            let passing = (link.checked.receiver_by_value, link.lends_immutably);
+            let receiver = (operand, Some(read));
+            return self.write_receiver_read(ctx, link.contract, receiver, passing);
+        }
+        let source = CheckedCallArgumentSource::Positional(0);
+        let binding = OperandBinding::of_argument(link.contract, source);
+        Ok(self.read_argument(operand, binding, read))
+    }
+
+    /// Middle `operand`, held as `middle`, its getter called when it is the read
+    /// of an accessor pair ([`Self::write_middle`]).
+    fn read_pair_middle<'e>(
+        &mut self,
+        ctx: &mut Context,
+        operand: &ExprTree,
+        middle: Middle<'e>,
+    ) -> Result<Middle<'e>, EmitError> {
+        match middle {
+            Middle::Read(read) => self.load_pair_read(ctx, PairRead::Held(read), |this, ctx| {
+                this.write_middle(ctx, operand)
+            }),
+            middle => Ok(middle),
+        }
+    }
+
     /// Middle `operand`, written where it is spelled, and held for both of its
     /// links by the class of its value: a place, or what a reference a call
     /// returned refers to, where it lies; what a `^` names, and a temporary, in
     /// the storage that owns it; any other value in its register.
-    fn write_middle(&mut self, ctx: &mut Context, operand: &ExprTree) -> Result<Middle, EmitError> {
+    fn write_middle(
+        &mut self,
+        ctx: &mut Context,
+        operand: &ExprTree,
+    ) -> Result<Middle<'static>, EmitError> {
         let operand = self.untransferred(operand);
         let refers = self.read_reference(operand).is_some();
         if self.takes_ops(operand) || (self.reaches_reference_result(operand) && !refers) {
@@ -253,7 +306,7 @@ impl<'a> Emitter<'a> {
         ctx: &mut Context,
         operand: &ExprTree,
         value: Value,
-    ) -> Result<Middle, EmitError> {
+    ) -> Result<Middle<'static>, EmitError> {
         let Some(ty) = (self.value_or_node_ty(value, self.tables.held(operand.node)))
             .filter(|ty| owns_droppable_storage(ctx, *ty))
         else {
@@ -265,14 +318,15 @@ impl<'a> Emitter<'a> {
 
     /// First middle `operand`, held as `middle`, once the first link has read
     /// it: an owned temporary, a place's being its copy.
-    fn owned_middle(
+    fn owned_middle<'e>(
         &mut self,
         ctx: &mut Context,
         operand: &ExprTree,
-        middle: Middle,
-    ) -> Result<Middle, EmitError> {
-        let Middle::Lent(place) = middle else {
-            return Ok(middle);
+        middle: Middle<'e>,
+    ) -> Result<Middle<'e>, EmitError> {
+        let place = match self.read_pair_middle(ctx, operand, middle)? {
+            Middle::Lent(place) => place,
+            middle => return Ok(middle),
         };
         let read = self.read_middle(ctx, operand, &place)?;
         match self.value_tys.get(&read).copied() {
@@ -295,15 +349,20 @@ impl<'a> Emitter<'a> {
         &mut self,
         ctx: &mut Context,
         link: &Link<'_>,
-        (operand, middle): (&'e ExprTree, Middle),
+        (operand, middle): (&'e ExprTree, Middle<'e>),
         right: bool,
-    ) -> Result<Argument<'e>, EmitError> {
-        let taken = link.taken(right);
-        let adjustments = if right {
-            &link.checked.right_adjustments
-        } else {
-            &link.checked.left_adjustments
+    ) -> Result<Argument<'e>, EmitError>
+    where
+        'a: 'e,
+    {
+        let middle = match middle {
+            Middle::Read(read) if link.adjustments(right).is_empty() => {
+                return self.read_end(ctx, link, (operand, read), right);
+            }
+            middle => self.read_pair_middle(ctx, operand, middle)?,
         };
+        let taken = link.taken(right);
+        let adjustments = link.adjustments(right);
         let middle = match middle {
             middle if !adjustments.is_empty() => {
                 let converted = self.converted_middle(ctx, link, (operand, middle), right)?;
@@ -323,6 +382,7 @@ impl<'a> Emitter<'a> {
         };
         let place = match middle {
             Middle::Owned(place) | Middle::Lent(place) => place,
+            Middle::Read(_) => return self.refuse("operator.unread_pair"),
             Middle::Value(value) => match &taken.address {
                 Some(_) if self.is_reference(ctx, value) => {
                     return Ok(Argument::built(operand, value));
@@ -360,24 +420,21 @@ impl<'a> Emitter<'a> {
         &mut self,
         ctx: &mut Context,
         link: &Link<'_>,
-        (operand, middle): (&ExprTree, Middle),
+        (operand, middle): (&ExprTree, Middle<'_>),
         right: bool,
     ) -> Result<Value, EmitError> {
         let Some(node) = self.tables.expression(self.tables.held(operand.node)) else {
             return self.refuse("expr.unchecked");
         };
         let location = node.location();
-        let adjustments = if right {
-            &link.checked.right_adjustments
-        } else {
-            &link.checked.left_adjustments
-        };
+        let adjustments = link.adjustments(right);
         let by_address = matches!(
             adjustments.first(),
             Some(CheckedCallValueAdjustment::ImplicitConversion(conversion))
                 if conversion.source != ConversionSource::Owned
         );
         let source = match middle {
+            Middle::Read(_) => return self.refuse("operator.unread_pair"),
             Middle::Owned(place) | Middle::Lent(place) => {
                 let wanted = by_address.then_some(OriginMutSlot::Known(false));
                 self.receiver_of_place(ctx, &place, (&location, node), wanted)?
@@ -459,6 +516,16 @@ struct Link<'e> {
 }
 
 impl Link<'_> {
+    /// The adaptations the link's check froze of its right operand when `right`,
+    /// else of its left one.
+    fn adjustments(&self, right: bool) -> &[CheckedCallValueAdjustment] {
+        if right {
+            &self.checked.right_adjustments
+        } else {
+            &self.checked.left_adjustments
+        }
+    }
+
     /// How the dunder takes the link's right operand when `right`, else its
     /// left one: as its receiver, or as its argument.
     fn taken(&self, right: bool) -> Taken {
@@ -513,12 +580,14 @@ struct Taken {
 enum Side<'e> {
     /// An end of the chain, which its one link alone takes.
     End(Argument<'e>),
-    Middle(Middle),
+    Middle(Middle<'e>),
 }
 
 /// Where a middle is held for its links.
 #[derive(Clone)]
-enum Middle {
+enum Middle<'e> {
+    /// The read of an accessor pair, whose getter each link calls.
+    Read(HeldRead<'e>),
     /// A value with nothing to destroy, in its register.
     Value(Value),
     /// The storage of a temporary, or of what a `^` names, which a dunder may

@@ -1183,6 +1183,7 @@ impl Checker<'_> {
             Some(Box::new(mojito_checked::checked::CheckedSubscriptStore {
                 getter,
                 setter: None,
+                declares_setter: false,
                 indexes: CheckedPairIndexes::default(),
                 operand_ty: element,
                 result_ty: element,
@@ -1223,10 +1224,9 @@ impl Checker<'_> {
             ));
         }
         self.infer(literal)?;
-        let result = self.infer_method_call(
+        let result = self.infer_getter_call(
             &span,
-            object,
-            "__getitem__",
+            (object, object_type),
             MethodCallArguments::ordinary(std::slice::from_ref(literal), &[]),
         )?;
         self.record_borrowed_view_result(&span, result);
@@ -1249,10 +1249,9 @@ impl Checker<'_> {
         }
         let (actual_arguments, keyword_arguments) =
             self.subscript_call_arguments(object_type, arguments)?;
-        let result = self.infer_method_call(
+        let result = self.infer_getter_call(
             &span,
-            object,
-            "__getitem__",
+            (object, object_type),
             MethodCallArguments::ordinary(&actual_arguments, &keyword_arguments),
         )?;
         self.refuse_keyword_collecting_accessor(&span, object_type, "__getitem__")?;
@@ -1322,10 +1321,9 @@ impl Checker<'_> {
             if self.member_struct(obj_ty, "__getitem__").is_some()
                 || obj_ty.is_type_parameter(self.ctx)
             {
-                let result = self.infer_method_call(
+                let result = self.infer_getter_call(
                     &span,
-                    object,
-                    "__getitem__",
+                    (object, obj_ty),
                     MethodCallArguments::ordinary(&[], &[]),
                 )?;
                 return Ok(result);
@@ -1447,10 +1445,9 @@ impl Checker<'_> {
         // convention, capture, and reference-origin contract instead of
         // projecting only its parameter/result types.
         if obj_ty.is_type_parameter(self.ctx) {
-            let result = self.infer_method_call(
+            let result = self.infer_getter_call(
                 &span,
-                object,
-                "__getitem__",
+                (object, obj_ty),
                 MethodCallArguments::ordinary(std::slice::from_ref(index), &[]),
             )?;
             self.refuse_keyword_collecting_accessor(&span, obj_ty, "__getitem__")?;
@@ -1511,10 +1508,9 @@ impl Checker<'_> {
         indices: &[Expr],
         obj_ty: AstType,
     ) -> Result<AstType, TypeError> {
-        let result = self.infer_method_call(
+        let result = self.infer_getter_call(
             &span,
-            object,
-            "__getitem__",
+            (object, obj_ty),
             MethodCallArguments::ordinary(indices, &[]),
         )?;
         self.refuse_keyword_collecting_accessor(&span, obj_ty, "__getitem__")?;
@@ -1536,6 +1532,36 @@ impl Checker<'_> {
             self.record_interior_reference(span, object, "value");
         }
         Ok(result)
+    }
+
+    /// Type the call of the `__getitem__` of `object`, of type `object_type`, that
+    /// the subscript at `span` reads through, and record whether the type
+    /// declares a `__setitem__` beside it, for a read no display gives a
+    /// destination ([`Self::infer_in_context`])
+    /// ([`CheckedSubscriptLValue::Load`](mojito_checked::checked::CheckedSubscriptLValue::Load)).
+    fn infer_getter_call(
+        &self,
+        span: &SourceSpan,
+        (object, object_type): (&Expr, AstType),
+        call: MethodCallArguments<'_>,
+    ) -> Result<AstType, TypeError> {
+        let result = self.infer_method_call(span, object, "__getitem__", call)?;
+        let destined = self.storage_contexts.borrow().contains_key(span);
+        if !destined && self.declares_setter(object_type) {
+            self.record_at(span.clone()).declares_setter = true;
+        }
+        Ok(result)
+    }
+
+    /// Whether type `ty`, or a trait that bounds it, declares a `__setitem__`.
+    fn declares_setter(&self, ty: AstType) -> bool {
+        if let Some(applied) = self.member_struct(ty, "__setitem__") {
+            return (self.structs.get(self.ctx, applied.symbol.as_str()))
+                .is_some_and(|info| info.methods.contains_key("__setitem__"));
+        }
+        ty.is_type_parameter(self.ctx)
+            && (self.refined_bound(ty))
+                .is_some_and(|bounds| !self.lookup_trait_methods(&bounds, "__setitem__").is_empty())
     }
 
     /// Whether writes through `pointer` are permitted here: `Some` when the

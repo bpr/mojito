@@ -43,6 +43,7 @@ use pliron::context::Context;
 use pliron::r#type::TypeHandle;
 use pliron::value::Value;
 
+use mojito_ast::lang_items::LangItem;
 use mojito_checked::checked::{
     CheckedCallArgumentSource, CheckedExpr, CheckedKwArg, CheckedNodeId, CheckedOp,
     ImplicitConstruct, ImplicitOp, TransferVerdict, VariantOp,
@@ -64,11 +65,13 @@ use crate::dlvalues::{DLValue, WriteBacks};
 use crate::emitter::{EmitError, Emitter};
 use crate::expr_tree::ExprTree;
 use crate::operand_bindings::OperandBinding;
+use crate::pair_reads::PairRead;
 use crate::places::read_origin;
 use crate::receivers::Receiver;
 use crate::subscripts::{AccessorShape, Written};
 use crate::values::{AnyValue, Load, MLValue, MRValue, Operand, SRValue, Uses};
 
+use held::RereadIndex;
 pub use held::{HeldOperand, SharedIndex};
 
 /// A written argument of a call, and what its conversion and its load still
@@ -232,6 +235,9 @@ impl<'a> Emitter<'a> {
         if let Some(element) = self.held_element(ctx, operand, binding)? {
             return Ok(element);
         }
+        if let Some(read) = self.write_pair_read(ctx, operand)? {
+            return Ok(self.read_argument(operand, binding, read));
+        }
         let node = operand.node;
         let operand = self.untransferred(operand);
         let state = self.written(ctx, operand, binding)?;
@@ -242,6 +248,17 @@ impl<'a> Emitter<'a> {
             anchors: self.anchors_allowed,
             state,
         })
+    }
+
+    /// The argument `operand`, bound by `binding`, which the accessor pair's
+    /// `read` is: its getter runs where the argument is loaded, or converted.
+    pub fn read_argument<'e>(
+        &self,
+        operand: &'e ExprTree,
+        binding: Option<OperandBinding>,
+        read: PairRead<'e>,
+    ) -> Argument<'e> {
+        self.argument(operand, binding, State::Pair(read))
     }
 
     /// The `receiver` of a call that takes one, then its written `arguments`,
@@ -259,7 +276,10 @@ impl<'a> Emitter<'a> {
         keywords: &[CheckedKwArg],
         (filled, collects): (&FilledCall, Option<(&'e CallShape, &'e DefaultBindings)>),
         (location, leading): (&SourceSpan, usize),
-    ) -> Result<Vec<Passed<'e>>, EmitError> {
+    ) -> Result<Vec<Passed<'e>>, EmitError>
+    where
+        'a: 'e,
+    {
         let written = arguments.len();
         let mut arguments: Vec<Option<Argument<'e>>> = arguments.into_iter().map(Some).collect();
         if let Some(collected) = &filled.collected {
@@ -326,7 +346,10 @@ impl<'a> Emitter<'a> {
         &mut self,
         ctx: &mut Context,
         passed: Vec<Passed<'e>>,
-    ) -> Result<(Vec<Value>, Option<CollectorOperand>, WriteBacks<'e>), EmitError> {
+    ) -> Result<(Vec<Value>, Option<CollectorOperand>, WriteBacks<'e>), EmitError>
+    where
+        'a: 'e,
+    {
         let (moved, read): (Vec<_>, Vec<_>) =
             (passed.into_iter().enumerate()).partition(|(_, passed)| passed.moves());
         let mut operands = Vec::with_capacity(moved.len() + read.len());
@@ -357,7 +380,10 @@ impl<'a> Emitter<'a> {
         &mut self,
         ctx: &mut Context,
         arguments: Vec<Argument<'e>>,
-    ) -> Result<(Vec<Value>, WriteBacks<'e>), EmitError> {
+    ) -> Result<(Vec<Value>, WriteBacks<'e>), EmitError>
+    where
+        'a: 'e,
+    {
         let converted = (arguments.into_iter())
             .map(|argument| (self.convert_argument(ctx, argument)).map(Passed::Argument))
             .collect::<Result<_, _>>()?;
@@ -374,7 +400,10 @@ impl<'a> Emitter<'a> {
         ctx: &mut Context,
         arguments: Vec<Argument<'e>>,
         shape: &AccessorShape,
-    ) -> Result<(Value, Vec<Written>, WriteBacks<'e>), EmitError> {
+    ) -> Result<(Value, Vec<Written>, WriteBacks<'e>), EmitError>
+    where
+        'a: 'e,
+    {
         let owned = shape.owns_elements();
         let gathers = |at: usize| at > 0 && shape.filled.gathers(at - 1);
         let mut converted = Vec::with_capacity(arguments.len());
@@ -401,7 +430,10 @@ impl<'a> Emitter<'a> {
         ctx: &mut Context,
         arguments: Vec<Argument<'e>>,
         (gathers, owned): (impl Fn(usize) -> bool, bool),
-    ) -> Result<(Vec<Written>, WriteBacks<'e>), EmitError> {
+    ) -> Result<(Vec<Written>, WriteBacks<'e>), EmitError>
+    where
+        'a: 'e,
+    {
         let (moved, read): (Vec<_>, Vec<_>) =
             (arguments.into_iter().enumerate()).partition(|(_, argument)| argument.moves());
         let mut operands = Vec::with_capacity(moved.len() + read.len());
@@ -578,6 +610,11 @@ impl<'a> Emitter<'a> {
     where
         'a: 'e,
     {
+        // A template string holds each interpolation's value where it is written.
+        let interpolates = matches!(
+            &node.op,
+            CheckedOp::Call { name, .. } if name == LangItem::MakeTString.linked()
+        );
         let mut arguments = Vec::with_capacity(args.len());
         for (position, argument) in args.iter().enumerate() {
             let Some(operand) = child(expression, *argument) else {
@@ -589,7 +626,11 @@ impl<'a> Emitter<'a> {
                 continue;
             }
             let source = CheckedCallArgumentSource::Positional(position);
-            arguments.push(self.write_argument(ctx, operand, binding(node, source))?);
+            let mut written = self.write_argument(ctx, operand, binding(node, source))?;
+            if interpolates {
+                written = self.read_pair(ctx, written)?;
+            }
+            arguments.push(written);
         }
         Ok(arguments)
     }
@@ -601,7 +642,15 @@ impl<'a> Emitter<'a> {
         &mut self,
         ctx: &mut Context,
         argument: Argument<'e>,
-    ) -> Result<Argument<'e>, EmitError> {
+    ) -> Result<Argument<'e>, EmitError>
+    where
+        'a: 'e,
+    {
+        let argument = if self.converts(argument.operand) {
+            self.read_pair(ctx, argument)?
+        } else {
+            argument
+        };
         let enclosing = std::mem::replace(&mut self.anchors_allowed, argument.anchors);
         let state = match argument.state {
             State::Read(read, operand) if operand.converts() => self
@@ -620,6 +669,42 @@ impl<'a> Emitter<'a> {
         })
     }
 
+    /// `argument`, its getter called when it is the read of an accessor pair
+    /// whose getter has not run.
+    fn read_pair<'e>(
+        &mut self,
+        ctx: &mut Context,
+        argument: Argument<'e>,
+    ) -> Result<Argument<'e>, EmitError>
+    where
+        'a: 'e,
+    {
+        let Argument {
+            node,
+            operand,
+            binding,
+            anchors,
+            state,
+        } = argument;
+        let state = match state {
+            State::Pair(read) => {
+                let enclosing = std::mem::replace(&mut self.anchors_allowed, anchors);
+                let state =
+                    self.load_pair_read(ctx, read, |this, ctx| this.written(ctx, operand, binding));
+                self.anchors_allowed = enclosing;
+                state?
+            }
+            state => state,
+        };
+        Ok(Argument {
+            node,
+            operand,
+            binding,
+            anchors,
+            state,
+        })
+    }
+
     /// `argument`, converted, as its callee takes it: a place's reference, or
     /// its load; a temporary read out of its slot, lent, or moved out of it. What
     /// it loads through a getter for its callee to write joins `write_backs`.
@@ -628,13 +713,21 @@ impl<'a> Emitter<'a> {
         ctx: &mut Context,
         argument: Argument<'e>,
         write_backs: &mut WriteBacks<'e>,
-    ) -> Result<Value, EmitError> {
+    ) -> Result<Value, EmitError>
+    where
+        'a: 'e,
+    {
+        if matches!(argument.state, State::Pair(_)) {
+            let read = self.read_pair(ctx, argument)?;
+            let converted = self.convert_argument(ctx, read)?;
+            return self.load_argument(ctx, converted, write_backs);
+        }
         let Argument {
+            node,
             operand,
             binding,
             anchors,
             state,
-            ..
         } = argument;
         let Some(location) = self
             .tables
@@ -649,8 +742,8 @@ impl<'a> Emitter<'a> {
                 self.retained_reference(ctx, (&place, reached), &location)
             }
             State::Lent { place, at } => self.addressed_read(ctx, &place, &at),
-            State::Dynamic(mut lvalue) => {
-                let place = self.load_dlvalue(ctx, &mut lvalue)?;
+            State::Dynamic(lvalue) => {
+                let place = self.load_dlvalue(ctx, &lvalue)?;
                 let reference = self.retained_reference(ctx, (&place, true), &location)?;
                 write_backs.push((lvalue, place));
                 Ok(reference)
@@ -668,7 +761,12 @@ impl<'a> Emitter<'a> {
                 self.anchors_allowed = enclosing;
                 loaded
             }
+            State::Held(held) => {
+                let argument = self.reread_argument(ctx, (operand, node), *held)?;
+                self.load_argument(ctx, argument, write_backs)
+            }
             State::Passed(value) => Ok(value),
+            State::Pair(_) => self.refuse("arg.unread_pair"),
         }
     }
 
@@ -678,7 +776,10 @@ impl<'a> Emitter<'a> {
         ctx: &mut Context,
         collected: Collected<'e>,
         write_backs: &mut WriteBacks<'e>,
-    ) -> Result<(Value, CollectorOperand), EmitError> {
+    ) -> Result<(Value, CollectorOperand), EmitError>
+    where
+        'a: 'e,
+    {
         let Collected {
             elements,
             collects,
@@ -705,7 +806,10 @@ impl<'a> Emitter<'a> {
         arguments: Vec<Argument<'e>>,
         owned: bool,
         write_backs: &mut WriteBacks<'e>,
-    ) -> Result<Vec<Gathered>, EmitError> {
+    ) -> Result<Vec<Gathered>, EmitError>
+    where
+        'a: 'e,
+    {
         (arguments.into_iter())
             .map(|argument| {
                 let node = argument.node;
@@ -732,7 +836,11 @@ impl<'a> Emitter<'a> {
         ctx: &mut Context,
         argument: Argument<'e>,
         owned: bool,
-    ) -> Result<Argument<'e>, EmitError> {
+    ) -> Result<Argument<'e>, EmitError>
+    where
+        'a: 'e,
+    {
+        let argument = self.read_pair(ctx, argument)?;
         let lent = match &argument.state {
             State::Read(_, operand)
             | State::Temporary(Temporary {
@@ -756,7 +864,10 @@ impl<'a> Emitter<'a> {
         argument: Argument<'e>,
         owned: bool,
         write_backs: &mut WriteBacks<'e>,
-    ) -> Result<Element, EmitError> {
+    ) -> Result<Element, EmitError>
+    where
+        'a: 'e,
+    {
         let Some(location) = self
             .tables
             .expression(argument.operand.node)
@@ -770,8 +881,8 @@ impl<'a> Emitter<'a> {
             }
             State::Retained { place, .. } => (place, location),
             State::Lent { place, at } => (place, at),
-            State::Dynamic(mut lvalue) => {
-                let place = self.load_dlvalue(ctx, &mut lvalue)?;
+            State::Dynamic(lvalue) => {
+                let place = self.load_dlvalue(ctx, &lvalue)?;
                 write_backs.push((lvalue, place.clone()));
                 (place, location)
             }
@@ -944,7 +1055,9 @@ impl<'a> Emitter<'a> {
         if self.is_dynamic(operand) {
             return self.dlvalue(ctx, operand).map(State::Dynamic);
         }
-        let reached = self.reaches_reference_result(operand) || self.takes_ops(operand);
+        let reached = self.reaches_reference_result(operand)
+            || self.takes_ops(operand)
+            || self.rooted_at_temporary(operand);
         let place = if reached {
             self.lvalue(ctx, operand)?
         } else {
@@ -1022,7 +1135,7 @@ impl<'a> Emitter<'a> {
             if copies {
                 return self.refuse("arg.read_copy");
             }
-            let place = if self.takes_ops(read) {
+            let place = if self.takes_ops(read) || self.rooted_at_temporary(read) {
                 self.lvalue(ctx, read)?
             } else if self.reaches_reference_result(read) {
                 let at = self
@@ -1449,6 +1562,10 @@ enum State<'e> {
     /// A value read where it lies, and its expression.
     Read(&'e ExprTree, Operand<'e>),
     Temporary(Temporary<'e>),
+    /// The read of an accessor pair, whose getter has not run.
+    Pair(PairRead<'e>),
+    /// An index another pair holds, itself the read of a pair.
+    Held(Box<RereadIndex<'e>>),
     /// The value it passes.
     Passed(Value),
 }

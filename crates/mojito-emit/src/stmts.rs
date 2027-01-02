@@ -324,6 +324,21 @@ impl<'a> Emitter<'a> {
             let src = op.deref(ctx).get_result(0);
             self.value_tys.insert(src, ty);
             (place, src)
+        } else if let Some(read) = self.write_pair_read(ctx, target)? {
+            let assigned = self.assigned_read(ctx, value)?;
+            let src = match assigned {
+                None => Some(self.assigned_value(ctx, core, value)?),
+                Some(_) => None,
+            };
+            let place = self.load_pair_read(ctx, read, |this, ctx| this.lvalue(ctx, target))?;
+            let src = match (src, assigned) {
+                (Some(src), _) => src,
+                (None, Some(read)) => self
+                    .load_pair_read(ctx, read, |this, ctx| this.assigned_value(ctx, core, value))?,
+                (None, None) => return self.refuse("store.unread_pair"),
+            };
+            self.flush_anchors(ctx)?;
+            (place, src)
         } else {
             let place = match element {
                 Some(plan) => {

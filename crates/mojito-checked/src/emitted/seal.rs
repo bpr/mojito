@@ -2393,6 +2393,7 @@ mod tests {
             subscript_store: Some(Box::new(CheckedSubscriptStore {
                 getter: getter.clone(),
                 setter,
+                declares_setter: true,
                 indexes: CheckedPairIndexes::default(),
                 operand_ty: AstType::int(ctx),
                 result_ty: AstType::int(ctx),

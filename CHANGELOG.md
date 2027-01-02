@@ -92,6 +92,17 @@ to evolve under the `0.x` compatibility rules.
   - `a[2] += 1` over two `*i: K` collectors converts the index once, before it
     evaluates the value.
 
+- A read of an accessor pair is an lvalue until its consumer loads it (R3919), as
+  upstream's `SubscriptDLValue` is. The getter ran where the subscript was written.
+  - `f(s[i], g())` evaluates `i`, calls `g`, and then calls the getter of `s`, so `f` takes
+    what `g` left in `s`. Operators, receivers, and collectors do the same.
+  - `a < s[i] < b` calls the getter for each link.
+  - A declaration, a `return`, or an assignment of a whole element still calls the getter
+    at once.
+  - `show(v[0].name)`, where `v` has a value getter, borrows the field inside the value and
+    destroys the value once, after the call (R3892, R3469). It was refused, or read a
+    destroyed value.
+
 - The dialects register what implements each interface, and declare what each op does to
   memory, by `macro_rules!` tables, in place of 234 uses of Pliron's interface proc macros
   and two local macros. The proc macros that remain are built optimized. A clean check of

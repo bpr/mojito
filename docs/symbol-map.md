@@ -305,6 +305,16 @@ annotation site—must be returned as diagnostics, never encoded with `expect`,
   two join a call's `WriteBacks`, which `store_write_backs` stores once the call has
   returned. Its receiver is a `SharedReceiver` (`receivers.rs`), and each index a
   `SharedIndex`.
+- `mojito-emit/src/pair_reads.rs` owns an accessor pair, or a field of one, that is only
+  read (`PairRead`), whose op carries `CheckedSubscriptLValue::Load`. `write_pair_read`
+  forms it for one load, `hold_pair_read` for several (`HeldRead`), and `load_pair_read`
+  calls the getter around the emission of its consumer, whose accessor call takes the
+  operands back through `getter_operands` (`subscripts.rs`). Its consumers are
+  `State::Pair` (`arguments.rs`), `Held::Read` (`receivers.rs`), `HeldIndex::Pair`
+  (`arguments/held.rs`), `Middle::Read` (`comparison_chains.rs`), `Yielded`
+  (`short_circuits.rs`), and `Destination::Read` (`destructuring.rs`).
+  `Checker::mark_destined_reads` (`checker/inference.rs`) finds the elements of a display
+  whose getter runs where they are written.
 - `mojito-emit/src/arguments/held.rs` owns operands evaluated once for more than one
   call, upstream's `CallOperands` of a `SubscriptDLValue`: `shared_indexes` holds a
   pair's as a `HeldOperand`, `accessor_indexes` makes each an `Argument` of one
@@ -2269,7 +2279,8 @@ program to `kgen.generator` ops. `src/emission.rs` is the driver's side of it
   `keyword_collectors.rs` the operands a call leaves out or gathers.
 - `places.rs`, `references.rs`, and `loans.rs` own a node's place, the
   reference it yields, and the loans a binding or a result takes;
-  `dlvalues.rs` the lvalues an accessor pair loads and stores.
+  `dlvalues.rs` the lvalues an accessor pair loads and stores, and
+  `pair_reads.rs` the ones it only loads.
 - `conversions.rs` owns conversions, materialized temporaries, and
   literals; `operators.rs` prefix and infix operators and conditional
   expressions; `short_circuits.rs` `and` and `or`; `comparison_chains.rs` chained

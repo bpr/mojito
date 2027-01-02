@@ -18,6 +18,7 @@ assets/ok/accessor_fills_its_run_time_defaults.mojo	main	exe-differential	saniti
 assets/ok/accessor_pair_collects_its_index_apart.mojo	main	exe-differential	sanitized
 assets/ok/accessor_pair_constructs_a_display_for_each.mojo	main	exe-differential	sanitized
 assets/ok/accessor_pair_holds_its_index.mojo	main	exe-differential	sanitized
+assets/ok/accessor_pair_read_is_loaded_by_its_consumer.mojo	main	exe-differential	sanitized
 assets/ok/accessor_pair_reloads_at_each_access.mojo	main	exe-differential	sanitized
 assets/ok/add.mojo	main	exe-differential	sanitized
 assets/ok/address_of_reference_result.mojo	main	exe-differential	sanitized
@@ -1523,6 +1524,7 @@ assets/ok/reference_result_ranks_as_place.mojo	main	exe-differential	sanitized
 assets/ok/reference_result_read_conversion.mojo	main	exe-differential	sanitized
 assets/ok/reference_result_view_conversion.mojo	main	exe-differential	sanitized
 assets/ok/reference_return_forwarded_accessor.mojo	main	exe-differential	sanitized
+assets/ok/reference_to_a_field_of_a_temporary.mojo	main	exe-differential	sanitized
 assets/ok/refined_out_self_initializer.mojo	main	exe-differential	sanitized
 assets/ok/refined_out_self_origin_binder_first.mojo	main	exe-differential	sanitized
 assets/ok/reflect_self_generic_struct_method.mojo	main	exe-differential	sanitized

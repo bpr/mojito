@@ -21,8 +21,8 @@ use pliron::value::Value;
 
 use mojito_checked::checked::{
     CheckedCallArgumentSource, CheckedCallContract, CheckedCallValueAdjustment, CheckedExpr,
-    CheckedFormedIndex, CheckedOp, CheckedPairIndexes, ConversionSource, ImplicitConstruct,
-    ImplicitOp,
+    CheckedFormedIndex, CheckedNodeId, CheckedOp, CheckedPairIndexes, ConversionSource,
+    ImplicitConstruct, ImplicitOp,
 };
 use mojito_common::slot::VarId;
 use mojito_common::token::{SourceSpan, SyntaxId};
@@ -37,6 +37,7 @@ use crate::conversions::Source;
 use crate::emitter::{EmitError, Emitter};
 use crate::expr_tree::ExprTree;
 use crate::operand_bindings::OperandBinding;
+use crate::pair_reads::{HeldRead, PairRead};
 use crate::subscripts::{AccessorShape, Written};
 use crate::values::{
     AnyValue, MBPValue, MBValue, MLValue, MRValue, Operand, PValue, SRValue, Uses,
@@ -103,7 +104,7 @@ impl<'a> Emitter<'a> {
         ctx: &mut Context,
         target: &'e ExprTree,
         indexes: Vec<(&'e ExprTree, CheckedCallArgumentSource)>,
-        taken: &'e CheckedPairIndexes,
+        taken: &CheckedPairIndexes,
     ) -> Result<Vec<SharedIndex<'e>>, EmitError>
     where
         'a: 'e,
@@ -130,6 +131,10 @@ impl<'a> Emitter<'a> {
                     setter,
                     elements,
                 }
+            } else if formed.is_none()
+                && let Some(read) = self.hold_pair_read(ctx, index)?
+            {
+                HeldIndex::Pair(read)
             } else {
                 let converted = formed.is_some_and(|formed| !formed.adjustments.is_empty());
                 let held = self.held_operand(ctx, index, (converted, false))?;
@@ -204,6 +209,22 @@ impl<'a> Emitter<'a> {
                     }
                     argument?
                 }
+                HeldIndex::Pair(read) => {
+                    let converts = taking.gathered.is_some()
+                        || matches!(taking.adaptation, Some(Adaptation::Conversion(_)));
+                    let owned = taking.owns();
+                    let held = RereadIndex {
+                        read: read.clone(),
+                        taking,
+                    };
+                    if converts {
+                        self.reread_argument(ctx, (index.index, index.index.node), held)?
+                    } else {
+                        let binding = held.taking.binding;
+                        let state = State::Held(Box::new(held));
+                        self.argument_in(index.index, binding, owned, state)
+                    }
+                }
                 HeldIndex::Written(_) => return self.refuse("access.formed_display"),
             });
         }
@@ -274,6 +295,25 @@ impl<'a> Emitter<'a> {
             adaptation,
         };
         self.held_argument(ctx, (operand, &held), &taking).map(Some)
+    }
+
+    /// The argument an index another pair holds, `operand`, is once its own
+    /// getter has run: the value `held` reads, held for this load alone.
+    pub(super) fn reread_argument<'e>(
+        &mut self,
+        ctx: &mut Context,
+        (operand, node): (&'e ExprTree, CheckedNodeId),
+        held: RereadIndex<'e>,
+    ) -> Result<Argument<'e>, EmitError>
+    where
+        'a: 'e,
+    {
+        let RereadIndex { read, taking } = held;
+        let value = self.load_pair_read(ctx, PairRead::Held(read), |this, ctx| {
+            this.held_operand(ctx, operand, (true, false))
+        })?;
+        let argument = self.held_argument(ctx, (operand, &value), &taking)?;
+        Ok(Argument { node, ..argument })
     }
 
     /// `operand` evaluated where it is written, under what its consumers make of
@@ -472,10 +512,7 @@ impl<'a> Emitter<'a> {
     where
         'a: 'e,
     {
-        let owned = match taking.gathered {
-            Some(owned) => owned,
-            None => taking.binding == Some(OperandBinding::Owned),
-        };
+        let owned = taking.owns();
         let by_address = taking.binding == Some(OperandBinding::Read { by_address: true });
         let location = self.node_location(operand)?;
         let (converted, unconverted) = match (taking.adaptation, held) {
@@ -505,7 +542,7 @@ impl<'a> Emitter<'a> {
             (None, HeldOperand::Register(value)) => (Converted::Value(*value), true),
             (_, HeldOperand::Temporary(place)) => {
                 let state = self.taken_temporary(operand, place, (taking, owned))?;
-                return Ok(self.argument_in(operand, taking, owned, state));
+                return Ok(self.argument_in(operand, taking.binding, owned, state));
             }
             (
                 _,
@@ -533,7 +570,7 @@ impl<'a> Emitter<'a> {
                 } else {
                     State::Read(bare, read.uncopied())
                 };
-                return Ok(self.argument_in(operand, taking, owned, state));
+                return Ok(self.argument_in(operand, taking.binding, owned, state));
             }
         };
         let addressed = taking.requires_place || by_address || taking.gathered == Some(false);
@@ -569,16 +606,16 @@ impl<'a> Emitter<'a> {
             }
             Converted::Value(value) => State::Passed(value),
         };
-        Ok(self.argument_in(operand, taking, owned, state))
+        Ok(self.argument_in(operand, taking.binding, owned, state))
     }
 
-    /// `operand`, taken as `taking` says, by a callee that owns it or not
+    /// `operand`, bound by `binding`, by a callee that owns it or not
     /// (`owned`), in state `state`. Nothing of it is anchored: its storage
     /// outlives the call.
     fn argument_in<'e>(
         &self,
         operand: &'e ExprTree,
-        taking: &Taking<'e>,
+        binding: Option<OperandBinding>,
         owned: bool,
         state: State<'e>,
     ) -> Argument<'e> {
@@ -589,7 +626,7 @@ impl<'a> Emitter<'a> {
                 if owned {
                     Some(OperandBinding::Owned)
                 } else {
-                    taking.binding
+                    binding
                 },
                 state,
             )
@@ -865,6 +902,8 @@ impl<'a> Emitter<'a> {
 
 enum HeldIndex<'e> {
     Operand(HeldOperand),
+    /// The read of an accessor pair, whose getter each accessor calls.
+    Pair(HeldRead<'e>),
     /// A display, by the construction each accessor makes of it, and its
     /// elements.
     Display {
@@ -876,6 +915,13 @@ enum HeldIndex<'e> {
     Written(Box<WrittenCall<'e>>),
 }
 
+/// An index, itself the read of a pair, that one accessor takes as `taking`
+/// says.
+pub(super) struct RereadIndex<'e> {
+    read: HeldRead<'e>,
+    taking: Taking<'e>,
+}
+
 /// How a call takes an operand it holds.
 struct Taking<'e> {
     binding: Option<OperandBinding>,
@@ -885,6 +931,14 @@ struct Taking<'e> {
     gathered: Option<bool>,
     parameter_ty: Option<TypeHandle>,
     adaptation: Option<Adaptation<'e>>,
+}
+
+impl Taking<'_> {
+    /// Whether the callee owns the operand.
+    fn owns(&self) -> bool {
+        self.gathered
+            .unwrap_or(self.binding == Some(OperandBinding::Owned))
+    }
 }
 
 /// What a call makes of an operand ahead of its load.

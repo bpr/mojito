@@ -1408,7 +1408,7 @@ package's checked syntax.
 | W9.17d | R3904 (landed 2027-01-02) | A subscript builds an index its accessor takes at compile time, then removes it. Landed with the index sealed as the accessor's compile-time argument, so the subscript is the method call it is upstream. What was found is below. | `retire_unpassed` is gone. | W9.17b′ |
 | W9.17e | R3905 (landed 2027-01-02) | A store through an accessor pair holds loaded values. Landed with the pair, and a field of it, a `DLValue` (`mojito-emit/src/dlvalues.rs`) formed where it is written, whose every load calls the getter. Its indexes and its reads are W9.17e′ and W9.17e″. What was found is below. | `awaiting_setup`, `walrus_destinations`, and `pending_write_backs` are gone. | W9.17d |
 | W9.17e′ | R3918 (landed 2027-01-02) | An accessor pair's index is held loaded. Landed with each index a `SharedIndex` (`mojito-emit/src/arguments/held.rs`), which each accessor takes as an argument of its own. What was found is below. | `aug.held_index` is gone. | W9.17e |
-| W9.17e″ | R3919 | A read of an accessor pair calls its getter where it is written. | A read and a write form the same `DLValue`. | W9.17e′ |
+| W9.17e″ | R3919 (landed 2027-01-02) | A read of an accessor pair calls its getter where it is written. Landed with such a read a `PairRead` (`mojito-emit/src/pair_reads.rs`), which its consumer loads. What was found is below. | No consumer but a destination calls the getter of a pair where it is written. | W9.17e′ |
 | W9.17f | R3906 | A value's loans are found by walking its expression again. | `loans.rs` names no node. | W9.17e″ |
 | W9.17g | R3907 | A statement hands the emitter a tree of its expression. | `expr_tree.rs` is deleted. | W9.17f |
 | W9.17h | R3908 | An expression's captures, closures, and lifted functions are found before it is emitted. | Only one walk in `mojito-emit` reads a checked node. | W9.17g |
@@ -4290,7 +4290,7 @@ package's checked syntax.
   - Every read of a reference a call returns is now of its `$call_ref_r` slot, whatever
     the callee's kind, so R3425 landed too. So did R1626 and the stores of R1625.
   - `place_order` has three parts that are reads. The check records a setter for a use
-    that writes the subscript alone, so they are R3919.
+    that writes the subscript alone, so they were R3919, below.
   - A field that is not `ImplicitlyCopyable` is used in place (R3466), which the pin
     refuses.
   - Of the 2,315 corpus programs that run, none prints anything else, and the text of
@@ -4314,6 +4314,29 @@ package's checked syntax.
   - Instantiation grows by 330 instructions, all but a few in
     `assets/ok/inplace_subscript_value.mojo`, whose pair constructs a display for each
     accessor. A generic `s[i] op= v` is 8 instructions longer as a generator.
+- What R3919 (W9.17e″) found, on 2027-01-02:
+  - Whether a getter waits depends on the type and on the use. A type with no
+    `__setitem__` has no such lvalue. A use with an `ExprDest` loads where the subscript
+    is written. The check knows both, so it records the lvalue and the emitter asks
+    nothing of the type.
+  - An element of a display has a destination when the display's type is known: an
+    annotated `var`, a `return`, a store, and a destructuring whose every target is a
+    place. A call's argument and a `var` with no annotation give it none.
+  - A field of a pair's value never has a destination, even in such a display.
+  - A middle of a comparison chain, and the left operand of an `and` or `or` whose result
+    is not `Bool`, call the getter twice. Upstream holds the lvalue there, not a value.
+  - A read and a write are two types, not one `DLValue`. A read reuses the ordinary
+    emission of its consumer, which takes the getter's operands already evaluated. So
+    the consumers learn when to load, and no second way to load was written.
+  - A reference to a field of a temporary destroyed the field twice. The check named the
+    field as the temporary, and the whole value lived elsewhere. It names the whole value
+    now, so R3892 and R3469 landed too.
+  - Upstream makes a tuple display of lvalues an lvalue itself (`TupleDLValue`): R3921. An
+    owning collector loads each element's field too early: R3922.
+  - Of the 2,315 corpus programs that run, none prints anything else, and the text of 50
+    changed. Of 2,049 that are rejected or trap, none differs.
+  - Instantiation grows by 637 instructions in the programs that were there, 0.01%, all
+    in programs that index a `Dict`. The two new fixtures add 6,357.
 - The slice sizes of W2 to W5 are estimates from line counts. The first entry
   of each stage corrects the stage's other entries against the tree it finds.
   In W6 to W10 the first entry of each part does.

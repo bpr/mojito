@@ -45,6 +45,7 @@ use crate::emitter::{EmitError, Emitter};
 use crate::expr_tree::ExprTree;
 use crate::methods::lends_mutably;
 use crate::origin_loans::reference_binding_loans;
+use crate::pair_reads::PairRead;
 use crate::receivers::lent;
 use crate::stores::element_store;
 
@@ -117,6 +118,9 @@ impl<'a> Emitter<'a> {
         }
         if self.is_dynamic(used) {
             return self.dlvalue(ctx, used).map(Destination::Dynamic);
+        }
+        if let Some(read) = self.write_pair_read(ctx, place)? {
+            return Ok(Destination::Read(place, read));
         }
         let designated = match element_store(node) {
             Some(plan) => self.element_place(ctx, (used, node), plan, borrow == Some(true))?,
@@ -431,8 +435,13 @@ impl<'a> Emitter<'a> {
                 self.invalidate_leaf(ctx, leaf, place.root)?;
                 self.store_into(ctx, &place, value)
             }
-            Some(Destination::Dynamic(mut lvalue)) => {
-                self.store_dlvalue(ctx, &mut lvalue, StoredElement::Value(value))
+            Some(Destination::Read(leaf, read)) => {
+                let place = self.load_pair_read(ctx, read, |this, ctx| this.lvalue(ctx, leaf))?;
+                self.invalidate_leaf(ctx, leaf, place.root)?;
+                self.store_into(ctx, &place, value)
+            }
+            Some(Destination::Dynamic(lvalue)) => {
+                self.store_formed(ctx, lvalue, StoredElement::Value(value))
             }
             None => self.refuse("destructure.leaf"),
         }
@@ -460,10 +469,13 @@ impl<'a> Emitter<'a> {
 
 /// Where a place leaf's element goes, formed before the tuple is evaluated:
 /// a name's slot, typed as the name's binding, the place a leaf designates,
-/// or an lvalue its setter stores.
+/// one its getter designates once the store calls it, or an lvalue its setter
+/// stores.
 enum Destination<'e> {
     Name(&'e ExprTree, VarId, AstType),
     Place(&'e ExprTree, Place),
+    /// A field of what an accessor pair's getter returns a reference to.
+    Read(&'e ExprTree, PairRead<'e>),
     Dynamic(DLValue<'e>),
 }
 

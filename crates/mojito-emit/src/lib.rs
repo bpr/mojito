@@ -137,6 +137,7 @@ mod mlir_ops;
 mod operand_bindings;
 mod operators;
 mod origin_loans;
+mod pair_reads;
 mod patterns;
 mod places;
 mod program;

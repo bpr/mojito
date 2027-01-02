@@ -122,8 +122,8 @@ impl Checker<'_> {
         ));
     }
 
-    /// Bind each nominal subscript passed to a `mut` parameter of `func` as
-    /// a mutable place: a value getter with a setter is written back around
+    /// Bind each nominal subscript, or field of one, passed to a `mut` parameter
+    /// of `func` as a mutable place: a value getter with a setter is written back around
     /// the call ([`Self::check_place`]), as upstream passes a
     /// `SubscriptDLValue` through a temporary; a getter without a setter
     /// must return a mutable reference.
@@ -144,7 +144,11 @@ impl Checker<'_> {
                 ArgSlot::Keyword(position) => &kwargs[*position].value,
                 ArgSlot::Default => continue,
             };
-            match self.subscript_lvalue(argument)? {
+            let mut subscript = argument;
+            while let ExprKind::Member { object, .. } = &subscript.kind {
+                subscript = object;
+            }
+            match self.subscript_lvalue(subscript)? {
                 Some(super::indexing::SubscriptLValue::GetterSetter {
                     getter_returns_ref: false,
                     ..
@@ -152,7 +156,7 @@ impl Checker<'_> {
                     self.check_place(argument)?;
                 }
                 Some(super::indexing::SubscriptLValue::Getter)
-                    if self.is_owned_subscript(argument) =>
+                    if self.is_owned_subscript(subscript) =>
                 {
                     return Err(TypeError::BadCall {
                         func: func.to_string(),

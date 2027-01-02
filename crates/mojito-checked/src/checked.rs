@@ -303,6 +303,10 @@ pub struct CheckedSubscriptStore {
     /// Present, it receives the getter's updated result by its value
     /// parameter's convention: taken when owned, read in place when `read`.
     pub setter: Option<CheckedCallContract>,
+    /// Whether the receiver's type declares a `__setitem__`, this store's or
+    /// not: its getter is called once the operands of the store are evaluated.
+    #[serde(default)]
+    pub declares_setter: bool,
     #[serde(default)]
     pub indexes: CheckedPairIndexes,
     /// Ordinary value type read from the getter (the referent for `ref` results).
@@ -325,6 +329,10 @@ pub enum CheckedSubscriptLValue {
     /// `value_keyword`, as upstream's `SubscriptDLValue::emitStore` takes
     /// `setterValueName`.
     Set { value_keyword: String },
+    /// A subscript nothing stores to, of a type that declares a
+    /// `__setitem__`. Its consumer loads it, so its getter, the op's selected
+    /// call, runs once its consumer's other operands are evaluated.
+    Load,
 }
 
 impl CheckedSubscriptLValue {
@@ -333,6 +341,7 @@ impl CheckedSubscriptLValue {
         match self {
             Self::Store(store) => store.setter.is_some(),
             Self::WriteBack(_) | Self::Set { .. } => true,
+            Self::Load => false,
         }
     }
 
@@ -342,7 +351,7 @@ impl CheckedSubscriptLValue {
         match self {
             Self::Store(store) => Some(&store.indexes),
             Self::WriteBack(pair) => Some(&pair.indexes),
-            Self::Set { .. } => None,
+            Self::Set { .. } | Self::Load => None,
         }
     }
 
@@ -357,7 +366,7 @@ impl CheckedSubscriptLValue {
         let indexes = match &mut *self {
             Self::Store(store) => &mut store.indexes,
             Self::WriteBack(pair) => &mut pair.indexes,
-            Self::Set { .. } => return self,
+            Self::Set { .. } | Self::Load => return self,
         };
         for display in &mut indexes.setter_displays {
             display.construction = map.expression(display.construction);
@@ -6742,7 +6751,8 @@ fn own_invalidations(facts: &NodeFacts, made: &ValueUse) -> Vec<InteriorInvalida
 /// result's referent, read through
 /// the reference its call returns, but for a subscript a store writes, whose
 /// getter's contract carries the reference; a literal's materialization; then the hidden
-/// slot a borrowed temporary is held in; then an uncopied compile-time
+/// slot a borrowed temporary is held in, but for a subscript its consumer
+/// stores back, whose loads each have a slot of their own; then an uncopied compile-time
 /// load, a copy, or a borrow of the value; then an `@implicit` constructor's
 /// conversion, a function's inflation, or an index normalization; then a
 /// `rebind`; then how a call passes the value as its argument
@@ -6780,6 +6790,7 @@ pub(crate) fn implicit_ops(
     let temporary = made
         .materialized_temporary
         .filter(|_| !literal || materialization.is_some())
+        .filter(|_| made.subscript_store.is_none() && made.subscript_write_back.is_none())
         .map(ImplicitOp::MaterializeTemporary);
     let rebind = made
         .rebind_assertion
@@ -7265,8 +7276,9 @@ fn setter_displays(
 }
 
 /// The accessor pair the consumer of a subscript writes its place through
-/// (`made`), or the setter the check's `facts` at a store's own subscript
-/// selected, as the op's own attribute ([`CheckedSubscriptLValue`]).
+/// (`made`), the setter the check's `facts` at a store's own subscript
+/// selected, or the read of a type that declares a setter, as the op's own
+/// attribute ([`CheckedSubscriptLValue`]).
 fn node_subscript_lvalue(
     facts: &NodeFacts,
     made: &ValueUse,
@@ -7287,6 +7299,7 @@ fn node_subscript_lvalue(
                 .clone()
                 .map(|value_keyword| CheckedSubscriptLValue::Set { value_keyword })
         })
+        .or_else(|| (facts.declares_setter).then_some(CheckedSubscriptLValue::Load))
         .map(Box::new)
 }
 
@@ -7485,6 +7498,9 @@ occurrence_record! {
     flags {
         /// See [`CheckedCallee::receiver_value_result`].
         receiver_value_result,
+        /// A subscript read through the `__getitem__` of a type that declares
+        /// a `__setitem__` ([`CheckedSubscriptLValue::Load`]).
+        declares_setter,
         /// A conditional expression's or `and`/`or`'s result proven
         /// register-passable ([`ResultConvention::Direct`]).
         register_passable_result,

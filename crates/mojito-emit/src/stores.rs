@@ -24,9 +24,10 @@ use mojito_dialect::place::Place;
 use mojito_dialect::types::isa;
 use mojito_dialect::value::Const;
 
-use crate::calls::{CallInvalidation, CallTail, binding, child, raise_conversion};
+use crate::calls::{CallInvalidation, CallTail, binding, raise_conversion};
 use crate::dlvalues::StoredElement;
 use crate::emitter::{EmitError, Emitter};
+use crate::pair_reads::LoadedOperands;
 use crate::subscripts::{AccessorCall, ResultRegister};
 use crate::walruses::Stored;
 
@@ -68,33 +69,22 @@ impl Emitter<'_> {
         if self.is_dynamic(core) {
             return self.augmented_dlvalue(ctx, (core, core_node), contract, value);
         }
-        match core_node.op.subscript_lvalue() {
-            Some(CheckedSubscriptLValue::Store(plan)) if element_store(core_node).is_some() => {
-                let held =
-                    self.element_place(ctx, (core, core_node), plan, borrow == Some(true))?;
-                let wanted = contract
-                    .receiver_requires_place
-                    .then_some(OriginMutSlot::Known(true));
-                let location = core_node.location();
-                let receiver =
-                    self.receiver_of_place(ctx, &held, (&location, core_node), wanted)?;
+        let target = (place, core, core_node, borrow == Some(true));
+        let (receiver, operand) = match self.write_pair_read(ctx, place)? {
+            Some(read) => {
                 let operand = self.in_place_operand(ctx, contract, value)?;
-                let stored = self.core_invalidation(place);
-                self.in_place_dunder(ctx, core_node, (receiver, contract), operand, stored)
+                let receiver = self.load_pair_read(ctx, read, |this, ctx| {
+                    this.augmented_receiver(ctx, target, contract)
+                })?;
+                (receiver, operand)
             }
-            None => {
-                let receiver = self.in_place_receiver(ctx, contract, self.unborrowed(place))?;
-                let operand = self.in_place_operand(ctx, contract, value)?;
-                let stored = self.core_invalidation(place);
-                self.in_place_dunder(ctx, core_node, (receiver, contract), operand, stored)
-            }
-            Some(CheckedSubscriptLValue::Store(plan)) => {
-                self.augmented_reference(ctx, (core, core_node), (plan, contract), value)
-            }
-            Some(CheckedSubscriptLValue::WriteBack(_) | CheckedSubscriptLValue::Set { .. }) => {
-                self.refuse("aug.subscript")
-            }
-        }
+            None => (
+                self.augmented_receiver(ctx, target, contract)?,
+                self.in_place_operand(ctx, contract, value)?,
+            ),
+        };
+        let stored = self.core_invalidation(core);
+        self.in_place_dunder(ctx, core_node, (receiver, contract), operand, stored)
     }
 
     /// The store of `value` into subscript `target`, whose core is `node`,
@@ -298,27 +288,34 @@ impl Emitter<'_> {
         Ok(())
     }
 
-    /// The augmented store into subscript `target`, whose core is `node`,
-    /// through its getter's mutable reference: the getter's handle, read down
-    /// to the element's reference and held in its hidden `$call_ref_r<N>`
-    /// slot, then the dunder `inplace` on the referent through that slot, its
-    /// right-hand side built after the lvalue.
-    fn augmented_reference(
+    /// The receiver the in-place dunder `inplace` updates, the target `place`,
+    /// whose core is `core`, node `node`, `written` through or not: the place an
+    /// element or a getter's reference designates, held in its hidden
+    /// `$call_ref_r<N>` slot, else the place the target names.
+    fn augmented_receiver(
         &mut self,
         ctx: &mut Context,
-        (target, node): (&ExprTree, &CheckedExpr),
-        (plan, inplace): (&CheckedSubscriptStore, &CheckedCallContract),
-        value: &ExprTree,
-    ) -> Result<(), EmitError> {
-        let location = node.location();
-        let place = self.getter_place(ctx, (target, node), plan)?;
+        (place, core, node, written): (&ExprTree, &ExprTree, &CheckedExpr, bool),
+        inplace: &CheckedCallContract,
+    ) -> Result<Value, EmitError> {
+        let held = match node.op.subscript_lvalue() {
+            None | Some(CheckedSubscriptLValue::Load) => {
+                return self.in_place_receiver(ctx, inplace, self.unborrowed(place));
+            }
+            Some(CheckedSubscriptLValue::Store(plan)) if element_store(node).is_some() => {
+                self.element_place(ctx, (core, node), plan, written)?
+            }
+            Some(CheckedSubscriptLValue::Store(plan)) => {
+                self.getter_place(ctx, (core, node), plan)?
+            }
+            Some(CheckedSubscriptLValue::WriteBack(_) | CheckedSubscriptLValue::Set { .. }) => {
+                return self.refuse("aug.subscript");
+            }
+        };
         let wanted = inplace
             .receiver_requires_place
             .then_some(OriginMutSlot::Known(true));
-        let receiver = self.receiver_of_place(ctx, &place, (&location, node), wanted)?;
-        let operand = self.in_place_operand(ctx, inplace, value)?;
-        let stored = self.core_invalidation(target);
-        self.in_place_dunder(ctx, node, (receiver, inplace), operand, stored)
+        self.receiver_of_place(ctx, &held, (&node.location(), node), wanted)
     }
 
     /// The augmented store into `target`, whose core is `node`, an lvalue its
@@ -331,15 +328,15 @@ impl Emitter<'_> {
         inplace: &CheckedCallContract,
         value: &ExprTree,
     ) -> Result<(), EmitError> {
-        let mut lvalue = self.dlvalue(ctx, target)?;
+        let lvalue = self.dlvalue(ctx, target)?;
         let operand = self.in_place_operand(ctx, inplace, value)?;
-        let loaded = self.load_dlvalue(ctx, &mut lvalue)?;
+        let loaded = self.load_dlvalue(ctx, &lvalue)?;
         let wanted = inplace
             .receiver_requires_place
             .then_some(OriginMutSlot::Known(true));
         let receiver = self.receiver_of_place(ctx, &loaded, (&node.location(), node), wanted)?;
         self.in_place_dunder(ctx, node, (receiver, inplace), operand, None)?;
-        self.store_dlvalue(ctx, &mut lvalue, StoredElement::Loaded(&loaded))
+        self.store_dlvalue(ctx, &lvalue, StoredElement::Loaded(&loaded))
     }
 
     /// `expression` under the borrows over it.
@@ -426,21 +423,12 @@ impl Emitter<'_> {
         (target, node): (&ExprTree, &CheckedExpr),
         getter: &CheckedCallContract,
     ) -> Result<Value, EmitError> {
-        let (object, indexes, sources) = self.subscript_operands(node)?;
-        let Some(receiver) = child(target, object) else {
-            return self.refuse("call.operand");
-        };
-        let shape = self.accessor_shape(ctx, target, (node, getter), &sources)?;
-        let lends = self.accessor_lends(&shape, getter)?;
-        let mut arguments = vec![self.write_receiver(ctx, getter, receiver, lends)?];
-        for (index, source) in indexes.iter().zip(&sources) {
-            let Some(operand) = child(target, *index) else {
-                return self.refuse("call.operand");
-            };
-            let binding = OperandBinding::of_argument(getter, *source);
-            arguments.push(self.write_argument(ctx, operand, binding)?);
-        }
-        let (receiver, written, write_backs) = self.accessor_operands(ctx, arguments, &shape)?;
+        let (loaded, write_backs) = self.getter_operands(ctx, (target, node), getter)?;
+        let LoadedOperands {
+            shape,
+            receiver,
+            written,
+        } = loaded;
         let call = AccessorCall {
             contract: getter,
             shape,

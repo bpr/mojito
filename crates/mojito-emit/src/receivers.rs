@@ -45,6 +45,7 @@ use crate::dlvalues::{DLValue, StoredElement, WriteBacks};
 use crate::emitter::{EmitError, Emitter};
 use crate::expr_tree::ExprTree;
 use crate::operand_bindings::{OperandBinding, receiver_by_address};
+use crate::pair_reads::PairRead;
 use crate::values::{AnyValue, MBPValue, MBValue, MLValue, MRValue, Operand, SRValue, Uses};
 
 /// A written receiver, and how its method takes it.
@@ -82,7 +83,11 @@ impl<'e> Receiver<'e> {
     /// Whether another load of it gives it again: its place, or an accessor
     /// pair's value, which no load consumes.
     pub const fn reloads(&self) -> bool {
-        !self.passing.consumed && matches!(self.held, Held::At(_) | Held::Dynamic(_))
+        !self.passing.consumed
+            && matches!(
+                self.held,
+                Held::At(_) | Held::Dynamic(_) | Held::Read(PairRead::Held(_))
+            )
     }
 }
 
@@ -150,6 +155,23 @@ impl<'a> Emitter<'a> {
         ctx: &mut Context,
         contract: &CheckedCallContract,
         receiver: &'e ExprTree,
+        passed: (bool, bool),
+    ) -> Result<Argument<'e>, EmitError>
+    where
+        'a: 'e,
+    {
+        let read = self.write_pair_read(ctx, receiver)?;
+        self.write_receiver_read(ctx, contract, (receiver, read), passed)
+    }
+
+    /// The receiver `receiver` of a call bound by `contract`, written as
+    /// [`Self::write_receiver_as`] writes it, which the accessor pair's `read`
+    /// is, when it reads one.
+    pub fn write_receiver_read<'e>(
+        &mut self,
+        ctx: &mut Context,
+        contract: &CheckedCallContract,
+        (receiver, read): (&'e ExprTree, Option<PairRead<'e>>),
         (by_value, lend_immutably): (bool, bool),
     ) -> Result<Argument<'e>, EmitError>
     where
@@ -157,7 +179,11 @@ impl<'a> Emitter<'a> {
     {
         let passing = match contract.receiver_convention {
             Some(ArgConvention::Var) => {
-                return self.write_argument(ctx, receiver, Some(OperandBinding::Owned));
+                let owned = Some(OperandBinding::Owned);
+                return match read {
+                    Some(read) => Ok(self.read_argument(receiver, owned, read)),
+                    None => self.write_argument(ctx, receiver, owned),
+                };
             }
             Some(ArgConvention::Deinit) => Passing {
                 address: (!by_value).then_some(Address::MUTABLE),
@@ -172,7 +198,15 @@ impl<'a> Emitter<'a> {
             },
         };
         let receiver = self.taken_in_place(self.untransferred(receiver), passing.consumed);
-        let written = self.written_receiver(ctx, receiver, passing)?;
+        let written = match read {
+            Some(read) => Receiver {
+                spelled: receiver,
+                expression: self.handled(receiver),
+                passing,
+                held: Held::Read(read),
+            },
+            None => self.written_receiver(ctx, receiver, passing)?,
+        };
         Ok(Argument::received(receiver, written))
     }
 
@@ -219,7 +253,9 @@ impl<'a> Emitter<'a> {
     where
         'a: 'e,
     {
-        let written = self.write_receiver(ctx, getter, receiver, lend_immutably)?;
+        let passed = (self.passes_by_value(receiver), lend_immutably);
+        let read = (self.hold_pair_read(ctx, receiver)?).map(PairRead::Held);
+        let written = self.write_receiver_read(ctx, getter, (receiver, read), passed)?;
         let written = match written.reloaded() {
             Ok(receiver) => return Ok(SharedReceiver::Unloaded(receiver)),
             Err(written) => *written,
@@ -239,7 +275,7 @@ impl<'a> Emitter<'a> {
     pub fn accessor_receiver(
         &mut self,
         ctx: &mut Context,
-        receiver: &mut SharedReceiver<'_>,
+        receiver: &SharedReceiver<'_>,
         (contract, lend_immutably): (&CheckedCallContract, bool),
         earlier: Option<&CheckedCallContract>,
     ) -> Result<(Value, Option<Place>), EmitError> {
@@ -271,10 +307,20 @@ impl<'a> Emitter<'a> {
         let Some(node) = self.tables.expression(receiver.expression.node) else {
             return self.refuse("expr.unchecked");
         };
-        let (place, loaded) = match &mut receiver.held {
+        let (place, loaded) = match &receiver.held {
             Held::At(place) => (place.clone(), false),
             Held::Dynamic(lvalue) => (self.load_dlvalue(ctx, lvalue)?, true),
-            Held::Unbuilt(_) | Held::Value(_) => return self.refuse("receiver.unconverted"),
+            Held::Read(PairRead::Held(read)) => {
+                let read = PairRead::Held(read.clone());
+                let loaded = self.load_read_receiver(ctx, (receiver.spelled, passing), read)?;
+                let mut write_backs = Vec::new();
+                let value = self.load_receiver(ctx, loaded, &mut write_backs)?;
+                self.refuse_write_backs(&write_backs)?;
+                return Ok((value, None));
+            }
+            Held::Read(PairRead::Once { .. }) | Held::Unbuilt(_) | Held::Value(_) => {
+                return self.refuse("receiver.unconverted");
+            }
         };
         let written = loaded && passing.writes();
         let value = self.place_receiver(ctx, &place, (&node.location(), node), passing.address)?;
@@ -286,7 +332,7 @@ impl<'a> Emitter<'a> {
     pub fn store_receiver(
         &mut self,
         ctx: &mut Context,
-        receiver: &mut SharedReceiver<'_>,
+        receiver: &SharedReceiver<'_>,
         place: &Place,
     ) -> Result<(), EmitError> {
         match receiver {
@@ -399,25 +445,32 @@ impl<'a> Emitter<'a> {
         ctx: &mut Context,
         receiver: Receiver<'e>,
         write_backs: &mut WriteBacks<'e>,
-    ) -> Result<Value, EmitError> {
+    ) -> Result<Value, EmitError>
+    where
+        'a: 'e,
+    {
         let moves = receiver.moves();
         let Receiver {
+            spelled,
             expression,
             passing,
             held,
-            ..
         } = receiver;
         let Some(node) = self.tables.expression(expression.node) else {
             return self.refuse("expr.unchecked");
         };
         let place = match held {
             Held::At(place) => place,
-            Held::Dynamic(mut lvalue) => {
-                let place = self.load_dlvalue(ctx, &mut lvalue)?;
+            Held::Dynamic(lvalue) => {
+                let place = self.load_dlvalue(ctx, &lvalue)?;
                 if passing.writes() {
                     write_backs.push((lvalue, place.clone()));
                 }
                 place
+            }
+            Held::Read(read) => {
+                let loaded = self.load_read_receiver(ctx, (spelled, passing), read)?;
+                return self.load_receiver(ctx, loaded, write_backs);
             }
             Held::Value(value) => return Ok(value),
             Held::Unbuilt(_) => return self.refuse("receiver.unconverted"),
@@ -429,6 +482,23 @@ impl<'a> Emitter<'a> {
             return self.slot_forward(ctx, place.root, &node.location());
         }
         self.move_place(ctx, &place, node)
+    }
+
+    /// The receiver `receiver`, taken as `passing` says, which the accessor pair's
+    /// `read` is, its getter called and its value converted.
+    fn load_read_receiver<'e>(
+        &mut self,
+        ctx: &mut Context,
+        (receiver, passing): (&'e ExprTree, Passing),
+        read: PairRead<'_>,
+    ) -> Result<Receiver<'e>, EmitError>
+    where
+        'a: 'e,
+    {
+        let written = self.load_pair_read(ctx, read, |this, ctx| {
+            this.written_receiver(ctx, receiver, passing)
+        })?;
+        self.convert_receiver(ctx, written)
     }
 
     /// `receiver`, taken as `passing` says, emitted where it is written: a
@@ -688,6 +758,8 @@ enum Held<'e> {
     At(Place),
     /// The accessor pair it is the value of.
     Dynamic(DLValue<'e>),
+    /// The read of an accessor pair, whose getter has not run.
+    Read(PairRead<'e>),
     /// A compile-time value, or a place the check copies.
     Unbuilt(Operand<'e>),
     /// The value its method takes.

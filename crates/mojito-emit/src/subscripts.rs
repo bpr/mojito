@@ -35,16 +35,17 @@ use mojito_common::token::SourceSpan;
 use mojito_dialect::call_contract::CallShape;
 use mojito_dialect::mojito::call::{OptionalParam, PayloadParamArg, optional_name};
 
+use crate::arguments::Argument;
 use crate::call_defaults::DefaultBindings;
 use crate::call_shape::{resolve_callee, subscript_keyword_names};
-use crate::calls::{
-    CallInvalidation, CallTail, CollectorOperand, binding, child, raise_conversion,
-};
+use crate::calls::{CallInvalidation, CallTail, CollectorOperand, child, raise_conversion};
 use crate::collectors::{Element, owns_elements};
 use crate::defaults::FilledCall;
 use crate::dlvalues::WriteBacks;
 use crate::emitter::{EmitError, Emitter};
 use crate::methods::{MethodCallee, instantiated_args};
+use crate::operand_bindings::OperandBinding;
+use crate::pair_reads::LoadedOperands;
 
 /// How an accessor call's result register is reserved
 /// ([`Emitter::accessor`]).
@@ -117,7 +118,7 @@ pub fn accessor_arguments(node: &CheckedExpr, contract: &CheckedCallContract) ->
     }
 }
 
-impl Emitter<'_> {
+impl<'a> Emitter<'a> {
     /// Subscript read `node`, which `expression` evaluates, through the
     /// accessor the check selected: the receiver, read at the call's setup
     /// when the accessor reads it by value; the indexes in source order, each
@@ -175,6 +176,61 @@ impl Emitter<'_> {
             filled,
             collects,
         })
+    }
+
+    /// The receiver and the indexes of subscript `target`, whose core is `node`,
+    /// each written as its getter, bound by `getter`, takes it, in the getter's
+    /// shape.
+    pub fn write_getter<'e>(
+        &mut self,
+        ctx: &mut Context,
+        (target, node): (&'e ExprTree, &CheckedExpr),
+        getter: &CheckedCallContract,
+    ) -> Result<(AccessorShape, Vec<Argument<'e>>), EmitError>
+    where
+        'a: 'e,
+    {
+        let (object, indexes, sources) = self.subscript_operands(node)?;
+        let Some(receiver) = child(target, object) else {
+            return self.refuse("call.operand");
+        };
+        let shape = self.accessor_shape(ctx, target, (node, getter), &sources)?;
+        let lends = self.accessor_lends(&shape, getter)?;
+        let mut arguments = vec![self.write_receiver(ctx, getter, receiver, lends)?];
+        for (index, source) in indexes.iter().zip(&sources) {
+            let Some(operand) = child(target, *index) else {
+                return self.refuse("call.operand");
+            };
+            let binding = OperandBinding::of_argument(getter, *source);
+            arguments.push(self.write_argument(ctx, operand, binding)?);
+        }
+        Ok((shape, arguments))
+    }
+
+    /// The operands of the getter of subscript `target`, whose core is `node`, as
+    /// the getter, bound by `getter`, takes them: those of a read being loaded
+    /// ([`Self::load_pair_read`]), else evaluated here; and what the call stores
+    /// back.
+    pub fn getter_operands<'e>(
+        &mut self,
+        ctx: &mut Context,
+        (target, node): (&'e ExprTree, &CheckedExpr),
+        getter: &CheckedCallContract,
+    ) -> Result<(LoadedOperands, WriteBacks<'e>), EmitError>
+    where
+        'a: 'e,
+    {
+        if let Some(loaded) = self.loaded_operands.remove(&node.id) {
+            return Ok((loaded, Vec::new()));
+        }
+        let (shape, arguments) = self.write_getter(ctx, (target, node), getter)?;
+        let (receiver, written, write_backs) = self.accessor_operands(ctx, arguments, &shape)?;
+        let loaded = LoadedOperands {
+            shape,
+            receiver,
+            written,
+        };
+        Ok((loaded, write_backs))
     }
 
     /// Whether the call of the accessor `shape`, bound by `contract`, lends
@@ -437,21 +493,14 @@ impl Emitter<'_> {
             };
             return self.member_call(ctx, (expression, node), (receiver, &[]), (false, result));
         }
-        let (object, indexes, sources) = self.subscript_operands(node)?;
-        let Some(receiver) = child(expression, object) else {
-            return self.refuse("call.operand");
-        };
         self.refuse_call_shapes(node, result)?;
-        let shape = self.accessor_shape(ctx, expression, (node, contract), &sources)?;
-        let lends_immutably = self.accessor_lends(&shape, contract)?;
-        let mut arguments = vec![self.write_receiver(ctx, contract, receiver, lends_immutably)?];
-        for (index, source) in indexes.iter().zip(&sources) {
-            let Some(operand) = child(expression, *index) else {
-                return self.refuse("call.operand");
-            };
-            arguments.push(self.write_argument(ctx, operand, binding(node, *source))?);
-        }
-        let (receiver, written, write_backs) = self.accessor_operands(ctx, arguments, &shape)?;
+        let (loaded, write_backs) = self.getter_operands(ctx, (expression, node), contract)?;
+        let LoadedOperands {
+            shape,
+            receiver,
+            written,
+        } = loaded;
+        let (_, indexes, _) = self.subscript_operands(node)?;
         let Some(ty) = result.or_else(|| node.ty.map(TypeHandle::from)) else {
             return self.refuse("expr.untyped");
         };

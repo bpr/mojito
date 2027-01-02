@@ -30,7 +30,7 @@ landing, filing, or moving an entry edits that entry alone. The **Model:**
 bullet is an estimate, not a sort key. An entry marked *(standing)* is
 guidance kept in view, never scheduled.
 
-Next free ID: **R3921**.
+Next free ID: **R3924**.
 
 ## Ordered Work
 
@@ -1588,36 +1588,9 @@ to load it later.
 - An accessor pair's index is held as it was written, for each accessor to take as an
   argument of its own, since R3918 (2027-01-02), in
   `mojito-emit/src/arguments/held.rs`.
+- A read of an accessor pair is formed where it is written, and its consumer calls the
+  getter, since R3919 (2027-01-02), in `mojito-emit/src/pair_reads.rs`.
 - None of these needs packages to hold ops.
-
-- [ ] **R3919 A read of an accessor pair calls its getter where it is written**
-
-  Slice W9.17e″ of `docs/pliron-backend-pivot-plan.md`.
-  - At the pin a subscript of a type that declares a `__setitem__` is a
-    `SubscriptDLValue` wherever it stands, so its consumer loads it, after the other
-    operands are written, and each load calls the getter. Mojito forms one only for a
-    use that writes it (`Emitter::is_dynamic`, `crates/mojito-emit/src/dlvalues.rs`).
-  - The check records the setter only for such a use
-    (`CheckedSubscriptLValue::WriteBack`). A read needs a fact that the type declares
-    one. A type with no setter does as Mojito does.
-  - Probe: `bumpr(s[idx(0)], rhs(1))` over `def bumpr(ref p: P, n: Int)` prints `idx`,
-    `rhs`, `get` at the pin, and `idx`, `get`, `rhs` in Mojito (`x_refarg`). So does a
-    `read` parameter (`reads`, `dictr`, and the last parts of `place_order` in
-    `/home/bpr/claude/probes/r3612`).
-  - Probe: `s[s.w.n].x = s[2].x` calls `get 5` before `get 2` at the pin (`z_selfm`).
-  - Probe: `var x = w[1] or w[2]` prints `get 1`, `del 1`, `get 1` at the pin, which
-    loads once to test the value and again to take it. Mojito prints `get 1`.
-    `w[3] if b else w[4]` loads the arm straight into the result at the pin, where
-    Mojito moves it.
-  - Probe: a field of a pair's value at a `read` parameter stops with "place.Index is
-    not emitted yet" (`v_self2`, `v_addr`, `v_with`, `y_refbind`).
-  - Probe: `a[b[0]] += rhs(1)`, where `b` is a pair too, calls `b`'s getter at each
-    call of an accessor of `a` at the pin, and once in Mojito (`m_self` in
-    `/home/bpr/claude/probes/r3918`).
-  - The other probes are in `/home/bpr/claude/probes/r3905`, each beside its output at the pin.
-  - Done when they print what the pin does.
-  - Depends on R3918 (W9.17e′).
-  - Model: Opus, Not Planned.
 
 - [ ] **R3920 A plain subscript store records no getter**
 
@@ -1661,7 +1634,7 @@ to load it later.
   - Trap: loans are found after later operands have run. Assert in a debug build that
     both moments give the same loans before the old one goes.
   - Done when `loans.rs` names no node, and the interiors end after `bump`.
-  - Depends on R3919 (W9.17e″).
+  - Depends on nothing. R3919 (W9.17e″) landed.
   - Model: Opus, Planned.
 
 - [ ] **R3907 A statement hands the emitter a tree of its expression**
@@ -3306,24 +3279,6 @@ Every catch-up track closes a gap between Mojito and the pinned Mojo. Within the
   - Depends on nothing.
   - Model: Opus, Planned.
 
-- [ ] **R3469 A reference read out of a value getter's result outlives
-  it**
-
-  Problem: `var y = s[0].q[0]` over a value `__getitem__` returning a struct
-  with a `List` field stops with "use after Pointer deallocation", where the
-  pin prints the element.
-  - Drop elaboration destroys both the getter's result and `s` before the
-    element is read, so the element's reference holds neither. `mk().q[0]`
-    over a function's result reads correctly.
-  - The likely lever is the owner the check names for such a temporary
-    (`temporary_owner`, `checker/origins/actuals.rs`), beside
-    `is_owned_subscript`. It is not traced further.
-  - Probe: `print(s[0].q[0])`
-    (`/home/bpr/claude/probes/r3458/y/tmp_field_index.mojo`).
-  - Found while landing R3458 (2026-12-22).
-  - Depends on nothing.
-  - Model: Opus, Not Planned.
-
 - [ ] **R304 A view copied out of a reference result carries no loan on the
   storage it views**
 
@@ -4343,28 +4298,23 @@ Within the track, an entry Mojito runs to a wrong result, or accepts where the p
   - Depends on nothing.
   - Model: Opus, Not Planned.
 
-- [ ] **R3466 A field of a value getter's result is no lvalue of its own**
+- [ ] **R3466 A field of an accessor pair's value that is not `ImplicitlyCopyable`
+  is used in place**
 
-  Problem: `bumpx(s[0].x, 2)` over `def bumpx(mut x: Int, n: Int)`, `s` with
-  a value getter and a setter, stops with "place.Index is not emitted yet",
-  where the pin loads the field, calls `bumpx`, and stores it back.
-  - Upstream's member of a `SubscriptDLValue` is a dynamic lvalue too: its
-    load copies the field out of the loaded element, and its store writes the
-    field and then the element.
-  - Cause: `bind_mutable_subscript_arguments` (`checker/places.rs`) records a
-    write-back for an argument that is the subscript itself, not for a member
-    chain over one. The emitter takes such an argument (`DLValue::Field`).
-  - `Emitter::load_dlvalue` and `store_dlvalue` (`mojito-emit/src/dlvalues.rs`) use
-    a field that is not `ImplicitlyCopyable` in place. That goes with the check's
-    refusal of it.
-  - Probe (accepted, the pin rejects): `s[0, 1].p.bump(7)`, `s[0, 1].p.x =
-    7`, `s[0, 1].p += 3`, and `s[0].q.append(4)`, whose field is not
-    `ImplicitlyCopyable`, are "value of type 'P' cannot be implicitly copied"
-    at the pin, since the field's load copies it.
-  - Probes: `fieldarg`, `args2`, `deep_bump`, `deep_field`, `aug_deep`, and
-    `lst` (`/home/bpr/claude/probes/r3458/x`).
-  - Found while landing R3458 (2026-12-22).
-  - Depends on R3905.
+  Problem: `s[0, 1].p.bump(7)`, `s[0, 1].p.x = 7`, `s[0, 1].p += 3`, and
+  `s[0].q.append(4)` run, where `s` has a value getter and a setter and the field is
+  not `ImplicitlyCopyable`. The pin refuses each: "value of type 'P' cannot be
+  implicitly copied".
+  - Upstream's member of a `SubscriptDLValue` is a dynamic lvalue too. Its load copies
+    the field out of the loaded element, and its store writes the field and then the
+    element.
+  - Cause: `Emitter::load_dlvalue` and `store_dlvalue` (`mojito-emit/src/dlvalues.rs`)
+    use such a field in place. That goes with the check's refusal of it.
+  - Probes: `args2`, `deep_bump`, `deep_field`, `aug_deep`, and `lst`
+    (`/home/bpr/claude/probes/r3458/x`).
+  - Found while landing R3458 (2026-12-22). R3919 landed the field of a pair's value at a
+    `mut` parameter.
+  - Depends on nothing.
   - Model: Opus, Not Planned.
 
 - [ ] **R1628 A temporary passed to a `mut` parameter is accepted**
@@ -9249,35 +9199,6 @@ Track: `divergences`.
   - Depends on nothing.
   - Model: Opus, Not Planned.
 
-- [ ] **R3892 A field of the value a subscript returns is refused as an argument**
-
-  `len(w[0].v)`, where `__getitem__` returns a value, stops with "invalid checked
-  program: place.Index is not emitted yet". The pin prints the length.
-  - Cause: `Checker::designates_place` (`checker/places.rs`) asks whether the
-    argument itself is a value getter's subscript (`is_owned_subscript`), and not
-    whether the field's object is one. So the argument is borrowed as a place,
-    where a field of a call's result (`len(mk().v)`, which runs) is a temporary.
-  - Probe:
-
-    ```mojo
-    struct W:
-        var c: C  # a struct with a field `v: List[Int]` and a `copy`
-        def __getitem__(self, i: Int) -> C:
-            return self.c.copy()
-
-    def main():
-        var w = W()
-        print(len(w[0].v))
-    ```
-  - Probe: `show(w[0].v)` over `def show(xs: List[Int])` stops the same way, with a
-    `__setitem__` or without one.
-  - Runs: `w[0].v.__len__()` and `print(w[0].n)`, over an `Int` field.
-  - R3469 is the same subscript's field read by reference, and R3466 its field
-    written.
-  - Found while landing R3607 (2027-01-01).
-  - Depends on nothing.
-  - Model: Opus, Not Planned.
-
 - [ ] **R3913 A struct with both `__getitem_param__` and `__getitem__` always
   reads through the first**
 
@@ -9304,6 +9225,40 @@ Track: `divergences`.
     accessor's attributes, as `subscript_argument` (`mojito-checked`) makes an
     `Index`'s.
   - Found while landing R3904 (2027-01-02).
+  - Depends on nothing.
+  - Model: Opus, Not Planned.
+
+- [ ] **R3921 A tuple display whose elements are all lvalues is read where it is written**
+
+  `tt((a, b), bump(a))` over `def tt(t: Tuple[Int, Int], n: Int)` gives `tt` the `a`
+  from before `bump`, where the pin gives it the one after.
+  - Upstream's `TupleNode` (`ExprNodes.cpp`) makes such a display a `TupleDLValue`, an
+    lvalue of its own. Its consumer loads the elements with its other operands.
+  - Probe: `tt((a, 5), bump(a))` agrees, since `5` is no lvalue.
+  - Probe: `tt((n[idx(1)], n[idx(2)]), rhs(3))` over an accessor pair `n` runs `rhs`
+    before either getter at the pin (`tuplv`).
+  - Probe: `[(n[1], n[2]), (n[3], n[4])]` evaluates the four indexes before the four
+    getters at the pin. Mojito builds each tuple first (`--k` of `disp2`).
+  - Site: `Emitter::write_display` (`mojito-emit/src/arguments.rs`) writes a display's
+    elements, and the call that holds it finishes the display with its conversions.
+  - The probes are in `/home/bpr/claude/probes/r3919`, each beside its output at the pin.
+  - Found while landing R3919 (2027-01-02).
+  - Depends on nothing.
+  - Model: Opus, Not Planned.
+
+- [ ] **R3922 An owning collector loads a field of an accessor pair's value before the
+  next getter runs**
+
+  `var t = (s[1].x, s[2].x)`, where the getter of `s` returns a struct with a
+  destructor, prints `get 1`, `del 1`, `get 2`, `del 2`. The pin prints `get 1`,
+  `get 2`, `del 1`, `del 2`. So does the display `[s[1].x, s[2].x]`.
+  - The values agree. Only the destructor of an earlier element's value runs early.
+  - A collector that borrows its elements already does as the pin does.
+  - Site: `Emitter::convert_element` (`mojito-emit/src/arguments.rs`), which loads an
+    owned element as it converts it.
+  - Probe: `--a` and `--c` of `flde`, and `--g` of `tupd`, in
+    `/home/bpr/claude/probes/r3919`, each beside its output at the pin.
+  - Found while landing R3919 (2027-01-02).
   - Depends on nothing.
   - Model: Opus, Not Planned.
 
@@ -10036,6 +9991,10 @@ Track: `divergences`.
   - Site: `Emitter::write_place_read` (`mojito-emit/src/arguments.rs`) asks for its
     place, and it has none.
   - Probe: `w_reg` in `/home/bpr/claude/probes/r3905`.
+  - Probe: `show((s[1] := K(3)))`, where an accessor pair stores the walrus and `K` has a
+    destructor, runs in a release build. A debug build's verifier stops it: "`kgen.call`
+    of `show` receives argument #0 by address, but is passed a K value" (`w_kept`, beside
+    `w_reg`).
   - Tried and not enough: leaving such a walrus out of `walrus_place` and
     `designates_place`, and copying the loaded value.
   - Found while planning R3403 (2026-12-23).

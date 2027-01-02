@@ -1860,6 +1860,20 @@ impl Checker<'_> {
         expected: AstType,
         record: bool,
     ) -> Result<AstType, TypeError> {
+        self.mark_destined_reads(expression, expected);
+        self.infer_display_toward(expression, expected, record)
+    }
+
+    /// [`Self::infer_in_context`] for a display whose elements are given no
+    /// destination: one assigned to a tuple target a leaf of which declares a
+    /// name or discards its element, which upstream emits before it forms the
+    /// target.
+    pub(super) fn infer_display_toward(
+        &self,
+        expression: &Expr,
+        expected: AstType,
+        record: bool,
+    ) -> Result<AstType, TypeError> {
         self.mark_storage_contexts(expression, expected);
         self.infer_with_expected(expression, expected, record)
     }
@@ -2639,6 +2653,39 @@ impl Checker<'_> {
                 {
                     for (value, element) in values.iter().zip(elements) {
                         self.mark_storage_contexts(value, element);
+                    }
+                }
+            }
+            _ => {}
+        }
+    }
+
+    /// Mark each subscript the displays of `expression`, which a storage site
+    /// emits under `expected`, emit into an element of known type, as upstream's
+    /// `TupleNode` and `ListLiteralNode` give each element its destination: its
+    /// getter is called where it is written
+    /// ([`Checker::infer_getter_call`]).
+    fn mark_destined_reads(&self, expression: &Expr, expected: AstType) {
+        match &expression.kind {
+            ExprKind::Index { .. } | ExprKind::MultiIndex { .. } => {
+                self.storage_contexts
+                    .borrow_mut()
+                    .insert(expression.source_span(), expected);
+            }
+            ExprKind::TupleLit(values) => {
+                let elements = expected.tuple_elements(self.ctx).unwrap_or_default();
+                if elements.len() == values.len() {
+                    for (value, element) in values.iter().zip(elements) {
+                        self.mark_destined_reads(value, element);
+                    }
+                }
+            }
+            ExprKind::ListLit(values) => {
+                let element = (expected.list_element(self.ctx))
+                    .or_else(|| expected.array_parts(self.ctx).map(|(element, _)| element));
+                for value in values {
+                    if let Some(element) = element {
+                        self.mark_destined_reads(value, element);
                     }
                 }
             }

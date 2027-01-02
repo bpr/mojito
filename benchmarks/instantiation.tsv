@@ -9,6 +9,7 @@ assets/ok/accessor_fills_its_run_time_defaults.mojo	elaborated	20	1728	8	17	763	
 assets/ok/accessor_pair_collects_its_index_apart.mojo	elaborated	23	2433	6	11	421	910	201	47	64
 assets/ok/accessor_pair_constructs_a_display_for_each.mojo	elaborated	44	4444	17	32	1174	2049	403	155	176
 assets/ok/accessor_pair_holds_its_index.mojo	elaborated	23	2413	6	11	421	890	208	47	64
+assets/ok/accessor_pair_read_is_loaded_by_its_consumer.mojo	elaborated	36	3689	10	19	798	1484	283	101	114
 assets/ok/accessor_pair_reloads_at_each_access.mojo	elaborated	57	6331	15	34	630	2050	606	87	152
 assets/ok/add.mojo	elaborated	12	690	6	9	421	659	53	47	50
 assets/ok/address_of_reference_result.mojo	elaborated	40	2935	16	31	698	1751	271	95	151
@@ -252,7 +253,7 @@ assets/ok/comptime_brace_binding_read_once.mojo	elaborated	14	925	6	10	421	752	7
 assets/ok/comptime_call_callee_shapes.mojo	elaborated	32	3469	9	29	505	1941	123	56	120
 assets/ok/comptime_call_function_argument.mojo	elaborated	12	950	6	9	421	659	53	47	50
 assets/ok/comptime_call_signature.mojo	elaborated	25	2200	9	22	553	1585	109	56	106
-assets/ok/comptime_collections.mojo	elaborated	48	5037	23	40	1080	3186	522	139	303
+assets/ok/comptime_collections.mojo	elaborated	48	5005	23	40	1080	3186	516	139	303
 assets/ok/comptime_condition_bool_conversion.mojo	elaborated	13	1160	6	10	935	907	121	128	94
 assets/ok/comptime_conditional_type_alias.mojo	elaborated	12	723	6	9	421	674	53	47	50
 assets/ok/comptime_ctfe.mojo	elaborated	13	891	6	10	421	744	70	47	55
@@ -505,7 +506,7 @@ assets/ok/destructure_subscript_targets.mojo	elaborated	65	7934	27	53	1394	4317	
 assets/ok/destructure_swap_and_places.mojo	elaborated	15	1211	6	11	421	806	72	47	56
 assets/ok/destructure_through_references.mojo	elaborated	54	4823	18	36	783	2171	455	106	180
 assets/ok/destructure_two_getter_targets.mojo	elaborated	12	729	6	9	421	666	53	47	50
-assets/ok/dict_display_contextual_literal_call.mojo	elaborated	86	12856	29	77	1507	7744	1295	182	756
+assets/ok/dict_display_contextual_literal_call.mojo	elaborated	86	12921	29	77	1507	7744	1307	182	756
 assets/ok/dict_display_literal_constructor.mojo	elaborated	54	6164	23	43	1242	3223	562	143	263
 assets/ok/dict_hasher_forwarding.mojo	elaborated	50	3825	23	42	1253	2927	359	153	243
 assets/ok/dict_insert_linear_capable.mojo	elaborated	49	3850	25	40	1349	2831	354	150	224
@@ -763,7 +764,7 @@ assets/ok/io_error_kind.mojo	elaborated	67	11665	29	57	7284	9609	1495	1105	1193
 assets/ok/is_run_in_comptime_interpreter.mojo	elaborated	22	1714	7	19	441	1355	95	50	88
 assets/ok/iterates_returned_reference.mojo	elaborated	39	2991	16	29	722	1531	298	94	129
 assets/ok/iterator_bounds.mojo	elaborated	74	9004	32	66	1644	6111	682	197	483
-assets/ok/joint_map.mojo	elaborated	47	4640	25	39	1333	3269	487	160	303
+assets/ok/joint_map.mojo	elaborated	47	4705	25	39	1333	3269	499	160	303
 assets/ok/kept_temporary_drop_order.mojo	elaborated	44	4510	20	29	907	1496	427	111	130
 assets/ok/keyed_def_builds_loan_carrying_instance.mojo	elaborated	12	790	6	9	421	659	61	47	50
 assets/ok/keyword_call.mojo	elaborated	13	797	6	9	421	659	68	47	50
@@ -1074,7 +1075,7 @@ assets/ok/one_field_register_struct_value.mojo	elaborated	60	5270	22	49	1826	362
 assets/ok/operator_operand_borrow.mojo	elaborated	21	1812	11	17	715	1150	128	70	68
 assets/ok/operator_operand_read_with_the_others.mojo	elaborated	63	7231	20	48	1478	3138	630	202	261
 assets/ok/operator_result_borrows_operand.mojo	elaborated	49	4029	15	29	687	1605	367	90	130
-assets/ok/optional_dict_keys.mojo	elaborated	50	4580	26	42	1309	2976	432	151	244
+assets/ok/optional_dict_keys.mojo	elaborated	50	4582	26	42	1309	2976	432	151	244
 assets/ok/optional_is_none.mojo	elaborated	16	1466	7	13	441	904	109	50	64
 assets/ok/optional_owning_api.mojo	elaborated	17	2563	8	12	474	818	246	54	64
 assets/ok/optional_raising_subscript.mojo	elaborated	46	4034	17	38	926	2685	408	135	246
@@ -1265,7 +1266,7 @@ assets/ok/pliron_convert_int_float.mojo	elaborated	12	713	6	9	421	659	53	47	50
 assets/ok/pliron_convert_uint.mojo	elaborated	12	708	6	9	421	659	53	47	50
 assets/ok/pliron_deep_recursion.mojo	elaborated	13	707	6	9	421	659	56	47	50
 assets/ok/pliron_diamond.mojo	elaborated	12	690	6	9	421	659	53	47	50
-assets/ok/pliron_dict_set.mojo	elaborated	57	5941	28	49	1445	4153	609	172	376
+assets/ok/pliron_dict_set.mojo	elaborated	57	6006	28	49	1445	4153	621	172	376
 assets/ok/pliron_fib.mojo	elaborated	13	712	6	9	421	659	56	47	50
 assets/ok/pliron_finally_early_return.mojo	elaborated	16	1547	6	11	421	837	141	47	60
 assets/ok/pliron_finally_overrides.mojo	elaborated	20	2736	7	13	425	974	308	48	70
@@ -1473,7 +1474,7 @@ assets/ok/recursive_argument_instances.mojo	elaborated	24	1115	14	21	548	828	89	
 assets/ok/ref_address_space_clause.mojo	elaborated	12	932	6	9	421	659	53	47	50
 assets/ok/ref_binding_arguments_disjoint.mojo	elaborated	35	2571	14	27	626	1374	230	86	108
 assets/ok/ref_binding_operand_passes_stored_handle.mojo	elaborated	40	3214	16	31	722	1810	324	94	154
-assets/ok/ref_binding_owned_subscript_base_moved.mojo	elaborated	37	2844	15	26	740	1462	305	97	124
+assets/ok/ref_binding_owned_subscript_base_moved.mojo	elaborated	37	2786	15	26	740	1462	297	97	124
 assets/ok/ref_binding_owned_subscript_result.mojo	elaborated	31	2112	15	23	740	1165	238	97	104
 assets/ok/ref_binding_projected_field_offset.mojo	elaborated	35	2294	15	27	687	1427	226	90	120
 assets/ok/ref_binding_temporary_source.mojo	elaborated	36	2228	15	27	687	1427	223	90	120
@@ -1514,6 +1515,7 @@ assets/ok/reference_result_ranks_as_place.mojo	elaborated	13	1257	6	10	421	880	1
 assets/ok/reference_result_read_conversion.mojo	elaborated	13	1177	6	9	421	708	108	47	54
 assets/ok/reference_result_view_conversion.mojo	elaborated	35	2636	16	28	662	1351	256	88	114
 assets/ok/reference_return_forwarded_accessor.mojo	elaborated	13	993	7	10	482	713	72	51	54
+assets/ok/reference_to_a_field_of_a_temporary.mojo	elaborated	26	2668	7	13	589	1057	223	68	78
 assets/ok/refined_out_self_initializer.mojo	elaborated	14	1327	6	11	421	795	71	47	56
 assets/ok/refined_out_self_origin_binder_first.mojo	elaborated	15	1148	7	12	441	781	58	50	55
 assets/ok/reflect_self_generic_struct_method.mojo	elaborated	12	718	6	9	421	659	53	47	50
@@ -1572,7 +1574,7 @@ assets/ok/scalar_simd_lane_methods.mojo	elaborated	41	3542	6	37	421	2995	188	47	
 assets/ok/scalar_uint_dtype.mojo	elaborated	45	4129	17	38	1387	2934	380	187	259
 assets/ok/self_call_construction.mojo	elaborated	17	1231	7	14	441	941	76	50	61
 assets/ok/self_construction_bound_instance.mojo	elaborated	13	824	6	10	421	718	54	47	51
-assets/ok/self_hosted_dict.mojo	elaborated	54	8081	27	46	1394	3937	967	165	365
+assets/ok/self_hosted_dict.mojo	elaborated	54	8406	27	46	1394	3937	1027	165	365
 assets/ok/self_hosted_vec.mojo	elaborated	12	746	6	9	421	666	58	47	50
 assets/ok/self_member_alias_construction.mojo	elaborated	12	754	6	9	421	696	53	47	50
 assets/ok/sequence_starred_evaluation_order.mojo	elaborated	20	4147	6	14	421	1040	343	47	67
@@ -1670,7 +1672,7 @@ assets/ok/simd_to_bits_default_symbolic.mojo	elaborated	15	1313	6	12	421	1140	77
 assets/ok/simd_to_bits_signed.mojo	elaborated	39	3590	6	36	421	3291	201	47	198
 assets/ok/simd_truediv_dunders.mojo	elaborated	37	3558	6	34	421	3023	187	47	184
 assets/ok/simd_try_cast.mojo	elaborated	39	3069	15	32	658	1847	275	87	130
-assets/ok/simd_wide_widths.mojo	elaborated	33	4879	6	30	421	2276	281	47	162
+assets/ok/simd_wide_widths.mojo	elaborated	33	4880	6	30	421	2276	281	47	162
 assets/ok/simd_write_members.mojo	elaborated	61	6773	16	54	1367	5398	591	184	430
 assets/ok/size_of_builtin.mojo	elaborated	13	841	6	10	421	710	54	47	51
 assets/ok/sized_generic_views.mojo	elaborated	9	702	5	6	182	306	50	24	29
@@ -2148,7 +2150,7 @@ assets/ok/union_case_map.mojo	elaborated	43	3092	19	33	844	1838	301	112	155
 assets/ok/union_generic_payloads.mojo	elaborated	44	3910	18	34	726	1741	430	101	139
 assets/ok/union_payload_lifecycle.mojo	elaborated	41	3274	17	29	785	1547	349	107	131
 assets/ok/union_tuple_payload_patterns.mojo	elaborated	53	8684	21	44	3928	4991	1094	603	573
-assets/ok/union_user_equality_hashing.mojo	elaborated	59	7539	30	49	2876	4815	868	405	496
+assets/ok/union_user_equality_hashing.mojo	elaborated	59	7743	30	49	2876	4815	910	405	496
 assets/ok/union_writable_default.mojo	elaborated	50	9052	20	42	5274	7171	1189	811	929
 assets/ok/unmovable_result_over_disjoint_place.mojo	elaborated	33	2383	14	24	626	1188	241	86	101
 assets/ok/unpack_assign_call_over_viewed_local.mojo	elaborated	32	2042	15	24	677	1165	220	87	97
@@ -2278,4 +2280,4 @@ benchmarks/compile/stdlib_heavy.mojo	elaborated	59	6581	28	51	1451	4809	657	173	
 benchmarks/compile/trait_defaults.mojo	elaborated	54	11634	17	47	1594	9605	1533	219	1280
 benchmarks/compile/tstring.mojo	elaborated	14	1015	8	11	451	916	87	59	84
 benchmarks/compile/tuple.mojo	elaborated	17	1339	8	14	452	980	104	55	85
-total	2279	55770	5209902	23666	43701	1558787	3273503	480040	197569	279271
+total	2281	55832	5216896	23683	43733	1560174	3276044	480670	197738	279463

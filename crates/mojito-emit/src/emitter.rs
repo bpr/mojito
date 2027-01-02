@@ -71,6 +71,7 @@ use crate::declare::{
     requirement_binders,
 };
 use crate::expr_tree::ExprTree;
+use crate::pair_reads::LoadedOperands;
 use crate::storage_members::StorageCall;
 use crate::suites::{BodyStep, OpenSuites, StepOf, body_steps};
 use crate::synthesized::{SynthesizedBody, SynthesizedOwner, fieldwise_frame, lifecycle_frame};
@@ -339,6 +340,9 @@ pub struct OpenBody {
     /// where the display was written, by their occurrences
     /// ([`Emitter::held_element`]).
     pub held_elements: HashMap<SyntaxId, HeldOperand>,
+    /// The operands of the getter a read being loaded calls, by its subscript
+    /// ([`Emitter::load_pair_read`]).
+    pub loaded_operands: HashMap<CheckedNodeId, LoadedOperands>,
     /// A closure's captures, in capture order.
     pub captures: Vec<BodyCapture>,
     /// The declaration of a closure with storage, and the storage's name, which
@@ -1309,6 +1313,7 @@ impl Frame {
             thunk_result,
             owner_slots: HashMap::new(),
             held_elements: HashMap::new(),
+            loaded_operands: HashMap::new(),
             captures,
             closure: None,
             loop_cleanups: Vec::new(),

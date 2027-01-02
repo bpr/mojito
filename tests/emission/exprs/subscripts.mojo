@@ -123,27 +123,28 @@ struct Cursor:
 
 # The dynamic index of a projected pointer subscript is evaluated once, and
 # the argument is the reference `Pointer`'s accessor returned over the `data`
-# field, read through the `Dict` accessor's reference once the index is built.
+# field. The `Dict` accessor, which a setter stands beside, is called once the
+# index is built.
 # CHECK-LABEL: kgen.generator {{.*}}mojito_symbol: builtin.string "element_pointer"
-# CHECK: [[RAISED:[a-z0-9_]+]], [[ELEMENT:[a-z0-9_]+]] = kgen.call ({{.*}}) [] [callee: kgen.func_symbol <"Dict.__getitem__"
-# CHECK: lit.ref_store ([[ELEMENT]], [[HANDLE:[a-z0-9_]+]])
 # CHECK: [[INDEX:[a-z0-9_]+]] = kgen.call ({{.*}}) [] [callee: kgen.func_symbol <"Cursor.next"
 # CHECK-NEXT: mojito.interiors_invalidate (
 # CHECK-NEXT: lit.ref_store ([[INDEX]], [[INDEX_SLOT:[a-z0-9_]+]])
 # CHECK-NEXT: [[INDEX:[a-z0-9_]+]] = mojito.ref_make ([[INDEX_SLOT]])
-# CHECK-NEXT: [[PLACE:[a-z0-9_]+]] = lit.ref_struct_ger ([[HANDLE]]) [] [field: builtin.string "data"]
+# CHECK: [[RAISED:[a-z0-9_]+]], [[ELEMENT:[a-z0-9_]+]] = kgen.call ({{.*}}) [] [callee: kgen.func_symbol <"Dict.__getitem__"
+# CHECK: lit.ref_store ([[ELEMENT]], [[HANDLE:[a-z0-9_]+]])
+# CHECK: [[PLACE:[a-z0-9_]+]] = lit.ref_struct_ger ([[HANDLE]]) [] [field: builtin.string "data"]
 # CHECK-NEXT: [[DATA:[a-z0-9_]+]] = lit.ref_load ([[PLACE]])
 # CHECK-NEXT: [[REFERENCE:[a-z0-9_]+]] = kgen.call ([[DATA]], [[INDEX]]) [] [callee: kgen.func_symbol <"Pointer.__getitem__
 # CHECK-NEXT: lit.ref_store ([[REFERENCE]], [[HANDLE:[a-z0-9_]+]])
 # CHECK: [[ARGUMENT:[a-z0-9_]+]] = mojito.ref_make ([[HANDLE]])
 # CHECK: kgen.call ([[ARGUMENT]]) [] [callee: kgen.func_symbol <"bump"
-# CHECK: [[RAISED:[a-z0-9_]+]], [[ELEMENT:[a-z0-9_]+]] = kgen.call ({{.*}}) [] [callee: kgen.func_symbol <"Dict.__getitem__"
-# CHECK: lit.ref_store ([[ELEMENT]], [[HANDLE:[a-z0-9_]+]])
 # CHECK: [[INDEX:[a-z0-9_]+]] = kgen.call ({{.*}}) [] [callee: kgen.func_symbol <"Cursor.next"
 # CHECK-NEXT: mojito.interiors_invalidate (
 # CHECK-NEXT: lit.ref_store ([[INDEX]], [[INDEX_SLOT:[a-z0-9_]+]])
 # CHECK-NEXT: [[INDEX:[a-z0-9_]+]] = mojito.ref_make ([[INDEX_SLOT]])
-# CHECK-NEXT: [[PLACE:[a-z0-9_]+]] = lit.ref_struct_ger ([[HANDLE]]) [] [field: builtin.string "data"]
+# CHECK: [[RAISED:[a-z0-9_]+]], [[ELEMENT:[a-z0-9_]+]] = kgen.call ({{.*}}) [] [callee: kgen.func_symbol <"Dict.__getitem__"
+# CHECK: lit.ref_store ([[ELEMENT]], [[HANDLE:[a-z0-9_]+]])
+# CHECK: [[PLACE:[a-z0-9_]+]] = lit.ref_struct_ger ([[HANDLE]]) [] [field: builtin.string "data"]
 # CHECK-NEXT: [[DATA:[a-z0-9_]+]] = lit.ref_load ([[PLACE]])
 # CHECK-NEXT: [[REFERENCE:[a-z0-9_]+]] = kgen.call ([[DATA]], [[INDEX]]) [] [callee: kgen.func_symbol <"Pointer.__getitem__
 # CHECK-NEXT: lit.ref_store ([[REFERENCE]], [[HANDLE:[a-z0-9_]+]])

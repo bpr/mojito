@@ -4807,7 +4807,9 @@ upstream's `SubscriptDLValue`, and a field of one its `StoredAttributeRefDLValue
 (`DLValue`, `crates/mojito-emit/src/dlvalues.rs`). The checker records both
 accessors wherever a use writes one: the target of a store, a `mut self`
 receiver, or a `mut` argument. The seal makes them the subscript op's own
-attribute (`CheckedSubscriptLValue::WriteBack`, `CheckedOp::subscript_lvalue`).
+attribute (`CheckedSubscriptLValue::WriteBack`, `CheckedOp::subscript_lvalue`). Of a
+subscript that is only read it records that the type declares a setter
+(`CheckedSubscriptLValue::Load`), unless the use gives the subscript a destination.
 
 - The value is formed where its expression is written (`Emitter::dlvalue`): its
   receiver and indexes are evaluated once, and no accessor is called.
@@ -4844,11 +4846,30 @@ upstream's `emitAssign` does. A target a reference reaches (`l[0]`, `f().x`, `p[
 holds that reference in a `$call_ref_r` slot with setup loans, so a value that
 invalidates it (`l[0] = grown(l)`) is refused.
 
-Three things still differ. A plain store records no getter, where upstream resolves one
-and converts an index its collector gathers before the value (R3920). A pair only read is
-loaded where it is written, where upstream loads it with its consumer's other operands
-(R3919). A field of a type that is not `ImplicitlyCopyable` is used in place,
-where the pin refuses the copy (R3466).
+A pair that is only read is such a value too (`PairRead`,
+`crates/mojito-emit/src/pair_reads.rs`).
+
+- Its operands are evaluated where it is written (`Emitter::write_pair_read`), and its
+  consumer calls the getter with its own other operands loaded
+  (`Emitter::load_pair_read`). So `f(s[i], g())` calls `g` before the getter.
+- A consumer that needs the value twice calls the getter twice: a middle of a comparison
+  chain, and the left operand of an `and` or `or` whose result is not `Bool`
+  (`Emitter::hold_pair_read`).
+- A load runs the consumer's ordinary emission over the operands evaluated already
+  (`Emitter::getter_operands`), so each construct has one way to take a value.
+- A destination calls the getter where the subscript is written, as upstream's `ExprDest`
+  has it do: a declaration's value, a `return`, an assignment's value, and an element of
+  a display whose type is known (`Checker::mark_destined_reads`). A field of a pair's
+  value takes no destination, and is loaded with the rest.
+- A type with no `__setitem__` has no such lvalue, and its getter runs where it is
+  written.
+
+A `read` or `ref` of a field of a temporary holds the whole temporary, and lends the field
+inside it. The temporary's destructor then runs once, after the use.
+
+Two things still differ. A plain store records no getter, where upstream resolves one
+and converts an index its collector gathers before the value (R3920). A field of a type
+that is not `ImplicitlyCopyable` is used in place, where the pin refuses the copy (R3466).
 
 Printing and `String()` require `Writable`. A custom `write_to` or
 `write_repr_to` receives `Some[Writer]`; `Writer` and `Writable` are the

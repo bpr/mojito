@@ -378,8 +378,11 @@ impl Emitter<'_> {
             return self.refuse("expr.unchecked");
         };
         let location = node.location();
+        // A getter's result is built into the slot.
+        let read = self.reads_pair(arm);
         let operand = self.write_value(ctx, arm)?;
-        let temporary = matches!(operand.value, AnyValue::Register(_) | AnyValue::Param(_));
+        let temporary =
+            matches!(operand.value, AnyValue::Register(_) | AnyValue::Param(_)) && !read;
         let value = self.load_written(ctx, arm, operand, Uses::default())?;
         let value = if temporary {
             self.move_out_of_temporary(ctx, (value, node.ty.map(TypeHandle::from)), &location)?

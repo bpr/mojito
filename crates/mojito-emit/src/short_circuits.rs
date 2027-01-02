@@ -34,6 +34,7 @@ use mojito_dialect::value::Const;
 use crate::emitter::{EmitError, Emitter};
 use crate::expr_tree::ExprTree;
 use crate::operand_bindings::receiver_by_address;
+use crate::pair_reads::{HeldRead, PairRead};
 use crate::values::{AnyValue, MRValue, Uses};
 
 impl<'a> Emitter<'a> {
@@ -56,7 +57,20 @@ impl<'a> Emitter<'a> {
             return self.forward_slot(ctx, slot, ty, (&node.location(), None));
         }
         let (yields_left, evaluates_right) = short_circuit_arms(op);
-        let built = if checked_ty.is_bool(ctx) {
+        let built = if let Some(read) = self.hold_pair_read(ctx, left)? {
+            let cond = self.test_read(ctx, node, left, &read)?;
+            let built = IfOp::new(ctx, cond, vec![ty], 0).get_operation();
+            self.in_region(ctx, (built, yields_left), |this, ctx| {
+                let (_, operand) = this.truthiness_of(left).unwrap_or((None, left));
+                let taken = this.load_pair_read(ctx, PairRead::Held(read), |this, ctx| {
+                    this.value(ctx, operand)
+                })?;
+                this.flush_anchors(ctx)?;
+                this.yield_arm(ctx, vec![taken]);
+                Ok::<_, EmitError>(())
+            })?;
+            built
+        } else if checked_ty.is_bool(ctx) {
             let cond = self.value(ctx, left)?;
             let built = IfOp::new(ctx, cond, vec![ty], 0).get_operation();
             self.in_region(ctx, (built, yields_left), |this, ctx| {
@@ -101,8 +115,17 @@ impl<'a> Emitter<'a> {
         let Some(ty) = node.ty else {
             return self.refuse("expr.untyped");
         };
-        let tested = self.write_tested(ctx, node, left)?;
-        let cond = self.test(ctx, &tested)?;
+        let read = self.hold_pair_read(ctx, left)?;
+        let (cond, yielded) = match read {
+            Some(read) => {
+                let cond = self.test_read(ctx, node, left, &read)?;
+                (cond, Yielded::Read(read))
+            }
+            None => {
+                let tested = self.write_tested(ctx, node, left)?;
+                (self.test(ctx, &tested)?, Yielded::Tested(tested))
+            }
+        };
         let slot = self.synthetic_slot(ctx, ty.0)?;
         let built = IfOp::new(ctx, cond, Vec::new(), 0).get_operation();
         let (yields_left, evaluates_right) = short_circuit_arms(op);
@@ -113,8 +136,19 @@ impl<'a> Emitter<'a> {
             Ok::<_, EmitError>(())
         })?;
         self.in_region(ctx, (built, yields_left), |this, ctx| {
-            let taken = this.take_tested(ctx, &tested)?;
-            this.store_into_slot(ctx, taken, slot, (tested.operand, &tested.left))?;
+            match yielded {
+                Yielded::Read(read) => {
+                    let (_, operand) = this.truthiness_of(left).unwrap_or((None, left));
+                    this.load_pair_read(ctx, PairRead::Held(read), |this, ctx| {
+                        this.move_into_slot(ctx, operand, slot)
+                    })?;
+                    this.flush_anchors(ctx)?;
+                }
+                Yielded::Tested(tested) => {
+                    let taken = this.take_tested(ctx, &tested)?;
+                    this.store_into_slot(ctx, taken, slot, (tested.operand, &tested.left))?;
+                }
+            }
             this.yield_arm(ctx, Vec::new());
             Ok::<_, EmitError>(())
         })?;
@@ -141,6 +175,22 @@ impl<'a> Emitter<'a> {
             }
             _ => None,
         }
+    }
+
+    /// The test of left operand `left` of `and`/`or` node `node`, the read `read`
+    /// of an accessor pair: a load of its own, which the arm yielding the operand
+    /// does not take.
+    fn test_read(
+        &mut self,
+        ctx: &mut Context,
+        node: &CheckedExpr,
+        left: &ExprTree,
+        read: &HeldRead<'_>,
+    ) -> Result<Value, EmitError> {
+        self.load_pair_read(ctx, PairRead::Held(read.clone()), |this, ctx| {
+            let tested = this.write_tested(ctx, node, left)?;
+            this.test(ctx, &tested)
+        })
     }
 
     /// Left operand `left` of `and`/`or` node `node`, written at its own type:
@@ -325,6 +375,13 @@ struct Tested<'e> {
     left: SourceSpan,
     /// The source's location, at which it is tested and converted.
     at: SourceSpan,
+}
+
+/// What the arm yielding the left operand takes it from.
+enum Yielded<'e> {
+    /// Another load of an accessor pair.
+    Read(HeldRead<'e>),
+    Tested(Tested<'e>),
 }
 
 /// Where a left operand is held until its arm takes it.

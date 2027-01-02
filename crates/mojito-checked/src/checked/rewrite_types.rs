@@ -365,6 +365,7 @@ impl RewriteTypes for CheckedSubscriptStore {
         let Self {
             getter,
             setter,
+            declares_setter: _,
             indexes,
             operand_ty,
             result_ty,
@@ -382,7 +383,7 @@ impl RewriteTypes for CheckedSubscriptLValue {
         match self {
             Self::Store(store) => store.rewrite_types(rewrite),
             Self::WriteBack(write_back) => write_back.rewrite_types(rewrite),
-            Self::Set { value_keyword: _ } => {}
+            Self::Set { value_keyword: _ } | Self::Load => {}
         }
     }
 }

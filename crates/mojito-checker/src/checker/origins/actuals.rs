@@ -61,9 +61,8 @@ impl Checker<'_> {
                 let place = self.origin_place(object)?;
                 Ok(step(self.ctx, place, PayloadSeg::Field(field.clone())))
             }
-            // A value getter's result is no place: a binding over it
-            // materializes the value, as over any other owned call result.
-            // A store's setter selection names the element place it writes.
+            // A value getter's result is no place until a borrow materializes
+            // the value, as it does any other owned call result. A store's setter selection names the element place it writes.
             ExprKind::Index { .. }
                 if self
                     .value_use(&expr.source_span())
@@ -77,9 +76,9 @@ impl Checker<'_> {
                         })
                     }) =>
             {
-                Err(TypeError::Unsupported(
-                    "reference binding to a non-place expression".to_string(),
-                ))
+                self.materialized_temporary_owner(expr)
+                    .map(|owner| self.owner_place(owner))
+                    .ok_or_else(non_place_reference)
             }
             _ if let Some((name, _)) = expr.bracket_application()
                 && self.is_variant_projection(expr) =>
@@ -1390,6 +1389,8 @@ const fn is_fresh_temporary(expression: &Expr) -> bool {
             | ExprKind::Infix(..)
             | ExprKind::Prefix(..)
             | ExprKind::IfExpr { .. }
+            | ExprKind::Index { .. }
+            | ExprKind::MultiIndex { .. }
     )
 }
 

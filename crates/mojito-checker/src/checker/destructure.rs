@@ -84,7 +84,8 @@ impl Checker<'_> {
         // A tuple display is typed against the target's tuple type, so each
         // element converts to its place's type where it is built.
         let vt = match self.display_target_ty(items, value) {
-            Some(expected) => self.infer_in_context(value, expected, true)?,
+            Some(expected) if all_places(items) => self.infer_in_context(value, expected, true)?,
+            Some(expected) => self.infer_display_toward(value, expected, true)?,
             None => self.infer(value)?,
         };
         // A place is read element by element through the reference it
@@ -668,13 +669,30 @@ impl Checker<'_> {
         if let Some(root) = place_root_name(place) {
             self.check_capture_access(root, true)?;
         }
-        if let Some(SubscriptLValue::GetterSetter {
-            element,
-            value_name,
-            ..
-        }) = self.subscript_lvalue(place)?
-        {
-            return self.destructure_into_subscript(place, elem, element, &value_name);
+        match self.subscript_lvalue(place)? {
+            Some(SubscriptLValue::GetterSetter {
+                element,
+                value_name,
+                ..
+            }) => return self.destructure_into_subscript(place, elem, element, &value_name),
+            // A getter of a field of an accessor pair's value is called on the
+            // value the pair's getter returned, which nothing stores back.
+            Some(SubscriptLValue::Getter) => {
+                self.infer(place)?;
+                let returned = self
+                    .fact(&place.source_span(), |facts| facts.selected_call.as_deref())
+                    .and_then(|getter| getter.reference_result);
+                if let Some(reference) = returned
+                    && !self.require_writable_reference(&reference)
+                {
+                    return Err(super::indexing::unwritable_reference(
+                        self.ctx,
+                        &reference,
+                        "__getitem__",
+                    ));
+                }
+            }
+            None => {}
         }
         let target_ty = self.check_place(place)?;
         self.record_place_write_invalidation(&place.source_span(), place);
@@ -767,6 +785,16 @@ impl Checker<'_> {
         }
         Ok(())
     }
+}
+
+/// Whether every leaf of `items` is a place, whose type is known before the
+/// value is emitted.
+fn all_places(items: &[DestructureTarget]) -> bool {
+    items.iter().all(|item| match &item.kind {
+        DestructureTargetKind::Place(_) => true,
+        DestructureTargetKind::Tuple(inner) => all_places(inner),
+        _ => false,
+    })
 }
 
 /// Whether one of `items` binds a reference to its element (`ref r`, or a

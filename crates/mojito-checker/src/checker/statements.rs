@@ -1930,6 +1930,10 @@ impl Checker<'_> {
                             Some(Box::new(mojito_checked::checked::CheckedSubscriptStore {
                                 getter,
                                 setter: None,
+                                declares_setter: matches!(
+                                    lvalue,
+                                    Some(SubscriptLValue::GetterSetter { .. })
+                                ),
                                 indexes: CheckedPairIndexes::default(),
                                 operand_ty: target,
                                 result_ty: result,
@@ -1954,6 +1958,7 @@ impl Checker<'_> {
                         Some(Box::new(mojito_checked::checked::CheckedSubscriptStore {
                             getter,
                             setter: Some(setter),
+                            declares_setter: true,
                             indexes,
                             operand_ty: target,
                             result_ty: result,
