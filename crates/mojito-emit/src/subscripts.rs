@@ -38,10 +38,11 @@ use mojito_dialect::mojito::call::{OptionalParam, PayloadParamArg, optional_name
 use crate::call_defaults::DefaultBindings;
 use crate::call_shape::{resolve_callee, subscript_keyword_names};
 use crate::calls::{
-    CallInvalidation, CallTail, CollectorOperand, RaiseEdge, binding, child, raise_conversion,
+    CallInvalidation, CallTail, CollectorOperand, binding, child, raise_conversion,
 };
 use crate::collectors::{Element, owns_elements};
 use crate::defaults::FilledCall;
+use crate::dlvalues::WriteBacks;
 use crate::emitter::{EmitError, Emitter};
 use crate::methods::{MethodCallee, instantiated_args};
 
@@ -58,13 +59,15 @@ pub enum ResultRegister {
 /// A subscript's accessor call built from its operands
 /// ([`Emitter::accessor`]): the contract the check selected, its shape,
 /// the receiver, and the written operands, its indexes in source order,
-/// then a setter's value, and where its raise edge is made.
+/// then a setter's value; how the error it raises converts; and what it stores
+/// back once it has returned.
 pub struct AccessorCall<'c> {
     pub contract: &'c CheckedCallContract,
     pub shape: AccessorShape,
     pub receiver: Value,
     pub written: Vec<Written>,
-    pub edge: AccessorEdge<'c>,
+    pub conversion: Option<&'c ConversionMaterialization>,
+    pub write_backs: WriteBacks<'c>,
 }
 
 /// A written operand of an accessor, as it takes it.
@@ -106,15 +109,6 @@ impl AccessorShape {
     pub fn owns_elements(&self) -> bool {
         (self.collects.as_ref()).is_some_and(|(shape, _)| owns_elements(shape))
     }
-}
-
-/// Where an accessor call's raise edge is made, which numbers its flag.
-pub enum AccessorEdge<'c> {
-    /// At the call, before its result, its error converted so.
-    AtCall(Option<&'c ConversionMaterialization>),
-    /// When a setter opened ([`Emitter::open_setter`]), before a
-    /// destructured value: the edge, when the setter raises.
-    Opened(Option<Box<RaiseEdge>>),
 }
 
 /// The compile-time arguments the check solved for accessor `contract`
@@ -220,7 +214,8 @@ impl Emitter<'_> {
             shape,
             receiver,
             written,
-            edge,
+            conversion,
+            write_backs,
         } = call;
         let AccessorShape {
             callee,
@@ -236,14 +231,11 @@ impl Emitter<'_> {
         // 0; a witness's call carries it apart.
         let leading = usize::from(matches!(callee, MethodCallee::Direct(_)));
         let location = node.location();
-        let edge = match edge {
-            AccessorEdge::Opened(edge) => edge.map(|edge| *edge),
-            AccessorEdge::AtCall(conversion) => self.raise_edge(
-                ctx,
-                (contract.raises.map(TypeHandle::from), conversion),
-                &location,
-            )?,
-        };
+        let edge = self.raise_edge(
+            ctx,
+            (contract.raises.map(TypeHandle::from), conversion),
+            &location,
+        )?;
         let mut target = self.method_call_target(
             ctx,
             (contract, &arguments),
@@ -308,6 +300,7 @@ impl Emitter<'_> {
                 invalidations,
                 edge: edge.as_ref(),
                 captures,
+                write_backs,
             },
         )?;
         if let DefiningEntity::Op(call) = value.defining_entity() {
@@ -464,7 +457,7 @@ impl Emitter<'_> {
             };
             arguments.push(self.write_argument(ctx, operand, binding(node, *source))?);
         }
-        let (receiver, written) = self.accessor_operands(ctx, arguments, &shape)?;
+        let (receiver, written, write_backs) = self.accessor_operands(ctx, arguments, &shape)?;
         let Some(ty) = result.or_else(|| node.ty.map(TypeHandle::from)) else {
             return self.refuse("expr.untyped");
         };
@@ -473,7 +466,8 @@ impl Emitter<'_> {
             shape,
             receiver,
             written,
-            edge: AccessorEdge::AtCall(raise_conversion(node)),
+            conversion: raise_conversion(node),
+            write_backs,
         };
         let invalidations = indexes
             .iter()

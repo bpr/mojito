@@ -165,7 +165,7 @@ impl<'a> Emitter<'a> {
         ctx: &mut Context,
         conversion: (CheckedNodeId, &ImplicitConstruct),
         source: &ExprTree,
-    ) -> Result<AnyValue, EmitError> {
+    ) -> Result<AnyValue<'static>, EmitError> {
         let written = self.write_source(ctx, conversion.1, source, false)?;
         self.convert_source(ctx, conversion, (source, written))
     }
@@ -206,16 +206,10 @@ impl<'a> Emitter<'a> {
         let source = self.untransferred(source);
         let owned = conversion.source == ConversionSource::Owned;
         if !owned {
-            let place = if self.names_place(ctx, source) && !self.rooted_at_temporary(source) {
-                Some(self.place(ctx, source)?)
-            } else if self.reaches_reference_result(source) {
-                Some(self.lvalue(ctx, source)?)
-            } else {
-                None
-            };
-            if let Some(place) = place {
+            let named = self.names_place(ctx, source) && !self.rooted_at_temporary(source);
+            if named || self.reaches_reference_result(source) {
                 return Ok(Source::Place {
-                    place,
+                    place: self.lvalue(ctx, source)?,
                     placed: true,
                 });
             }
@@ -249,7 +243,7 @@ impl<'a> Emitter<'a> {
         ctx: &mut Context,
         (id, conversion): (CheckedNodeId, &ImplicitConstruct),
         (source, written): (&ExprTree, Source<'_>),
-    ) -> Result<AnyValue, EmitError> {
+    ) -> Result<AnyValue<'static>, EmitError> {
         let Some(source_node) = self.tables.expression(source.node) else {
             return self.refuse("expr.unchecked");
         };
@@ -839,7 +833,7 @@ impl<'a> Emitter<'a> {
         conversion: &ImplicitConstruct,
         (value, reg): (Value, u32),
         (loans, location): (Vec<PlaceLoan>, &SourceSpan),
-    ) -> Result<AnyValue, EmitError> {
+    ) -> Result<AnyValue<'static>, EmitError> {
         let ty = conversion.ty.0;
         let indirect = conversion.indirect_result;
         let slot = if indirect {
@@ -975,7 +969,7 @@ impl<'a> Emitter<'a> {
         (id, conversion): (CheckedNodeId, &ImplicitConstruct),
         (source, written, location): (&ExprTree, Source<'_>, &SourceSpan),
         mutable: bool,
-    ) -> Result<AnyValue, EmitError> {
+    ) -> Result<AnyValue<'static>, EmitError> {
         let Source::Place { place, placed } = written else {
             return self.refuse("conversion.borrow_literal");
         };
@@ -1069,7 +1063,10 @@ impl<'a> Emitter<'a> {
         conversion: &ImplicitConstruct,
         (source, location): (&'e ExprTree, &SourceSpan),
         temporary: MaterializedTemporary,
-    ) -> Result<Source<'e>, EmitError> {
+    ) -> Result<Source<'e>, EmitError>
+    where
+        'a: 'e,
+    {
         let borrows = matches!(conversion.source, ConversionSource::Borrow { .. });
         if conversion.materialization.is_some() || (conversion.source_literal.is_some() && !borrows)
         {
@@ -1124,7 +1121,7 @@ impl<'a> Emitter<'a> {
         (id, conversion): (CheckedNodeId, &ImplicitConstruct),
         (source, written, location): (&ExprTree, Source<'_>, &SourceSpan),
         temporary: MaterializedTemporary,
-    ) -> Result<AnyValue, EmitError> {
+    ) -> Result<AnyValue<'static>, EmitError> {
         let inner = self.handled(source);
         let Some(inner_node) = self.tables.expression(inner.node) else {
             return self.refuse("expr.unchecked");

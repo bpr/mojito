@@ -75,8 +75,6 @@ use crate::suites::{BodyStep, OpenSuites, StepOf, body_steps};
 use crate::synthesized::{SynthesizedBody, SynthesizedOwner, fieldwise_frame, lifecycle_frame};
 use crate::thunks::{emit_defaults, emit_thunks};
 use crate::try_stmt::RaiseContext;
-use crate::walruses::WalrusYield;
-use crate::write_backs::PendingWriteBack;
 
 /// What a body's ops are emitted from: what the check says of it, the
 /// program's declarations, those the module's symbols name, and where a
@@ -360,11 +358,6 @@ pub struct OpenBody {
     /// The value of each storage subscript's index, by the register a
     /// place's index step names it with ([`Emitter::index_step`]).
     pub indexes: HashMap<u32, Value>,
-    /// The place each walrus of the current statement stored into, which
-    /// every later read of the walrus reads.
-    pub walrus_destinations: HashMap<CheckedNodeId, mojito_dialect::place::Place>,
-    /// The walrus whose setter's value is being built.
-    pub walrus_yield: Option<WalrusYield>,
     /// The frame's error slot, which a raise outside every `try` leaves
     /// through.
     pub error_slot: Option<VarId>,
@@ -405,19 +398,12 @@ pub struct OpenBody {
     /// The `$arg_loan_r<N>` slots anchored since the last flush, each kept
     /// alive when the construct consuming it ends.
     pub pending_anchors: Vec<VarId>,
-    /// The reference result the operand or receiver being built is read
-    /// as, at its consumer's setup: a direct call's from its call's setup
-    /// on, an accessor's or a method's from after its slot's loans.
-    pub awaited_setup: Option<CheckedNodeId>,
     /// The op the setup of the subscript being called begins after, else the
     /// block's head ([`Emitter::locate_appended`]).
     pub appended_after: Option<Ptr<Operation>>,
     /// The value of each local display binding the walk reached, built in
     /// place where it crosses (`materialize[L]()`).
     pub display_values: HashMap<OwnerId, ExprTree>,
-    /// The written-back subscripts whose stores await the end of the
-    /// operation using them ([`Emitter::with_write_backs`]).
-    pub pending_write_backs: Vec<PendingWriteBack>,
     /// The calls whose interior invalidations are made, by node.
     pub called: HashSet<CheckedNodeId>,
     /// The locations of the calls whose interior invalidations are made.
@@ -1325,8 +1311,6 @@ impl Frame {
             value_spans: HashMap::new(),
             value_regs: HashMap::new(),
             indexes: HashMap::new(),
-            walrus_destinations: HashMap::new(),
-            walrus_yield: None,
             error_slot,
             next_try: 0,
             raise_context: None,
@@ -1348,10 +1332,8 @@ impl Frame {
             pending_stores: Vec::new(),
             anchors_allowed: false,
             pending_anchors: Vec::new(),
-            awaited_setup: None,
             appended_after: None,
             display_values: HashMap::new(),
-            pending_write_backs: Vec::new(),
             called: HashSet::new(),
             call_sites: HashSet::new(),
             subscript_calls: HashSet::new(),

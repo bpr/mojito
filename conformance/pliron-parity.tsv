@@ -16,6 +16,7 @@ assets/ok/access_beside_live_ref_binding.mojo	main	exe-differential	sanitized
 assets/ok/accesses_unchecked_string_form.mojo	main	exe-differential	sanitized
 assets/ok/accessor_fills_its_run_time_defaults.mojo	main	exe-differential	sanitized
 assets/ok/accessor_pair_collects_its_index_apart.mojo	main	exe-differential	sanitized
+assets/ok/accessor_pair_reloads_at_each_access.mojo	main	exe-differential	sanitized
 assets/ok/add.mojo	main	exe-differential	sanitized
 assets/ok/address_of_reference_result.mojo	main	exe-differential	sanitized
 assets/ok/address_space_constants.mojo	main	exe-differential	sanitized
@@ -1736,6 +1737,7 @@ assets/ok/std_numerics_fputils.mojo	main	exe-differential	sanitized
 assets/ok/std_numerics_nan_classes.mojo	main	exe-differential	sanitized
 assets/ok/std_plugin_hooks.mojo	main	exe-differential	sanitized
 assets/ok/std_traits_origin_imports.mojo	main	exe-differential	sanitized
+assets/ok/store_forms_its_target_first.mojo	main	exe-differential	sanitized
 assets/ok/store_through_handle_destroys_replaced.mojo	main	exe-differential	sanitized
 assets/ok/stored_array_span_iterators.mojo	main	exe-differential	sanitized
 assets/ok/string_capacity.mojo	main	exe-differential	sanitized

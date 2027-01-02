@@ -305,7 +305,7 @@ impl Emitter<'_> {
             (&filled, collects),
             (&location, leading),
         )?;
-        let (operands, collector) = self.load_arguments(ctx, converted)?;
+        let (operands, collector, write_backs) = self.load_arguments(ctx, converted)?;
         let receiver_value = operands[0];
         let written = written(args, keywords);
         let Some(ty) = result.or_else(|| node.ty.map(TypeHandle::from)) else {
@@ -346,6 +346,7 @@ impl Emitter<'_> {
                 invalidations,
                 edge: edge.as_ref(),
                 captures,
+                write_backs,
             },
         )
     }
@@ -427,7 +428,7 @@ impl Emitter<'_> {
         )?;
         let receiver = self.write_receiver(ctx, contract, container, lends_immutably)?;
         arguments.insert(0, receiver);
-        let operands = self.arguments_as_written(ctx, arguments)?;
+        let (operands, write_backs) = self.arguments_as_written(ctx, arguments)?;
         let receiver_value = operands[0];
         let target = self.method_call_target(
             ctx,
@@ -464,6 +465,7 @@ impl Emitter<'_> {
                 invalidations,
                 edge: edge.as_ref(),
                 captures,
+                write_backs,
             },
         )?;
         if negated {

@@ -3256,10 +3256,10 @@ the witness forwards each parameter the check judged by address
 (`CheckedClosureStorage::parameters_by_address`) as its own slot's address. A
 comprehension's insertion (`Emitter::insert_element`) and a `**kwargs`
 collector's `_insert` (`keyword_collector`) pass their collection slot's
-address as the `mut self` receiver. An index operand an augmented store or a
-written-back subscript evaluates once for its getter and setter is held in one
-slot when either takes a temporary by address (`Emitter::addressed_temporary`,
-`mojito-emit/src/arguments.rs`), and each call passes that slot's address
+address as the `mut self` receiver. An index operand a subscript evaluates once
+for its getter and its setter is held in one slot when either takes a temporary
+by address (`Emitter::addressed_temporary`, `mojito-emit/src/arguments.rs`), and
+each call passes that slot's address
 (`Emitter::hold_index`), as upstream passes the one temporary's `!lit.ref` to
 both. An index either accessor takes by `mut` or `ref` is held by its place,
 and the setter reads that place again, or takes its own reference to it, when
@@ -3292,14 +3292,14 @@ subscript store whose setter converts the getter's result by a constructor that
 reads it by address
 (`CheckedCallValueAdjustment::ImplicitConversion::source_by_address`) passes
 the getter result slot's `mojito.ref_make` to the constructor and destroys the
-slot after the setter (`Emitter::augmented_setter_value`), as upstream's caller
+slot after the setter (`Emitter::setter_element`), as upstream's caller
 destroys the getter's `__call_result_tmp__`. A setter's converted value its
 memory-only `read` parameter takes, in an augmented store and a plain one
 (`s[0] = k` into `value: W`), is bound to the conversion's call-result slot and
 passed as that slot's `mojito.ref_make`, the caller destroying the slot after
 the setter, as upstream passes the `!lit.ref` of the conversion's
-`__call_result_tmp__` (`Emitter::augmented_setter_value`,
-`Emitter::setter_store`). A function constant or capture-free closure at a
+`__call_result_tmp__` (`Emitter::setter_element`,
+`Emitter::setter_value`). A function constant or capture-free closure at a
 by-address `read` slot (a `def(...)` bound, which does not refine
 `RegisterPassable` at the pin) is materialized in a hidden `$mat_r` slot and
 passed by address like any other temporary (`Emitter::materialize_operand`), as
@@ -3449,8 +3449,8 @@ both are an address on the VM, so a reference to a pointer slot is the slot's
 address and the pointer is the address the slot holds; whether a slot's
 reference is read through is its declaration's question (`binds_reference` of a
 slot, and `address_parameters_of` for a parameter), never the runtime tag's. A
-memory-only `read` temporary (one its call binds to a `read` parameter,
-`Emitter::awaits_setup_read`, that the checker did not prove register-passable,
+memory-only `read` temporary (one its call binds to a `read` parameter, that
+the checker did not prove register-passable,
 `RegisterPassableRead`, judged at its converted type when an implicit
 conversion made it) retains its storage as its place: its call-result slot,
 argument-anchor slot, or a capturing lambda's storage slot
@@ -4801,28 +4801,46 @@ user-struct nominal-subscript element dispatches the same way, the statement's
 (`CheckedSubscriptStore`, the subscript op's `CheckedSubscriptLValue::Store`)
 loads. Through a mutable-reference getter the dunder is called on the referent
 through the getter's handle, as `l[0].__iadd__(x)` is, so nothing is read out
-or written back. Through a value getter it is called on the getter's result in
+or stored back. Through a value getter it is called on the getter's result in
 its call-result slot, which `__setitem__` then takes (an owned value parameter)
 or reads in place (a `read` one). Either way the RHS is the dunder's argument,
 passed by its convention.
 
-A value getter's result used as a mutable place — the base of a field store, a
-`mut self` receiver, the receiver of a nested setter, or a `mut` argument — is
-upstream's `SubscriptDLValue` loaded, modified, and stored. The checker records
-both accessors, which the seal makes the subscript op's own attribute
-(`CheckedSubscriptLValue::WriteBack`, `CheckedOp::subscript_lvalue`), as a
-`CheckedSubscriptWriteBack`; the emitter evaluates the receiver and indices
-once where written, calls the getter into a call-result temporary at the
-enclosing call's setup, lowers the operation on the temporary, and calls
-`__setitem__` with it when the operation returns
-(`crates/mojito-emit/src/write_backs.rs`). Every expression op and every
-statement is such an operation, an operator over a `mut self` operand included
-(`-s[0]`). A raising operation leaves through its error region before the
-store. A raising accessor has an error region of its own, which moves with a
-getter deferred to its call's setup, and its error type converts to the
-enclosing function's as any other call's does. The emitter forms, loads, and
-stores the same lvalue (`mojito-emit`'s `write_backs.rs` over `stores.rs`'
-`SubscriptDLValue`).
+A subscript a value getter loads and a setter stores has no address. It is
+upstream's `SubscriptDLValue`, and a field of one its `StoredAttributeRefDLValue`
+(`DLValue`, `crates/mojito-emit/src/dlvalues.rs`). The checker records both
+accessors wherever a use writes one: the target of a store, a `mut self`
+receiver, or a `mut` argument. The seal makes them the subscript op's own
+attribute (`CheckedSubscriptLValue::WriteBack`, `CheckedOp::subscript_lvalue`).
+
+- The value is formed where its expression is written (`Emitter::dlvalue`): its
+  receiver and indexes are evaluated once, and no accessor is called.
+- Each load calls the getter into a call-result temporary
+  (`Emitter::load_dlvalue`). A field's is a copy out of the value around it.
+- Each store calls the setter (`Emitter::store_dlvalue`). A store into a field
+  loads the value around it again, writes the field there, and stores that value.
+  So `s[i].x += f()` calls `f`, the getter, the operator, the getter again, and the
+  setter.
+- A call loads one with its other arguments and stores it once it has returned,
+  the last loaded first (`WriteBacks`, `CallTail::write_backs`), as upstream's
+  `afterCallActions.lvalueWritebacks` are. An operation that raises leaves through
+  its error region before the store.
+- A receiver that is itself one is loaded for each accessor call it serves
+  (`SharedReceiver`), and stored after an accessor that may write it.
+- A walrus over one keeps the value and yields it (`Emitter::walrus_dlvalue`): a
+  `read` setter borrows what the walrus keeps, and an owning one takes a copy.
+
+An assignment forms its target before it evaluates its value, whatever the target
+is (`Emitter::store_place`, `Emitter::subscript_store`, `Emitter::assign_dlvalue`), as
+upstream's `emitAssign` does. A target a reference reaches (`l[0]`, `f().x`, `p[]`)
+holds that reference in a `$call_ref_r` slot with setup loans, so a value that
+invalidates it (`l[0] = grown(l)`) is refused.
+
+Three things still differ. An index is held loaded for both accessors, where upstream
+holds it unloaded and converts it once (R3918). A pair only read is loaded
+where it is written, where upstream loads it with its consumer's other operands
+(R3919). A field of a type that is not `ImplicitlyCopyable` is used in place,
+where the pin refuses the copy (R3466).
 
 Printing and `String()` require `Writable`. A custom `write_to` or
 `write_repr_to` receives `Some[Writer]`; `Writer` and `Writable` are the
@@ -8864,8 +8882,8 @@ current Mojo:
     runs here, and a temporary returned through memory is in its slot, since a
     later argument may raise. A call's reference result leaves its handle in a
     hidden `$call_ref_r` slot with setup loans, whatever its callee's kind
-    (`reference_result_place`). A written-back subscript evaluates its receiver
-    and indexes (`open_write_back`).
+    (`reference_result_place`). An accessor pair a `mut` parameter takes evaluates
+    its receiver and indexes (`dlvalue`).
   - **Convert** (`Emitter::convert_arguments`, upstream's `emitArgValues`). In the
     callee's parameter order (`FilledCall::placed`): an `@implicit` conversion, a
     copy, a literal's materialization, and a default the call leaves out. What a
@@ -8873,7 +8891,7 @@ current Mojo:
     parameter inference does (`emitOperandsNeedingReEmission`).
   - **Load** (`Emitter::load_arguments`, upstream's
     `emitPreemittedArgumentAsDynamicValue`). In parameter order: a load, an
-    address, a written-back subscript's getter. What a `^` gives the call is moved
+    address, an accessor pair's getter. What a `^` gives the call is moved
     last, since it ends at the call.
   So `rr(a(1), n(2))`, whose first parameter converts, runs `a`, `n`, then the
   conversion, and a later argument that raises leaves nothing converted.
@@ -8893,8 +8911,8 @@ current Mojo:
   a call's. So `b.add(bump(b))` over a `read self` gives `add` what `bump` wrote, and a
   `ref` a later operand invalidates is refused (R3697). What a consumed receiver gives
   away is moved after every argument is read. A subscript's receiver and indexes are
-  an accessor call's. An augmented store holds its getter's operands loaded until its
-  setter's call (R3905). A static call's receiver is a type,
+  an accessor call's, and a pair's are formed once for both its calls. A static
+  call's receiver is a type,
   never a root, so a static call ends its chain as a free call does
   (`place_chain`). A chain reading through a value the check materialized (`w[0]`
   over a local `comptime w: W = {n, n * 2}`) has no named root, and its place is
@@ -8916,7 +8934,7 @@ current Mojo:
   register-passable type yields the value stored
   (`CheckedOp::Named`'s `yields_value`), read there too; any other yields
   its destination, whose read or copy waits for the call, as a plain
-  name's does (`Emitter::store_walrus_root`).
+  name's does (`Emitter::walrus_place`).
 - An element read out of pack storage (a `mojito.storage_get` of a retained
   place; a literal struct's `kgen.struct_extract` reads a value and retains
   nothing) is the same shallow read: an aggregate element retains the pack

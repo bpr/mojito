@@ -5,27 +5,22 @@
 //! consumer reads or copies as it does a name's, at its call's setup. The
 //! check records which ([`CheckedOp::Named`]'s `yields_value`).
 //!
-//! The store is built once, where the walrus is written, and its place
-//! remembered for the statement ([`Emitter::walrus_place`]): a name's slot,
-//! a field's or an element's place, or the place an accessor's reference
-//! or a pointer designates, held in a hidden slot. A subscript its setter
-//! stores has no place, so its walrus yields a copy of the value taken
-//! before the setter does ([`Emitter::yield_stored`]).
+//! The store is built where the walrus is written ([`Emitter::walrus_place`]),
+//! into a name's slot, a field's or an element's place, or the place an
+//! accessor's reference or a pointer designates, held in a hidden slot. An
+//! lvalue its setter stores has no place, so its walrus yields the value, which
+//! the setter takes as it does any value its caller keeps
+//! ([`Emitter::walrus_dlvalue`]).
 
 use pliron::context::Context;
 use pliron::op::Op;
 use pliron::r#type::TypeHandle;
-use pliron::value::Value;
 
-use mojito_checked::checked::{CheckedExpr, CheckedNodeId, CheckedOp, CheckedSubscriptLValue};
-use mojito_dialect::import::pointer_conversion;
+use mojito_checked::checked::{CheckedExpr, CheckedOp};
 use mojito_dialect::kgen::pog::OptionalType;
-use mojito_dialect::lit::types::RefType;
 use mojito_dialect::lit::var::{Access, RefStoreOp};
 use mojito_dialect::mojito::slot::VarStoreAttr;
 use mojito_dialect::place::Place;
-use mojito_dialect::pop::memory::pointer_struct;
-use mojito_dialect::types::isa;
 
 use crate::emitter::{EmitError, Emitter};
 use crate::expr_tree::ExprTree;
@@ -35,47 +30,30 @@ use crate::values::{AnyValue, Load, MLValue, MRValue};
 pub enum Stored {
     /// The place it stored into.
     Place(Place),
-    /// A getter's reference, or a pointer's.
-    Reference(Value),
     /// A setter or an uninitialized address, which leaves no place to
     /// read.
     NoPlace,
 }
 
-/// The walrus whose setter-stored value is being built.
-pub struct WalrusYield {
-    /// The node of the value the setter takes.
-    pub value: CheckedNodeId,
-    /// The walrus's type.
-    pub ty: Option<TypeHandle>,
-    /// The copy of the value, once it is built.
-    pub copy: Option<Value>,
-}
-
-impl<'a> Emitter<'a> {
+impl Emitter<'_> {
     /// The value of walrus `node`, which `expression` evaluates.
     pub fn walrus_value(
         &mut self,
         ctx: &mut Context,
         (expression, node): (&ExprTree, &CheckedExpr),
-    ) -> Result<AnyValue, EmitError> {
+    ) -> Result<AnyValue<'static>, EmitError> {
         let [target, value] = expression.children.as_slice() else {
             return self.refuse("expr.Named");
         };
-        if self.stores_through_setter(target) {
-            let walrus = WalrusYield {
-                value: self.handled(value).node,
-                ty: node.ty.map(TypeHandle::from),
-                copy: None,
+        if self.is_dynamic(target) {
+            let (target, _) = self.used(target, "store")?;
+            let (Some(stored), Some(ty)) = (
+                self.tables.expression(target.node),
+                node.ty.map(TypeHandle::from),
+            ) else {
+                return self.refuse("expr.untyped");
             };
-            let enclosing = self.walrus_yield.replace(walrus);
-            let stored = self.store_place(ctx, target, value);
-            let yielded = std::mem::replace(&mut self.walrus_yield, enclosing);
-            stored?;
-            return match yielded.and_then(|walrus| walrus.copy) {
-                Some(copy) => Ok(copy.into()),
-                None => self.refuse("expr.Named"),
-            };
+            return (self.walrus_dlvalue(ctx, (target, stored), value, ty)).map(AnyValue::from);
         }
         let place = self.walrus_place(ctx, (expression, node))?;
         let Some(ty) = place.ty.or_else(|| node.ty.map(TypeHandle::from)) else {
@@ -107,25 +85,14 @@ impl<'a> Emitter<'a> {
         ) && expression
             .children
             .first()
-            .is_some_and(|target| !self.stores_through_setter(target))
+            .is_some_and(|target| !self.is_dynamic(target))
     }
 
-    /// Store the walrus the place `operand` designates is rooted at, where
-    /// it is written, ahead of the setup its read may belong to.
-    pub fn store_walrus_root(
-        &mut self,
-        ctx: &mut Context,
-        operand: &ExprTree,
-    ) -> Result<(), EmitError> {
-        let operand = self
-            .converted(operand)
-            .map_or(operand, |(_, source)| source);
-        match self.walrus_root(operand) {
-            Some((walrus, node)) if self.yields_destination(walrus, node) => {
-                self.walrus_place(ctx, (walrus, node)).map(drop)
-            }
-            _ => Ok(()),
-        }
+    /// Whether the walrus `node`, which `expression` evaluates, yields the value
+    /// its setter stored, which it keeps.
+    pub fn yields_kept(&self, expression: &ExprTree, node: &CheckedExpr) -> bool {
+        matches!(node.op, CheckedOp::Named { .. })
+            && (expression.children.first()).is_some_and(|target| self.is_dynamic(target))
     }
 
     /// The transfer of the walrus `operand`, `(x := v)^`: its destination's
@@ -134,7 +101,7 @@ impl<'a> Emitter<'a> {
         &mut self,
         ctx: &mut Context,
         operand: &ExprTree,
-    ) -> Result<AnyValue, EmitError> {
+    ) -> Result<AnyValue<'static>, EmitError> {
         let place = self.lvalue(ctx, operand)?;
         if !place.is_whole_root() {
             return Ok(AnyValue::Memory(MRValue::Place(place)));
@@ -146,73 +113,16 @@ impl<'a> Emitter<'a> {
         Ok(AnyValue::Memory(MRValue::Slot { slot, ty }))
     }
 
-    /// The place the walrus stores into, its store built once, at the walrus.
-    /// A walrus a setter stores has none.
+    /// The place the walrus stores into, its store built at the walrus. A walrus
+    /// a setter stores has none.
     pub fn walrus_place(
         &mut self,
         ctx: &mut Context,
         walrus: (&ExprTree, &CheckedExpr),
     ) -> Result<Place, EmitError> {
-        if let Some(place) = self.walrus_destinations.get(&walrus.1.id) {
-            return Ok(place.clone());
-        }
-        let place = self.at(Some(walrus.1.location()), |this| {
+        self.at(Some(walrus.1.location()), |this| {
             this.stored_walrus_place(ctx, walrus.0)
-        })?;
-        self.walrus_destinations.insert(walrus.1.id, place.clone());
-        Ok(place)
-    }
-
-    /// Copy `value`, the built value of `expression`, for the walrus
-    /// whose setter is about to take it; nothing for any other value.
-    pub fn yield_stored(
-        &mut self,
-        ctx: &mut Context,
-        expression: &ExprTree,
-        value: Value,
-    ) -> Result<(), EmitError> {
-        let node = self.handled(expression).node;
-        let Some(ty) = self
-            .walrus_yield
-            .as_ref()
-            .filter(|walrus| walrus.value == node && walrus.copy.is_none())
-            .map(|walrus| walrus.ty)
-        else {
-            return Ok(());
-        };
-        let (Some(ty), Some(at)) = (ty, self.tables.expression(node).map(CheckedExpr::location))
-        else {
-            return self.refuse("expr.untyped");
-        };
-        let copied = self.copy_read(ctx, value, ty, (&at, None))?;
-        if let Some(walrus) = &mut self.walrus_yield {
-            walrus.copy = Some(copied);
-        }
-        Ok(())
-    }
-
-    /// Whether an assignment to `target` calls a setter, which leaves no
-    /// place to read.
-    fn stores_through_setter(&self, target: &ExprTree) -> bool {
-        self.tables
-            .expression(self.handled(target).node)
-            .is_some_and(|target| {
-                matches!(
-                    target.op.subscript_lvalue(),
-                    Some(CheckedSubscriptLValue::Set { .. } | CheckedSubscriptLValue::WriteBack(_))
-                )
-            })
-    }
-
-    /// The walrus the field chain `expression` is rooted at, and its node.
-    fn walrus_root<'e>(&self, expression: &'e ExprTree) -> Option<(&'e ExprTree, &'a CheckedExpr)> {
-        let (used, _) = self.used(expression, "place").ok()?;
-        let node = self.tables.expression(used.node)?;
-        match &node.op {
-            CheckedOp::Named { .. } => Some((used, node)),
-            CheckedOp::Member { .. } => self.walrus_root(used.children.first()?),
-            _ => None,
-        }
+        })
     }
 
     /// Build the store of the walrus `expression` evaluates, and answer the
@@ -233,9 +143,6 @@ impl<'a> Emitter<'a> {
         }
         match self.store_place(ctx, target, value)? {
             Stored::Place(place) => Ok(place),
-            Stored::Reference(handle) => {
-                self.stored_reference_place(ctx, (self.handled(target), node), handle)
-            }
             Stored::NoPlace => self.refuse("place.Named"),
         }
     }
@@ -268,46 +175,5 @@ impl<'a> Emitter<'a> {
         let op = RefStoreOp::new(ctx, stored, self.slot(slot)?, Some(access)).get_operation();
         self.define(ctx, op, &[]);
         Ok(self.slot_place(ctx, slot, target))
-    }
-
-    /// The place walrus target `target`, node `node`, designates through
-    /// `handle`, the getter's reference or the pointer its store wrote
-    /// through: a pointer is converted to its own `!lit.ref`, as upstream's
-    /// `lit.ref.from_pointer` makes it.
-    fn stored_reference_place(
-        &mut self,
-        ctx: &mut Context,
-        (target, node): (&ExprTree, &CheckedExpr),
-        handle: Value,
-    ) -> Result<Place, EmitError> {
-        let Some(ty) = self.value_tys.get(&handle).copied() else {
-            return self.refuse("expr.untyped");
-        };
-        let (handle, reference) = if isa::<RefType>(ctx, ty) {
-            (handle, ty)
-        } else {
-            let pointer = pointer_struct(ctx, ty).and_then(|pointer| pointer.reference(ctx));
-            let Some(reference) = pointer else {
-                return self.refuse("place.Named");
-            };
-            let RefType {
-                referent,
-                origin,
-                address_space,
-            } = reference;
-            let reference = RefType::get(ctx, referent, origin, address_space).into();
-            let dest = self.fresh(&node.location(), None);
-            let op = pointer_conversion(ctx, handle, reference);
-            self.define(ctx, op, &[dest]);
-            let converted = op.deref(ctx).get_result(0);
-            self.value_tys.insert(converted, reference);
-            (converted, reference)
-        };
-        self.held_reference_place(
-            ctx,
-            (target, node),
-            (reference, handle),
-            (false, false, false),
-        )
     }
 }

@@ -12,12 +12,7 @@
 //! referent through it ([`Emitter::reference_result_place`]); a `ref`
 //! binding of the bare result stores the handle in its own slot
 //! ([`Emitter::reference_binding`]); a discard, and a `return` from a body
-//! returning a reference, take the handle alone. A value read of an
-//! accessor's or a method's reference reads the handle bare unless its
-//! origin borrows an argument or its consumer's setup reads it
-//! ([`Emitter::reference_operand`]): which read a reference takes is chosen by
-//! its producer, a divergence on `docs/roadmap.md`'s `mojo-shape` track. A
-//! reference an address builtin or a `field_ref` returns, and a `rebind` of
+//! returning a reference, take the handle alone. A reference an address builtin or a `field_ref` returns, and a `rebind` of
 //! one, are refused by label.
 
 use pliron::context::Context;
@@ -25,10 +20,7 @@ use pliron::op::Op;
 use pliron::r#type::TypeHandle;
 use pliron::value::Value;
 
-use mojito_checked::checked::{
-    CheckedExpr, CheckedNodeId, CheckedOp, ImplicitOp, ReflectedFieldStep, VariantOp,
-};
-use mojito_common::owner::OwnerId;
+use mojito_checked::checked::{CheckedExpr, CheckedOp, ImplicitOp, ReflectedFieldStep, VariantOp};
 use mojito_common::slot::VarId;
 use mojito_dialect::kgen::param::ParamKey;
 use mojito_dialect::kgen::pog::OptionalType;
@@ -46,10 +38,9 @@ use crate::expr_tree::ExprTree;
 use crate::exprs::op_label;
 use crate::loans::positional_then_keyword;
 use crate::origin_loans::{
-    interior_path, named_places, origin_place_roots, reference_binding_loans,
-    reference_loan_mutable,
+    interior_path, named_places, reference_binding_loans, reference_loan_mutable,
 };
-use crate::values::{AnyValue, MBPValue, Operand, Referent, Uses};
+use crate::values::{AnyValue, MBPValue, Operand, Uses};
 
 impl<'a> Emitter<'a> {
     /// The reference `expression` reads the referent of, under the uses over
@@ -115,29 +106,25 @@ impl<'a> Emitter<'a> {
             });
         }
         let handle_ty = Some(handle_ty);
-        self.at(Some(node.location()), |this| {
-            this.with_write_backs(ctx, |this, ctx| match &node.op {
-                CheckedOp::Call { name, .. } => {
-                    this.call_returning(ctx, call, node, (name, handle_ty))
-                }
-                CheckedOp::Index { .. } | CheckedOp::MultiIndex { .. } => {
-                    this.subscript_call_returning(ctx, call, node, handle_ty)
-                }
-                op if op.is_method_call() => this.method_call_returning(ctx, call, node, handle_ty),
-                CheckedOp::Invoke { .. } => this.invocation(ctx, (call, node), handle_ty),
-                CheckedOp::Address { op, .. } => {
-                    let value = this.address_op(ctx, (call, node), op, handle_ty)?;
-                    let operand = Operand::new(call, node.location(), value);
-                    this.emit_load(ctx, operand, Uses::default())
-                }
-                CheckedOp::IfExpr { comptime, .. }
-                    if let [cond, then, orelse] = call.children.as_slice() =>
-                {
-                    let condition = (cond, *comptime);
-                    this.conditional_reference(ctx, node, condition, [then, orelse], reference)
-                }
-                _ => this.refuse(&producer_label(node)),
-            })
+        self.at(Some(node.location()), |this| match &node.op {
+            CheckedOp::Call { name, .. } => this.call_returning(ctx, call, node, (name, handle_ty)),
+            CheckedOp::Index { .. } | CheckedOp::MultiIndex { .. } => {
+                this.subscript_call_returning(ctx, call, node, handle_ty)
+            }
+            op if op.is_method_call() => this.method_call_returning(ctx, call, node, handle_ty),
+            CheckedOp::Invoke { .. } => this.invocation(ctx, (call, node), handle_ty),
+            CheckedOp::Address { op, .. } => {
+                let value = this.address_op(ctx, (call, node), op, handle_ty)?;
+                let operand = Operand::new(call, node.location(), value);
+                this.emit_load(ctx, operand, Uses::default())
+            }
+            CheckedOp::IfExpr { comptime, .. }
+                if let [cond, then, orelse] = call.children.as_slice() =>
+            {
+                let condition = (cond, *comptime);
+                this.conditional_reference(ctx, node, condition, [then, orelse], reference)
+            }
+            _ => this.refuse(&producer_label(node)),
         })
     }
 
@@ -187,19 +174,18 @@ impl<'a> Emitter<'a> {
     /// as the reference; the loans the reference's origin and the call's
     /// interior references name, each rooted at its owner's slot, mutable as
     /// the reference is, or, for a parametric mutability, as the caller writes
-    /// through it (`written`), and setup loans when the read of it is the
-    /// call's setup's (`setup`); then the slot's root place, typed as the
-    /// referent and reached through the slot. A reference its consumer's setup
-    /// awaits lends through setup loans, its read beginning after them; a
+    /// through it (`written`), each a setup loan, since a consumer reads it after
+    /// its other operands are written; then the slot's root place, typed as the
+    /// referent and reached through the slot. A
     /// pointer's pointee is a shared alias of the storage; and a referent a
-    /// view receiver reaches takes the view's own loans' place, setup. A
+    /// view receiver reaches takes the view's own loans' place. A
     /// receiver the reference's origin does not name is not lent: a pointer
     /// field's owner may die once the pointer is loaded.
     pub fn reference_result_place(
         &mut self,
         ctx: &mut Context,
         expression: &ExprTree,
-        (setup, written): (bool, bool),
+        written: bool,
     ) -> Result<Place, EmitError> {
         let Some((reference, call)) = self.read_reference(expression) else {
             return self.refuse("place.reference_result");
@@ -207,31 +193,22 @@ impl<'a> Emitter<'a> {
         let Some(node) = self.tables.expression(call.node) else {
             return self.refuse("expr.unchecked");
         };
-        let awaited = self.awaits_setup_read(node.id);
         let handle = self.reference_handle(ctx, call, reference)?;
         let reference = reference.handle(ctx);
-        self.held_reference_place(
-            ctx,
-            (call, node),
-            (reference, handle),
-            (setup, written, awaited),
-        )
+        self.held_reference_place(ctx, (call, node), (reference, handle), written)
     }
 
     /// The place of the referent the reference `handle`, typed `reference`,
     /// that `call`, node `node`, returned designates: the handle stored in a
     /// hidden `$call_ref_r<N>` slot, bound as a reference, with the loans
-    /// [`Self::reference_result_place`] names, setup ones when the read is the
-    /// call's setup's or its consumer's setup `awaited` it, then the slot's
-    /// root place, typed as the referent and reached through the slot.
+    /// [`Self::reference_result_place`] names, then the slot's root place, typed as the referent and reached through the slot.
     pub fn held_reference_place(
         &mut self,
         ctx: &mut Context,
         (call, node): (&ExprTree, &CheckedExpr),
         (storage_ty, handle): (TypeHandle, Value),
-        (setup, written, awaited): (bool, bool, bool),
+        written: bool,
     ) -> Result<Place, EmitError> {
-        let setup = setup || awaited;
         let Some(reg) = self.value_regs.get(&handle).copied() else {
             return self.refuse("expr.unnumbered");
         };
@@ -266,7 +243,7 @@ impl<'a> Emitter<'a> {
                 mutable: reference_loan_mutable(&mutability, written),
                 interior: interior_path(&canonical),
                 shared,
-                setup,
+                setup: true,
             });
         }
         let receiver = self.place_chain(ctx, call).into_iter().find_map(|object| {
@@ -281,23 +258,18 @@ impl<'a> Emitter<'a> {
                 let mut same_root = view_loans
                     .iter()
                     .filter(|view_loan| view_loan.place.root == loan.place.root);
-                if let Some(view_loan) = same_root.next() {
-                    loan.setup = true;
-                    if same_root.next().is_none()
-                        && view_loan.place.through.is_none()
-                        && !view_loan.place.proj.is_empty()
-                    {
-                        loan.place = view_loan.place.clone();
-                    }
+                if let Some(view_loan) = same_root.next()
+                    && same_root.next().is_none()
+                    && view_loan.place.through.is_none()
+                    && !view_loan.place.proj.is_empty()
+                {
+                    loan.place = view_loan.place.clone();
                 }
             }
         }
         if !loans.is_empty() {
             self.establish_loans(ctx, slot, &loans, &node.location())?;
             self.aggregate_loans.insert(slot, loans);
-        }
-        if awaited {
-            self.begin_awaited_setup_read(node.id);
         }
         let mut place = Place::root(slot, Some(storage_ty));
         place.ty = referent(ctx, storage_ty);
@@ -306,39 +278,18 @@ impl<'a> Emitter<'a> {
     }
 
     /// What the reference `expression` reads refers to
-    /// ([`Self::read_reference`]): a direct call's, a conditional's, a
-    /// method's whose origin borrows an argument, and one its consumer's setup
-    /// reads, held in a hidden slot ([`Self::reference_result_place`]); any
-    /// other behind its bare handle. Read as a value it is copied, unless the
-    /// check loads it with no copy.
+    /// ([`Self::read_reference`]), held in a hidden slot
+    /// ([`Self::reference_result_place`]). Read as a value it is copied, unless
+    /// the check loads it with no copy.
     pub fn reference_operand<'e>(
         &mut self,
         ctx: &mut Context,
         expression: &'e ExprTree,
-    ) -> Result<Operand<'e>, EmitError> {
-        let Some((reference, call)) = self.read_reference(expression) else {
-            return self.refuse("expr.reference_result");
-        };
-        let Some(node) = self.tables.expression(call.node) else {
-            return self.refuse("expr.unchecked");
-        };
-        let held = matches!(
-            node.op,
-            CheckedOp::Call { .. } | CheckedOp::Address { .. } | CheckedOp::IfExpr { .. }
-        ) || self.reference_borrows_argument(ctx, node)
-            || self.awaits_setup_read(node.id);
-        let value = if held {
-            self.held_referent(ctx, expression, node)?
-        } else {
-            let ty = reference.referent;
-            let handle = self.reference_handle(ctx, call, reference)?;
-            MBPValue {
-                referent: Referent::Bare(handle),
-                ty,
-            }
-        };
-        let value = AnyValue::Reference(value);
-        Ok(Operand::new(expression, node.location(), value).copied())
+    ) -> Result<Operand<'e>, EmitError>
+    where
+        'a: 'e,
+    {
+        (self.uncopied_reference(ctx, expression)).map(Operand::copied)
     }
 
     /// The referent the reference `expression` reads, read where it lies with
@@ -347,7 +298,10 @@ impl<'a> Emitter<'a> {
         &mut self,
         ctx: &mut Context,
         expression: &'e ExprTree,
-    ) -> Result<Operand<'e>, EmitError> {
+    ) -> Result<Operand<'e>, EmitError>
+    where
+        'a: 'e,
+    {
         let Some((_, call)) = self.read_reference(expression) else {
             return self.refuse("expr.reference_result");
         };
@@ -494,14 +448,11 @@ impl<'a> Emitter<'a> {
         node: &CheckedExpr,
     ) -> Result<MBPValue, EmitError> {
         let written = self.used(expression, "expr")?.1 == Some(true);
-        let place = self.reference_result_place(ctx, expression, (false, written))?;
+        let place = self.reference_result_place(ctx, expression, written)?;
         let Some(ty) = place.ty.or_else(|| node.ty.map(TypeHandle::from)) else {
             return self.refuse("expr.untyped");
         };
-        Ok(MBPValue {
-            referent: Referent::Held(place),
-            ty,
-        })
+        Ok(MBPValue { place, ty })
     }
 
     /// The checked binding a call argument `argument` is a place of, under
@@ -566,57 +517,6 @@ impl<'a> Emitter<'a> {
                 .flatten()
         })
         .any(|used| self.tables.materialized_temporary(used.node).is_some())
-    }
-
-    /// Whether method call `node`'s reference result has an origin rooted at
-    /// storage other than its receiver's: an argument's place or the slot a
-    /// temporary argument is held in, or storage an argument's type names
-    /// through a binder the call bound.
-    fn reference_borrows_argument(&self, ctx: &Context, node: &CheckedExpr) -> bool {
-        let (Some(object), Some((args, kwargs))) = (
-            self.tables.method_receiver(&node.op),
-            node.op.call_arguments(),
-        ) else {
-            return false;
-        };
-        let Some(reference) = node
-            .op
-            .selected_call()
-            .and_then(|contract| contract.reference_result.as_ref())
-        else {
-            return false;
-        };
-        let roots = origin_place_roots(ctx, reference.origin.uncast(ctx));
-        let owner = |id: CheckedNodeId| {
-            self.place_root_binding(id).or_else(|| {
-                self.tables
-                    .materialized_temporary(id)
-                    .map(|temporary| temporary.owner)
-            })
-        };
-        let receiver = owner(object);
-        args.iter()
-            .chain(kwargs.iter().map(|keyword| &keyword.value))
-            .filter_map(|argument| owner(*argument))
-            .any(|owner| roots.contains(&owner))
-            || roots.iter().any(|root| Some(*root) != receiver)
-    }
-
-    /// The binding the place node `place` is rooted at, through every field,
-    /// subscript, and variant projection.
-    fn place_root_binding(&self, place: CheckedNodeId) -> Option<OwnerId> {
-        let node = self.tables.expression(self.tables.held(place))?;
-        match &node.op {
-            CheckedOp::Member { object, .. } | CheckedOp::Index { object, .. } => {
-                self.place_root_binding(*object)
-            }
-            CheckedOp::Variant {
-                op: VariantOp::Project { .. },
-                operands,
-                ..
-            } => self.place_root_binding(*operands.first()?),
-            _ => node.binding,
-        }
     }
 }
 

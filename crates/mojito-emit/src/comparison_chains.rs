@@ -153,7 +153,7 @@ impl<'a> Emitter<'a> {
                 }
             });
         }
-        let operands = self.arguments_as_written(ctx, converted)?;
+        let (operands, write_backs) = self.arguments_as_written(ctx, converted)?;
         let callee = self.method_callee(link.target)?;
         let invalidations = std::iter::once(CallInvalidation {
             facts: link.checked.interior_invalidations.clone(),
@@ -181,6 +181,7 @@ impl<'a> Emitter<'a> {
             (dest, result_ty),
             CallTail {
                 invalidations,
+                write_backs,
                 ..CallTail::default()
             },
         )
@@ -208,24 +209,11 @@ impl<'a> Emitter<'a> {
     }
 
     /// Middle `operand`, written where it is spelled, and held for both of its
-    /// links by the class of its value.
+    /// links by the class of its value: a place, or what a reference a call
+    /// returned refers to, where it lies; what a `^` names, and a temporary, in
+    /// the storage that owns it; any other value in its register.
     fn write_middle(&mut self, ctx: &mut Context, operand: &ExprTree) -> Result<Middle, EmitError> {
-        self.store_walrus_root(ctx, operand)?;
         let operand = self.untransferred(operand);
-        match self.setup_reference(ctx, operand) {
-            Some(call) => self.awaiting_setup(call, |this| this.written_middle(ctx, operand)),
-            None => self.written_middle(ctx, operand),
-        }
-    }
-
-    /// Middle `operand` emitted: a place, or what a reference a call returned
-    /// refers to, where it lies; what a `^` names, and a temporary, in the
-    /// storage that owns it; any other value in its register.
-    fn written_middle(
-        &mut self,
-        ctx: &mut Context,
-        operand: &ExprTree,
-    ) -> Result<Middle, EmitError> {
         let refers = self.read_reference(operand).is_some();
         if self.takes_ops(operand) || (self.reaches_reference_result(operand) && !refers) {
             return Ok(Middle::Lent(self.lvalue(ctx, operand)?));

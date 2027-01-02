@@ -25,7 +25,8 @@ def membership() raises:
 # CHECK: [[COPIED:[a-z0-9_]+]] = lit.var_decl () [] [mojito_var: mojito.var <"copied"
 # CHECK-NOT: kgen.func_symbol <"Array.__getitem__
 # CHECK: [[ELEMENT:[a-z0-9_]+]] = kgen.call ({{.*}}) [] [callee: kgen.func_symbol <"Array.__getitem__$ov$Int"
-# CHECK-NEXT: [[VALUE:[a-z0-9_]+]] = lit.ref_load ([[ELEMENT]])
+# CHECK-NEXT: lit.ref_store ([[ELEMENT]], [[SLOT:[a-z0-9_]+]])
+# CHECK: [[VALUE:[a-z0-9_]+]] = lit.ref_load ([[SLOT]])
 # CHECK-NEXT: [[COPY:[a-z0-9_]+]] = mojito.value_copy ([[VALUE]])
 # CHECK-NEXT: lit.ref_store ([[COPY]], [[COPIED]])
 # CHECK-NOT: kgen.func_symbol <"Array.__getitem__
@@ -42,7 +43,8 @@ def keep(value: Int) -> Int:
 # CHECK-LABEL: kgen.generator {{.*}}mojito_symbol: builtin.string "dict_elements"
 # CHECK: [[COPIED:[a-z0-9_]+]] = lit.var_decl () [] [mojito_var: mojito.var <"copied"
 # CHECK: [[RAISED:[a-z0-9_]+]], [[ELEMENT:[a-z0-9_]+]] = kgen.call ({{.*}}) [] [callee: kgen.func_symbol <"Dict.__getitem__"
-# CHECK: [[VALUE:[a-z0-9_]+]] = lit.ref_load ([[ELEMENT]])
+# CHECK: lit.ref_store ([[ELEMENT]], [[HANDLE:[a-z0-9_]+]])
+# CHECK: [[VALUE:[a-z0-9_]+]] = lit.ref_load ([[HANDLE]])
 # CHECK-NEXT: [[COPY:[a-z0-9_]+]] = mojito.value_copy ([[VALUE]])
 # CHECK-NEXT: lit.ref_store ([[COPY]], [[COPIED]])
 # CHECK: [[RAISED:[a-z0-9_]+]], [[ELEMENT:[a-z0-9_]+]] = kgen.call ({{.*}}) [] [callee: kgen.func_symbol <"Dict.__getitem__"
@@ -182,9 +184,9 @@ def rhs() -> Int:
 # them, since a `ref self` getter only reads it.
 # CHECK-LABEL: kgen.generator {{.*}}mojito_symbol: builtin.string "augmented_subscript"
 # CHECK: [[COUNTER:[a-z0-9_]+]] = lit.var_decl () [] [mojito_var: mojito.var <"counter"
-# CHECK: [[RECEIVER:[a-z0-9_]+]] = mojito.ref_make ([[COUNTER]])
-# CHECK-NEXT: [[INDEX:[a-z0-9_]+]] = kgen.call () [] [callee: kgen.func_symbol <"next_index"
+# CHECK: [[INDEX:[a-z0-9_]+]] = kgen.call () [] [callee: kgen.func_symbol <"next_index"
 # CHECK-NEXT: [[RHS:[a-z0-9_]+]] = kgen.call () [] [callee: kgen.func_symbol <"rhs"
+# CHECK-NEXT: [[RECEIVER:[a-z0-9_]+]] = mojito.ref_make ([[COUNTER]])
 # CHECK-NEXT: [[OLD:[a-z0-9_]+]] = kgen.call ([[RECEIVER]], [[INDEX]]) [] [callee: kgen.func_symbol <"Counter.__getitem__"
 # CHECK-NEXT: lit.ref_store ([[OLD]], [[NEW:[a-z0-9_]+]])
 # CHECK-NEXT: [[TARGET:[a-z0-9_]+]] = mojito.ref_make ([[NEW]])
@@ -248,8 +250,9 @@ def member_write():
 # `xs[0] = 1` stores through the reference `Pointer`'s `__getitem__` returns.
 # CHECK-LABEL: kgen.generator {{.*}}mojito_symbol: builtin.string "pointer_write"
 # CHECK: [[ELEMENT:[a-z0-9_]+]] = kgen.call ({{.*}}) [] [callee: kgen.func_symbol <"Pointer.__getitem__
+# CHECK-NEXT: lit.ref_store ([[ELEMENT]], [[HANDLE:[a-z0-9_]+]])
 # CHECK-NOT: kgen.func_symbol <"Pointer.__getitem__
-# CHECK: lit.ref_store ({{.*}}, [[ELEMENT]])
+# CHECK: lit.ref_store ({{.*}}, [[HANDLE]])
 # CHECK-NOT: kgen.func_symbol <"Pointer.__getitem__
 def pointer_write(var xs: Pointer[Int, MutUntrackedOrigin]):
     xs[0] = 1

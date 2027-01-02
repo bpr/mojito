@@ -66,7 +66,7 @@ impl Emitter<'_> {
         ctx: &mut Context,
         (expression, node): (&ExprTree, &CheckedExpr),
         (op, nodes): (&MlirOpKind, &[CheckedNodeId]),
-    ) -> Result<AnyValue, EmitError> {
+    ) -> Result<AnyValue<'static>, EmitError> {
         let operands = &expression.children;
         let location = node.location();
         let Some(ty) = node.ty.map(TypeHandle::from) else {

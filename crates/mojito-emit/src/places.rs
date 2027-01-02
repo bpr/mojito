@@ -8,8 +8,7 @@
 //! below it. A place below a call's reference result is rooted at the
 //! hidden slot holding the result's handle, one below an owned expression
 //! temporary at the storage holding the temporary, as upstream projects an
-//! anonymous `lit.var.decl`, and a written-back subscript at the slot its
-//! getter loads ([`Emitter::write_back_place`]); each is built only where
+//! anonymous `lit.var.decl`; each is built only where
 //! the place is built as an lvalue ([`Emitter::lvalue`]). So is one whose
 //! steps take ops ([`Emitter::takes_ops`]): a storage subscript no accessor
 //! serves (`self.storage[i]`), whose index is built and named by its
@@ -18,7 +17,8 @@
 //! materialized is its owner's slot once that slot is stored, and a field
 //! below one no slot holds yet stores it first, as an lvalue
 //! ([`Emitter::unstored_place`]). A `rebind`'s place is its operand's
-//! retyped. A subscript through an accessor is refused by label.
+//! retyped. A subscript through an accessor pair has no place
+//! ([`crate::dlvalues`]), and is refused by label.
 
 use mojito_checked::ast_type::AstType;
 use std::collections::HashMap;
@@ -52,7 +52,6 @@ use crate::emitter::{EmitError, Emitter};
 use crate::expr_tree::ExprTree;
 use crate::exprs::op_label;
 use crate::values::{AnyValue, Load, MLValue};
-use crate::write_backs::write_back;
 
 /// The slot a reference to operand `place`, built where the operand lies,
 /// originates in: the `ref` binding the place is reached through, else its
@@ -78,15 +77,13 @@ impl Emitter<'_> {
     /// The place `expression` designates, as [`Self::place`] finds it,
     /// building the ops that reach it: a call's reference result, held in
     /// its hidden slot ([`Self::reference_result_place`]), is the base of the
-    /// field steps below it, and so is the element a written-back subscript
-    /// loads ([`Self::write_back_place`]).
+    /// field steps below it.
     pub fn lvalue(&mut self, ctx: &mut Context, expression: &ExprTree) -> Result<Place, EmitError> {
         self.place_in(Reach::Built(ctx), expression)
     }
 
     /// Whether the place `expression` designates is reached through a
-    /// call's reference result or a written-back subscript's element, which
-    /// only [`Self::lvalue`] builds.
+    /// call's reference result, which only [`Self::lvalue`] builds.
     pub fn reaches_reference_result(&self, expression: &ExprTree) -> bool {
         let Ok((used, _)) = self.used(expression, "place") else {
             return false;
@@ -100,11 +97,6 @@ impl Emitter<'_> {
                 .children
                 .first()
                 .is_some_and(|object| self.reaches_reference_result(object)),
-            Some(CheckedOp::Index { .. } | CheckedOp::MultiIndex { .. }) => self
-                .tables
-                .expression(used.node)
-                .and_then(write_back)
-                .is_some(),
             _ => false,
         }
     }
@@ -383,7 +375,7 @@ impl Emitter<'_> {
         &mut self,
         ctx: &mut Context,
         (expression, node): (&ExprTree, &CheckedExpr),
-    ) -> Result<AnyValue, EmitError> {
+    ) -> Result<AnyValue<'static>, EmitError> {
         let [object, index] = expression.children.as_slice() else {
             return self.refuse("expr.Index");
         };
@@ -541,9 +533,7 @@ impl Emitter<'_> {
                 op: ImplicitOp::ReadReference { .. },
                 ..
             } => match reach {
-                Reach::Built(ctx) => {
-                    self.reference_result_place(ctx, used, (false, borrow == Some(true)))
-                }
+                Reach::Built(ctx) => self.reference_result_place(ctx, used, borrow == Some(true)),
                 Reach::Named(_) => self.refuse("place.reference_result"),
             },
             CheckedOp::Implicit {
@@ -598,21 +588,16 @@ impl Emitter<'_> {
                 place.project(Proj::Field(field.clone()), ty.0);
                 Ok(place)
             }
-            CheckedOp::Index { .. } | CheckedOp::MultiIndex { .. }
-                if write_back(node).is_some() =>
-            {
-                match reach {
-                    Reach::Built(ctx) => self.write_back_place(ctx, used),
-                    Reach::Named(_) => self.refuse("access.write_back"),
-                }
+            CheckedOp::Index { .. } | CheckedOp::MultiIndex { .. } if self.is_dynamic(used) => {
+                self.refuse("place.accessor_pair")
             }
-            CheckedOp::Named { .. } if self.yields_destination(used, node) => {
-                match (reach, self.walrus_destinations.get(&node.id)) {
-                    (Reach::Built(ctx), _) => self.walrus_place(ctx, (used, node)),
-                    (Reach::Named(_), Some(place)) => Ok(place.clone()),
-                    (Reach::Named(_), None) => self.refuse("place.Named"),
-                }
-            }
+            CheckedOp::Named { .. } if self.yields_destination(used, node) => match reach {
+                Reach::Built(ctx) => self.walrus_place(ctx, (used, node)),
+                Reach::Named(_) => match used.children.first() {
+                    Some(target) => self.place_in(reach, target),
+                    None => self.refuse("place.Named"),
+                },
+            },
             CheckedOp::Variant {
                 op: VariantOp::Project { index, .. } | VariantOp::Get { index, .. },
                 ..
@@ -678,7 +663,8 @@ impl Emitter<'_> {
 
     /// Whether `object`, a member's object, is an owned expression temporary
     /// whose storage the member projects: a fresh temporary
-    /// ([`fresh_temporary`]) or a parameter constant, under the uses over it,
+    /// ([`fresh_temporary`]), the value a walrus keeps
+    /// ([`Self::yields_kept`]), or a parameter constant, under the uses over it,
     /// that is no reference result and no temporary the check materialized.
     pub fn temporary_root(&self, object: &ExprTree) -> bool {
         if self.tables.materialized_temporary(object.node).is_some() {
@@ -688,8 +674,10 @@ impl Emitter<'_> {
             return false;
         };
         self.tables.expression(used.node).is_some_and(|node| {
-            write_back(node).is_none()
-                && (fresh_temporary(node) || matches!(node.op, CheckedOp::ParamConstant { .. }))
+            !self.is_dynamic(used)
+                && (fresh_temporary(node)
+                    || matches!(node.op, CheckedOp::ParamConstant { .. })
+                    || self.yields_kept(used, node))
                 && node
                     .op
                     .selected_call()

@@ -37,7 +37,7 @@ impl Emitter<'_> {
         (expression, node): (&ExprTree, &CheckedExpr),
         op: &AddressOp,
         result: Option<TypeHandle>,
-    ) -> Result<AnyValue, EmitError> {
+    ) -> Result<AnyValue<'static>, EmitError> {
         let location = node.location();
         let Some(operand) = expression.children.first() else {
             return self.refuse("expr.Address");
@@ -115,15 +115,15 @@ impl Emitter<'_> {
         else {
             return self.refuse("expr.unchecked");
         };
-        let src = self.value(ctx, value)?;
-        let src = self.call_result_operand(ctx, value, src)?;
-        let src = self.materialize_at(ctx, src, element, &at)?;
-        self.flush_anchors(ctx)?;
         let Some(address) = target.children.first() else {
             return self.refuse("store.uninit_lvalue");
         };
         let (pointer, ty) = self.untracked_pointer(ctx, &node.location(), address)?;
         let slot = self.hold(ctx, pointer, ty)?;
+        let src = self.value(ctx, value)?;
+        let src = self.call_result_operand(ctx, value, src)?;
+        let src = self.materialize_at(ctx, src, element, &at)?;
+        self.flush_anchors(ctx)?;
         let index = self.constant(ctx, node, Const::Int(0))?;
         let mut place = Place::root(slot, Some(ty));
         let step = self.index_step(index)?;

@@ -416,6 +416,53 @@ impl TypeDeclInfo {
         })
     }
 
+    /// Whether a read of a value of `ty` may copy it with no `.copy()` spelled,
+    /// its conformance to `ImplicitlyCopyable`.
+    ///
+    /// A type whose copy is the identity, an address, and a function value that
+    /// captures nothing may; so may a type parameter one of whose bounds is or
+    /// refines the trait, and an aggregate all of whose elements may. A struct
+    /// answers by its declared conformance, whose condition must hold at its
+    /// arguments; one they leave open answers no.
+    ///
+    /// # Errors
+    ///
+    /// As [`Self::copy_is_identity`].
+    pub fn implicitly_copyable(&self, ctx: &Context, ty: TypeHandle) -> Result<bool> {
+        self.answer((Rule::ImplicitlyCopyable, ty), || {
+            if self.copy_is_identity(ctx, ty)?
+                || has_no_destructor(ctx, ty)
+                || captures_nothing(ctx, ty)
+            {
+                return Ok(true);
+            }
+            if let Some(bounds) = parameter_bounds(ctx, ty) {
+                for bound in bounds {
+                    if (self.module).is_or_refines_trait(ctx, &bound, IMPLICITLY_COPYABLE)? {
+                        return Ok(true);
+                    }
+                }
+                return Ok(false);
+            }
+            let elements = literal_elements(ctx, ty).or_else(|| alternatives(ctx, ty));
+            if let Some(elements) = elements {
+                return all(elements, |element| self.implicitly_copyable(ctx, element));
+            }
+            let Some((declaration, arguments)) = self.nominal(ctx, ty) else {
+                return Ok(false);
+            };
+            let Some(row) = declaration.conformance(ctx, IMPLICITLY_COPYABLE) else {
+                return Ok(false);
+            };
+            let conforms = |ty, trait_name: &str| match trait_name {
+                IMPLICITLY_COPYABLE => self.implicitly_copyable(ctx, ty).map(Some),
+                _ => self.passability_conformance(ctx, ty, trait_name),
+            };
+            let holds = row_holds_at(ctx, (declaration, &arguments), &row, &conforms)?;
+            Ok(holds == Some(true))
+        })
+    }
+
     /// Whether a value of `ty` can be implicitly destroyed where `known` holds,
     /// as upstream's `getDestructorForType` answers.
     ///
@@ -899,6 +946,7 @@ enum Rule {
     RegisterPassable,
     DropRunsNoCode,
     CopyRunsNoCode,
+    ImplicitlyCopyable,
     OwnedInMemory,
 }
 
@@ -976,6 +1024,9 @@ const MEM_TO_REG_SIZE_LIMIT: u64 = 256;
 
 /// The trait of a type with a destructor.
 const DEINITABLE: &str = "Deinitable";
+
+/// The trait of a type a read may copy.
+const IMPLICITLY_COPYABLE: &str = "ImplicitlyCopyable";
 
 /// The traits a register-passable struct declares one of.
 const REGISTER_PASSABLE: [LangItem; 2] = [

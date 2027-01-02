@@ -26,8 +26,7 @@ use pliron::value::Value;
 use mojito_ast::ast::{ArgConvention, BindingMode};
 use mojito_ast::call::CompileTimeParam;
 use mojito_checked::checked::{
-    CheckedExpr, CheckedOp, CheckedSubscriptLValue, CheckedTarget, CheckedTargetKind,
-    CheckedTupleUnpackElement,
+    CheckedExpr, CheckedOp, CheckedTarget, CheckedTargetKind, CheckedTupleUnpackElement,
 };
 use mojito_common::slot::VarId;
 use mojito_common::token::SourceSpan;
@@ -41,12 +40,13 @@ use mojito_dialect::place::{Place, PlaceLoan};
 use mojito_dialect::value::Const;
 
 use crate::calls::CallTarget;
+use crate::dlvalues::{DLValue, StoredElement};
 use crate::emitter::{EmitError, Emitter};
 use crate::expr_tree::ExprTree;
 use crate::methods::lends_mutably;
 use crate::origin_loans::reference_binding_loans;
 use crate::receivers::lent;
-use crate::stores::{OpenSetter, element_store};
+use crate::stores::element_store;
 
 impl<'a> Emitter<'a> {
     /// The destructuring of `value` into `target` by the extraction plan
@@ -95,13 +95,13 @@ impl<'a> Emitter<'a> {
     }
 
     /// The destination place leaf `place` names, its receiver and indexes
-    /// evaluated now: a name's slot, a subscript's setter, or the place a
+    /// evaluated now: a name's slot, an lvalue its setter stores, or the place a
     /// field or a getter's reference designates.
     fn leaf_destination<'e>(
         &mut self,
         ctx: &mut Context,
         place: &'e ExprTree,
-    ) -> Result<Destination<'e, 'a>, EmitError>
+    ) -> Result<Destination<'e>, EmitError>
     where
         'a: 'e,
     {
@@ -115,9 +115,8 @@ impl<'a> Emitter<'a> {
             };
             return Ok(Destination::Name(place, self.local_slot(node)?, ty));
         }
-        if let Some(CheckedSubscriptLValue::Set { .. }) = node.op.subscript_lvalue() {
-            let (setter, ()) = self.open_setter(ctx, (used, node), |_, _, _, _| Ok(()))?;
-            return Ok(Destination::Setter(Box::new(setter)));
+        if self.is_dynamic(used) {
+            return self.dlvalue(ctx, used).map(Destination::Dynamic);
         }
         let designated = match element_store(node) {
             Some(plan) => self.element_place(ctx, (used, node), plan, borrow == Some(true))?,
@@ -161,7 +160,7 @@ impl<'a> Emitter<'a> {
         ctx: &mut Context,
         (items, plan): (&[CheckedTarget], &[CheckedTupleUnpackElement]),
         (source, root): (&Place, &Place),
-        unpacking: &mut Unpacking<'_, 'a>,
+        unpacking: &mut Unpacking<'_>,
     ) -> Result<(), EmitError> {
         for (item, element) in items.iter().zip(plan) {
             // `_` reads no element, unless it takes one, which destroys it.
@@ -365,7 +364,7 @@ impl<'a> Emitter<'a> {
     /// The slot and the type of the next leaf the target declares.
     fn declared_leaf(
         &self,
-        unpacking: &mut Unpacking<'_, 'a>,
+        unpacking: &mut Unpacking<'_>,
         ty: Option<TypeHandle>,
     ) -> Result<(VarId, TypeHandle), EmitError> {
         match (unpacking.declared.pop_front(), ty) {
@@ -400,7 +399,7 @@ impl<'a> Emitter<'a> {
         ctx: &mut Context,
         (slot, ty): (VarId, TypeHandle),
         value: Value,
-        (element, unpacking): (&CheckedTupleUnpackElement, &Unpacking<'_, 'a>),
+        (element, unpacking): (&CheckedTupleUnpackElement, &Unpacking<'_>),
     ) -> Result<(), EmitError> {
         self.store_binding(ctx, slot, value, ty)?;
         self.type_slot(ctx, slot, ty);
@@ -418,7 +417,7 @@ impl<'a> Emitter<'a> {
         &mut self,
         ctx: &mut Context,
         value: Value,
-        (element, unpacking): (&CheckedTupleUnpackElement, &mut Unpacking<'_, 'a>),
+        (element, unpacking): (&CheckedTupleUnpackElement, &mut Unpacking<'_>),
     ) -> Result<(), EmitError> {
         match unpacking.destinations.pop_front() {
             Some(Destination::Name(leaf, slot, ty)) => {
@@ -432,7 +431,9 @@ impl<'a> Emitter<'a> {
                 self.invalidate_leaf(ctx, leaf, place.root)?;
                 self.store_into(ctx, &place, value)
             }
-            Some(Destination::Setter(setter)) => self.set_element(ctx, *setter, value),
+            Some(Destination::Dynamic(mut lvalue)) => {
+                self.store_dlvalue(ctx, &mut lvalue, StoredElement::Value(value))
+            }
             None => self.refuse("destructure.leaf"),
         }
     }
@@ -459,18 +460,18 @@ impl<'a> Emitter<'a> {
 
 /// Where a place leaf's element goes, formed before the tuple is evaluated:
 /// a name's slot, typed as the name's binding, the place a leaf designates,
-/// or an open setter.
-enum Destination<'e, 'a> {
+/// or an lvalue its setter stores.
+enum Destination<'e> {
     Name(&'e ExprTree, VarId, AstType),
     Place(&'e ExprTree, Place),
-    Setter(Box<OpenSetter<'e, 'a>>),
+    Dynamic(DLValue<'e>),
 }
 
 /// What one destructuring's leaves share: the destinations of its place
 /// leaves and the slots of its declared ones, each in source order, taken
 /// as the walk reaches them; the tuple's loans; and its location.
-struct Unpacking<'e, 'a> {
-    destinations: VecDeque<Destination<'e, 'a>>,
+struct Unpacking<'e> {
+    destinations: VecDeque<Destination<'e>>,
     declared: VecDeque<VarId>,
     loans: Vec<PlaceLoan>,
     location: SourceSpan,

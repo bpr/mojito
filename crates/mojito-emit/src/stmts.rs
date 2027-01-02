@@ -24,7 +24,6 @@ use pliron::op::Op;
 use pliron::operation::Operation;
 use pliron::r#type::TypeHandle;
 use pliron::value::Value;
-use std::collections::HashMap;
 
 use mojito_ast::ast::InfixOp;
 use mojito_checked::checked::{
@@ -60,15 +59,12 @@ use crate::origin_loans::{interior_path, reference_binding_loans};
 use crate::stores::element_store;
 use crate::values::Uses;
 use crate::walruses::Stored;
-use crate::write_backs::PendingWriteBack;
 
 /// The construct being emitted around one at a location of its own, and what
 /// waits for its end ([`Emitter::open_located`]).
 pub struct Located {
     location: Option<SourceSpan>,
     anchors: Vec<VarId>,
-    walruses: HashMap<CheckedNodeId, Place>,
-    write_backs: Vec<PendingWriteBack>,
 }
 
 impl<'a> Emitter<'a> {
@@ -255,17 +251,17 @@ impl<'a> Emitter<'a> {
     }
 
     /// The store of `value` into the place `target` designates, one that is no
-    /// subscript: the value's ops, taken as a call operand
-    /// ([`Emitter::call_result_operand`]) and a literal materialized at the
-    /// place's type; the interior invalidations of the target's evaluation;
-    /// then a `lit.ref.store` into the place after its steps. A subscript
-    /// stores through its accessor ([`Self::subscript_store`]), an
-    /// uninitialized address through its pointer
-    /// ([`Self::store_uninitialized`]), and a reflected `field_ref` into the
-    /// field it names ([`Self::reflected_place`]). A store into a pointer's
-    /// `_mlir_value` stores the whole pointer, the value converted to its
-    /// type. A store into a pointer's pointee is refused. The answer is what
-    /// the store wrote through, which a walrus yields.
+    /// subscript: the place, the value assigned to it ([`Self::assigned_value`]),
+    /// a `lit.ref.store` into the place after its steps, then the interior
+    /// invalidations of the target's evaluation, which the place may itself lie
+    /// in. An lvalue its setter stores goes
+    /// through the setter ([`Self::assign_dlvalue`]), a subscript through its
+    /// getter's reference ([`Self::subscript_store`]), an uninitialized address
+    /// through its pointer ([`Self::store_uninitialized`]), and a reflected
+    /// `field_ref` into the field it names ([`Self::reflected_place`]). A store
+    /// into a pointer's `_mlir_value` stores the whole pointer, the value
+    /// converted to its type. A store into a pointer's pointee is refused. The
+    /// answer is what the store wrote through, which a walrus yields.
     pub fn store_place(
         &mut self,
         ctx: &mut Context,
@@ -276,6 +272,10 @@ impl<'a> Emitter<'a> {
         let Some(core) = self.tables.expression(designated.node) else {
             return self.refuse("expr.unchecked");
         };
+        if self.is_dynamic(designated) {
+            self.assign_dlvalue(ctx, (designated, core), value)?;
+            return Ok(Stored::NoPlace);
+        }
         let element = element_store(core);
         if core.op.subscript_lvalue().is_some() && element.is_none() {
             return self.subscript_store(ctx, (designated, core), value);
@@ -304,53 +304,74 @@ impl<'a> Emitter<'a> {
                 .filter(|object| self.pointer_valued(ctx, object)),
             _ => None,
         };
-        let Some(stored) = self.tables.expression(self.tables.held(value.node)) else {
-            return self.refuse("expr.unchecked");
-        };
-        let location = stored.location();
-        let src = self.value(ctx, value)?;
-        let mut src = self.call_result_operand(ctx, value, src)?;
-        if let Some(ty) = &core.ty {
-            src = self.materialize_at(ctx, src, ty.0, &location)?;
-        }
-        self.flush_anchors(ctx)?;
         let evaluated = self
             .read_reference(designated)
             .and_then(|(_, call)| self.tables.expression(call.node))
             .unwrap_or(core);
-        let invalidations = evaluated.effects.invalidations.clone();
-        self.invalidate(ctx, &invalidations, &evaluated.location(), None)?;
-        if let Some(object) = pointer {
+        let (place, src) = if let Some(object) = pointer {
             let place = self.lvalue(ctx, object)?;
             let Some(node) = self.tables.expression(self.handled(object).node) else {
                 return self.refuse("expr.unchecked");
             };
-            let ty = node.ty.unwrap_or_else(|| AstType::none(ctx));
+            let ty = node
+                .ty
+                .map_or_else(|| AstType::none(ctx).0, TypeHandle::from);
+            let src = self.assigned_value(ctx, core, value)?;
+            self.flush_anchors(ctx)?;
             let retyped = self.fresh(&node.location(), None);
-            let handle = ty.0;
-            let op = mojito_dialect::import::pointer_conversion(ctx, src, handle);
+            let op = mojito_dialect::import::pointer_conversion(ctx, src, ty);
             self.define(ctx, op, &[retyped]);
             let src = op.deref(ctx).get_result(0);
-            self.value_tys.insert(src, ty.0);
-            self.store_at(ctx, &place, src)?;
-            return Ok(Stored::Place(place));
-        }
-        let place = match element {
-            Some(plan) => {
-                self.element_place(ctx, (designated, core), plan, borrow == Some(true))?
-            }
-            None => match self.read_reference(designated).map(|(_, call)| call) {
-                Some(call)
-                    if let Some(node) = self.tables.expression(call.node)
-                        && let CheckedOp::FieldRef { step, .. } = &node.op =>
-                {
-                    self.reflected_place(ctx, (call, node), step)?
+            self.value_tys.insert(src, ty);
+            (place, src)
+        } else {
+            let place = match element {
+                Some(plan) => {
+                    self.element_place(ctx, (designated, core), plan, borrow == Some(true))?
                 }
-                _ => self.lvalue(ctx, target)?,
-            },
+                None => match self.read_reference(designated).map(|(_, call)| call) {
+                    Some(call)
+                        if let Some(node) = self.tables.expression(call.node)
+                            && let CheckedOp::FieldRef { step, .. } = &node.op =>
+                    {
+                        self.reflected_place(ctx, (call, node), step)?
+                    }
+                    _ => self.lvalue(ctx, target)?,
+                },
+            };
+            let src = self.assigned_value(ctx, core, value)?;
+            self.flush_anchors(ctx)?;
+            (place, src)
         };
-        self.store_into(ctx, &place, src)?;
+        if pointer.is_some() {
+            self.store_at(ctx, &place, src)?;
+        } else {
+            self.store_into(ctx, &place, src)?;
+        }
+        let invalidations = &evaluated.effects.invalidations;
+        self.invalidate(ctx, invalidations, &evaluated.location(), None)?;
         Ok(Stored::Place(place))
+    }
+
+    /// The value `value` an assignment stores into the lvalue `target`, formed
+    /// already: taken as a call operand ([`Emitter::call_result_operand`]), and a
+    /// literal materialized at the target's type.
+    pub fn assigned_value(
+        &mut self,
+        ctx: &mut Context,
+        target: &CheckedExpr,
+        value: &ExprTree,
+    ) -> Result<Value, EmitError> {
+        let Some(assigned) = self.tables.expression(self.tables.held(value.node)) else {
+            return self.refuse("expr.unchecked");
+        };
+        let location = assigned.location();
+        let src = self.value(ctx, value)?;
+        let mut src = self.call_result_operand(ctx, value, src)?;
+        if let Some(ty) = &target.ty {
+            src = self.materialize_at(ctx, src, ty.0, &location)?;
+        }
+        Ok(src)
     }
 
     /// Store `src` into `place`, after the steps to it; one below a pointer
@@ -502,15 +523,12 @@ impl<'a> Emitter<'a> {
     }
 
     /// Open a construct at `location`, a statement's or an instruction's, until
-    /// [`Self::close_located`]: its written-back subscripts are stored and its
-    /// argument anchors flushed at its end. One inside a comprehension leaves
-    /// those of the statement evaluating it pending.
+    /// [`Self::close_located`], at which its argument anchors are flushed. One
+    /// inside a comprehension leaves those of the statement evaluating it pending.
     pub fn open_located(&mut self, location: Option<SourceSpan>) -> Located {
         let left = Located {
             location: self.location(),
             anchors: std::mem::take(&mut self.pending_anchors),
-            walruses: std::mem::take(&mut self.walrus_destinations),
-            write_backs: std::mem::take(&mut self.pending_write_backs),
         };
         if let Some(location) = location {
             self.set_location(Some(location.without_syntax()));
@@ -520,7 +538,7 @@ impl<'a> Emitter<'a> {
 
     /// Close the construct opened over `left`.
     pub fn close_located(&mut self, ctx: &mut Context, left: Located) -> Result<(), EmitError> {
-        let closed = (self.store_write_backs(ctx)).and_then(|()| self.flush_anchors(ctx));
+        let closed = self.flush_anchors(ctx);
         self.leave_located(left);
         closed
     }
@@ -529,8 +547,6 @@ impl<'a> Emitter<'a> {
     fn leave_located(&mut self, left: Located) {
         self.set_location(left.location);
         self.pending_anchors = left.anchors;
-        self.walrus_destinations = left.walruses;
-        self.pending_write_backs = left.write_backs;
     }
 
     /// The ops of straight-line statement `node`, which makes the slots it

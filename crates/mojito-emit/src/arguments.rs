@@ -15,8 +15,9 @@
 //!    (`emitOperandsNeedingReEmission`).
 //! 3. Each argument is loaded, addressed, or moved out of its slot, in the
 //!    callee's order ([`Emitter::load_arguments`], upstream's
-//!    `emitPreemittedArgumentAsDynamicValue`); a written-back subscript's
-//!    getter runs here, and the collector of the callee's `*args` is built.
+//!    `emitPreemittedArgumentAsDynamicValue`); an accessor pair's
+//!    getter runs here, its setter once the call has returned
+//!    ([`crate::dlvalues`]), and the collector of the callee's `*args` is built.
 //!    What a `^` gives the call ends at the call, so it is moved after every
 //!    other argument is loaded.
 //!
@@ -57,14 +58,14 @@ use crate::calls::{CollectorOperand, WrittenCall, binding, child, defined_by, re
 use crate::collectors::{Element, Gathered, owns_elements};
 use crate::conversions::{Source, owned_temporary};
 use crate::defaults::FilledCall;
+use crate::dlvalues::{DLValue, WriteBacks};
 use crate::emitter::{EmitError, Emitter};
 use crate::expr_tree::ExprTree;
 use crate::operand_bindings::OperandBinding;
 use crate::places::read_origin;
 use crate::receivers::Receiver;
-use crate::stores::SubscriptDLValue;
 use crate::subscripts::{AccessorShape, Written};
-use crate::values::{AnyValue, Load, MBPValue, MLValue, MRValue, Operand, Referent, SRValue, Uses};
+use crate::values::{AnyValue, Load, MLValue, MRValue, Operand, SRValue, Uses};
 
 /// A written argument of a call, and what its conversion and its load still
 /// owe it.
@@ -100,6 +101,15 @@ impl<'e> Argument<'e> {
             binding: None,
             anchors: false,
             state: State::Passed(value),
+        }
+    }
+
+    /// The receiver it is, when another load of that gives it again
+    /// ([`Receiver::reloads`]), else itself.
+    pub fn reloaded(self) -> Result<Receiver<'e>, Box<Self>> {
+        match self.state {
+            State::Received(receiver) if receiver.reloads() => Ok(receiver),
+            state => Err(Box::new(Self { state, ..self })),
         }
     }
 
@@ -203,7 +213,7 @@ impl<'a> Emitter<'a> {
 
     /// The argument `operand`, bound by `binding`, emitted where it is
     /// written, with nothing of its conversion or its load built. A walrus it
-    /// designates is stored; a written-back subscript is opened; a call's
+    /// designates is stored; an accessor pair it designates is formed; a call's
     /// reference result is held by loans that exclude no later argument; and a
     /// temporary's `^` transfers nothing, so it is the temporary itself.
     pub fn write_argument<'e>(
@@ -215,13 +225,9 @@ impl<'a> Emitter<'a> {
     where
         'a: 'e,
     {
-        self.store_walrus_root(ctx, operand)?;
         let node = operand.node;
         let operand = self.untransferred(operand);
-        let state = match self.setup_reference(ctx, operand) {
-            Some(call) => self.awaiting_setup(call, |this| this.written(ctx, operand, binding))?,
-            None => self.written(ctx, operand, binding)?,
-        };
+        let state = self.written(ctx, operand, binding)?;
         Ok(Argument {
             node,
             operand,
@@ -306,24 +312,27 @@ impl<'a> Emitter<'a> {
     }
 
     /// The operands `passed`, each loaded as its callee takes it, in its
-    /// callee's order, and the collector among them. What a `^` gives the
-    /// call is moved after every other load: it ends at the call, so the
-    /// others may read it.
-    pub fn load_arguments(
+    /// callee's order, the collector among them, and what the call stores back
+    /// once it has returned. What a `^` gives the call is moved after every
+    /// other load: it ends at the call, so the others may read it.
+    pub fn load_arguments<'e>(
         &mut self,
         ctx: &mut Context,
-        passed: Vec<Passed<'_>>,
-    ) -> Result<(Vec<Value>, Option<CollectorOperand>), EmitError> {
+        passed: Vec<Passed<'e>>,
+    ) -> Result<(Vec<Value>, Option<CollectorOperand>, WriteBacks<'e>), EmitError> {
         let (moved, read): (Vec<_>, Vec<_>) =
             (passed.into_iter().enumerate()).partition(|(_, passed)| passed.moves());
         let mut operands = Vec::with_capacity(moved.len() + read.len());
         let mut collector = None;
+        let mut write_backs = Vec::new();
         for (position, passed) in read.into_iter().chain(moved) {
             let operand = match passed {
-                Passed::Argument(argument) => self.load_argument(ctx, argument)?,
+                Passed::Argument(argument) => {
+                    self.load_argument(ctx, argument, &mut write_backs)?
+                }
                 Passed::Built(value) => value,
                 Passed::Collected(collected) => {
-                    let (built, operand) = self.collected(ctx, collected)?;
+                    let (built, operand) = self.collected(ctx, collected, &mut write_backs)?;
                     collector = Some(operand);
                     built
                 }
@@ -332,31 +341,33 @@ impl<'a> Emitter<'a> {
         }
         operands.sort_by_key(|(position, _)| *position);
         let operands = operands.into_iter().map(|(_, operand)| operand).collect();
-        Ok((operands, collector))
+        Ok((operands, collector, write_backs))
     }
 
     /// The operands `arguments` pass, converted, then loaded, both in source
-    /// order ([`Self::load_arguments`]).
-    pub fn arguments_as_written(
+    /// order, and what their call stores back ([`Self::load_arguments`]).
+    pub fn arguments_as_written<'e>(
         &mut self,
         ctx: &mut Context,
-        arguments: Vec<Argument<'_>>,
-    ) -> Result<Vec<Value>, EmitError> {
+        arguments: Vec<Argument<'e>>,
+    ) -> Result<(Vec<Value>, WriteBacks<'e>), EmitError> {
         let converted = (arguments.into_iter())
             .map(|argument| (self.convert_argument(ctx, argument)).map(Passed::Argument))
             .collect::<Result<_, _>>()?;
-        (self.load_arguments(ctx, converted)).map(|(operands, _)| operands)
+        (self.load_arguments(ctx, converted))
+            .map(|(operands, _, write_backs)| (operands, write_backs))
     }
 
     /// The receiver of an accessor of shape `shape` and its indexes, as
     /// `arguments` write them, converted, then loaded, both in source order, an
-    /// index its collector gathers as an element of it, with no load built.
-    pub fn accessor_operands(
+    /// index its collector gathers as an element of it, with no load built; and
+    /// what the accessor stores back.
+    pub fn accessor_operands<'e>(
         &mut self,
         ctx: &mut Context,
-        arguments: Vec<Argument<'_>>,
+        arguments: Vec<Argument<'e>>,
         shape: &AccessorShape,
-    ) -> Result<(Value, Vec<Written>), EmitError> {
+    ) -> Result<(Value, Vec<Written>, WriteBacks<'e>), EmitError> {
         let owned = shape.owns_elements();
         let gathers = |at: usize| at > 0 && shape.filled.gathers(at - 1);
         let mut converted = Vec::with_capacity(arguments.len());
@@ -370,11 +381,12 @@ impl<'a> Emitter<'a> {
         let (moved, read): (Vec<_>, Vec<_>) =
             (converted.into_iter().enumerate()).partition(|(_, argument)| argument.moves());
         let mut operands = Vec::with_capacity(moved.len() + read.len());
+        let mut write_backs = Vec::new();
         for (at, argument) in read.into_iter().chain(moved) {
             let operand = if gathers(at) {
-                Written::Element(self.element(ctx, argument, owned)?)
+                Written::Element(self.element(ctx, argument, owned, &mut write_backs)?)
             } else {
-                Written::Value(self.load_argument(ctx, argument)?)
+                Written::Value(self.load_argument(ctx, argument, &mut write_backs)?)
             };
             operands.push((at, operand));
         }
@@ -383,7 +395,7 @@ impl<'a> Emitter<'a> {
         let Some(receiver) = operands.next().and_then(|receiver| receiver.value()) else {
             return self.refuse("call.operand");
         };
-        Ok((receiver, operands.collect()))
+        Ok((receiver, operands.collect(), write_backs))
     }
 
     /// The operand `operand` binding `binding`, whose consumer takes it where
@@ -412,10 +424,13 @@ impl<'a> Emitter<'a> {
     }
 
     /// `argument` converted, then loaded, whose consumer takes it where it is
-    /// written.
+    /// written, and stores nothing back.
     pub fn taken(&mut self, ctx: &mut Context, argument: Argument<'_>) -> Result<Value, EmitError> {
         let argument = self.convert_argument(ctx, argument)?;
-        self.load_argument(ctx, argument)
+        let mut write_backs = Vec::new();
+        let value = self.load_argument(ctx, argument, &mut write_backs)?;
+        self.refuse_write_backs(&write_backs)?;
+        Ok(value)
     }
 
     /// The expression `operand` passes: what a `^` is over when that is a
@@ -482,10 +497,6 @@ impl<'a> Emitter<'a> {
                 Some(self.slot_root(*slot))
             }
             AnyValue::Memory(MRValue::Place(place)) => Some(place.clone()),
-            AnyValue::Reference(MBPValue {
-                referent: Referent::Bare(reference),
-                ..
-            }) => return Ok(Element::Reference(*reference)),
             AnyValue::Place(MLValue { place, .. }) if self.is_value_parameter(ctx, place)? => {
                 owner = Some(self.slot_root(place.root));
                 None
@@ -589,11 +600,13 @@ impl<'a> Emitter<'a> {
     }
 
     /// `argument`, converted, as its callee takes it: a place's reference, or
-    /// its load; a temporary read out of its slot, lent, or moved out of it.
-    fn load_argument(
+    /// its load; a temporary read out of its slot, lent, or moved out of it. What
+    /// it loads through a getter for its callee to write joins `write_backs`.
+    fn load_argument<'e>(
         &mut self,
         ctx: &mut Context,
-        argument: Argument<'_>,
+        argument: Argument<'e>,
+        write_backs: &mut WriteBacks<'e>,
     ) -> Result<Value, EmitError> {
         let Argument {
             operand,
@@ -610,14 +623,16 @@ impl<'a> Emitter<'a> {
             return self.refuse("expr.unchecked");
         };
         match state {
-            State::Received(receiver) => self.load_receiver(ctx, receiver),
+            State::Received(receiver) => self.load_receiver(ctx, receiver, write_backs),
             State::Retained { place, reached } => {
                 self.retained_reference(ctx, (&place, reached), &location)
             }
             State::Lent { place, at } => self.addressed_read(ctx, &place, &at),
-            State::WrittenBack { target, lvalue } => {
-                let place = self.load_write_back(ctx, target, lvalue)?;
-                self.retained_reference(ctx, (&place, true), &location)
+            State::Dynamic(mut lvalue) => {
+                let place = self.load_dlvalue(ctx, &mut lvalue)?;
+                let reference = self.retained_reference(ctx, (&place, true), &location)?;
+                write_backs.push((lvalue, place));
+                Ok(reference)
             }
             State::Materialized { slot, wanted } => self.slot_operand(ctx, slot, wanted, &location),
             State::Unpacked { place, ty, at } => {
@@ -637,10 +652,11 @@ impl<'a> Emitter<'a> {
     }
 
     /// The collector of `collected`, and the operand it is.
-    fn collected(
+    fn collected<'e>(
         &mut self,
         ctx: &mut Context,
-        collected: Collected<'_>,
+        collected: Collected<'e>,
+        write_backs: &mut WriteBacks<'e>,
     ) -> Result<(Value, CollectorOperand), EmitError> {
         let Collected {
             elements,
@@ -649,7 +665,7 @@ impl<'a> Emitter<'a> {
             position,
         } = collected;
         let owned = owns_elements(collects.0);
-        let elements = self.gathered(ctx, elements, owned)?;
+        let elements = self.gathered(ctx, elements, owned, write_backs)?;
         let (built, postlude) = self.collector(ctx, collects, &elements, &location)?;
         let operand = CollectorOperand {
             position,
@@ -662,20 +678,21 @@ impl<'a> Emitter<'a> {
 
     /// The converted elements `arguments` a collector gathers, `owned` by it or
     /// not ([`Self::element`]), a pack the call unpacks loaded.
-    fn gathered(
+    fn gathered<'e>(
         &mut self,
         ctx: &mut Context,
-        arguments: Vec<Argument<'_>>,
+        arguments: Vec<Argument<'e>>,
         owned: bool,
+        write_backs: &mut WriteBacks<'e>,
     ) -> Result<Vec<Gathered>, EmitError> {
         (arguments.into_iter())
             .map(|argument| {
                 let node = argument.node;
                 let unpacked = self.unpacks(node);
                 let element = if unpacked {
-                    Element::value(self.load_argument(ctx, argument)?)
+                    Element::value(self.load_argument(ctx, argument, write_backs)?)
                 } else {
-                    self.element(ctx, argument, owned)?
+                    self.element(ctx, argument, owned, write_backs)?
                 };
                 Ok(Gathered {
                     element,
@@ -712,11 +729,12 @@ impl<'a> Emitter<'a> {
     /// `argument`, converted, as a collector takes it, `owned` by it or not: the
     /// place it lies at, with no reference to it built, else its value. An
     /// owning collector takes no place its caller keeps.
-    fn element(
+    fn element<'e>(
         &mut self,
         ctx: &mut Context,
-        argument: Argument<'_>,
+        argument: Argument<'e>,
         owned: bool,
+        write_backs: &mut WriteBacks<'e>,
     ) -> Result<Element, EmitError> {
         let Some(location) = self
             .tables
@@ -726,13 +744,15 @@ impl<'a> Emitter<'a> {
             return self.refuse("expr.unchecked");
         };
         let (place, at) = match argument.state {
-            State::Retained { .. } | State::Lent { .. } | State::WrittenBack { .. } if owned => {
+            State::Retained { .. } | State::Lent { .. } | State::Dynamic(_) if owned => {
                 return self.refuse("collector.borrowed");
             }
             State::Retained { place, .. } => (place, location),
             State::Lent { place, at } => (place, at),
-            State::WrittenBack { target, lvalue } => {
-                (self.load_write_back(ctx, target, lvalue)?, location)
+            State::Dynamic(mut lvalue) => {
+                let place = self.load_dlvalue(ctx, &mut lvalue)?;
+                write_backs.push((lvalue, place.clone()));
+                (place, location)
             }
             State::Materialized { slot, .. }
             | State::Temporary(Temporary {
@@ -756,7 +776,9 @@ impl<'a> Emitter<'a> {
                     self.borrowed_element(ctx, (read, operand), binding)
                 };
             }
-            _ => return self.load_argument(ctx, argument).map(Element::value),
+            _ => {
+                return (self.load_argument(ctx, argument, write_backs)).map(Element::value);
+            }
         };
         Ok(self.element_at(ctx, place, (at, owned)))
     }
@@ -878,24 +900,28 @@ impl<'a> Emitter<'a> {
         &mut self,
         ctx: &mut Context,
         read: &'e ExprTree,
-    ) -> Result<State<'e>, EmitError> {
+    ) -> Result<State<'e>, EmitError>
+    where
+        'a: 'e,
+    {
         let operand = self.write_value(ctx, read)?;
         Ok(State::Read(read, operand))
     }
 
     /// The place a `mut` or `ref` argument `operand` is, which the check
-    /// retains: a written-back subscript opened, its getter left to its load;
-    /// one below a call's reference result reached through the result's hidden
-    /// slot ([`Emitter::lvalue`]); else the place itself.
+    /// retains: an accessor pair formed, its getter left to its load; one below a
+    /// call's reference result reached through the result's hidden slot
+    /// ([`Emitter::lvalue`]); else the place itself.
     fn write_retained<'e>(
         &mut self,
         ctx: &mut Context,
         operand: &'e ExprTree,
-    ) -> Result<State<'e>, EmitError> {
-        if self.written_back(operand).is_some() {
-            let target = self.handled(operand);
-            let lvalue = self.open_write_back(ctx, target)?;
-            return Ok(State::WrittenBack { target, lvalue });
+    ) -> Result<State<'e>, EmitError>
+    where
+        'a: 'e,
+    {
+        if self.is_dynamic(operand) {
+            return self.dlvalue(ctx, operand).map(State::Dynamic);
         }
         let reached = self.reaches_reference_result(operand) || self.takes_ops(operand);
         let place = if reached {
@@ -1022,7 +1048,10 @@ impl<'a> Emitter<'a> {
         ctx: &mut Context,
         spread: &'e ExprTree,
         segment: Option<bool>,
-    ) -> Result<State<'e>, EmitError> {
+    ) -> Result<State<'e>, EmitError>
+    where
+        'a: 'e,
+    {
         let Some(pack) = self.handled(spread).children.first() else {
             return self.refuse("call.operand");
         };
@@ -1382,11 +1411,8 @@ enum State<'e> {
         place: Place,
         at: SourceSpan,
     },
-    /// The opened subscript `target`, which the call writes back.
-    WrittenBack {
-        target: &'e ExprTree,
-        lvalue: SubscriptDLValue,
-    },
+    /// The accessor pair a `mut` parameter takes the value of.
+    Dynamic(DLValue<'e>),
     /// The owner's slot of a temporary the check materialized, passed by a
     /// reference as mutable as `wanted`, or read whole.
     Materialized {

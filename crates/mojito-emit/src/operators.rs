@@ -105,7 +105,9 @@ impl Emitter<'_> {
             self.write_argument(ctx, left, None)?,
             self.write_argument(ctx, right, None)?,
         ];
-        let [lhs, mut rhs] = self.arguments_as_written(ctx, written)?[..] else {
+        let (operands, write_backs) = self.arguments_as_written(ctx, written)?;
+        self.refuse_write_backs(&write_backs)?;
+        let [lhs, mut rhs] = operands[..] else {
             return self.refuse("expr.Infix");
         };
         if self

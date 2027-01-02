@@ -30,7 +30,7 @@ landing, filing, or moving an entry edits that entry alone. The **Model:**
 bullet is an estimate, not a sort key. An entry marked *(standing)* is
 guidance kept in view, never scheduled.
 
-Next free ID: **R3918**.
+Next free ID: **R3920**.
 
 ## Ordered Work
 
@@ -1582,29 +1582,65 @@ to load it later.
   (2027-01-02), each as an `Element` (`mojito-emit/src/collectors.rs`).
 - A subscript emits an index only for an accessor that takes one at run time since
   R3904 (2027-01-02), in `mojito-emit/src/subscripts.rs`.
+- A subscript an accessor pair loads and stores is a value in upstream's `DLValue`
+  class where a use writes it since R3905 (2027-01-02), in
+  `mojito-emit/src/dlvalues.rs`.
 - None of these needs packages to hold ops.
 
-- [ ] **R3905 A store through an accessor pair holds loaded values**
+- [ ] **R3918 An accessor pair's index is held loaded**
 
-  Slice W9.17e of `docs/pliron-backend-pivot-plan.md`.
-  - Upstream's `SubscriptDLValue` holds its receiver and indexes unloaded, and calls
-    its getter at each load and its setter at the store. Add `DLValue` to `AnyValue`
-    (`values.rs`), over `SubscriptDLValue`.
-  - Sites: `stores.rs`, `write_backs.rs`, `walruses.rs`, and `destructuring.rs`. The
-    target's operands come before the right-hand side.
-  - R1625, R1626, R3467, and R3893 are this entry's too. Try R3462's probes. R3466
-    also needs the check, and stays.
-  - Probe: `place_order` in `/home/bpr/claude/probes/r3612`.
+  Slice W9.17e′ of `docs/pliron-backend-pivot-plan.md`.
+  - Upstream's `SubscriptDLValue` holds its indexes as a call's unloaded operands
+    (`IREmitter::CallOperands`), converts one once, and loads it at each accessor's
+    call. Mojito builds each index's value where it is written, in a `HeldIndex`, and
+    adapts that value to each accessor.
+  - Sites: `raw_indexes`, `adapted_indexes`, and the two refusals of `aug.held_index`
+    (`crates/mojito-emit/src/stores.rs`). `DLValue`'s `Operands::Shared`
+    (`dlvalues.rs`) holds them.
   - Probe: `a["x"] += 1`, where both accessors take a `K` that a `StringLiteral`
-    converts to. The pin converts it once, and Mojito once for each accessor (`lit4` in
-    `/home/bpr/claude/probes/r3909`). So does an owning getter collector's `o[2] += 5`.
-  - Probe: `o[k] += 1`, where the getter takes `i: K` and the setter `var i: K`, stops with
-    `aug.held_index` (`ow_pv` in `/home/bpr/claude/probes/r3909`). The pin copies `k`
-    for the setter.
-  - Done when `awaiting_setup`, `walrus_destinations`, and `pending_write_backs` are
-    gone, and `place_order` prints what the pin does.
-  - Depends on R3904 (W9.17d).
-  - Model: Opus, Planned.
+    converts to. The pin converts it once, and Mojito once for each accessor (`lit4`
+    and `cv2` in `/home/bpr/claude/probes/r3905`). So does an owning getter
+    collector's `o[2] += 5`.
+  - Probe: `o[k] += 1`, where the getter takes `i: K` and the setter `var i: K`, stops
+    with `aug.held_index` (`ow_pv`). The pin copies `k` for the setter.
+  - Probe: `s[i] = inc(i)` stores at the index `inc` wrote at the pin, and at the old
+    one in Mojito (`imut`). So does a destructuring leaf whose index an earlier leaf
+    changes (`destr2`, its fifth part).
+  - Probe: `g[[1, 2, 3]] += 1`, where `__getitem__` takes a `List[Int]` and
+    `__setitem__` a `Span[Int, _]`, stops with `aug.held_index`. At the pin the operand
+    keeps its elements, evaluated once, and each call builds its own argument from them
+    (`InitializerUValue`). With `self.n + len(k)` in the getter and
+    `self.n = v * 2 + len(k)` in the setter it prints `11`, and `grow(g[[1, 2, 3]])`,
+    with `grow(mut x: Int)` adding 100, prints `209`.
+  - Done when `aug.held_index` is gone and the probes print what the pin does.
+  - Depends on R3905 (W9.17e).
+  - Model: Opus, Not Planned.
+
+- [ ] **R3919 A read of an accessor pair calls its getter where it is written**
+
+  Slice W9.17e″ of `docs/pliron-backend-pivot-plan.md`.
+  - At the pin a subscript of a type that declares a `__setitem__` is a
+    `SubscriptDLValue` wherever it stands, so its consumer loads it, after the other
+    operands are written, and each load calls the getter. Mojito forms one only for a
+    use that writes it (`Emitter::is_dynamic`, `crates/mojito-emit/src/dlvalues.rs`).
+  - The check records the setter only for such a use
+    (`CheckedSubscriptLValue::WriteBack`). A read needs a fact that the type declares
+    one. A type with no setter does as Mojito does.
+  - Probe: `bumpr(s[idx(0)], rhs(1))` over `def bumpr(ref p: P, n: Int)` prints `idx`,
+    `rhs`, `get` at the pin, and `idx`, `get`, `rhs` in Mojito (`x_refarg`). So does a
+    `read` parameter (`reads`, `dictr`, and the last parts of `place_order` in
+    `/home/bpr/claude/probes/r3612`).
+  - Probe: `s[s.w.n].x = s[2].x` calls `get 5` before `get 2` at the pin (`z_selfm`).
+  - Probe: `var x = w[1] or w[2]` prints `get 1`, `del 1`, `get 1` at the pin, which
+    loads once to test the value and again to take it. Mojito prints `get 1`.
+    `w[3] if b else w[4]` loads the arm straight into the result at the pin, where
+    Mojito moves it.
+  - Probe: a field of a pair's value at a `read` parameter stops with "place.Index is
+    not emitted yet" (`v_self2`, `v_addr`, `v_with`, `y_refbind`).
+  - The probes are in `/home/bpr/claude/probes/r3905`, each beside its output at the pin.
+  - Done when they print what the pin does.
+  - Depends on R3918 (W9.17e′).
+  - Model: Opus, Not Planned.
 
 - [ ] **R3906 A value's loans are found by walking its expression again**
 
@@ -1626,7 +1662,7 @@ to load it later.
   - Trap: loans are found after later operands have run. Assert in a debug build that
     both moments give the same loans before the old one goes.
   - Done when `loans.rs` names no node, and the interiors end after `bump`.
-  - Depends on R3905 (W9.17e).
+  - Depends on R3919 (W9.17e″).
   - Model: Opus, Planned.
 
 - [ ] **R3907 A statement hands the emitter a tree of its expression**
@@ -4308,110 +4344,20 @@ Within the track, an entry Mojito runs to a wrong result, or accepts where the p
   - Depends on nothing.
   - Model: Opus, Not Planned.
 
-- [ ] **R1625 A written-back subscript is loaded once where an augmented
-  store loads it twice**
-
-  Problem: an augmented store whose place is rooted in a value
-  `__getitem__` with a `__setitem__` calls the getter once, before its
-  right-hand side, where the pin calls it after the right-hand side, once
-  for the load and again for the store.
-  - Cause: MIR flattens a place once per statement, so the write-back
-    temporary `write_back_place` (`mojito-emit/src/write_backs.rs`) makes
-    serves both the read and the write.
-  - Upstream's `SubscriptDLValue` reloads its base at every access: the
-    load of the augmented place and its store each call the getter.
-  - Lever: split the write-back into its once-evaluated operands and a
-    getter call the augmented paths (the projected-place arm of
-    `instruction`'s `AugAssign`, `lower_augmented_index`,
-    `lower_augmented_in_place`) emit once for the load and once for the
-    store.
-  - Probe: `s[idx(0)].x += rhs(4)`, `s` with a printing value getter and
-    setter, prints `idx`, `rhs`, `get 0`, `get 0`, `set 0` at the pin,
-    while Mojito prints `idx`, `get 0`, `rhs`, `set 0`.
-  - Probe: `o[0][0] += 3`, both levels a value getter and a setter, prints
-    `get`, `get`, `inner set`, `set` at the pin, while Mojito prints one
-    `get`.
-  - The same reload is missing where no store follows. `w[1] or w[2]` calls the
-    getter to test its left operand and again for the value at the pin. Mojito
-    calls it once and moves the tested value. `w[3] if b else w[4]` loads the
-    arm straight into the result at the pin, where Mojito moves it. A type with
-    no setter does as Mojito does at both.
-  - Probe: `var x = w[1] or w[2]`, `w` with a value getter and a setter over an
-    `F` whose getter and destructor print, prints `get 1`, `del 1`, `get 1` at
-    the pin, while Mojito prints `get 1`.
-  - The same reload is missing from a plain nested write-back, `s[0, 1][2].x
-    = 7` or `s[0, 1][2].bump(7)`: the pin calls the outer getter once to
-    load the inner element and again before the inner setter stores.
-  - Probe (wrong result): `h[idx(0)].a, h[idx(1)].b = (3, 4)` over a getter
-    returning one shared `Q` prints `3 4` at the pin, which loads and stores
-    each leaf in turn. Mojito loads both first, so the second store undoes
-    the first (`3 0`).
-  - The emitter forms, loads, and stores a `SubscriptDLValue` in three steps
-    (`subscript_dlvalue`, `load_subscript`, `store_subscript` in
-    `crates/mojito-emit/src/stores.rs`), the split the lever asks for. The
-    lowering changes with it.
-  - Probes: `aug_field`, `aug_nested`, `nested_bump`, `nested_field`,
-    `strkey`, `destr` (`/home/bpr/claude/probes/r3458/x`) and `destr_same`
-    (`z`).
-  - Found while landing R1503 (2026-10-29).
-  - Depends on nothing.
-  - Model: Opus, Not Planned.
-
-- [ ] **R3893 An accessor pair whose index parameters differ refuses a display
-  index**
-
-  `g[[1, 2, 3]] += 1`, where `__getitem__` takes a `List[Int]` and `__setitem__` a
-  `Span[Int, _]`, stops with "invalid checked program: `main`: aug.held_index is not
-  emitted yet". The pin prints `11`.
-  - At the pin the operand keeps its elements, evaluated once, and each accessor's
-    call constructs its own argument from them (`InitializerUValue`).
-  - Cause: the emitter holds one index for both calls, built at the getter's
-    parameter, and adapts it to the setter's. The check already records a construction
-    for each accessor.
-  - Sites: the two refusals of `held_index` (`crates/mojito-emit/src/stores.rs`).
-  - Probe: the program above, with `self.n = v * 2 + len(k)` in the setter and
-    `self.n + len(k)` in the getter.
-  - Probe: `grow(g[[1, 2, 3]])` over the same pair, with `grow(mut x: Int)` adding
-    100, prints `209` at the pin.
-  - Found while landing R3610 (2027-01-01).
-  - Depends on nothing.
-  - Model: Opus, Not Planned.
-
-- [ ] **R1626 A store through a projected place evaluates its right-hand
-  side before the place's operands**
-
-  Problem: `ps[idx(0)].x = rhs(5)` over a `List[P]` prints `rhs` before
-  `idx`, while the pin evaluates the target's operands first and prints
-  `idx`, `rhs`.
-  - Cause: `store_into` (`mojito-emit/src/stmts.rs`) lowers the value
-    (`lower_assignment_value`) before it flattens the place, while a
-    nominal subscript store (`subscript_store`) already evaluates
-    its receiver and indices first.
-  - Upstream's `emitAssign` forms the target's lvalue before it emits the
-    right-hand side, then stores.
-  - Probe: the same store through a value getter with a setter,
-    `s[idx(0)].x = rhs(5)`, prints `rhs`, `idx`, `get 0`, `set 0` where the
-    pin prints `idx`, `rhs`, `get 0`, `set 0`.
-  - Probe: `s[s.w.n].x = s[2].x`, both through a value getter, calls the
-    getter for the right-hand side after the target's (`get 5`, `get 2`) at
-    the pin and before it in Mojito
-    (`/home/bpr/claude/probes/r3458/z/selfm.mojo`).
-  - Found while landing R1503 (2026-10-29).
-  - Depends on nothing.
-  - Model: Opus, Not Planned.
-
 - [ ] **R3466 A field of a value getter's result is no lvalue of its own**
 
   Problem: `bumpx(s[0].x, 2)` over `def bumpx(mut x: Int, n: Int)`, `s` with
-  a value getter and a setter, stops with "invalid checked program: argument
-  0 of 'bumpx' is received by address but passes a Int value", where the pin
-  loads the field, calls `bumpx`, and stores it back.
+  a value getter and a setter, stops with "place.Index is not emitted yet",
+  where the pin loads the field, calls `bumpx`, and stores it back.
   - Upstream's member of a `SubscriptDLValue` is a dynamic lvalue too: its
     load copies the field out of the loaded element, and its store writes the
     field and then the element.
   - Cause: `bind_mutable_subscript_arguments` (`checker/places.rs`) records a
     write-back for an argument that is the subscript itself, not for a member
-    chain over one.
+    chain over one. The emitter takes such an argument (`DLValue::Field`).
+  - `Emitter::load_dlvalue` and `store_dlvalue` (`mojito-emit/src/dlvalues.rs`) use
+    a field that is not `ImplicitlyCopyable` in place. That goes with the check's
+    refusal of it.
   - Probe (accepted, the pin rejects): `s[0, 1].p.bump(7)`, `s[0, 1].p.x =
     7`, `s[0, 1].p += 3`, and `s[0].q.append(4)`, whose field is not
     `ImplicitlyCopyable`, are "value of type 'P' cannot be implicitly copied"
@@ -4419,21 +4365,7 @@ Within the track, an entry Mojito runs to a wrong result, or accepts where the p
   - Probes: `fieldarg`, `args2`, `deep_bump`, `deep_field`, `aug_deep`, and
     `lst` (`/home/bpr/claude/probes/r3458/x`).
   - Found while landing R3458 (2026-12-22).
-  - Depends on R1625.
-  - Model: Opus, Not Planned.
-
-- [ ] **R3467 A value getter's result given to a `ref` parameter is computed
-  before the later arguments**
-
-  Problem: `bumpr(s[idx(0)], rhs(1))` over `def bumpr(ref p: P, n: Int)`
-  prints `idx`, `get`, `rhs`, while the pin prints `idx`, `rhs`, `get`.
-  - Upstream loads a `SubscriptDLValue` where the call uses it, at its setup,
-    whatever the parameter's convention.
-  - Cause: `Emitter::setup_reference` (`mojito-emit/src/calls.rs`) awaits a
-    written-back subscript, which only a `mut` argument is.
-  - Probe: `/home/bpr/claude/probes/r3458/x/refarg.mojo`.
-  - Found while landing R3458 (2026-12-22).
-  - Depends on nothing.
+  - Depends on R3905.
   - Model: Opus, Not Planned.
 
 - [ ] **R1628 A temporary passed to a `mut` parameter is accepted**
@@ -10089,20 +10021,22 @@ Track: `divergences`.
   - Depends on nothing.
   - Model: Opus, Not Planned.
 
-- [ ] **R3478 A register-passable walrus passed by address is read after
-  the later operands**
+- [ ] **R3478 A register-passable walrus is refused where its callee takes an
+  address**
 
-  `print((n := 7), (n := 8))` prints `8 8` where the pin prints `7 8`: the
-  call takes `n`'s address, where upstream passes a temporary holding the
-  value the walrus yields.
+  `gen((n := 1), (n := 2))` over `def gen[T: Writable](a: T, b: T)` stops with
+  "place.Named is not emitted yet", where the pin prints `1 2`. So does a `ref`
+  parameter. `print((n := 7), (n := 8))`, which printed `8 8`, prints the pin's `7 8`
+  since R3902 (2027-01-02).
   - Upstream's `BinOpNode::emitWalrus` yields a register-passable type's
     value, so nothing it yields is an lvalue. By value the emitter reads it
     where it is written (`CheckedOp::Named`'s `yields_value`).
   - Site: the checker follows a walrus to its target whatever it yields
     (`walrus_destination`, `place_path`, and `Checker::designates_place` in
     `crates/mojito-checker/src/checker/places.rs`).
-  - Site: the emitter's call fill traces the loaded value back to the slot
-    of `n`.
+  - Site: `Emitter::write_place_read` (`mojito-emit/src/arguments.rs`) asks for its
+    place, and it has none.
+  - Probe: `w_reg` in `/home/bpr/claude/probes/r3905`.
   - Tried and not enough: leaving such a walrus out of `walrus_place` and
     `designates_place`, and copying the loaded value.
   - Found while planning R3403 (2026-12-23).
@@ -11569,10 +11503,11 @@ Track: `divergences`.
     and destructor: the pin prints `del` then `copy`.
   - Probe: `l[0], n = t` over `t: Tuple[Loud, Int]`, and over a field of a
     temporary (`l[0], s = make(4).i.p`).
-  - Sites: `write_subscript_reference` and the destructured place leaf in
-    `mojito-emit/src/stmts.rs`, and their counterparts in
-    `crates/mojito-emit` (`write_through` in `stores.rs`,
-    `store_into_destination` in `destructuring.rs`).
+  - Probes: `old2` and `old_dies` in `/home/bpr/claude/probes/r3905`.
+  - The store writes the place the getter's reference holds (R3905), so what is left
+    is the value's copy, which is built before the store rather than into it.
+  - Sites: `Emitter::subscript_store` (`mojito-emit/src/stores.rs`) and
+    `store_into_destination` (`destructuring.rs`).
   - Found while landing R3459 (2026-12-22).
   - Depends on nothing.
   - Model: Opus, Not Planned.
@@ -12905,23 +12840,6 @@ deliberately not on this list; they are in [`docs/non-goals.md`](non-goals.md).
     measure the change against the pin first.
   - Probe: `match_sequence_fixed_length`'s `pair_sum`, whose `var.store`
     of the subscript's result has `in_place: false`.
-  - Depends on nothing.
-  - Model: Opus, Not Planned.
-
-- [ ] **R3425 A reference result's read outside a call's arguments takes a
-  shape picked by its producer's kind**
-
-  Upstream emits every `ref`-convention call as one `LValue`, loaded where it is
-  used. A call's argument does since R3902 (2027-01-02). Any other read holds a
-  direct call's reference in a hidden `$call_ref_r<N>` slot with loans, and reads an
-  accessor's or a method's through its bare handle, unless its origin borrows an
-  argument.
-  - No program's output is known to differ.
-  - Site: `held` in `reference_operand` (`mojito-emit/src/references.rs`).
-  - Lever: one path for every producer, picked by the use and not by the callee's
-    kind.
-  - Probe: `tests/emit_test.rs`'s `te` (`ref.read` of a bare handle) against
-    `emits_call_reference_results`' `copy_rr` (a `$call_ref_r<N>` slot's read).
   - Depends on nothing.
   - Model: Opus, Not Planned.
 

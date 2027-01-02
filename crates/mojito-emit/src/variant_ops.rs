@@ -32,7 +32,7 @@ impl Emitter<'_> {
         ctx: &mut Context,
         (expression, node): (&ExprTree, &CheckedExpr),
         op: &VariantOp,
-    ) -> Result<AnyValue, EmitError> {
+    ) -> Result<AnyValue<'static>, EmitError> {
         let Some(operand) = expression.children.first() else {
             return self.refuse("expr.Variant");
         };
@@ -101,7 +101,7 @@ impl Emitter<'_> {
         ctx: &mut Context,
         expression: &ExprTree,
         ty: TypeHandle,
-    ) -> Result<AnyValue, EmitError> {
+    ) -> Result<AnyValue<'static>, EmitError> {
         let place = self.lvalue(ctx, expression)?;
         Ok(AnyValue::Place(MLValue {
             origin: place.root,

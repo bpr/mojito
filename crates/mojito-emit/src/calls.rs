@@ -27,7 +27,7 @@
 //! A call whose reference result is read returns its `!lit.ref` handle
 //! ([`Emitter::call_returning`]), which [`crate::references`] holds; a
 //! reference result read as a value is read once its consumer's operands are
-//! written ([`Emitter::awaiting_setup`]), and a place below one is retained or passed by
+//! written ([`crate::arguments`]), and a place below one is retained or passed by
 //! address through its handle.
 //!
 //! A call outside every `try` whose error the check converts to its function's
@@ -104,6 +104,7 @@ use crate::closure_storage::CapturedAccesses;
 use crate::collector_rules::pack_value_type;
 use crate::collectors::{Element, Gathered, Postlude};
 use crate::defaults::FilledCall;
+use crate::dlvalues::WriteBacks;
 use crate::emitter::{EmitError, Emitter, yields_nothing};
 use crate::origin_loans::anchors_call_arguments;
 use crate::places::read_origin;
@@ -173,13 +174,14 @@ pub struct CallInvalidation {
 
 /// What follows a call's op beside its collector's postlude
 /// ([`Emitter::collecting_call_op`]): the interior invalidations it makes,
-/// the raise edge it raises through, and what the closures it reaches add
-/// to it.
+/// the raise edge it raises through, what the closures it reaches add to it,
+/// and what its arguments store back once it has returned.
 #[derive(Default)]
 pub struct CallTail<'a> {
     pub invalidations: Vec<CallInvalidation>,
     pub edge: Option<&'a RaiseEdge>,
     pub captures: CapturedAccesses,
+    pub write_backs: WriteBacks<'a>,
 }
 
 impl<'a> From<Option<&'a RaiseEdge>> for CallTail<'a> {
@@ -652,8 +654,8 @@ impl<'a> Emitter<'a> {
     /// its result, typed, after the flag of `tail`'s edge when it raises,
     /// the root slots of the captured owners it accesses its trailing
     /// operands; then what keeps the owners its closure arguments capture
-    /// alive; what keeps the called closure's owners alive; then its error
-    /// region.
+    /// alive; what keeps the called closure's owners alive; its error region;
+    /// then what its arguments store back.
     pub fn call_op<'t>(
         &mut self,
         ctx: &mut Context,
@@ -680,6 +682,7 @@ impl<'a> Emitter<'a> {
             invalidations,
             edge,
             captures,
+            write_backs,
         } = tail.into();
         let spread = collector.as_ref().map(|collector| collector.position);
         let passed = spread.and_then(|position| operands.get(target.arguments_start() + position));
@@ -750,6 +753,7 @@ impl<'a> Emitter<'a> {
             self.value_tys.insert(flag, AstType::bool(ctx).0);
             self.error_region(ctx, flag, edge)?;
         }
+        self.store_write_backs(ctx, write_backs)?;
         Ok(value)
     }
 
@@ -819,7 +823,8 @@ impl<'a> Emitter<'a> {
             (args, None, anchors_call_arguments(node)),
             (&[], false),
         )?;
-        let operands = self.arguments_as_written(ctx, arguments)?;
+        let (operands, write_backs) = self.arguments_as_written(ctx, arguments)?;
+        self.refuse_write_backs(&write_backs)?;
         let Some(ty) = node.ty else {
             return self.refuse("expr.untyped");
         };
@@ -1246,7 +1251,7 @@ impl<'a> Emitter<'a> {
             (&filled, collects),
             (&location, usize::from(receives)),
         )?;
-        let (operands, collector) = self.load_arguments(ctx, converted)?;
+        let (operands, collector, write_backs) = self.load_arguments(ctx, converted)?;
         let callee = self.applied_symbol(ctx, &target, call.arguments)?;
         let receiver = match &call.closure {
             Some(info) => self.closure_receiver(ctx, info, &location)?,
@@ -1285,6 +1290,7 @@ impl<'a> Emitter<'a> {
                 invalidations,
                 edge: edge.as_ref(),
                 captures,
+                write_backs,
             },
         )
     }
@@ -1574,55 +1580,6 @@ impl<'a> Emitter<'a> {
         Ok(place)
     }
 
-    /// Whether the reference result `call` returns is the one its consumer's
-    /// setup awaits, its read not yet begun.
-    pub fn awaits_setup_read(&self, call: CheckedNodeId) -> bool {
-        self.awaited_setup == Some(call)
-    }
-
-    /// Begin the read of the reference result `call` returns when its
-    /// consumer's setup awaits it ([`Self::awaits_setup_read`]).
-    pub fn begin_awaited_setup_read(&mut self, call: CheckedNodeId) {
-        self.awaited_setup.take_if(|awaited| *awaited == call);
-    }
-
-    /// Build what `build` builds while the reference result `call` returns
-    /// awaits its consumer's setup.
-    pub fn awaiting_setup<R>(
-        &mut self,
-        call: CheckedNodeId,
-        build: impl FnOnce(&mut Self) -> Result<R, EmitError>,
-    ) -> Result<R, EmitError> {
-        let enclosing = self.awaited_setup.replace(call);
-        let built = build(self);
-        self.awaited_setup = enclosing;
-        built
-    }
-
-    /// The call whose reference result `operand` designates, which stays where
-    /// it is written, its referent reached once the consumer's later operands
-    /// are emitted, whatever its callee's kind: no temporary the check
-    /// materialized, and no origin-bearing pointer; an `@implicit`
-    /// conversion's or a `rebind`'s, its source's; a written-back subscript,
-    /// whose getter waits alike.
-    pub fn setup_reference(&mut self, ctx: &Context, operand: &ExprTree) -> Option<CheckedNodeId> {
-        if let Some(target) = self.written_back(operand) {
-            return Some(target);
-        }
-        if self.tables.materialized_temporary(operand.node).is_some() {
-            return None;
-        }
-        // The source is what a conversion's callee reads, whatever the
-        // callee of the operand binds.
-        if let Some((_, source)) = self.converted(operand) {
-            return self.setup_reference(ctx, source);
-        }
-        let (borrowed, _) = self.used(unrebound(self.tables, operand), "arg").ok()?;
-        let (_, call) = self.read_reference(borrowed)?;
-        let node = self.tables.expression(call.node)?;
-        (!node.ty.is_some_and(|ty| origin_bearing_pointer(ctx, ty))).then_some(node.id)
-    }
-
     /// The immutable reference a `read` parameter takes of `place` at
     /// `location`: the reference a `ref` binding's slot holds
     /// ([`Self::stored_handle_operand`]), else the place's own.
@@ -1906,10 +1863,8 @@ impl<'a> Emitter<'a> {
                 },
                 CheckedOp::Named { .. } => {
                     return self.yields_destination(root, node)
-                        && self
-                            .walrus_destinations
-                            .get(&node.id)
-                            .is_none_or(|place| !self.reference_reaches(place));
+                        && (self.place(ctx, root))
+                            .is_ok_and(|place| !self.reference_reaches(&place));
                 }
                 CheckedOp::Identifier(name, _) => {
                     if self.function_name(node, name).is_some()

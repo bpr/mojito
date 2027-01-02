@@ -66,6 +66,19 @@ to evolve under the `0.x` compatibility rules.
   - `p[] = 6` and `p[] += 1` run over a `__getitem__` and `__setitem__` pair, and `t[]` runs
     over a `T: Trait` whose `__getitem__` needs no index. Both were refused.
 
+- A subscript its `__getitem__` loads and its `__setitem__` stores is formed where it is
+  written, and each access of it calls an accessor (R3905), as upstream's
+  `SubscriptDLValue` does. It was loaded once for an operation and stored after it.
+  - An assignment evaluates its target's operands before its value. `ps[idx(0)].x = rhs(5)`
+    runs `idx`, then `rhs` (R1626).
+  - `s[i].x += f()` calls the getter after `f`, and again to write the field (R1625). A
+    nested pair, `o[0][0] += 3`, loads the outer value twice.
+  - `h[0].a, h[1].b = (3, 4)` over one shared value stores both fields. The second store
+    undid the first.
+  - A walrus through a setter keeps the value it yields, so a setter that reads its value
+    takes no copy. One over a struct with a copy initializer was refused.
+  - `l[0] = grown(l)`, where `grown` appends to `l`, is refused, as at the pin.
+
 - The dialects register what implements each interface, and declare what each op does to
   memory, by `macro_rules!` tables, in place of 234 uses of Pliron's interface proc macros
   and two local macros. The proc macros that remain are built optimized. A clean check of

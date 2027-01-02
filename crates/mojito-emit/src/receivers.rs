@@ -41,13 +41,11 @@ use mojito_dialect::types::{dyn_cast, isa};
 
 use crate::arguments::Argument;
 use crate::conversions::owned_temporary;
+use crate::dlvalues::{DLValue, StoredElement, WriteBacks};
 use crate::emitter::{EmitError, Emitter};
 use crate::expr_tree::ExprTree;
 use crate::operand_bindings::{OperandBinding, receiver_by_address};
-use crate::stores::SubscriptDLValue;
-use crate::values::{
-    AnyValue, MBPValue, MBValue, MLValue, MRValue, Operand, Referent, SRValue, Uses,
-};
+use crate::values::{AnyValue, MBPValue, MBValue, MLValue, MRValue, Operand, SRValue, Uses};
 
 /// A written receiver, and how its method takes it.
 pub struct Receiver<'e> {
@@ -80,6 +78,26 @@ impl<'e> Receiver<'e> {
     pub const fn moves(&self) -> bool {
         self.passing.consumed && self.passing.address.is_none() && matches!(self.held, Held::At(_))
     }
+
+    /// Whether another load of it gives it again: its place, or an accessor
+    /// pair's value, which no load consumes.
+    pub const fn reloads(&self) -> bool {
+        !self.passing.consumed && matches!(self.held, Held::At(_) | Held::Dynamic(_))
+    }
+}
+
+/// A subscript's receiver, written once for its getter and its setter, which
+/// each load it ([`Emitter::shared_receiver`]).
+pub enum SharedReceiver<'e> {
+    /// Loaded for each accessor.
+    Unloaded(Receiver<'e>),
+    /// A temporary, the receiver `receiver`, loaded as the getter takes it, and
+    /// the place it was read from.
+    Loaded {
+        receiver: &'e ExprTree,
+        value: Value,
+        place: Option<Place>,
+    },
 }
 
 /// How a method takes its receiver by address: as mutable as
@@ -153,14 +171,8 @@ impl<'a> Emitter<'a> {
                 consumed: false,
             },
         };
-        self.store_walrus_root(ctx, receiver)?;
         let receiver = self.taken_in_place(self.untransferred(receiver), passing.consumed);
-        let written = match self.setup_reference(ctx, receiver) {
-            Some(call) => {
-                self.awaiting_setup(call, |this| this.written_receiver(ctx, receiver, passing))?
-            }
-            None => self.written_receiver(ctx, receiver, passing)?,
-        };
+        let written = self.written_receiver(ctx, receiver, passing)?;
         Ok(Argument::received(receiver, written))
     }
 
@@ -194,33 +206,95 @@ impl<'a> Emitter<'a> {
         self.place_receiver(ctx, place, (location, node), wanted)
     }
 
-    /// The receiver `receiver` the setter `setter` of an augmented
-    /// subscript store takes, its getter having taken it as `raw`, read from
-    /// `place`: the place's reference afresh when the setter takes it by
-    /// address, else `raw` read again from its place when the getter may have
-    /// rebound it (`getter_mutates`) or `raw` is a reference, else `raw`
-    /// itself.
-    pub fn setter_receiver(
+    /// The receiver `receiver` of a subscript, written where it is spelled as its
+    /// getter, bound by `getter`, takes it, for both its accessors
+    /// ([`Self::accessor_receiver`]).
+    pub fn shared_receiver<'e>(
         &mut self,
         ctx: &mut Context,
-        setter: &CheckedCallContract,
-        receiver: &ExprTree,
-        (raw, place): (Value, Option<&Place>),
-        getter_mutates: bool,
-    ) -> Result<Value, EmitError> {
-        let Some(node) = self.tables.expression(receiver.node) else {
+        getter: &CheckedCallContract,
+        receiver: &'e ExprTree,
+        lend_immutably: bool,
+    ) -> Result<SharedReceiver<'e>, EmitError>
+    where
+        'a: 'e,
+    {
+        let written = self.write_receiver(ctx, getter, receiver, lend_immutably)?;
+        let written = match written.reloaded() {
+            Ok(receiver) => return Ok(SharedReceiver::Unloaded(receiver)),
+            Err(written) => *written,
+        };
+        let value = self.taken(ctx, written)?;
+        Ok(SharedReceiver::Loaded {
+            receiver,
+            value,
+            place: self.value_places.get(&value).cloned(),
+        })
+    }
+
+    /// The subscript's `receiver` as the accessor bound by `contract` takes it,
+    /// lent immutably or not, called after `earlier`; and, for an accessor pair's
+    /// value the accessor may write, the place it is loaded into, which the caller
+    /// stores back once the accessor has returned ([`Self::store_receiver`]).
+    pub fn accessor_receiver(
+        &mut self,
+        ctx: &mut Context,
+        receiver: &mut SharedReceiver<'_>,
+        (contract, lend_immutably): (&CheckedCallContract, bool),
+        earlier: Option<&CheckedCallContract>,
+    ) -> Result<(Value, Option<Place>), EmitError> {
+        let receiver = match receiver {
+            SharedReceiver::Unloaded(receiver) => receiver,
+            SharedReceiver::Loaded {
+                receiver,
+                value,
+                place,
+            } => {
+                let value = match earlier {
+                    Some(getter) => {
+                        let loaded = (*value, place.as_ref());
+                        self.setter_receiver(ctx, (getter, contract), receiver, loaded)?
+                    }
+                    None => *value,
+                };
+                return Ok((value, None));
+            }
+        };
+        let by_value = self.passes_by_value(receiver.spelled);
+        let passing = Passing {
+            address: receiver_by_address(contract, by_value).map(|mutability| Address {
+                mutability,
+                lend_immutably,
+            }),
+            consumed: false,
+        };
+        let Some(node) = self.tables.expression(receiver.expression.node) else {
             return self.refuse("expr.unchecked");
         };
-        let location = node.location();
-        if let Some(place) = place.filter(|place| place.ty.is_some())
-            && let Some(wanted) = receiver_by_address(setter, self.passes_by_value(receiver))
-        {
-            return self.receiver_of_place(ctx, place, (&location, node), Some(wanted));
-        }
-        let reload = getter_mutates || self.is_reference(ctx, raw);
-        match place.filter(|_| reload) {
-            Some(place) => self.reload(ctx, place, &location),
-            None => Ok(raw),
+        let (place, loaded) = match &mut receiver.held {
+            Held::At(place) => (place.clone(), false),
+            Held::Dynamic(lvalue) => (self.load_dlvalue(ctx, lvalue)?, true),
+            Held::Unbuilt(_) | Held::Value(_) => return self.refuse("receiver.unconverted"),
+        };
+        let written = loaded && passing.writes();
+        let value = self.place_receiver(ctx, &place, (&node.location(), node), passing.address)?;
+        Ok((value, written.then_some(place)))
+    }
+
+    /// Store back what an accessor left in `place`, the value of the subscript's
+    /// `receiver` it was loaded into ([`Self::accessor_receiver`]).
+    pub fn store_receiver(
+        &mut self,
+        ctx: &mut Context,
+        receiver: &mut SharedReceiver<'_>,
+        place: &Place,
+    ) -> Result<(), EmitError> {
+        match receiver {
+            SharedReceiver::Unloaded(Receiver {
+                held: Held::Dynamic(lvalue),
+                ..
+            }) => self.store_dlvalue(ctx, lvalue, StoredElement::Loaded(place)),
+            _ => self.refuse("receiver.write_back"),
         }
     }
 
@@ -318,11 +392,13 @@ impl<'a> Emitter<'a> {
         })
     }
 
-    /// `receiver`, converted, as its method takes it.
-    pub fn load_receiver(
+    /// `receiver`, converted, as its method takes it. An accessor pair's value
+    /// the method may write joins `write_backs`.
+    pub fn load_receiver<'e>(
         &mut self,
         ctx: &mut Context,
-        receiver: Receiver<'_>,
+        receiver: Receiver<'e>,
+        write_backs: &mut WriteBacks<'e>,
     ) -> Result<Value, EmitError> {
         let moves = receiver.moves();
         let Receiver {
@@ -336,7 +412,13 @@ impl<'a> Emitter<'a> {
         };
         let place = match held {
             Held::At(place) => place,
-            Held::WrittenBack { target, lvalue } => self.load_write_back(ctx, target, lvalue)?,
+            Held::Dynamic(mut lvalue) => {
+                let place = self.load_dlvalue(ctx, &mut lvalue)?;
+                if passing.writes() {
+                    write_backs.push((lvalue, place.clone()));
+                }
+                place
+            }
             Held::Value(value) => return Ok(value),
             Held::Unbuilt(_) => return self.refuse("receiver.unconverted"),
         };
@@ -350,8 +432,7 @@ impl<'a> Emitter<'a> {
     }
 
     /// `receiver`, taken as `passing` says, emitted where it is written: a
-    /// temporary the check materialized stored in its owner's slot; a
-    /// written-back subscript opened, its getter left to the load; a place ops
+    /// temporary the check materialized stored in its owner's slot; a place ops
     /// of its own reach ([`Self::lvalue`]); a result built in a slot of its own
     /// ([`Self::own_result_slot`]); and any other by the class of its value.
     fn written_receiver<'e>(
@@ -359,18 +440,16 @@ impl<'a> Emitter<'a> {
         ctx: &mut Context,
         receiver: &'e ExprTree,
         passing: Passing,
-    ) -> Result<Receiver<'e>, EmitError> {
+    ) -> Result<Receiver<'e>, EmitError>
+    where
+        'a: 'e,
+    {
         let handled = self.handled(receiver);
         let refers = self.read_reference(receiver).is_some();
         let held = if let Some(temporary) = self.tables.materialized_temporary(receiver.node) {
             match self.stored_temporary(ctx, receiver, temporary)? {
                 (_, Some(reference)) => Held::Value(reference),
                 (slot, None) => Held::At(self.hidden_place(ctx, slot)?),
-            }
-        } else if self.written_back(receiver).is_some() {
-            Held::WrittenBack {
-                target: handled,
-                lvalue: self.open_write_back(ctx, handled)?,
             }
         } else if self.takes_ops(receiver) || (self.reaches_reference_result(receiver) && !refers) {
             Held::At(self.lvalue(ctx, receiver)?)
@@ -389,14 +468,18 @@ impl<'a> Emitter<'a> {
 
     /// `receiver`, taken as `passing` says, by the class of its value, what a
     /// reference it reads refers to when it `refers`: a place where it lies, a
-    /// temporary in the storage it needs, and a field of a value no slot holds
-    /// its value. One a method consumes must be its own storage, or a copy.
+    /// temporary in the storage it needs, a field of a value no slot holds its
+    /// value, and an accessor pair formed, its getter left to the load. One a
+    /// method consumes must be its own storage, or a copy.
     fn valued_receiver<'e>(
         &mut self,
         ctx: &mut Context,
         (receiver, refers): (&'e ExprTree, bool),
         passing: Passing,
-    ) -> Result<Receiver<'e>, EmitError> {
+    ) -> Result<Receiver<'e>, EmitError>
+    where
+        'a: 'e,
+    {
         let copies = self.copies_value(receiver);
         let operand = if refers && !copies {
             self.uncopied_reference(ctx, receiver)?
@@ -422,10 +505,7 @@ impl<'a> Emitter<'a> {
             }
             AnyValue::Place(MLValue { place, .. })
             | AnyValue::BorrowedMemory(MBValue { place, .. })
-            | AnyValue::Reference(MBPValue {
-                referent: Referent::Held(place),
-                ..
-            })
+            | AnyValue::Reference(MBPValue { place, .. })
             | AnyValue::Memory(MRValue::Place(place)) => Held::At(place),
             AnyValue::Memory(MRValue::Slot { slot, .. } | MRValue::View { slot, .. }) => {
                 Held::At(self.slot_root(slot))
@@ -434,7 +514,10 @@ impl<'a> Emitter<'a> {
                 let value = self.load_written(ctx, receiver, operand, Uses::default())?;
                 self.stored_receiver(ctx, expression, (value, None), &passing)?
             }
-            AnyValue::Reference(_) => return self.refuse("receiver.reference"),
+            AnyValue::Dynamic(_) if passing.consumed => {
+                return self.refuse("receiver.accessor_pair");
+            }
+            AnyValue::Dynamic(lvalue) => Held::Dynamic(lvalue),
         };
         Ok(Receiver {
             spelled: receiver,
@@ -442,6 +525,37 @@ impl<'a> Emitter<'a> {
             passing,
             held,
         })
+    }
+
+    /// The receiver `receiver`, which a `getter` took as `raw`, read from `place`,
+    /// as the `setter` takes it after the getter: the place's reference afresh
+    /// when the setter takes it by address, else `raw` read again from its place
+    /// when the getter may have rebound it or `raw` is a reference, else `raw`
+    /// itself.
+    fn setter_receiver(
+        &mut self,
+        ctx: &mut Context,
+        (getter, setter): (&CheckedCallContract, &CheckedCallContract),
+        receiver: &ExprTree,
+        (raw, place): (Value, Option<&Place>),
+    ) -> Result<Value, EmitError> {
+        let Some(node) = self.tables.expression(receiver.node) else {
+            return self.refuse("expr.unchecked");
+        };
+        let location = node.location();
+        if let Some(place) = place.filter(|place| place.ty.is_some())
+            && let Some(wanted) = receiver_by_address(setter, self.passes_by_value(receiver))
+        {
+            return self.receiver_of_place(ctx, place, (&location, node), Some(wanted));
+        }
+        let rebound = matches!(
+            getter.receiver_convention,
+            Some(ArgConvention::Mut | ArgConvention::Ref)
+        );
+        match place.filter(|_| rebound || self.is_reference(ctx, raw)) {
+            Some(place) => self.reload(ctx, place, &location),
+            None => Ok(raw),
+        }
     }
 
     /// Where `value`, the value of receiver `expression`, is taken from as
@@ -572,11 +686,8 @@ impl Passing {
 enum Held<'e> {
     /// The place it lies in.
     At(Place),
-    /// The opened subscript `target`, which the call writes back.
-    WrittenBack {
-        target: &'e ExprTree,
-        lvalue: SubscriptDLValue,
-    },
+    /// The accessor pair it is the value of.
+    Dynamic(DLValue<'e>),
     /// A compile-time value, or a place the check copies.
     Unbuilt(Operand<'e>),
     /// The value its method takes.

@@ -1406,8 +1406,10 @@ package's checked syntax.
 | W9.17b′ | R3909 (landed 2027-01-02) | A collector takes its elements loaded, then rewrites each load into an address. Landed with each element an `Element` (`mojito-emit/src/collectors.rs`): the place it lies at, a reference, or a value. What was found is below. | No collector erases an op. | W9.17b |
 | W9.17c | R3903 (landed 2027-01-02) | A receiver and an operator's operands are read through their trees. Landed with each written, converted, and loaded as a call's argument is, in the new modules `receivers.rs`, `short_circuits.rs`, and `comparison_chains.rs`, and with a conditional over two places a reference everywhere. What was found is below. | `receiver_core`, `setup_operand`, and `tested_operand` are gone. | W9.17b |
 | W9.17d | R3904 (landed 2027-01-02) | A subscript builds an index its accessor takes at compile time, then removes it. Landed with the index sealed as the accessor's compile-time argument, so the subscript is the method call it is upstream. What was found is below. | `retire_unpassed` is gone. | W9.17b′ |
-| W9.17e | R3905 | A store through an accessor pair holds loaded values. | `awaiting_setup` is gone. | W9.17d |
-| W9.17f | R3906 | A value's loans are found by walking its expression again. | `loans.rs` names no node. | W9.17e |
+| W9.17e | R3905 (landed 2027-01-02) | A store through an accessor pair holds loaded values. Landed with the pair, and a field of it, a `DLValue` (`mojito-emit/src/dlvalues.rs`) formed where it is written, whose every load calls the getter. Its indexes and its reads are W9.17e′ and W9.17e″. What was found is below. | `awaiting_setup`, `walrus_destinations`, and `pending_write_backs` are gone. | W9.17d |
+| W9.17e′ | R3918 | An accessor pair's index is held loaded. | `aug.held_index` is gone. | W9.17e |
+| W9.17e″ | R3919 | A read of an accessor pair calls its getter where it is written. | A read and a write form the same `DLValue`. | W9.17e′ |
+| W9.17f | R3906 | A value's loans are found by walking its expression again. | `loans.rs` names no node. | W9.17e″ |
 | W9.17g | R3907 | A statement hands the emitter a tree of its expression. | `expr_tree.rs` is deleted. | W9.17f |
 | W9.17h | R3908 | An expression's captures, closures, and lifted functions are found before it is emitted. | Only one walk in `mojito-emit` reads a checked node. | W9.17g |
 | W9.18 | R3613 | An expression typed only to be evaluated leaves records to erase. | `probe.rs` and the emitter's undo log are deleted. | W9.17h, R3290 (packages hold ops) |
@@ -4276,6 +4278,24 @@ package's checked syntax.
   - Of the 2,315 corpus programs that run, none prints anything else, and the text of 471
     changed. No row of `benchmarks/instantiation.tsv` moves. Of 2,089 that are rejected
     or trap, none differs.
+- What R3905 (W9.17e) found, on 2027-01-02:
+  - Upstream has two classes of lvalue with no address, a subscript
+    (`SubscriptDLValue`) and a field of one (`StoredAttributeRefDLValue`). The field's
+    load and its store each load the value around it again.
+  - A call's `mut` arguments are stored after it, the last loaded first. A queue on the
+    emitter did this for every operation. Each call now carries its own.
+  - A target that a reference reaches is formed before the value too, so the value may
+    invalidate it. The reference is held with its loans, and the interiors the store ends
+    are invalidated after the store, since the target may lie in one.
+  - Every read of a reference a call returns is now of its `$call_ref_r` slot, whatever
+    the callee's kind, so R3425 landed too. So did R1626 and the stores of R1625.
+  - `place_order` has three parts that are reads. The check records a setter for a use
+    that writes the subscript alone, so they are R3919.
+  - A field that is not `ImplicitlyCopyable` is used in place (R3466), which the pin
+    refuses.
+  - Of the 2,315 corpus programs that run, none prints anything else, and the text of
+    1,151 changed. Instantiation shrinks by 10,200 instructions. Of 2,046 that are
+    rejected or trap, none differs.
 - The slice sizes of W2 to W5 are estimates from line counts. The first entry
   of each stage corrects the stage's other entries against the tree it finds.
   In W6 to W10 the first entry of each part does.

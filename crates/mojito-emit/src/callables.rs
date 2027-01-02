@@ -364,7 +364,7 @@ impl Emitter<'_> {
             (&filled, collects),
             (&location, 0),
         )?;
-        let (operands, collector) = self.load_arguments(ctx, converted)?;
+        let (operands, collector, write_backs) = self.load_arguments(ctx, converted)?;
         let dest = self.fresh(&location, None);
         let invalidations = self.call_invalidations(expression, node, &written);
         let edge = self.raise_edge(
@@ -391,6 +391,7 @@ impl Emitter<'_> {
                 invalidations,
                 edge: edge.as_ref(),
                 captures,
+                write_backs,
             },
         )
     }

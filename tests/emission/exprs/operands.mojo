@@ -403,7 +403,8 @@ struct Loud(ImplicitlyCopyable, Movable):
 # origin (`p[]`), and a local `Pointer(to=a)`.
 # CHECK-LABEL: kgen.generator {{.*}}mojito_symbol: builtin.string "copied_element"
 # CHECK: [[REFERENCE:[a-z0-9_]+]] = kgen.call ({{.*}}) [] [callee: kgen.func_symbol <"Pointer.__getitem__$ov$
-# CHECK-NEXT: [[LOADED:[a-z0-9_]+]] = lit.ref_load ([[REFERENCE]]) {{.*}}: <(lit.ref <lit.struct <"Loud"
+# CHECK-NEXT: lit.ref_store ([[REFERENCE]], [[SLOT:[a-z0-9_]+]])
+# CHECK: [[LOADED:[a-z0-9_]+]] = lit.ref_load ([[SLOT]]) {{.*}}: <(lit.ref <lit.ref <lit.struct <"Loud"
 # CHECK-NEXT: [[COPY:[a-z0-9_]+]] = mojito.value_copy ([[LOADED]]) [] [mojito_constructor: kgen.func_symbol <"Loud.__copyinit__"
 # CHECK-NEXT: hlcf.return [[COPY]]
 def copied_element(p: Pointer[Loud, _]) -> Loud:
@@ -412,7 +413,8 @@ def copied_element(p: Pointer[Loud, _]) -> Loud:
 
 # CHECK-LABEL: kgen.generator {{.*}}mojito_symbol: builtin.string "copied_pointee"
 # CHECK: [[REFERENCE:[a-z0-9_]+]] = kgen.call ({{.*}}) [] [callee: kgen.func_symbol <"Pointer.__getitem__$ov$
-# CHECK-NEXT: [[LOADED:[a-z0-9_]+]] = lit.ref_load ([[REFERENCE]]) {{.*}}: <(lit.ref <lit.struct <"Loud"
+# CHECK-NEXT: lit.ref_store ([[REFERENCE]], [[SLOT:[a-z0-9_]+]])
+# CHECK: [[LOADED:[a-z0-9_]+]] = lit.ref_load ([[SLOT]]) {{.*}}: <(lit.ref <lit.ref <lit.struct <"Loud"
 # CHECK-NEXT: [[COPY:[a-z0-9_]+]] = mojito.value_copy ([[LOADED]]) [] [mojito_constructor: kgen.func_symbol <"Loud.__copyinit__"
 # CHECK-NEXT: hlcf.return [[COPY]]
 def copied_pointee[o: ImmOrigin](p: Pointer[Loud, o]) -> Loud:
@@ -422,7 +424,8 @@ def copied_pointee[o: ImmOrigin](p: Pointer[Loud, o]) -> Loud:
 # CHECK-LABEL: kgen.generator {{.*}}mojito_symbol: builtin.string "copied_local_pointee"
 # CHECK: [[Z:[a-z0-9_]+]] = lit.var_decl () [] [mojito_var: mojito.var <"z"
 # CHECK: [[REFERENCE:[a-z0-9_]+]] = kgen.call ({{.*}}) [] [callee: kgen.func_symbol <"Pointer.__getitem__$ov$
-# CHECK-NEXT: [[LOADED:[a-z0-9_]+]] = lit.ref_load ([[REFERENCE]]) {{.*}}: <(lit.ref <lit.struct <"Loud"
+# CHECK-NEXT: lit.ref_store ([[REFERENCE]], [[SLOT:[a-z0-9_]+]])
+# CHECK: [[LOADED:[a-z0-9_]+]] = lit.ref_load ([[SLOT]]) {{.*}}: <(lit.ref <lit.ref <lit.struct <"Loud"
 # CHECK-NEXT: [[COPY:[a-z0-9_]+]] = mojito.value_copy ([[LOADED]]) [] [mojito_constructor: kgen.func_symbol <"Loud.__copyinit__"
 # CHECK-NEXT: lit.ref_store ([[COPY]], [[Z]])
 def copied_local_pointee() -> Int:
@@ -630,16 +633,20 @@ struct Dropped(Movable):
         print("del", self.v)
 
 
-# A store through a pointer destroys the value it replaces, if that has a
-# destructor. An `Int` has none.
+# A store through a pointer writes the place its `__getitem__` gives, held
+# before the value is evaluated, where `check-lifetimes` destroys what the store
+# replaces.
 # CHECK-LABEL: kgen.generator {{.*}}mojito_symbol: builtin.string "stores_through_pointers"
 # CHECK-NOT: mojito.pointer_destroy
-# CHECK: [[HANDLE:[a-z0-9_]+]] = kgen.call ({{.*}}) [] [callee: kgen.func_symbol <"Pointer.__getitem__$ov$
+# CHECK: [[REFERENCE:[a-z0-9_]+]] = kgen.call ({{.*}}) [] [callee: kgen.func_symbol <"Pointer.__getitem__$ov$
+# CHECK-NEXT: lit.ref_store ([[REFERENCE]], [[HANDLE:[a-z0-9_]+]])
 # CHECK-NOT: mojito.pointer_destroy
-# CHECK: mojito.pointer_destroy ([[HANDLE]], {{.*}}"Dropped.__deinit__"
-# CHECK-NEXT: lit.ref_store ({{[a-z0-9_]+}}, [[HANDLE]])
+# CHECK: [[VALUE:[a-z0-9_]+]] = kgen.call ({{.*}}) [] [callee: kgen.func_symbol <"Dropped.__init__"
+# CHECK-NEXT: lit.ref_store ([[VALUE]], [[HANDLE]])
+# CHECK-NEXT: mojito.interiors_invalidate (
 # CHECK-NOT: mojito.pointer_destroy
-# CHECK: [[HANDLE:[a-z0-9_]+]] = kgen.call ({{.*}}) [] [callee: kgen.func_symbol <"Pointer.__getitem__$ov$
+# CHECK: [[REFERENCE:[a-z0-9_]+]] = kgen.call ({{.*}}) [] [callee: kgen.func_symbol <"Pointer.__getitem__$ov$
+# CHECK-NEXT: lit.ref_store ([[REFERENCE]], [[HANDLE:[a-z0-9_]+]])
 # CHECK-NOT: mojito.pointer_destroy
 # CHECK: lit.ref_store ({{[a-z0-9_]+}}, [[HANDLE]])
 # CHECK-NOT: mojito.pointer_destroy

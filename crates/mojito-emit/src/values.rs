@@ -7,9 +7,10 @@
 //! [`Emitter::emit_expr`] gives an [`Operand`], upstream's
 //! `ASTExprAnd<AnyValue>`. A call loads each argument once it has emitted them
 //! all ([`crate::arguments`]); every other consumer still asks for a loaded
-//! value ([`Emitter::operand`]), whose load lies where it is written. The
-//! classes upstream has beside these (`DLValue`, `UValue`) come with the
-//! consumers that read them.
+//! value ([`Emitter::operand`]), whose load lies where it is written. What a
+//! subscript's accessors read and write is its own module's
+//! ([`crate::dlvalues`]). The class upstream has beside these (`UValue`) comes
+//! with the consumers that read it.
 
 use pliron::context::Context;
 use pliron::op::Op;
@@ -25,6 +26,7 @@ use mojito_dialect::mojito::slot::{PayloadUseMode, VarUseAttr};
 use mojito_dialect::place::{Place, UseMode};
 use mojito_dialect::value::Const;
 
+use crate::dlvalues::DLValue;
 use crate::emitter::{EmitError, Emitter};
 use crate::expr_tree::ExprTree;
 
@@ -42,7 +44,7 @@ pub struct Uses {
 
 /// An expression's value and the expression it was emitted from.
 pub struct Operand<'e> {
-    pub value: AnyValue,
+    pub value: AnyValue<'e>,
     /// Where a load of it lies.
     pub location: SourceSpan,
     /// The expression computing it, under the copies over it.
@@ -55,7 +57,7 @@ pub struct Operand<'e> {
 }
 
 impl<'e> Operand<'e> {
-    pub const fn new(expression: &'e ExprTree, location: SourceSpan, value: AnyValue) -> Self {
+    pub const fn new(expression: &'e ExprTree, location: SourceSpan, value: AnyValue<'e>) -> Self {
         Self {
             value,
             location,
@@ -116,7 +118,7 @@ impl<'e> Operand<'e> {
 }
 
 /// An emitted expression, in the class its producer leaves it in.
-pub enum AnyValue {
+pub enum AnyValue<'e> {
     Param(PValue),
     Register(SRValue),
     Memory(MRValue),
@@ -124,25 +126,23 @@ pub enum AnyValue {
     BorrowedMemory(MBValue),
     Reference(MBPValue),
     Place(MLValue),
+    Dynamic(DLValue<'e>),
 }
 
-impl AnyValue {
+impl AnyValue<'_> {
     /// The place it is borrowed at: one a name reaches, a field of a temporary,
     /// or what a reference a call returned refers to.
     pub const fn borrowed_place(&self) -> Option<&Place> {
         match self {
             Self::Place(MLValue { place, .. })
             | Self::BorrowedMemory(MBValue { place, .. })
-            | Self::Reference(MBPValue {
-                referent: Referent::Held(place),
-                ..
-            }) => Some(place),
+            | Self::Reference(MBPValue { place, .. }) => Some(place),
             _ => None,
         }
     }
 }
 
-impl From<Value> for AnyValue {
+impl From<Value> for AnyValue<'_> {
     fn from(value: Value) -> Self {
         Self::Register(SRValue(value))
     }
@@ -193,18 +193,11 @@ pub struct MBValue {
     pub copy_ty: TypeHandle,
 }
 
-/// What a reference a call returned refers to, typed `ty`.
+/// What a reference a call returned refers to, typed `ty`: the place reached
+/// through the hidden slot that holds the reference with its loans.
 pub struct MBPValue {
-    pub referent: Referent,
+    pub place: Place,
     pub ty: TypeHandle,
-}
-
-/// How a call's reference is held.
-pub enum Referent {
-    /// In a hidden slot carrying its loans, which the place goes through.
-    Held(Place),
-    /// In its register alone.
-    Bare(Value),
 }
 
 /// A place a name reaches.
@@ -277,11 +270,13 @@ impl Emitter<'_> {
                 let value = self.load_place(ctx, &place, ty, (&location, place.root))?;
                 self.borrowed(ctx, (value, ty), &location, uses)
             }
-            AnyValue::Reference(MBPValue { referent, ty }) => {
-                let value = self.load_referent(ctx, referent, ty, &location)?;
+            AnyValue::Reference(MBPValue { place, ty }) => {
+                let value = self.load_place(ctx, &place, ty, (&location, place.root))?;
                 self.borrowed(ctx, (value, ty), &location, uses)
             }
             AnyValue::Place(value) => self.load_mlvalue(ctx, value, (expression, &location), uses),
+            // The check gives an accessor pair only to a use that writes it.
+            AnyValue::Dynamic(_) => self.refuse("expr.accessor_pair"),
         }?;
         if let Some(ty) = self.value_or_node_ty(loaded, expression.node) {
             self.value_tys.insert(loaded, ty);
@@ -306,25 +301,6 @@ impl Emitter<'_> {
         match ty {
             Some(ty) => self.materialize_at(ctx, built, *ty, location),
             None => Ok(built),
-        }
-    }
-
-    /// The load of `referent`, typed `ty`, at `location`.
-    fn load_referent(
-        &mut self,
-        ctx: &mut Context,
-        referent: Referent,
-        ty: TypeHandle,
-        location: &SourceSpan,
-    ) -> Result<Value, EmitError> {
-        match referent {
-            Referent::Held(place) => self.load_place(ctx, &place, ty, (location, place.root)),
-            Referent::Bare(handle) => {
-                let read = self.fresh(location, None);
-                let op = RefLoadOp::new(ctx, handle, None, ty).get_operation();
-                self.define(ctx, op, &[read]);
-                Ok(op.deref(ctx).get_result(0))
-            }
         }
     }
 

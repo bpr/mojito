@@ -33,7 +33,7 @@
 #
 # Lifting a mask moves a row to another family rather than closing it: the pin
 # reports one complaint at a time.
-# swept-count	1688
+# swept-count	1690
 assets/type_error/address_space_unknown_leading_dot.mojo	compile-reject	agree	error: function instantiation failed
 assets/type_error/address_space_unknown_name.mojo	compile-reject	agree	error: function instantiation failed
 assets/type_error/array_literal_constructor_length_mismatch.mojo	compile-reject	agree	error: no matching function in initialization
@@ -306,6 +306,7 @@ assets/ownership_error/explicit_destroy_partial_move.mojo	compile-reject	agree	e
 assets/ownership_error/explicit_destroy_raising.mojo	compile-reject	agree	error: use of uninitialized value 'transaction'
 assets/ownership_error/explicit_destroy_temporary_abandoned_on_raise.mojo	compile-reject	agree	error: '(expression temporary)' abandoned without being explicitly destroyed: L must be closed
 assets/ownership_error/explicit_destroy_transfer_abandoned_on_raise.mojo	compile-reject	agree	error: 'l' abandoned without being explicitly destroyed: L must be closed
+assets/ownership_error/field_store_value_invalidates_its_target.mojo	compile-reject	agree	error: use of invalidated interior reference 'l["element"]'
 assets/ownership_error/file_descriptor_abandoned.mojo	compile-reject	agree	error: 'copy' abandoned without being explicitly destroyed: close it with `fd^.close()`, since closing can fail
 assets/ownership_error/file_read_closed_handle.mojo	compile-reject	agree	error: use of uninitialized value 'f'
 assets/ownership_error/for_target_source_moved.mojo	compile-reject	agree	error: use of uninitialized value 'pairs'
@@ -402,6 +403,7 @@ assets/ownership_error/span_iteration_source_append.mojo	compile-reject	agree	er
 assets/ownership_error/span_of_list_stale_after_append.mojo	compile-reject	agree	error: use of invalidated interior reference 'l["element"]'
 assets/ownership_error/span_of_list_stale_after_clear.mojo	compile-reject	agree	error: use of invalidated interior reference 'xs["element"]'
 assets/ownership_error/span_temporary_iteration_source_append.mojo	compile-reject	agree	error: use of invalidated interior reference 'xs["element"]'
+assets/ownership_error/store_value_invalidates_its_target.mojo	compile-reject	agree	error: use of invalidated interior reference 'l["element"]'
 assets/ownership_error/string_c_string_span_stale_after_append.mojo	compile-reject	agree	error: use of invalidated interior reference 's["bytes"]'
 assets/ownership_error/string_codepoints_iter_stale_after_append.mojo	compile-reject	agree	error: use of invalidated interior reference 's["bytes"]'
 assets/ownership_error/string_span_stale_after_iadd.mojo	compile-reject	agree	error: use of invalidated interior reference 's["bytes"]'

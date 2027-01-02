@@ -275,19 +275,17 @@ impl Checker<'_> {
 
     /// The destination the walrus `e` yields borrowed after its store
     /// ([`walrus_destination`]), unless its target stores through a
-    /// subscript's `__setitem__`: upstream's `SubscriptDLValue` is no memory
-    /// lvalue, so `emitWalrus` yields that walrus's right-hand side.
+    /// subscript's `__setitem__`: upstream's `DLValue` is no memory lvalue, so
+    /// `emitWalrus` yields that walrus's right-hand side.
     pub(super) fn walrus_place<'e>(&self, e: &'e Expr) -> Option<&'e Expr> {
         walrus_destination(e).filter(|_| !self.walrus_stores_through_setter(e))
     }
 
     /// Whether `e` is a walrus whose target stores through a subscript's
-    /// `__setitem__` (upstream's `SubscriptDLValue`).
+    /// `__setitem__` (upstream's `SubscriptDLValue`), or is a field of such a
+    /// subscript (its `StoredAttributeRefDLValue`).
     pub(super) fn walrus_stores_through_setter(&self, e: &Expr) -> bool {
-        matches!(&e.kind, ExprKind::Named { target, .. }
-        if self.has_fact(&target.source_span(), |facts| {
-            facts.setter_value_keyword.is_some()
-        }))
+        matches!(&e.kind, ExprKind::Named { target, .. } if self.stores_through_setter(target))
     }
 
     /// Record an owned temporary a builtin reads, as a `read` parameter
@@ -455,6 +453,19 @@ impl Checker<'_> {
                 Err(TypeError::UntrackedTransfer)
             }
             _ => Ok(TransferRoot::Temporary),
+        }
+    }
+
+    /// Whether a store into `place` calls a `__setitem__`: `place` is a
+    /// subscript the setter stores, or a field of one.
+    fn stores_through_setter(&self, place: &Expr) -> bool {
+        let span = place.source_span();
+        match &place.kind {
+            ExprKind::Member { object, .. } => self.stores_through_setter(object),
+            _ => {
+                self.has_fact(&span, |facts| facts.setter_value_keyword.is_some())
+                    || self.value_use(&span).subscript_write_back.is_some()
+            }
         }
     }
 

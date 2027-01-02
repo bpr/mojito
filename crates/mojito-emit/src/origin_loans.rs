@@ -131,16 +131,6 @@ pub fn source_within(fields: Option<&[&str]>, path: &[PayloadSeg]) -> bool {
             .all(|(field, origin)| *field == origin)
 }
 
-/// The owners the places `origin` names are rooted at ([`places`]), in
-/// order.
-#[must_use]
-pub fn origin_place_roots(ctx: &Context, origin: ParamKey) -> Vec<OwnerId> {
-    places(ctx, origin)
-        .into_iter()
-        .filter_map(|place| place_owner(ctx, place))
-        .collect()
-}
-
 /// The place a check recorded as `interior` and those the origin `read`
 /// names, in canonical order, each once.
 pub fn named_places(
@@ -390,24 +380,5 @@ fn construction_places(
         || is_static_storage(ctx, origin);
     if !names_nothing {
         out.push((place_owner(ctx, origin).map(|_| origin), cast));
-    }
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-    use mojito_dialect::lit::origin::{owner_origin, static_at, union};
-
-    #[test]
-    fn an_origins_place_roots_are_its_places_owners_in_order() {
-        let ctx = Context::new();
-        let place = |root| owner_origin(&ctx, OwnerId(root), OriginMutSlot::Known(true));
-        let fixed = static_at(&ctx, false);
-        let origin = union(&ctx, [place(3), fixed, place(1)]);
-        assert_eq!(
-            origin_place_roots(&ctx, origin),
-            vec![OwnerId(1), OwnerId(3)]
-        );
-        assert_eq!(origin_place_roots(&ctx, fixed), [] as [OwnerId; 0]);
     }
 }

@@ -83,8 +83,7 @@ use crate::emitter::{EmitError, Emitter};
 use crate::expr_tree::ExprTree;
 use crate::operators::contracted;
 use crate::values::{
-    AnyValue, Load, MBPValue, MBValue, MLValue, MRValue, Operand, PValue, Referent, SBValue,
-    SRValue, Uses,
+    AnyValue, Load, MBPValue, MBValue, MLValue, MRValue, Operand, PValue, SBValue, SRValue, Uses,
 };
 
 /// The label of an expression op the emitter refuses: its variant's name,
@@ -180,7 +179,10 @@ impl<'a> Emitter<'a> {
         &mut self,
         ctx: &mut Context,
         expression: &'e ExprTree,
-    ) -> Result<Operand<'e>, EmitError> {
+    ) -> Result<Operand<'e>, EmitError>
+    where
+        'a: 'e,
+    {
         self.within(ctx, expression, |this, ctx| this.emit_expr(ctx, expression))
     }
 
@@ -255,7 +257,10 @@ impl<'a> Emitter<'a> {
         &mut self,
         ctx: &mut Context,
         expression: &'e ExprTree,
-    ) -> Result<Operand<'e>, EmitError> {
+    ) -> Result<Operand<'e>, EmitError>
+    where
+        'a: 'e,
+    {
         let Some(node) = self.tables.expression(expression.node) else {
             return self.refuse("expr.unchecked");
         };
@@ -840,9 +845,8 @@ impl<'a> Emitter<'a> {
         Ok(op.deref(ctx).get_result(0))
     }
 
-    /// Emit `expression` in what `build` builds: at its own location, and with
-    /// each subscript it writes back stored once `build` returns; an implicit
-    /// operation that builds ops of its own opens neither.
+    /// Emit `expression` in what `build` builds, at its own location; an implicit
+    /// operation that builds ops of its own opens none.
     fn within<T>(
         &mut self,
         ctx: &mut Context,
@@ -850,7 +854,7 @@ impl<'a> Emitter<'a> {
         build: impl FnOnce(&mut Self, &mut Context) -> Result<T, EmitError>,
     ) -> Result<T, EmitError> {
         match self.built_location(expression)? {
-            Some(location) => self.at(Some(location), |this| this.with_write_backs(ctx, build)),
+            Some(location) => self.at(Some(location), |this| build(this, ctx)),
             None => build(self, ctx),
         }
     }
@@ -903,7 +907,10 @@ impl<'a> Emitter<'a> {
         ctx: &mut Context,
         (expression, node, op): (&'e ExprTree, &CheckedExpr, &ImplicitOp),
         operand: &'e ExprTree,
-    ) -> Result<Operand<'e>, EmitError> {
+    ) -> Result<Operand<'e>, EmitError>
+    where
+        'a: 'e,
+    {
         let value = match op {
             ImplicitOp::Borrow { .. }
             | ImplicitOp::Retain
@@ -974,7 +981,10 @@ impl<'a> Emitter<'a> {
         (expression, node): (&'e ExprTree, &CheckedExpr),
         operand: &'e ExprTree,
         (source, dest): (TypeHandle, TypeHandle),
-    ) -> Result<Operand<'e>, EmitError> {
+    ) -> Result<Operand<'e>, EmitError>
+    where
+        'a: 'e,
+    {
         let read = self.within(ctx, operand, |this, ctx| {
             let mut operand = if this.read_reference(operand).is_some() {
                 this.uncopied_reference(ctx, operand)?.copied()
@@ -995,10 +1005,7 @@ impl<'a> Emitter<'a> {
                     field.copy_ty = dest;
                     return Ok(operand);
                 }
-                AnyValue::Reference(MBPValue {
-                    referent: Referent::Held(place),
-                    ty,
-                }) => {
+                AnyValue::Reference(MBPValue { place, ty }) => {
                     *place = place.clone().rebound(dest);
                     *ty = dest;
                     return Ok(operand);
@@ -1039,7 +1046,10 @@ impl<'a> Emitter<'a> {
         &mut self,
         ctx: &mut Context,
         expression: &'e ExprTree,
-    ) -> Result<Operand<'e>, EmitError> {
+    ) -> Result<Operand<'e>, EmitError>
+    where
+        'a: 'e,
+    {
         let operand = self.asserted_value(ctx, expression)?;
         self.emit_expr(ctx, operand)
     }
@@ -1070,13 +1080,20 @@ impl<'a> Emitter<'a> {
     }
 
     /// The value of `node`, which `expression` evaluates and is no implicit
-    /// operation, in its class.
-    fn emitted_value(
+    /// operation, in its class: an accessor pair the check gave a use that writes
+    /// it formed, with neither called.
+    fn emitted_value<'e>(
         &mut self,
         ctx: &mut Context,
-        expression: &ExprTree,
+        expression: &'e ExprTree,
         node: &CheckedExpr,
-    ) -> Result<AnyValue, EmitError> {
+    ) -> Result<AnyValue<'e>, EmitError>
+    where
+        'a: 'e,
+    {
+        if self.is_dynamic(expression) {
+            return self.dlvalue(ctx, expression).map(AnyValue::Dynamic);
+        }
         let constant = match &node.op {
             CheckedOp::Int(value) => Some(Const::IntLiteral(value.clone())),
             CheckedOp::Float(value) => Some(Const::FloatLiteral(value.clone())),
@@ -1254,7 +1271,7 @@ impl<'a> Emitter<'a> {
         expression: &ExprTree,
         node: &CheckedExpr,
         field: &str,
-    ) -> Result<AnyValue, EmitError> {
+    ) -> Result<AnyValue<'static>, EmitError> {
         let location = node.location();
         if field == MLIR_VALUE_FIELD
             && let Some(object) = expression.children.first()
@@ -1320,7 +1337,7 @@ impl<'a> Emitter<'a> {
         ctx: &mut Context,
         object: Operand<'_>,
         (node, field): (&CheckedExpr, &str),
-    ) -> Result<AnyValue, EmitError> {
+    ) -> Result<AnyValue<'static>, EmitError> {
         let base = self.emit_load(ctx, object, Uses::default())?;
         let Some(ty) = self.node_ty(node.id) else {
             return self.refuse("expr.untyped");
@@ -1399,7 +1416,7 @@ impl<'a> Emitter<'a> {
         ctx: &mut Context,
         node: &CheckedExpr,
         name: &str,
-    ) -> Result<AnyValue, EmitError> {
+    ) -> Result<AnyValue<'static>, EmitError> {
         if node.op.callable_target().is_none()
             && let Some(info) = self.closure(node.binding).cloned()
             && (info.storage.is_none() || !self.owner_slots.contains_key(&info.binding))
@@ -1480,7 +1497,7 @@ impl<'a> Emitter<'a> {
         node: &CheckedExpr,
         operand: &ExprTree,
         verdict: Option<TransferVerdict>,
-    ) -> Result<AnyValue, EmitError> {
+    ) -> Result<AnyValue<'static>, EmitError> {
         let owned = |place| Ok(AnyValue::Memory(MRValue::Place(place)));
         if verdict == Some(TransferVerdict::TrivialCopy) {
             return self.value(ctx, operand).map(AnyValue::from);
@@ -1504,7 +1521,7 @@ impl<'a> Emitter<'a> {
                 op: ImplicitOp::Rebind { .. },
                 ..
             } if self.lends_place(operand) => {
-                return self.place(ctx, operand).and_then(owned);
+                return self.lvalue(ctx, operand).and_then(owned);
             }
             // A field of an owned expression temporary is taken out of the
             // temporary's storage, leaving a hole the check of lifetimes
