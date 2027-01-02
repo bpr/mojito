@@ -234,9 +234,9 @@ pub struct MethodCallAttr {
 /// element of a pack names the pack, an origin argument its origin
 /// binder), absent for an argument the check bound to no declaration.
 /// `value` says whether it holds a run-time register, the call's next
-/// trailing operand, and `expr` is the expression a subscript's index denotes
-/// over the caller's binders, which the elaborator evaluates under the caller
-/// instance's bindings.
+/// trailing operand, and `expr` is an expression over the caller's binders,
+/// which the elaborator evaluates under the caller instance's bindings. The
+/// emitter sets neither: the callee's own arguments hold every one.
 #[format("`<` $name `, ` $value `, ` $expr `>`")]
 #[derive(Hash, PartialEq, Eq, Debug, Clone, CloneIntoContext, StableHash)]
 pub struct PayloadParamArg {

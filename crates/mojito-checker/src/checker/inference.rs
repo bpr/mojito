@@ -724,13 +724,10 @@ impl Checker<'_> {
             ExprKind::Uninitialized => Err(TypeError::InvariantViolation(
                 "uninitialized marker reached expression inference".to_string(),
             )),
-            // The marker index of `value[]` is consumed by the pointer subscript
-            // paths; reaching ordinary inference means a non-pointer receiver
-            // (or a bare use) asked for the dereference spelling.
+            // The marker of `value[]` stands for no index, so a subscript
+            // passes its accessor nothing for it and never types it.
             ExprKind::EmptySubscript => Err(TypeError::Unsupported(
-                "an empty subscript ('value[]') is the pointer dereference; a \
-                 non-pointer subscript requires an index argument"
-                    .to_string(),
+                "an empty subscript ('value[]') has no index".to_string(),
             )),
             // A function type that does not resolve reports why; one that
             // does is a type, which has no run-time value here.

@@ -569,32 +569,18 @@ impl Checker<'_> {
     }
 }
 
-/// The call's explicit compile-time arguments, one parameter per declared
-/// slot of `binding` (the binding its binder recorded, keyed by
-/// declaration over the callee's whole declared list), then one per
-/// argument bound to none. A value argument bound to no attribute names
-/// its run-time operand by its source; one bound to an origin is an erased
-/// argument of its origin binder's slot.
+/// How many of a call's explicit compile-time arguments each parameter
+/// binds: one parameter per declared slot of `binding` (the binding its
+/// binder recorded, keyed by declaration over the callee's whole declared
+/// list, an origin argument in its binder's slot), then one per argument
+/// bound to none.
 fn checked_parameter_arguments(
     param_args: &[mojito_ast::ast::ParamArg],
     binding: &mojito_checked::checked::BracketBinding,
 ) -> Vec<mojito_checked::checked::CheckedCallParameter> {
-    use mojito_checked::checked::{CheckedCallParameter, CheckedCallParameterArgument};
-    let argument = |argument: &mojito_ast::ast::ParamArg, attribute: Option<&PayloadTyArg>| {
-        let argument = match argument {
-            mojito_ast::ast::ParamArg::Named { value, .. } => &**value,
-            argument @ mojito_ast::ast::ParamArg::Value(_) => argument,
-        };
-        let operand = match (argument, attribute) {
-            (mojito_ast::ast::ParamArg::Value(value), None) => Some(value.source_span()),
-            _ => None,
-        };
-        CheckedCallParameterArgument { operand }
-    };
+    use mojito_checked::checked::CheckedCallParameter;
     let mut placed = vec![false; param_args.len()];
-    let mut parameters = binding
-        .slots
-        .iter()
+    let mut parameters = (binding.slots.iter())
         .map(|slot| CheckedCallParameter {
             arguments: slot
                 .iter()
@@ -602,18 +588,10 @@ fn checked_parameter_arguments(
                     bound.position < placed.len()
                         && !std::mem::replace(&mut placed[bound.position], true)
                 })
-                .map(|bound| argument(&param_args[bound.position], bound.attribute.as_ref()))
-                .collect(),
+                .count(),
         })
         .collect::<Vec<_>>();
-    parameters.extend(
-        param_args
-            .iter()
-            .zip(placed)
-            .filter(|(_, placed)| !placed)
-            .map(|(param_arg, _)| CheckedCallParameter {
-                arguments: vec![argument(param_arg, None)],
-            }),
-    );
+    let unbound = placed.iter().filter(|placed| !**placed);
+    parameters.extend(unbound.map(|_| CheckedCallParameter { arguments: 1 }));
     parameters
 }

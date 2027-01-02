@@ -1083,7 +1083,6 @@ impl<'a> Emitter<'a> {
             CheckedOp::Bool(value) => Some(Const::Bool(*value)),
             CheckedOp::Str(text) => Some(Const::Str(text.clone())),
             CheckedOp::None => Some(Const::None),
-            CheckedOp::EmptySubscript => Some(Const::Int(0)),
             _ => None,
         };
         if let Some(constant) = constant {

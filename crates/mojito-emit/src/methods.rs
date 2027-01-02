@@ -61,6 +61,7 @@ use crate::calls::{
 use crate::defaults::FilledCall;
 use crate::emitter::{EmitError, Emitter};
 use crate::origin_loans::anchors_call_arguments;
+use crate::subscripts::bound_parameters;
 use crate::values::Uses;
 
 impl Emitter<'_> {
@@ -240,7 +241,7 @@ impl Emitter<'_> {
     /// `kgen.call_param` of its witness ([`Self::witness_target`]), as
     /// upstream's `emitCall` picks the op at the call site; its result typed
     /// `result` when given.
-    fn member_call(
+    pub fn member_call(
         &mut self,
         ctx: &mut Context,
         (expression, node): (&ExprTree, &CheckedExpr),
@@ -922,14 +923,16 @@ pub fn lends_mutably(ctx: &Context, ty: TypeHandle) -> bool {
     dyn_cast::<RefType>(ctx, ty).is_some_and(|reference| reference.is_mutable(ctx))
 }
 
-/// The compile-time parameters method call `node` is spelled at: none for a
-/// call inferring them all, or for one of a per-call clone, which declares
-/// none.
+/// The compile-time parameters method call `node` is spelled at, a subscript's
+/// index among them: none for a call inferring them all, or for one of a
+/// per-call clone, which declares none.
 fn method_param_args(ctx: &Context, node: &CheckedExpr) -> Vec<PayloadParamArg> {
     match &node.op {
         CheckedOp::Invoke { param_args, .. } if declares_parameters(ctx, node) => {
             unnamed_param_args(param_args)
         }
+        CheckedOp::Index { .. } if declares_parameters(ctx, node) => (node.op.selected_call())
+            .map_or_else(Vec::new, |contract| bound_parameters(ctx, contract)),
         _ => Vec::new(),
     }
 }

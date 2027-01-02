@@ -30,7 +30,7 @@ landing, filing, or moving an entry edits that entry alone. The **Model:**
 bullet is an estimate, not a sort key. An entry marked *(standing)* is
 guidance kept in view, never scheduled.
 
-Next free ID: **R3913**.
+Next free ID: **R3918**.
 
 ## Ordered Work
 
@@ -1580,19 +1580,9 @@ to load it later.
   `comparison_chains.rs`.
 - A collector takes its elements with no load of them built since R3909
   (2027-01-02), each as an `Element` (`mojito-emit/src/collectors.rs`).
+- A subscript emits an index only for an accessor that takes one at run time since
+  R3904 (2027-01-02), in `mojito-emit/src/subscripts.rs`.
 - None of these needs packages to hold ops.
-
-- [ ] **R3904 A subscript builds an index its accessor takes at compile time,
-  then removes it**
-
-  Slice W9.17d of `docs/pliron-backend-pivot-plan.md`. Upstream never emits it.
-  - The receiver and the indexes are written, then loaded together at the accessor's
-    call, since R3903 (2027-01-02).
-  - `retire_unpassed` (`subscripts.rs`) removes the unpassed index, which is R3423.
-    Decide which indexes are passed before they are written.
-  - Done when `retire_unpassed` is gone.
-  - Depends on R3909 (W9.17b′).
-  - Model: Opus, Planned.
 
 - [ ] **R3905 A store through an accessor pair holds loaded values**
 
@@ -9357,6 +9347,54 @@ Track: `divergences`.
   - Depends on nothing.
   - Model: Opus, Not Planned.
 
+- [ ] **R3913 A struct with both `__getitem_param__` and `__getitem__` always
+  reads through the first**
+
+  The pin uses `__getitem_param__` only when every index is known at compile time,
+  and `__getitem__` otherwise.
+  - Probe: `g[d]` over a variable `d` is refused, with "cannot use a dynamic value
+    in a parameter list". The pin calls `__getitem__`.
+  - Probe: `g[]` calls `__getitem__` and runs. The pin calls `__getitem_param__`
+    and rejects it, with "failed to infer parameter 'i'".
+  - Site: `subscript_getter` (`checker/indexing.rs`), which looks only at what the
+    struct declares.
+  - Found while landing R3904 (2027-01-02).
+  - Depends on nothing.
+  - Model: Opus, Not Planned.
+
+- [ ] **R3914 A `__getitem_param__` takes only one positional index**
+
+  The pin passes it everything the brackets hold, as a call's parameter list.
+  - Probe: `g[3, 4]` over `__getitem_param__[i: Int, j: Int]` is refused, with "type
+    'G' has no method '__getitem__'".
+  - Probe: so is `g[i=3]` over `__getitem_param__[i: Int]`.
+  - Site: `infer_multi_subscript` (`checker/indexing.rs`) always calls
+    `__getitem__`. The seal then needs a `MultiIndex` whose arguments are the
+    accessor's attributes, as `subscript_argument` (`mojito-checked`) makes an
+    `Index`'s.
+  - Found while landing R3904 (2027-01-02).
+  - Depends on nothing.
+  - Model: Opus, Not Planned.
+
+- [ ] **R3915 A subscript of a type parameter's value only reads, and only through
+  `__getitem__`**
+
+  The check finds the accessors of a subscript among a struct's methods. Over a
+  `t: T` it falls back to a read through the bound's `__getitem__`. The pin finds
+  both accessors through the bound.
+  - Probe: `t[1] = 4` and `t[1] += 2` over a `T: Cell` whose trait declares
+    `__getitem__` and `__setitem__` are refused, with "type 'T' cannot be indexed
+    here".
+  - Probe: so are `t[] = 4` and `t[] += 2`, over that pair without the index, and over
+    `__getitem__[o: MutOrigin](ref[o] self) -> ref[o] Int`.
+  - Probe: `t[n + 1]` over a trait that declares `__getitem_param__[i: Int]` is refused,
+    with "type 'T' has no method '__getitem__'".
+  - Sites: `subscript_getter`, `subscript_lvalue`, and the last arm of `infer_index`
+    (`checker/indexing.rs`).
+  - Found while landing R3904 (2027-01-02).
+  - Depends on nothing.
+  - Model: Opus, Not Planned.
+
 - [ ] **R3885 A function that ends in a loop whose `else` returns is refused**
 
   Mojito reports "'f' does not return a value on every path". The pin runs it
@@ -9437,6 +9475,29 @@ Track: `divergences`.
     matches in `assets/ok/match_literal_clusters.mojo`.
   - An `if case`, a `while case`, and a `comptime if case` report no coverage.
   - Found while landing R3880 (2027-01-01).
+  - Depends on nothing.
+  - Model: Opus, Not Planned.
+
+- [ ] **R3916 A lambda in a method call's brackets is refused**
+
+  `H(3).mm[lambda (x: Int) -> Int: x + 1]()` over `mm[f: def(Int) thin -> Int](self)`
+  is refused, with "no overload matches the supplied arguments". The pin prints `4`.
+  - The same lambda runs in a function call's brackets, and as the index of a
+    `__getitem_param__`.
+  - The cause was not looked for.
+  - Found while landing R3904 (2027-01-02).
+  - Depends on nothing.
+  - Model: Opus, Not Planned.
+
+- [ ] **R3917 A `^` before a bracket or a parenthesis is read as a transfer**
+
+  The pin reads it as the infix `^`, whose right operand is a list or a
+  parenthesized expression.
+  - Probe: `t^[0]` over a `Tuple[Int, Int]` prints the element. The pin reports that
+    the tuple "does not implement the '__xor__' method".
+  - Probe: so does `f^(3)` over a struct with `__call__`.
+  - `(t^)[0]` is a transfer at the pin too.
+  - Found while landing R3904 (2027-01-02).
   - Depends on nothing.
   - Model: Opus, Not Planned.
 
@@ -12847,21 +12908,6 @@ deliberately not on this list; they are in [`docs/non-goals.md`](non-goals.md).
   - Depends on nothing.
   - Model: Opus, Not Planned.
 
-- [ ] **R3423 A compile-time subscript index is evaluated at run time when
-  its evaluation has an effect**
-
-  `Grid(7)[n + 1]` over `__getitem_param__[i: Int]` keeps a
-  `SIMD.__add__` call that no instance reads. Upstream never
-  materializes the index.
-  - Cause: the emitter evaluates the index, then `retire_unpassed`
-    (`crates/mojito-emit/src/subscripts.rs`) removes only an effect-free
-    definition.
-  - Lever: never evaluate an index whose accessor takes no run-time
-    index, which also removes the register gaps the removal leaves.
-  - Probe: `forwarded_parameter_instances`' `subscript_expr_fwd`.
-  - Depends on nothing.
-  - Model: Opus, Not Planned.
-
 - [ ] **R3425 A reference result's read outside a call's arguments takes a
   shape picked by its producer's kind**
 
@@ -13208,6 +13254,9 @@ deliberately not on this list; they are in [`docs/non-goals.md`](non-goals.md).
   - Delete the dialect's `PayloadParamArg::value`, `registers_held`,
     `verify_attribute_arguments`, and
     `RaiseEdgeInterface::trailing_registers`.
+  - `PayloadParamArg::expr` has no writer either since R3904 (2027-01-02), which
+    emits no index to read it from. Delete it with the readers that replace, walk,
+    and verify it.
   - Probe: every `CallParamArg` the emitter builds has `value: None`, and
     the corpus output is unchanged.
   - Depends on R3099.

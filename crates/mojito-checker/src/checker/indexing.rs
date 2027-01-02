@@ -50,6 +50,9 @@ pub(super) enum SubscriptGetter {
 /// positional and keyword alike; empty for any other expression.
 pub(super) fn subscript_indices(place: &Expr) -> Vec<&Expr> {
     match &place.kind {
+        ExprKind::Index { index, .. } if matches!(index.kind, ExprKind::EmptySubscript) => {
+            Vec::new()
+        }
         ExprKind::Index { index, .. } => vec![index],
         ExprKind::MultiIndex { args, .. } => args.iter().map(SubscriptArg::value).collect(),
         _ => Vec::new(),
@@ -709,6 +712,9 @@ impl Checker<'_> {
                 self.infer(index)?;
                 (object.as_ref(), vec![index.as_ref().clone()], Vec::new())
             }
+            ExprKind::Index { object, index } if matches!(index.kind, ExprKind::EmptySubscript) => {
+                (object.as_ref(), Vec::new(), Vec::new())
+            }
             ExprKind::Index { object, index } => {
                 let object_ty = self.infer(object)?;
                 self.prepare_index_argument(object_ty, index)?;
@@ -1086,7 +1092,9 @@ impl Checker<'_> {
         // extraction); the EmptySubscript node is syntax-only and is not
         // passed as an ordinary argument.
         if matches!(index.kind, ExprKind::EmptySubscript) {
-            if self.member_struct(obj_ty, "__getitem__").is_some() {
+            if self.member_struct(obj_ty, "__getitem__").is_some()
+                || obj_ty.is_type_parameter(self.ctx)
+            {
                 let result = self.infer_method_call(
                     &span,
                     object,

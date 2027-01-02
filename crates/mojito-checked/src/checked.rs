@@ -134,26 +134,14 @@ pub enum CheckedCallArgumentSource {
 /// One declared compile-time parameter of a selected call.
 ///
 /// As [`CheckedParameter`] is to a checked call's op, and upstream's call
-/// op holds one attribute per declared parameter: the bracket arguments the
-/// call's binder bound to it, none for an omitted or inferred parameter and
+/// op holds one attribute per declared parameter: how many bracket arguments
+/// the call's binder bound to it, none for an omitted or inferred parameter and
 /// one per element for a pack. A contract's list is in the order of its
 /// callee's whole declared list, an origin argument in its binder's slot;
 /// a bracket argument bound to no declaration follows those parameters.
-#[derive(Debug, Clone, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub struct CheckedCallParameter {
-    pub arguments: Vec<CheckedCallParameterArgument>,
-}
-
-/// One bracket argument a selected call binds to a declared parameter.
-///
-/// An argument the call carries as an attribute (a type, or a value the
-/// check closed) has no run-time operand. Any other value argument names
-/// its operand by the source occurrence lowering already evaluated, whose
-/// register the call reuses, as [`CheckedCallArgumentBoundary::value_source`]
-/// names a run-time argument's.
-#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
-pub struct CheckedCallParameterArgument {
-    pub operand: Option<SourceSpan>,
+    pub arguments: usize,
 }
 
 /// One checker-selected adaptation of an already-evaluated call argument.
@@ -1884,10 +1872,10 @@ pub enum CheckedOp {
         result: ResultConvention,
         selected: Option<Box<CheckedCallee>>,
     },
-    /// A subscript. Its key is the run-time index node, or, for a
-    /// type-keyed subscript (`v[Int]` on the bundled `Variant`), the
-    /// attribute the check bound as its accessor's compile-time argument,
-    /// as upstream's `v.__getitem_param__[Int]()` carries it.
+    /// A subscript. Its key is the run-time index node, or, for one a
+    /// `__getitem_param__` reads (`v[Int]` on the bundled `Variant`,
+    /// `g[n + 1]`), the compile-time argument the check solved for that
+    /// accessor, as upstream's `v.__getitem_param__[Int]()` carries it.
     ///
     /// `lvalue` is the accessor pair a nominal subscript used as a place
     /// applies, as upstream's `SubscriptDLValue` carries its accessors.
@@ -2760,7 +2748,9 @@ pub enum CheckedParamArg {
     /// to a type or an origin (`List[String]`, `Pointer[Int, origin_of(x)]`),
     /// or, at an instantiated call, to a closed value its value parameter
     /// takes (`s[1 + 2]()`, `tup[(1, Tag(8, "x"))]()`), which the call carries
-    /// as Mojo's carries a parameter attribute, with no run-time form.
+    /// as Mojo's carries a parameter attribute, with no run-time form. Or the
+    /// index a `__getitem_param__` takes, closed or still over the enclosing
+    /// parameters (`g[n + 1]`).
     /// With the nodes of the applications the check lifted out of it, or
     /// of the lambda it is, whose hidden `def` its scope declares.
     Attribute {
@@ -6946,22 +6936,29 @@ pub(crate) fn parameter_layout(
 /// One declared parameter's layout ([`parameter_layout`]).
 pub(crate) type ParameterLayout = (Option<String>, Vec<(usize, Option<PayloadTyArg>)>);
 
-/// The attribute a subscript whose `facts` these are binds as its key when
-/// it is a type-keyed accessor call (`v[Int]`, upstream's
-/// `v.__getitem_param__[Int]()`, whose one bracket argument the check
-/// recorded at the subscript).
-pub(crate) fn subscript_attribute(facts: &NodeFacts) -> Option<PayloadTyArg> {
-    facts
-        .selected_call
-        .as_deref()
-        .filter(|contract| {
-            contract.arguments.is_empty() && contract.target.contains(".__getitem_param__")
-        })
-        .and(facts.parameter_attributes.as_ref())
-        .and_then(|binding| match binding.source_order().as_slice() {
-            [Some(attribute)] => Some(attribute.clone()),
-            _ => None,
-        })
+/// Whether a subscript whose `facts` these are reads through a
+/// `__getitem_param__`, which takes its index as a compile-time argument, as
+/// upstream's `a.__getitem_param__[i]()` passes the index of `a[i]`.
+pub(crate) fn takes_parameter_index(facts: &NodeFacts) -> bool {
+    (facts.selected_call.as_deref())
+        .is_some_and(|contract| contract.target.contains(".__getitem_param__"))
+}
+
+/// The compile-time argument a subscript whose `facts` these are passes its
+/// `__getitem_param__` ([`takes_parameter_index`]): the attribute the check
+/// bound the index to, else the argument it solved for the parameter the index
+/// binds, the callee's own parameters ending the solved ones. `None` where the
+/// check solved none.
+pub(crate) fn subscript_argument(facts: &NodeFacts) -> Option<PayloadTyArg> {
+    let bound = (facts.parameter_attributes.as_ref())
+        .and_then(|binding| binding.source_order().into_iter().next().flatten());
+    bound.or_else(|| {
+        let parameters = &facts.selected_call.as_deref()?.parameter_arguments;
+        let position = (parameters.iter()).position(|parameter| parameter.arguments > 0)?;
+        let solved = solved_arguments(facts)?;
+        let own = solved.len().checked_sub(parameters.len())?;
+        solved.get(own + position).cloned()
+    })
 }
 
 /// The outermost of a walk's lifted applications, chosen in walk order:
@@ -7146,18 +7143,24 @@ fn map_ids(map: &mut dyn NodeMap, ids: &[CheckedNodeId]) -> Vec<CheckedNodeId> {
     ids.iter().map(|id| map.expression(*id)).collect()
 }
 
+/// The compile-time arguments the check solved for the callee its `facts` at
+/// a node record it applies.
+fn solved_arguments(facts: &NodeFacts) -> Option<&Vec<PayloadTyArg>> {
+    facts
+        .generic_instantiation
+        .as_ref()
+        .map(|instantiation| &instantiation.arguments)
+        .or(facts.method_instantiation.as_ref())
+        .or(facts.bound_instantiation.as_ref())
+}
+
 /// The callee the check's `facts` at a node record it applies, as the op's
 /// own attribute ([`CheckedCallee`]): `None` when they record none.
 fn node_callee(facts: &NodeFacts) -> Option<Box<CheckedCallee>> {
     let callee = CheckedCallee {
         target: facts.overload_target.clone(),
         contract: facts.selected_call.clone(),
-        instantiated_args: facts
-            .generic_instantiation
-            .as_ref()
-            .map(|instantiation| instantiation.arguments.clone())
-            .or_else(|| facts.method_instantiation.clone())
-            .or_else(|| facts.bound_instantiation.clone()),
+        instantiated_args: solved_arguments(facts).cloned(),
         param_decls: facts.parameterized_method_call,
         callable_contract: facts.instantiated_callable_contract.clone(),
         callable_defaults: facts.callable_defaults.clone(),

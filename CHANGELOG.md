@@ -55,6 +55,17 @@ to evolve under the `0.x` compatibility rules.
   - An `@implicit` initializer over `*xs: T` takes only a `T`. A source of another type
     was read as one. A string literal converts through one over `*Ts` or `*xs: T`.
 
+- A subscript passes an index only to an accessor that takes one at run time (R3904), as
+  upstream's `emitGetterSetterAccess` does. The index was built, passed, and then removed.
+  - A `__getitem_param__` with a defaulted run-time parameter fills the default. `g[3]` over
+    `__getitem_param__[i: Int](self, j: Int = 7)` passed `3` as `j`, and one with a `*args`
+    collector stopped the compiler.
+  - `o[]` over `__getitem__(self, i: Int = 3)` passes `3`, where it passed `0`.
+  - The index of `g[K(n)]` and `g[n + 1]` is never evaluated, so no destructor of it runs
+    (R3423).
+  - `p[] = 6` and `p[] += 1` run over a `__getitem__` and `__setitem__` pair, and `t[]` runs
+    over a `T: Trait` whose `__getitem__` needs no index. Both were refused.
+
 - The dialects register what implements each interface, and declare what each op does to
   memory, by `macro_rules!` tables, in place of 234 uses of Pliron's interface proc macros
   and two local macros. The proc macros that remain are built optimized. A clean check of

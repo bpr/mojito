@@ -14,6 +14,7 @@ assets/ok/abs_scalar_aliases.mojo	main	exe-differential	sanitized
 assets/ok/abstract_dispatch_effect_free_conformers.mojo	main	exe-differential	sanitized
 assets/ok/access_beside_live_ref_binding.mojo	main	exe-differential	sanitized
 assets/ok/accesses_unchecked_string_form.mojo	main	exe-differential	sanitized
+assets/ok/accessor_fills_its_run_time_defaults.mojo	main	exe-differential	sanitized
 assets/ok/accessor_pair_collects_its_index_apart.mojo	main	exe-differential	sanitized
 assets/ok/add.mojo	main	exe-differential	sanitized
 assets/ok/address_of_reference_result.mojo	main	exe-differential	sanitized
@@ -219,6 +220,7 @@ assets/ok/comparable_library_traits.mojo	main	exe-differential	sanitized
 assets/ok/comparable_ordered_algorithms.mojo	main	exe-differential	sanitized
 assets/ok/compilation_target_queries.mojo	main	exe-differential	sanitized
 assets/ok/compilation_target_string_predicates.mojo	main	exe-differential	sanitized
+assets/ok/compile_time_index_is_never_evaluated.mojo	main	exe-differential	sanitized
 assets/ok/compile_time_parameter_origin_binders.mojo	main	exe-differential	sanitized
 assets/ok/compile_time_string_types.mojo	main	exe-differential	sanitized
 assets/ok/comprehension_binder_method_call.mojo	main	exe-differential	sanitized
@@ -563,6 +565,7 @@ assets/ok/dying_slot_copy_moves.mojo	main	exe-differential	sanitized
 assets/ok/element_field_borrow_evaluates_index_once.mojo	main	exe-differential	sanitized
 assets/ok/element_store_from_same_list.mojo	main	exe-differential	sanitized
 assets/ok/empty_capture_list_callable_bound.mojo	main	exe-differential	sanitized
+assets/ok/empty_subscript_through_an_accessor_pair.mojo	main	exe-differential	sanitized
 assets/ok/entry_redeclares_library_names.mojo	main	exe-differential	sanitized
 assets/ok/enum_caseless.mojo	main	exe-differential	sanitized
 assets/ok/env_roundtrip.mojo	main	exe-differential	sanitized

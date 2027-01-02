@@ -484,3 +484,43 @@ struct Offsets:
 def keyword_only_index(mut o: Offsets, key: Key, i: Int, v: Int):
     o[i, off=key] = v
     o[key] = v
+
+
+@fieldwise_init
+struct Grid(Copyable):
+    var value: Int
+
+    def __getitem_param__[i: Int](self) -> Int:
+        return self.value + i
+
+
+# The index a `__getitem_param__` takes is a parameter of the call and is never
+# emitted: an expression of the enclosing parameter calls no `__add__`.
+# CHECK-LABEL: kgen.generator {{.*}}mojito_symbol: builtin.string "parameter_index"
+# CHECK: [[GRID:[a-z0-9_]+]] = mojito.ref_make (
+# CHECK-NEXT: [[VALUE:[a-z0-9_]+]] = kgen.call ([[GRID]]) [] [callee: kgen.func_symbol <"Grid.__getitem_param__", [Val(kgen.param_expr <add, [kgen.param_decl_ref <"parameter_index", 0, "n">
+# CHECK-NEXT: hlcf.return [[VALUE]]
+def parameter_index[n: Int](grid: Grid) -> Int:
+    return grid[n + 1]
+
+
+@fieldwise_init
+struct Slot(Copyable):
+    var value: Int
+
+    def __getitem__(self) -> Int:
+        return self.value
+
+    def __setitem__(mut self, value: Int):
+        self.value = value
+
+
+# `slot[]` passes its accessors no index: the getter takes the receiver alone,
+# and the setter the receiver and the value.
+# CHECK-LABEL: kgen.generator {{.*}}mojito_symbol: builtin.string "no_index"
+# CHECK: [[RECEIVER:[a-z0-9_]+]] = mojito.ref_make ([[SLOT:[a-z0-9_]+]])
+# CHECK-NEXT: [[VALUE:[a-z0-9_]+]] = kgen.call ([[RECEIVER]]) [] [callee: kgen.func_symbol <"Slot.__getitem__"
+# CHECK-NEXT: [[RECEIVER:[a-z0-9_]+]] = mojito.ref_make ([[SLOT]])
+# CHECK-NEXT: kgen.call ([[RECEIVER]], [[VALUE]]) [] [callee: kgen.func_symbol <"Slot.__setitem__"
+def no_index(mut slot: Slot):
+    slot[] = slot[]

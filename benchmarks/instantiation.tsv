@@ -5,6 +5,7 @@ assets/ok/abs_scalar_aliases.mojo	elaborated	35	2859	6	32	422	2573	166	47	163
 assets/ok/abstract_dispatch_effect_free_conformers.mojo	elaborated	14	893	6	10	422	745	71	47	55
 assets/ok/access_beside_live_ref_binding.mojo	elaborated	46	4702	16	31	717	1684	446	94	135
 assets/ok/accesses_unchecked_string_form.mojo	elaborated	12	764	6	9	422	660	53	47	50
+assets/ok/accessor_fills_its_run_time_defaults.mojo	elaborated	20	1728	8	17	764	1465	117	89	114
 assets/ok/accessor_pair_collects_its_index_apart.mojo	elaborated	23	2434	6	11	422	911	201	47	64
 assets/ok/add.mojo	elaborated	12	691	6	9	422	660	53	47	50
 assets/ok/address_of_reference_result.mojo	elaborated	40	2946	16	31	693	1756	271	95	151
@@ -210,6 +211,7 @@ assets/ok/comparable_library_traits.mojo	elaborated	20	2036	8	15	445	1041	139	51
 assets/ok/comparable_ordered_algorithms.mojo	elaborated	14	899	6	11	422	752	62	47	59
 assets/ok/compilation_target_queries.mojo	elaborated	17	1235	7	14	442	911	76	50	61
 assets/ok/compilation_target_string_predicates.mojo	elaborated	43	3839	19	34	1099	2012	389	154	191
+assets/ok/compile_time_index_is_never_evaluated.mojo	elaborated	16	1181	7	13	536	952	57	52	54
 assets/ok/compile_time_parameter_origin_binders.mojo	elaborated	35	2309	14	28	621	1309	216	86	111
 assets/ok/compile_time_string_types.mojo	elaborated	36	2577	16	29	964	1575	243	130	128
 assets/ok/comprehension_binder_method_call.mojo	elaborated	56	5827	26	45	1439	3728	577	171	346
@@ -554,6 +556,7 @@ assets/ok/dying_slot_copy_moves.mojo	elaborated	16	1636	6	10	422	794	149	47	59
 assets/ok/element_field_borrow_evaluates_index_once.mojo	elaborated	46	5032	17	32	751	1868	477	98	165
 assets/ok/element_store_from_same_list.mojo	elaborated	41	3669	18	33	771	2049	394	96	190
 assets/ok/empty_capture_list_callable_bound.mojo	elaborated	12	836	6	9	422	660	53	47	50
+assets/ok/empty_subscript_through_an_accessor_pair.mojo	elaborated	23	2194	7	16	426	1136	166	48	73
 assets/ok/entry_redeclares_library_names.mojo	elaborated	36	2469	15	28	629	1429	220	87	118
 assets/ok/enum_caseless.mojo	elaborated	14	1296	8	11	1001	1178	133	134	121
 assets/ok/env_roundtrip.mojo	elaborated	17	3083	5	8	164	466	370	29	34
@@ -2270,4 +2273,4 @@ benchmarks/compile/stdlib_heavy.mojo	elaborated	59	6598	28	51	1446	4820	657	173	
 benchmarks/compile/trait_defaults.mojo	elaborated	54	11623	17	47	1586	9588	1533	219	1280
 benchmarks/compile/tstring.mojo	elaborated	14	1016	8	11	452	917	87	59	84
 benchmarks/compile/tuple.mojo	elaborated	17	1340	8	14	453	981	104	55	85
-total	2271	55521	5194756	23584	43535	1551337	3267714	477829	196914	278416
+total	2274	55580	5199859	23606	43581	1553063	3271267	478169	197103	278657

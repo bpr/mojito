@@ -35,7 +35,8 @@ use crate::checked::{
     CheckedTraitComptime, CheckedTraitDefault, CheckedTraitMethod, DecidedOp, DeclaredLeaf,
     ImplicitOp, IterationProtocol, MatchPlan, NodeFacts, NodeMap, Outermost, Signatures,
     TransferVerdict, expression_node, implicit_node, implicit_ops, lifted_node, map_params,
-    parameter_layout, spelled_construction, statement_node, subscript_attribute,
+    parameter_layout, spelled_construction, statement_node, subscript_argument,
+    takes_parameter_index,
 };
 use crate::steps::StmtPart;
 use crate::unit::LoweringUnit;
@@ -942,14 +943,22 @@ impl<'a> Seal<'a> {
             },
             CheckedOp::Index {
                 object,
+                index,
                 result,
                 selected,
                 ..
-            } if let Some(attribute) = subscript_attribute(facts) => CheckedOp::Index {
+            } if takes_parameter_index(facts) => CheckedOp::Index {
                 object: *object,
-                index: CheckedParamArg::Attribute {
-                    value: Some(attribute),
-                    applications: self.outermost(node.applications.first()),
+                index: match self.parameter_argument(
+                    index,
+                    subscript_argument(facts),
+                    node.applications.first(),
+                ) {
+                    CheckedParamArg::Value(_) => CheckedParamArg::Attribute {
+                        value: None,
+                        applications: self.outermost(node.applications.first()),
+                    },
+                    argument => argument,
                 },
                 result: *result,
                 selected: selected.clone(),

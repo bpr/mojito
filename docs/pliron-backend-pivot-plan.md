@@ -1405,7 +1405,7 @@ package's checked syntax.
 | W9.17b | R3902 (landed 2027-01-02) | A call converts an argument where it is written. Landed with a call's arguments written, converted, and loaded in three phases. What was found is below. | No argument's ops are moved. | W9.17 |
 | W9.17b′ | R3909 (landed 2027-01-02) | A collector takes its elements loaded, then rewrites each load into an address. Landed with each element an `Element` (`mojito-emit/src/collectors.rs`): the place it lies at, a reference, or a value. What was found is below. | No collector erases an op. | W9.17b |
 | W9.17c | R3903 (landed 2027-01-02) | A receiver and an operator's operands are read through their trees. Landed with each written, converted, and loaded as a call's argument is, in the new modules `receivers.rs`, `short_circuits.rs`, and `comparison_chains.rs`, and with a conditional over two places a reference everywhere. What was found is below. | `receiver_core`, `setup_operand`, and `tested_operand` are gone. | W9.17b |
-| W9.17d | R3904 | A subscript builds an index its accessor takes at compile time, then removes it. | `retire_unpassed` is gone. | W9.17b′ |
+| W9.17d | R3904 (landed 2027-01-02) | A subscript builds an index its accessor takes at compile time, then removes it. Landed with the index sealed as the accessor's compile-time argument, so the subscript is the method call it is upstream. What was found is below. | `retire_unpassed` is gone. | W9.17b′ |
 | W9.17e | R3905 | A store through an accessor pair holds loaded values. | `awaiting_setup` is gone. | W9.17d |
 | W9.17f | R3906 | A value's loans are found by walking its expression again. | `loans.rs` names no node. | W9.17e |
 | W9.17g | R3907 | A statement hands the emitter a tree of its expression. | `expr_tree.rs` is deleted. | W9.17f |
@@ -4263,6 +4263,19 @@ package's checked syntax.
   - Of the 2,315 corpus programs that run, one prints anything else: R1131's fixture, now
     as the pin does. The text of 1,775 changed. Instantiation shrinks by 1,114
     instructions.
+- What R3904 (W9.17d) found, on 2027-01-02:
+  - The emitter asked the accessor's layout whether it takes an index. A run-time
+    parameter with a default makes that layout nonempty, so the index was passed as that
+    parameter. Upstream asks the accessor's name, before it emits anything.
+  - A closed index was already an attribute of the subscript. An open one (`g[n + 1]`) is
+    now, and a subscript of a `__getitem_param__` is emitted as a method call, which
+    fills its defaults and collectors.
+  - `p[]` was the other site. The emitter passed it as the constant `0`, and the check
+    typed it as an index, so a `__getitem__` and `__setitem__` pair was refused.
+  - R3423 landed with it.
+  - Of the 2,315 corpus programs that run, none prints anything else, and the text of 471
+    changed. No row of `benchmarks/instantiation.tsv` moves. Of 2,089 that are rejected
+    or trap, none differs.
 - The slice sizes of W2 to W5 are estimates from line counts. The first entry
   of each stage corrects the stage's other entries against the tree it finds.
   In W6 to W10 the first entry of each part does.

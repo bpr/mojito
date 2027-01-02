@@ -152,9 +152,9 @@ bound and constructions through an initializer's witness (each the
 upstream's `emitCall` picks it, by
 `mojito_dialect::call_contract::method_witness`), a truthiness test's `__bool__`
 call, built as any method call on its operand, membership tests, and subscript
-reads through an accessor (the call `a.__getitem__(i)` is, a compile-time index
-passed as the call's parameter, its expression read by
-`index_parameter` in `mojito-emit/src/subscripts.rs`), and the reference an accessor
+reads through an accessor (the call `a.__getitem__(i)` is, or, for a struct
+declaring `__getitem_param__`, the method call `a.__getitem_param__[i]()`, whose
+index is a parameter and is never emitted), and the reference an accessor
 or a method returns (its call typed as the reference, read through its bare
 handle or, when its origin borrows an argument or its consumer's setup reads it,
 through a hidden slot holding its loans), and each argument a call leaves to its
@@ -1890,10 +1890,9 @@ closed raw value list), which `resolve_param_arg` answers beside the value it
 bound (`BoundArgument`). The call carries the attribute once, as upstream's op
 does: the checker's own readers (`runtime_param_arg_expressions`, which types
 the bracket arguments still evaluated at run time, and the method call
-contract's `checked_parameter_arguments`, which lists them per declared
-parameter of the callee's whole declared list as the checked call does, an
-origin argument an erased argument of its binder's slot, and names a run-time
-operand by its source occurrence) read the call's attributes, never a fact at
+contract's `checked_parameter_arguments`, which counts them per declared
+parameter of the callee's whole declared list as the checked call lists them, an
+origin argument in its binder's slot) read the call's attributes, never a fact at
 the argument; a type in value position records its type
 (`NodeFacts::type_operand`, `Checker::type_value`); the op holds them, and the
 emitter reads them instead of the spelling. A closed one in a plain `def`
@@ -3244,7 +3243,7 @@ register-passable (`RegisterPassableRead`) immutably. So are an in-place
 dunder's `mut self` (`Emitter::in_place_dunder`), a `for` loop's `__next__`
 iterator, and its borrowed `__iter__` source as the checked
 `IterationProtocol::prepare_receiver` says. A `Tuple` element accessor's
-receiver (`t[0]`, `type_keyed_read`) is built by `Emitter::receiver` too. A
+receiver (`t[0]`) is a method call's receiver too. A
 subscript store's, an augmented store's, and a write-back's getter receiver is
 addressed by the getter's own checked contract (`Emitter::receiver`),
 and the setter takes a fresh `mojito.ref_make` of the base
@@ -3981,11 +3980,11 @@ ternaries, transfers, spreads, and lambdas dispatch the same way
 handle of the id the op names, so no expression family is chosen from syntax and
 an expression without its checked node is one explicit `Unsupported` boundary. A
 static call's receiver is a type because its node is a name the check bound to
-nothing and typed as no value, never because no local shares its spelling. A
-subscript accessor's compile-time value argument names its operand by bracket
-position (`CheckedCallParameterArgument::operand`), as upstream's accessor call
-carries its parameters positionally, and reuses the register already evaluated
-at that position. Register spans serve diagnostics only. SIMD dtype and width
+nothing and typed as no value, never because no local shares its spelling. The
+index a `__getitem_param__` takes is the subscript op's own attribute
+(`CheckedParamArg::Attribute`), closed or still over the enclosing parameters, as
+upstream's accessor call carries it, so the emitter finds no operand to
+evaluate for it. Register spans serve diagnostics only. SIMD dtype and width
 selection is likewise a checked adjustment rather than emitter-side syntax
 evaluation. Span-indexed call/conversion maps remain only as public
 compatibility queries and are not part of lowering.
@@ -4654,8 +4653,12 @@ remaining operands bind the callee's call layout, so operand *i* binds body
 slot *i*. Upstream has no subscript op either: `a[i]` and `a[i] = v` are
 `kgen.call`s of `__getitem__` and `__setitem__`. So is the emitter's subscript
 (`crates/mojito-emit/src/subscripts.rs`): the call of the accessor in its
-layout, an accessor taking no index (`__getitem_param__`, `p[]`) passed none
-and the index's effect-free definition chain removed. The emitter then emits a
+layout. What is written in the brackets is an operand only where the accessor
+takes it as one, which its name decides before anything is emitted, as
+upstream's `emitGetterSetterAccess` does: a `__getitem_param__` is called as
+the method `a.__getitem_param__[i]()` with no operand, and `p[]` passes its
+`__getitem__` or `__setitem__` no index, in the check as in the emitter. Either
+accessor then fills its own run-time defaults. The emitter then emits a
 method call that resolves to a declared method taking its receiver as the
 `kgen.call` of that method's symbol (`crates/mojito-emit/src/methods.rs`, and
 `call_resolved_methods` after an `inline-parametric` splice, before the
@@ -5791,9 +5794,9 @@ explicit reference bindings, and chained receiver/place uses need no name or
 effect derivation.
 
 A non-pack struct may also define `__getitem_param__[i: Int]`: subscript
-checking supplies the source index as a compile-time value parameter, retains
-the exact generic-method target, and reuses the already evaluated source-index
-register for the value-parameter ABI. This is separate from runtime
+checking supplies the source index as a compile-time value parameter and retains
+the exact generic-method target, and the index has no run-time form. This is
+separate from runtime
 `__getitem__(index)` dispatch and does not add an ordinary positional argument.
 
 The implicit prelude exposes `List`, `Set`, `Dict`, `Optional`, `Range`, and
@@ -10354,10 +10357,9 @@ verification refuses `mojito.scalar_truth`, and neither backend runs one.
   (`ReducedBody::without_removed_forwards`), each call, resolved method call,
   or subscript call (R971) to a finished callee with removed parameters
   dropping their arguments (the argument's register and expression, the
-  `instantiated_args` entry when those align with the callee's declarations, a
-  static call's receiver arguments, and the index operand of an accessor taking
-  no runtime index, `__getitem_param__[i]`, whose index the pin spells only as
-  the parameter attribute) and then the ops that only computed one (an unread
+  `instantiated_args` entry when those align with the callee's declarations, and
+  a static call's receiver arguments; the index of a `__getitem_param__[i]` is
+  only such a parameter argument, as at the pin) and then the ops that only computed one (an unread
   copy of a slot whose type has no destructor or that a callable parameter
   binds, a built-in operator, a division included, anything trivially dead), as
   the pin's parameter argument is an attribute with no operation behind it
